@@ -298,6 +298,51 @@ fn restart_ui_task() {
     run_command("schtasks", &["/Run", "/TN", config::UI_TASK_NAME]);
 }
 
+/// Brings the tray task's trigger up to what `install.ps1` registers today: start 30 seconds after
+/// sign-in, then every minute for good. Run by the service at every start, which includes the
+/// restart after each self-update, because only `install.ps1` registers the task and it never runs
+/// again on a host that is already installed.
+///
+/// Hosts installed before 19 Nov 2026 have a logon trigger with no repetition, so a tray that exits
+/// stays gone until the next sign-in, and that is what IP-993 found. Only the trigger is replaced,
+/// in place (`Set-ScheduledTask`), so the principal and settings stay as installed and a tray that
+/// is running keeps running. A task that is already current is left alone.
+pub fn refresh_ui_task() {
+    match crate::os_update::run_powershell_within(&ui_task_script(), Duration::from_secs(120)) {
+        Ok(output) if output.status.success() => {
+            let said = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if said != "current" {
+                logging::info(&format!("tray task {}: {said}", config::UI_TASK_NAME));
+            }
+        }
+        Ok(output) => logging::warn(&format!(
+            "could not bring the tray task {} up to date ({}): {}",
+            config::UI_TASK_NAME,
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(err) => logging::warn(&format!("could not bring the tray task {} up to date: {err:#}", config::UI_TASK_NAME)),
+    }
+}
+
+/// `refresh_ui_task`'s script. No double quotes in it: `powershell.exe -Command` re-parses its own
+/// command line, and an embedded `"` is what gets lost there.
+fn ui_task_script() -> String {
+    let (folder, name) = config::UI_TASK_NAME.rsplit_once('\\').unwrap_or(("", config::UI_TASK_NAME));
+    // The two values are install.ps1's; a test holds them equal.
+    format!(
+        "$ErrorActionPreference = 'Stop'
+$task = Get-ScheduledTask -TaskPath '{folder}\\' -TaskName '{name}'
+$old = @($task.Triggers)[0]
+if (@($task.Triggers).Count -eq 1 -and $old.Delay -eq 'PT30S' -and $old.Repetition.Interval -eq 'PT1M') {{ 'current'; exit 0 }}
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$trigger.Repetition = (New-ScheduledTaskTrigger -Once -At '00:00' -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition
+$trigger.Delay = 'PT30S'
+Set-ScheduledTask -TaskPath '{folder}\\' -TaskName '{name}' -Trigger $trigger | Out-Null
+'updated (it had delay [' + $old.Delay + '], repetition [' + $old.Repetition.Interval + '])'"
+    )
+}
+
 /// The argument the service passes to the freshly installed binary to make it act as the restart
 /// helper — matched in `main`, which dispatches to [`run_restart_helper`]. One constant so the two
 /// cannot drift: a helper started under a name `main` does not recognise would run as a service
@@ -474,6 +519,22 @@ fn retry_clean_up_at(installed_path: &Path, marker: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_task_refresh_sets_the_trigger_install_ps1_registers() {
+        let install = include_str!("../packaging/install.ps1");
+        let script = ui_task_script();
+        for line in ["$trigger.Delay = 'PT30S'", "-RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition"] {
+            assert!(install.contains(line), "install.ps1 no longer has {line}");
+            assert!(script.contains(line), "the refresh script does not set {line}");
+        }
+        // What the "already current" check compares against: the same two values as PowerShell
+        // reads them back.
+        assert!(script.contains("$old.Delay -eq 'PT30S' -and $old.Repetition.Interval -eq 'PT1M'"));
+        assert!(install.contains("$TaskPath = '\\Kintsugi\\'") && install.contains("$TaskName = 'Kintsugi Agent UI'"));
+        assert!(script.contains("-TaskPath '\\Kintsugi\\' -TaskName 'Kintsugi Agent UI'"));
+        assert!(!script.contains('"'));
+    }
 
     #[test]
     fn retry_removes_a_lingering_displaced_binary() {
