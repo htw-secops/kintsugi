@@ -202,10 +202,12 @@ fn judge_tray(signed_in_for_secs: i64, tray_found: bool) -> Option<bool> {
 }
 
 /// Whether a [`running_apps::running_processes`](crate::running_apps::running_processes) image is
-/// this agent's executable. That list is lower-cased, and `.exe.old` (the build a self-update
-/// displaced) is not a tray.
+/// this agent's executable. That list is lower-cased. `.exe.old` counts: a self-update moves the
+/// running binary aside under that name, and a tray started before it reads as running from there
+/// (the image path follows the rename, seen on the HP test laptop) until its task restarts it.
 fn is_tray_image(image: &str) -> bool {
-    image == "kintsugi-agent.exe" || image.ends_with("\\kintsugi-agent.exe")
+    let name = image.rsplit('\\').next().unwrap_or(image);
+    name == "kintsugi-agent.exe" || name == "kintsugi-agent.exe.old"
 }
 
 /// Whether `pid` runs in `session` under any account but SYSTEM. A process the service cannot open
@@ -360,7 +362,8 @@ mod tests {
     #[test]
     fn only_this_agents_own_executable_is_a_tray() {
         assert!(is_tray_image(r"c:\program files\kintsugi\kintsugi-agent.exe"));
-        assert!(!is_tray_image(r"c:\program files\kintsugi\kintsugi-agent.exe.old"), "the build a self-update displaced");
+        assert!(is_tray_image(r"c:\program files\kintsugi\kintsugi-agent.exe.old"), "a tray a self-update moved aside");
+        assert!(is_tray_image("kintsugi-agent.exe"));
         assert!(!is_tray_image(r"c:\tools\not-kintsugi-agent.exe"));
         assert!(!is_tray_image(r"c:\windows\explorer.exe"));
     }
