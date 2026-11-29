@@ -29,7 +29,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   every field: a Windows agent sending an invented `operatingSystemId`, or a server assuming
   revision `.0` for a missing Windows build, both turn "no answer" into a wrong answer — and NVD
   matches Windows CVEs on the revision, so `.0` reports nearly every Windows CVE ever filed
-  against a fully patched machine.
+  against a fully patched machine. `trayRunning` (IP-994) is Windows-only for the same reason:
+  null is "cannot tell", which `Host.RecordTrayRunning` keeps the last answer through and the admin
+  UI's `HostSummary.trayRunning` shows as unknown, never as a missing tray.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
   coupling as well as a shape one.** Only the Linux agent sends it (macOS and Windows have no
   equivalent inventory), and it is `Option`/nullable on both ends so that null means "this agent
