@@ -54,8 +54,8 @@ pub fn is_open(app: &UpgradeStatus) -> Option<bool> {
     if folders.is_empty() {
         return None;
     }
-    match running_images() {
-        Ok(images) => Some(images.iter().any(|image| folders.iter().any(|folder| is_under(image, folder)))),
+    match running_processes() {
+        Ok(processes) => Some(processes.iter().any(|(_, image)| folders.iter().any(|folder| is_under(image, folder)))),
         Err(err) => {
             crate::logging::warn(&format!("could not list running processes, so {} is treated as open: {err:#}", app.application_name));
             None
@@ -178,9 +178,10 @@ fn application_folders(identifier: Option<&str>, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every running process's image path, [`normalize`]d. A process the service may not open (a
-/// protected one) is simply absent; only the listing itself failing is an error.
-fn running_images() -> anyhow::Result<Vec<String>> {
+/// Every running process's id and image path, [`normalize`]d. A process the service may not open (a
+/// protected one) is simply absent; only the listing itself failing is an error. Also what
+/// `presence::console_tray_running` looks for the tray in.
+pub(crate) fn running_processes() -> anyhow::Result<Vec<(u32, String)>> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -201,7 +202,7 @@ fn running_images() -> anyhow::Result<Vec<String>> {
         pids.resize(pids.len() * 2, 0);
     }
 
-    let mut images = Vec::with_capacity(pids.len());
+    let mut processes = Vec::with_capacity(pids.len());
     let mut buffer = vec![0u16; 32_768];
     for pid in pids.into_iter().filter(|pid| *pid != 0) {
         // SAFETY: plain call; a null handle is checked below.
@@ -215,10 +216,10 @@ fn running_images() -> anyhow::Result<Vec<String>> {
         // SAFETY: `process` is a handle this function opened.
         unsafe { CloseHandle(process) };
         if ok != 0 {
-            images.push(normalize(&String::from_utf16_lossy(&buffer[..length as usize])));
+            processes.push((pid, normalize(&String::from_utf16_lossy(&buffer[..length as usize]))));
         }
     }
-    Ok(images)
+    Ok(processes)
 }
 
 /// What the silent pass has already tried, so a row it cannot patch is not retried every hour.

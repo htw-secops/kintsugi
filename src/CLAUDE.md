@@ -1515,7 +1515,8 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 - **`Health` on the Hosts list is `HostStanding`, one rule**: Problem (red) only when a patch
   failure is still `Outstanding` (an unstable device is a separate `Unstable` flag, drawn as a badge, because it says
   why patching may fail, not that a patch needs a fix; the Autonomy page reads it); Pending (amber) when nothing failed but the agent is behind or not updating, or
-  the host has not been seen for 3 days (laptops are shut at weekends, so a shorter window would turn the fleet
+  the signed-in user has no tray app (`Host.TrayRunning` false; null, which every Mac, Linux host and older
+  Windows agent sends, is unknown, never missing), or the host has not been seen for 3 days (laptops are shut at weekends, so a shorter window would turn the fleet
   amber every Monday); otherwise Healthy (green). The list reads the same two sources the Autonomy page does (open
   failures, and `HostHealthAssessor` over 30 days of health events). Both are required constructor parameters, so a
   missing registration fails loudly instead of painting every host green, and the failures are counted per host in

@@ -118,6 +118,7 @@ class HostSummary extends Equatable {
     this.inMaintenance = false,
     this.maintenanceUntilUtc,
     this.maintenanceReason,
+    this.trayRunning,
   });
 
   final String id;
@@ -186,6 +187,12 @@ class HostSummary extends Equatable {
   final DateTime? maintenanceUntilUtc;
   final String? maintenanceReason;
 
+  /// Whether the person signed in at the console had a Kintsugi tray app running, mirroring
+  /// `HostDto.TrayRunning` (IP-994). False is a user with no icon and no patch prompts, and the server
+  /// then makes the host Pending with the reason. Null is unknown: only the Windows agent reports it,
+  /// from 0.38.0, and the server keeps the last answer while nobody is signed in.
+  final bool? trayRunning;
+
   bool get restartRequired => restartRequiredSinceUtc != null;
 
   /// Where the host belongs, as an administrator or an import set them. All null until somebody does:
@@ -250,5 +257,6 @@ class HostSummary extends Equatable {
         inMaintenance,
         maintenanceUntilUtc,
         maintenanceReason,
+        trayRunning,
       ];
 }

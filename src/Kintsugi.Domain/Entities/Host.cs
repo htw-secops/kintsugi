@@ -120,6 +120,13 @@ public class Host : BaseEntity
     /// <summary>Longest <see cref="LastLoggedInUser"/> kept, matching its column.</summary>
     public const int MaxLastLoggedInUserLength = 255;
 
+    /// <summary>Whether the person signed in at the console had a Kintsugi tray app running, at the last
+    /// check-in that could tell (IP-994). False is a PC whose user gets no icon and no patch prompts while
+    /// its service checks in as usual, which <see cref="Kintsugi.Domain.Enums.HostStatus"/> alone reads as
+    /// fine. Null until an agent that reports it has: only the Windows agent does, from 0.38.0. Kept rather
+    /// than cleared when a check-in has nothing to say (nobody signed in), as <see cref="LastLoggedInUser"/> is.</summary>
+    public bool? TrayRunning { get; private set; }
+
     /// <summary>Set once an admin has asked for this host to be removed — the next check-in's
     /// response tells the agent to uninstall itself completely from the host machine. See
     /// <see cref="RequestRemoval"/> and <see cref="DeletedAtUtc"/>.</summary>
@@ -390,6 +397,16 @@ public class Host : BaseEntity
         if (!string.IsNullOrWhiteSpace(loggedInUser))
         {
             LastLoggedInUser = Truncate(loggedInUser.Trim(), MaxLastLoggedInUserLength);
+        }
+    }
+
+    /// <summary>Records whether the host says its signed-in user has a tray running. Null means it had nothing to
+    /// say, or is an agent that does not report it, and leaves the last answer alone — see <see cref="TrayRunning"/>.</summary>
+    public void RecordTrayRunning(bool? trayRunning)
+    {
+        if (trayRunning is not null)
+        {
+            TrayRunning = trayRunning;
         }
     }
 

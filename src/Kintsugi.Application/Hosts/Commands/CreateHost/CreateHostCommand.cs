@@ -28,6 +28,11 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // Null when nobody is, or from an agent predating the field; either way Host.RecordLoggedInUser
 // keeps the last name it heard, which is what makes a host findable by its owner on the Hosts
 // screen. No length rule, for RestartBecause's reason: the entity cuts it to the column instead.
+//
+// TrayRunning: whether the person signed in at the console has a tray app running (IP-994). Only the
+// Windows agent sends it (clients/windows-agent/src/presence.rs, console_tray_running), and only when it
+// can tell; null from it, from the macOS and Linux agents and from an older Windows agent leaves the last
+// answer in place — see Host.RecordTrayRunning. False makes the host Pending (HostStanding).
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -41,7 +46,8 @@ public record CreateHostCommand(
     string? OperatingSystemVersionId = null,
     bool? RestartRequired = null,
     string? RestartBecause = null,
-    string? LoggedInUser = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
+    string? LoggedInUser = null,
+    bool? TrayRunning = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
 
 /// <summary>
 /// <paramref name="SuggestedCheckInMinute"/> is only ever non-null when

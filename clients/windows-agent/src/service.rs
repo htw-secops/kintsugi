@@ -109,6 +109,28 @@ fn unattended_run(requested: &[ForcedPatchRun], patchable: &[String]) -> Unatten
     run
 }
 
+/// Writes the last known tray state to `config::tray_status_path` for NinjaOne's daily script, which
+/// keeps the `kintsugiAgent` field true (see `install.ps1`) and cannot ask the server. `None` writes
+/// nothing, so the file keeps the last answer, as the server does. Best-effort: a failure is logged.
+fn record_tray_state(tray_running: Option<bool>) {
+    let Some(running) = tray_running else {
+        return;
+    };
+    let path = config::tray_status_path();
+    if let Err(err) = std::fs::write(&path, tray_status_text(running)) {
+        logging::warn(&format!("could not write {}: {err}", path.display()));
+    }
+}
+
+/// The file's whole content. A NinjaOne script compares it, so these two words are a contract.
+fn tray_status_text(running: bool) -> &'static str {
+    if running {
+        "running"
+    } else {
+        "missing"
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct RegisterHostRequest {
     hostname: String,
@@ -147,6 +169,13 @@ struct RegisterHostRequest {
     /// one". See `presence::logged_on_users`.
     #[serde(rename = "loggedInUser", skip_serializing_if = "Option::is_none")]
     logged_in_user: Option<String>,
+    /// Whether the person signed in at the console has a tray running — mirrors
+    /// `CreateHostCommand.TrayRunning` (IP-994). Omitted when there is nothing to say (nobody signed
+    /// in, a sign-in too new, or the processes could not be read), which the server reads as "keep the
+    /// last answer". Windows only: the macOS and Linux agents never send it, and neither does an older
+    /// Windows agent, which the server shows as unknown. See `presence::console_tray_running`.
+    #[serde(rename = "trayRunning", skip_serializing_if = "Option::is_none")]
+    tray_running: Option<bool>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -286,8 +315,12 @@ impl Agent {
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
 
+        // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
+        let tray_running = crate::presence::console_tray_running();
+        record_tray_state(tray_running);
+
         logging::info(&format!(
-            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?}",
+            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} tray_running={tray_running:?}",
             self.serial_number
         ));
 
@@ -302,6 +335,7 @@ impl Agent {
             agent_version: env!("CARGO_PKG_VERSION"),
             operating_system_version_id: system_info::operating_system_build(),
             logged_in_user: crate::presence::logged_on_users(),
+            tray_running,
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
@@ -1016,6 +1050,31 @@ mod tests {
         // all settles into the hourly rhythm rather than logging every few minutes forever.
         assert_eq!(retry_delay(4), None);
         assert_eq!(retry_delay(400), None);
+    }
+
+    /// IP-994: `trayRunning` is left off when there is nothing to say, so the server keeps its last
+    /// answer, and the NinjaOne file holds the two words its script compares.
+    #[test]
+    fn the_tray_state_is_sent_only_when_known() {
+        let request = |tray_running| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            tray_running,
+        };
+        let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
+
+        assert_eq!(json(Some(false))["trayRunning"], serde_json::json!(false));
+        assert_eq!(json(Some(true))["trayRunning"], serde_json::json!(true));
+        assert!(json(None).get("trayRunning").is_none());
+        assert_eq!((tray_status_text(true), tray_status_text(false)), ("running", "missing"));
     }
 
     #[test]
