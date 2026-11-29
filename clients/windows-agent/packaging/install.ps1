@@ -236,6 +236,11 @@ $trigger = New-ScheduledTaskTrigger -AtLogOn
 # does not do this: tried on Windows 11 build 26300, it did not relaunch a process that was killed or
 # that exited with an error.
 $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At '00:00' -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition
+# Thirty seconds after sign-in rather than at once, so Explorer has usually made the taskbar by the
+# time the tray adds its icon (IP-993). The tray retries until the taskbar takes the icon anyway.
+# Hosts installed earlier get this trigger from the service: self_update::refresh_ui_task holds the
+# same two values, so change both together.
+$trigger.Delay = 'PT30S'
 # The Users group, not a specific account: one machine-wide task definition that launches once per
 # user, in that user's own session and at that user's own privilege level - which is exactly what
 # /Library/LaunchAgents gives the macOS agent.

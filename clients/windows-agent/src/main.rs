@@ -322,8 +322,14 @@ fn run_ui_agent() -> Result<()> {
         run_scheduler(current_policy, state, schedule_state_path, policy_cache_path, menu_rx, report);
     });
 
-    // Blocks for the rest of the process's life — this call never returns normally.
-    tray_menu::run(menu_tx)
+    // Blocks for the rest of the process's life. An error returned from `main` goes to a console
+    // this process does not have, so the reason is logged here or nowhere (IP-993).
+    let result = tray_menu::run(menu_tx);
+    match &result {
+        Ok(()) => logging::info("kintsugi-agent (--agent) exiting: its notification-area window was closed"),
+        Err(err) => logging::error(&format!("kintsugi-agent (--agent) exiting: {err:#}")),
+    }
+    result
 }
 
 /// Blocks until the service has published a patching policy, which is the first thing the scheduler

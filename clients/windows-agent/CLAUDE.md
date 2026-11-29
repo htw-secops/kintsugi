@@ -155,17 +155,29 @@ code never tried again, so it stayed on disk until the next self-update.
 exists: this process is then the displaced build running out of that file, and only a real service
 start (which also removes the marker) proves the restart happened.
 
-**The tray task starts the tray again every minute, so a crashed tray is back within a minute — but only on a fresh install.**
+**The tray task starts the tray 30 seconds after sign-in and again every minute, so a crashed tray is back within a minute.**
 `install.ps1` gives the logon trigger a repetition of one minute with no end, and the task's
 `MultipleInstances IgnoreNew` makes each repeat a no-op while the tray is running. Task Scheduler's own
 "restart if the task fails" setting (`-RestartCount`) was tried first and does not work for this: on
 Windows 11 build 26300 it did not relaunch a process that was killed, nor one that exited with an
 error, whether the task was started by hand or by a trigger. A trigger repeating every minute did
 relaunch a killed process within 30 seconds and never ran two copies. That test used a time trigger and
-the current user's account; the real task is a logon trigger on the `Users` group, which could not be
-registered without administrator rights, so that exact form is untested. Only `install.ps1` registers
-the task; `self_update` swaps the binary and runs `schtasks /End` then `/Run` and never re-registers
-it, so an already-installed host keeps its old task until it is reinstalled.
+the current user's account; the real form, a logon trigger on the `Users` group, was confirmed on the
+HP test PC on 30 Nov 2026 (IP-993): a killed tray was back 40 seconds later. Only `install.ps1` registers
+the task, and `self_update` only runs `schtasks /End` then `/Run`, so hosts installed before the
+repetition existed (19 Nov 2026) kept a trigger with none. The service now brings the trigger up to
+date at every start (`self_update::refresh_ui_task`, which holds `install.ps1`'s two values: change
+both together), replacing only the trigger, so a running tray keeps running.
+
+**The tray never exits because its icon could not be added** (IP-993). The logon task used to start
+it two to six seconds after sign-in, before Explorer had made the taskbar, and `tray_menu::run`
+treated the one failed `Shell_NotifyIconW(NIM_ADD)` as fatal: exit code 1, task result `0x1`, and
+nothing in `agent.log`, because an error returned from `main` goes to a console this windowed process
+does not have. On a host with no repetition that was no icon and no prompts for the whole session,
+at every sign-in. Now a failed add is logged once with the Win32 error and retried every two seconds
+(`show_icon`), the icon is added again whenever Explorer broadcasts `TaskbarCreated` (it restarted,
+or rebuilt the taskbar for a DPI change), the trigger waits 30 seconds, and `run_ui_agent` logs
+whatever ends the process. Balloons asked for before the icon exists are lost.
 
 
 ## Remote control: the service, the SYSTEM session helper, and the pipe

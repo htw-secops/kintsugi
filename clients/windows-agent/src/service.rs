@@ -910,6 +910,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     // The first moment nothing can still be running the copy a previous self-update displaced — and
     // the proof that the restart that update was waiting for has happened.
     self_update::clean_up_previous_update();
+    // On its own thread: it starts PowerShell, and nothing below should wait for that.
+    std::thread::spawn(self_update::refresh_ui_task);
 
     let mut agent = match Agent::new() {
         Ok(agent) => agent,

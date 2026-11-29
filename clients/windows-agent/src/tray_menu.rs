@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 
@@ -10,9 +10,9 @@ use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, LoadIconW,
-    PostMessageW, PostQuitMessage, TranslateMessage, HICON, IDI_APPLICATION, MSG, SM_CXSMICON, SM_CYSMICON, WM_APP, WM_DESTROY,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WS_OVERLAPPED,
+    CreateIcon, CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, KillTimer,
+    LoadIconW, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, TranslateMessage, HICON, IDI_APPLICATION, MSG,
+    SM_CXSMICON, SM_CYSMICON, WM_APP, WM_DESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_OVERLAPPED,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST};
 use windows_sys::Win32::Foundation::POINT;
@@ -51,6 +51,20 @@ const WM_NOTIFY_REQUESTED: u32 = WM_APP + 3;
 const WM_POPUP_REFRESH: u32 = WM_APP + 4;
 
 const ICON_ID: u32 = 1;
+
+/// The tray window's timer that retries adding the icon until the taskbar accepts it, and how often.
+/// A `NIM_ADD` that fails costs nothing, so the retry has no end: a tray without its icon is useless.
+const ICON_RETRY_TIMER: usize = 1;
+const ICON_RETRY_MS: u32 = 2_000;
+
+/// How many `NIM_ADD`s have failed since the icon was last shown. Only the first failure of a run is
+/// logged, and the success that ends it says how many there were. UI thread only, like `TRAY_ICON`.
+static ICON_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+/// The `TaskbarCreated` message's number, which Explorer broadcasts to every top-level window when it
+/// creates the taskbar: at sign-in, and again whenever Explorer restarts, which takes every
+/// notification-area icon with it. Zero until `run` registers it, and if registering fails.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 /// The tray window's handle, published for the *other* threads that need to poke the UI.
 ///
@@ -152,13 +166,19 @@ pub fn run(menu_tx: Sender<MenuAction>) -> Result<()> {
     };
 
     if hwnd.is_null() {
-        anyhow::bail!("could not create the notification-area window");
+        anyhow::bail!("could not create the notification-area window: {}", std::io::Error::last_os_error());
     }
 
     TRAY_HWND.store(hwnd as isize, Ordering::SeqCst);
 
-    add_icon(hwnd).context("could not add the notification-area icon")?;
-    logging::info("notification-area icon created");
+    // SAFETY: a live NUL-terminated buffer. Registered before the first add, so a taskbar created
+    // between the two is not missed.
+    TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }, Ordering::SeqCst);
+
+    // Not fatal when it fails (IP-993). The logon task starts this a few seconds after sign-in, often
+    // before Explorer has made the taskbar, and a single failed add used to end the process with
+    // exit code 1 and nothing in agent.log, leaving the user with no icon and no prompts all session.
+    show_icon(hwnd);
 
     // Asks Windows to tell this window whenever the console display is switched on or off, which
     // is how `presence` knows whether a patching prompt would be seen. Windows sends the current
@@ -182,9 +202,13 @@ pub fn run(menu_tx: Sender<MenuAction>) -> Result<()> {
     }
 
     // SAFETY: runs on the thread that owns the window, which is what a message loop requires.
-    unsafe {
+    let ended = unsafe {
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        loop {
+            let got = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+            if got <= 0 {
+                break got;
+            }
             // Esc, Tab and Return for the popup, whose buttons pass no key to it themselves.
             if tray_popup::handle_key(&msg) {
                 continue;
@@ -192,10 +216,45 @@ pub fn run(menu_tx: Sender<MenuAction>) -> Result<()> {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-    }
+    };
+    // -1 is GetMessageW failing; read the error before remove_icon's calls can overwrite it.
+    let failure = (ended < 0).then(std::io::Error::last_os_error);
 
     remove_icon(hwnd);
-    Ok(())
+    match failure {
+        Some(err) => anyhow::bail!("the notification-area message loop failed: {err}"),
+        None => Ok(()),
+    }
+}
+
+/// Adds the icon, or starts (or keeps) the timer that tries again every `ICON_RETRY_MS` until the
+/// taskbar takes it. Called by `run`, by that timer, and on `TaskbarCreated`.
+fn show_icon(hwnd: HWND) {
+    match add_icon(hwnd) {
+        Ok(()) => {
+            // SAFETY: the window is live and owned by this thread; killing a timer that was never
+            // set is harmless.
+            unsafe {
+                KillTimer(hwnd, ICON_RETRY_TIMER);
+            }
+            match ICON_FAILURES.swap(0, Ordering::SeqCst) {
+                0 => logging::info("notification-area icon created"),
+                failed => logging::info(&format!("notification-area icon created after {failed} failed attempts")),
+            }
+        }
+        Err(err) => {
+            if ICON_FAILURES.fetch_add(1, Ordering::SeqCst) == 0 {
+                logging::warn(&format!(
+                    "could not add the notification-area icon, trying again every {}s until the taskbar is ready: {err:#}",
+                    ICON_RETRY_MS / 1000
+                ));
+            }
+            // SAFETY: as above. Setting a timer that already exists just resets it.
+            unsafe {
+                SetTimer(hwnd, ICON_RETRY_TIMER, ICON_RETRY_MS, None);
+            }
+        }
+    }
 }
 
 /// Pushes a status update to the notification-area menu. Safe to call from any thread — the
@@ -337,6 +396,9 @@ fn copy_into(buffer: &mut [u16], value: &str) {
 }
 
 fn add_icon(hwnd: HWND) -> Result<()> {
+    // A retry builds the icon again, so the one a failed attempt built is not leaked.
+    destroy_current_icon();
+
     let mut data = icon_data(hwnd);
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = WM_TRAY_ICON;
@@ -346,7 +408,9 @@ fn add_icon(hwnd: HWND) -> Result<()> {
     // SAFETY: data is fully initialized above and outlives the call, which copies what it needs.
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
     if added == 0 {
-        anyhow::bail!("Shell_NotifyIconW(NIM_ADD) failed");
+        // Shell_NotifyIconW does not always set the last error, so this can read "completed
+        // successfully"; it is still the only clue Windows gives.
+        anyhow::bail!("Shell_NotifyIconW(NIM_ADD) failed: {}", std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -653,8 +717,21 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             0
         }
+        WM_TIMER if wparam == ICON_RETRY_TIMER => {
+            show_icon(hwnd);
+            0
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
+            0
+        }
+        // A new taskbar has none of the old one's icons. Delete first, because Windows also sends
+        // this when the taskbar is rebuilt for a DPI change with this icon still on it, and a
+        // NIM_ADD for an icon that exists fails.
+        _ if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::SeqCst) => {
+            logging::info("Explorer created the taskbar (TaskbarCreated); adding the notification-area icon to it");
+            remove_icon(hwnd);
+            show_icon(hwnd);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
