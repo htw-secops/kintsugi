@@ -131,7 +131,7 @@ pub fn classify_session(session_id: u32, has_user: bool, connect_state: i32, loc
 /// `WTSQuerySessionInformationW(WTSSessionInfoEx)`. An error means the answer is unknown, which
 /// the caller (`queue::restart_decision`) treats as "somebody may be there".
 pub fn logged_on_sessions() -> anyhow::Result<Vec<LogonState>> {
-    Ok(logons()?.into_iter().map(|(_, state, _)| state).collect())
+    Ok(logons()?.into_iter().map(|(_, state, _, _)| state).collect())
 }
 
 /// Who is logged on, for the check-in's `loggedInUser` (`service::RegisterHostRequest`): every
@@ -139,7 +139,7 @@ pub fn logged_on_sessions() -> anyhow::Result<Vec<LogonState>> {
 /// `None` when nobody is or the sessions cannot be read, which the server takes as "keep the last
 /// user you heard" — the macOS and Linux agents send the same.
 pub fn logged_on_users() -> Option<String> {
-    describe_users(logons().ok()?.into_iter().map(|(_, _, user)| user).collect())
+    describe_users(logons().ok()?.into_iter().map(|(_, _, user, _)| user).collect())
 }
 
 /// Distinct names, sorted and comma-joined (one person in two sessions is one name), or `None` for
@@ -154,12 +154,106 @@ fn describe_users(mut users: Vec<String>) -> Option<String> {
 /// Each interactive logon's session id and account name, locked or not: the people
 /// `outlook_signature` keeps a signature in place for. Same enumeration, same error rule.
 pub fn user_sessions() -> anyhow::Result<Vec<(u32, String)>> {
-    Ok(logons()?.into_iter().map(|(session_id, _, user)| (session_id, user)).collect())
+    Ok(logons()?.into_iter().map(|(session_id, _, user, _)| (session_id, user)).collect())
 }
 
-/// Each interactive logon's session id, state and account name. See [`logged_on_sessions`] for what
-/// an error means.
-fn logons() -> anyhow::Result<Vec<(u32, LogonState, String)>> {
+/// How long a console session may have been signed in with no tray before that counts as missing
+/// rather than still starting. The logon task starts the tray 30 seconds after sign-in and again
+/// every minute after that (`install.ps1`, `self_update::refresh_ui_task`), so three minutes is the
+/// first start plus two retries.
+pub const TRAY_START_GRACE_SECS: i64 = 180;
+
+/// Whether the person signed in at the console has a tray running, for the check-in's
+/// `trayRunning` (`service::RegisterHostRequest`, IP-994). A host whose user has no tray gets no
+/// icon and no patch prompts, yet its service checks in as usual, so without this it reads healthy.
+///
+/// `None` is "nothing to report", never "missing": nobody signed in at the console, a sign-in
+/// younger than [`TRAY_START_GRACE_SECS`], or sessions or processes that could not be read. The
+/// server keeps the last answer through a `None`, as it does `loggedInUser`.
+///
+/// A tray is a `kintsugi-agent.exe` in the console session that is not SYSTEM's. The remote-control
+/// session helper is the same executable in the same session, but runs as SYSTEM
+/// (`session_launcher`), so it never counts.
+pub fn console_tray_running() -> Option<bool> {
+    use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+
+    // SAFETY: no arguments. u32::MAX (no console session) matches no logon below.
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    let signed_in_for = logons().ok()?.into_iter().find(|(session_id, ..)| *session_id == console).map(|(.., secs)| secs)?;
+    let found = match crate::running_apps::running_processes() {
+        Ok(processes) => processes.iter().any(|(pid, image)| is_tray_image(image) && is_users_process_in(*pid, console)),
+        Err(err) => {
+            crate::logging::warn(&format!("could not list running processes, so whether a tray is running is not reported: {err:#}"));
+            return None;
+        }
+    };
+    judge_tray(signed_in_for, found)
+}
+
+/// The rule [`console_tray_running`] applies, split out so it is pinned by tests.
+fn judge_tray(signed_in_for_secs: i64, tray_found: bool) -> Option<bool> {
+    if tray_found {
+        Some(true)
+    } else if signed_in_for_secs >= TRAY_START_GRACE_SECS {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Whether a [`running_apps::running_processes`](crate::running_apps::running_processes) image is
+/// this agent's executable. That list is lower-cased, and `.exe.old` (the build a self-update
+/// displaced) is not a tray.
+fn is_tray_image(image: &str) -> bool {
+    image == "kintsugi-agent.exe" || image.ends_with("\\kintsugi-agent.exe")
+}
+
+/// Whether `pid` runs in `session` under any account but SYSTEM. A process the service cannot open
+/// or read is not counted.
+fn is_users_process_in(pid: u32, session: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows_sys::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let mut process_session = 0u32;
+    // SAFETY: a valid out-pointer.
+    if unsafe { ProcessIdToSessionId(pid, &mut process_session) } == 0 || process_session != session {
+        return false;
+    }
+    // SAFETY: plain call; a null handle is checked.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `process` is open with the access OpenProcessToken needs; `token` is a valid out-pointer.
+    let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+    // SAFETY: opened above and not used again.
+    unsafe { CloseHandle(process) };
+    if opened == 0 {
+        return false;
+    }
+    // A TOKEN_USER and its SID; u64s so the struct at the start is aligned. 256 bytes is far more than
+    // any SID needs (68 at most) plus the header.
+    let mut buffer = [0u64; 32];
+    let mut needed = 0u32;
+    // SAFETY: `buffer` is `size_of_val(&buffer)` bytes and lives across the call.
+    let read = unsafe { GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), std::mem::size_of_val(&buffer) as u32, &mut needed) };
+    // SAFETY: opened above and not used again.
+    unsafe { CloseHandle(token) };
+    if read == 0 {
+        return false;
+    }
+    // SAFETY: Windows wrote a TOKEN_USER at the start of the aligned buffer, whose SID points inside it.
+    let user = unsafe { &*(buffer.as_ptr().cast::<TOKEN_USER>()) };
+    // SAFETY: a SID Windows just returned, inside `buffer`.
+    unsafe { IsWellKnownSid(user.User.Sid, WinLocalSystemSid) == 0 }
+}
+
+/// Each interactive logon's session id, state, account name and how many seconds ago it signed in.
+/// See [`logged_on_sessions`] for what an error means.
+fn logons() -> anyhow::Result<Vec<(u32, LogonState, String, i64)>> {
     use windows_sys::Win32::System::RemoteDesktop::{
         WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW,
         WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW,
@@ -213,7 +307,9 @@ fn logons() -> anyhow::Result<Vec<(u32, LogonState, String)>> {
         if let Some(state) = classify_session(level1.SessionId, has_user, level1.SessionState as i32, level1.SessionFlags as i64) {
             let name = &level1.UserName;
             let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-            logons.push((level1.SessionId, state, String::from_utf16_lossy(&name[..end])));
+            // Both FILETIMEs (100 ns ticks) from the same structure, so no clock conversion is needed.
+            let signed_in_for = (level1.CurrentTime - level1.LogonTime) / 10_000_000;
+            logons.push((level1.SessionId, state, String::from_utf16_lossy(&name[..end]), signed_in_for));
         }
     }
     // SAFETY: allocated by WTSEnumerateSessionsW above and not used again.
@@ -250,6 +346,23 @@ mod tests {
         assert_eq!(classify_session(1, true, WTSActive as i32, 0), Some(LogonState::Away), "locked");
         assert_eq!(classify_session(2, true, WTSDisconnected as i32, 1), Some(LogonState::Away), "switched away / RDP dropped");
         assert_eq!(classify_session(3, true, WTSActive as i32, -1), Some(LogonState::Away), "lock state unknown");
+    }
+
+    /// IP-994: a missing tray is reported only once the logon task has had time to start one.
+    #[test]
+    fn a_missing_tray_counts_only_after_the_logon_task_has_had_time_to_start_one() {
+        assert_eq!(judge_tray(5, true), Some(true), "a tray found is running however new the sign-in");
+        assert_eq!(judge_tray(TRAY_START_GRACE_SECS - 1, false), None, "still starting");
+        assert_eq!(judge_tray(TRAY_START_GRACE_SECS, false), Some(false));
+        assert_eq!(judge_tray(8 * 60 * 60, false), Some(false));
+    }
+
+    #[test]
+    fn only_this_agents_own_executable_is_a_tray() {
+        assert!(is_tray_image(r"c:\program files\kintsugi\kintsugi-agent.exe"));
+        assert!(!is_tray_image(r"c:\program files\kintsugi\kintsugi-agent.exe.old"), "the build a self-update displaced");
+        assert!(!is_tray_image(r"c:\tools\not-kintsugi-agent.exe"));
+        assert!(!is_tray_image(r"c:\windows\explorer.exe"));
     }
 
     #[test]

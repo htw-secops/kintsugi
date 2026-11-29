@@ -37,7 +37,8 @@ public record HostDto(
     DateTimeOffset? MaintenanceUntilUtc = null,
     string? MaintenanceReason = null,
     string? PatchCompliance = null,
-    string? PatchComplianceReason = null)
+    string? PatchComplianceReason = null,
+    bool? TrayRunning = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -65,7 +66,7 @@ public record HostDto(
         var compliance = windowsBaselines is null
             ? null
             : WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, windowsBaselines, now);
-        var standing = HostStanding.Of(failedPatchCount, agentUpdateState, host.LastSeenUtc, now, compliance);
+        var standing = HostStanding.Of(failedPatchCount, agentUpdateState, host.LastSeenUtc, now, compliance, host.TrayRunning);
 
         return new(
             host.Id,
@@ -102,6 +103,7 @@ public record HostDto(
             host.MaintenanceUntilUtc,
             host.MaintenanceReason,
             compliance?.State,
-            compliance?.Reason);
+            compliance?.Reason,
+            host.TrayRunning);
     }
 }

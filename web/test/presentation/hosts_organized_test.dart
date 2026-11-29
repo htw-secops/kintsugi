@@ -107,6 +107,7 @@ Map<String, dynamic> _json(
   int cvesFixed = 0,
   bool unstable = false,
   bool maintenance = false,
+  bool? tray,
 }) =>
     {
       'id': id,
@@ -131,6 +132,7 @@ Map<String, dynamic> _json(
       'patchedCveCount': cvesFixed,
       'unstable': unstable,
       'inMaintenance': maintenance,
+      'trayRunning': tray,
     };
 
 /// Four hosts, built so each rule has something to show:
@@ -144,7 +146,7 @@ List<HostSummary> _hosts() => [
           status: 1, seen: const Duration(minutes: 10), serial: 'A1', os: 'Windows 11 Pro', model: 'Surface Laptop 7',
           department: 'Technology', location: 'Sydney', health: 'Problem', reason: '2 failed patches',
           failed: 2, person: true, shortName: 'Alex M.', ip: '10.0.0.5', agent: '0.12.5', osUpdate: false,
-          updates: 7, cves: 5, cvesFixed: 3)),
+          updates: 7, cves: 5, cvesFixed: 3, tray: false)),
       hostFromJson(_json('b', 'bravo',
           status: 2, seen: const Duration(days: 3), serial: 'B2', os: 'Ubuntu 24.04', department: 'HR',
           location: 'Adelaide', health: 'Pending', reason: 'Agent behind')),
@@ -450,6 +452,17 @@ void main() {
       expect(find.descendant(of: row('Failed patches'), matching: find.text('2')), findsOneWidget);
       expect(find.descendant(of: row('CVEs not fixed'), matching: find.text('5')), findsOneWidget);
       expect(find.descendant(of: row('CVEs up to date'), matching: find.text('3')), findsOneWidget);
+      expect(find.descendant(of: row('Tray app'), matching: find.text('Not running for the signed-in user')), findsOneWidget);
+    });
+
+    testWidgets('a host whose agent does not report the tray shows no tray line', (tester) async {
+      await pump(tester);
+
+      await tester.tap(find.text('charlie'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Agent version'), findsOneWidget);
+      expect(find.text('Tray app'), findsNothing);
     });
   });
 

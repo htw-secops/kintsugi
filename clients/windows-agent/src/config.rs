@@ -306,6 +306,14 @@ pub fn health_state_path() -> PathBuf {
     program_data_root().join("health-reported")
 }
 
+/// The last known answer to "does the person at the console have a tray?", `running` or `missing`,
+/// written by each check-in that could tell (`service::record_tray_state`, IP-994). Read by NinjaOne's
+/// daily script, which keeps the `kintsugiAgent` field true (see `install.ps1`); its age says how
+/// recent the answer is.
+pub fn tray_status_path() -> PathBuf {
+    program_data_root().join("tray-status")
+}
+
 /// What the check-in's silent pass has already tried — see `running_apps::SilentAttempts`.
 pub fn silent_attempts_path() -> PathBuf {
     program_data_root().join("silent-attempts.json")

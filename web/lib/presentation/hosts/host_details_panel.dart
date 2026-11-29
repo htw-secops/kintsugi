@@ -250,6 +250,10 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 _Fact(label: 'OS update', child: HostOsUpdate(host: host)),
                 _Fact(label: 'IP address', value: host.ipAddress, mono: true),
                 _Fact(label: 'Agent version', value: host.agentVersion),
+                // Only when the agent said: an unknown here is a Mac, a Linux host or an older Windows agent,
+                // not a missing tray, so "Not set yet" would mislead.
+                if (host.trayRunning != null)
+                  _Fact(label: 'Tray app', value: host.trayRunning! ? 'Running' : 'Not running for the signed-in user'),
                 host.failedPatchCount > 0
                     ? _Fact(
                         label: 'Failed patches',
