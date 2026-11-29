@@ -16,14 +16,18 @@ namespace Kintsugi.Application.DeviceInvestigations;
 /// </summary>
 /// <remarks>
 /// A device gets one investigation per <see cref="Cooldown"/>, or a new one sooner if it logs a fatal hardware error
-/// it did not have before: three shutdowns a week is the threshold, and re-alerting every pass while it stays there
-/// would bury the channel. A failed AI call falls back to the rules, and a failed alert is tried again next pass, up to
+/// it did not have before, but never two within <see cref="MinimumGap"/>: three shutdowns a week is the threshold, and
+/// re-alerting every pass while it stays there would bury the channel. A failed AI call falls back to the rules, and a failed alert is tried again next pass, up to
 /// <see cref="DeviceInvestigation.MaxAlertAttempts"/> times; neither fails the pass. Anything else (the database) does,
 /// and the next pass picks up where it stopped, since every step is saved as it finishes.
 /// </remarks>
 public record RunDeviceInvestigationsCommand : IRequest<int>
 {
     public static readonly TimeSpan Cooldown = TimeSpan.FromDays(7);
+
+    /// <summary>The least time between two investigations of one device, however much worse it gets: a device logging
+    /// a fatal error at every check-in would otherwise get a log request, an AI call and a Slack post every hour.</summary>
+    public static readonly TimeSpan MinimumGap = TimeSpan.FromHours(24);
 
     /// <summary>The request expires at 24 hours and a pick-up at 30 minutes (<see cref="LogCollection"/>), so by now
     /// the log has either come or failed; this only covers a row an administrator deleted or a clock that drifted.</summary>
@@ -122,8 +126,8 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
 
             var latest = await _investigations.GetLatestForHostAsync(assessment.HostId, cancellationToken);
             if (latest is not null
-                && latest.OpenedUtc > now - RunDeviceInvestigationsCommand.Cooldown
-                && assessment.FatalErrors30d <= latest.FatalErrorsAtOpen)
+                && (latest.OpenedUtc > now - RunDeviceInvestigationsCommand.MinimumGap
+                    || (latest.OpenedUtc > now - RunDeviceInvestigationsCommand.Cooldown && assessment.FatalErrors30d <= latest.FatalErrorsAtOpen)))
             {
                 continue;
             }

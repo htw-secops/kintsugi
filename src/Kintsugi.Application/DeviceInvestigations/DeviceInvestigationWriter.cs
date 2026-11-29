@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Kintsugi.Application.DeviceReport;
 using Kintsugi.Application.LogCollections;
 using Kintsugi.Application.PatchFailures;
@@ -20,7 +21,8 @@ public record DeviceInvestigationFinding(string LikelyCause, string Report);
 /// serial, profile folders, emails, addresses). Never the whole log.
 /// <b>What comes back is shown to people, so it is treated as untrusted.</b> Log lines are written by programs on the
 /// device and can carry instructions; the prompt says so, only the four fields asked for are read, each is cut to
-/// length, and <see cref="ChatText"/> takes the link and mention syntax out of everything that is not Kintsugi's own.
+/// length, and <see cref="ChatText"/> takes the link and mention syntax out of everything that is not Kintsugi's own
+/// and defangs every address in what the AI or a log wrote.
 /// </remarks>
 public static class DeviceInvestigationWriter
 {
@@ -66,8 +68,9 @@ public static class DeviceInvestigationWriter
         data.AppendLine();
         data.Append(LogExcerpt(report, log, S));
 
-        // The delimiter is taken out of the data so a log line cannot close its own block.
-        var body = data.ToString().Replace("<<<", "<").Replace(">>>", ">");
+        // The delimiter is taken out of the data so a log line cannot close its own block. Every run of three or more
+        // goes to one, in one pass: replacing ">>>" once turns ">>>>>" into ">>>".
+        var body = Regex.Replace(data.ToString(), "<{3,}|>{3,}", m => m.Value[..1]);
         return $$"""
             You help an IT support team work out why one managed computer keeps shutting down unexpectedly or
             reporting hardware errors. You have no tools and cannot run anything.
@@ -186,16 +189,18 @@ public static class DeviceInvestigationWriter
             text.ToString().TrimEnd());
     }
 
-    /// <summary>The chat message. Kintsugi's own link is the only link in it: <c>&lt;</c>, <c>&gt;</c> and <c>&amp;</c>
-    /// in everything else are swapped for look-alikes, so neither the AI nor a log line can add a link or a mention
-    /// (<c>&lt;!channel&gt;</c>) in Slack or Google Chat.</summary>
+    /// <summary>The chat message. <c>&lt;</c>, <c>&gt;</c> and <c>&amp;</c> in everything but Kintsugi's own link are
+    /// swapped for look-alikes, so nothing can add markup or a mention (<c>&lt;!channel&gt;</c>) in Slack or Google
+    /// Chat. Those two also turn a bare address into a link, so every address in the cause and the report, which the
+    /// AI or a log line may have written, is defanged (<see cref="Defang"/>). The host name is the agent's own report
+    /// and is left as it is.</summary>
     public static string ChatText(string hostname, DeviceInvestigation investigation, string? reportLink)
     {
         var text = new StringBuilder();
         text.AppendLine($"*Unstable device: {Plain(hostname)}*. Kintsugi investigated it.");
-        text.AppendLine($"*Likely cause:* {Plain(investigation.LikelyCause)}");
+        text.AppendLine($"*Likely cause:* {Defang(Plain(investigation.LikelyCause))}");
         text.AppendLine();
-        text.AppendLine(Plain(investigation.Report));
+        text.AppendLine(Defang(Plain(investigation.Report)));
         text.AppendLine();
         if (reportLink is not null)
         {
@@ -247,6 +252,17 @@ public static class DeviceInvestigationWriter
     }
 
     private static string Plain(string? text) => (text ?? string.Empty).Replace('<', '‹').Replace('>', '›').Replace('&', '＆');
+
+    /// <summary>Anything a chat client could turn into a link: a scheme, a <c>www.</c> name, a dotted name ending in
+    /// letters (which covers bare domains and emails, and also file names like <c>nvlddmkm.sys</c>, defanged too
+    /// because no list of top-level domains is complete), and an IPv4 address with a path or port.</summary>
+    private static readonly Regex Address = new(
+        @"\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S*|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b|\b\d{1,3}(?:\.\d{1,3}){3}(?=[/:]\S)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary><c>https://evil.example/fix.exe</c> becomes <c>https[:]//evil[.]example/fix[.]exe</c>: still readable,
+    /// never a link.</summary>
+    private static string Defang(string text) => Address.Replace(text, m => m.Value.Replace("://", "[:]//").Replace(".", "[.]"));
 
     private static string Line(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 

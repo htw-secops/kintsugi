@@ -180,7 +180,7 @@ class _FormState extends State<_Form> {
                     HintText(
                       'The report is kept on the device report page and posted to the webhook with a link to '
                       'that page. A device is investigated once every 7 days at most, unless it logs a new '
-                      'fatal hardware error.',
+                      'fatal hardware error, and never more than once a day.',
                     ),
                   ],
                 ),
