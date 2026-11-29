@@ -162,8 +162,8 @@ start (which also removes the marker) proves the restart happened.
 Windows 11 build 26300 it did not relaunch a process that was killed, nor one that exited with an
 error, whether the task was started by hand or by a trigger. A trigger repeating every minute did
 relaunch a killed process within 30 seconds and never ran two copies. That test used a time trigger and
-the current user's account; the real task is a logon trigger on the `Users` group, which could not be
-registered without administrator rights, so that exact form is untested. Only `install.ps1` registers
+the current user's account; the real form, a logon trigger on the `Users` group, was confirmed on the
+HP test PC on 30 Nov 2026 (IP-993): a killed tray was back 40 seconds later. Only `install.ps1` registers
 the task, and `self_update` only runs `schtasks /End` then `/Run`, so hosts installed before the
 repetition existed (19 Nov 2026) kept a trigger with none. The service now brings the trigger up to
 date at every start (`self_update::refresh_ui_task`, which holds `install.ps1`'s two values: change
