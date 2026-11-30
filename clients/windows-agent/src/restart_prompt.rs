@@ -14,12 +14,14 @@
 //! window is a fixed card; it says when the restart will happen, and Windows' own countdown takes over when the restart
 //! starts.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::branding::Branding;
-use crate::popup::{self, Button, ButtonStyle, Callout, Card, Tone};
+use crate::popup::{self, Button, ButtonStyle, Callout, Card, Tone, NO_FOCUS};
 use crate::queue::{self, RequestKind};
 use crate::restart_policy::{Action, RestartPolicy, RestartState, Snooze};
 use crate::{config, logging, tray_menu};
@@ -175,7 +177,9 @@ pub fn final_warning_card(minutes_left: i64, can_extend: bool, extension_hours: 
         progress: None,
         note: can_extend.then(|| format!("If this is a bad time you can ask for {extension_hours} more hours, once.")),
         footer_note: None,
-        focused: buttons.len() - 1,
+        // Never "Restart now": Return on a warning nobody has read must not close their work. The extension, when
+        // it is offered, is the safe button; with none, nothing is focused.
+        focused: if can_extend { 1 } else { NO_FOCUS },
         buttons,
     }
 }
@@ -202,7 +206,8 @@ pub fn countdown_card(minutes_left: i64) -> Card {
         note: Some("This message returns if you close it. Your computer restarts when the time is up.".to_string()),
         footer_note: None,
         buttons: vec![Button { label: "Restart now".to_string(), style: ButtonStyle::Primary }],
-        focused: 0,
+        // Its one button restarts at once, so it is not the default either.
+        focused: NO_FOCUS,
     }
 }
 
@@ -223,11 +228,19 @@ pub fn presenting_now() -> bool {
     hresult >= 0 && is_presenting(state)
 }
 
-/// How long the tray waits for the service to answer a prompt request.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// How long the tray waits for the service to answer one prompt request. The service answers these on a thread of its
+/// own (`restart_watch::spawn_worker`), so a normal answer takes seconds.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many times a choice is sent before the person is told it did not get through.
+const CHOICE_ATTEMPTS: u32 = 3;
 
 /// How long a reminder stays up unanswered. The service sends it once and asks again after its own reminder period.
 const REMINDER_TIMEOUT_SECS: u64 = 10 * 60;
+
+/// Whether a card is on screen (or on its way to it) on the UI thread. The poll thread keeps polling meanwhile, so
+/// "presenting" is still reported, and keeps what it collected until the card is gone.
+static CARD_UP: AtomicBool = AtomicBool::new(false);
 
 fn now_epoch() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -245,17 +258,38 @@ fn ask(command: Command, presenting: bool) -> anyhow::Result<Reply> {
     Ok(serde_json::from_str(&result.output)?)
 }
 
-/// Sends what the person chose and tells them, on the tray icon, what it did.
-fn act(command: Command, presenting: bool) {
-    match ask(command, presenting) {
+/// Runs `attempt` up to `attempts` times, pausing between tries, and answers the first success or the last error.
+fn with_retries<T>(attempts: u32, pause: Duration, mut attempt: impl FnMut() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let mut last = None;
+    for tried in 0..attempts.max(1) {
+        if tried > 0 {
+            std::thread::sleep(pause);
+        }
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.expect("at least one attempt ran"))
+}
+
+/// What the person is told when a choice could not be delivered.
+const NOT_DELIVERED: &str = "Your choice could not be sent. The restart will still happen on time; to restart now, use the Start menu.";
+
+/// Sends what the person chose, retrying, and tells them on the tray icon what it did, or that it did not get through.
+fn act(command: Command) {
+    match with_retries(CHOICE_ATTEMPTS, Duration::from_secs(2), || ask(command, presenting_now())) {
         Ok(Reply { message: Some(message), .. }) => tray_menu::notify("Restart needed", &message),
         Ok(_) => {}
-        Err(err) => logging::warn(&format!("could not send the restart choice to the service: {err:#}")),
+        Err(err) => {
+            logging::warn(&format!("could not send the restart choice to the service: {err:#}"));
+            tray_menu::notify("Restart needed", NOT_DELIVERED);
+        }
     }
 }
 
 /// Shows what the service asked for, and sends what the person chose. A countdown that is closed comes straight back.
-fn show(view: PromptView, presenting: bool) -> anyhow::Result<()> {
+fn show(view: PromptView) -> anyhow::Result<()> {
     let branding = Branding::current();
     match view {
         PromptView::None => {}
@@ -263,7 +297,7 @@ fn show(view: PromptView, presenting: bool) -> anyhow::Result<()> {
             let snoozes: Vec<Snooze> = snoozes.iter().filter_map(|word| Snooze::parse(word)).collect();
             logging::info("showing the restart reminder");
             if let Some(command) = popup::run_modal(notify_card(&snoozes), REMINDER_TIMEOUT_SECS, &branding)?.and_then(|index| notify_choice(index, &snoozes)) {
-                act(command, presenting);
+                act(command);
             }
         }
         PromptView::FinalWarning { restart_at, can_extend } => {
@@ -274,7 +308,7 @@ fn show(view: PromptView, presenting: bool) -> anyhow::Result<()> {
             logging::info("showing the final restart warning");
             let card = final_warning_card(minutes_until(restart_at, now), can_extend, RestartPolicy::default().busy_extension_hours);
             if let Some(index) = popup::run_modal(card, (restart_at - now) as u64, &branding)? {
-                act(final_warning_choice(index), presenting);
+                act(final_warning_choice(index));
             }
         }
         PromptView::Countdown { restart_at } => {
@@ -282,7 +316,7 @@ fn show(view: PromptView, presenting: bool) -> anyhow::Result<()> {
             while now_epoch() < restart_at {
                 let now = now_epoch();
                 if popup::run_modal(countdown_card(minutes_until(restart_at, now)), (restart_at - now) as u64, &branding)?.is_some() {
-                    act(Command::RestartNow, presenting);
+                    act(Command::RestartNow);
                     break;
                 }
             }
@@ -291,23 +325,62 @@ fn show(view: PromptView, presenting: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One poll, and the screen it calls for.
-fn one_pass() -> anyhow::Result<()> {
-    let presenting = presenting_now();
-    let reply = ask(Command::Poll, presenting)?;
-    show(reply.view, presenting)
+/// Decides what to show now, from what the service just sent and what is still being held from before. The reminder
+/// and the final warning are held while the person is presenting or has a full-screen app, and shown when that ends;
+/// the countdown is the last word and is never held. A held warning or countdown whose time has passed is dropped.
+fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, presenting: bool, now: i64) -> Option<PromptView> {
+    match incoming {
+        PromptView::None => {}
+        // A countdown is not replaced by anything softer.
+        other if !matches!(held, Some(PromptView::Countdown { .. })) => *held = Some(other),
+        _ => {}
+    }
+    if matches!(held, Some(PromptView::FinalWarning { restart_at, .. } | PromptView::Countdown { restart_at }) if *restart_at <= now) {
+        *held = None;
+    }
+    match held {
+        Some(PromptView::Countdown { .. }) => held.take(),
+        Some(_) if !presenting => held.take(),
+        _ => None,
+    }
 }
 
-/// Starts the tray's poller. It runs on a thread of its own because a prompt stands on screen until it is answered, and
-/// it owns the popup windows, so it asks for per-thread DPI awareness like every other thread that does. Does nothing
-/// visible unless the service has the prompts switched on.
+/// One poll. Runs on the poll thread, which never shows a card: it hands one to the UI thread and goes on polling, so
+/// "presenting" is reported while a card is up.
+fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Result<()> {
+    let presenting = presenting_now();
+    let reply = ask(Command::Poll, presenting)?;
+    if let Some(view) = next_to_show(held, reply.view, presenting, now_epoch()) {
+        if CARD_UP.swap(true, Ordering::SeqCst) {
+            // A card is up already: keep this one for when it is gone.
+            *held = Some(view);
+        } else if to_ui.send(view).is_err() {
+            CARD_UP.store(false, Ordering::SeqCst);
+        }
+    }
+    Ok(())
+}
+
+/// Starts the tray's two threads: one that polls the service every [`POLL_INTERVAL`], and one that owns the popup
+/// windows (a prompt stands on screen until it is answered, and per-thread DPI awareness is set on the thread that
+/// creates windows like every other). Does nothing visible unless the service has the prompts switched on.
 pub fn spawn_ui() {
-    std::thread::spawn(|| {
+    let (to_ui, from_poll) = std::sync::mpsc::channel::<PromptView>();
+    std::thread::spawn(move || {
         popup::enable_dpi_awareness();
+        for view in from_poll {
+            if let Err(err) = show(view) {
+                logging::warn(&format!("could not show the restart prompt: {err:#}"));
+            }
+            CARD_UP.store(false, Ordering::SeqCst);
+        }
+    });
+    std::thread::spawn(move || {
+        let mut held = None;
         let mut failing = false;
         loop {
             std::thread::sleep(POLL_INTERVAL);
-            match one_pass() {
+            match poll(&mut held, &to_ui) {
                 Ok(()) => failing = false,
                 // Once per outage: a stopped service would otherwise fill the log every 30 seconds.
                 Err(err) if !failing => {
@@ -438,5 +511,60 @@ mod tests {
         // QUNS_NOT_PRESENT 1, BUSY 2, RUNNING_D3D_FULL_SCREEN 3, PRESENTATION_MODE 4, ACCEPTS_NOTIFICATIONS 5, QUIET_TIME 6, APP 7.
         assert_eq!((1..=7).filter(|state| is_presenting(*state)).collect::<Vec<_>>(), vec![2, 3, 4]);
         assert!(!is_presenting(0));
+    }
+
+    #[test]
+    fn the_final_warning_and_the_countdown_never_focus_a_restart_button() {
+        let busy = final_warning_card(30, true, 24);
+        assert_eq!(busy.buttons[busy.focused].label, "I'm busy: 24 hours");
+        for card in [final_warning_card(5, false, 24), countdown_card(5)] {
+            assert!(card.buttons.get(card.focused).is_none(), "nothing is focused, so Return presses nothing");
+        }
+    }
+
+    #[test]
+    fn a_choice_is_retried_and_the_last_error_comes_back_when_none_gets_through() {
+        let mut calls = 0;
+        let ok = with_retries(3, Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 { anyhow::bail!("busy") } else { Ok(calls) }
+        });
+        assert_eq!(ok.unwrap(), 3);
+
+        let mut calls = 0;
+        let failed: anyhow::Result<()> = with_retries(3, Duration::ZERO, || {
+            calls += 1;
+            anyhow::bail!("down {calls}")
+        });
+        assert_eq!(calls, 3);
+        assert_eq!(failed.unwrap_err().to_string(), "down 3");
+    }
+
+    #[test]
+    fn a_reminder_and_a_final_warning_are_held_while_presenting_and_shown_when_it_ends() {
+        let reminder = PromptView::Notify { snoozes: vec!["1h".into()] };
+        let warning = PromptView::FinalWarning { restart_at: 10_000, can_extend: true };
+        let mut held = None;
+
+        assert_eq!(next_to_show(&mut held, reminder.clone(), true, 100), None);
+        assert_eq!(next_to_show(&mut held, PromptView::None, true, 160), None, "still presenting");
+        assert_eq!(next_to_show(&mut held, PromptView::None, false, 200), Some(reminder));
+        assert_eq!(next_to_show(&mut held, PromptView::None, false, 230), None, "shown once");
+
+        assert_eq!(next_to_show(&mut held, warning.clone(), true, 300), None);
+        assert_eq!(next_to_show(&mut held, PromptView::None, false, 330), Some(warning));
+    }
+
+    #[test]
+    fn the_countdown_is_never_held_and_a_stale_warning_is_dropped() {
+        let countdown = PromptView::Countdown { restart_at: 5_000 };
+        let mut held = Some(PromptView::FinalWarning { restart_at: 1_000, can_extend: false });
+
+        assert_eq!(next_to_show(&mut held, PromptView::None, true, 1_001), None, "the warning's time has passed");
+        assert_eq!(next_to_show(&mut held, countdown.clone(), true, 4_000), Some(countdown));
+
+        let mut held = Some(PromptView::Countdown { restart_at: 5_000 });
+        let softer = PromptView::Notify { snoozes: vec![] };
+        assert_eq!(next_to_show(&mut held, softer, true, 4_000), Some(PromptView::Countdown { restart_at: 5_000 }), "nothing replaces a countdown");
     }
 }
