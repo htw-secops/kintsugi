@@ -406,10 +406,22 @@ collected once, the final warning at most every five minutes, the countdown ever
 instruction**: it is honoured only while a cycle is open, a snooze never reaches past the final warning, the extension
 is once per cycle and logged, and **Restart now goes through `queue::restart_decision`** (Windows' own countdown, and a
 locked or disconnected session on a shared machine defers it). `agent.exe --preview-popups` shows the three cards on
-any Windows PC. Still to do: the engine's own restarts (quiet and forced, which need their own authority because
-`queue::restart_decision` only restarts within ten minutes of an install the service ran, and defers for a locked
-session, which a quiet-hours restart has to override), the fallback notification for a host whose tray is not running,
-the server's policy values, and the report.
+any Windows PC.
+
+**The policy restarts the host itself only when `restart-enforcement-enabled` exists in the state directory** (a second
+switch, same rules as the first; deleting it is the kill switch, checked again right before every restart). A quiet
+restart (idle, quiet hours, no call) and the forced restart at the deadline go through `os_update::restart`
+(`shutdown.exe /r /t 60`, so Windows shows its own last minute) on the policy's own authority, **not** through
+`queue::restart_decision`: that one only restarts within ten minutes of an install the service ran and defers for a
+locked or disconnected session, which is the quiet restart's whole case, and the deadline is three days of warnings old.
+What stands in the way instead: **a forced restart needs the prompts on** (nobody was warned otherwise); **a restart is
+never ordered before the person has had a whole countdown**, so a laptop that slept past its deadline wakes to a fresh
+five minutes (`Saved::warned_since`) and not to an instant restart; an order is not repeated for ten minutes while
+Windows counts down; and the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
+host whose tray is not running gets the same reminder and warnings as a plain `msg.exe * /TIME:300` message from System32
+(Pro, Enterprise and Education only, no buttons; a toast would need the person's own session), at most one every five
+minutes. Still to do: the server's policy values (exclusion by Department and Location, the switches, the numbers) and
+the report to the server.
 
 ## Patch now with nobody logged on
 

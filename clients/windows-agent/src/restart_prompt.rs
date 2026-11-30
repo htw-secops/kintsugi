@@ -120,7 +120,7 @@ pub fn minutes_until(restart_at: i64, now: i64) -> i64 {
     ((restart_at - now + 59) / 60).max(1)
 }
 
-fn minutes_phrase(minutes: i64) -> String {
+pub fn minutes_phrase(minutes: i64) -> String {
     format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
 }
 
