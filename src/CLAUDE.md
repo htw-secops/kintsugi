@@ -1618,6 +1618,17 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
 
+## The Horizon compliance feed
+
+`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per device for the Horizon board
+report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
+snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
+verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
+not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
+for "no restart needed" and for an agent that does not report it (the Windows agent does not yet), because the server keeps no
+difference. **It is not callable by a script**: it needs an administrator's session, and there is deliberately no machine-to-machine
+token (see the Autonomy page). Giving Horizon its own credential is a separate decision about a new secret, not something to add here.
+
 ## A host that needs a restart
 
 `Host.RestartRequiredSinceUtc` and `RestartRequiredBecause` record that a host has installed updates
