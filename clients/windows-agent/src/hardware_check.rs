@@ -69,10 +69,12 @@ const MIN_DEVICE_UPDATE_CHARGE: u8 = 50;
 /// and a graphics driver can be hundreds.
 pub const DEVICE_UPDATES_INSTALL_BUDGET: Duration = Duration::from_secs(30 * 60);
 
-/// What the tray shows when the memory test has been scheduled.
+/// What the tray shows when the memory test has been scheduled. It warns of the power-off because the HP
+/// ProBook 4 G1i switched itself off at the end of both tests, the agent's and `mdsched.exe`'s (see
+/// "Hardware checks and fixes" in this agent's CLAUDE.md).
 pub const NOTICE_TITLE: &str = "Memory check at your next restart";
-pub const NOTICE_TEXT: &str =
-    "Windows will check this computer's memory the next time it restarts. It takes about 15 minutes, then Windows starts as usual.";
+pub const NOTICE_TEXT: &str = "Windows will check this computer's memory the next time it restarts, which takes about 15 minutes. \
+     When it finishes, the computer may switch itself off: press the power button to start it again.";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +170,8 @@ pub struct Disk {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryTest {
-    /// Set while a test this agent scheduled is still waiting for a restart.
+    /// Set while a test this agent scheduled is waiting for a restart, and kept after it while no result
+    /// newer than it exists: then `lastRunUtc` is absent or older than this, which is "scheduled, no result".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduled_utc: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -611,9 +614,10 @@ fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware 
 
     let state = machine.memory_test_state();
     let now = machine.now();
-    let pending = state.pending(now, pass.boot_epoch, pass.last_memory_result.map(|(at, _)| at));
+    let last_result = pass.last_memory_result.map(|(at, _)| at);
+    let scheduled = state.pending(now, pass.boot_epoch, last_result) || state.unfinished(pass.boot_epoch, last_result);
     let memory_test = MemoryTest {
-        scheduled_utc: pending.then(|| state.scheduled_at.and_then(format_utc)).flatten(),
+        scheduled_utc: scheduled.then(|| state.scheduled_at.and_then(format_utc)).flatten(),
         last_run_utc: pass.last_memory_result.and_then(|(at, _)| format_utc(at)),
         passed: pass.last_memory_result.and_then(|(_, passed)| passed),
     };
@@ -636,14 +640,23 @@ fn memory_test(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
         return skipped(MEMORY_TEST, &format!("Windows Memory Diagnostic already ran on {}.", day(at)));
     }
     let mut state = machine.memory_test_state();
-    if state.pending(now, pass.boot_epoch, pass.last_memory_result.map(|(at, _)| at)) {
+    let last_result = pass.last_memory_result.map(|(at, _)| at);
+    if state.pending(now, pass.boot_epoch, last_result) {
         return skipped(MEMORY_TEST, &format!("A memory test is already scheduled (since {}).", day(state.scheduled_at.unwrap_or(now))));
+    }
+    if state.unfinished(pass.boot_epoch, last_result) {
+        let at = day(state.scheduled_at.unwrap_or(now));
+        return skipped(MEMORY_TEST, &format!("The last memory test ({at}) left no result after the restart, so Kintsugi will not schedule another."));
     }
     match machine.schedule_memory_test() {
         Ok(()) => {
             state = MemoryTestState { scheduled_at: Some(now), notified: false };
             machine.save_memory_test_state(&state);
-            result(MEMORY_TEST, "done", "Windows Memory Diagnostic will run at the next restart (one pass, about 15 minutes).")
+            result(
+                MEMORY_TEST,
+                "done",
+                "Windows Memory Diagnostic will run at the next restart (one pass, about 15 minutes). Some computers switch off when it ends.",
+            )
         }
         Err(err) => result(MEMORY_TEST, "failed", &format!("Could not schedule the memory test: {err:#}")),
     }
@@ -706,6 +719,13 @@ impl MemoryTestState {
         self.scheduled_at.is_some_and(|at| {
             now - at < SCHEDULE_VALID_SECS && boot_epoch.is_none_or(|boot| boot < at) && last_result.is_none_or(|result| result < at)
         })
+    }
+
+    /// Whether the scheduled test has had its restart and left no result. On the HP ProBook 4 G1i, both
+    /// this agent's test and `mdsched.exe`'s switched the machine off with nothing logged, so another test
+    /// would only switch it off again: the state is kept for good, and only a newer result clears it.
+    fn unfinished(&self, boot_epoch: Option<i64>, last_result: Option<i64>) -> bool {
+        self.scheduled_at.is_some_and(|at| boot_epoch.is_some_and(|boot| boot > at) && last_result.is_none_or(|result| result < at))
     }
 
     fn load(path: &Path) -> Self {
@@ -1142,14 +1162,54 @@ mod tests {
     }
 
     #[test]
-    fn a_scheduled_test_the_machine_restarted_past_or_that_has_a_result_can_be_scheduled_again() {
+    fn a_scheduled_test_is_pending_until_a_restart_and_unfinished_after_one_with_no_result() {
         let state = MemoryTestState { scheduled_at: Some(NOW - 2 * DAY), notified: true };
 
         assert!(state.pending(NOW, Some(NOW - 3 * DAY), None), "no restart since it was scheduled");
-        assert!(!state.pending(NOW, Some(NOW - DAY), None), "restarted since: it ran or was lost");
+        assert!(!state.pending(NOW, Some(NOW - DAY), None), "restarted since");
         assert!(!state.pending(NOW, None, Some(NOW - DAY)), "a result since");
         assert!(!MemoryTestState { scheduled_at: Some(NOW - 15 * DAY), notified: false }.pending(NOW, None, None), "too old");
         assert!(!MemoryTestState::default().pending(NOW, None, None));
+
+        assert!(state.unfinished(Some(NOW - DAY), None), "restarted since, and no result");
+        assert!(state.unfinished(Some(NOW - DAY), Some(NOW - 60 * DAY)), "the only result is older than the schedule");
+        assert!(!state.unfinished(Some(NOW - DAY), Some(NOW - DAY + 900)), "the test left a result");
+        assert!(!state.unfinished(Some(NOW - 3 * DAY), None), "not restarted yet: that is pending");
+        assert!(!state.unfinished(None, None), "a boot time that could not be read says nothing");
+        assert!(MemoryTestState { scheduled_at: Some(NOW - 90 * DAY), notified: true }.unfinished(Some(NOW - DAY), None), "for good");
+        assert!(!MemoryTestState::default().unfinished(Some(NOW - DAY), None));
+    }
+
+    /// The HP ProBook 4 G1i on 30 Nov 2026: the test switched it off and Windows logged no result.
+    #[test]
+    fn a_test_that_left_no_result_is_not_scheduled_again_and_stays_in_the_report() {
+        let scheduled_at = NOW - 2 * DAY;
+        let machine = Fake { state: RefCell::new(MemoryTestState { scheduled_at: Some(scheduled_at), notified: true }), ..Fake::default() };
+
+        let hardware = run(pass_with_updates(false), &actions(&[MEMORY_TEST]), &machine);
+
+        assert_eq!(hardware.actions[0].outcome, "skipped");
+        let detail = hardware.actions[0].detail.clone().unwrap();
+        assert!(detail.contains(&day(scheduled_at)) && detail.contains("left no result"), "{detail}");
+        assert_eq!(*machine.scheduled.borrow(), 0);
+        assert_eq!(machine.state.borrow().scheduled_at, Some(scheduled_at), "the state is kept across the restart");
+        let memory_test = hardware.memory_test.unwrap();
+        assert_eq!(memory_test, MemoryTest { scheduled_utc: format_utc(scheduled_at), last_run_utc: None, passed: None });
+        let json = serde_json::to_value(&memory_test).unwrap();
+        assert_eq!(json, serde_json::json!({ "scheduledUtc": format_utc(scheduled_at).unwrap() }), "the same shape as before");
+    }
+
+    #[test]
+    fn a_test_that_left_a_result_reports_the_result_and_not_the_schedule() {
+        let machine = Fake { state: RefCell::new(MemoryTestState { scheduled_at: Some(NOW - 2 * DAY), notified: true }), ..Fake::default() };
+        let mut pass = pass_with_updates(false);
+        pass.last_memory_result = Some((NOW - DAY + 900, Some(true)));
+
+        let hardware = run(pass, &actions(&[MEMORY_TEST]), &machine);
+
+        assert!(hardware.actions[0].detail.as_deref().unwrap().contains("already ran"));
+        let at = format_utc(NOW - DAY + 900);
+        assert_eq!(hardware.memory_test, Some(MemoryTest { scheduled_utc: None, last_run_utc: at, passed: Some(true) }));
     }
 
     #[test]
@@ -1293,6 +1353,7 @@ mod tests {
     #[test]
     fn the_notice_says_when_and_how_long() {
         assert!(NOTICE_TEXT.contains("next time it restarts") && NOTICE_TEXT.contains("15 minutes"));
+        assert!(NOTICE_TEXT.contains("switch itself off") && NOTICE_TEXT.contains("power button"), "the HP ProBook 4 G1i did");
         // A balloon's title holds 63 characters and its text 255.
         assert!(NOTICE_TITLE.chars().count() < 64 && NOTICE_TEXT.chars().count() < 256);
     }

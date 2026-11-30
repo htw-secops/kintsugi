@@ -625,13 +625,45 @@ itself; a newer BIOS Windows Update does not offer is reported, never installed.
 **The memory test is a one-shot boot entry.** `bcdedit /set {memdiag} passcount 1` (one pass, about 15
 minutes; a failure there is logged and the test runs Windows' default two) then
 `bcdedit /bootsequence {memdiag}`, the same as `mdsched.exe`'s "check at next restart": the next boot
-runs memtest and the one after is Windows. It is skipped on a server, when a result is under 30 days
-old, or while one is pending (`memory-test.json` in the state directory: scheduled, with no restart and
-no result since, and under 14 days old; past that it may be scheduled again). The person is told once,
-by a balloon: `restart_watch::answer` puts `hardware_check::take_notice` on the tray's 30-second
-`RestartPrompt` poll whether or not the restart prompts are on, and the tray shows it with
-`tray_menu::notify`. A host with no tray running is told when one next polls, unless it has restarted
-by then. The result is read back by `health.rs` (above). Not run on the HP: it needs a restart.
+runs memtest and the one after is Windows. It is skipped:
+- on a server;
+- when a result is under 30 days old;
+- while one is pending: `memory-test.json` in the state directory says it was scheduled, with no restart
+  and no result since, under 14 days ago (past that it may be scheduled again);
+- for good after a test that left no result. See below.
+
+The person is told once, by a balloon: `restart_watch::answer` puts `hardware_check::take_notice` on the
+tray's 30-second `RestartPrompt` poll whether or not the restart prompts are on, and the tray shows it
+with `tray_menu::notify`. A host with no tray running is told when one next polls, unless it has
+restarted by then. The result is read back by `health.rs` (above).
+
+**On the HP ProBook 4 G1i the test switches the machine off and leaves no result, so the action is
+opt-in.** The server's "Schedule a memory test" switch is off by default (#171). This was tested on the
+HP twice, 30 Nov and 1 Dec 2026, BIOS 01.05.04, 32 GB:
+- once scheduled by this agent;
+- once by Shane running `mdsched.exe` himself, "Restart now and check for problems".
+
+Both times the same thing happened:
+- Windows restarted cleanly (1074, 109 Reboot, 13).
+- Boot manager used up the one-shot.
+- The HP was then **off** until someone pressed the power button: 12 hours the first time, at most 16
+  minutes after the restart the second.
+- No MemoryDiagnostics-Results event of any id was logged, even after sign-in.
+- There was no WHEA record, so neither power-off was a SoC crash.
+- It was on AC, and BitLocker unlocked by TPM, with the expected 24641s after a cold boot.
+
+Windows logs nothing from the memtest phase, and the measured-boot log is saved only for boots that reach
+Windows, so whether the pass finished can't be told. Three things follow in `hardware_check.rs`:
+- **No second test.** A test whose restart has happened with no newer result is *unfinished*
+  (`MemoryTestState::unfinished`), and `memory-test` is then skipped for good with "The last memory test
+  (<date>) left no result after the restart". Only a newer result clears it. On a test PC, delete
+  `memory-test.json` to try again.
+- **The report keeps saying so.** After the restart, `memoryTest` is still `{ scheduledUtc }`, with
+  `lastRunUtc` absent or older than it. Within this shape the server can't tell "waiting for the restart"
+  from "restarted, no result".
+- **The balloon warns of the power-off:** "the computer may switch itself off: press the power button".
+
+It stays available to try on Dell and Lenovo.
 
 **Running the actions by hand on a test PC.** `hardware_check::real_windows::the_requested_actions_run_as_log_collection_runs_them`
 is ignored, and with `KINTSUGI_HARDWARE_ACTIONS=memory-test,device-updates` it runs the actions for real
