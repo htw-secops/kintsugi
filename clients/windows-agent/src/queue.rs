@@ -86,8 +86,11 @@ pub enum RequestKind {
 pub const REBOOT_REQUIRED_OUTPUT: &str = "installed pending Windows updates; a restart is required to finish";
 
 /// Whether the service said the Windows updates it installed need a restart.
+///
+/// Also true for a *failed* install whose output says a restart is needed: one update failed and another installed and
+/// asked for one. The failure is reported as such; the restart is not lost with it.
 pub fn reboot_required(result: &RequestResult) -> bool {
-    result.output == REBOOT_REQUIRED_OUTPUT
+    result.output == REBOOT_REQUIRED_OUTPUT || (!result.success && result.output.contains(crate::os_update::REBOOT_REQUIRED_MARKER))
 }
 
 /// The longest restart notice the service will start, in seconds.
@@ -485,7 +488,13 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler,
                     forced: Vec::new(),
                 }
             }
-            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+            Err(err) => {
+                // An update that installed and wants a restart still gets one, though another in the batch failed.
+                if crate::os_update::failure_needs_restart(&err) {
+                    restart.grant(Instant::now());
+                }
+                RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() }
+            }
         },
         // The body is deliberately not read — see `RequestKind::Restart`.
         RequestKind::Restart => {
@@ -552,6 +561,7 @@ mod tests {
         check_ins: usize,
         forced_collections: usize,
         fail_patches: bool,
+        install_error: Option<String>,
         restarts: Vec<u64>,
         reboot_required: bool,
         sessions: Vec<crate::presence::LogonState>,
@@ -576,6 +586,9 @@ mod tests {
 
         fn install_os_updates(&mut self) -> Result<crate::os_update::InstallOutcome> {
             self.os_updates_installed += 1;
+            if let Some(message) = &self.install_error {
+                anyhow::bail!("{message}");
+            }
             Ok(crate::os_update::InstallOutcome { reboot_required: self.reboot_required })
         }
 
@@ -761,6 +774,27 @@ mod tests {
         let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&request)).unwrap()).unwrap();
         assert!(result.success);
         assert!(!restart_deferred(&result));
+    }
+
+    /// One update in the batch failed and another installed and wants a restart: the install is still reported as failed,
+    /// and the restart that follows is still allowed.
+    #[test]
+    fn a_failed_install_that_also_needs_a_restart_is_a_failure_and_still_allows_the_restart() {
+        use crate::presence::LogonState;
+        let dir = scratch_dir("restart-after-failure");
+        let message = "the Windows Update install exited with exit code: 1: install result code 4, 0x80070005: B\r\na reboot is required to finish\r\nfailed 1 of 2 update(s)";
+        let mut handler = RecordingHandler { install_error: Some(message.to_string()), sessions: vec![LogonState::AtTheDesk], ..Default::default() };
+        let mut authorisation = RestartAuthorisation::default();
+
+        let install = write_request(&dir, RequestKind::OsUpdate, "").unwrap();
+        process_queue(&dir, &mut handler, &mut authorisation);
+        let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&install)).unwrap()).unwrap();
+        assert!(!result.success, "the failure is still a failure");
+        assert!(reboot_required(&result), "and the tray still hears that a restart is needed");
+
+        write_request(&dir, RequestKind::Restart, "").unwrap();
+        process_queue(&dir, &mut handler, &mut authorisation);
+        assert_eq!(handler.restarts, vec![RESTART_DELAY_ATTENDED]);
     }
 
     /// Finding: the queue is writable by every local user, so a planted request must not restart

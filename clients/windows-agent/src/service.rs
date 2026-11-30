@@ -572,6 +572,12 @@ impl Agent {
         // Reports either outcome to the server itself.
         let outcome = match RequestHandler::install_os_updates(self) {
             Ok(outcome) => outcome,
+            // One update failed and another installed and asked for a restart: the failure is already reported, and
+            // the restart is still due.
+            Err(err) if os_update::failure_needs_restart(&err) => {
+                logging::error(&format!("some Windows updates failed for a forced run, and one that installed needs a restart: {err:#}"));
+                os_update::InstallOutcome { reboot_required: true }
+            }
             Err(err) => {
                 logging::error(&format!("could not install Windows updates for a forced run: {err:#}"));
                 return;
