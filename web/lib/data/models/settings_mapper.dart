@@ -196,8 +196,8 @@ DeviceInvestigationSettings deviceInvestigationSettingsFromJson(Map<String, dyna
       enabled: json['enabled'] as bool? ?? false,
       hasSlackWebhook: json['hasSlackWebhook'] as bool? ?? false,
       consoleBaseUrl: json['consoleBaseUrl'] as String?,
-      // A server older than the fixes sends neither, and has none: read as on, which is what it will default to.
-      scheduleMemoryTest: json['scheduleMemoryTest'] as bool? ?? true,
+      // A server older than the fixes sends neither, and has none: read each as what it will default to.
+      scheduleMemoryTest: json['scheduleMemoryTest'] as bool? ?? false,
       installDeviceUpdates: json['installDeviceUpdates'] as bool? ?? true,
     );
 

@@ -43,7 +43,7 @@ class _FormState extends State<_Form> {
   final _webhook = TextEditingController();
   final _consoleBaseUrl = TextEditingController();
   bool _enabled = false;
-  bool _scheduleMemoryTest = true;
+  bool _scheduleMemoryTest = false;
   bool _installDeviceUpdates = true;
 
   @override
@@ -130,7 +130,8 @@ class _FormState extends State<_Form> {
                     ),
                     const HintText(
                       'The agent tells the person before a memory test (about 15 minutes, at their next restart). '
-                      'Updates, a BIOS update included, are only what Windows Update itself offers the PC, never '
+                      'Off by default: on an HP ProBook the test switched the PC off and recorded no result, so '
+                      'the person had to turn it back on. Updates, a BIOS update included, are only what Windows Update itself offers the PC, never '
                       "a maker's tool, and take effect at the next restart. Kintsugi never restarts the PC for "
                       'either. Needs Windows agent 0.41.0 or later.',
                     ),

@@ -35,7 +35,7 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
       'slackWebhookUrl': slackWebhookUrl,
       'consoleBaseUrl': consoleBaseUrl,
       'clearSlackWebhook': clearSlackWebhook,
-      if (!scheduleMemoryTest) 'scheduleMemoryTest': false,
+      if (scheduleMemoryTest) 'scheduleMemoryTest': true,
       if (!installDeviceUpdates) 'installDeviceUpdates': false,
     });
     if (saveError != null) throw saveError!;
@@ -104,16 +104,17 @@ void main() {
     expect(tester.widget<SecondaryButton>(sendTest).onPressed, isNotNull);
   });
 
-  testWidgets('both fixes are on by default, and each can be switched off', (tester) async {
+  testWidgets('updates are on by default, and the memory test is off until switched on', (tester) async {
     await pump(tester, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: false, consoleBaseUrl: null));
 
+    expect(find.textContaining('the test switched the PC off'), findsOneWidget, reason: 'says why it is off');
     await tester.tap(find.text('Schedule a memory test for the next restart'));
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
-    expect(repo.saves.single['scheduleMemoryTest'], isFalse);
+    expect(repo.saves.single['scheduleMemoryTest'], isTrue);
     expect(repo.saves.single.containsKey('installDeviceUpdates'), isFalse, reason: 'still on');
-    expect(repo.stored.scheduleMemoryTest, isFalse);
+    expect(repo.stored.scheduleMemoryTest, isTrue);
     expect(find.textContaining('never restarts the PC'), findsOneWidget);
   });
 

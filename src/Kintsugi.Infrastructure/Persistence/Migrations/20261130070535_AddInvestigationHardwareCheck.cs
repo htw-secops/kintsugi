@@ -35,8 +35,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 maxLength: 40000,
                 nullable: true);
 
-            // True, by hand: the row an administrator already saved gets the fixes switched on, as a new row does
-            // (DeviceInvestigationSettings). The model deliberately has no default, so EF never leaves a false out of an INSERT.
+            // InstallDeviceUpdates true, by hand: the row an administrator already saved gets the updates switched on, as a new
+            // row does; ScheduleMemoryTest stays false, as a new row's does (DeviceInvestigationSettings says why). The model
+            // deliberately has no default, so EF never leaves a false out of an INSERT.
             migrationBuilder.AddColumn<bool>(
                 name: "InstallDeviceUpdates",
                 schema: "patching",
@@ -51,7 +52,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 table: "device_investigation_settings",
                 type: "boolean",
                 nullable: false,
-                defaultValue: true);
+                defaultValue: false);
         }
 
         /// <inheritdoc />

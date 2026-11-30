@@ -6,7 +6,7 @@ using Kintsugi.Domain.Entities;
 namespace Kintsugi.Application.DeviceInvestigations;
 
 /// <summary>The webhook is never returned: <see cref="HasSlackWebhook"/> stands in for it, as every secret in settings does.</summary>
-public record DeviceInvestigationSettingsDto(bool Enabled, bool HasSlackWebhook, string? ConsoleBaseUrl, bool ScheduleMemoryTest = true, bool InstallDeviceUpdates = true);
+public record DeviceInvestigationSettingsDto(bool Enabled, bool HasSlackWebhook, string? ConsoleBaseUrl, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true);
 
 /// <param name="Status">"WaitingForLog" or "Reported".</param>
 public record DeviceInvestigationDto(
@@ -29,9 +29,9 @@ public record DeviceInvestigationDto(
 public record GetDeviceInvestigationSettingsQuery : IRequest<DeviceInvestigationSettingsDto>;
 
 /// <param name="SlackWebhookUrl">Blank keeps the stored one.</param>
-/// <param name="ScheduleMemoryTest">Absent from an older client's body, which then means on (the default), never off.</param>
+/// <param name="ScheduleMemoryTest">Absent from an older client's body, which then means off (the default).</param>
 public record UpdateDeviceInvestigationSettingsCommand(
-    bool Enabled, string? SlackWebhookUrl, string? ConsoleBaseUrl, bool ClearSlackWebhook, bool ScheduleMemoryTest = true, bool InstallDeviceUpdates = true)
+    bool Enabled, string? SlackWebhookUrl, string? ConsoleBaseUrl, bool ClearSlackWebhook, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true)
     : IRequest<DeviceInvestigationSettingsDto>;
 
 /// <summary>Posts a test message to the stored webhook, so it is known to work before a device needs it.</summary>
@@ -90,5 +90,5 @@ public class DeviceInvestigationSettingsHandlers :
     }
 
     private static DeviceInvestigationSettingsDto ToDto(DeviceInvestigationSettings? s) =>
-        new(s?.Enabled ?? false, s?.SlackWebhookUrl is not null, s?.ConsoleBaseUrl, s?.ScheduleMemoryTest ?? true, s?.InstallDeviceUpdates ?? true);
+        new(s?.Enabled ?? false, s?.SlackWebhookUrl is not null, s?.ConsoleBaseUrl, s?.ScheduleMemoryTest ?? false, s?.InstallDeviceUpdates ?? true);
 }

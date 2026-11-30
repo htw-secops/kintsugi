@@ -240,13 +240,17 @@ public class DeviceHardwareCheckTests
     }
 
     [Fact]
-    public void TheFixesAreOnByDefaultAndCanBeTurnedOff()
+    public void UpdatesAreOnByDefaultAndTheMemoryTestIsOptIn()
     {
+        // The memory test switched the HP test laptop off with no result, so it is never on unless an administrator asks.
         var settings = DeviceInvestigationSettings.Create(true, null, null);
+        Assert.Equal(["device-updates"], settings.Fixes);
+
+        settings.Update(true, null, null, false, scheduleMemoryTest: true, installDeviceUpdates: true);
         Assert.Equal(["memory-test", "device-updates"], settings.Fixes);
 
-        settings.Update(true, null, null, false, scheduleMemoryTest: false, installDeviceUpdates: true);
-        Assert.Equal(["device-updates"], settings.Fixes);
+        settings.Update(true, null, null, false, scheduleMemoryTest: false, installDeviceUpdates: false);
+        Assert.Empty(settings.Fixes);
     }
 
     private static byte[] Gzip(string json)

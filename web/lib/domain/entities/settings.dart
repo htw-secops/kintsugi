@@ -519,7 +519,7 @@ class DeviceInvestigationSettings extends Equatable {
     required this.enabled,
     required this.hasSlackWebhook,
     required this.consoleBaseUrl,
-    this.scheduleMemoryTest = true,
+    this.scheduleMemoryTest = false,
     this.installDeviceUpdates = true,
   });
 

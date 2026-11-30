@@ -1547,9 +1547,16 @@ schedules anything, and one already waiting is reused without them.
   person told through the tray) and `device-updates` (every driver and firmware update Windows Update itself offers the
   device, a BIOS capsule included, applied at the next restart). Each is compiled into the agent and takes no
   parameter, which is why the request is unsigned: a server can ask for one of these two things and nothing else.
-  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for either, never runs a maker's
-  tool, and both are **on by default** (Settings > Device Investigation has a switch for each; the migration gives an
-  existing row true). The model has no `HasDefaultValue(true)` on purpose: EF would then leave a false out of an INSERT.
+  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for either and never runs a maker's
+  tool. Settings > Device Investigation has a switch for each; the model has no `HasDefaultValue(true)` on purpose,
+  since EF would then leave a false out of an INSERT, so the migration sets each column's default by hand.
+- **The updates are on by default; the memory test is opt-in, and that was learned the hard way.** On the HP test
+  laptop (ProBook 4 G1i, BIOS 01.05.04) Windows Memory Diagnostic left the machine **switched off** and logged **no
+  result**, twice on 30 Nov–1 Dec 2026: once scheduled by the agent and once by Microsoft's own `mdsched.exe`, so it is
+  the model, not the agent. Overnight that meant twelve hours off until someone pressed the power button; on a person's
+  laptop it looks like the machine died. Keep `ScheduleMemoryTest` off by default until a model is known to come back,
+  and turn it on to try Dell or Lenovo. The agent half (no second test after one that left no result; the notice
+  warning the PC may switch off) is in `clients/windows-agent/CLAUDE.md`.
 - **What comes back is facts, kept like the log.** The upload's optional `hardware` object is rebuilt by
   `HardwareFacts.Sanitise` from the fields this server knows, every text and list cut, and stored as
   `LogCollection.HardwareJson` (40,000 characters at most); an older agent sends none. The device report reads the
