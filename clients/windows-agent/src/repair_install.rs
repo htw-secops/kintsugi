@@ -157,7 +157,7 @@ impl State {
         }
         self.broken_in_boots.push(boot);
         let keep_from = self.broken_in_boots.len().saturating_sub(3);
-        self.broken_in_boots.drain(..keep_from);
+        self.broken_in_boots = self.broken_in_boots.split_off(keep_from);
         if self.stage == Stage::Idle && self.broken_in_boots.len() >= 2 {
             self.stage = Stage::Wanted;
             self.note = Some(
