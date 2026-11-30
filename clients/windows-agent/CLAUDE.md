@@ -721,3 +721,5 @@ or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 e
 It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
 update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check has not been run on a real Windows
 host; if `.msu` files turn out not to carry one, step 3 fails closed and a host goes to step 4.
+
+**Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 4 GiB (`Content-Length` refused above it, and the copy stopped at it), and a catalog answer with more than two files is refused. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (162 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 462 minutes, so a test pins that it stays above.

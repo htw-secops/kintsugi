@@ -441,12 +441,15 @@ exit 0
 /// The longest [`install`] can take, for everything that waits on it: the tray's `OS_UPDATE_TIMEOUT`
 /// (patch_cycle.rs), which otherwise gives up before the result and so never asks for a forced run's
 /// restart, and the self-update restart helper's `STOP_TIMEOUT` (self_update.rs), since the service
-/// drains its queue, this install included, before it stops. A cumulative update can take most of an
-/// hour, so 60 minutes per install, twice around [`RESTORE_HEALTH`]'s 45-minute budget, plus 15 for the
-/// check-in or queue request the install may wait behind: 60 + 45 + 60 + 15 = 180 minutes. Computed
-/// from the DISM budget, so the two move together. [`RESTART_SERVICES`]' 5 minutes fits inside it.
-pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration =
-    std::time::Duration::from_secs(60 * 60 + RESTORE_HEALTH.budget.as_secs() + 60 * 60 + 15 * 60);
+/// drains its queue, this install included, before it stops. The worst case is the whole repair ladder
+/// (`update_repair`): the first install and three more (a second, one after DISM, one after the standalone
+/// package) at 60 minutes each, [`RESTORE_HEALTH`]'s 45-minute budget, the standalone package step's own
+/// worst case (`update_repair::MSU_STEP_WORST_CASE`), and 15 minutes for the check-in or queue request the
+/// install may wait behind: 240 + 45 + 162 + 15 = 462 minutes. Computed from the budgets, so they move
+/// together. [`RESTART_SERVICES`]' 5 minutes fits inside it.
+pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration = std::time::Duration::from_secs(
+    4 * 60 * 60 + RESTORE_HEALTH.budget.as_secs() + crate::update_repair::MSU_STEP_WORST_CASE.as_secs() + 15 * 60,
+);
 
 /// Restarts the Windows Update service and the Windows Modules Installer, for an install whose
 /// service fell over mid-way. `Restart-Service` works through the service control manager and starts

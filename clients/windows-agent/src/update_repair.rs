@@ -35,9 +35,24 @@ const CATALOG: &str = "https://www.catalog.update.microsoft.com";
 
 /// Pages are small; a package is not. A cumulative update is most of a gigabyte, so the download gets what an install gets.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45 * 60);
-const MSU_INSTALL_BUDGET: Duration = Duration::from_secs(60 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const MSU_INSTALL_BUDGET: Duration = Duration::from_secs(45 * 60);
 const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(5 * 60);
+
+/// A 24H2 cumulative update lists two files (a checkpoint and the update); a catalog answer with more is refused.
+const MAX_CATALOG_FILES: usize = 2;
+/// Nothing the catalog hands out is this big. The copy stops here and the response's own `Content-Length` is refused
+/// above it, so a hostile or broken server cannot fill the system disk as SYSTEM before the hash is looked at.
+const MAX_PACKAGE_BYTES: u64 = 4 << 30;
+/// The catalog's search and download pages are a few hundred KB at most.
+const MAX_PAGE_BYTES: u64 = 4 << 20;
+
+/// The longest step 3 can take: two page requests, then for each file a download, a signature check and a `wusa`
+/// install. `os_update::PROMPTED_INSTALL_WORST_CASE` adds it to the rest of the ladder, so the tray and the
+/// self-update restart helper wait for it.
+pub(crate) const MSU_STEP_WORST_CASE: Duration = Duration::from_secs(
+    2 * PAGE_TIMEOUT.as_secs() + MAX_CATALOG_FILES as u64 * (DOWNLOAD_TIMEOUT.as_secs() + SIGNATURE_CHECK_BUDGET.as_secs() + MSU_INSTALL_BUDGET.as_secs()),
+);
 
 /// What a failed install says about a damaged component store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +138,7 @@ pub(crate) fn parse_download(html: &str) -> Option<Vec<CatalogFile>> {
     for index in 0.. {
         let Some(url) = value(&format!("downloadInformation[0].files[{index}].url")) else { break };
         let sha256 = value(&format!("downloadInformation[0].files[{index}].sha256"))?;
-        if !trusted_url(&url) || sha256.is_empty() {
+        if index >= MAX_CATALOG_FILES || !trusted_url(&url) || sha256.is_empty() {
             return None;
         }
         files.push(CatalogFile { url, sha256 });
@@ -235,9 +250,12 @@ impl Steps for RealSteps {
     }
 }
 
+/// No redirects: a catalog or download address that redirects is not one this module trusts, and `trusted_url` only
+/// ever looked at the first address.
 fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
         // The catalog answers a bare client with a page for a browser it recognises.
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
         .build()
@@ -246,15 +264,16 @@ fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
 
 fn fetch_check_and_install(kb: &str, title: Option<&str>, dir: &Path) -> Result<bool> {
     let pages = http_client(PAGE_TIMEOUT)?;
-    let search = pages.get(format!("{CATALOG}/Search.aspx?q={kb}")).send()?.error_for_status()?.text()?;
+    let search = read_page(pages.get(format!("{CATALOG}/Search.aspx?q={kb}")).send()?.error_for_status()?)?;
     let id = pick_update(&parse_search(&search), kb, title).context("the catalog does not list one matching update")?.to_string();
-    let dialog = pages
-        .post(format!("{CATALOG}/DownloadDialog.aspx"))
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(download_request_body(&id))
-        .send()?
-        .error_for_status()?
-        .text()?;
+    let dialog = read_page(
+        pages
+            .post(format!("{CATALOG}/DownloadDialog.aspx"))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(download_request_body(&id))
+            .send()?
+            .error_for_status()?,
+    )?;
     let files = parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?;
 
     // All are downloaded and checked before the first is installed: a bad second file must not leave a half-installed pair.
@@ -278,12 +297,37 @@ fn fetch_check_and_install(kb: &str, title: Option<&str>, dir: &Path) -> Result<
     Ok(restart)
 }
 
+/// A page's text, refused when it is longer than [`MAX_PAGE_BYTES`].
+fn read_page(response: reqwest::blocking::Response) -> Result<String> {
+    let mut bytes = Vec::new();
+    copy_capped(response, &mut bytes, MAX_PAGE_BYTES).context("the catalog's page could not be read")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn download(client: &reqwest::blocking::Client, url: &str, path: &Path) -> Result<()> {
-    let mut response = client.get(url).send().context("the download did not start")?.error_for_status()?;
+    let response = client.get(url).send().context("the download did not start")?.error_for_status()?;
+    check_length(response.content_length(), MAX_PACKAGE_BYTES)?;
     let mut file = std::fs::File::create(path).context("could not create the package file")?;
-    response.copy_to(&mut file).context("the download did not finish")?;
+    copy_capped(response, &mut file, MAX_PACKAGE_BYTES).context("the download did not finish")?;
     file.flush()?;
     Ok(())
+}
+
+/// Refuses a response that says it is longer than `cap`. An absent length passes: the copy's own cap is the backstop.
+fn check_length(length: Option<u64>, cap: u64) -> Result<()> {
+    match length {
+        Some(length) if length > cap => anyhow::bail!("the download says it is {length} bytes, over the {cap} limit"),
+        _ => Ok(()),
+    }
+}
+
+/// Copies at most `cap` bytes and fails if there is more, so nothing past the cap is ever written.
+fn copy_capped(reader: impl Read, writer: &mut impl Write, cap: u64) -> Result<u64> {
+    let copied = std::io::copy(&mut reader.take(cap + 1), writer)?;
+    if copied > cap {
+        anyhow::bail!("more than {cap} bytes");
+    }
+    Ok(copied)
 }
 
 fn sha256_base64(path: &Path) -> Result<String> {
@@ -473,6 +517,36 @@ mod tests {
         let hash = sha256_base64(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(hash, "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+    }
+
+    #[test]
+    fn a_copy_stops_at_the_cap() {
+        let mut out = Vec::new();
+        assert_eq!(copy_capped(&b"abcd"[..], &mut out, 4).unwrap(), 4);
+        let mut out = Vec::new();
+        assert!(copy_capped(&b"abcde"[..], &mut out, 4).is_err());
+        assert!(out.len() <= 5, "nothing far past the cap is written");
+    }
+
+    #[test]
+    fn a_length_over_the_cap_is_refused_and_an_absent_one_is_not() {
+        assert!(check_length(Some(MAX_PACKAGE_BYTES + 1), MAX_PACKAGE_BYTES).is_err());
+        assert!(check_length(Some(MAX_PACKAGE_BYTES), MAX_PACKAGE_BYTES).is_ok());
+        assert!(check_length(None, MAX_PACKAGE_BYTES).is_ok());
+    }
+
+    #[test]
+    fn a_dialog_with_more_files_than_the_cap_is_refused() {
+        let file = |i: usize| format!("downloadInformation[0].files[{i}].url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/f{i}.msu';\ndownloadInformation[0].files[{i}].sha256 = 'AAAA';\n");
+        let page = |n: usize| (0..n).map(file).collect::<String>();
+        assert_eq!(parse_download(&page(MAX_CATALOG_FILES)).unwrap().len(), MAX_CATALOG_FILES);
+        assert!(parse_download(&page(MAX_CATALOG_FILES + 1)).is_none());
+    }
+
+    /// The whole of step 3 has to fit inside what the tray and the self-update helper wait for.
+    #[test]
+    fn the_ladder_fits_inside_what_callers_wait() {
+        assert!(os_update::PROMPTED_INSTALL_WORST_CASE > MSU_STEP_WORST_CASE + Duration::from_secs((4 * 60 + 45) * 60));
     }
 
     /// Each call takes the next scripted answer; `None` is a failure.
