@@ -55,7 +55,8 @@ foreach ($update in $updates) {
 }
 "#;
 
-/// The install half. Downloads and installs everything the same search finds — deliberately a fixed
+/// The install half. Downloads and installs everything the same search finds, except feature upgrades
+/// (see [`UPGRADES_CATEGORY_ID`]), one download per update so a failure leaves the others alone — deliberately a fixed
 /// script, so the queue request that triggers it (see `queue`) carries no instructions of its own
 /// and can never be used to install something else. Its one variable, `$onlyIds`, is set by
 /// [`install_script`] from what the service called, never from a request: `$null` installs
@@ -70,10 +71,14 @@ foreach ($update in $updates) {
 /// message, so a report used to be this script's own source with no cause left in it.
 const INSTALL_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+# ResultCode 2 = Succeeded, 3 = SucceededWithErrors (some updates applied, others didn't). Anything
+# else counts toward $failed, which decides the exit code at the end.
+$failed = 0
 function Write-UpdateResults($phase, $updates, $results) {
     for ($i = 0; $i -lt $updates.Count; $i++) {
         $r = $results.GetUpdateResult($i)
         Write-Output ("{0} result code {1}, 0x{2:X8}: {3}" -f $phase, $r.ResultCode, $r.HResult, $updates.Item($i).Title)
+        if ($r.ResultCode -ne 2 -and $r.ResultCode -ne 3) { $script:failed++ }
     }
 }
 $session = New-Object -ComObject Microsoft.Update.Session
@@ -85,6 +90,12 @@ $result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
 $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
 foreach ($update in $result.Updates) {
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
+    # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
+    # update never meets; in one batch it took the security update down with it. Left for a separate
+    # job (not built yet). Matched on the category id, not its name, which is localised.
+    $isUpgrade = $false
+    foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
+    if ($isUpgrade) { Write-Output ("skipped feature upgrade: " + $update.Title); continue }
     if (-not $update.EulaAccepted) { $update.AcceptEula() }
     $null = $toInstall.Add($update)
 }
@@ -93,26 +104,33 @@ if ($toInstall.Count -eq 0) {
     exit 0
 }
 
-$downloader = $session.CreateUpdateDownloader()
-$downloader.Updates = $toInstall
-$downloadResult = $downloader.Download()
-# ResultCode 2 = Succeeded, 3 = SucceededWithErrors (some updates applied, others didn't).
-if ($downloadResult.ResultCode -ne 2 -and $downloadResult.ResultCode -ne 3) {
-    Write-UpdateResults 'download' $toInstall $downloadResult
-    Write-Output ("download failed with result code " + $downloadResult.ResultCode)
-    exit 1
+# One download per update, so one that cannot be fetched is reported and left out instead of
+# cancelling the rest. A download that throws is reported the same way.
+$ready = New-Object -ComObject Microsoft.Update.UpdateColl
+foreach ($update in $toInstall) {
+    $one = New-Object -ComObject Microsoft.Update.UpdateColl
+    $null = $one.Add($update)
+    try {
+        $downloader = $session.CreateUpdateDownloader()
+        $downloader.Updates = $one
+        $downloadResult = $downloader.Download()
+        if ($downloadResult.ResultCode -eq 2 -or $downloadResult.ResultCode -eq 3) { $null = $ready.Add($update) }
+        else { Write-UpdateResults 'download' $one $downloadResult }
+    } catch {
+        $script:failed++
+        Write-Output ("download result code 0, 0x{0:X8}: {1}" -f $_.Exception.HResult, $update.Title)
+    }
 }
 
-$installer = $session.CreateUpdateInstaller()
-$installer.Updates = $toInstall
-$installResult = $installer.Install()
-Write-UpdateResults 'install' $toInstall $installResult
-Write-Output ("installed " + $toInstall.Count + " update(s), result code " + $installResult.ResultCode)
-if ($installResult.RebootRequired) { Write-Output 'a reboot is required to finish' }
-if ($installResult.ResultCode -ne 2 -and $installResult.ResultCode -ne 3) {
-    Write-Output ("install failed with result code " + $installResult.ResultCode)
-    exit 1
+if ($ready.Count -gt 0) {
+    $installer = $session.CreateUpdateInstaller()
+    $installer.Updates = $ready
+    $installResult = $installer.Install()
+    Write-UpdateResults 'install' $ready $installResult
+    if ($installResult.RebootRequired) { Write-Output 'a reboot is required to finish' }
 }
+Write-Output ("failed " + $failed + " of " + $toInstall.Count + " update(s)")
+if ($failed -gt 0) { exit 1 }
 exit 0
 "#;
 
@@ -123,8 +141,12 @@ fn install_script(only_ids: Option<&[&str]>) -> String {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
-    format!("$onlyIds = {only_ids}\n{INSTALL_SCRIPT}")
+    format!("$onlyIds = {only_ids}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}")
 }
+
+/// Windows Update's "Upgrades" category (feature upgrades such as "Windows 11, version 26H2"). A
+/// fixed Microsoft id, so it is quoted into the script by [`install_script`], like `$onlyIds`.
+const UPGRADES_CATEGORY_ID: &str = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5";
 
 /// A Windows Update `UpdateID`: a GUID, so hex digits and dashes only.
 fn is_update_id(id: &str) -> bool {
@@ -674,6 +696,56 @@ mod tests {
     fn a_failed_install_reports_each_updates_error_code_and_not_the_script() {
         assert!(INSTALL_SCRIPT.contains("GetUpdateResult") && INSTALL_SCRIPT.contains("HResult"), "or the report names no cause");
         assert!(!INSTALL_SCRIPT.contains("Write-Error"), "it prints the whole script into the report");
+    }
+
+    /// A feature upgrade pending beside a security update must not be installed by this run: the
+    /// category test sits before the update joins `$toInstall`, and the id is the one Microsoft gives
+    /// the "Upgrades" category. The PowerShell itself needs a real device (see the PR's test notes).
+    #[test]
+    fn a_feature_upgrade_is_left_out_before_it_can_join_the_install() {
+        let script = install_script(None);
+        assert!(script.contains("$upgradesCategoryId = '3689bdc8-b205-4af4-8d4a-a63924c5e9d5'\n"));
+        let skip = script.find("if ($isUpgrade)").expect("the upgrade test");
+        let add = script.find("$toInstall.Add($update)").expect("the add");
+        assert!(skip < add, "an upgrade would be added before it is skipped");
+        assert!(script.contains("-eq $upgradesCategoryId"), "matched on the id, not the localised name");
+    }
+
+    /// One failed download used to `exit 1` before anything installed, which is how a failed 26H2
+    /// download left the November security update uninstalled.
+    #[test]
+    fn a_failed_download_leaves_the_other_updates_to_install() {
+        let script = install_script(None);
+        let download = script.find("$downloader.Download()").expect("the download");
+        let install = script.find("$installer.Install()").expect("the install");
+        assert!(download < install);
+        assert!(!script[download..install].contains("exit 1"), "a failed download must not end the run");
+        assert!(script.contains("$installer.Updates = $ready"), "only what downloaded is installed");
+        assert!(script.contains("catch {"), "a download that throws is reported, not fatal");
+    }
+
+    /// The run fails only at the end, once every update was tried, and each update's result is one
+    /// line with its HRESULT for the report. A host with nothing pending exits 0 and reports nothing.
+    #[test]
+    fn the_run_fails_once_after_every_update_was_tried() {
+        let script = install_script(None);
+        assert_eq!(script.matches("exit 1").count(), 1);
+        assert!(script.ends_with("if ($failed -gt 0) { exit 1 }\nexit 0\n"));
+        assert!(script.contains("-f $phase, $r.ResultCode, $r.HResult"));
+        assert!(script.contains("Write-Output 'nothing to install'\n    exit 0"));
+    }
+
+    /// What a batch of three with one failure prints must still reach `repair_for` and name its
+    /// cause, since that text is what the server's Failed Updates screen shows.
+    #[test]
+    fn the_failed_update_in_a_mixed_batch_is_named_with_its_hresult() {
+        let output = "skipped feature upgrade: Windows 11, version 26H2\r\n\
+            install result code 2, 0x00000000: 2026-11 Security Update (KB5132061)\r\n\
+            install result code 4, 0x800F081F: 2026-11 .NET Update (KB5130001)\r\n\
+            install result code 2, 0x00000000: Security Intelligence Update (KB2267602)\r\n\
+            failed 1 of 3 update(s)";
+        assert_eq!(repair_for(output), Some(&RESTORE_HEALTH));
+        assert!(output.contains("0x800F081F: 2026-11 .NET Update (KB5130001)"));
     }
 
     /// The two production failures this repair was written for, as the service reports them.
