@@ -251,7 +251,7 @@ pub enum ExtensionRefused {
 }
 
 /// What one cycle reports to the server: when it began, when it was due, how it ended, and what was used.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestartReport {
     pub required_at: i64,
     pub deadline_at: i64,
