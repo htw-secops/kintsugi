@@ -441,7 +441,14 @@ departments such as developers and IT, whose long-running work a surprise restar
 time of the restart in the device's own clock ("Fri 5 Dec at 02:00", the deadline and then the countdown), one **heads-up**
 goes out `advanceNoticeHours` before the deadline whether or not the reminders are snoozed, the department may have a
 deadline of its own, and **it is never restarted silently before that time**, so the announced time is the time. The
-warning, the countdown and the forced restart at the deadline are as for everyone. Still to do: the report to the server.
+warning, the countdown and the forced restart at the deadline are as for everyone.
+
+**A finished restart cycle is reported to the server** (`restart_watch::report_to_server`, called from the check-in beside the
+health report). When a cycle ends, `Saved::last_report` is kept and `report_sent` set false; the next check-in posts it to
+`POST /api/restart-reports` (required at, deadline, how it ended by the server's `RestartMethod` name, snoozes, extension
+and call grace, the times as RFC 3339 UTC) and sets `report_sent` once the server took it. A failed send is tried again at
+the next check-in, and the server keeps one report per cycle, so a repeat is harmless. A cycle with no recorded ending is
+dropped. Best-effort: it never fails the check-in. The server stores it as history and nothing acts on it.
 
 ## The in-place repair install (`repair_install.rs`)
 

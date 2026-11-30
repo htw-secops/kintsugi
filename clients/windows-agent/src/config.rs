@@ -229,6 +229,12 @@ impl Config {
         format!("{}/api/priority-updates", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// A finished restart cycle, told to the server — see `restart_watch::report_to_server` and
+    /// Kintsugi.WebApi/Controllers/RestartReportsController.cs.
+    pub fn restart_reports_url(&self) -> String {
+        format!("{}/api/restart-reports", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// An administrator's request for this PC's event log, claimed by the GET — see
     /// `log_collection::collect_and_upload_if_requested`.
     pub fn log_collection_requests_url(&self) -> String {
