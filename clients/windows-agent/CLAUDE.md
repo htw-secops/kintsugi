@@ -705,3 +705,10 @@ server checks against its copies, never an identity it takes on trust; absent, i
 the guard, judging against a fake profile) runs anywhere the agent builds. `outlook_signature::tests::real_windows`
 impersonates the test process's own user and round-trips the person's folder, hive and the guard; it is
 `cfg(windows)` and runs on CI's Windows runner (skip it under Wine).
+
+**A finished restart cycle is reported to the server** (`restart_watch::report_to_server`, called from the check-in beside the
+health report). When a cycle ends, `Saved::last_report` is kept and `report_sent` set false; the next check-in posts it to
+`POST /api/restart-reports` (required at, deadline, how it ended by the server's `RestartMethod` name, snoozes, extension
+and call grace, the times as RFC 3339 UTC) and sets `report_sent` once the server took it. A failed send is tried again at
+the next check-in, and the server keeps one report per cycle, so a repeat is harmless. A cycle with no recorded ending is
+dropped. Best-effort: it never fails the check-in. The server stores it as history and nothing acts on it.
