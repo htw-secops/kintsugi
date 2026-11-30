@@ -186,7 +186,7 @@ struct RegisterHostRequest {
     /// Whether this host is waiting for a restart to finish installing updates — mirrors
     /// `CreateHostCommand.RestartRequired` / `RestartBecause`, which the Linux agent already sends. Sent on
     /// every check-in so the server also learns when the host has restarted (an explicit `false`).
-    /// Read live from the registry, see `os_update::restart_reason`.
+    /// Read live from the registry, see `os_update::restart_state`; `None` when the keys cannot be read.
     #[serde(rename = "restartRequired", skip_serializing_if = "Option::is_none")]
     restart_required: Option<bool>,
     #[serde(rename = "restartBecause", skip_serializing_if = "Option::is_none")]
@@ -343,7 +343,7 @@ impl Agent {
             self.serial_number
         ));
 
-        let restart_because = os_update::restart_reason(false);
+        let restart = os_update::restart_state(false);
         let host_request = RegisterHostRequest {
             hostname,
             serial_number: self.serial_number.clone(),
@@ -357,8 +357,8 @@ impl Agent {
             logged_in_user: crate::presence::logged_on_users(),
             windows_update_state,
             tray_running,
-            restart_required: Some(restart_because.is_some()),
-            restart_because,
+            restart_required: restart.required,
+            restart_because: restart.because,
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
@@ -1141,6 +1141,7 @@ mod tests {
             agent_version: "0.0.0",
             operating_system_version_id: None,
             logged_in_user: None,
+            windows_update_state: None,
             tray_running: None,
             restart_required,
             restart_because: restart_because.map(str::to_string),

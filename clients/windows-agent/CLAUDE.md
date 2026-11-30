@@ -381,10 +381,12 @@ dialog puts that fact in front of its usual sentence, never in place of it. Not 
 
 **The restart state is reported to the server, and only reported.** Every check-in sends `restartRequired` and
 `restartBecause` (`service::RegisterHostRequest`, the same two fields the Linux agent sends), read live from those two
-keys through `os_update::restart_reason`, and straight after an install `os_update::report_patched` sends them too,
+keys through `os_update::restart_state`, and straight after an install `os_update::report_patched` sends them too,
 taking the install's own "a reboot is required" as a reason even before Windows has written the keys. An explicit
-`false` is how the server learns the host restarted. A key that cannot be read counts as "not pending", so a failed
-read sends `false`; the next check-in sends the truth. Nothing here restarts the host.
+`false` is how the server learns the host restarted, so it is sent only when both keys were read and are absent. A key
+that cannot be read (anything but "not found": access denied, an I/O error) is unknown: with no other key saying yes,
+`restartRequired` is left out and the server keeps what it knew, because a `false` would clear a real pending restart
+and its "since" time. A `true` stands even if the other key could not be read. Nothing here restarts the host.
 
 ## The restart policy, as a dry run
 
