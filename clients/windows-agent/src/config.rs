@@ -337,6 +337,13 @@ pub fn restart_prompts_flag_path() -> PathBuf {
     program_data_root().join("restart-prompts-enabled")
 }
 
+/// Its presence lets the restart policy restart this host itself (`restart_watch::enforcement_enabled`), quietly in quiet
+/// hours or at the deadline. Removing it is the kill switch: it is checked again right before every restart. Not written
+/// by the agent, and writable only by administrators and SYSTEM, like [`restart_prompts_flag_path`].
+pub fn restart_enforcement_flag_path() -> PathBuf {
+    program_data_root().join("restart-enforcement-enabled")
+}
+
 
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")
