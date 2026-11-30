@@ -1332,4 +1332,18 @@ mod real_windows {
         // What this machine reports, for whoever reads the test log.
         println!("{}", serde_json::to_string_pretty(&hardware).unwrap());
     }
+
+    /// What `log_collection` does with an investigation's request, minus the HTTP: the same pass, the same
+    /// actions, the same cap. **It changes the machine** when `KINTSUGI_HARDWARE_ACTIONS` names actions
+    /// (`memory-test,device-updates`), so it is ignored and run only by hand on a test PC, elevated:
+    /// `kintsugi_agent-<hash>.exe hardware_check::real_windows::the_requested_actions --ignored --nocapture`.
+    #[test]
+    #[ignore = "changes the machine when KINTSUGI_HARDWARE_ACTIONS is set"]
+    fn the_requested_actions_run_as_log_collection_runs_them() {
+        let actions: Vec<String> = std::env::var("KINTSUGI_HARDWARE_ACTIONS").unwrap_or_default().split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect();
+
+        let hardware = finish(start(now_epoch() - 30 * DAY, Duration::from_secs(5 * 60)), Duration::from_secs(5 * 60 + 15), &actions).expect("the report fits its cap");
+
+        println!("{}", serde_json::to_string_pretty(&hardware).unwrap());
+    }
 }

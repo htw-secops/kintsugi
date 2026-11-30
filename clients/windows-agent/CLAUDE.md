@@ -633,6 +633,13 @@ by a balloon: `restart_watch::answer` puts `hardware_check::take_notice` on the 
 `tray_menu::notify`. A host with no tray running is told when one next polls, unless it has restarted
 by then. The result is read back by `health.rs` (above). Not run on the HP: it needs a restart.
 
+**Running the actions by hand on a test PC.** `hardware_check::real_windows::the_requested_actions_run_as_log_collection_runs_them`
+is ignored, and with `KINTSUGI_HARDWARE_ACTIONS=memory-test,device-updates` it runs the actions for real
+through `start` and `finish`, as log collection does, minus the HTTP. **Run it as SYSTEM** (a one-off
+scheduled task), not from an SSH or remote PowerShell session. In one of those, Windows Update's COM API
+refuses to download with `0x80070005` even when elevated. On the HP that read as both drivers failing,
+and the same run as SYSTEM installed them. The service is SYSTEM, so the agent itself never meets this.
+
 **Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
 report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
 
