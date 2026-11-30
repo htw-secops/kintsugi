@@ -20,6 +20,7 @@ use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::update_download;
 use crate::upgrade;
 use crate::{checkin_schedule, GET_ATTEMPTS, GET_ATTEMPT_TIMEOUT, GET_RETRY_DELAY, MAX_ATTEMPTS, INITIAL_BACKOFF};
 
@@ -987,6 +988,12 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
             // Whether or not the check-in succeeded, as on Linux: the pass fetches its own work
             // list, and a server that cannot be reached simply leaves it nothing to do.
             if !agent.was_removed() {
+                // Before the silent pass, so what it fetches can be installed in the same hour. Download
+                // only, bounded to ten minutes, and skipped while a self-update waits for this service
+                // to restart, like the pass. See `update_download`.
+                if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+                    update_download::run_and_log();
+                }
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
             }
 

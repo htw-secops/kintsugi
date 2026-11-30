@@ -146,10 +146,10 @@ fn install_script(only_ids: Option<&[&str]>) -> String {
 
 /// Windows Update's "Upgrades" category (feature upgrades such as "Windows 11, version 26H2"). A
 /// fixed Microsoft id, so it is quoted into the script by [`install_script`], like `$onlyIds`.
-const UPGRADES_CATEGORY_ID: &str = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5";
+pub(crate) const UPGRADES_CATEGORY_ID: &str = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5";
 
 /// A Windows Update `UpdateID`: a GUID, so hex digits and dashes only.
-fn is_update_id(id: &str) -> bool {
+pub(crate) fn is_update_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
@@ -696,6 +696,15 @@ mod tests {
     fn a_failed_install_reports_each_updates_error_code_and_not_the_script() {
         assert!(INSTALL_SCRIPT.contains("GetUpdateResult") && INSTALL_SCRIPT.contains("HResult"), "or the report names no cause");
         assert!(!INSTALL_SCRIPT.contains("Write-Error"), "it prints the whole script into the report");
+    }
+
+    /// The install always asks Windows Update to download each update, never skipping on "already
+    /// downloaded": `Download()` returns at once for one on disk and fetches it again if Windows cleared
+    /// its cache, so a pre-download (see `update_download`) can never leave the install without files.
+    #[test]
+    fn the_install_downloads_each_update_so_a_cleared_cache_is_refetched() {
+        assert!(INSTALL_SCRIPT.contains("$downloader.Download()"));
+        assert!(!INSTALL_SCRIPT.contains("IsDownloaded"), "skipping on IsDownloaded would trust a cache Windows may have cleared");
     }
 
     /// A feature upgrade pending beside a security update must not be installed by this run: the
