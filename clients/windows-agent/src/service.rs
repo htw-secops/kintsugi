@@ -21,6 +21,7 @@ use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::update_state;
 use crate::upgrade;
 use crate::{checkin_schedule, GET_ATTEMPTS, GET_ATTEMPT_TIMEOUT, GET_RETRY_DELAY, MAX_ATTEMPTS, INITIAL_BACKOFF};
 
@@ -170,6 +171,10 @@ struct RegisterHostRequest {
     /// one". See `presence::logged_on_users`.
     #[serde(rename = "loggedInUser", skip_serializing_if = "Option::is_none")]
     logged_in_user: Option<String>,
+    /// Build, update revision, last scan and Windows Update policy — see `update_state`. Additive:
+    /// an older server ignores it, and it is omitted when the read failed.
+    #[serde(rename = "windowsUpdateState", skip_serializing_if = "Option::is_none")]
+    windows_update_state: Option<update_state::UpdateState>,
     /// Whether the person signed in at the console has a tray running — mirrors
     /// `CreateHostCommand.TrayRunning` (IP-994). Omitted when there is nothing to say (nobody signed
     /// in, a sign-in too new, or the processes could not be read), which the server reads as "keep the
@@ -316,6 +321,10 @@ impl Agent {
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
 
+        // Best-effort and read-only, like the update check above.
+        let windows_update_state = update_state::collect(os_update_status.as_ref())
+            .inspect_err(|err| logging::warn(&format!("could not read the Windows servicing state: {err:#}")))
+            .ok();
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
         let tray_running = crate::presence::console_tray_running();
         record_tray_state(tray_running);
@@ -336,6 +345,7 @@ impl Agent {
             agent_version: env!("CARGO_PKG_VERSION"),
             operating_system_version_id: system_info::operating_system_build(),
             logged_in_user: crate::presence::logged_on_users(),
+            windows_update_state,
             tray_running,
         };
         let host_response: RegisterHostResponse =
@@ -1072,6 +1082,7 @@ mod tests {
             agent_version: "0.0.0",
             operating_system_version_id: None,
             logged_in_user: None,
+            windows_update_state: None,
             tray_running,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
