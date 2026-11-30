@@ -99,6 +99,7 @@ builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureRepai
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.DeviceInvestigationBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.AppInstaller.AppInstallerMirrorBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.WindowsRepairMedia.WindowsRepairMediaBackgroundService>();
 // Managed Outlook signatures: pulled from the signature source hourly and once at start-up. Inert until
 // the source is configured and enabled — see OutlookSignatureSourceSettings.
 builder.Services.AddHostedService<Kintsugi.WebApi.OutlookSignatures.OutlookSignaturePullBackgroundService>();

@@ -1102,6 +1102,29 @@ longer matches anything is a stale page and answers NotFound rather than acting 
 replaced it.
 
 
+## Windows repair media: Microsoft's ISO, mirrored
+
+`WindowsRepairMediaMirror` keeps a copy of the Windows 11 ISO per language under `<AgentPackages:Directory>/windows-media/`,
+for the Windows agent's in-place repair install (see `clients/windows-agent/CLAUDE.md`). It is file-based like
+`AppInstallerMirror`, so there is no table: `media.json` lists what is on offer, and `job.json` holds the one download
+queued, running or last failed.
+
+- **The administrator's request is the approval, and it is signed then.** An administrator pastes Microsoft's 24-hour
+  ISO link and the SHA-256 Microsoft lists for it on the Clients screen (`POST /api/admin/windows-media`). The server
+  signs `WindowsRepairMediaRules.CanonicalText` (hash, build, language) at once, with the script-signing key. A
+  background service downloads the ISO, and it is offered only if it hashes to that value. The agent rebuilds the text
+  byte for byte (`repair_install::canonical_text`), and both sides' tests pin one vector.
+- **Only Microsoft's ISO hosts are fetched.** The link comes from an administrator, but a server that fetched any
+  address could be pointed at its own metadata service. So `WindowsRepairMediaRules.AllowedHosts` applies over https,
+  the typed client follows no redirects itself, and the mirror follows at most three, each to an allowed host.
+- **One medium per language.** A new one replaces the old only after it has downloaded and checked out. An ISO is about
+  7 GB, which is why the GKE data volume had to grow past 10Gi. A volume too small fails the job with the numbers.
+- **The agent route is a third kind.** It is not in nginx's agent regex, because there is no serial number to compare a
+  CN against, and it is not anonymous like App Installer's copy, because 7 GB to anyone is an egress bill. Its own
+  `location ^~ /api/agent-packages/windows-media` requires a fleet certificate and streams without spooling. The
+  controller checks nginx's verdict again (`RequireAgentIdentityAttribute.NginxVerifiedACertificate`) and serves the
+  ISO with range requests, so a broken download resumes.
+
 ## Forcing a patch run out of cycle
 
 **The emergency action, and the only thing in this backend that instructs a managed host to do
