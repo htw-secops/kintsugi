@@ -105,6 +105,31 @@ impl Snooze {
     }
 }
 
+/// How this host's department is treated, as the server resolved it (`HostRestartPolicyDto.Treatment`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Treatment {
+    /// Reminders, then the final warning and a forced restart at the deadline.
+    #[default]
+    Standard,
+    /// Restarted like everyone, but told early and exactly when (the reminders name the time, one heads-up goes out
+    /// `advance_notice_hours` ahead), and never restarted silently before that time: a developer's overnight job is
+    /// not something the announced time may be beaten to. The deadline may be the department's own.
+    AdvanceNotice,
+    /// No prompts and no restarts.
+    Exempt,
+}
+
+impl Treatment {
+    /// Reads `"standard"`, `"advance-notice"` or `"exempt"`; anything else is the standard policy.
+    pub fn parse(word: &str) -> Self {
+        match word {
+            "advance-notice" => Treatment::AdvanceNotice,
+            "exempt" => Treatment::Exempt,
+            _ => Treatment::Standard,
+        }
+    }
+}
+
 /// Every value of the policy. `Default` is the agreed set, built from the same strings the server's policy
 /// will carry, so the format is exercised here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +148,9 @@ pub struct RestartPolicy {
     /// Group names (`servers`, `meeting-rooms`) whose members are left alone. Which groups a host is in is
     /// decided by the caller ([`Inputs::host_groups`]).
     pub excluded_groups: Vec<String>,
+    pub treatment: Treatment,
+    /// For [`Treatment::AdvanceNotice`]: how many hours before the deadline the one heads-up goes out. 0 for none.
+    pub advance_notice_hours: u32,
 }
 
 impl Default for RestartPolicy {
@@ -138,6 +166,8 @@ impl Default for RestartPolicy {
             call_grace_minutes: 30,
             reminder_minutes: 60,
             excluded_groups: vec!["servers".to_string(), "meeting-rooms".to_string()],
+            treatment: Treatment::Standard,
+            advance_notice_hours: 0,
         }
     }
 }
@@ -177,6 +207,9 @@ pub struct RestartState {
     pub restart_issued: Option<Method>,
     /// Set once the cycle is over; everything after is [`Decision::Nothing`].
     pub outcome: Option<Method>,
+    /// Whether the one advance-notice heads-up of this cycle has been raised.
+    #[serde(default)]
+    pub heads_up_sent: bool,
 }
 
 impl RestartState {
@@ -190,6 +223,7 @@ impl RestartState {
             last_notified_at: None,
             restart_issued: None,
             outcome: None,
+            heads_up_sent: false,
         }
     }
 }
@@ -228,6 +262,9 @@ pub enum Action {
     RestartQuietly,
     /// Ask: Restart now, or snooze with one of `snooze_options`.
     Notify,
+    /// The one early notice for an advance-notice host: it says exactly when the restart will happen. Raised once per
+    /// cycle, whether or not the reminders are snoozed.
+    HeadsUp,
     /// The final warning, which says WSL, Docker and virtual machines will close.
     FinalWarning { restart_at: i64 },
     /// A countdown that cannot be dismissed, with a Restart now button.
@@ -281,7 +318,7 @@ impl RestartPolicy {
         let surface = if input.tray_running { Surface::Tray } else { Surface::Notification };
         let decision = |action| Decision { action, surface };
 
-        if state.outcome.is_some() || self.is_excluded(&input.host_groups) {
+        if state.outcome.is_some() || self.treatment == Treatment::Exempt || self.is_excluded(&input.host_groups) {
             return decision(Action::Nothing);
         }
         if let Some(end) = input.ended {
@@ -312,7 +349,18 @@ impl RestartPolicy {
             return decision(Action::FinalWarning { restart_at: due });
         }
 
-        if input.idle && !in_call && self.quiet_hours.contains(input.local_minute_of_day) {
+        if self.treatment == Treatment::AdvanceNotice
+            && self.advance_notice_hours > 0
+            && !state.heads_up_sent
+            && input.now >= due - i64::from(self.advance_notice_hours) * HOUR
+        {
+            state.heads_up_sent = true;
+            state.last_notified_at = Some(input.now);
+            return decision(Action::HeadsUp);
+        }
+
+        // Never silently, for an advance-notice host: the time it was told is the time.
+        if input.idle && !in_call && self.treatment != Treatment::AdvanceNotice && self.quiet_hours.contains(input.local_minute_of_day) {
             state.restart_issued = Some(Method::Quiet);
             return decision(Action::RestartQuietly);
         }
@@ -326,6 +374,16 @@ impl RestartPolicy {
         }
         state.last_notified_at = Some(input.now);
         decision(Action::Notify)
+    }
+
+    /// When the restart will happen if nothing intervenes: the deadline, and then the countdown.
+    pub fn restart_time(&self, state: &RestartState) -> i64 {
+        self.deadline(state) + i64::from(self.countdown_minutes) * MINUTE
+    }
+
+    /// Whether the reminders name the time of the restart: for an advance-notice host.
+    pub fn shows_restart_time(&self) -> bool {
+        self.treatment == Treatment::AdvanceNotice
     }
 
     /// The person chose Snooze. Returns when the prompt may come back, which is never later than the start of
@@ -612,5 +670,83 @@ mod tests {
         assert_eq!(report, RestartReport { required_at: REQUIRED_AT, deadline_at: REQUIRED_AT + 4 * DAY, method: None, snoozes_used: 1, extension_used: true, call_grace_used: false });
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["method"], serde_json::Value::Null);
+    }
+
+    fn advance_notice(hours: u32) -> RestartPolicy {
+        RestartPolicy { treatment: Treatment::AdvanceNotice, advance_notice_hours: hours, deadline_days: 7, ..policy() }
+    }
+
+    /// The one early notice comes `advance_notice_hours` before the deadline, whether or not the reminders are snoozed,
+    /// and only once.
+    #[test]
+    fn an_advance_notice_host_gets_one_heads_up_before_the_deadline_even_when_snoozed() {
+        let p = advance_notice(24);
+        let mut state = RestartState::new(REQUIRED_AT);
+        let due = p.deadline(&state);
+        p.snooze(&mut state, Snooze::FourHours, due - 25 * HOUR, DAYTIME);
+
+        assert_eq!(p.step(&mut state, &inputs(due - 24 * HOUR - MINUTE)).action, Action::Nothing, "snoozed, and not yet in the window");
+        assert_eq!(p.step(&mut state, &inputs(due - 24 * HOUR)).action, Action::HeadsUp, "in the window, snooze or not");
+        assert!(state.heads_up_sent);
+        assert_eq!(p.step(&mut state, &inputs(due - 20 * HOUR)).action, Action::Notify, "an ordinary reminder after, not another heads-up");
+        let mut later = RestartState::new(REQUIRED_AT);
+        later.heads_up_sent = true;
+        assert_ne!(p.step(&mut later, &inputs(due - 23 * HOUR)).action, Action::HeadsUp);
+    }
+
+    #[test]
+    fn there_is_no_heads_up_for_a_standard_host_or_one_with_no_notice_hours() {
+        for p in [policy(), advance_notice(0)] {
+            let mut state = RestartState::new(REQUIRED_AT);
+            let due = p.deadline(&state);
+            assert_ne!(p.step(&mut state, &inputs(due - HOUR)).action, Action::HeadsUp);
+            assert!(!state.heads_up_sent);
+        }
+    }
+
+    /// The time an advance-notice host was told is the time: nothing beats it, least of all a silent restart overnight.
+    #[test]
+    fn an_advance_notice_host_is_never_restarted_quietly_before_its_time() {
+        let p = advance_notice(24);
+        let mut state = RestartState::new(REQUIRED_AT);
+        let at_night = Inputs { local_minute_of_day: NIGHT, idle: true, ..inputs(REQUIRED_AT + HOUR) };
+
+        assert_eq!(p.step(&mut state, &at_night).action, Action::Notify);
+        assert_eq!(state.restart_issued, None);
+        assert_eq!(policy().step(&mut RestartState::new(REQUIRED_AT), &at_night).action, Action::RestartQuietly, "a standard host still is");
+    }
+
+    #[test]
+    fn an_advance_notice_host_still_gets_the_warning_the_countdown_and_the_forced_restart_at_the_announced_time() {
+        let p = advance_notice(24);
+        let mut state = RestartState::new(REQUIRED_AT);
+        let due = p.deadline(&state);
+
+        assert_eq!(due, REQUIRED_AT + 7 * DAY, "the department's own deadline");
+        assert_eq!(p.restart_time(&state), due + 5 * MINUTE);
+        assert!(matches!(p.step(&mut state, &inputs(due - 10 * MINUTE)).action, Action::FinalWarning { .. }));
+        assert!(matches!(p.step(&mut state, &inputs(due + MINUTE)).action, Action::Countdown { .. }));
+        assert_eq!(p.step(&mut state, &inputs(due + 5 * MINUTE)).action, Action::ForceRestart);
+    }
+
+    #[test]
+    fn an_exempt_host_is_never_prompted_or_restarted() {
+        let p = RestartPolicy { treatment: Treatment::Exempt, ..policy() };
+        let mut state = RestartState::new(REQUIRED_AT);
+        let due = p.deadline(&state);
+
+        for (now, minute, idle) in [(REQUIRED_AT + HOUR, DAYTIME, false), (REQUIRED_AT + HOUR, NIGHT, true), (due - 10 * MINUTE, DAYTIME, false), (due + DAY, DAYTIME, false)] {
+            let input = Inputs { local_minute_of_day: minute, idle, ..inputs(now) };
+            assert_eq!(p.step(&mut state, &input).action, Action::Nothing);
+        }
+        assert_eq!(state, RestartState::new(REQUIRED_AT));
+    }
+
+    #[test]
+    fn the_treatment_words_the_server_sends_are_read() {
+        assert_eq!(Treatment::parse("standard"), Treatment::Standard);
+        assert_eq!(Treatment::parse("advance-notice"), Treatment::AdvanceNotice);
+        assert_eq!(Treatment::parse("exempt"), Treatment::Exempt);
+        assert_eq!(Treatment::parse("something new"), Treatment::Standard, "an unknown word is the standard policy, never a skip");
     }
 }

@@ -29,6 +29,7 @@ mod popup;
 mod preview;
 mod pty;
 mod queue;
+mod restart_config;
 mod restart_policy;
 mod restart_prompt;
 mod restart_watch;

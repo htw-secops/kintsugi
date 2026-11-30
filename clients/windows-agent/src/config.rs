@@ -331,6 +331,12 @@ pub fn restart_policy_state_path() -> PathBuf {
     program_data_root().join("restart-policy.json")
 }
 
+/// The restart policy the server last sent this host in a check-in answer, kept so the minute-by-minute watch needs no
+/// network (`restart_config`). Written by the service only.
+pub fn restart_policy_config_path() -> PathBuf {
+    program_data_root().join("restart-policy-config.json")
+}
+
 /// Its presence switches the restart prompts on for this host (`restart_watch::prompts_enabled`). Not written by the agent:
 /// the state directory takes new files from administrators and SYSTEM only, so a standard user cannot turn it on.
 pub fn restart_prompts_flag_path() -> PathBuf {

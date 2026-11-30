@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use crate::queue::{self, RestartDecision};
 use crate::restart_policy::{Action, Decision, Inputs, Method, RestartPolicy, RestartReport, RestartState, Surface, UserEnd};
 use crate::restart_prompt::{self, Command, PromptView, Reply};
-use crate::{config, logging, os_update, presence};
+use crate::{config, logging, os_update, presence, restart_config};
 
 /// Whether the policy may restart this host itself: only where an administrator has created
 /// `restart-enforcement-enabled` in the state directory. Off everywhere else, so nothing restarts by surprise.
@@ -284,7 +284,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
     let key = describe(&shown, snapshot.enforce);
     let changed = saved.last_logged.as_deref() != Some(key.as_str());
     let worth_logging = match shown.action {
-        Action::Notify => true,
+        Action::Notify | Action::HeadsUp => true,
         Action::Nothing => saved.last_logged.is_none(),
         _ => changed,
     };
@@ -306,6 +306,10 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
 /// What a plain Windows message says for a host whose tray is not running. The warnings are the same ones, in words.
 fn notice_text(view: &PromptView, now: i64) -> String {
     match view {
+        PromptView::Notify { restart_at: Some(restart_at), .. } => format!(
+            "Security updates are installed on this computer, and it will restart on {} to finish them. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
+            restart_prompt::format_local(*restart_at)
+        ),
         PromptView::Notify { .. } => {
             "Security updates are installed on this computer and need a restart. Please save your work and restart it when you can.".to_string()
         }
@@ -458,7 +462,7 @@ pub fn answer(body: &str) -> String {
 
     let path = config::restart_policy_state_path();
     let mut saved = Saved::load(&path);
-    let reply = answer_with(&RestartPolicy::default(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
+    let reply = answer_with(&restart_config::current_policy(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
     saved.save(&path);
     serde_json::to_string(&reply).unwrap_or_else(|_| nothing())
 }
@@ -469,6 +473,7 @@ fn describe(decision: &Decision, enforce: bool) -> String {
         (Action::RestartQuietly, false) => "would restart quietly now".to_string(),
         (Action::RestartQuietly, true) => "restarting quietly now".to_string(),
         (Action::Notify, _) => "would show the restart prompt".to_string(),
+        (Action::HeadsUp, _) => "would show the restart heads-up with the time".to_string(),
         (Action::FinalWarning { restart_at }, _) => format!("would show the final warning, restart at {restart_at}"),
         (Action::Countdown { restart_at }, _) => format!("would show the countdown, restart at {restart_at}"),
         (Action::ForceRestart, false) => "would force the restart now".to_string(),
@@ -586,7 +591,7 @@ fn carry_out(method: Method, saved: &mut Saved) {
 pub fn tick() {
     let path = config::restart_policy_state_path();
     let mut saved = Saved::load(&path);
-    for line in advance(&RestartPolicy::default(), &mut saved, &snapshot()) {
+    for line in advance(&restart_config::current_policy(), &mut saved, &snapshot()) {
         logging::info(&line);
     }
     if let Some(text) = saved.pending_notice.take() {
@@ -1005,5 +1010,40 @@ mod tests {
 
         assert!(program.ends_with("System32/msg.exe") || program.ends_with(r"System32\msg.exe"), "{program:?}");
         assert_eq!(args, vec!["*".to_string(), "/TIME:300".to_string(), "Save \"your\" work; & shutdown /s".to_string()]);
+    }
+
+    #[test]
+    fn an_advance_notice_host_is_told_the_time_by_a_heads_up_and_is_not_restarted_quietly_even_when_enforcing() {
+        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_days: 7, ..policy() };
+        let due = START + 7 * DAY;
+        let mut saved = Saved::default();
+
+        advance(&notice, &mut saved, &snap_on(START, NIGHT, true, false, true, true));
+        assert_eq!(saved.pending_order, None, "idle at night, enforcing, and still not restarted early");
+        assert!(matches!(saved.view, Some(PromptView::Notify { restart_at: Some(at), heads_up: false, .. }) if at == due + 300), "{:?}", saved.view);
+
+        let log = advance(&notice, &mut saved, &snap_on(due - 24 * 3600, DAYTIME, false, false, true, true));
+        assert!(log.iter().any(|l| l.contains("heads-up")), "{log:?}");
+        assert!(matches!(saved.view, Some(PromptView::Notify { heads_up: true, .. })));
+        assert_eq!(saved.view_delivered_at, None, "undelivered: the tray will collect it");
+    }
+
+    #[test]
+    fn an_exempt_host_never_has_a_prompt_or_a_restart_ordered() {
+        let exempt = RestartPolicy { treatment: crate::restart_policy::Treatment::Exempt, ..policy() };
+        let due = START + 3 * DAY;
+        let mut saved = Saved::default();
+
+        for now in [START, due - 600, due + 400] {
+            advance(&exempt, &mut saved, &snap_on(now, NIGHT, true, false, true, false));
+            assert_eq!((saved.pending_order.clone(), saved.pending_notice.clone(), saved.view.clone()), (None, None, None));
+        }
+    }
+
+    #[test]
+    fn the_notice_for_a_host_with_no_tray_names_the_time_when_it_is_told_one() {
+        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false }, START);
+        assert!(notice.contains("will restart on") && notice.contains("plan around that time"), "{notice}");
+        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false }, START).contains("need a restart"));
     }
 }
