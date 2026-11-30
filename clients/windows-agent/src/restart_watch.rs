@@ -387,6 +387,17 @@ fn now_epoch() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Idle means: nobody logged on, or every session quiet for [`IDLE_AFTER_SECS`] and nobody at the desk. A session
+/// that is connected and unlocked is somebody present, however long since its last input (a video, a read).
+/// Anything unreadable is busy.
+fn judge_idle(idle: anyhow::Result<Option<i64>>, sessions: anyhow::Result<Vec<presence::LogonState>>) -> bool {
+    match (idle, sessions) {
+        (Ok(None), Ok(_)) => true,
+        (Ok(Some(seconds)), Ok(sessions)) => seconds >= IDLE_AFTER_SECS && !sessions.contains(&presence::LogonState::AtTheDesk),
+        _ => false,
+    }
+}
+
 fn snapshot() -> Snapshot {
     let now = now_epoch();
     let groups = match crate::system_info::operating_system() {
@@ -397,11 +408,7 @@ fn snapshot() -> Snapshot {
         now,
         local_minute_of_day: local_minute_of_day(),
         restart_pending: os_update::reboot_pending(),
-        idle: match presence::idle_seconds() {
-            Ok(None) => true,
-            Ok(Some(seconds)) => seconds >= IDLE_AFTER_SECS,
-            Err(_) => false,
-        },
+        idle: judge_idle(presence::idle_seconds(), presence::logged_on_sessions()),
         in_call: call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now,
         tray_running: presence::console_tray_running().unwrap_or(false),
         groups,
@@ -434,6 +441,18 @@ mod tests {
 
     fn policy() -> RestartPolicy {
         RestartPolicy::default()
+    }
+
+    #[test]
+    fn idle_needs_quiet_input_and_nobody_at_the_desk_and_unreadable_is_busy() {
+        use presence::LogonState::{AtTheDesk, Away};
+        let long = IDLE_AFTER_SECS + 1;
+        assert!(judge_idle(Ok(None), Ok(vec![])));
+        assert!(judge_idle(Ok(Some(long)), Ok(vec![Away])));
+        assert!(!judge_idle(Ok(Some(long)), Ok(vec![Away, AtTheDesk])), "somebody unlocked is at the desk");
+        assert!(!judge_idle(Ok(Some(IDLE_AFTER_SECS - 1)), Ok(vec![Away])));
+        assert!(!judge_idle(Ok(Some(long)), Err(anyhow::anyhow!("x"))));
+        assert!(!judge_idle(Err(anyhow::anyhow!("x")), Ok(vec![])));
     }
 
     #[test]
