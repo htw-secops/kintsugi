@@ -515,7 +515,13 @@ class VantaSyncStatus extends Equatable {
 /// Mirrors `DeviceInvestigationSettingsDto`. The Slack webhook is a credential and is never carried:
 /// [hasSlackWebhook] says only whether one is stored.
 class DeviceInvestigationSettings extends Equatable {
-  const DeviceInvestigationSettings({required this.enabled, required this.hasSlackWebhook, required this.consoleBaseUrl});
+  const DeviceInvestigationSettings({
+    required this.enabled,
+    required this.hasSlackWebhook,
+    required this.consoleBaseUrl,
+    this.scheduleMemoryTest = true,
+    this.installDeviceUpdates = true,
+  });
 
   final bool enabled;
   final bool hasSlackWebhook;
@@ -523,8 +529,14 @@ class DeviceInvestigationSettings extends Equatable {
   /// The admin UI's address, for the alert's link to the device report. Null until one is saved.
   final String? consoleBaseUrl;
 
+  /// Whether an investigation of a Windows PC schedules Windows Memory Diagnostic for its next restart.
+  final bool scheduleMemoryTest;
+
+  /// Whether an investigation of a Windows PC installs the driver and firmware updates Windows Update offers it.
+  final bool installDeviceUpdates;
+
   @override
-  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl];
+  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates];
 }
 
 /// Mirrors `PatchingPolicySettingsDto`.

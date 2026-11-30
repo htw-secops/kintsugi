@@ -43,6 +43,8 @@ class _FormState extends State<_Form> {
   final _webhook = TextEditingController();
   final _consoleBaseUrl = TextEditingController();
   bool _enabled = false;
+  bool _scheduleMemoryTest = true;
+  bool _installDeviceUpdates = true;
 
   @override
   void dispose() {
@@ -55,7 +57,11 @@ class _FormState extends State<_Form> {
     _consoleBaseUrl.text = settings.consoleBaseUrl ?? _pageOrigin();
     // Never echo the webhook back, even one just saved: it is a credential the page was never given.
     _webhook.clear();
-    setState(() => _enabled = settings.enabled);
+    setState(() {
+      _enabled = settings.enabled;
+      _scheduleMemoryTest = settings.scheduleMemoryTest;
+      _installDeviceUpdates = settings.installDeviceUpdates;
+    });
   }
 
   void _edited() => context.read<DeviceInvestigationCubit>().edited();
@@ -66,6 +72,8 @@ class _FormState extends State<_Form> {
           enabled: _enabled,
           slackWebhookUrl: clearSlackWebhook || webhook.isEmpty ? null : webhook,
           consoleBaseUrl: _consoleBaseUrl.text.trim(),
+          scheduleMemoryTest: _scheduleMemoryTest,
+          installDeviceUpdates: _installDeviceUpdates,
           clearSlackWebhook: clearSlackWebhook,
         );
   }
@@ -101,6 +109,30 @@ class _FormState extends State<_Form> {
                         setState(() => _enabled = value);
                         _edited();
                       },
+                    ),
+                    const SizedBox(height: 16),
+                    const SubHeadingTight('Fixes on Windows PCs'),
+                    KintsugiCheckbox(
+                      label: 'Schedule a memory test for the next restart',
+                      value: _scheduleMemoryTest,
+                      onChanged: (value) {
+                        setState(() => _scheduleMemoryTest = value);
+                        _edited();
+                      },
+                    ),
+                    KintsugiCheckbox(
+                      label: 'Install the driver and firmware updates Windows Update offers',
+                      value: _installDeviceUpdates,
+                      onChanged: (value) {
+                        setState(() => _installDeviceUpdates = value);
+                        _edited();
+                      },
+                    ),
+                    const HintText(
+                      'The agent tells the person before a memory test (about 15 minutes, at their next restart). '
+                      'Updates, a BIOS update included, are only what Windows Update itself offers the PC, never '
+                      "a maker's tool, and take effect at the next restart. Kintsugi never restarts the PC for "
+                      'either. Needs Windows agent 0.41.0 or later.',
                     ),
                     const SizedBox(height: 16),
                     const SubHeadingTight('Slack'),
@@ -168,6 +200,13 @@ class _FormState extends State<_Form> {
                       "device's agent for the last 7 days of operating-system warnings and errors, without "
                       "anyone asking. The log arrives at the device's next hourly check-in, and the request "
                       "is on the device's timeline as \"Kintsugi (automatic)\".",
+                    ),
+                    SizedBox(height: 12),
+                    HintText(
+                      'On a Windows PC the agent also checks the hardware itself: it decodes the fatal-error '
+                      'records, reads whether each shutdown was on battery or the charger, the battery and disk '
+                      "health, and compares the BIOS with the maker's newest (HP, Lenovo, Dell). Then it carries "
+                      'out the fixes switched on here.',
                     ),
                     SizedBox(height: 12),
                     HintText(

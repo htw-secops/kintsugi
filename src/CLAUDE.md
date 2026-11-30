@@ -1534,6 +1534,48 @@ checked again where it is used. `ConsoleBaseUrl` is the admin UI's address for t
 investigation (`DeviceReportDto.AutoInvestigation`), so the page shows what was found and whether Slack took it.
 Investigations go with their host (cascade) and are otherwise kept; they are one small row per device per week at most.
 
+### The investigation checks the hardware and fixes what it can (IP-1005)
+
+The first alerts ended with five steps for a person: read the WHEA record, run diagnostics and a memory test, update
+the BIOS, ask whether it was on battery, check the disk. On a **Windows** device the investigation now does them
+itself, through the request it already sends. `LogCollection.HardwareCheck` asks the agent (Windows agent 0.41.0,
+`hardware_check.rs`) to read the machine as well as the log, and `LogCollection.Actions` names the fixes, from
+`DeviceInvestigationSettings.Fixes`. Only the automatic request carries either: an administrator's Collect logs never
+schedules anything, and one already waiting is reused without them.
+
+- **The fixes are two fixed words, never a command.** `memory-test` (Windows Memory Diagnostic at the next restart, the
+  person told through the tray) and `device-updates` (every driver and firmware update Windows Update itself offers the
+  device, a BIOS capsule included, applied at the next restart). Each is compiled into the agent and takes no
+  parameter, which is why the request is unsigned: a server can ask for one of these two things and nothing else.
+  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for either, never runs a maker's
+  tool, and both are **on by default** (Settings > Device Investigation has a switch for each; the migration gives an
+  existing row true). The model has no `HasDefaultValue(true)` on purpose: EF would then leave a false out of an INSERT.
+- **What comes back is facts, kept like the log.** The upload's optional `hardware` object is rebuilt by
+  `HardwareFacts.Sanitise` from the fields this server knows, every text and list cut, and stored as
+  `LogCollection.HardwareJson` (40,000 characters at most); an older agent sends none. The device report reads the
+  newest completed collection that has any (`GetLatestHardwareForHostAsync`), so an administrator's later Collect logs
+  does not hide it, and returns it as `DeviceReportDto.Hardware`.
+- **The fatal-error record is decoded on the device, because nobody else can read it.** WHEA-Logger event 1 carries
+  only a binary CPER record. On Intel's recent laptops (the HP test laptop, Core Ultra) it is a BOOT notification whose
+  every section is a Firmware Error Record Reference to Intel CrashLog: the firmware recording that the session before
+  ended in a hang or hard power-off, not a memory or processor error. `DeviceReportAnalyzer` says exactly that
+  ("The device hung or lost power, and the firmware logged a crash") instead of "processor or memory", and names the
+  part when a section is a real memory, processor or PCIe error.
+- **"Was it on battery?" is answered, not asked.** Kernel-Power 105 records `AcOnline` at every power-source change, so
+  the agent reports the source at each shutdown, plus the battery's wear and cycles. With those facts the analyzer drops
+  "Kintsugi does not read battery or power state" and its "Ask whether…" step.
+- **The BIOS is compared with the maker's own catalog** (`IFirmwareCatalog`, `FirmwareCatalogClient`): HP's per-board
+  XML, Lenovo's per-machine-type catalog and its "BIOS UEFI" package, Dell's `CatalogIndexPC.cab` and the model's cab
+  (unpacked by `bsdtar`, so the runtime image installs `libarchive-tools`; not `CatalogPC.cab`, which stopped updating
+  in June 2026). Read only. `BiosCurrency.Judge` finds the catalog's version inside the reported one (`X72 Ver.
+  01.05.04` against `01.05.04`, `N3QET53W (1.53 )` against `1.53`) and otherwise compares dotted numbers. A failed or
+  unknown lookup is "Unknown", never "Current"; answers are kept a day, failures an hour.
+- **The report and the AI are told what was already done.** `DeviceInvestigationWriter.Automated` lists the checks and
+  each fix's outcome (and a fix asked for that the agent never reported, which is an agent older than 0.41.0), as
+  "Done automatically" in the report and "Already done automatically by Kintsugi" in the prompt, which tells the model
+  never to suggest those steps again. The hardware facts go to the AI through `FailureText.ScrubForAi` like everything
+  else; the serial is never among them.
+
 ## Host inventory: department, location, model and the assigned person
 
 `Host` has six optional fields no agent ever sets: `Organization`, `Department`, `Location`, `Model`,

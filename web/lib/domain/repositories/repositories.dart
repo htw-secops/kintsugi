@@ -529,6 +529,8 @@ abstract interface class DeviceInvestigationSettingsRepository {
     required String? slackWebhookUrl,
     required String? consoleBaseUrl,
     required bool clearSlackWebhook,
+    required bool scheduleMemoryTest,
+    required bool installDeviceUpdates,
   });
 
   /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.

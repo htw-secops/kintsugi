@@ -33,6 +33,16 @@ public class LogCollection : BaseEntity
 
     public static readonly int[] AllowedPeriodDays = [7, 30];
 
+    /// <summary>The fixes an automatic investigation may ask a Windows agent for. Each one is compiled into the agent and takes
+    /// no parameters, which is why the request is not signed: the server can only ask for one of these, never for a command.</summary>
+    public const string MemoryTestAction = "memory-test";
+
+    /// <inheritdoc cref="MemoryTestAction"/>
+    public const string DeviceUpdatesAction = "device-updates";
+
+    /// <summary>Longest <see cref="HardwareJson"/> kept, matching the agent's own 32 KB cap with room for escaping.</summary>
+    public const int MaxHardwareLength = 40_000;
+
     public Guid HostId { get; private set; }
 
     public string RequestedBy { get; private set; } = default!;
@@ -64,11 +74,24 @@ public class LogCollection : BaseEntity
     /// <summary>Gzip of the sanitised JSON entries. Null until completed.</summary>
     public byte[]? Content { get; private set; }
 
+    /// <summary>Whether the agent is asked to read the machine's hardware facts as well (an automatic investigation of a
+    /// Windows device; see <c>clients/windows-agent/src/hardware_check.rs</c>). An older agent ignores it.</summary>
+    public bool HardwareCheck { get; private set; }
+
+    /// <summary>The fixes asked for, comma-separated (<see cref="MemoryTestAction"/>, <see cref="DeviceUpdatesAction"/>); empty for none.</summary>
+    public string Actions { get; private set; } = string.Empty;
+
+    /// <summary>What the agent found when <see cref="HardwareCheck"/> was set: its <c>hardware</c> object, re-serialised by
+    /// <c>LogPayload.Sanitise</c>. Null when not asked for, or when the agent predates it.</summary>
+    public string? HardwareJson { get; private set; }
+
     private LogCollection()
     {
     }
 
-    public static LogCollection Request(Guid hostId, string requestedBy, int periodDays, LogCollectionDetail detail, DateTimeOffset now)
+    public static LogCollection Request(
+        Guid hostId, string requestedBy, int periodDays, LogCollectionDetail detail, DateTimeOffset now,
+        bool hardwareCheck = false, IReadOnlyCollection<string>? actions = null)
     {
         if (hostId == Guid.Empty)
         {
@@ -93,8 +116,13 @@ public class LogCollection : BaseEntity
             ExpiresUtc = now + RequestLifetime,
             PeriodDays = periodDays,
             Detail = detail,
+            HardwareCheck = hardwareCheck,
+            Actions = string.Join(',', (actions ?? []).Where(a => a is MemoryTestAction or DeviceUpdatesAction).Distinct()),
         };
     }
+
+    /// <summary><see cref="Actions"/> as a list.</summary>
+    public IReadOnlyList<string> ActionList => Actions.Split(',', StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>The status as it is at <paramref name="now"/>: a request nobody picked up in time, or a
     /// pick-up that never answered, is failed whatever the stored value says.</summary>
@@ -141,10 +169,11 @@ public class LogCollection : BaseEntity
         }
     }
 
-    public void Complete(DateTimeOffset now, byte[] content, int entryCount, DateTimeOffset? truncatedBeforeUtc)
+    public void Complete(DateTimeOffset now, byte[] content, int entryCount, DateTimeOffset? truncatedBeforeUtc, string? hardwareJson = null)
     {
         EnsureCanComplete();
 
+        HardwareJson = hardwareJson is { Length: > 0 and <= MaxHardwareLength } ? hardwareJson : null;
         Status = LogCollectionStatus.Completed;
         CompletedUtc = now;
         Content = content;

@@ -139,6 +139,14 @@ public static class DependencyInjection
         // No redirects: a webhook that redirects is not one, and following it would send the message somewhere else.
         services.AddHttpClient<IChatWebhookClient, Kintsugi.Infrastructure.Notifications.ChatWebhookClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        // The makers' BIOS catalogs, read by the device report. The cache is a singleton so a day's answers survive the
+        // typed client, which is transient.
+        services.AddSingleton<Kintsugi.Infrastructure.Firmware.FirmwareCatalogCache>();
+        services.AddHttpClient<IFirmwareCatalog, Kintsugi.Infrastructure.Firmware.FirmwareCatalogClient>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(60);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Kintsugi");
+        });
         // The Vanta sync. Its access token is held by a *singleton* alongside the typed client
         // rather than inside it, because Vanta permits one active token per application and revokes
         // the previous one whenever a new one is issued — two components each holding their own

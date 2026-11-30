@@ -27,18 +27,24 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
     required String? slackWebhookUrl,
     required String? consoleBaseUrl,
     required bool clearSlackWebhook,
+    required bool scheduleMemoryTest,
+    required bool installDeviceUpdates,
   }) async {
     saves.add({
       'enabled': enabled,
       'slackWebhookUrl': slackWebhookUrl,
       'consoleBaseUrl': consoleBaseUrl,
       'clearSlackWebhook': clearSlackWebhook,
+      if (!scheduleMemoryTest) 'scheduleMemoryTest': false,
+      if (!installDeviceUpdates) 'installDeviceUpdates': false,
     });
     if (saveError != null) throw saveError!;
     return stored = DeviceInvestigationSettings(
       enabled: enabled,
       hasSlackWebhook: !clearSlackWebhook && (slackWebhookUrl != null || stored.hasSlackWebhook),
       consoleBaseUrl: consoleBaseUrl,
+      scheduleMemoryTest: scheduleMemoryTest,
+      installDeviceUpdates: installDeviceUpdates,
     );
   }
 
@@ -96,6 +102,19 @@ void main() {
     expect(field(tester, 0).controller!.text, isEmpty, reason: 'the webhook is never kept in the form');
     expect(field(tester, 0).decoration!.hintText, 'Saved — leave blank to keep the saved one');
     expect(tester.widget<SecondaryButton>(sendTest).onPressed, isNotNull);
+  });
+
+  testWidgets('both fixes are on by default, and each can be switched off', (tester) async {
+    await pump(tester, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: false, consoleBaseUrl: null));
+
+    await tester.tap(find.text('Schedule a memory test for the next restart'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(repo.saves.single['scheduleMemoryTest'], isFalse);
+    expect(repo.saves.single.containsKey('installDeviceUpdates'), isFalse, reason: 'still on');
+    expect(repo.stored.scheduleMemoryTest, isFalse);
+    expect(find.textContaining('never restarts the PC'), findsOneWidget);
   });
 
   testWidgets("a refused save shows the server's reason", (tester) async {

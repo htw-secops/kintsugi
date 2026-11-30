@@ -129,3 +129,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   (`/applications?status=update-available&host=…`), so it is coupled to `UpgradePathStatusKey` and
   to `app_router.dart` reading those query parameters. Change either and every synced record links
   to an unfiltered page — a 200 that looks fine, which is why nothing would report it.
+- **The device-investigation hardware check is Windows-only and crosses three places.** The server
+  sends `LogCollectionRequestDto.HardwareCheck` and `Actions` (`"memory-test"`, `"device-updates"`,
+  strings so an agent skips one it does not know); the Windows agent's `hardware_check.rs` answers
+  with the upload's `hardware` object, which `HardwareFacts` (`Kintsugi.Application/LogCollections/`)
+  mirrors field by field; and the admin UI reads it back from `DeviceReportHardwareDto` in
+  `deviceHardwareCheckOrNullFromJson` (`web/lib/data/models/device_report_mapper.dart`, pinned by
+  `test/data/device_hardware_mapper_test.dart`). A field renamed on the agent is silently dropped by
+  `HardwareFacts.Sanitise`, which keeps only the names it knows, so the page goes quiet rather than
+  wrong. The macOS and Linux agents ignore both request fields.
