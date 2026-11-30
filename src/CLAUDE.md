@@ -1597,6 +1597,18 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   35 days, no Windows host reads `COMPLIANT`, which is the point: the screen goes quiet rather than wrong. There is no
   screen to edit the table yet. `GetHostById` does not load baselines, so its `PatchCompliance` is null. The verdict is
   computed when the list is read, never stored.
+- **`DETECTION_MISMATCH` is the eighth state, and it needs the agent's last update scan.** A Windows host below the
+  minimum whose last search found **0** updates (`Host.WuScanUpdatesFound`, from the Windows agent's `windowsUpdate.scan`)
+  reads `DETECTION_MISMATCH`: the baseline says an update is due and Windows says there is nothing to install, so something
+  hides it (a WSUS server, a deferral, a pause, a broken scan). It is judged after `REBOOT_REQUIRED`, because a host that
+  installed the update and waits to restart also finds nothing, and it counts against health exactly when the verdict it
+  replaces would have (past the grace), so no host changes colour. No scan reported, or a scan that found something, leaves
+  the old verdicts alone. The same report stores the Windows Update policy (`Host.Wu*` columns: WSUS server and whether it is
+  used, quality deferral and its days, target release, `NoAutoUpdate`, the two pauses) and the scan's time, result code and
+  Windows' own last detection time. **Policy is replaced whole on each report** (a removed WSUS policy must stop showing),
+  **the scan only moves when there is one** (a failed search says nothing about the last good one), and an agent that sends no
+  `windowsUpdate` changes nothing. Nothing on the Hosts screen shows the policy yet; it is stored so that "why is it behind"
+  has an answer. Build and revision are not repeated here, and there is no "latest KB" field.
 - **The health colour did not move.** `PatchVerdict.CountsAgainstHealth` is what `HostStanding` reads: true for
   `NON_COMPLIANT`, for the older-than-every-row `UNSUPPORTED_OS` (Pending before, Pending now) and for `REBOOT_REQUIRED`
   only once past the grace (a host that restarted late was `NON_COMPLIANT` before). The new 26100 Home/Pro rule and

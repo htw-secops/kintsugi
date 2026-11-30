@@ -25,8 +25,8 @@ public class WindowsPatchComplianceTests
         WindowsPatchBaseline.Create("26300", 9974, Released),
     ];
 
-    private static PatchVerdict? Of(string? os, string? versionId, DateTimeOffset? lastSeen, DateTimeOffset? now = null, bool restartRequired = false) =>
-        WindowsPatchCompliance.Of(os, versionId, lastSeen, Baselines, now ?? Now, restartRequired);
+    private static PatchVerdict? Of(string? os, string? versionId, DateTimeOffset? lastSeen, DateTimeOffset? now = null, bool restartRequired = false, int? updatesFound = null) =>
+        WindowsPatchCompliance.Of(os, versionId, lastSeen, Baselines, now ?? Now, restartRequired, updatesFound);
 
     [Fact]
     public void ABuildBelowTheMinimumAfterTheGraceIsNonCompliant()
@@ -36,6 +36,41 @@ public class WindowsPatchComplianceTests
         Assert.Equal(WindowsPatchCompliance.NonCompliant, result!.Value.State);
         Assert.Equal("Windows 26200.9457 is behind 26200.9974", result.Value.Reason);
     }
+
+    [Fact]
+    public void BelowTheMinimumWithAScanThatFoundNothingIsADetectionMismatch()
+    {
+        var result = Of("Windows 11 Pro 25H2 (26200)", "26200.9457", Now.AddHours(-2), updatesFound: 0);
+
+        Assert.Equal(WindowsPatchCompliance.DetectionMismatch, result!.Value.State);
+        Assert.True(result.Value.CountsAgainstHealth);   // grace is over, as it was for NON_COMPLIANT
+        Assert.Contains("found 0 updates", result.Value.Reason);
+    }
+
+    [Fact]
+    public void ADetectionMismatchInsideTheGraceDoesNotCountAgainstHealth()
+    {
+        var inGrace = Released.AddDays(5);
+
+        var result = Of("Windows 11 Pro (26200)", "26200.9457", inGrace.AddHours(-1), inGrace, updatesFound: 0);
+
+        Assert.Equal(WindowsPatchCompliance.DetectionMismatch, result!.Value.State);
+        Assert.False(result.Value.CountsAgainstHealth);
+    }
+
+    [Theory]
+    [InlineData(null)]   // an agent that does not report a scan
+    [InlineData(2)]      // it found updates: the build is behind for the ordinary reason
+    public void BelowTheMinimumWithAScanThatFoundSomethingOrNothingReportedIsNotAMismatch(int? found) =>
+        Assert.Equal(WindowsPatchCompliance.NonCompliant, Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), updatesFound: found)!.Value.State);
+
+    [Fact]
+    public void AScanThatFoundNothingOnAHostWaitingForARestartIsStillRebootRequired() =>
+        Assert.Equal(WindowsPatchCompliance.RebootRequired, Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), restartRequired: true, updatesFound: 0)!.Value.State);
+
+    [Fact]
+    public void AScanThatFoundNothingOnAHostAtTheMinimumIsStillCompliant() =>
+        Assert.Equal(WindowsPatchCompliance.Compliant, Of("Windows 11 Pro (26200)", "26200.9974", Now.AddHours(-2), updatesFound: 0)!.Value.State);
 
     [Fact]
     public void ABuildAtTheMinimumIsCompliant()

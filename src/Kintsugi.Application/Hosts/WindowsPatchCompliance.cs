@@ -16,6 +16,12 @@ namespace Kintsugi.Application.Hosts;
 /// is no longer current), because "unknown" must not read as "compliant" and must not read as nothing either. A host not
 /// heard from for <see cref="StaleDays"/> is <see cref="Stale"/> next, because its last report says nothing about today.
 /// <para>
+/// A host below the minimum whose last update scan found 0 updates is <see cref="DetectionMismatch"/>: the baseline says an
+/// update is due and Windows says there is nothing to install, so something hides it (a WSUS server, a deferral, a pause, a
+/// broken scan). It sits after the restart check, because a host that installed the update and waits to restart also finds
+/// nothing, and it counts against health exactly when the verdict it replaces would have.
+/// </para>
+/// <para>
 /// A Windows client build older than every baseline row (Windows 10 19045, 23H2 22631) is <see cref="UnsupportedOs"/>:
 /// Microsoft no longer services it, so it is behind however recent its revision. Windows 10 Extended Security Updates cannot be
 /// seen from here, so a 19045 host on ESU reads unsupported too. Windows 11 24H2 (26100) is serviced for Home and Pro only until
@@ -37,6 +43,7 @@ namespace Kintsugi.Application.Hosts;
 public static class WindowsPatchCompliance
 {
     public const string Compliant = "COMPLIANT";
+    public const string DetectionMismatch = "DETECTION_MISMATCH";
     public const string Due = "DUE";
     public const string NonCompliant = "NON_COMPLIANT";
     public const string RebootRequired = "REBOOT_REQUIRED";
@@ -54,6 +61,8 @@ public static class WindowsPatchCompliance
     /// months. Enterprise and Education are serviced for 36 and stay supported.</summary>
     public static readonly DateTimeOffset Windows11_24H2HomeProEndUtc = new(2026, 10, 13, 0, 0, 0, TimeSpan.Zero);
 
+    /// <param name="updatesFound">How many updates the agent's last search found (<c>Host.WuScanUpdatesFound</c>); null when it
+    /// has not reported one. Zero on a host below the baseline is <see cref="DetectionMismatch"/>.</param>
     /// <param name="restartRequired">Whether the host says it is waiting for a restart (<c>Host.RestartRequiredSinceUtc</c>).</param>
     public static PatchVerdict? Of(
         string? operatingSystem,
@@ -61,7 +70,8 @@ public static class WindowsPatchCompliance
         DateTimeOffset? lastSeenUtc,
         IReadOnlyList<WindowsPatchBaseline> baselines,
         DateTimeOffset now,
-        bool restartRequired = false)
+        bool restartRequired = false,
+        int? updatesFound = null)
     {
         if (PlatformBucket.From(operatingSystem) != PlatformBucket.Windows)
         {
@@ -106,6 +116,12 @@ public static class WindowsPatchCompliance
         if (restartRequired)
         {
             return new PatchVerdict(RebootRequired, $"{behind}, and a restart is pending", CountsAgainstHealth: pastGrace);
+        }
+
+        // After the restart check: a host that installed the update and waits to restart also finds nothing to install.
+        if (updatesFound == 0)
+        {
+            return new PatchVerdict(DetectionMismatch, $"{behind}, but the last update scan found 0 updates", CountsAgainstHealth: pastGrace);
         }
 
         return pastGrace
