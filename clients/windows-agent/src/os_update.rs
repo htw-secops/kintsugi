@@ -132,7 +132,7 @@ fn install_script(only_ids: Option<&[&str]>) -> String {
 }
 
 /// A Windows Update `UpdateID`: a GUID, so hex digits and dashes only.
-fn is_update_id(id: &str) -> bool {
+pub(crate) fn is_update_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
@@ -340,7 +340,15 @@ pub fn install() -> Result<InstallOutcome> {
         Ok(outcome) => return Ok(outcome),
         Err(failure) => failure,
     };
-    let Some(repair) = repair_for(&format!("{failure:#}")) else {
+    let text = format!("{failure:#}");
+    // A damaged component store has its own ladder: a second install, DISM, the update's standalone package, and then
+    // a clear NEEDS_REPAIR. See `update_repair`.
+    if let Some(store) = crate::update_repair::store_failure(&text) {
+        let (outcome, fixed_by) = crate::update_repair::run_ladder(failure, &store, &mut crate::update_repair::RealSteps)?;
+        crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
+        return Ok(outcome);
+    }
+    let Some(repair) = repair_for(&text) else {
         return Err(failure);
     };
     crate::logging::warn(&format!("the Windows update install failed; trying to {} and installing once more", repair.attempt));
@@ -353,7 +361,7 @@ pub fn install() -> Result<InstallOutcome> {
 
 /// One repair [`install`] may make before its second try.
 #[derive(Debug, PartialEq, Eq)]
-struct Repair {
+pub(crate) struct Repair {
     /// What the failure text says was tried, as "tried to …" and "trying to …".
     attempt: &'static str,
     /// What it says when the repair ran and the install still failed, as "…, still failed".
@@ -372,7 +380,7 @@ struct Repair {
 /// operation; the next cycle then installs on the repaired store. Exit 3010 is success that wants a
 /// restart. Errors are caught and printed for the same reason [`INSTALL_SCRIPT`] never uses
 /// `Write-Error`.
-const RESTORE_HEALTH: Repair = Repair {
+pub(crate) const RESTORE_HEALTH: Repair = Repair {
     attempt: "repair Windows' component store with DISM",
     done: "repaired with DISM",
     script: r#"
@@ -429,7 +437,7 @@ exit 0
 /// case as there, plus 0x800f0922 (CBS_E_INSTALLERS_FAILED, servicing failing part-way), which the
 /// server does not classify yet. Its 0x80070bc9 is left out on purpose: that is ERROR_FAIL_REBOOT_REQUIRED,
 /// which a restart clears and DISM does not, and each DISM run holds the service for up to its budget.
-const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
+pub(crate) const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
@@ -450,7 +458,7 @@ fn repair_for(failure: &str) -> Option<&'static Repair> {
     }
 }
 
-fn run_repair(repair: &Repair) -> Result<()> {
+pub(crate) fn run_repair(repair: &Repair) -> Result<()> {
     let output = run_powershell_within(repair.script, repair.budget)?;
     let combined = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     crate::logging::info(&format!("tried to {} (exit {}): {}", repair.attempt, output.status, combined.trim()));
@@ -479,7 +487,7 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     run_install(Some(ids), Some(SILENT_INSTALL_BUDGET))
 }
 
-fn run_install(only_ids: Option<&[&str]>, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
+pub(crate) fn run_install(only_ids: Option<&[&str]>, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
     let script = install_script(only_ids);
     let output = match budget {
         Some(budget) => run_powershell_within(&script, budget)?,

@@ -652,3 +652,28 @@ server checks against its copies, never an identity it takes on trust; absent, i
 the guard, judging against a fake profile) runs anywhere the agent builds. `outlook_signature::tests::real_windows`
 impersonates the test process's own user and round-trips the person's folder, hive and the guard; it is
 `cfg(windows)` and runs on CI's Windows runner (skip it under Wine).
+
+## The repair ladder for a damaged component store
+
+`update_repair.rs`. When `os_update::install` fails with one of `DAMAGED_STORE_CODES` (0x800F081F, 0x800F0831, 0x80073712,
+0x800F0922) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
+through: **1** a second install, **2** `DISM /RestoreHealth` and install again, **3** the update's standalone `.msu` from the
+Microsoft Update Catalog, installed with `wusa`, and install again (what is left pending), **4** fail with
+`NEEDS_REPAIR: <KB>, <code> still fails after ...`, the original failure inside it. Step 4 goes to the server as the failed
+Windows update, where `OperatingSystemUpdateFailure` has a row for the marker ("Needs an in-place repair install"). The step
+that fixed an install is logged ("was fixed by ..."); a fix is reported to the server as the ordinary success, with no field
+for the step. Any other failure keeps its old path (`repair_for`: the Windows Update services restart, or none).
+
+**The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
+`Search.aspx?q=<KB>` lists a row per Windows version and architecture, so the row is the one whose title equals the failed
+update's title (else the only x64 row; more than one or none gives up rather than install somebody else's update).
+`DownloadDialog.aspx` takes the `updateIDs` JSON and answers with `downloadInformation[0].files[N].url` and `.sha256`: a
+24H2 cumulative update lists **two** files, a checkpoint update first, and both are installed in that order. If Microsoft
+changes either page, step 3 fails and the ladder goes on to step 4, which is safe.
+
+**Nothing from the catalog is trusted on its word.** A file is used only if its address is https on `*.delivery.mp.microsoft.com`
+or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 equals the catalog's, and
+`Get-AuthenticodeSignature` says Valid with `O=Microsoft Corporation`; every file is checked before the first is installed.
+It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
+update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check has not been run on a real Windows
+host; if `.msu` files turn out not to carry one, step 3 fails closed and a host goes to step 4.

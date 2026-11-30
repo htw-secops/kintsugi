@@ -100,6 +100,15 @@ public static class OperatingSystemUpdateFailure
             new Cause("An earlier base update is missing",
                 "Each monthly update is built on an earlier base update, and that base is missing or only half installed on this host.",
                 "Install the update's full package from the Microsoft Update Catalog, then restart. If next month's update fails the same way, reset Windows on the host.")),
+        // The Windows agent's repair ladder (update_repair.rs) ends with this marker once a second install, DISM and the
+        // update's standalone package have all failed. It names the KB and the code and goes first: the same text also
+        // holds the damaged-store codes below, which would otherwise say to run the repair that was just run.
+        new(Windows, ["NEEDS_REPAIR"],
+            new Cause("Needs an in-place repair install",
+                "Windows' update store is damaged beyond what the agent can fix. It tried a second install, DISM /RestoreHealth and "
+                + "the update's standalone package from the Microsoft Update Catalog, and the update still would not install.",
+                "Run an in-place repair install on the host (Windows setup from the matching ISO, keeping files and apps), then patch again. "
+                + "The KB and error code are at the start of the output below.")),
         new(Windows, ["0x80073712", "0x800f0831", "0x800f081f", "0x80070bc9"],
             new Cause("Windows' update files are damaged",
                 "Part of Windows' own update store is corrupt or missing, so the update cannot be applied.",

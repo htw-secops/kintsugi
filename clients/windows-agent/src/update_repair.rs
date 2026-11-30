@@ -1,0 +1,557 @@
+//! The repair ladder for a Windows update that fails because Windows' component store is damaged
+//! (0x800F081F, 0x800F0831 and the other [`os_update::DAMAGED_STORE_CODES`]). `os_update::install` hands such a failure
+//! here; every other failure keeps the path it had.
+//!
+//! The steps, in order, stopping at the first that lets the install through:
+//!
+//! 1. **Retry once.** A store that was busy or half-way through something else often needs nothing more.
+//! 2. **`DISM /RestoreHealth`**, then install again. The repair `os_update` already made.
+//! 3. **The update's standalone `.msu` from the Microsoft Update Catalog**, installed with `wusa`, then install again.
+//!    The package carries the files a damaged store is missing, which is why it works where DISM cannot.
+//! 4. **Give up with `NEEDS_REPAIR`**: the failure names the KB and the code, and says an in-place repair install is
+//!    needed. It travels to the server as the failed Windows update, where `OperatingSystemUpdateFailure` explains it.
+//!
+//! **The catalog has no API.** Its search page and download dialog are read as text (`parse_search`, `parse_download`),
+//! and the formats were taken from the live pages. If Microsoft changes them step 3 fails, which is safe: the ladder
+//! goes on to step 4. Nothing that comes from the catalog is trusted on its word: a file is used only if its address is
+//! an https Microsoft download host, its SHA-256 matches the one the catalog gave for it, and Windows says its
+//! Authenticode signature is valid and Microsoft's. `wusa` then checks the package's own signature again.
+//!
+//! The ladder itself (`run_ladder`) is pure over the [`Steps`] it is given, so every case is tested without a machine.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+
+use crate::{config, logging, os_update};
+
+/// What leads the failure that reaches the server when every step failed. `OperatingSystemUpdateFailure` matches on it.
+pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
+
+const CATALOG: &str = "https://www.catalog.update.microsoft.com";
+
+/// Pages are small; a package is not. A cumulative update is most of a gigabyte, so the download gets what an install gets.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+const MSU_INSTALL_BUDGET: Duration = Duration::from_secs(60 * 60);
+const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(5 * 60);
+
+/// What a failed install says about a damaged component store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoreFailure {
+    /// The code as Windows prints it, "0x800F081F".
+    pub hresult: String,
+    /// The update that failed with it, "KB5132061", when the text names one.
+    pub kb: Option<String>,
+    /// That update's title, which is what picks the right row in the catalog.
+    pub title: Option<String>,
+}
+
+/// The first update in `failure` that failed with a damaged-store code, or `None` when none did (the ladder is not used).
+/// `failure` is the install script's output (`install result code 4, 0x800F081F: <title>`) inside the error text.
+pub(crate) fn store_failure(failure: &str) -> Option<StoreFailure> {
+    for line in failure.lines() {
+        let lower = line.to_ascii_lowercase();
+        let Some((code, at)) = os_update::DAMAGED_STORE_CODES.iter().find_map(|code| lower.find(code).map(|at| (*code, at))) else {
+            continue;
+        };
+        let title = lower
+            .contains("result code")
+            .then(|| line[at + code.len()..].trim_start_matches(':').trim())
+            .filter(|title| !title.is_empty())
+            .map(str::to_string);
+        let kb = title.as_deref().and_then(kb_in).or_else(|| kb_in(failure));
+        return Some(StoreFailure { hresult: format!("0x{}", code[2..].to_ascii_uppercase()), kb, title });
+    }
+    None
+}
+
+/// The first "KB" followed by six to eight digits, upper case.
+fn kb_in(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    (0..bytes.len().saturating_sub(2)).find_map(|start| {
+        if !bytes[start..].starts_with(b"KB") && !bytes[start..].starts_with(b"kb") {
+            return None;
+        }
+        let digits = bytes[start + 2..].iter().take_while(|b| b.is_ascii_digit()).count();
+        ((6..=8).contains(&digits)).then(|| format!("KB{}", &text[start + 2..start + 2 + digits]))
+    })
+}
+
+/// Each row of the catalog's search page: the update's id and its title.
+/// A row looks like `<a id='GUID_link' ... onclick='goToDetails("GUID");' ...>\n  Title\n</a>`.
+pub(crate) fn parse_search(html: &str) -> Vec<(String, String)> {
+    html.split("onclick='goToDetails(\"")
+        .skip(1)
+        .filter_map(|chunk| {
+            let (id, rest) = chunk.split_once('"')?;
+            let title = rest.split_once('>')?.1.split_once("</a>")?.0;
+            (os_update::is_update_id(id)).then(|| (id.to_string(), title.split_whitespace().collect::<Vec<_>>().join(" ")))
+        })
+        .collect()
+}
+
+/// The one update that is this failure's. With the failed update's title: the row whose title is exactly it (the catalog
+/// lists a KB once per Windows version and architecture, and a guess would install the wrong one). Without it: the only
+/// x64 row. More than one or none is `None`: better to give up than to install somebody else's update.
+pub(crate) fn pick_update<'a>(rows: &'a [(String, String)], kb: &str, title: Option<&str>) -> Option<&'a str> {
+    let normal = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let mut chosen = rows.iter().filter(|(_, row)| {
+        let row = normal(row);
+        row.contains(&kb.to_ascii_lowercase()) && title.map_or(row.contains("x64"), |title| row == normal(title))
+    });
+    let first = chosen.next()?;
+    chosen.next().is_none().then_some(first.0.as_str())
+}
+
+/// One file of the catalog's download dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogFile {
+    pub url: String,
+    /// Base64, as the catalog gives it.
+    pub sha256: String,
+}
+
+/// The files the download dialog offers, in its order (a checkpoint update comes before the update that needs it).
+/// A file with no SHA-256, or an address that is not [`trusted_url`], makes the whole answer unusable: `None`.
+pub(crate) fn parse_download(html: &str) -> Option<Vec<CatalogFile>> {
+    let value = |key: &str| html.lines().find_map(|line| line.trim().strip_prefix(key)?.trim_start_matches([' ', '=']).trim().strip_prefix('\'')?.split_once('\'').map(|(v, _)| v.to_string()));
+    let mut files = Vec::new();
+    for index in 0.. {
+        let Some(url) = value(&format!("downloadInformation[0].files[{index}].url")) else { break };
+        let sha256 = value(&format!("downloadInformation[0].files[{index}].sha256"))?;
+        if !trusted_url(&url) || sha256.is_empty() {
+            return None;
+        }
+        files.push(CatalogFile { url, sha256 });
+    }
+    (!files.is_empty()).then_some(files)
+}
+
+/// An https `.msu` on a Microsoft download host, with nothing in it that could be read as anything else (no port, no
+/// credentials, no query).
+pub(crate) fn trusted_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let Some((host, path)) = rest.split_once('/') else { return false };
+    let host_ok = !host.is_empty()
+        && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        && (host.ends_with(".delivery.mp.microsoft.com") || host.ends_with(".windowsupdate.com"));
+    host_ok && path.ends_with(".msu") && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+}
+
+/// The body of the download dialog's request. Only a validated id goes into it.
+fn download_request_body(update_id: &str) -> String {
+    let json = format!(r#"[{{"size":0,"languages":"","uidInfo":"{update_id}","updateID":"{update_id}"}}]"#);
+    let encoded: String = json.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("updateIDs={encoded}")
+}
+
+/// What the ladder does at each step. Real ([`RealSteps`]) or scripted by a test.
+pub(crate) trait Steps {
+    /// One install of the pending updates, as `os_update` makes it.
+    fn install(&mut self) -> Result<os_update::InstallOutcome>;
+    /// `DISM /Online /Cleanup-Image /RestoreHealth`.
+    fn dism(&mut self) -> Result<()>;
+    /// Downloads, checks and installs the update's standalone package. True when Windows wants a restart to finish it.
+    fn msu(&mut self, failure: &StoreFailure) -> Result<bool>;
+}
+
+/// Runs the ladder for `first`, the failure of the install that started it. `Ok` carries what fixed it, `Err` is the
+/// `NEEDS_REPAIR` failure with the original one inside it.
+pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut dyn Steps) -> Result<(os_update::InstallOutcome, &'static str)> {
+    let mut tried: Vec<String> = Vec::new();
+    let label = store.kb.as_deref().map_or_else(|| store.hresult.clone(), |kb| format!("{kb}, {}", store.hresult));
+
+    logging::warn(&format!("the Windows update install failed with a damaged component store ({label}); trying a second install"));
+    match steps.install() {
+        Ok(outcome) => return Ok((outcome, "a second install")),
+        Err(err) => tried.push(format!("a second install failed ({})", short(&err))),
+    }
+
+    logging::warn("still failing; repairing the component store with DISM and installing again");
+    match steps.dism() {
+        Ok(()) => match steps.install() {
+            Ok(outcome) => return Ok((outcome, "DISM /RestoreHealth")),
+            Err(err) => tried.push(format!("DISM ran and the install still failed ({})", short(&err))),
+        },
+        Err(err) => tried.push(format!("DISM did not finish ({})", short(&err))),
+    }
+
+    if store.kb.is_some() {
+        logging::warn("still failing; trying the update's standalone package from the Microsoft Update Catalog");
+        match steps.msu(store) {
+            Ok(msu_wants_restart) => match steps.install() {
+                Ok(mut outcome) => {
+                    outcome.reboot_required |= msu_wants_restart;
+                    return Ok((outcome, "the standalone package from the Microsoft Update Catalog"));
+                }
+                Err(err) => tried.push(format!("the standalone package installed and the install still failed ({})", short(&err))),
+            },
+            Err(err) => tried.push(format!("the standalone package failed ({})", short(&err))),
+        }
+    } else {
+        tried.push("no KB number in the failure, so no standalone package to look for".to_string());
+    }
+
+    let message = format!(
+        "{NEEDS_REPAIR}: {label} still fails after {}. This host needs an in-place repair install of Windows",
+        tried.join(", then ")
+    );
+    logging::error(&message);
+    Err(first.context(message))
+}
+
+/// The first line of an error, cut short: it goes into one sentence.
+fn short(err: &anyhow::Error) -> String {
+    let text = format!("{err:#}");
+    let line = text.lines().next().unwrap_or_default();
+    line.chars().take(160).collect()
+}
+
+/// The steps on a real host. Runs as SYSTEM in the service, like everything in `os_update`.
+pub(crate) struct RealSteps;
+
+impl Steps for RealSteps {
+    fn install(&mut self) -> Result<os_update::InstallOutcome> {
+        os_update::run_install(None, None)
+    }
+
+    fn dism(&mut self) -> Result<()> {
+        os_update::run_repair(&os_update::RESTORE_HEALTH)
+    }
+
+    fn msu(&mut self, failure: &StoreFailure) -> Result<bool> {
+        let kb = failure.kb.as_deref().context("no KB number")?;
+        let dir = config::update_repair_dir();
+        // Whatever an earlier attempt left; never reused, so a file here was not checked by this run.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).context("could not create the folder for the package")?;
+        let result = fetch_check_and_install(kb, failure.title.as_deref(), &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+}
+
+fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        // The catalog answers a bare client with a page for a browser it recognises.
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .build()
+        .context("could not build an HTTP client")
+}
+
+fn fetch_check_and_install(kb: &str, title: Option<&str>, dir: &Path) -> Result<bool> {
+    let pages = http_client(PAGE_TIMEOUT)?;
+    let search = pages.get(format!("{CATALOG}/Search.aspx?q={kb}")).send()?.error_for_status()?.text()?;
+    let id = pick_update(&parse_search(&search), kb, title).context("the catalog does not list one matching update")?.to_string();
+    let dialog = pages
+        .post(format!("{CATALOG}/DownloadDialog.aspx"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(download_request_body(&id))
+        .send()?
+        .error_for_status()?
+        .text()?;
+    let files = parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?;
+
+    // All are downloaded and checked before the first is installed: a bad second file must not leave a half-installed pair.
+    let downloads = http_client(DOWNLOAD_TIMEOUT)?;
+    let mut paths = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let path = dir.join(format!("package-{index}.msu"));
+        download(&downloads, &file.url, &path)?;
+        let actual = sha256_base64(&path)?;
+        if actual != file.sha256 {
+            anyhow::bail!("package {index} does not match the catalog's SHA-256");
+        }
+        check_signature(&path)?;
+        paths.push(path);
+    }
+
+    let mut restart = false;
+    for path in &paths {
+        restart |= install_msu(path)?;
+    }
+    Ok(restart)
+}
+
+fn download(client: &reqwest::blocking::Client, url: &str, path: &Path) -> Result<()> {
+    let mut response = client.get(url).send().context("the download did not start")?.error_for_status()?;
+    let mut file = std::fs::File::create(path).context("could not create the package file")?;
+    response.copy_to(&mut file).context("the download did not finish")?;
+    file.flush()?;
+    Ok(())
+}
+
+fn sha256_base64(path: &Path) -> Result<String> {
+    use base64::Engine;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(hasher.finalize()))
+}
+
+/// Windows' own verdict on the package's signature: valid, and Microsoft's. The path is the one this module made.
+fn check_signature(path: &Path) -> Result<()> {
+    let script = format!(
+        "{}$s = Get-AuthenticodeSignature -LiteralPath '{}'\nWrite-Output (\"status=\" + $s.Status)\nWrite-Output (\"signer=\" + $s.SignerCertificate.Subject)\n",
+        os_update::UTF8_OUTPUT,
+        path.display()
+    );
+    let output = os_update::run_powershell_within(&script, SIGNATURE_CHECK_BUDGET)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if signature_is_microsofts(&text) {
+        Ok(())
+    } else {
+        anyhow::bail!("the package's signature is not a valid Microsoft one ({})", text.trim().replace('\n', "; "))
+    }
+}
+
+/// `status=Valid` and a signer that names Microsoft Corporation as the organisation.
+pub(crate) fn signature_is_microsofts(output: &str) -> bool {
+    let line = |key: &str| output.lines().find_map(|l| l.trim().strip_prefix(key)).map(str::trim);
+    line("status=") == Some("Valid") && line("signer=").is_some_and(|subject| subject.split(',').any(|part| part.trim() == "O=Microsoft Corporation"))
+}
+
+/// Installs one package with `wusa`. 0 is done, 3010 is done and wants a restart, 2359302 (0x240006) is "already
+/// installed", which is what this ladder wants as well.
+fn install_msu(path: &Path) -> Result<bool> {
+    let script = format!(
+        "{}$p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\wusa.exe') -ArgumentList '\"{}\"', '/quiet', '/norestart' -Wait -PassThru -WindowStyle Hidden\nWrite-Output (\"wusa exit code \" + $p.ExitCode)\nexit $p.ExitCode\n",
+        os_update::UTF8_OUTPUT,
+        path.display()
+    );
+    let output = os_update::run_powershell_within(&script, MSU_INSTALL_BUDGET)?;
+    let code = output.status.code().unwrap_or(-1);
+    logging::info(&format!("wusa installed {} (exit {code})", path.display()));
+    match code {
+        0 | 2_359_302 => Ok(false),
+        3010 => Ok(true),
+        other => anyhow::bail!("wusa exited with {other} (0x{:08X})", other as u32),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::anyhow;
+
+    const FAILURE: &str = "the Windows Update install exited with exit code: 1: install result code 4, 0x800F081F: 2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5132061)\ninstalled 1 update(s), result code 4\ninstall failed with result code 4";
+    const TITLE: &str = "2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5132061)";
+
+    fn store() -> StoreFailure {
+        store_failure(FAILURE).unwrap()
+    }
+
+    #[test]
+    fn a_damaged_store_failure_names_the_code_the_kb_and_the_title() {
+        assert_eq!(store(), StoreFailure { hresult: "0x800F081F".into(), kb: Some("KB5132061".into()), title: Some(TITLE.into()) });
+    }
+
+    #[test]
+    fn the_other_damaged_store_code_is_recognised_too() {
+        let text = "install result code 4, 0x800F0831: 2026-10 Security Update (KB5130001)";
+        assert_eq!(store_failure(text).unwrap().hresult, "0x800F0831");
+    }
+
+    #[test]
+    fn a_failure_with_no_damaged_store_code_does_not_use_the_ladder() {
+        assert_eq!(store_failure("install result code 4, 0x80070070: not enough space (KB5132061)"), None);
+        assert_eq!(store_failure("the Windows Update install exited with exit code: 1: 0x800706BE"), None);
+        assert_eq!(store_failure(""), None);
+    }
+
+    #[test]
+    fn the_kb_is_found_in_the_text_when_the_line_has_none() {
+        let text = "install result code 4, 0x800F081F: a cumulative update\nsee KB5132061";
+        assert_eq!(store_failure(text).unwrap().kb.as_deref(), Some("KB5132061"));
+    }
+
+    /// What the catalog's search page really looks like, shortened: two rows for two architectures.
+    const SEARCH: &str = r#"<a href="x" onclick='goToDetails(updateID)'>x</a>
+<a id='a62b9737-1fe8-4df1-94b4-8ec61855a8d0_link' href= "javascript:void(0);" onclick='goToDetails("a62b9737-1fe8-4df1-94b4-8ec61855a8d0");' class="c">
+    2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5132061)
+</a>
+<a id='e25b84b6-b296-4bca-a2f1-91e179dc4acc_link' href= "javascript:void(0);" onclick='goToDetails("e25b84b6-b296-4bca-a2f1-91e179dc4acc");' class="c">
+    2026-11 Cumulative Update for Windows 11 Version 24H2 for arm64-based Systems (KB5132061)
+</a>"#;
+
+    #[test]
+    fn the_search_page_gives_each_row_an_id_and_a_tidy_title() {
+        let rows = parse_search(SEARCH);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], ("a62b9737-1fe8-4df1-94b4-8ec61855a8d0".to_string(), TITLE.to_string()));
+    }
+
+    #[test]
+    fn the_row_whose_title_is_the_failed_updates_is_picked() {
+        let rows = parse_search(SEARCH);
+        assert_eq!(pick_update(&rows, "KB5132061", Some(TITLE)), Some("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
+        // With no title the only x64 row.
+        assert_eq!(pick_update(&rows, "KB5132061", None), Some("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
+    }
+
+    #[test]
+    fn nothing_is_picked_when_it_is_not_clear_which_row_is_meant() {
+        let rows = parse_search(SEARCH);
+        assert_eq!(pick_update(&rows, "KB5132061", Some("2026-11 Cumulative Update for Windows 10")), None);
+        assert_eq!(pick_update(&rows, "KB9999999", Some(TITLE)), None);
+        let twice = [rows[0].clone(), rows[0].clone()];
+        assert_eq!(pick_update(&twice, "KB5132061", Some(TITLE)), None);
+    }
+
+    const URL0: &str = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_95.msu";
+    const URL1: &str = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/72f34af9-6ab3-4bb0-9dfe-103e56a305fb/public/windows11.0-kb5044284-x64_ab.msu";
+
+    fn dialog(url0: &str) -> String {
+        format!(
+            "downloadInformation[0].files[0] = new Object();\ndownloadInformation[0].files[0].url = '{url0}';\ndownloadInformation[0].files[0].digest = 'lTRJ';\ndownloadInformation[0].files[0].sha256 = 'gZYyYQ==';\ndownloadInformation[0].files[1].url = '{URL1}';\ndownloadInformation[0].files[1].sha256 = '5K6x';\n"
+        )
+    }
+
+    #[test]
+    fn the_download_dialog_gives_each_file_with_its_hash_in_order() {
+        let files = parse_download(&dialog(URL0)).unwrap();
+        assert_eq!(files, vec![CatalogFile { url: URL0.into(), sha256: "gZYyYQ==".into() }, CatalogFile { url: URL1.into(), sha256: "5K6x".into() }]);
+    }
+
+    #[test]
+    fn a_dialog_with_an_untrusted_address_or_no_hash_is_refused_whole() {
+        assert_eq!(parse_download(&dialog("https://evil.example.com/files/a.msu")), None);
+        assert_eq!(parse_download(&dialog("http://catalog.sf.dl.delivery.mp.microsoft.com/a.msu")), None);
+        assert_eq!(parse_download(&dialog(URL0).replace("files[1].sha256", "files[1].other")), None);
+        assert_eq!(parse_download("nothing here"), None);
+    }
+
+    #[test]
+    fn only_microsoft_download_hosts_and_plain_msu_paths_are_trusted() {
+        assert!(trusted_url(URL0));
+        assert!(trusted_url("https://download.windowsupdate.com/c/msdownload/update/software/secu/a.msu"));
+        for bad in [
+            "https://microsoft.com.evil.example/a.msu",
+            "https://delivery.mp.microsoft.com.evil.example/a.msu",
+            "https://user@catalog.sf.dl.delivery.mp.microsoft.com/a.msu",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com:8443/a.msu",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com/a.msu?x=1",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com/a.exe",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com/a b.msu",
+        ] {
+            assert!(!trusted_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_download_request_carries_only_the_id_and_is_form_encoded() {
+        let body = download_request_body("a62b9737-1fe8-4df1-94b4-8ec61855a8d0");
+        assert!(body.starts_with("updateIDs=%5B%7B%22size%22%3A0"));
+        assert!(body.contains("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
+        assert!(!body.contains(['{', '"', ' ']));
+    }
+
+    #[test]
+    fn a_signature_counts_only_when_valid_and_microsofts() {
+        assert!(signature_is_microsofts("status=Valid\nsigner=CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\n"));
+        assert!(!signature_is_microsofts("status=HashMismatch\nsigner=CN=Microsoft Corporation, O=Microsoft Corporation\n"));
+        assert!(!signature_is_microsofts("status=Valid\nsigner=CN=Evil, O=Not Microsoft Corporation\n"));
+        assert!(!signature_is_microsofts("status=NotSigned\nsigner=\n"));
+    }
+
+    #[test]
+    fn a_hash_is_base64_of_sha256() {
+        let path = std::env::temp_dir().join(format!("kintsugi-repair-hash-{}.bin", std::process::id()));
+        std::fs::write(&path, b"abc").unwrap();
+        let hash = sha256_base64(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(hash, "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+    }
+
+    /// Each call takes the next scripted answer; `None` is a failure.
+    struct Scripted {
+        installs: Vec<bool>,
+        dism_ok: bool,
+        msu: Option<bool>,
+        calls: Vec<&'static str>,
+    }
+
+    impl Steps for Scripted {
+        fn install(&mut self) -> Result<os_update::InstallOutcome> {
+            self.calls.push("install");
+            if self.installs.remove(0) { Ok(os_update::InstallOutcome { reboot_required: false }) } else { Err(anyhow!("0x800F081F again")) }
+        }
+        fn dism(&mut self) -> Result<()> {
+            self.calls.push("dism");
+            if self.dism_ok { Ok(()) } else { Err(anyhow!("DISM exit code 0x800F081F")) }
+        }
+        fn msu(&mut self, _: &StoreFailure) -> Result<bool> {
+            self.calls.push("msu");
+            self.msu.ok_or_else(|| anyhow!("no standalone package"))
+        }
+    }
+
+    fn ladder(steps: &mut Scripted) -> Result<(os_update::InstallOutcome, &'static str)> {
+        run_ladder(anyhow!("{FAILURE}"), &store(), steps)
+    }
+
+    #[test]
+    fn a_failure_the_second_install_gets_through_is_fixed_at_step_one() {
+        let mut steps = Scripted { installs: vec![true], dism_ok: true, msu: Some(false), calls: vec![] };
+        let (_, fixed) = ladder(&mut steps).unwrap();
+        assert_eq!(fixed, "a second install");
+        assert_eq!(steps.calls, ["install"]);
+    }
+
+    #[test]
+    fn a_failure_that_needs_dism_is_fixed_at_step_two() {
+        let mut steps = Scripted { installs: vec![false, true], dism_ok: true, msu: Some(false), calls: vec![] };
+        let (_, fixed) = ladder(&mut steps).unwrap();
+        assert_eq!(fixed, "DISM /RestoreHealth");
+        assert_eq!(steps.calls, ["install", "dism", "install"]);
+    }
+
+    #[test]
+    fn a_failure_that_needs_the_package_is_fixed_at_step_three_and_keeps_its_restart() {
+        let mut steps = Scripted { installs: vec![false, false, true], dism_ok: true, msu: Some(true), calls: vec![] };
+        let (outcome, fixed) = ladder(&mut steps).unwrap();
+        assert!(fixed.contains("standalone package"));
+        assert!(outcome.reboot_required, "wusa asked for a restart");
+        assert_eq!(steps.calls, ["install", "dism", "install", "msu", "install"]);
+    }
+
+    #[test]
+    fn dism_failing_to_run_does_not_stop_the_package_step() {
+        let mut steps = Scripted { installs: vec![false, true], dism_ok: false, msu: Some(false), calls: vec![] };
+        let (_, fixed) = ladder(&mut steps).unwrap();
+        assert!(fixed.contains("standalone package"));
+        assert_eq!(steps.calls, ["install", "dism", "msu", "install"]);
+    }
+
+    #[test]
+    fn when_every_step_fails_the_host_needs_repair_with_the_kb_and_the_code() {
+        let mut steps = Scripted { installs: vec![false, false], dism_ok: true, msu: None, calls: vec![] };
+        let err = ladder(&mut steps).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.starts_with("NEEDS_REPAIR: KB5132061, 0x800F081F"), "{text}");
+        assert!(text.contains("in-place repair install"));
+        // The original failure is still in it, so the server's code markers still match.
+        assert!(text.contains("install result code 4, 0x800F081F"));
+    }
+
+    #[test]
+    fn with_no_kb_the_package_step_is_skipped_and_the_host_needs_repair() {
+        let mut steps = Scripted { installs: vec![false, false], dism_ok: true, msu: Some(false), calls: vec![] };
+        let no_kb = StoreFailure { kb: None, title: None, ..store() };
+        let err = run_ladder(anyhow!("x"), &no_kb, &mut steps).unwrap_err();
+        assert!(format!("{err:#}").starts_with("NEEDS_REPAIR: 0x800F081F"));
+        assert_eq!(steps.calls, ["install", "dism", "install"]);
+    }
+}
