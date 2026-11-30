@@ -1,6 +1,8 @@
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.RestartPolicy;
+using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -11,9 +13,11 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     private readonly IHostRepository _hostRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICheckInLoadBalancer _loadBalancer;
+    private readonly IRestartPolicyRepository _restartPolicy;
 
-    public CreateHostCommandHandler(IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer)
+    public CreateHostCommandHandler(IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer, IRestartPolicyRepository restartPolicy)
     {
+        _restartPolicy = restartPolicy;
         _hostRepository = hostRepository;
         _unitOfWork = unitOfWork;
         _loadBalancer = loadBalancer;
@@ -45,7 +49,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordTrayRunning(request.TrayRunning);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-            return new CreateHostResult(ForAgent(HostDto.FromEntity(existing)), WasCreated: false, suggestedCheckInMinute);
+            return new CreateHostResult(ForAgent(HostDto.FromEntity(existing)), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken));
         }
 
         await ReclaimHostnameAsync(request.Hostname, selfId: null, cancellationToken);
@@ -68,7 +72,20 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         await _hostRepository.AddAsync(host, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return new CreateHostResult(ForAgent(HostDto.FromEntity(host)), WasCreated: true, suggestedCheckInMinute);
+        return new CreateHostResult(ForAgent(HostDto.FromEntity(host)), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken));
+    }
+
+    /// <summary>The restart policy this host's agent is to follow, resolved here from its department, which never leaves the
+    /// server. Only Windows hosts get one: only the Windows agent restarts anything.</summary>
+    private async Task<HostRestartPolicyDto?> RestartPolicyFor(Host host, CancellationToken cancellationToken)
+    {
+        if (PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows)
+        {
+            return null;
+        }
+
+        var settings = await _restartPolicy.GetSettingsAsync(cancellationToken) ?? RestartPolicySettings.Defaults();
+        return RestartPolicyResolver.For(host.Department, settings, await _restartPolicy.GetRulesAsync(cancellationToken));
     }
 
     /// <summary>The check-in answer without the inventory details: they are set by administrators for the Hosts page,

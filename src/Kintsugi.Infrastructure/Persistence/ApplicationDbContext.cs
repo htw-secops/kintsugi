@@ -39,6 +39,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<Kintsugi.Infrastructure.Ai.AiCatalogCacheEntry> AiCatalogCache => Set<Kintsugi.Infrastructure.Ai.AiCatalogCacheEntry>();
     public DbSet<UpgradePath> UpgradePaths => Set<UpgradePath>();
     public DbSet<PatchingPolicySettings> PatchingPolicySettings => Set<PatchingPolicySettings>();
+    public DbSet<RestartPolicySettings> RestartPolicySettings => Set<RestartPolicySettings>();
+    public DbSet<RestartDepartmentRule> RestartDepartmentRules => Set<RestartDepartmentRule>();
     public DbSet<AgentPackage> AgentPackages => Set<AgentPackage>();
     public DbSet<AuthenticationSettings> AuthenticationSettings => Set<AuthenticationSettings>();
     public DbSet<AuditSettings> AuditSettings => Set<AuditSettings>();

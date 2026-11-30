@@ -1,0 +1,262 @@
+using Moq;
+using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Hosts.Commands.CreateHost;
+using Kintsugi.Application.RestartPolicy;
+using Kintsugi.Application.RestartPolicy.Commands.UpdateRestartPolicySettings;
+using Kintsugi.Application.RestartPolicy.Queries.GetRestartPolicySettings;
+using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
+using Kintsugi.Domain.Exceptions;
+
+namespace Kintsugi.Tests.Application;
+
+public class RestartPolicyResolverTests
+{
+    private static readonly RestartPolicySettings Fleet = RestartPolicySettings.Defaults();
+
+    private static readonly IReadOnlyList<RestartDepartmentRule> Rules =
+    [
+        RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, deadlineDays: 7, advanceNoticeHours: 48),
+        RestartDepartmentRule.Create("IT", RestartTreatment.AdvanceNotice, deadlineDays: null, advanceNoticeHours: 24),
+        RestartDepartmentRule.Create("Meeting Rooms", RestartTreatment.Exempt, deadlineDays: null, advanceNoticeHours: 24),
+    ];
+
+    [Fact]
+    public void TheDefaultsAreTheAgreedValues()
+    {
+        var policy = RestartPolicyResolver.For(null, Fleet, []);
+
+        Assert.Equal((3, "22:00-05:00", 24, 30, 5, true, "standard", 0),
+            (policy.DeadlineDays, policy.QuietHours, policy.BusyExtensionHours, policy.FinalWarningMinutes, policy.CountdownMinutes, policy.DeferDuringCalls, policy.Treatment, policy.AdvanceNoticeHours));
+        Assert.Equal(["1h", "4h", "tonight"], policy.SnoozeOptions);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Sales")]
+    [InlineData("Engineering Operations")]
+    public void AHostWithNoDepartmentOrAnUnlistedOneGetsTheStandardPolicy(string? department)
+    {
+        var policy = RestartPolicyResolver.For(department, Fleet, Rules);
+
+        Assert.Equal("standard", policy.Treatment);
+        Assert.Equal(3, policy.DeadlineDays);
+        Assert.Equal(0, policy.AdvanceNoticeHours);
+    }
+
+    [Theory]
+    [InlineData("Engineering")]
+    [InlineData("engineering")]
+    [InlineData("  ENGINEERING ")]
+    public void ADepartmentIsMatchedExactlyIgnoringCaseAndSpaces_AndGetsAdvanceNoticeAndItsOwnDeadline(string department)
+    {
+        var policy = RestartPolicyResolver.For(department, Fleet, Rules);
+
+        Assert.Equal("advance-notice", policy.Treatment);
+        Assert.Equal(7, policy.DeadlineDays);
+        Assert.Equal(48, policy.AdvanceNoticeHours);
+        Assert.Equal(5, policy.CountdownMinutes);
+    }
+
+    [Fact]
+    public void ARuleWithoutADeadlineKeepsTheFleetsOwn()
+    {
+        var policy = RestartPolicyResolver.For("it", Fleet, Rules);
+
+        Assert.Equal("advance-notice", policy.Treatment);
+        Assert.Equal(3, policy.DeadlineDays);
+        Assert.Equal(24, policy.AdvanceNoticeHours);
+    }
+
+    [Fact]
+    public void AnExemptDepartmentIsToldSo_WithNoAdvanceNotice()
+    {
+        var policy = RestartPolicyResolver.For("Meeting Rooms", Fleet, Rules);
+
+        Assert.Equal("exempt", policy.Treatment);
+        Assert.Equal(0, policy.AdvanceNoticeHours);
+    }
+
+    [Fact]
+    public void ThePolicyCarriesTheFleetsNumbers_ChangedBySavingThem()
+    {
+        var custom = RestartPolicySettings.Create(5, "23:00-04:00", ["1h"], 12, 45, 10, false);
+
+        var policy = RestartPolicyResolver.For(null, custom, []);
+
+        Assert.Equal((5, "23:00-04:00", 12, 45, 10, false, "standard", 0),
+            (policy.DeadlineDays, policy.QuietHours, policy.BusyExtensionHours, policy.FinalWarningMinutes, policy.CountdownMinutes, policy.DeferDuringCalls, policy.Treatment, policy.AdvanceNoticeHours));
+        Assert.Equal(["1h"], policy.SnoozeOptions);
+    }
+}
+
+public class RestartPolicyValidationTests
+{
+    private readonly UpdateRestartPolicySettingsCommandValidator _validator = new();
+
+    private static UpdateRestartPolicySettingsCommand Valid(params RestartDepartmentRuleInput[] rules) =>
+        new(3, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true, rules);
+
+    [Fact]
+    public void TheDefaultsAndAnAdvanceNoticeRuleAreValid()
+    {
+        Assert.True(_validator.Validate(Valid()).IsValid);
+        Assert.True(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, 7, 48))).IsValid);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("22:00")]
+    [InlineData("22:00-22:00")]
+    [InlineData("25:00-05:00")]
+    [InlineData("22:60-05:00")]
+    [InlineData("10pm-5am")]
+    public void BadQuietHoursAreRefused(string quietHours) =>
+        Assert.False(_validator.Validate(Valid() with { QuietHours = quietHours }).IsValid);
+
+    [Fact]
+    public void ValuesOutsideTheirLimitsAreRefused()
+    {
+        Assert.False(_validator.Validate(Valid() with { DeadlineDays = 0 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { DeadlineDays = 61 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { BusyExtensionHours = 0 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { FinalWarningMinutes = 4 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 31 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["2h"] }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["1h", "1h"] }).IsValid);
+        Assert.True(_validator.Validate(Valid() with { SnoozeOptions = [] }).IsValid, "no snooze offered is allowed");
+    }
+
+    [Fact]
+    public void RuleProblemsAreRefused_AndADepartmentCanHaveOnlyOneRule()
+    {
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("", RestartTreatment.AdvanceNotice, null, 24))).IsValid);
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Eng", RestartTreatment.AdvanceNotice, 0, 24))).IsValid);
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Eng", RestartTreatment.AdvanceNotice, null, 0))).IsValid);
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Eng", (RestartTreatment)99, null, 24))).IsValid);
+        Assert.False(_validator.Validate(Valid(
+            new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, null, 24),
+            new RestartDepartmentRuleInput(" engineering ", RestartTreatment.Exempt, null, 24))).IsValid);
+    }
+
+    [Fact]
+    public void TheDomainRefusesTheSameThings()
+    {
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(0, "22:00-05:00", [], 24, 30, 5, true));
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "nope", [], 24, 30, 5, true));
+        Assert.Throws<DomainException>(() => RestartDepartmentRule.Create("  ", RestartTreatment.Exempt, null, 24));
+        Assert.Equal("Engineering", RestartDepartmentRule.Create("  Engineering ", RestartTreatment.Exempt, null, 24).Department);
+    }
+}
+
+public class RestartPolicyHandlerTests
+{
+    private readonly Mock<IRestartPolicyRepository> _repository = new();
+    private readonly Mock<IHostRepository> _hosts = new();
+    private readonly Mock<IUnitOfWork> _unit = new();
+
+    private static Host HostIn(string name, string? department)
+    {
+        var host = new Host(name, $"S-{name}", "Windows 11 Pro 25H2 (26200)");
+        host.SetProfile(department: department);
+        return host;
+    }
+
+    [Fact]
+    public async Task NothingSavedYetReadsAsTheDefaults_WithTheDepartmentsInUse()
+    {
+        _repository.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync((RestartPolicySettings?)null);
+        _repository.Setup(r => r.GetRulesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([HostIn("a", "Engineering"), HostIn("b", "engineering "), HostIn("c", "IT"), HostIn("d", null)]);
+
+        var dto = await new GetRestartPolicySettingsQueryHandler(_repository.Object, _hosts.Object).Handle(new GetRestartPolicySettingsQuery(), CancellationToken.None);
+
+        Assert.Equal(3, dto.DeadlineDays);
+        Assert.Equal(["Engineering", "IT"], dto.KnownDepartments);
+        Assert.Empty(dto.DepartmentRules);
+    }
+
+    [Fact]
+    public async Task SavingTheFirstTimeAddsTheSettings_AndReplacesTheRules()
+    {
+        RestartPolicySettings? added = null;
+        IReadOnlyList<RestartDepartmentRule>? replaced = null;
+        _repository.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => added);
+        _repository.Setup(r => r.AddSettingsAsync(It.IsAny<RestartPolicySettings>(), It.IsAny<CancellationToken>()))
+            .Callback<RestartPolicySettings, CancellationToken>((s, _) => added = s).Returns(Task.CompletedTask);
+        _repository.Setup(r => r.ReplaceRulesAsync(It.IsAny<IReadOnlyList<RestartDepartmentRule>>(), It.IsAny<CancellationToken>()))
+            .Callback<IReadOnlyList<RestartDepartmentRule>, CancellationToken>((rules, _) => replaced = rules).Returns(Task.CompletedTask);
+        _repository.Setup(r => r.GetRulesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => replaced ?? []);
+        _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+
+        var dto = await new UpdateRestartPolicySettingsCommandHandler(_repository.Object, _hosts.Object, _unit.Object).Handle(
+            new UpdateRestartPolicySettingsCommand(5, "23:00-04:00", ["1h"], 12, 45, 10, false, [new("Engineering", RestartTreatment.AdvanceNotice, 7, 48)]),
+            CancellationToken.None);
+
+        Assert.Equal(5, added!.DeadlineDays);
+        Assert.Equal("1h", added.SnoozeOptions);
+        Assert.Equal("Engineering", Assert.Single(replaced!).Department);
+        Assert.Equal(new RestartDepartmentRuleDto("Engineering", RestartTreatment.AdvanceNotice, 7, 48), Assert.Single(dto.DepartmentRules));
+        _unit.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SavingAgainUpdatesTheSameSettings()
+    {
+        var existing = RestartPolicySettings.Defaults();
+        _repository.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+        _repository.Setup(r => r.GetRulesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+
+        await new UpdateRestartPolicySettingsCommandHandler(_repository.Object, _hosts.Object, _unit.Object).Handle(
+            new UpdateRestartPolicySettingsCommand(10, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true, []), CancellationToken.None);
+
+        Assert.Equal(10, existing.DeadlineDays);
+        _repository.Verify(r => r.AddSettingsAsync(It.IsAny<RestartPolicySettings>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+}
+
+/// <summary>What the agent is sent: its own resolved policy in the check-in response, never the department.</summary>
+public class RestartPolicyInCheckInTests
+{
+    private static async Task<CreateHostResult> CheckIn(string os, string? department, IReadOnlyList<RestartDepartmentRule> rules)
+    {
+        var host = new Host("pc", "S1", os);
+        host.SetProfile(department: department);
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(host);
+        var policy = new Mock<IRestartPolicyRepository>();
+        policy.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync((RestartPolicySettings?)null);
+        policy.Setup(r => r.GetRulesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(rules);
+
+        return await new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), policy.Object)
+            .Handle(new CreateHostCommand("pc", "S1", CheckInMinute: 7, OperatingSystem: os), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task AWindowsHostInADepartmentWithARuleIsToldItsOwnPolicy_AndItsDepartmentIsNotInTheAnswer()
+    {
+        var result = await CheckIn("Windows 11 Pro 25H2 (26200)", "Engineering", [RestartDepartmentRule.Create("engineering", RestartTreatment.AdvanceNotice, 7, 48)]);
+
+        Assert.Equal("advance-notice", result.RestartPolicy!.Treatment);
+        Assert.Equal(7, result.RestartPolicy.DeadlineDays);
+        Assert.Equal(48, result.RestartPolicy.AdvanceNoticeHours);
+        Assert.Null(result.Host.Department);
+        Assert.DoesNotContain("Engineering", System.Text.Json.JsonSerializer.Serialize(result));
+    }
+
+    [Fact]
+    public async Task AWindowsHostInNoRuleGetsTheStandardPolicy()
+    {
+        var result = await CheckIn("Windows 11 Pro 25H2 (26200)", "Sales", [RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, null, 24)]);
+
+        Assert.Equal("standard", result.RestartPolicy!.Treatment);
+    }
+
+    [Theory]
+    [InlineData("macOS 15.1")]
+    [InlineData("Ubuntu 24.04")]
+    public async Task OnlyWindowsHostsAreSentOne(string os) => Assert.Null((await CheckIn(os, "Engineering", [])).RestartPolicy);
+}

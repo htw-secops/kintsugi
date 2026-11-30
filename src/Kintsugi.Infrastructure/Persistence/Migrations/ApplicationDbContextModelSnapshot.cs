@@ -2057,6 +2057,84 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("remote_control_sessions", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.RestartDepartmentRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AdvanceNoticeHours")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DeadlineDays")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Department")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("Treatment")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Department")
+                        .IsUnique();
+
+                    b.ToTable("restart_department_rules", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.RestartPolicySettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("BusyExtensionHours")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CountdownMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DeadlineDays")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("DeferDuringCalls")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("FinalWarningMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("QuietHours")
+                        .IsRequired()
+                        .HasMaxLength(11)
+                        .HasColumnType("character varying(11)");
+
+                    b.Property<string>("SnoozeOptions")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("restart_policy_settings", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.ScriptSecret", b =>
                 {
                     b.Property<Guid>("Id")
