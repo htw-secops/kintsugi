@@ -21,6 +21,7 @@ import '../../domain/entities/host_activity.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
+import 'install_software_dialog.dart';
 
 /// Everything about one host in one place: what is wrong with it, what happened to it and when, what
 /// is waiting to be installed, and what the installs said when they failed.
@@ -123,6 +124,14 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
     await _load();
   }
 
+  Future<void> _installSoftware(HostActivity data) async {
+    final name = await showInstallSoftwareDialog(context, hostId: data.hostId, hostname: data.hostname);
+    if (name == null || !mounted) return;
+    setState(() => _notice = 'Install of $name sent. It is on the timeline with your name; the host picks it up '
+        'within a minute of its next check for work.');
+    await _load();
+  }
+
   /// Goes to the terminal or remote-control screen for this host, which takes the name in the address so
   /// its heading can name the host before the first answer has arrived.
   void _goToHost(String path, String hostname) =>
@@ -178,6 +187,11 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
               key: const Key('activity-connect'),
               label: 'Connect',
               onPressed: data == null ? null : () => _goToHost(Routes.remoteControl(data.hostId), data.hostname),
+            ),
+            SecondaryButton(
+              key: const Key('activity-install-software'),
+              label: 'Install software',
+              onPressed: data == null ? null : () => _installSoftware(data),
             ),
             SecondaryButton(label: 'Back to hosts', onPressed: () => context.go(Routes.hosts)),
             SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load),

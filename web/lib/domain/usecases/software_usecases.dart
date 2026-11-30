@@ -1,3 +1,4 @@
+import '../entities/application.dart';
 import '../entities/enums.dart';
 import '../entities/software_title.dart';
 import '../repositories/repositories.dart';
@@ -54,6 +55,24 @@ class RunSoftwareTitleNow {
   final SoftwareRepository _repository;
 
   Future<SoftwareRunNowResult> call(String id) => _repository.runNow(id);
+}
+
+/// The titles the host page's Install software dialog lists for one host.
+class GetHostSoftware {
+  const GetHostSoftware(this._repository);
+
+  final SoftwareRepository _repository;
+
+  Future<List<HostSoftwareTitle>> call(String hostId) => _repository.forHost(hostId);
+}
+
+/// Installs one title on one host within the minute, assigned or not and Self-service included.
+class InstallSoftwareOnHost {
+  const InstallSoftwareOnHost(this._repository);
+
+  final SoftwareRepository _repository;
+
+  Future<ForcedPatchRunResult> call(String id, String hostId) => _repository.installOnHost(id, hostId);
 }
 
 /// Stops acting on a title. Removes nothing already installed.
