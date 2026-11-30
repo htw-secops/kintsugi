@@ -44,7 +44,15 @@ $searcher = $session.CreateUpdateSearcher()
 # Type='Software' excludes driver updates, which are not what a patching policy is about and which
 # an unattended install has no business replacing.
 $result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
-$updates = @($result.Updates)
+# A feature upgrade ("Windows 11, version 26H2") is not installed by this agent (see the install script), so it is not
+# an update that is available: left in, a PC with only an upgrade pending would read as behind, with nothing to install.
+# Matched on the category id, not its name, which is localised.
+$updates = @()
+foreach ($update in $result.Updates) {
+    $isUpgrade = $false
+    foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
+    if (-not $isUpgrade) { $updates += $update }
+}
 Write-Output ("COUNT=" + $updates.Count)
 foreach ($update in $updates) {
     Write-Output ("TITLE=" + $update.Title)
@@ -133,6 +141,11 @@ Write-Output ("failed " + $failed + " of " + $toInstall.Count + " update(s)")
 if ($failed -gt 0) { exit 1 }
 exit 0
 "#;
+
+/// [`SEARCH_SCRIPT`] with `$upgradesCategoryId` set ahead of it, as [`install_script`] does.
+fn search_script() -> String {
+    format!("$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{SEARCH_SCRIPT}")
+}
 
 /// [`INSTALL_SCRIPT`] with `$onlyIds` set ahead of it. The ids are quoted into the script, which is
 /// safe only because [`is_update_id`] has already held each to a GUID's characters.
@@ -236,7 +249,7 @@ pub(crate) fn timed_out(error: &anyhow::Error) -> bool {
 /// process too (`softwareupdate -l` needs no elevation there), but on Windows the tray process asks
 /// the service instead, via a `Plan` request — see `queue` for why that split exists at all.
 pub fn check() -> Result<OsUpdateStatus> {
-    let output = run_powershell(SEARCH_SCRIPT)?;
+    let output = run_powershell(&search_script())?;
 
     if !output.status.success() {
         anyhow::bail!(
@@ -312,7 +325,7 @@ pub(crate) fn truncate_to_char_boundary(value: &str, max_bytes: usize) -> String
 /// What the install script prints when Windows says the updates it just installed need a restart to
 /// finish — `$installResult.RebootRequired`. [`install`] reads it back from the output, so the text
 /// here and the line in [`INSTALL_SCRIPT`] have to agree; a test checks they do.
-const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish";
+pub(crate) const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish";
 
 /// Whether Windows is waiting for a restart right now, from the two places it records that:
 /// Component Based Servicing (OS updates and features) and Windows Update itself. Read live rather
@@ -522,6 +535,13 @@ fn run_install(only_ids: Option<&[&str]>, budget: Option<std::time::Duration>) -
     Ok(InstallOutcome { reboot_required: combined.contains(REBOOT_REQUIRED_MARKER) })
 }
 
+/// Whether a failed install still left a restart to make: one update in the batch failed and another installed and asked
+/// for a restart. The failure text carries the script's whole output, which has [`REBOOT_REQUIRED_MARKER`] in that case.
+/// The failure is still reported as a failure; this only keeps the restart from being lost with it.
+pub fn failure_needs_restart(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains(REBOOT_REQUIRED_MARKER)
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportOsPatchResultRequest<'a> {
@@ -718,6 +738,26 @@ mod tests {
         let add = script.find("$toInstall.Add($update)").expect("the add");
         assert!(skip < add, "an upgrade would be added before it is skipped");
         assert!(script.contains("-eq $upgradesCategoryId"), "matched on the id, not the localised name");
+    }
+
+    /// A feature upgrade alone must not read as an available update: the search leaves it out by the same category id.
+    #[test]
+    fn the_search_leaves_out_a_feature_upgrade_by_category_id() {
+        let script = search_script();
+        assert!(script.starts_with("$upgradesCategoryId = '3689bdc8-b205-4af4-8d4a-a63924c5e9d5'\n"));
+        let skip = script.find("-eq $upgradesCategoryId").expect("the category test");
+        let count = script.find("COUNT=").expect("the count");
+        assert!(skip < count, "the count would include the upgrade");
+        assert!(script.contains("NORESTART="), "the no-restart list is still written");
+    }
+
+    /// One update failed and another installed and wants a restart: the failure is reported, and the restart is not lost.
+    #[test]
+    fn a_failure_that_also_needs_a_restart_says_so() {
+        let both = anyhow::anyhow!("the Windows Update install exited with exit code: 1: install result code 2, 0x00000000: A\r\ninstall result code 4, 0x80070005: B\r\na reboot is required to finish\r\nfailed 1 of 2 update(s)");
+        let only_failed = anyhow::anyhow!("the Windows Update install exited with exit code: 1: install result code 4, 0x80070005: B\r\nfailed 1 of 1 update(s)");
+        assert!(failure_needs_restart(&both));
+        assert!(!failure_needs_restart(&only_failed));
     }
 
     /// One failed download used to `exit 1` before anything installed, which is how a failed 26H2
