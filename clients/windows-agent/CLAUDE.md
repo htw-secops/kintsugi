@@ -539,7 +539,9 @@ helper reads the same cache for the consent dialog and the banner.
 ## Device health
 
 `health.rs` reads the System event log through PowerShell (`os_update::run_powershell`) and reports
-Kernel-Power 41, EventLog 6008, WER 1001, and WHEA-Logger fatal/corrected events to
+Kernel-Power 41, EventLog 6008, WER 1001, WHEA-Logger fatal/corrected events, and Windows Memory
+Diagnostic finding errors (MemoryDiagnostics-Results 1102/1202, as `HardwareErrorFatal` with source
+"Windows Memory Diagnostic", so a failed test opens a new investigation) to
 `/api/host-health-events` — see "Device health" in `src/CLAUDE.md`. Read-only, newest 20 per kind, a
 one-line excerpt each. Called from `service.rs` on each check-in before the self-update. The time reached
 is kept beside the other state files and written only after the server accepted the report. Needs the
@@ -564,7 +566,70 @@ redirected output in the OEM code page and the agent decodes it as UTF-8. The re
 GET, so it reaches the admin at the next hourly check-in, not instantly. Uses `flate2` with the pure-Rust
 backend only.
 
-**Real-machine tests.** `log_collection::real_windows` and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
+## Hardware checks and fixes for an unstable-device investigation
+
+`hardware_check.rs` and `cper.rs` (0.41.0). The server's automatic investigation of an Unstable Windows
+host adds `hardwareCheck: true` and `actions` (`memory-test`, `firmware-update`, each only while its
+switch in Device Investigation settings is on, off by default) to the log-collection request it already
+makes. `log_collection` then runs one read-only PowerShell pass **beside** the log read, inside the same
+five-minute budget (38 seconds on the HP, most of it the Windows Update search), runs the actions after
+both, and uploads a `hardware` object with the log, capped at 32 KB by dropping the oldest fatal errors
+and shutdowns. A log read that fails reports the failure and runs no action, so nothing changes without
+its outcome reaching the server. The actions are the only things in log collection that change the
+machine; each is logged and reported `done`, `skipped` or `failed`, and an unknown action string is
+ignored. There is no WUA lock to take: everything here runs on the service thread, which is also the
+only thread that installs Windows updates.
+
+**A WHEA fatal event is a CPER record, and nobody could read it before.** WHEA-Logger 1 carries only
+`RawData` (`Properties[1]`; the pass takes whichever property is a byte array, for event 18), which
+Event Viewer shows as hex, so "read the WHEA record" was a step neither a person nor the AI could do.
+`cper.rs` parses the UEFI header (signature, section count, notification type) and each section
+descriptor (type, severity, FRU text when its validation bit says so), and inside the bodies the x86
+processor's check types, the memory card/module/bank and the PCIe device and its address. The HP test
+laptop's fatal records (3 and 9 Nov 2026) are **`BOOT` notifications with six "Firmware Error Record
+Reference" sections each**: SoC firmware record type 2, GUID `8f87f311-c998-4d9e-a0c4-6065518c4f6d`,
+the record these Intel "AI PC" laptops write for the SoC's CrashLog. They mean "the firmware recorded a
+crash after a hang or a hard power-off", not memory or processor, and that one fact is what the
+investigation most needed. No public document we found ties that GUID to CrashLog by name, so the agent
+sends the type and GUID as the section's `detail` and leaves naming it to the server. The fixtures in `tests/fixtures/cper/` are those two records with
+every section body zeroed (the repository is public; platform, partition and FRU ids were zero already),
+plus synthetic processor, memory and PCIe sections in the tests.
+
+**"Was it on battery when it went down" comes from the log, not the user.** Kernel-Power 105 records
+`AcOnline` and both capacities at every power-source change. Each 41/6008 pair (one crash logs both,
+seconds apart in the same boot) is anchored to the boot that logged it (the Kernel-General 12 before
+it) and joined to the last 105 **before that boot**: Windows logs a 105 of its own two seconds after
+the 41, on battery with zero capacity, so joining to the last 105 before the 41 read every crash as
+"on battery". Name the provider too, since a smart-card driver logs a 105 of its own. `chargePercent`
+is the charge at that change, an upper bound on battery. Battery wear needs `Get-WmiObject` for
+`BatteryStaticData`: `Get-CimInstance` answers it "Generic failure" on the HP.
+
+**Firmware comes only from Windows Update, never from a maker's tool.** HP, Dell and Lenovo business
+models publish BIOS as a Windows Update driver of class `Firmware` (the HP got BIOS 01.05.04 as "HP
+Firmware Driver Update (1.5.4.0)"). That update is signed by the maker and Microsoft, Windows suspends
+BitLocker for exactly one reboot in its own capsule flow, and nothing is downloaded from or run by a
+third party, so there is no supply chain to defend here. `os_update::install_firmware` is the ordinary
+install script with `$firmwareIds` set: it searches `Type='Driver'` and takes only a listed id whose
+`DriverClass` is `Firmware` (the HP is offered an "HP Inc. System Driver Update" of class
+`OtherHardware` beside it, which must not come along). It is skipped on a server, with nothing offered,
+on battery, or below 50% charge, is killed after 20 minutes, and **never restarts**: Windows applies it
+at the person's next restart, which `reboot_pending` and the restart policy already see. The server
+compares the BIOS against the maker's catalog itself; a newer BIOS Windows Update does not offer is
+reported, never installed.
+
+**The memory test is a one-shot boot entry.** `bcdedit /set {memdiag} passcount 1` (one pass, about 15
+minutes; a failure there is logged and the test runs Windows' default two) then
+`bcdedit /bootsequence {memdiag}`, the same as `mdsched.exe`'s "check at next restart": the next boot
+runs memtest and the one after is Windows. It is skipped on a server, when a result is under 30 days
+old, or while one is pending (`memory-test.json` in the state directory: scheduled, with no restart and
+no result since, and under 14 days old; past that it may be scheduled again). The person is told once,
+by a balloon: `restart_watch::answer` puts `hardware_check::take_notice` on the tray's 30-second
+`RestartPrompt` poll whether or not the restart prompts are on, and the tray shows it with
+`tray_menu::notify`. A host with no tray running is told when one next polls, unless it has restarted
+by then. The result is read back by `health.rs` (above). Not run on the HP: it needs a restart.
+
+**Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
+report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
 
 ## Device baselines (audit, plus an enforce pilot)
 

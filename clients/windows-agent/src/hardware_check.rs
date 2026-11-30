@@ -1,0 +1,1288 @@
+//! The hardware half of an unstable-device investigation: what this PC is, what its fatal hardware
+//! errors were, whether it was on battery when it went down, how worn its battery and disks are, and
+//! whether Windows' memory test and Windows Update's firmware have anything to say. Plus the two fixes
+//! an investigation may ask for, each compiled in and taking no parameters.
+//!
+//! **Asked for by the server, on a log-collection request** (`hardwareCheck` and `actions`; see
+//! `log_collection.rs`). The server sets them only on the automatic investigation of a Windows host, and
+//! only with the switches an administrator turned on, so a release changes nothing by itself. The answer
+//! rides in the same upload as the log, as `hardware`.
+//!
+//! **The checks are read-only and best-effort.** One PowerShell pass prints `KEY=value` lines (the
+//! `update_state.rs` style); a part that fails leaves its field out and never fails the upload. It runs
+//! beside the log read, inside the same five-minute budget.
+//!
+//! **The two actions are the only things here that change the machine**, and each is gated, logged and
+//! reported in `hardware.actions` as `done`, `skipped` or `failed`:
+//!
+//! - `memory-test` schedules Windows Memory Diagnostic for the next restart, the same one-shot boot entry
+//!   `mdsched.exe`'s "check at next restart" sets. Never on a server, and not when a test ran in the last
+//!   30 days or one is already waiting. The person is told by a balloon on the tray icon (see
+//!   [`take_notice`]), and the result is read back by `health.rs` at a later check-in.
+//! - `firmware-update` installs only firmware that Windows Update itself offers for this device, by its
+//!   update id, through `os_update`'s install script. It never downloads or runs a maker's tool, never on
+//!   a server, never on battery or below half charge, and never restarts: Windows applies it at the
+//!   person's next restart, which the restart-required reporting already covers.
+//!
+//! An unknown action string is ignored: the request carries strings, not an enum, so an older agent skips
+//! a newer action instead of failing to read the request.
+
+use std::path::Path;
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::cper;
+use crate::os_update::{run_powershell_within, timed_out, UTF8_OUTPUT};
+use crate::{config, logging};
+
+pub const MEMORY_TEST: &str = "memory-test";
+pub const FIRMWARE_UPDATE: &str = "firmware-update";
+
+/// The serialized `hardware` object is held under this, dropping the oldest fatal errors and shutdowns
+/// first. `LogPayload.Sanitise` on the server re-checks the same figure.
+pub const MAX_HARDWARE_BYTES: usize = 32 * 1024;
+
+const MAX_FATAL_ERRORS: usize = 50;
+const MAX_SHUTDOWNS: usize = 100;
+const MAX_DISKS: usize = 16;
+const MAX_FIRMWARE_OFFERED: usize = 8;
+const MAX_TEXT: usize = 200;
+const DAY: i64 = 86_400;
+
+/// A memory test this recent counts as done.
+const RECENT_TEST_SECS: i64 = 30 * DAY;
+/// A test scheduled longer ago than this, with no result and no restart seen, is treated as lost and may
+/// be scheduled again.
+const SCHEDULE_VALID_SECS: i64 = 14 * DAY;
+/// Firmware is installed only on mains power with at least this much charge.
+const MIN_FIRMWARE_CHARGE: u8 = 50;
+/// How long the firmware install may run before it is killed. It runs on the service thread, inside the
+/// check-in, so a hung Windows Update must not hold that for long; a BIOS capsule is tens of megabytes.
+pub const FIRMWARE_INSTALL_BUDGET: Duration = Duration::from_secs(20 * 60);
+
+/// What the tray shows when the memory test has been scheduled.
+pub const NOTICE_TITLE: &str = "Memory check at your next restart";
+pub const NOTICE_TEXT: &str =
+    "Windows will check this computer's memory the next time it restarts. It takes about 15 minutes, then Windows starts as usual.";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hardware {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Machine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fatal_errors: Option<Vec<FatalError>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shutdowns: Option<Vec<Shutdown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery: Option<Battery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disks: Option<Vec<Disk>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_test: Option<MemoryTest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<Firmware>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionResult>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Machine {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sku: Option<String>,
+    /// What the maker's BIOS catalog is keyed on: see [`board_for`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bios_version: Option<String>,
+    /// `YYYY-MM-DD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bios_date: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FatalError {
+    pub occurred_utc: String,
+    pub notify: &'static str,
+    pub sections: Vec<cper::Section>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shutdown {
+    /// When Windows logged it: at the start of the next boot, as the device-health report does.
+    pub occurred_utc: String,
+    /// From the last power-source change (Kernel-Power 105) before the boot that logged it. `null` when
+    /// there was none in the 30 days before.
+    pub on_ac: Option<bool>,
+    /// The charge at that change, which on battery is an upper bound on the charge at the shutdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Battery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub design_mwh: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_charge_mwh: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Disk {
+    pub name: String,
+    pub bus: String,
+    pub health: String,
+    pub operational: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wear_percent: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature_c: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_errors_uncorrected: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_errors_uncorrected: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_on_hours: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTest {
+    /// Set while a test this agent scheduled is still waiting for a restart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_utc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run_utc: Option<String>,
+    /// `false` when the last test found errors; absent when it was cancelled or could not finish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Firmware {
+    pub offered: Vec<OfferedFirmware>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_restart: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_installed: Option<InstalledFirmware>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedFirmware {
+    pub title: String,
+    pub update_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledFirmware {
+    pub title: String,
+    pub utc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    pub action: String,
+    /// `done`, `skipped` or `failed`.
+    pub outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// What one pass read: the report, and the facts the actions are gated on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pass {
+    pub hardware: Hardware,
+    /// `Win32_OperatingSystem.ProductType`: 1 is a workstation, 2 and 3 a server.
+    pub product_type: Option<u32>,
+    pub boot_epoch: Option<i64>,
+    /// The newest Windows Memory Diagnostic result: when, and whether it passed (`None` when cancelled
+    /// or unfinished).
+    pub last_memory_result: Option<(i64, Option<bool>)>,
+    /// When the last firmware install Windows Update recorded happened.
+    pub last_firmware_epoch: Option<i64>,
+    /// Whether the Windows Update search for firmware finished, and why not when it did not.
+    pub firmware_searched: bool,
+    pub firmware_error: Option<String>,
+}
+
+/// The pass, started on a thread so it runs beside the log read. Its PowerShell is killed at `budget`.
+pub fn start(since: i64, budget: Duration) -> mpsc::Receiver<Result<Pass, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read(since, budget));
+    });
+    rx
+}
+
+/// Waits at most `wait` for the pass, runs the requested `actions`, and returns the `hardware` object to
+/// upload, held under [`MAX_HARDWARE_BYTES`]. A pass that did not finish still reports the actions, each
+/// skipped, since nothing is changed on facts that were not read.
+pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, actions: &[String]) -> Option<Hardware> {
+    let pass = match pass.recv_timeout(wait) {
+        Ok(Ok(pass)) => Some(pass),
+        Ok(Err(reason)) => {
+            logging::warn(&format!("hardware check: {reason}"));
+            None
+        }
+        Err(_) => {
+            logging::warn("hardware check: the checks did not finish within the log collection's time budget");
+            None
+        }
+    };
+    let mut hardware = match pass {
+        Some(pass) => run(pass, actions, &Host),
+        None => Hardware {
+            actions: requested(actions)
+                .map(|action| skipped(action, "The hardware checks did not finish, so nothing was changed."))
+                .collect(),
+            ..Hardware::default()
+        },
+    };
+    fit(&mut hardware, MAX_HARDWARE_BYTES).then_some(hardware)
+}
+
+fn read(since: i64, budget: Duration) -> Result<Pass, String> {
+    let output = run_powershell_within(&script(since), budget).map_err(|e| {
+        if timed_out(&e) {
+            "the checks took longer than the time budget".to_string()
+        } else {
+            format!("Windows PowerShell could not be started: {e:#}")
+        }
+    })?;
+    if !output.status.success() {
+        return Err(format!("the checks failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(parse(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The read-only PowerShell pass, from `since` (epoch seconds, the only interpolation besides fixed
+/// numbers). Each line is `KEY=value`; a list is one line per item, `|`-separated with any free text
+/// last. It changes nothing: the Windows Update search only searches.
+///
+/// - WHEA-Logger 1 and 18 carry the CPER record as their one byte-array property (`Properties[1]` for
+///   event 1), printed as hex for `cper.rs`.
+/// - Kernel-Power 105 is logged at every power-source change, with `AcOnline` and the capacities. It is
+///   read for 30 days before `since`, so the shutdowns at the start of the period have one before them.
+///   The provider is named because a smart-card driver logs a 105 of its own.
+/// - Kernel-General 12 marks each boot: Windows logs a 105 of its own a few seconds into the boot that
+///   records a crash, so the join looks before the boot, not before the 41.
+/// - `BatteryStaticData` through `Get-WmiObject`: on the HP test laptop `Get-CimInstance` answers it
+///   "Generic failure" and the WMI cmdlet reads it.
+pub(crate) fn script(since: i64) -> String {
+    format!(
+        r#"{UTF8_OUTPUT}$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+function Show($name, $value) {{ if ($null -ne $value -and "$value" -ne '') {{ Write-Output ("$name=" + ("$value" -replace '[\r\n]+', ' ')) }} }}
+function Utc($t) {{ $t.ToUniversalTime().ToString('o') }}
+$start = [DateTimeOffset]::FromUnixTimeSeconds({since}).UtcDateTime
+
+$cs = Get-CimInstance Win32_ComputerSystem
+Show 'MANUFACTURER' $cs.Manufacturer
+Show 'MODEL' $cs.Model
+Show 'SKU' $cs.SystemSKUNumber
+Show 'BASEBOARD' (Get-CimInstance Win32_BaseBoard).Product
+$bios = Get-CimInstance Win32_BIOS
+Show 'BIOS_VERSION' $bios.SMBIOSBIOSVersion
+if ($bios.ReleaseDate) {{ Show 'BIOS_DATE' $bios.ReleaseDate.ToString('yyyy-MM-dd') }}
+$os = Get-CimInstance Win32_OperatingSystem
+Show 'PRODUCT_TYPE' $os.ProductType
+if ($os.LastBootUpTime) {{ Show 'BOOT' (Utc $os.LastBootUpTime) }}
+
+Get-WinEvent -FilterHashtable @{{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = 1, 18; StartTime = $start }} -MaxEvents {MAX_FATAL_ERRORS} | ForEach-Object {{
+  $raw = $null
+  foreach ($p in $_.Properties) {{ if ($null -eq $raw -and $p.Value -is [byte[]]) {{ $raw = $p.Value }} }}
+  if ($raw) {{ Show 'WHEA' ((Utc $_.TimeCreated) + '|' + [BitConverter]::ToString($raw).Replace('-', '')) }}
+}}
+Get-WinEvent -FilterHashtable @{{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 105; StartTime = $start.AddDays(-30) }} -MaxEvents 2000 | ForEach-Object {{
+  $d = @{{}}
+  foreach ($p in ([xml]$_.ToXml()).Event.EventData.Data) {{ $d[$p.Name] = $p.'#text' }}
+  Show 'POWER' ((Utc $_.TimeCreated) + '|' + $d['AcOnline'] + '|' + $d['RemainingCapacity'] + '|' + $d['FullChargeCapacity'])
+}}
+Get-WinEvent -FilterHashtable @{{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 12; StartTime = $start.AddDays(-1) }} -MaxEvents 2000 | ForEach-Object {{ Show 'BOOTSTART' (Utc $_.TimeCreated) }}
+Get-WinEvent -FilterHashtable @{{ LogName = 'System'; Id = 41, 6008; StartTime = $start }} -MaxEvents 1000 |
+  Where-Object {{ ($_.Id -eq 41 -and $_.ProviderName -eq 'Microsoft-Windows-Kernel-Power') -or ($_.Id -eq 6008 -and $_.ProviderName -eq 'EventLog') }} |
+  ForEach-Object {{ Show 'SHUTDOWN' ((Utc $_.TimeCreated) + '|' + $_.Id) }}
+Get-WinEvent -FilterHashtable @{{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1101, 1102, 1103, 1104, 1201, 1202 }} -MaxEvents 1 |
+  ForEach-Object {{ Show 'MEMDIAG' ((Utc $_.TimeCreated) + '|' + $_.Id) }}
+
+$static = Get-WmiObject -Namespace root\wmi -Class BatteryStaticData | Select-Object -First 1
+if ($static) {{ Show 'BATTERY_DESIGN' $static.DesignedCapacity }} else {{ Show 'BATTERY_DESIGN' (Get-CimInstance Win32_PortableBattery | Select-Object -First 1).DesignCapacity }}
+Show 'BATTERY_FULL' (Get-WmiObject -Namespace root\wmi -Class BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
+Show 'BATTERY_CYCLES' (Get-WmiObject -Namespace root\wmi -Class BatteryCycleCount | Select-Object -First 1).CycleCount
+
+$disks = @(Get-PhysicalDisk)
+foreach ($disk in ($disks | Select-Object -First {MAX_DISKS})) {{
+  $r = $disk | Get-StorageReliabilityCounter
+  Show 'DISK' ("$($disk.BusType)|$($disk.HealthStatus)|$($disk.OperationalStatus -join ',')|$($r.Wear)|$($r.Temperature)|$($r.ReadErrorsUncorrected)|$($r.WriteErrorsUncorrected)|$($r.PowerOnHours)|$($disk.FriendlyName)")
+}}
+if ($disks.Count -gt 0) {{ Write-Output 'DISKS_READ=1' }}
+
+try {{
+  $session = New-Object -ComObject Microsoft.Update.Session
+  $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
+  foreach ($u in $result.Updates) {{ if ($u.DriverClass -eq 'Firmware') {{ Show 'FIRMWARE_OFFERED' ($u.Identity.UpdateID + '|' + $u.Title) }} }}
+  Write-Output 'FIRMWARE_SEARCHED=1'
+  $searcher = $session.CreateUpdateSearcher()
+  $count = $searcher.GetTotalHistoryCount()
+  if ($count -gt 0) {{
+    # Newest first. Operation 1 is an install; result 2 succeeded, 3 succeeded with errors.
+    $last = $searcher.QueryHistory(0, [Math]::Min($count, 500)) | Where-Object {{ $_.Operation -eq 1 -and ($_.ResultCode -eq 2 -or $_.ResultCode -eq 3) -and $_.Title -match 'Firmware' }} | Select-Object -First 1
+    # The history's dates are already UTC, with no kind set: ToUniversalTime would shift them.
+    if ($last) {{ Show 'FIRMWARE_LAST' ([DateTime]::SpecifyKind($last.Date, 'Utc').ToString('o') + '|' + $last.Title) }}
+  }}
+}} catch {{ Show 'FIRMWARE_ERROR' $_.Exception.Message }}
+"#
+    )
+}
+
+/// The text half of the pass, split out so it can be tested against sample output on any host.
+pub(crate) fn parse(stdout: &str) -> Pass {
+    let all = |key: &'static str| {
+        stdout.lines().filter_map(move |line| line.trim().strip_prefix(key)?.strip_prefix('=')).map(str::trim).filter(|v| !v.is_empty())
+    };
+    let one = |key: &'static str| all(key).next().map(|v| cut(v, MAX_TEXT));
+    let number = |key: &'static str| one(key).and_then(|v| v.parse::<u64>().ok());
+
+    let manufacturer = one("MANUFACTURER");
+    let model = one("MODEL");
+    let sku = one("SKU");
+    let baseboard = one("BASEBOARD");
+    let machine = Machine {
+        board: board_for(manufacturer.as_deref(), model.as_deref(), sku.as_deref(), baseboard.as_deref()),
+        manufacturer,
+        model,
+        sku,
+        bios_version: one("BIOS_VERSION"),
+        bios_date: one("BIOS_DATE"),
+    };
+
+    let mut fatal_errors: Vec<FatalError> = all("WHEA")
+        .filter_map(|line| {
+            let (time, hex) = line.split_once('|')?;
+            let (_, occurred_utc) = utc(time)?;
+            let record = cper::from_hex(hex).as_deref().and_then(cper::parse);
+            Some(match record {
+                Some(record) => FatalError { occurred_utc, notify: record.notify, sections: record.sections },
+                None => FatalError { occurred_utc, notify: "other", sections: Vec::new() },
+            })
+        })
+        .collect();
+    fatal_errors.sort_by(|a, b| a.occurred_utc.cmp(&b.occurred_utc));
+
+    let power: Vec<PowerChange> = all("POWER")
+        .filter_map(|line| {
+            let mut fields = line.split('|');
+            let (at, _) = utc(fields.next()?)?;
+            let on_ac = match fields.next()?.to_ascii_lowercase().as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            };
+            let remaining = fields.next().and_then(|v| v.parse::<u64>().ok());
+            let full = fields.next().and_then(|v| v.parse::<u64>().ok());
+            Some(PowerChange { at, on_ac, remaining, full })
+        })
+        .collect();
+    let boots: Vec<i64> = all("BOOTSTART").filter_map(|t| utc(t).map(|(at, _)| at)).collect();
+    let shutdown_events: Vec<(i64, String)> = all("SHUTDOWN").filter_map(|line| utc(line.split('|').next()?)).collect();
+
+    let battery = Battery {
+        design_mwh: number("BATTERY_DESIGN").filter(|&v| v > 0),
+        full_charge_mwh: number("BATTERY_FULL").filter(|&v| v > 0),
+        // 0 is what a battery that does not count its cycles reports.
+        cycle_count: number("BATTERY_CYCLES").filter(|&v| v > 0),
+    };
+
+    let disks: Vec<Disk> = all("DISK")
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.splitn(9, '|').collect();
+            let &[bus, health, operational, wear, temperature, read_errors, write_errors, hours, name] = fields.as_slice() else { return None };
+            Some(Disk {
+                name: cut(name, MAX_TEXT),
+                bus: cut(bus, MAX_TEXT),
+                health: cut(health, MAX_TEXT),
+                operational: cut(operational, MAX_TEXT),
+                wear_percent: wear.parse().ok(),
+                temperature_c: temperature.parse().ok().filter(|&t: &i64| t > 0),
+                read_errors_uncorrected: read_errors.parse().ok(),
+                write_errors_uncorrected: write_errors.parse().ok(),
+                power_on_hours: hours.parse().ok(),
+            })
+        })
+        .collect();
+
+    let last_memory_result = all("MEMDIAG").find_map(|line| {
+        let (time, id) = line.split_once('|')?;
+        let (at, _) = utc(time)?;
+        let passed = match id {
+            "1101" | "1201" => Some(true),
+            "1102" | "1202" => Some(false),
+            _ => None,
+        };
+        Some((at, passed))
+    });
+
+    let offered: Vec<OfferedFirmware> = all("FIRMWARE_OFFERED")
+        .filter_map(|line| {
+            let (id, title) = line.split_once('|')?;
+            crate::os_update::is_update_id(id).then(|| OfferedFirmware { title: cut(title, MAX_TEXT), update_id: id.to_string() })
+        })
+        .take(MAX_FIRMWARE_OFFERED)
+        .collect();
+    let last_installed = all("FIRMWARE_LAST").find_map(|line| {
+        let (time, title) = line.split_once('|')?;
+        let (at, utc) = utc(time)?;
+        Some((at, InstalledFirmware { title: cut(title, MAX_TEXT), utc }))
+    });
+    let boot_epoch = one("BOOT").and_then(|t| utc(&t)).map(|(at, _)| at);
+    let searched = one("FIRMWARE_SEARCHED").is_some();
+    let firmware = (searched || last_installed.is_some()).then(|| Firmware {
+        offered,
+        pending_restart: match (&last_installed, boot_epoch) {
+            (Some((at, _)), Some(boot)) => Some(*at > boot),
+            (None, Some(_)) => Some(false),
+            _ => None,
+        },
+        last_installed: last_installed.as_ref().map(|(_, installed)| installed.clone()),
+    });
+
+    let mut shutdowns = join_shutdowns(shutdown_events, &boots, &power);
+    shutdowns = newest(shutdowns, MAX_SHUTDOWNS);
+
+    // The event log parts always answer (an empty list is a quiet machine); the others only when read.
+    let read_events = stdout.lines().any(|line| line.trim_start().starts_with("PRODUCT_TYPE=") || line.trim_start().starts_with("BOOT="));
+    Pass {
+        hardware: Hardware {
+            machine: (machine != Machine::default()).then_some(machine),
+            fatal_errors: read_events.then(|| newest(fatal_errors, MAX_FATAL_ERRORS)),
+            shutdowns: read_events.then_some(shutdowns),
+            battery: (battery != Battery::default()).then_some(battery),
+            disks: one("DISKS_READ").is_some().then_some(disks),
+            memory_test: None,
+            firmware,
+            actions: Vec::new(),
+        },
+        product_type: number("PRODUCT_TYPE").map(|v| v as u32),
+        boot_epoch,
+        last_memory_result,
+        last_firmware_epoch: last_installed.map(|(at, _)| at),
+        firmware_searched: searched,
+        firmware_error: one("FIRMWARE_ERROR"),
+    }
+}
+
+/// What a maker's BIOS catalog is keyed on: HP's baseboard product (`8DEA`), Lenovo's four-character
+/// machine type (the start of `Win32_ComputerSystem.Model`, `21BR` from `21BRS0AB00`), and Dell's
+/// `SystemSKUNumber`. Anyone else gets the baseboard product, for what it is worth.
+pub(crate) fn board_for(manufacturer: Option<&str>, model: Option<&str>, sku: Option<&str>, baseboard: Option<&str>) -> Option<String> {
+    let maker = manufacturer.unwrap_or("").to_ascii_lowercase();
+    let board = if maker.contains("lenovo") {
+        model.map(|m| m.chars().take(4).collect::<String>()).filter(|m| m.len() == 4 && m.chars().all(|c| c.is_ascii_alphanumeric()))
+    } else if maker.contains("dell") {
+        sku.map(str::to_string)
+    } else {
+        baseboard.map(str::to_string)
+    };
+    board.filter(|b| !b.is_empty())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PowerChange {
+    at: i64,
+    on_ac: Option<bool>,
+    remaining: Option<u64>,
+    full: Option<u64>,
+}
+
+/// Joins each unexpected shutdown to the power source before it. A crash leaves both a Kernel-Power 41
+/// and an EventLog 6008, seconds apart in the same boot, so one boot is one shutdown. Each is anchored to
+/// the boot that logged it (the latest Kernel-General 12 in the ten minutes before), and the last
+/// power-source change before that boot gives `onAc` and the charge. Oldest first.
+fn join_shutdowns(mut events: Vec<(i64, String)>, boots: &[i64], power: &[PowerChange]) -> Vec<Shutdown> {
+    events.sort_by_key(|(at, _)| *at);
+    let mut kept: Vec<(i64, i64, Shutdown)> = Vec::new();
+    for (at, occurred_utc) in events {
+        let anchor = boots.iter().copied().filter(|boot| *boot <= at && at - boot <= 600).max().unwrap_or(at);
+        if kept.last().is_some_and(|(last_at, last_anchor, _)| *last_anchor == anchor || at - last_at <= 120) {
+            continue;
+        }
+        let before = power.iter().filter(|change| change.at < anchor).max_by_key(|change| change.at);
+        let charge_percent = before.and_then(|change| match (change.remaining, change.full) {
+            (Some(remaining), Some(full)) if full > 0 => Some((remaining * 100 / full).min(100) as u8),
+            _ => None,
+        });
+        kept.push((at, anchor, Shutdown { occurred_utc, on_ac: before.and_then(|change| change.on_ac), charge_percent }));
+    }
+    kept.into_iter().map(|(_, _, shutdown)| shutdown).collect()
+}
+
+/// The last `max` of an oldest-first list.
+fn newest<T>(mut items: Vec<T>, max: usize) -> Vec<T> {
+    let excess = items.len().saturating_sub(max);
+    items.drain(..excess);
+    items
+}
+
+/// What the actions need from the machine, behind a trait so the gating is tested without one.
+trait Machinery {
+    fn now(&self) -> i64;
+    fn is_server(&self, pass: &Pass) -> bool;
+    /// `(on mains, battery percent)`; percent `None` when there is no battery.
+    fn power(&self) -> Option<(bool, Option<u8>)>;
+    fn memory_test_state(&self) -> MemoryTestState;
+    fn save_memory_test_state(&self, state: &MemoryTestState);
+    fn schedule_memory_test(&self) -> anyhow::Result<()>;
+    fn install_firmware(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome>;
+}
+
+/// The requested actions this agent knows, each once.
+fn requested(actions: &[String]) -> impl Iterator<Item = &'static str> + '_ {
+    let mut seen = Vec::new();
+    actions.iter().filter_map(move |action| {
+        let known = [MEMORY_TEST, FIRMWARE_UPDATE].into_iter().find(|known| *known == action.as_str());
+        if known.is_none() {
+            logging::info(&format!("hardware check: ignoring an action this agent does not know: {}", cut(action, 60)));
+        }
+        let known = known.filter(|known| !seen.contains(known))?;
+        seen.push(known);
+        Some(known)
+    })
+}
+
+fn result(action: &str, outcome: &'static str, detail: &str) -> ActionResult {
+    logging::info(&format!("hardware check: {action} {outcome}: {detail}"));
+    ActionResult { action: action.to_string(), outcome, detail: Some(cut(detail, MAX_TEXT)) }
+}
+
+fn skipped(action: &str, detail: &str) -> ActionResult {
+    result(action, "skipped", detail)
+}
+
+/// Runs the actions against the pass and fills in what depends on them: the memory test's state and
+/// whether firmware is waiting for a restart.
+fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware {
+    let mut results = Vec::new();
+    let mut firmware_installed = false;
+    for action in requested(actions) {
+        results.push(match action {
+            MEMORY_TEST => memory_test(&pass, machine),
+            _ => {
+                let (result, installed) = firmware_update(&pass, machine);
+                firmware_installed |= installed;
+                result
+            }
+        });
+    }
+
+    let state = machine.memory_test_state();
+    let now = machine.now();
+    let pending = state.pending(now, pass.boot_epoch, pass.last_memory_result.map(|(at, _)| at));
+    let memory_test = MemoryTest {
+        scheduled_utc: pending.then(|| state.scheduled_at.and_then(format_utc)).flatten(),
+        last_run_utc: pass.last_memory_result.and_then(|(at, _)| format_utc(at)),
+        passed: pass.last_memory_result.and_then(|(_, passed)| passed),
+    };
+    pass.hardware.memory_test = (memory_test != MemoryTest::default()).then_some(memory_test);
+    if firmware_installed {
+        if let Some(firmware) = pass.hardware.firmware.as_mut() {
+            firmware.pending_restart = Some(true);
+        }
+    }
+    pass.hardware.actions = results;
+    pass.hardware
+}
+
+fn memory_test(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
+    let now = machine.now();
+    if machine.is_server(pass) {
+        return skipped(MEMORY_TEST, "This is a Windows Server: Kintsugi schedules nothing for a server's restart.");
+    }
+    if let Some((at, _)) = pass.last_memory_result.filter(|(at, _)| now - at < RECENT_TEST_SECS) {
+        return skipped(MEMORY_TEST, &format!("Windows Memory Diagnostic already ran on {}.", day(at)));
+    }
+    let mut state = machine.memory_test_state();
+    if state.pending(now, pass.boot_epoch, pass.last_memory_result.map(|(at, _)| at)) {
+        return skipped(MEMORY_TEST, &format!("A memory test is already scheduled (since {}).", day(state.scheduled_at.unwrap_or(now))));
+    }
+    match machine.schedule_memory_test() {
+        Ok(()) => {
+            state = MemoryTestState { scheduled_at: Some(now), notified: false };
+            machine.save_memory_test_state(&state);
+            result(MEMORY_TEST, "done", "Windows Memory Diagnostic will run at the next restart (one pass, about 15 minutes).")
+        }
+        Err(err) => result(MEMORY_TEST, "failed", &format!("Could not schedule the memory test: {err:#}")),
+    }
+}
+
+/// The firmware install and whether it installed anything.
+fn firmware_update(pass: &Pass, machine: &dyn Machinery) -> (ActionResult, bool) {
+    if machine.is_server(pass) {
+        return (skipped(FIRMWARE_UPDATE, "This is a Windows Server: Kintsugi installs no firmware on a server."), false);
+    }
+    let Some(firmware) = pass.hardware.firmware.as_ref().filter(|_| pass.firmware_searched) else {
+        let why = pass.firmware_error.as_deref().unwrap_or("the search did not run");
+        return (result(FIRMWARE_UPDATE, "failed", &format!("Could not ask Windows Update for firmware: {why}")), false);
+    };
+    if firmware.offered.is_empty() {
+        return (skipped(FIRMWARE_UPDATE, "Windows Update offers no firmware update for this device."), false);
+    }
+    if let Err(reason) = power_allows_firmware(machine.power()) {
+        return (skipped(FIRMWARE_UPDATE, &reason), false);
+    }
+    let ids: Vec<&str> = firmware.offered.iter().map(|offer| offer.update_id.as_str()).collect();
+    let titles = firmware.offered.iter().map(|offer| offer.title.as_str()).collect::<Vec<_>>().join(", ");
+    match machine.install_firmware(&ids) {
+        Ok(_) => (result(FIRMWARE_UPDATE, "done", &format!("Installed {titles}. Windows applies it at the next restart.")), true),
+        Err(err) => (result(FIRMWARE_UPDATE, "failed", &format!("Installing {titles} failed: {err:#}")), false),
+    }
+}
+
+/// Firmware goes on only with mains power and, with a battery, at least [`MIN_FIRMWARE_CHARGE`]: a
+/// capsule update that loses power part-way can leave the machine unable to start.
+fn power_allows_firmware(power: Option<(bool, Option<u8>)>) -> Result<(), String> {
+    match power {
+        None => Err("Windows could not say whether this computer is on mains power.".to_string()),
+        Some((false, _)) => Err("This computer is running on battery.".to_string()),
+        Some((true, Some(percent))) if percent < MIN_FIRMWARE_CHARGE => {
+            Err(format!("The battery is at {percent}%, below the {MIN_FIRMWARE_CHARGE}% a firmware update needs."))
+        }
+        Some((true, _)) => Ok(()),
+    }
+}
+
+/// The memory test this agent scheduled, kept in the state directory so a second request does not
+/// schedule it twice and the tray is told once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTestState {
+    #[serde(default)]
+    pub scheduled_at: Option<i64>,
+    #[serde(default)]
+    pub notified: bool,
+}
+
+impl MemoryTestState {
+    /// Whether the scheduled test is still waiting: scheduled recently, with no restart and no result since.
+    fn pending(&self, now: i64, boot_epoch: Option<i64>, last_result: Option<i64>) -> bool {
+        self.scheduled_at.is_some_and(|at| {
+            now - at < SCHEDULE_VALID_SECS && boot_epoch.is_none_or(|boot| boot < at) && last_result.is_none_or(|result| result < at)
+        })
+    }
+
+    fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) {
+        if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|json| Ok(std::fs::write(path, json)?)) {
+            logging::warn(&format!("hardware check: could not save {}: {err:#}", path.display()));
+        }
+    }
+}
+
+/// Guards the state file: the check-in thread writes it when scheduling, the restart worker when the tray
+/// has been told.
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// The tray balloon for a memory test this agent scheduled, once: answered to the tray's restart-prompt
+/// poll (`restart_watch::answer`) and marked as told. Nothing once the machine has restarted since, since
+/// the test has then run or been lost.
+pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = config::memory_test_state_path();
+    let mut state = MemoryTestState::load(&path);
+    if state.notified || !state.pending(now_epoch(), Some(boot_epoch()), None) {
+        return None;
+    }
+    state.notified = true;
+    state.save(&path);
+    logging::info("hardware check: telling the person a memory test will run at the next restart");
+    Some(crate::restart_prompt::Notice { title: NOTICE_TITLE.to_string(), text: NOTICE_TEXT.to_string() })
+}
+
+fn now_epoch() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// When Windows last started, from the tick count (which counts time asleep too).
+fn boot_epoch() -> i64 {
+    // SAFETY: no arguments, no failure.
+    let up = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    now_epoch() - up as i64
+}
+
+/// The real machine.
+struct Host;
+
+impl Machinery for Host {
+    fn now(&self) -> i64 {
+        now_epoch()
+    }
+
+    fn is_server(&self, pass: &Pass) -> bool {
+        match pass.product_type {
+            Some(product_type) => product_type != 1,
+            None => crate::system_info::operating_system().is_ok_and(|os| os.contains("Server")),
+        }
+    }
+
+    fn power(&self) -> Option<(bool, Option<u8>)> {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        // SAFETY: an all-zero SYSTEM_POWER_STATUS is a valid value, and the call fills it in.
+        let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        if unsafe { GetSystemPowerStatus(&mut status) } == 0 || status.ACLineStatus == 255 {
+            return None;
+        }
+        // BatteryFlag bit 128 is "no system battery"; 255 in either battery field is "unknown".
+        let percent = if status.BatteryFlag != 255 && status.BatteryFlag & 128 != 0 {
+            None
+        } else if status.BatteryFlag == 255 || status.BatteryLifePercent == 255 {
+            return None;
+        } else {
+            Some(status.BatteryLifePercent)
+        };
+        Some((status.ACLineStatus == 1, percent))
+    }
+
+    fn memory_test_state(&self) -> MemoryTestState {
+        MemoryTestState::load(&config::memory_test_state_path())
+    }
+
+    fn save_memory_test_state(&self, state: &MemoryTestState) {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.save(&config::memory_test_state_path());
+    }
+
+    /// `bcdedit /bootsequence {memdiag}` is the one-shot that `mdsched.exe` sets: the next boot runs the
+    /// memory test and the one after is Windows again. The pass count goes first and may fail; without it
+    /// the test runs Windows' default of two passes, which only takes longer.
+    fn schedule_memory_test(&self) -> anyhow::Result<()> {
+        if let Err(err) = bcdedit(&["/set", "{memdiag}", "passcount", "1"]) {
+            logging::warn(&format!("hardware check: could not set the memory test to one pass: {err:#}"));
+        }
+        bcdedit(&["/bootsequence", "{memdiag}"])
+    }
+
+    fn install_firmware(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome> {
+        crate::os_update::install_firmware(ids)
+    }
+}
+
+/// bcdedit from System32 by full path, fixed arguments only.
+fn bcdedit(args: &[&str]) -> anyhow::Result<()> {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let program = Path::new(&system_root).join("System32").join("bcdedit.exe");
+    let output = std::process::Command::new(&program).args(args).output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "bcdedit {} exited with {}: {}{}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Holds `hardware` under `max` serialized bytes by dropping the oldest fatal error or shutdown, one at a
+/// time. False when even with both lists empty it does not fit, so the object is not sent at all.
+fn fit(hardware: &mut Hardware, max: usize) -> bool {
+    loop {
+        if serde_json::to_vec(hardware).map(|json| json.len()).unwrap_or(usize::MAX) <= max {
+            return true;
+        }
+        let oldest_fatal = hardware.fatal_errors.as_ref().and_then(|list| list.first()).map(|e| e.occurred_utc.clone());
+        let oldest_shutdown = hardware.shutdowns.as_ref().and_then(|list| list.first()).map(|s| s.occurred_utc.clone());
+        match (oldest_fatal, oldest_shutdown) {
+            (Some(fatal), Some(shutdown)) if shutdown < fatal => drop_first(&mut hardware.shutdowns),
+            (Some(_), _) => drop_first(&mut hardware.fatal_errors),
+            (None, Some(_)) => drop_first(&mut hardware.shutdowns),
+            (None, None) => {
+                logging::warn("hardware check: the hardware report is over its size cap even without its lists; not sending it");
+                return false;
+            }
+        }
+    }
+}
+
+fn drop_first<T>(list: &mut Option<Vec<T>>) {
+    if let Some(list) = list.as_mut() {
+        list.remove(0);
+    }
+}
+
+/// RFC 3339 text to epoch seconds and whole-second UTC text.
+fn utc(text: &str) -> Option<(i64, String)> {
+    let time = OffsetDateTime::parse(text.trim(), &Rfc3339).ok()?;
+    let at = time.unix_timestamp();
+    Some((at, format_utc(at)?))
+}
+
+fn format_utc(at: i64) -> Option<String> {
+    OffsetDateTime::from_unix_timestamp(at).ok()?.format(&Rfc3339).ok()
+}
+
+/// `YYYY-MM-DD` for a sentence.
+fn day(at: i64) -> String {
+    format_utc(at).map(|text| text[..10].to_string()).unwrap_or_default()
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.trim().chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// What the pass printed on the HP test laptop (30 Nov 2026), trimmed, with one WHEA record put back
+    /// together from the zeroed fixture and the disk's name kept.
+    fn hp_output() -> String {
+        let hex: String = include_bytes!("../tests/fixtures/cper/hp-boot-firmware-2026-11-09.bin").iter().map(|b| format!("{b:02X}")).collect();
+        format!(
+            "MANUFACTURER=HP\nMODEL=HP ProBook 4 G1i 14 inch Notebook AI PC\nSKU=AT6F7AV\nBASEBOARD=8DEA\n\
+             BIOS_VERSION=X72 Ver. 01.05.04\nBIOS_DATE=2026-08-13\nPRODUCT_TYPE=1\nBOOT=2026-11-20T04:54:19.5000000Z\n\
+             WHEA=2026-11-09T07:02:49.7423040Z|{hex}\n\
+             POWER=2026-11-09T07:02:34.0000000Z|false|0|0\n\
+             POWER=2026-11-09T06:25:05.0000000Z|false|43795|49122\n\
+             POWER=2026-10-28T09:57:44.0000000Z|true|25140|49076\n\
+             BOOTSTART=2026-11-09T07:02:26.0000000Z\nBOOTSTART=2026-11-03T19:23:45.0000000Z\n\
+             SHUTDOWN=2026-11-09T07:02:39.7450371Z|6008\nSHUTDOWN=2026-11-09T07:02:32.8074791Z|41\n\
+             SHUTDOWN=2026-11-03T19:24:02.0198542Z|6008\nSHUTDOWN=2026-11-03T19:23:54.9773382Z|41\n\
+             BATTERY_DESIGN=56047\nBATTERY_FULL=48925\nBATTERY_CYCLES=39\n\
+             DISK=NVMe|Healthy|OK|0|44||||SK hynix BC901 HFS512GEJ9X108N\nDISK=USB|Healthy|OK|0|0||||General UDisk\nDISKS_READ=1\n\
+             FIRMWARE_SEARCHED=1\nFIRMWARE_LAST=2026-09-16T07:47:38.0000000Z|HP Firmware Driver Update (1.5.4.0)\n"
+        )
+    }
+
+    #[test]
+    fn the_hp_laptops_pass_reads_as_the_report_the_server_expects() {
+        let pass = parse(&hp_output());
+        let json = serde_json::to_value(&pass.hardware).unwrap();
+
+        assert_eq!(
+            json["machine"],
+            serde_json::json!({ "manufacturer": "HP", "model": "HP ProBook 4 G1i 14 inch Notebook AI PC", "sku": "AT6F7AV", "board": "8DEA", "biosVersion": "X72 Ver. 01.05.04", "biosDate": "2026-08-13" })
+        );
+        assert_eq!(json["fatalErrors"][0]["occurredUtc"], "2026-11-09T07:02:49Z");
+        assert_eq!(json["fatalErrors"][0]["notify"], "BOOT");
+        assert_eq!(json["fatalErrors"][0]["sections"].as_array().unwrap().len(), 6);
+        assert_eq!(json["fatalErrors"][0]["sections"][0], serde_json::json!({ "kind": "firmware-crashlog", "severity": "fatal" }));
+        assert_eq!(
+            json["shutdowns"],
+            serde_json::json!([
+                { "occurredUtc": "2026-11-03T19:23:54Z", "onAc": true, "chargePercent": 51 },
+                { "occurredUtc": "2026-11-09T07:02:32Z", "onAc": false, "chargePercent": 89 },
+            ])
+        );
+        assert_eq!(json["battery"], serde_json::json!({ "designMwh": 56047, "fullChargeMwh": 48925, "cycleCount": 39 }));
+        assert_eq!(
+            json["disks"][0],
+            serde_json::json!({ "name": "SK hynix BC901 HFS512GEJ9X108N", "bus": "NVMe", "health": "Healthy", "operational": "OK", "wearPercent": 0, "temperatureC": 44 })
+        );
+        assert_eq!(
+            json["firmware"],
+            serde_json::json!({ "offered": [], "pendingRestart": false, "lastInstalled": { "title": "HP Firmware Driver Update (1.5.4.0)", "utc": "2026-09-16T07:47:38Z" } })
+        );
+        assert!(json.get("memoryTest").is_none() && json.get("actions").is_none(), "absent until the actions have run");
+        assert_eq!(pass.product_type, Some(1));
+    }
+
+    /// Windows logs a 105 of its own a few seconds into the boot that records a crash (here: on battery
+    /// with zero capacity); the join must look before the boot, or every shutdown reads as on battery.
+    #[test]
+    fn the_power_change_logged_by_the_boot_itself_is_not_the_one_before_the_shutdown() {
+        let power = [
+            PowerChange { at: 1_000, on_ac: Some(true), remaining: Some(80), full: Some(100) },
+            PowerChange { at: 2_008, on_ac: Some(false), remaining: Some(0), full: Some(0) },
+        ];
+
+        let shutdowns = join_shutdowns(vec![(2_006, "41".into()), (2_013, "6008".into())], &[2_000], &power);
+
+        assert_eq!(shutdowns, vec![Shutdown { occurred_utc: "41".into(), on_ac: Some(true), charge_percent: Some(80) }]);
+    }
+
+    #[test]
+    fn a_shutdown_with_no_power_change_before_it_is_unknown_and_a_lone_6008_is_kept() {
+        let shutdowns = join_shutdowns(vec![(5_000, "a".into()), (90_000, "b".into())], &[], &[]);
+
+        assert_eq!(shutdowns.len(), 2);
+        assert_eq!(shutdowns[0].on_ac, None);
+        assert_eq!(serde_json::to_value(&shutdowns[0]).unwrap(), serde_json::json!({ "occurredUtc": "a", "onAc": null }));
+    }
+
+    #[test]
+    fn without_a_boot_event_the_41_and_6008_of_one_crash_are_still_one_shutdown() {
+        let shutdowns = join_shutdowns(vec![(5_000, "41".into()), (5_007, "6008".into())], &[], &[]);
+
+        assert_eq!(shutdowns.len(), 1);
+    }
+
+    #[test]
+    fn the_board_is_what_each_makers_catalog_is_keyed_on() {
+        assert_eq!(board_for(Some("HP"), Some("HP ProBook"), Some("AT6F7AV"), Some("8DEA")).as_deref(), Some("8DEA"));
+        assert_eq!(board_for(Some("LENOVO"), Some("21BRS0AB00"), Some("LENOVO_MT_21BR"), Some("21BRS0AB00")).as_deref(), Some("21BR"));
+        assert_eq!(board_for(Some("Dell Inc."), Some("Latitude 7450"), Some("0C8B"), Some("0XYZ12")).as_deref(), Some("0C8B"));
+        assert_eq!(board_for(Some("LENOVO"), Some("x"), None, None), None);
+        assert_eq!(board_for(None, None, None, None), None);
+    }
+
+    #[test]
+    fn a_whea_record_that_is_not_cper_is_still_a_fatal_error() {
+        let pass = parse("PRODUCT_TYPE=1\nWHEA=2026-11-09T07:02:49Z|00FF\nWHEA=2026-11-01T00:00:00Z|not hex\n");
+
+        let fatal = pass.hardware.fatal_errors.unwrap();
+        assert_eq!(fatal.len(), 2);
+        assert_eq!(fatal[0].occurred_utc, "2026-11-01T00:00:00Z", "oldest first");
+        assert!(fatal.iter().all(|e| e.notify == "other" && e.sections.is_empty()));
+    }
+
+    #[test]
+    fn a_pass_that_printed_nothing_reports_nothing() {
+        let pass = parse("");
+
+        assert_eq!(pass.hardware, Hardware::default());
+        assert_eq!(serde_json::to_string(&pass.hardware).unwrap(), "{}");
+    }
+
+    #[test]
+    fn a_failed_windows_update_search_leaves_firmware_out_and_says_why() {
+        let pass = parse("PRODUCT_TYPE=1\nFIRMWARE_ERROR=Exception from HRESULT: 0x8024402C\n");
+
+        assert_eq!(pass.hardware.firmware, None);
+        assert_eq!(pass.firmware_error.as_deref(), Some("Exception from HRESULT: 0x8024402C"));
+    }
+
+    #[test]
+    fn an_offered_firmware_id_that_is_not_a_guid_is_dropped() {
+        let pass = parse("FIRMWARE_SEARCHED=1\nFIRMWARE_OFFERED=x');Remove-Item C:\\|Evil\nFIRMWARE_OFFERED=0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a|HP Firmware Driver Update (1.6.0.0)\n");
+
+        let firmware = pass.hardware.firmware.unwrap();
+        assert_eq!(firmware.offered, vec![OfferedFirmware { title: "HP Firmware Driver Update (1.6.0.0)".into(), update_id: "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a".into() }]);
+    }
+
+    #[test]
+    fn memory_diagnostic_results_read_as_passed_failed_or_unknown() {
+        for (id, passed) in [("1101", Some(true)), ("1201", Some(true)), ("1102", Some(false)), ("1202", Some(false)), ("1103", None), ("1104", None)] {
+            let pass = parse(&format!("MEMDIAG=2026-11-01T00:00:00Z|{id}\n"));
+            assert_eq!(pass.last_memory_result.map(|(_, p)| p), Some(passed), "{id}");
+        }
+    }
+
+    const NOW: i64 = 1_796_000_000;
+    const FIRMWARE_ID: &str = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
+
+    /// A machine whose answers are set by the test and whose changes are recorded.
+    struct Fake {
+        server: bool,
+        power: Option<(bool, Option<u8>)>,
+        state: RefCell<MemoryTestState>,
+        schedule_fails: bool,
+        install_fails: bool,
+        scheduled: RefCell<u32>,
+        installed: RefCell<Vec<String>>,
+    }
+
+    impl Default for Fake {
+        fn default() -> Self {
+            Fake {
+                server: false,
+                power: Some((true, Some(80))),
+                state: RefCell::default(),
+                schedule_fails: false,
+                install_fails: false,
+                scheduled: RefCell::new(0),
+                installed: RefCell::default(),
+            }
+        }
+    }
+
+    impl Machinery for Fake {
+        fn now(&self) -> i64 {
+            NOW
+        }
+        fn is_server(&self, _: &Pass) -> bool {
+            self.server
+        }
+        fn power(&self) -> Option<(bool, Option<u8>)> {
+            self.power
+        }
+        fn memory_test_state(&self) -> MemoryTestState {
+            self.state.borrow().clone()
+        }
+        fn save_memory_test_state(&self, state: &MemoryTestState) {
+            *self.state.borrow_mut() = state.clone();
+        }
+        fn schedule_memory_test(&self) -> anyhow::Result<()> {
+            if self.schedule_fails {
+                anyhow::bail!("bcdedit /bootsequence {{memdiag}} exited with 1: The boot configuration data store could not be opened.");
+            }
+            *self.scheduled.borrow_mut() += 1;
+            Ok(())
+        }
+        fn install_firmware(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome> {
+            if self.install_fails {
+                anyhow::bail!("download result code 4, 0x80240022: HP Firmware");
+            }
+            self.installed.borrow_mut().extend(ids.iter().map(|id| id.to_string()));
+            Ok(crate::os_update::InstallOutcome { reboot_required: true })
+        }
+    }
+
+    fn pass_with_firmware(offered: bool) -> Pass {
+        let offer = if offered { format!("FIRMWARE_OFFERED={FIRMWARE_ID}|HP Firmware Driver Update (1.6.0.0)\n") } else { String::new() };
+        let mut pass = parse(&format!("PRODUCT_TYPE=1\nFIRMWARE_SEARCHED=1\n{offer}"));
+        pass.boot_epoch = Some(NOW - DAY);
+        pass
+    }
+
+    fn actions(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_memory_test_is_scheduled_once_and_recorded() {
+        let machine = Fake::default();
+
+        let first = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &machine);
+        let second = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &machine);
+
+        assert_eq!(first.actions[0].outcome, "done");
+        assert_eq!(*machine.scheduled.borrow(), 1, "the second request finds it already scheduled");
+        assert_eq!(second.actions[0].outcome, "skipped");
+        assert!(second.actions[0].detail.as_deref().unwrap().contains("already scheduled"));
+        assert_eq!(machine.state.borrow().scheduled_at, Some(NOW));
+        assert!(!machine.state.borrow().notified, "the tray has not been told yet");
+        let scheduled = format_utc(NOW).unwrap();
+        assert_eq!(first.memory_test, Some(MemoryTest { scheduled_utc: Some(scheduled), last_run_utc: None, passed: None }));
+    }
+
+    #[test]
+    fn a_memory_test_is_not_scheduled_on_a_server_or_after_a_recent_one() {
+        let server = Fake { server: true, ..Fake::default() };
+        let skipped_on_server = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &server);
+        assert_eq!(skipped_on_server.actions[0].outcome, "skipped");
+        assert!(skipped_on_server.actions[0].detail.as_deref().unwrap().contains("Server"));
+
+        let recent = Fake::default();
+        let mut pass = pass_with_firmware(false);
+        pass.last_memory_result = Some((NOW - 10 * DAY, Some(true)));
+        let hardware = run(pass, &actions(&[MEMORY_TEST]), &recent);
+        assert_eq!(hardware.actions[0].outcome, "skipped");
+        assert_eq!(*recent.scheduled.borrow() + *server.scheduled.borrow(), 0);
+        assert_eq!(hardware.memory_test.unwrap().passed, Some(true));
+
+        let old = Fake::default();
+        let mut pass = pass_with_firmware(false);
+        pass.last_memory_result = Some((NOW - 40 * DAY, Some(true)));
+        assert_eq!(run(pass, &actions(&[MEMORY_TEST]), &old).actions[0].outcome, "done", "a test 40 days ago is not recent");
+    }
+
+    #[test]
+    fn a_scheduled_test_the_machine_restarted_past_or_that_has_a_result_can_be_scheduled_again() {
+        let state = MemoryTestState { scheduled_at: Some(NOW - 2 * DAY), notified: true };
+
+        assert!(state.pending(NOW, Some(NOW - 3 * DAY), None), "no restart since it was scheduled");
+        assert!(!state.pending(NOW, Some(NOW - DAY), None), "restarted since: it ran or was lost");
+        assert!(!state.pending(NOW, None, Some(NOW - DAY)), "a result since");
+        assert!(!MemoryTestState { scheduled_at: Some(NOW - 15 * DAY), notified: false }.pending(NOW, None, None), "too old");
+        assert!(!MemoryTestState::default().pending(NOW, None, None));
+    }
+
+    #[test]
+    fn a_failed_schedule_is_reported_as_failed_and_not_recorded() {
+        let machine = Fake { schedule_fails: true, ..Fake::default() };
+
+        let hardware = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &machine);
+
+        assert_eq!(hardware.actions[0].outcome, "failed");
+        assert!(hardware.actions[0].detail.as_deref().unwrap().contains("could not be opened"));
+        assert_eq!(*machine.state.borrow(), MemoryTestState::default());
+    }
+
+    #[test]
+    fn firmware_windows_update_offers_is_installed_by_id_and_waits_for_a_restart() {
+        let machine = Fake::default();
+
+        let hardware = run(pass_with_firmware(true), &actions(&[FIRMWARE_UPDATE]), &machine);
+
+        assert_eq!(*machine.installed.borrow(), vec![FIRMWARE_ID.to_string()]);
+        assert_eq!(hardware.actions[0].outcome, "done");
+        assert!(hardware.actions[0].detail.as_deref().unwrap().contains("next restart"));
+        assert_eq!(hardware.firmware.unwrap().pending_restart, Some(true));
+    }
+
+    #[test]
+    fn firmware_is_not_installed_on_a_server_with_nothing_offered_or_without_enough_power() {
+        let cases: [(Fake, bool, &str); 6] = [
+            (Fake { server: true, ..Fake::default() }, true, "Server"),
+            (Fake::default(), false, "offers no firmware"),
+            (Fake { power: Some((false, Some(95))), ..Fake::default() }, true, "on battery"),
+            (Fake { power: Some((true, Some(49))), ..Fake::default() }, true, "49%"),
+            (Fake { power: None, ..Fake::default() }, true, "mains power"),
+            (Fake { power: Some((false, None)), ..Fake::default() }, true, "on battery"),
+        ];
+        for (machine, offered, why) in cases {
+            let hardware = run(pass_with_firmware(offered), &actions(&[FIRMWARE_UPDATE]), &machine);
+            assert_eq!(hardware.actions[0].outcome, "skipped", "{why}");
+            assert!(hardware.actions[0].detail.as_deref().unwrap().contains(why), "{why}: {:?}", hardware.actions[0].detail);
+            assert!(machine.installed.borrow().is_empty(), "{why}");
+        }
+        // A desktop on mains with no battery at all may install.
+        let desktop = Fake { power: Some((true, None)), ..Fake::default() };
+        assert_eq!(run(pass_with_firmware(true), &actions(&[FIRMWARE_UPDATE]), &desktop).actions[0].outcome, "done");
+    }
+
+    #[test]
+    fn firmware_without_a_windows_update_search_is_a_failure_and_installs_nothing() {
+        let machine = Fake::default();
+        let pass = parse("PRODUCT_TYPE=1\nFIRMWARE_ERROR=0x8024402C\n");
+
+        let hardware = run(pass, &actions(&[FIRMWARE_UPDATE]), &machine);
+
+        assert_eq!(hardware.actions[0].outcome, "failed");
+        assert!(hardware.actions[0].detail.as_deref().unwrap().contains("0x8024402C"));
+        assert!(machine.installed.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_firmware_install_is_failed_and_nothing_waits_for_a_restart() {
+        let machine = Fake { install_fails: true, ..Fake::default() };
+
+        let hardware = run(pass_with_firmware(true), &actions(&[FIRMWARE_UPDATE]), &machine);
+
+        assert_eq!(hardware.actions[0].outcome, "failed");
+        assert_ne!(hardware.firmware.unwrap().pending_restart, Some(true));
+    }
+
+    #[test]
+    fn unknown_and_repeated_actions_are_ignored() {
+        let machine = Fake::default();
+
+        let hardware = run(pass_with_firmware(false), &actions(&["reflash-everything", MEMORY_TEST, MEMORY_TEST]), &machine);
+
+        assert_eq!(hardware.actions.len(), 1);
+        assert_eq!(hardware.actions[0].action, MEMORY_TEST);
+        assert_eq!(*machine.scheduled.borrow(), 1);
+    }
+
+    #[test]
+    fn checks_that_did_not_finish_skip_every_action() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err("the checks took longer than the time budget".to_string())).unwrap();
+
+        let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, FIRMWARE_UPDATE, "other"])).unwrap();
+
+        assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "skipped"), (FIRMWARE_UPDATE, "skipped")]);
+        assert_eq!(hardware.machine, None);
+    }
+
+    #[test]
+    fn the_report_is_held_under_its_cap_by_dropping_the_oldest_entries() {
+        let pass = parse(&hp_output());
+        let mut hardware = pass.hardware;
+        let record = hardware.fatal_errors.as_ref().unwrap()[0].clone();
+        hardware.fatal_errors = Some(
+            (0..200)
+                .map(|i| FatalError { occurred_utc: format!("2026-10-{:02}T00:{:02}:00Z", 1 + i / 60, i % 60), ..record.clone() })
+                .collect(),
+        );
+        let newest = hardware.fatal_errors.as_ref().unwrap().last().unwrap().occurred_utc.clone();
+        assert!(serde_json::to_vec(&hardware).unwrap().len() > MAX_HARDWARE_BYTES);
+
+        assert!(fit(&mut hardware, MAX_HARDWARE_BYTES));
+
+        assert!(serde_json::to_vec(&hardware).unwrap().len() <= MAX_HARDWARE_BYTES);
+        let kept = hardware.fatal_errors.as_ref().unwrap();
+        assert!(!kept.is_empty() && kept.len() < 200);
+        assert_eq!(kept.last().unwrap().occurred_utc, newest, "the newest survives");
+        assert!(hardware.machine.is_some() && hardware.battery.is_some(), "only the lists shrink");
+        assert!(hardware.shutdowns.as_ref().unwrap().len() <= 2);
+    }
+
+    #[test]
+    fn a_report_that_cannot_fit_is_not_sent() {
+        let mut hardware = Hardware { machine: Some(Machine { model: Some("x".repeat(100)), ..Machine::default() }), ..Hardware::default() };
+
+        assert!(!fit(&mut hardware, 10));
+    }
+
+    #[test]
+    fn the_script_only_reads_and_only_interpolates_the_start_time() {
+        let a = script(1_234_567_890);
+        let b = script(987_654_321);
+
+        assert!(a.starts_with(UTF8_OUTPUT));
+        assert_eq!(a.replace("1234567890", "#"), b.replace("987654321", "#"));
+        for forbidden in ["Remove-", "Set-", "Stop-", "Restart-", "Clear-", "New-Item", "Out-File", "bcdedit", ".Install(", ".Download(", "CreateUpdateInstaller", "CreateUpdateDownloader"] {
+            assert!(!a.contains(forbidden), "{forbidden}");
+        }
+        assert!(a.contains("ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 105"), "a smart-card driver logs a 105 of its own");
+        assert!(a.contains("$u.DriverClass -eq 'Firmware'"));
+    }
+
+    #[test]
+    fn the_notice_says_when_and_how_long() {
+        assert!(NOTICE_TEXT.contains("next time it restarts") && NOTICE_TEXT.contains("15 minutes"));
+        // A balloon's title holds 63 characters and its text 255.
+        assert!(NOTICE_TITLE.chars().count() < 64 && NOTICE_TEXT.chars().count() < 256);
+    }
+
+    #[test]
+    fn the_state_file_round_trips_and_a_bad_one_is_empty() {
+        let dir = std::env::temp_dir().join(format!("kintsugi-memtest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("memory-test.json");
+
+        assert_eq!(MemoryTestState::load(&path), MemoryTestState::default());
+        MemoryTestState { scheduled_at: Some(NOW), notified: true }.save(&path);
+        assert_eq!(MemoryTestState::load(&path), MemoryTestState { scheduled_at: Some(NOW), notified: true });
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(MemoryTestState::load(&path), MemoryTestState::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The real pass on the machine the tests run on (CI's Windows runner): it must run inside the budget and
+/// print what the parser reads. A runner has no battery and no WHEA events; the format is the point.
+#[cfg(all(test, windows))]
+mod real_windows {
+    use super::*;
+
+    #[test]
+    fn the_real_pass_runs_and_is_understood() {
+        // The health report's first look-back, so a test machine's last crash is likely in it.
+        let since = now_epoch() - 30 * DAY;
+
+        let pass = read(since, Duration::from_secs(5 * 60)).expect("the hardware pass should run");
+
+        assert!(pass.product_type.is_some(), "Win32_OperatingSystem is always readable");
+        assert!(pass.hardware.fatal_errors.is_some() && pass.hardware.shutdowns.is_some());
+        let mut hardware = pass.hardware;
+        assert!(fit(&mut hardware, MAX_HARDWARE_BYTES));
+        // What this machine reports, for whoever reads the test log.
+        println!("{}", serde_json::to_string_pretty(&hardware).unwrap());
+    }
+}

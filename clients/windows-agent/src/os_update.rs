@@ -77,6 +77,11 @@ foreach ($update in $updates) {
 /// still says never restart (`RebootBehavior` 0; 1 always restarts and 2 may, so both are left out,
 /// as is an update that does not say).
 ///
+/// `$firmwareIds`, set by [`firmware_install_script`] alone, turns the same script into the firmware
+/// install `hardware_check`'s `firmware-update` asks for: it searches drivers instead of software, and takes
+/// only the updates it names whose `DriverClass` is `Firmware`, whatever their restart behaviour (a firmware
+/// capsule always needs one, which Windows applies at the person's next restart).
+///
 /// A failure is reported as one line per update with Windows' own error code, because the batch's
 /// result code alone (4, "failed") names no cause and the server's `OperatingSystemUpdateFailure`
 /// classifies by that code. And it is `Write-Output` then `exit 1`, never `Write-Error`: under
@@ -96,12 +101,15 @@ function Write-UpdateResults($phase, $updates, $results) {
 }
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
-$result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
+$criteria = "IsInstalled=0 and Type='Software' and IsHidden=0"
+if ($null -ne $firmwareIds) { $criteria = "IsInstalled=0 and Type='Driver' and IsHidden=0" }
+$result = $searcher.Search($criteria)
 
 # EULA acceptance has to happen before the download, and only for updates that ask for one — this
 # runs unattended, so an unaccepted EULA would otherwise stall the whole install silently.
 $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
 foreach ($update in $result.Updates) {
+    if ($null -ne $firmwareIds -and ($firmwareIds -notcontains $update.Identity.UpdateID -or $update.DriverClass -ne 'Firmware')) { continue }
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
     # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
     # update never meets; in one batch it took the security update down with it. Left for a separate
@@ -155,11 +163,24 @@ fn search_script() -> String {
 /// [`INSTALL_SCRIPT`] with `$onlyIds` set ahead of it. The ids are quoted into the script, which is
 /// safe only because [`is_update_id`] has already held each to a GUID's characters.
 fn install_script(only_ids: Option<&[&str]>) -> String {
-    let only_ids = match only_ids {
+    install_script_for(only_ids, None)
+}
+
+/// [`INSTALL_SCRIPT`] limited to the firmware updates `ids` names. Same quoting rule as [`install_script`].
+fn firmware_install_script(ids: &[&str]) -> String {
+    install_script_for(None, Some(ids))
+}
+
+fn install_script_for(only_ids: Option<&[&str]>, firmware_ids: Option<&[&str]>) -> String {
+    let list = |ids: Option<&[&str]>| match ids {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
-    format!("$onlyIds = {only_ids}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}")
+    format!(
+        "$onlyIds = {}\n$firmwareIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}",
+        list(only_ids),
+        list(firmware_ids)
+    )
 }
 
 /// Windows Update's "Upgrades" category (feature upgrades such as "Windows 11, version 26H2"). A
@@ -371,7 +392,7 @@ pub struct InstallOutcome {
 /// explanation.
 pub fn install() -> Result<InstallOutcome> {
     crate::logging::info("installing pending Windows updates");
-    let failure = match run_install(None, None) {
+    let failure = match run_install(&install_script(None), None) {
         Ok(outcome) => return Ok(outcome),
         Err(failure) => failure,
     };
@@ -383,7 +404,7 @@ pub fn install() -> Result<InstallOutcome> {
         // No second install: it would fail on the same unrepaired store or service.
         return Err(failure.context(format!("tried to {}, which failed ({err:#})", repair.attempt)));
     }
-    run_install(None, None).map_err(|retry| retry.context(format!("{}, still failed", repair.done)))
+    run_install(&install_script(None), None).map_err(|retry| retry.context(format!("{}, still failed", repair.done)))
 }
 
 /// One repair [`install`] may make before its second try.
@@ -511,14 +532,29 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
     }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
-    run_install(Some(ids), Some(SILENT_INSTALL_BUDGET))
+    run_install(&install_script(Some(ids)), Some(SILENT_INSTALL_BUDGET))
 }
 
-fn run_install(only_ids: Option<&[&str]>, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
-    let script = install_script(only_ids);
+/// Installs the firmware updates Windows Update offers this device, by update id
+/// (`hardware_check`'s `firmware-update`). Only a driver update whose class is `Firmware` and whose id
+/// is listed is taken, so a forged or stale id installs nothing. Never restarts: the capsule is applied
+/// at the next restart, and Windows suspends BitLocker for it. No repair, like
+/// [`install_without_restart`]: it runs on the service thread under its own budget.
+pub fn install_firmware(ids: &[&str]) -> Result<InstallOutcome> {
+    if ids.is_empty() {
+        anyhow::bail!("no firmware update to install");
+    }
+    if let Some(id) = ids.iter().find(|id| !is_update_id(id)) {
+        anyhow::bail!("refusing to install '{id}': not a Windows Update id");
+    }
+    crate::logging::info(&format!("installing {} firmware update(s) from Windows Update: {}", ids.len(), ids.join(", ")));
+    run_install(&firmware_install_script(ids), Some(crate::hardware_check::FIRMWARE_INSTALL_BUDGET))
+}
+
+fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
     let output = match budget {
-        Some(budget) => run_powershell_within(&script, budget)?,
-        None => run_powershell(&script)?,
+        Some(budget) => run_powershell_within(script, budget)?,
+        None => run_powershell(script)?,
     };
     let combined = format!(
         "{}{}",
@@ -713,6 +749,25 @@ mod tests {
         let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
         assert!(install_script(Some(&[id, id])).starts_with(&format!("$onlyIds = @('{id}','{id}')\n")));
         assert!(INSTALL_SCRIPT.contains("$null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)"));
+        assert!(install_script(Some(&[id])).contains("\n$firmwareIds = $null\n"), "an ordinary install never searches drivers");
+    }
+
+    /// The firmware install searches drivers, and takes only a listed id whose class is Firmware: the
+    /// HP test laptop is offered an "HP Inc. System Driver Update" of class OtherHardware beside it.
+    #[test]
+    fn the_firmware_install_takes_only_the_listed_firmware() {
+        let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
+        let script = firmware_install_script(&[id]);
+
+        assert!(script.starts_with(&format!("$onlyIds = $null\n$firmwareIds = @('{id}')\n")));
+        assert!(INSTALL_SCRIPT.contains("if ($null -ne $firmwareIds) { $criteria = \"IsInstalled=0 and Type='Driver' and IsHidden=0\" }"));
+        assert!(INSTALL_SCRIPT.contains("$null -ne $firmwareIds -and ($firmwareIds -notcontains $update.Identity.UpdateID -or $update.DriverClass -ne 'Firmware')"));
+        let filter = INSTALL_SCRIPT.find("$firmwareIds -notcontains").unwrap();
+        let add = INSTALL_SCRIPT.find("$toInstall.Add($update)").unwrap();
+        assert!(filter < add);
+        assert!(!script.contains("Restart-Computer") && !script.contains("shutdown"), "a firmware install never restarts");
+        assert!(install_firmware(&["x');Remove-Item C:\\"]).is_err());
+        assert!(install_firmware(&[]).is_err());
     }
 
     /// The ids end up quoted inside a script that runs as SYSTEM, so only GUID-shaped ones and
