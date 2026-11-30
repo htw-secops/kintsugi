@@ -16,10 +16,13 @@ use crate::logging;
 use crate::os_update;
 use crate::policy;
 use crate::queue::{self, Plan, PlannedApp, RequestHandler};
+use crate::restart_watch;
 use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::update_download;
+use crate::update_state;
 use crate::upgrade;
 use crate::{checkin_schedule, GET_ATTEMPTS, GET_ATTEMPT_TIMEOUT, GET_RETRY_DELAY, MAX_ATTEMPTS, INITIAL_BACKOFF};
 
@@ -169,6 +172,10 @@ struct RegisterHostRequest {
     /// one". See `presence::logged_on_users`.
     #[serde(rename = "loggedInUser", skip_serializing_if = "Option::is_none")]
     logged_in_user: Option<String>,
+    /// Build, update revision, last scan and Windows Update policy — see `update_state`. Additive:
+    /// an older server ignores it, and it is omitted when the read failed.
+    #[serde(rename = "windowsUpdateState", skip_serializing_if = "Option::is_none")]
+    windows_update_state: Option<update_state::UpdateState>,
     /// Whether the person signed in at the console has a tray running — mirrors
     /// `CreateHostCommand.TrayRunning` (IP-994). Omitted when there is nothing to say (nobody signed
     /// in, a sign-in too new, or the processes could not be read), which the server reads as "keep the
@@ -323,6 +330,10 @@ impl Agent {
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
 
+        // Best-effort and read-only, like the update check above.
+        let windows_update_state = update_state::collect(os_update_status.as_ref())
+            .inspect_err(|err| logging::warn(&format!("could not read the Windows servicing state: {err:#}")))
+            .ok();
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
         let tray_running = crate::presence::console_tray_running();
         record_tray_state(tray_running);
@@ -344,6 +355,7 @@ impl Agent {
             agent_version: env!("CARGO_PKG_VERSION"),
             operating_system_version_id: system_info::operating_system_build(),
             logged_in_user: crate::presence::logged_on_users(),
+            windows_update_state,
             tray_running,
             restart_required: Some(restart_because.is_some()),
             restart_because,
@@ -409,6 +421,13 @@ impl Agent {
         self.check_in_minute = checkin_schedule::apply(&self.schedule_path, self.check_in_minute, target_minute);
 
         Ok(())
+    }
+
+    /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The
+    /// download goes ahead without an identity (it needs no server); the report needs one. See `update_download`.
+    pub fn predownload_windows_updates(&self) {
+        let report_to = self.identity.is_some().then(|| (&self.client, &self.config, self.serial_number.as_str()));
+        update_download::run(report_to);
     }
 
     /// The hourly check-in's silent pass: patches every pending application nobody has open, with
@@ -583,6 +602,12 @@ impl Agent {
         // Reports either outcome to the server itself.
         let outcome = match RequestHandler::install_os_updates(self) {
             Ok(outcome) => outcome,
+            // One update failed and another installed and asked for a restart: the failure is already reported, and
+            // the restart is still due.
+            Err(err) if os_update::failure_needs_restart(&err) => {
+                logging::error(&format!("some Windows updates failed for a forced run, and one that installed needs a restart: {err:#}"));
+                os_update::InstallOutcome { reboot_required: true }
+            }
             Err(err) => {
                 logging::error(&format!("could not install Windows updates for a forced run: {err:#}"));
                 return;
@@ -985,6 +1010,9 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     let mut failures: usize = 0;
     // A minute after starting, as the tray's poller sleeps first.
     let mut next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
+    // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
+    // above cannot hold up a person's "I'm busy".
+    restart_watch::spawn_worker(shutdown.clone());
 
     while !shutdown.load(Ordering::SeqCst) {
         if now_epoch() >= next_check_in_at {
@@ -998,6 +1026,12 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
             // Whether or not the check-in succeeded, as on Linux: the pass fetches its own work
             // list, and a server that cannot be reached simply leaves it nothing to do.
             if !agent.was_removed() {
+                // Before the silent pass, so what it fetches can be installed in the same hour. Download
+                // only, bounded to ten minutes, and skipped while a self-update waits for this service
+                // to restart, like the pass. See `update_download`.
+                if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+                    agent.predownload_windows_updates();
+                }
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
             }
 
@@ -1032,6 +1066,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         // `self_removal` has just deleted is a no-op, so nothing is lost by checking once, here.
         if agent.was_removed() {
             logging::info("this host has been removed; the service is stopping");
+            restart_watch::stop();
             return;
         }
 
@@ -1078,6 +1113,7 @@ mod tests {
             agent_version: "0.0.0",
             operating_system_version_id: None,
             logged_in_user: None,
+            windows_update_state: None,
             tray_running,
             restart_required: None,
             restart_because: None,

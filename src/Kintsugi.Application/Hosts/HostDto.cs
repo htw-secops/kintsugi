@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -38,6 +39,7 @@ public record HostDto(
     string? MaintenanceReason = null,
     string? PatchCompliance = null,
     string? PatchComplianceReason = null,
+    JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null)
 {
     /// <summary>
@@ -104,6 +106,7 @@ public record HostDto(
             host.MaintenanceReason,
             compliance?.State,
             compliance?.Reason,
+            host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
             host.TrayRunning);
     }
 }
