@@ -2135,6 +2135,49 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("restart_policy_settings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.RestartReport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("CallGraceUsed")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("DeadlineAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("ExtensionUsed")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("RequiredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("SnoozesUsed")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HostId", "RequiredAtUtc")
+                        .IsUnique();
+
+                    b.ToTable("restart_reports", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.ScriptSecret", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2727,6 +2770,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.PatchFailure", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.Host", null)
+                        .WithMany()
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.RestartReport", b =>
                 {
                     b.HasOne("Kintsugi.Domain.Entities.Host", null)
                         .WithMany()

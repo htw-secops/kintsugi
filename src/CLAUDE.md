@@ -1993,3 +1993,11 @@ install or removal), `ClaimForcedPatchRunsCommandHandler` hands over nothing and
   rather than a new event kind. Add one if the timeline needs to filter on it.
 - **Autonomy's "In maintenance mode" cause is measured from these hosts** (`AutonomyCauseAnalyzer`), never an action:
   an administrator chose it.
+
+**A Windows agent reports each finished restart cycle.** `POST /api/restart-reports` (`RestartReportsController`,
+`[RequireAgentIdentity]`; `restart-reports` is in nginx's agent regex, so the route and the regex are one change) takes
+`ReportRestartCommand`: when the restart became necessary, when it was due, how it ended (`RestartMethod`: `Quiet`, `User`,
+`Shutdown`, `Forced`, by name) and what was used (snoozes, the busy extension, the call grace). It is stored as a
+`RestartReport` (`restart_reports`), one per host and `RequiredAtUtc`, so a retried report adds nothing (the answer is 204
+either way). History only: nothing reads it to decide anything, and no screen shows it yet. A removed host's reports go
+with it. The fields mirror the agent's `RestartReport` in `restart_policy.rs`, by hand.
