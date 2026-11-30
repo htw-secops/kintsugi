@@ -9,13 +9,14 @@ namespace Kintsugi.WebApi.Controllers;
 /// </summary>
 /// <remarks>
 /// Any enrolled host may read it, so nginx requires a fleet client certificate on its own location
-/// (<c>/api/agent-packages/windows-media</c>) without tying it to a serial number, and this controller checks nginx said
-/// so (<see cref="RequireAgentIdentityAttribute.NginxVerifiedACertificate"/>). Not anonymous like App Installer's copy:
+/// (<c>/api/agent-packages/windows-media</c>) without tying it to a serial number, and
+/// <see cref="RequireAgentCertificateAttribute"/> checks again here. Not anonymous like App Installer's copy:
 /// at 7 GB a download, an open route would let anyone run up the server's egress. The ISO is served with range
 /// requests, so a host on a poor link resumes rather than starts again, and nginx streams it without spooling.
 /// </remarks>
 [ApiController]
 [Route("api/agent-packages/windows-media")]
+[RequireAgentCertificate]
 public class WindowsRepairMediaController : ControllerBase
 {
     private readonly IWindowsRepairMedia _media;
@@ -32,11 +33,6 @@ public class WindowsRepairMediaController : ControllerBase
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetOffer(CancellationToken cancellationToken)
     {
-        if (!RequireAgentIdentityAttribute.NginxVerifiedACertificate(Request))
-        {
-            return Forbid();
-        }
-
         var status = await _media.GetStatusAsync(cancellationToken);
         return Ok(new AgentRepairMediaDto(status.Media
             .Select(m => new AgentRepairMediumDto(m.FileName, m.Sha256, m.SizeBytes, m.Build, m.Language, m.Signature))
@@ -49,17 +45,10 @@ public class WindowsRepairMediaController : ControllerBase
     [ProducesResponseType(StatusCodes.Status206PartialContent)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetFile(string fileName, CancellationToken cancellationToken)
-    {
-        if (!RequireAgentIdentityAttribute.NginxVerifiedACertificate(Request))
-        {
-            return Forbid();
-        }
-
-        return await _media.OpenFileAsync(fileName, cancellationToken) is { } stream
+    public async Task<IActionResult> GetFile(string fileName, CancellationToken cancellationToken) =>
+        await _media.OpenFileAsync(fileName, cancellationToken) is { } stream
             ? File(stream, "application/octet-stream", fileName, enableRangeProcessing: true)
             : NotFound();
-    }
 }
 
 /// <summary>Mirrored by <c>repair_install::Offer</c> in the Windows agent.</summary>
