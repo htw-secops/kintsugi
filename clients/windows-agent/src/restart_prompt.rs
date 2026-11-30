@@ -1,0 +1,570 @@
+//! What the person sees and answers when a restart is needed, and how the tray and the service talk about it.
+//!
+//! The decision is the service's ([`crate::restart_watch`], from [`crate::restart_policy`]); this module is the tray's
+//! half and the words they share. Once every [`POLL_INTERVAL`] the tray sends a [`crate::queue::RequestKind::RestartPrompt`]
+//! "poll" (saying whether the person is presenting, which only their own session can tell) and gets back a
+//! [`PromptView`]: nothing, the reminder, the final warning, or the countdown. A button press is a request of the same
+//! kind. The request is **a prompt, never an instruction**: the service honours a choice only while a restart is actually
+//! pending, a snooze never moves the deadline, and "Restart now" still goes through the restart safeguards.
+//!
+//! Switched off unless `restart-prompts-enabled` exists in the agent's state directory (see
+//! [`crate::restart_watch::prompts_enabled`]), so nothing here reaches a host by surprise.
+//!
+//! A countdown window cannot be dismissed: closing it brings it straight back. It does not tick live, because the
+//! window is a fixed card; it says when the restart will happen, and Windows' own countdown takes over when the restart
+//! starts.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::branding::Branding;
+use crate::popup::{self, Button, ButtonStyle, Callout, Card, Tone, NO_FOCUS};
+use crate::queue::{self, RequestKind};
+use crate::restart_policy::{Action, RestartPolicy, RestartState, Snooze};
+use crate::{config, logging, tray_menu};
+
+/// How often the tray asks. A prompt is raised at most once per reminder period by the service, so this only has to be
+/// short enough for the final warning and countdown to appear on time.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+const EYEBROW: &str = "Software updates";
+
+/// The one thing said in the final warning and the countdown that people running development tools must not miss.
+pub const CLOSES_LONG_RUNNING: &str = "WSL, Docker and virtual machines will close.";
+
+/// What the person asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// "Is there anything to show me?"
+    Poll,
+    RestartNow,
+    Snooze(Snooze),
+    /// "I'm busy": the once-per-cycle extension.
+    Busy,
+}
+
+impl Command {
+    fn word(self) -> String {
+        match self {
+            Command::Poll => "poll".to_string(),
+            Command::RestartNow => "restart-now".to_string(),
+            Command::Snooze(choice) => format!("snooze-{}", choice.as_str()),
+            Command::Busy => "busy".to_string(),
+        }
+    }
+}
+
+/// The body of a prompt request: `"<command>"` or `"<command> presenting"`. Nothing else is read.
+pub fn request_body(command: Command, presenting: bool) -> String {
+    if presenting {
+        format!("{} presenting", command.word())
+    } else {
+        command.word()
+    }
+}
+
+/// The inverse of [`request_body`]. Anything that is not exactly one of the words is `None`, which the service answers
+/// with nothing.
+pub fn parse_request(body: &str) -> Option<(Command, bool)> {
+    let mut words = body.split_whitespace();
+    let command = match words.next()? {
+        "poll" => Command::Poll,
+        "restart-now" => Command::RestartNow,
+        "busy" => Command::Busy,
+        other => Command::Snooze(Snooze::parse(other.strip_prefix("snooze-")?)?),
+    };
+    let presenting = match words.next() {
+        None => false,
+        Some("presenting") => true,
+        Some(_) => return None,
+    };
+    words.next().is_none().then_some((command, presenting))
+}
+
+/// What the tray should show now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "view", rename_all = "snake_case")]
+pub enum PromptView {
+    None,
+    /// The reminder, with the snooze choices the policy offers (`"1h"`, `"4h"`, `"tonight"`).
+    Notify { snoozes: Vec<String> },
+    FinalWarning { restart_at: i64, can_extend: bool },
+    Countdown { restart_at: i64 },
+}
+
+/// What the service answers: what to show, and a sentence for the person about what their choice did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub view: PromptView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// The screen an engine decision calls for. The quiet and forced restarts are not screens at all.
+pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, now: i64) -> PromptView {
+    match action {
+        Action::Notify => PromptView::Notify { snoozes: policy.snooze_options.iter().map(|s| s.as_str().to_string()).collect() },
+        Action::FinalWarning { restart_at } => {
+            PromptView::FinalWarning { restart_at: *restart_at, can_extend: !state.extension_used && now < policy.deadline(state) }
+        }
+        Action::Countdown { restart_at } => PromptView::Countdown { restart_at: *restart_at },
+        Action::Nothing | Action::RestartQuietly | Action::ForceRestart => PromptView::None,
+    }
+}
+
+/// Whole minutes until `restart_at`, rounded up and never below one: "in 0 minutes" is not a thing to say.
+pub fn minutes_until(restart_at: i64, now: i64) -> i64 {
+    ((restart_at - now + 59) / 60).max(1)
+}
+
+fn minutes_phrase(minutes: i64) -> String {
+    format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+}
+
+/// The reminder. Restart now is first and filled, but the keyboard focus is on the first snooze: Return should postpone,
+/// not close somebody's work.
+pub fn notify_card(snoozes: &[Snooze]) -> Card {
+    let mut buttons = vec![Button { label: "Restart now".to_string(), style: ButtonStyle::Primary }];
+    buttons.extend(snoozes.iter().map(|choice| Button {
+        label: match choice {
+            Snooze::OneHour => "In 1 hour",
+            Snooze::FourHours => "In 4 hours",
+            Snooze::Tonight => "Tonight",
+        }
+        .to_string(),
+        style: ButtonStyle::Neutral,
+    }));
+    Card {
+        eyebrow: EYEBROW.to_string(),
+        title: "Please restart your computer".to_string(),
+        body: Some("Security updates are installed, but they only protect this computer after a restart. Save your work, then restart, or choose a time that suits you.".to_string()),
+        rows: Vec::new(),
+        more: 0,
+        callout: None,
+        progress: None,
+        note: Some("Restarting when you are away, overnight, is quietest. You will be reminded again.".to_string()),
+        footer_note: None,
+        focused: if buttons.len() > 1 { 1 } else { 0 },
+        buttons,
+    }
+}
+
+/// The command a button on [`notify_card`] stands for.
+pub fn notify_choice(index: usize, snoozes: &[Snooze]) -> Option<Command> {
+    if index == 0 {
+        Some(Command::RestartNow)
+    } else {
+        snoozes.get(index - 1).map(|choice| Command::Snooze(*choice))
+    }
+}
+
+/// The final warning: a restart is coming at the deadline, whatever happens, and what it will close.
+pub fn final_warning_card(minutes_left: i64, can_extend: bool, extension_hours: u32) -> Card {
+    let mut buttons = vec![Button { label: "Restart now".to_string(), style: ButtonStyle::Primary }];
+    if can_extend {
+        buttons.push(Button { label: format!("I'm busy: {extension_hours} hours"), style: ButtonStyle::Neutral });
+    }
+    Card {
+        eyebrow: EYEBROW.to_string(),
+        title: format!("Your computer will restart in {}", minutes_phrase(minutes_left)),
+        body: Some("These updates have waited as long as they can.".to_string()),
+        rows: Vec::new(),
+        more: 0,
+        callout: Some(Callout { tone: Tone::Warning, title: Some("Save your work now".to_string()), text: CLOSES_LONG_RUNNING.to_string() }),
+        progress: None,
+        note: can_extend.then(|| format!("If this is a bad time you can ask for {extension_hours} more hours, once.")),
+        footer_note: None,
+        // Never "Restart now": Return on a warning nobody has read must not close their work. The extension, when
+        // it is offered, is the safe button; with none, nothing is focused.
+        focused: if can_extend { 1 } else { NO_FOCUS },
+        buttons,
+    }
+}
+
+/// The command a button on [`final_warning_card`] stands for.
+pub fn final_warning_choice(index: usize) -> Command {
+    if index == 0 {
+        Command::RestartNow
+    } else {
+        Command::Busy
+    }
+}
+
+/// The countdown: no way to put it off, and a button to get it over with. Closing the window only brings it back.
+pub fn countdown_card(minutes_left: i64) -> Card {
+    Card {
+        eyebrow: EYEBROW.to_string(),
+        title: format!("Restarting in about {}", minutes_phrase(minutes_left)),
+        body: None,
+        rows: Vec::new(),
+        more: 0,
+        callout: Some(Callout { tone: Tone::Warning, title: Some("Save your work now".to_string()), text: CLOSES_LONG_RUNNING.to_string() }),
+        progress: None,
+        note: Some("This message returns if you close it. Your computer restarts when the time is up.".to_string()),
+        footer_note: None,
+        buttons: vec![Button { label: "Restart now".to_string(), style: ButtonStyle::Primary }],
+        // Its one button restarts at once, so it is not the default either.
+        focused: NO_FOCUS,
+    }
+}
+
+/// `SHQueryUserNotificationState` values that mean the person is presenting or has something full-screen:
+/// `QUNS_BUSY` (a full-screen app), `QUNS_RUNNING_D3D_FULL_SCREEN` and `QUNS_PRESENTATION_MODE`.
+pub fn is_presenting(notification_state: i32) -> bool {
+    matches!(notification_state, 2..=4)
+}
+
+/// Whether the person in this session is presenting or has a full-screen app. Only their own session can say, which is
+/// why it rides in the tray's poll. An unreadable answer is "not presenting".
+pub fn presenting_now() -> bool {
+    use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
+
+    let mut state: i32 = 0;
+    // SAFETY: documented call writing one enum value to the pointer it is given.
+    let hresult = unsafe { SHQueryUserNotificationState(&mut state) };
+    hresult >= 0 && is_presenting(state)
+}
+
+/// How long the tray waits for the service to answer one prompt request. The service answers these on a thread of its
+/// own (`restart_watch::spawn_worker`), so a normal answer takes seconds.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many times a choice is sent before the person is told it did not get through.
+const CHOICE_ATTEMPTS: u32 = 3;
+
+/// How long a reminder stays up unanswered. The service sends it once and asks again after its own reminder period.
+const REMINDER_TIMEOUT_SECS: u64 = 10 * 60;
+
+/// Whether a card is on screen (or on its way to it) on the UI thread. The poll thread keeps polling meanwhile, so
+/// "presenting" is still reported, and keeps what it collected until the card is gone.
+static CARD_UP: AtomicBool = AtomicBool::new(false);
+
+fn now_epoch() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Sends one request and reads the service's JSON answer.
+fn ask(command: Command, presenting: bool) -> anyhow::Result<Reply> {
+    let result = queue::submit(&config::queue_dir(), RequestKind::RestartPrompt, &request_body(command, presenting), REQUEST_TIMEOUT)?;
+    if !result.success {
+        anyhow::bail!("the service could not answer the restart prompt request: {}", result.output);
+    }
+    if result.output.trim().is_empty() {
+        return Ok(Reply { view: PromptView::None, message: None });
+    }
+    Ok(serde_json::from_str(&result.output)?)
+}
+
+/// Runs `attempt` up to `attempts` times, pausing between tries, and answers the first success or the last error.
+fn with_retries<T>(attempts: u32, pause: Duration, mut attempt: impl FnMut() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let mut last = None;
+    for tried in 0..attempts.max(1) {
+        if tried > 0 {
+            std::thread::sleep(pause);
+        }
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.expect("at least one attempt ran"))
+}
+
+/// What the person is told when a choice could not be delivered.
+const NOT_DELIVERED: &str = "Your choice could not be sent. The restart will still happen on time; to restart now, use the Start menu.";
+
+/// Sends what the person chose, retrying, and tells them on the tray icon what it did, or that it did not get through.
+fn act(command: Command) {
+    match with_retries(CHOICE_ATTEMPTS, Duration::from_secs(2), || ask(command, presenting_now())) {
+        Ok(Reply { message: Some(message), .. }) => tray_menu::notify("Restart needed", &message),
+        Ok(_) => {}
+        Err(err) => {
+            logging::warn(&format!("could not send the restart choice to the service: {err:#}"));
+            tray_menu::notify("Restart needed", NOT_DELIVERED);
+        }
+    }
+}
+
+/// Shows what the service asked for, and sends what the person chose. A countdown that is closed comes straight back.
+fn show(view: PromptView) -> anyhow::Result<()> {
+    let branding = Branding::current();
+    match view {
+        PromptView::None => {}
+        PromptView::Notify { snoozes } => {
+            let snoozes: Vec<Snooze> = snoozes.iter().filter_map(|word| Snooze::parse(word)).collect();
+            logging::info("showing the restart reminder");
+            if let Some(command) = popup::run_modal(notify_card(&snoozes), REMINDER_TIMEOUT_SECS, &branding)?.and_then(|index| notify_choice(index, &snoozes)) {
+                act(command);
+            }
+        }
+        PromptView::FinalWarning { restart_at, can_extend } => {
+            let now = now_epoch();
+            if restart_at <= now {
+                return Ok(());
+            }
+            logging::info("showing the final restart warning");
+            let card = final_warning_card(minutes_until(restart_at, now), can_extend, RestartPolicy::default().busy_extension_hours);
+            if let Some(index) = popup::run_modal(card, (restart_at - now) as u64, &branding)? {
+                act(final_warning_choice(index));
+            }
+        }
+        PromptView::Countdown { restart_at } => {
+            logging::info("showing the restart countdown");
+            while now_epoch() < restart_at {
+                let now = now_epoch();
+                if popup::run_modal(countdown_card(minutes_until(restart_at, now)), (restart_at - now) as u64, &branding)?.is_some() {
+                    act(Command::RestartNow);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decides what to show now, from what the service just sent and what is still being held from before. The reminder
+/// and the final warning are held while the person is presenting or has a full-screen app, and shown when that ends;
+/// the countdown is the last word and is never held. A held warning or countdown whose time has passed is dropped.
+fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, presenting: bool, now: i64) -> Option<PromptView> {
+    match incoming {
+        PromptView::None => {}
+        // A countdown is not replaced by anything softer.
+        other if !matches!(held, Some(PromptView::Countdown { .. })) => *held = Some(other),
+        _ => {}
+    }
+    if matches!(held, Some(PromptView::FinalWarning { restart_at, .. } | PromptView::Countdown { restart_at }) if *restart_at <= now) {
+        *held = None;
+    }
+    match held {
+        Some(PromptView::Countdown { .. }) => held.take(),
+        Some(_) if !presenting => held.take(),
+        _ => None,
+    }
+}
+
+/// One poll. Runs on the poll thread, which never shows a card: it hands one to the UI thread and goes on polling, so
+/// "presenting" is reported while a card is up.
+fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Result<()> {
+    let presenting = presenting_now();
+    let reply = ask(Command::Poll, presenting)?;
+    if let Some(view) = next_to_show(held, reply.view, presenting, now_epoch()) {
+        if CARD_UP.swap(true, Ordering::SeqCst) {
+            // A card is up already: keep this one for when it is gone.
+            *held = Some(view);
+        } else if to_ui.send(view).is_err() {
+            CARD_UP.store(false, Ordering::SeqCst);
+        }
+    }
+    Ok(())
+}
+
+/// Starts the tray's two threads: one that polls the service every [`POLL_INTERVAL`], and one that owns the popup
+/// windows (a prompt stands on screen until it is answered, and per-thread DPI awareness is set on the thread that
+/// creates windows like every other). Does nothing visible unless the service has the prompts switched on.
+pub fn spawn_ui() {
+    let (to_ui, from_poll) = std::sync::mpsc::channel::<PromptView>();
+    std::thread::spawn(move || {
+        popup::enable_dpi_awareness();
+        for view in from_poll {
+            if let Err(err) = show(view) {
+                logging::warn(&format!("could not show the restart prompt: {err:#}"));
+            }
+            CARD_UP.store(false, Ordering::SeqCst);
+        }
+    });
+    std::thread::spawn(move || {
+        let mut held = None;
+        let mut failing = false;
+        loop {
+            std::thread::sleep(POLL_INTERVAL);
+            match poll(&mut held, &to_ui) {
+                Ok(()) => failing = false,
+                // Once per outage: a stopped service would otherwise fill the log every 30 seconds.
+                Err(err) if !failing => {
+                    failing = true;
+                    logging::warn(&format!("the restart prompt poll failed: {err:#}"));
+                }
+                Err(_) => {}
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::restart_policy::RestartPolicy;
+
+    #[test]
+    fn a_request_body_round_trips_and_nothing_else_is_read() {
+        for command in [Command::Poll, Command::RestartNow, Command::Busy, Command::Snooze(Snooze::OneHour), Command::Snooze(Snooze::FourHours), Command::Snooze(Snooze::Tonight)] {
+            for presenting in [false, true] {
+                assert_eq!(parse_request(&request_body(command, presenting)), Some((command, presenting)), "{command:?}");
+            }
+        }
+        for bad in ["", "restart", "snooze-2h", "snooze-", "poll yes", "poll presenting extra", "restart-now; shutdown /s", "POLL"] {
+            assert_eq!(parse_request(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_view_survives_the_json_it_crosses_the_queue_in() {
+        let reply = Reply { view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true }, message: Some("ok".to_string()) };
+
+        let json = serde_json::to_string(&reply).unwrap();
+
+        assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), reply);
+        assert_eq!(serde_json::to_value(PromptView::None).unwrap(), serde_json::json!({ "view": "none" }));
+        assert_eq!(serde_json::from_str::<Reply>(r#"{"view":{"view":"none"}}"#).unwrap().message, None);
+    }
+
+    #[test]
+    fn only_a_prompt_the_person_can_answer_is_a_screen() {
+        let policy = RestartPolicy::default();
+        let state = RestartState::new(1_000);
+        let now = 2_000;
+
+        assert_eq!(view_for(&Action::Nothing, &policy, &state, now), PromptView::None);
+        assert_eq!(view_for(&Action::RestartQuietly, &policy, &state, now), PromptView::None);
+        assert_eq!(view_for(&Action::ForceRestart, &policy, &state, now), PromptView::None);
+        assert_eq!(view_for(&Action::Notify, &policy, &state, now), PromptView::Notify { snoozes: vec!["1h".into(), "4h".into(), "tonight".into()] });
+        assert_eq!(view_for(&Action::Countdown { restart_at: 9 }, &policy, &state, now), PromptView::Countdown { restart_at: 9 });
+    }
+
+    #[test]
+    fn the_busy_button_is_offered_only_while_the_one_extension_is_available() {
+        let policy = RestartPolicy::default();
+        let mut state = RestartState::new(1_000);
+        let warning = Action::FinalWarning { restart_at: 500_000 };
+
+        assert_eq!(view_for(&warning, &policy, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: true });
+        state.extension_used = true;
+        assert_eq!(view_for(&warning, &policy, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: false });
+        let late = policy.deadline(&state) + 1;
+        state.extension_used = false;
+        assert_eq!(view_for(&warning, &policy, &state, late), PromptView::FinalWarning { restart_at: 500_000, can_extend: false }, "too late once the deadline is past");
+    }
+
+    #[test]
+    fn minutes_round_up_and_are_never_zero() {
+        assert_eq!(minutes_until(1_000 + 29 * 60 + 1, 1_000), 30);
+        assert_eq!(minutes_until(1_000 + 60, 1_000), 1);
+        assert_eq!(minutes_until(1_000 + 1, 1_000), 1);
+        assert_eq!(minutes_until(900, 1_000), 1);
+        assert_eq!(minutes_phrase(1), "1 minute");
+        assert_eq!(minutes_phrase(5), "5 minutes");
+    }
+
+    /// The reminder offers one button per snooze the policy lists, Return postpones, and each button maps back.
+    #[test]
+    fn the_reminder_has_a_button_per_choice_and_focuses_a_postpone_not_the_restart() {
+        let snoozes = [Snooze::OneHour, Snooze::FourHours, Snooze::Tonight];
+
+        let card = notify_card(&snoozes);
+
+        assert_eq!(card.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Restart now", "In 1 hour", "In 4 hours", "Tonight"]);
+        assert_eq!(card.buttons[0].style, ButtonStyle::Primary);
+        assert_eq!(card.focused, 1);
+        assert_eq!(notify_choice(0, &snoozes), Some(Command::RestartNow));
+        assert_eq!(notify_choice(2, &snoozes), Some(Command::Snooze(Snooze::FourHours)));
+        assert_eq!(notify_choice(4, &snoozes), None);
+        assert_eq!(notify_card(&[]).buttons.len(), 1, "no snoozes offered: only Restart now");
+    }
+
+    /// Goal 6: the final warning says what will close. So does the countdown, which is the last thing seen.
+    #[test]
+    fn the_final_warning_and_the_countdown_say_wsl_docker_and_virtual_machines_will_close() {
+        for card in [final_warning_card(30, true, 24), countdown_card(5)] {
+            let callout = card.callout.expect("a callout");
+            assert!(callout.text.contains("WSL, Docker and virtual machines"), "{}", callout.text);
+            assert_eq!(callout.tone, Tone::Warning);
+        }
+    }
+
+    #[test]
+    fn the_final_warning_offers_the_extension_once_and_names_the_time_left() {
+        let with = final_warning_card(30, true, 24);
+        let without = final_warning_card(1, false, 24);
+
+        assert_eq!(with.title, "Your computer will restart in 30 minutes");
+        assert_eq!(with.buttons.len(), 2);
+        assert_eq!(with.buttons[1].label, "I'm busy: 24 hours");
+        assert_eq!(without.title, "Your computer will restart in 1 minute");
+        assert_eq!(without.buttons.len(), 1);
+        assert_eq!((final_warning_choice(0), final_warning_choice(1)), (Command::RestartNow, Command::Busy));
+    }
+
+    #[test]
+    fn the_countdown_has_only_a_restart_button_and_says_it_comes_back() {
+        let card = countdown_card(5);
+
+        assert_eq!(card.buttons.len(), 1);
+        assert_eq!(card.title, "Restarting in about 5 minutes");
+        assert!(card.note.unwrap().contains("returns if you close it"));
+    }
+
+    #[test]
+    fn full_screen_and_presentation_states_count_as_presenting() {
+        // QUNS_NOT_PRESENT 1, BUSY 2, RUNNING_D3D_FULL_SCREEN 3, PRESENTATION_MODE 4, ACCEPTS_NOTIFICATIONS 5, QUIET_TIME 6, APP 7.
+        assert_eq!((1..=7).filter(|state| is_presenting(*state)).collect::<Vec<_>>(), vec![2, 3, 4]);
+        assert!(!is_presenting(0));
+    }
+
+    #[test]
+    fn the_final_warning_and_the_countdown_never_focus_a_restart_button() {
+        let busy = final_warning_card(30, true, 24);
+        assert_eq!(busy.buttons[busy.focused].label, "I'm busy: 24 hours");
+        for card in [final_warning_card(5, false, 24), countdown_card(5)] {
+            assert!(card.buttons.get(card.focused).is_none(), "nothing is focused, so Return presses nothing");
+        }
+    }
+
+    #[test]
+    fn a_choice_is_retried_and_the_last_error_comes_back_when_none_gets_through() {
+        let mut calls = 0;
+        let ok = with_retries(3, Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 { anyhow::bail!("busy") } else { Ok(calls) }
+        });
+        assert_eq!(ok.unwrap(), 3);
+
+        let mut calls = 0;
+        let failed: anyhow::Result<()> = with_retries(3, Duration::ZERO, || {
+            calls += 1;
+            anyhow::bail!("down {calls}")
+        });
+        assert_eq!(calls, 3);
+        assert_eq!(failed.unwrap_err().to_string(), "down 3");
+    }
+
+    #[test]
+    fn a_reminder_and_a_final_warning_are_held_while_presenting_and_shown_when_it_ends() {
+        let reminder = PromptView::Notify { snoozes: vec!["1h".into()] };
+        let warning = PromptView::FinalWarning { restart_at: 10_000, can_extend: true };
+        let mut held = None;
+
+        assert_eq!(next_to_show(&mut held, reminder.clone(), true, 100), None);
+        assert_eq!(next_to_show(&mut held, PromptView::None, true, 160), None, "still presenting");
+        assert_eq!(next_to_show(&mut held, PromptView::None, false, 200), Some(reminder));
+        assert_eq!(next_to_show(&mut held, PromptView::None, false, 230), None, "shown once");
+
+        assert_eq!(next_to_show(&mut held, warning.clone(), true, 300), None);
+        assert_eq!(next_to_show(&mut held, PromptView::None, false, 330), Some(warning));
+    }
+
+    #[test]
+    fn the_countdown_is_never_held_and_a_stale_warning_is_dropped() {
+        let countdown = PromptView::Countdown { restart_at: 5_000 };
+        let mut held = Some(PromptView::FinalWarning { restart_at: 1_000, can_extend: false });
+
+        assert_eq!(next_to_show(&mut held, PromptView::None, true, 1_001), None, "the warning's time has passed");
+        assert_eq!(next_to_show(&mut held, countdown.clone(), true, 4_000), Some(countdown));
+
+        let mut held = Some(PromptView::Countdown { restart_at: 5_000 });
+        let softer = PromptView::Notify { snoozes: vec![] };
+        assert_eq!(next_to_show(&mut held, softer, true, 4_000), Some(PromptView::Countdown { restart_at: 5_000 }), "nothing replaces a countdown");
+    }
+}
