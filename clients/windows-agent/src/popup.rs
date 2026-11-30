@@ -82,9 +82,13 @@ pub struct Card {
     /// safe choice on the left and never the filled one, as the style guide's dialogs have it.
     pub buttons: Vec<Button>,
     /// Which button has keyboard focus when the window opens, so Return and Space press it. It
-    /// carries the focus ring, which is how the safe default shows.
+    /// carries the focus ring, which is how the safe default shows. [`NO_FOCUS`] (or any index past the
+    /// last button) focuses none: for a card whose only buttons are ones Return must not press by accident.
     pub focused: usize,
 }
+
+/// A [`Card::focused`] that focuses no button.
+pub const NO_FOCUS: usize = usize::MAX;
 
 impl Card {
     /// The rows as drawn: [`Card::rows`] with the "… and N more" line in place, after the last

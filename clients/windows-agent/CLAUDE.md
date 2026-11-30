@@ -379,6 +379,50 @@ agent never ran. `PendingFileRenameOperations` is left out on purpose: antivirus
 updaters keep it non-empty most of the day, and the dialog states a pending restart as a fact. The confirm
 dialog puts that fact in front of its usual sentence, never in place of it; it is not reported to the server. Not run under Wine: the registry code is compile-checked only.
 
+## The restart policy, as a dry run
+
+`restart_policy.rs` decides when to ask, warn and restart a host that is waiting for a restart (pure, no side effects),
+and `restart_watch.rs` runs it in the **service** once a minute against the real machine. **It only logs** (`DRY_RUN`):
+lines starting `restart policy (dry run):` in `agent.log` say what it would do, and nothing is shown or restarted. The
+engine lives in the service, not the tray, because the deadline is enforced with no tray running and only the service
+can restart the host. It reads: a restart needed (`os_update::reboot_pending`); idle, from each session's last input
+(`presence::idle_seconds`, `WTSINFOEX_LEVEL1.LastInputTime`; nobody logged on is idle, unreadable is busy); a call, from
+each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\...\CapabilityAccessManager\ConsentStore`
+(started, not stopped, and under 12 hours old, so a crashed program's leftover is not a call); device local time
+(`GetLocalTime`); and whether this is a Windows Server (excluded). A cycle ends only after the flag has been clear for
+two ticks, so one unreadable key cannot restart the deadline. State is `restart-policy.json`, written by the service.
+**The prompts are the tray's half, and off unless `restart-prompts-enabled` exists in the state directory** (an administrator
+creates it; a standard user cannot write there). The service answers these on the restart worker's own thread (`restart_watch::spawn_worker`, with the
+minute tick), not `run_loop`, which a check-in or patch can hold for many minutes. Every 30 seconds the tray's poll
+thread (`restart_prompt::spawn_ui`; cards are shown by a second thread, so "presenting" keeps being reported while one
+is up, and the reminder and final warning are held while presenting) sends a `RequestKind::RestartPrompt` request, `"poll"` or `"poll presenting"` (whether the person has a full-screen app
+or is presenting, `SHQueryUserNotificationState`, which only their own session can read; the service counts it as a call
+for three minutes), and gets a JSON `restart_prompt::Reply` back: nothing, the reminder (Restart now, In 1 hour, In 4
+hours, Tonight), the final warning (30 minutes, says WSL, Docker and virtual machines will close, with "I'm busy: 24
+hours" while the one extension is unused) or the countdown (five minutes, Restart now only; closing it brings it straight
+back, and it does not tick live). The service leaves the screen in `restart-policy.json` (`Saved::view`): a reminder is
+collected once, the final warning at most every five minutes, the countdown every time. A choice is another
+`RestartPrompt` request (`restart-now`, `snooze-1h`, `snooze-4h`, `snooze-tonight`, `busy`) and **is a prompt, never an
+instruction**: it is honoured only while a cycle is open, a snooze never reaches past the final warning, the extension
+is once per cycle and logged, and **Restart now goes through `queue::restart_decision`** (Windows' own countdown, and a
+locked or disconnected session on a shared machine defers it). `agent.exe --preview-popups` shows the three cards on
+any Windows PC.
+
+**The policy restarts the host itself only when `restart-enforcement-enabled` exists in the state directory** (a second
+switch, same rules as the first; deleting it is the kill switch, checked again right before every restart). A quiet
+restart (idle, quiet hours, no call) and the forced restart at the deadline go through `os_update::restart`
+(`shutdown.exe /r /t 60`, so Windows shows its own last minute) on the policy's own authority, **not** through
+`queue::restart_decision`: that one only restarts within ten minutes of an install the service ran and defers for a
+locked or disconnected session, which is the quiet restart's whole case, and the deadline is three days of warnings old.
+What stands in the way instead: **a forced restart needs the prompts on** (nobody was warned otherwise); **a restart is
+never ordered before the person has had a whole countdown**, so a laptop that slept past its deadline wakes to a fresh
+five minutes (`Saved::warned_since`) and not to an instant restart; an order is not repeated for ten minutes while
+Windows counts down; and the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
+host whose tray is not running gets the same reminder and warnings as a plain `msg.exe * /TIME:300` message from System32
+(Pro, Enterprise and Education only, no buttons; a toast would need the person's own session), at most one every five
+minutes. Still to do: the server's policy values (exclusion by Department and Location, the switches, the numbers) and
+the report to the server.
+
 ## Patch now with nobody logged on
 
 The tray is what collects a forced run, and a tray runs only in somebody's session, so a host nobody
