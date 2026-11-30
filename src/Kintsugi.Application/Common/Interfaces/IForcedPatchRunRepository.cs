@@ -16,5 +16,11 @@ public interface IForcedPatchRunRepository
     /// expired. The caller stamps them collected — see <c>ClaimForcedPatchRunsCommandHandler</c>.</summary>
     Task<IReadOnlyList<ForcedPatchRun>> GetCollectableForHostAsync(Guid hostId, DateTimeOffset asOfUtc, CancellationToken cancellationToken);
 
+    /// <summary>The applications this host has been told to act on by an instruction that has not expired,
+    /// collected or not. Collected rows count because an agent claims its forced runs before it fetches the
+    /// work list it acts from, so the work list reading only uncollected ones would never see a push — see
+    /// <c>GetUpgradeStatusesQueryHandler</c>.</summary>
+    Task<IReadOnlyList<string>> GetUnexpiredApplicationNamesAsync(Guid hostId, DateTimeOffset asOfUtc, CancellationToken cancellationToken);
+
     Task AddAsync(ForcedPatchRun run, CancellationToken cancellationToken);
 }

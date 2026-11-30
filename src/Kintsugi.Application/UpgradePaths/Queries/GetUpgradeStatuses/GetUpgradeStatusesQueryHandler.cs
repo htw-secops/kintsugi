@@ -36,6 +36,16 @@ namespace Kintsugi.Application.UpgradePaths.Queries.GetUpgradeStatuses;
 /// (<see cref="SoftwareTitleScripts"/>), the title carries an action signature, and every secret it names
 /// is stored. Anything less would be a row every agent refuses, retried and reported every hour.
 /// </para>
+/// <para>
+/// <strong>A title pushed from the host page is served as a Required install, for as long as the push
+/// lives.</strong> The push (<c>InstallSoftwareTitleOnHostCommand</c>) is a forced run by the title's name.
+/// Every agent leaves Self-service rows out of a forced run, so this host is served the row with
+/// <c>SelfService = false</c>, and served it even when the title is not assigned here. That needs no agent
+/// release, because <c>selfService</c> and the assignment are exactly what the action signature does not
+/// cover (IP-880). It lasts until the forced run expires (<c>ForcedPatchRun.DefaultLifetime</c>), not until
+/// it is collected, because the agent collects it before fetching this list. Meanwhile a failed install is
+/// retried at each hourly check-in, like any Required one. Once it installs, detection stops the row.
+/// </para>
 /// </remarks>
 public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatusesQuery, IReadOnlyList<UpgradeStatusDto>>
 {
@@ -44,19 +54,22 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
     private readonly IInstalledApplicationRepository _installedApplications;
     private readonly ISoftwareTitleRepository _softwareTitles;
     private readonly IScriptSecretRepository _secrets;
+    private readonly IForcedPatchRunRepository _forcedRuns;
 
     public GetUpgradeStatusesQueryHandler(
         IUpgradePathRepository repository,
         IHostRepository hosts,
         IInstalledApplicationRepository installedApplications,
         ISoftwareTitleRepository softwareTitles,
-        IScriptSecretRepository secrets)
+        IScriptSecretRepository secrets,
+        IForcedPatchRunRepository forcedRuns)
     {
         _repository = repository;
         _hosts = hosts;
         _installedApplications = installedApplications;
         _softwareTitles = softwareTitles;
         _secrets = secrets;
+        _forcedRuns = forcedRuns;
     }
 
     public async Task<IReadOnlyList<UpgradeStatusDto>> Handle(GetUpgradeStatusesQuery request, CancellationToken cancellationToken)
@@ -87,9 +100,12 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         // whether software is present cannot depend on whether anyone has researched how to patch it.
         var inventory = await _installedApplications.GetByHostIdAsync(host.Id, cancellationToken);
         var osBucket = PlatformBucket.From(host.OperatingSystem);
+        var pushed = (await _forcedRuns.GetUnexpiredApplicationNamesAsync(host.Id, DateTimeOffset.UtcNow, cancellationToken))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var applicable = titles
-            .Where(t => t.AppliesTo(host.Id, osBucket, inventory))
+            .Where(t => t.AppliesTo(host.Id, osBucket, inventory)
+                || (pushed.Contains(t.Name) && t.WhyNotInstallableOn(osBucket, inventory) is null))
             // Prohibited first, so if two titles of one name both apply, the removal is the row served.
             .OrderBy(t => t.Mode == SoftwareMode.Prohibited ? 0 : 1)
             .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
@@ -114,7 +130,7 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
                     selfService = false;
                     break;
                 case SoftwareMode.SelfService when !installed:
-                    selfService = true;
+                    selfService = !pushed.Contains(title.Name);
                     break;
                 case SoftwareMode.Prohibited when installed:
                     selfService = false;

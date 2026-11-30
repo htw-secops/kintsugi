@@ -72,6 +72,12 @@ class _FakeRepository implements SoftwareRepository {
   }
 
   @override
+  Future<List<HostSoftwareTitle>> forHost(String hostId) async => const [];
+
+  @override
+  Future<ForcedPatchRunResult> installOnHost(String id, String hostId) async => runNowResult;
+
+  @override
   Future<SoftwareRunNowResult> runNow(String id) async {
     calls.add('runNow $id');
     if (refuseRunNow case final error?) throw error;

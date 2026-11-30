@@ -35,6 +35,23 @@ internal sealed class SoftwareTestbed
     public SoftwareTitleRepository Titles => new(Context);
     public ScriptSecretRepository Secrets => new(Context);
     public PatchFailureRepository Failures => new(Context);
+    public ForcedPatchRunRepository ForcedRuns => new(Context);
+
+    /// <summary>A forced run for <paramref name="name"/> on the testbed's host, as the host page's Install
+    /// software leaves one: collected by the agent or not, and live or already expired.</summary>
+    public ForcedPatchRun Push(string name, bool collected = false, bool expired = false)
+    {
+        var requested = DateTimeOffset.UtcNow - (expired ? ForcedPatchRun.DefaultLifetime + TimeSpan.FromMinutes(1) : TimeSpan.Zero);
+        var run = ForcedPatchRun.Request(Host.Id, name, "Windows", requested, ForcedPatchRun.DefaultLifetime);
+        if (collected)
+        {
+            run.MarkCollected(requested);
+        }
+
+        Context.ForcedPatchRuns.Add(run);
+        Context.SaveChanges();
+        return run;
+    }
 
     public InstalledApplication Install(string name, string? identifier = null, Host? host = null)
     {

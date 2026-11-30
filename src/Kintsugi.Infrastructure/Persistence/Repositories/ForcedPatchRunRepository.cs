@@ -32,6 +32,13 @@ public class ForcedPatchRunRepository : IForcedPatchRunRepository
             .OrderBy(r => r.RequestedUtc)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<string>> GetUnexpiredApplicationNamesAsync(Guid hostId, DateTimeOffset asOfUtc, CancellationToken cancellationToken) =>
+        await _context.ForcedPatchRuns
+            .Where(r => r.HostId == hostId && r.ExpiresUtc > asOfUtc)
+            .Select(r => r.ApplicationName)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
     public async Task AddAsync(ForcedPatchRun run, CancellationToken cancellationToken) =>
         await _context.ForcedPatchRuns.AddAsync(run, cancellationToken);
 }
