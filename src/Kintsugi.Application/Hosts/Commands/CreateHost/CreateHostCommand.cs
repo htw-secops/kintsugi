@@ -35,6 +35,11 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // Update policy (WSUS, deferral, pause). It is a JSON object kept as the agent sent it, because this
 // step only stores it so it can be seen arriving; nothing judges it yet. Null means "not reported"
 // and keeps what the server has. See clients/windows-agent/src/update_state.rs.
+//
+// TrayRunning: whether the person signed in at the console has a tray app running (IP-994). Only the
+// Windows agent sends it (clients/windows-agent/src/presence.rs, console_tray_running), and only when it
+// can tell; null from it, from the macOS and Linux agents and from an older Windows agent leaves the last
+// answer in place — see Host.RecordTrayRunning. False makes the host Pending (HostStanding).
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -49,7 +54,8 @@ public record CreateHostCommand(
     bool? RestartRequired = null,
     string? RestartBecause = null,
     string? LoggedInUser = null,
-    JsonElement? WindowsUpdateState = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
+    JsonElement? WindowsUpdateState = null,
+    bool? TrayRunning = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
 
 /// <summary>
 /// <paramref name="SuggestedCheckInMinute"/> is only ever non-null when

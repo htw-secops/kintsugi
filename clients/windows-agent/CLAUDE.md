@@ -179,6 +179,20 @@ at every sign-in. Now a failed add is logged once with the Win32 error and retri
 or rebuilt the taskbar for a DPI change), the trigger waits 30 seconds, and `run_ui_agent` logs
 whatever ends the process. Balloons asked for before the icon exists are lost.
 
+**Whether the tray is running is reported on every check-in, because nothing else would say** (IP-994,
+0.38.0). A PC whose user has no tray has no icon and no prompts while its service checks in as
+usual, so it read healthy. `presence::console_tray_running` looks for a `kintsugi-agent.exe` in the
+console session whose token is not SYSTEM's: the remote-control session helper is the same
+executable in the same session, as SYSTEM. It sends `trayRunning` only when it can tell, and never
+within `TRAY_START_GRACE_SECS` of the sign-in, so a tray the logon task has not started yet is not
+"missing". `kintsugi-agent.exe.old` counts as the tray too: a self-update moves the running binary
+aside under that name and the image path Windows reports follows the rename, which the HP test
+laptop showed as a running tray reported missing. The same answer goes to `tray-status` in the state
+directory, the words `running` or `missing`, written only when known: NinjaOne's daily script reads
+it to stop the `kintsugiAgent` field reading Active (see `install.ps1`), so those two words are a
+contract with a script outside this repository. Only the console session is checked; an RDP-only
+user is not reported.
+
 
 ## Remote control: the service, the SYSTEM session helper, and the pipe
 

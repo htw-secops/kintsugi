@@ -39,7 +39,8 @@ public record HostDto(
     string? MaintenanceReason = null,
     string? PatchCompliance = null,
     string? PatchComplianceReason = null,
-    JsonElement? WindowsUpdateState = null)
+    JsonElement? WindowsUpdateState = null,
+    bool? TrayRunning = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -67,7 +68,7 @@ public record HostDto(
         var compliance = windowsBaselines is null
             ? null
             : WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, windowsBaselines, now);
-        var standing = HostStanding.Of(failedPatchCount, agentUpdateState, host.LastSeenUtc, now, compliance);
+        var standing = HostStanding.Of(failedPatchCount, agentUpdateState, host.LastSeenUtc, now, compliance, host.TrayRunning);
 
         return new(
             host.Id,
@@ -105,6 +106,7 @@ public record HostDto(
             host.MaintenanceReason,
             compliance?.State,
             compliance?.Reason,
-            host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null);
+            host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
+            host.TrayRunning);
     }
 }

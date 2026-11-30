@@ -29,7 +29,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   every field: a Windows agent sending an invented `operatingSystemId`, or a server assuming
   revision `.0` for a missing Windows build, both turn "no answer" into a wrong answer — and NVD
   matches Windows CVEs on the revision, so `.0` reports nearly every Windows CVE ever filed
-  against a fully patched machine.
+  against a fully patched machine. `trayRunning` (IP-994) is Windows-only for the same reason:
+  null is "cannot tell", which `Host.RecordTrayRunning` keeps the last answer through and the admin
+  UI's `HostSummary.trayRunning` shows as unknown, never as a missing tray.
 - **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
   `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
