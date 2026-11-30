@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -38,6 +39,7 @@ public record HostDto(
     string? MaintenanceReason = null,
     string? PatchCompliance = null,
     string? PatchComplianceReason = null,
+    JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null)
 {
     /// <summary>
@@ -65,7 +67,7 @@ public record HostDto(
         // Null baselines means the caller did not load them (a single host by id): no verdict, not "compliant".
         var compliance = windowsBaselines is null
             ? null
-            : WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, windowsBaselines, now, host.RestartRequiredSinceUtc is not null, host.WuScanUpdatesFound);
+            : WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, windowsBaselines, now, host.RestartRequiredSinceUtc is not null, host.WuScanUpdatesFound, host.WuScanAtUtc);
         var standing = HostStanding.Of(failedPatchCount, agentUpdateState, host.LastSeenUtc, now, compliance, host.TrayRunning);
 
         return new(
@@ -104,6 +106,7 @@ public record HostDto(
             host.MaintenanceReason,
             compliance?.State,
             compliance?.Reason,
+            host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
             host.TrayRunning);
     }
 }

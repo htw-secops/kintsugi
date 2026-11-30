@@ -189,6 +189,12 @@ impl Config {
         format!("{}/api/host-health-events", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Tells the server where each pending Windows update stands in the download ahead of the install — see
+    /// `update_download::run` and Kintsugi.WebApi/Controllers/HostUpdateDownloadsController.cs.
+    pub fn update_downloads_url(&self) -> String {
+        format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// An administrator's request for this PC's event log, claimed by the GET — see
     /// `log_collection::collect_and_upload_if_requested`.
     pub fn log_collection_requests_url(&self) -> String {
@@ -323,6 +329,25 @@ pub fn silent_attempts_path() -> PathBuf {
 /// revision — see `service::install_windows_updates_without_restart`.
 pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
+}
+
+/// Where the restart policy keeps the current cycle (when a restart became necessary, snoozes, the extension) and
+/// the last report, written by the service only — see `restart_watch`.
+pub fn restart_policy_state_path() -> PathBuf {
+    program_data_root().join("restart-policy.json")
+}
+
+/// Its presence switches the restart prompts on for this host (`restart_watch::prompts_enabled`). Not written by the agent:
+/// the state directory takes new files from administrators and SYSTEM only, so a standard user cannot turn it on.
+pub fn restart_prompts_flag_path() -> PathBuf {
+    program_data_root().join("restart-prompts-enabled")
+}
+
+/// Its presence lets the restart policy restart this host itself (`restart_watch::enforcement_enabled`), quietly in quiet
+/// hours or at the deadline. Removing it is the kill switch: it is checked again right before every restart. Not written
+/// by the agent, and writable only by administrators and SYSTEM, like [`restart_prompts_flag_path`].
+pub fn restart_enforcement_flag_path() -> PathBuf {
+    program_data_root().join("restart-enforcement-enabled")
 }
 
 

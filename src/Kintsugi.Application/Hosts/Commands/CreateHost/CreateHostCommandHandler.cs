@@ -43,6 +43,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
                 request.RestartRequired,
                 request.RestartBecause);
             existing.RecordLoggedInUser(request.LoggedInUser);
+            existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -63,6 +64,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             request.OperatingSystemVersionId);
         host.RecordRestartState(request.RestartRequired, request.RestartBecause, DateTimeOffset.UtcNow);
         host.RecordLoggedInUser(request.LoggedInUser);
+        host.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
         host.RecordTrayRunning(request.TrayRunning);
         host.RecordWindowsUpdate(request.WindowsUpdate);
         host.RecordHeartbeat(HostStatus.Online);
@@ -83,6 +85,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         Model = null,
         AssignedShortName = null,
         HasAssignedPerson = false,
+        WindowsUpdateState = null,
     };
 
     /// <summary>
