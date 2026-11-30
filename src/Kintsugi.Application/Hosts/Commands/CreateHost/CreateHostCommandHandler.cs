@@ -1,6 +1,7 @@
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.PatchFailures;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -11,12 +12,15 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     private readonly IHostRepository _hostRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICheckInLoadBalancer _loadBalancer;
+    private readonly IPatchFailureRepository _failures;
 
-    public CreateHostCommandHandler(IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer)
+    public CreateHostCommandHandler(
+        IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer, IPatchFailureRepository failures)
     {
         _hostRepository = hostRepository;
         _unitOfWork = unitOfWork;
         _loadBalancer = loadBalancer;
+        _failures = failures;
     }
 
     public async Task<CreateHostResult> Handle(CreateHostCommand request, CancellationToken cancellationToken)
@@ -45,6 +49,11 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
+            if (request.OperatingSystemUpdateAvailable == false)
+            {
+                await CloseOperatingSystemFailuresAsync(existing.Id, cancellationToken);
+            }
+
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             return new CreateHostResult(ForAgent(HostDto.FromEntity(existing)), WasCreated: false, suggestedCheckInMinute);
         }
@@ -71,6 +80,30 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return new CreateHostResult(ForAgent(HostDto.FromEntity(host)), WasCreated: true, suggestedCheckInMinute);
+    }
+
+    /// <summary>
+    /// Closes the host's outstanding operating-system update failures ("macOS", "Windows", "Linux") when its own
+    /// search has just found nothing pending: whatever failed is installed now, or is no longer offered.
+    /// </summary>
+    /// <remarks>
+    /// Before this, only the agent's success report (<c>ReportOperatingSystemPatchedCommandHandler</c>) closed one,
+    /// and that comes only from an install Kintsugi ran. A Windows PC that installed the update through Windows' own
+    /// schedule, or whose failure was the 26H2 feature upgrade the agent stopped offering in 0.40.0, kept its row on
+    /// Failed Updates for good (two such on 1 Dec 2026). The reconciler cannot do this, since an OS update is never
+    /// in the application inventory. Only an explicit false counts: null is an agent whose search failed or that
+    /// does not report, and says nothing. The check-in and the install run on the agent's one service thread, so a
+    /// failure reported after this search is not closed by it.
+    /// </remarks>
+    private async Task CloseOperatingSystemFailuresAsync(Guid hostId, CancellationToken cancellationToken)
+    {
+        foreach (var failure in await _failures.GetOutstandingForHostAsync(hostId, cancellationToken))
+        {
+            if (OperatingSystemUpdateFailure.IsOperatingSystem(failure.ApplicationName))
+            {
+                failure.Resolve(PatchFailureResolution.FalsePositiveAutoResolved);
+            }
+        }
     }
 
     /// <summary>The check-in answer without the inventory details: they are set by administrators for the Hosts page,

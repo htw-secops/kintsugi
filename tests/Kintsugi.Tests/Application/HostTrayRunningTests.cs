@@ -71,7 +71,7 @@ public class HostTrayRunningTests
         var hosts = new Mock<IHostRepository>();
         hosts.Setup(r => r.AddAsync(It.IsAny<Host>(), It.IsAny<CancellationToken>()))
             .Callback<Host, CancellationToken>((h, _) => added = h);
-        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>());
+        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>());
 
         var created = await handler.Handle(new CreateHostCommand("h", "S1", TrayRunning: false), CancellationToken.None);
         hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(added);
