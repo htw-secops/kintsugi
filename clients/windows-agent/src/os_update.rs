@@ -638,6 +638,17 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
     Ok(())
 }
 
+/// Aborts a restart that is counting down (`shutdown /a`). A fixed command with no input, from System32 by full path.
+pub fn abort_restart() -> Result<()> {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let shutdown = std::path::Path::new(&system_root).join("System32").join("shutdown.exe");
+    let output = Command::new(&shutdown).arg("/a").output().with_context(|| format!("could not run {}", shutdown.display()))?;
+    if !output.status.success() {
+        anyhow::bail!("shutdown /a exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
 /// Files a failed Windows update install on the Failed Updates screen, under
 /// [`OS_FAILURE_APPLICATION_NAME`], with the install's captured output.
 ///

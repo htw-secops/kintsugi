@@ -16,6 +16,7 @@ use crate::logging;
 use crate::os_update;
 use crate::policy;
 use crate::queue::{self, Plan, PlannedApp, RequestHandler};
+use crate::restart_watch;
 use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
@@ -998,6 +999,9 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     let mut failures: usize = 0;
     // A minute after starting, as the tray's poller sleeps first.
     let mut next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
+    // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
+    // above cannot hold up a person's "I'm busy".
+    restart_watch::spawn_worker(shutdown.clone());
 
     while !shutdown.load(Ordering::SeqCst) {
         if now_epoch() >= next_check_in_at {
@@ -1051,6 +1055,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         // `self_removal` has just deleted is a no-op, so nothing is lost by checking once, here.
         if agent.was_removed() {
             logging::info("this host has been removed; the service is stopping");
+            restart_watch::stop();
             return;
         }
 
