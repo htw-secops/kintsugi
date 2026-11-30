@@ -62,7 +62,6 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
   final _countdown = TextEditingController();
 
   final Set<String> _snoozes = {};
-  bool _deferDuringCalls = true;
   final List<_RuleDraft> _rules = [];
   List<String> _knownDepartments = const [];
 
@@ -94,7 +93,6 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
       _snoozes
         ..clear()
         ..addAll(settings.snoozeOptions);
-      _deferDuringCalls = settings.deferDuringCalls;
       _knownDepartments = settings.knownDepartments;
       _rules
         ..clear()
@@ -144,7 +142,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
           busyExtensionHours: int.tryParse(_busyHours.text) ?? 24,
           finalWarningMinutes: int.tryParse(_finalWarning.text) ?? 30,
           countdownMinutes: int.tryParse(_countdown.text) ?? 5,
-          deferDuringCalls: _deferDuringCalls,
+          deferDuringCalls: true,
           departmentRules: [
             for (final rule in _rules)
               RestartDepartmentRule(
@@ -255,13 +253,9 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
                 ),
                 KintsugiCheckbox(
                   label: 'Hold the restart back once for a call or presentation',
-                  value: _deferDuringCalls,
-                  onChanged: state.saving
-                      ? (_) {}
-                      : (on) {
-                          setState(() => _deferDuringCalls = on);
-                          _edited();
-                        },
+                  // Always on: the server refuses a policy that lets a forced restart hit a live call.
+                  value: true,
+                  onChanged: (_) {},
                 ),
                 const SubHeadingTight('Departments treated differently'),
                 const HintText(

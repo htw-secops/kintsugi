@@ -82,11 +82,11 @@ public class RestartPolicyResolverTests
     [Fact]
     public void ThePolicyCarriesTheFleetsNumbers_ChangedBySavingThem()
     {
-        var custom = RestartPolicySettings.Create(5, "23:00-04:00", ["1h"], 12, 45, 10, false);
+        var custom = RestartPolicySettings.Create(5, "23:00-04:00", ["1h"], 12, 45, 10, true);
 
         var policy = RestartPolicyResolver.For(null, custom, []);
 
-        Assert.Equal((5, "23:00-04:00", 12, 45, 10, false, "standard", 0),
+        Assert.Equal((5, "23:00-04:00", 12, 45, 10, true, "standard", 0),
             (policy.DeadlineDays, policy.QuietHours, policy.BusyExtensionHours, policy.FinalWarningMinutes, policy.CountdownMinutes, policy.DeferDuringCalls, policy.Treatment, policy.AdvanceNoticeHours));
         Assert.Equal(["1h"], policy.SnoozeOptions);
     }
@@ -113,12 +113,47 @@ public class RestartPolicyValidationTests
     [InlineData("25:00-05:00")]
     [InlineData("22:60-05:00")]
     [InlineData("10pm-5am")]
+    [InlineData("08:00-18:00")]   // a working day, not a night
+    [InlineData("12:00-13:00")]   // a lunch break: a locked laptop would restart at midday
+    [InlineData("18:00-05:00")]   // 11 hours: longer than the 10 allowed
+    [InlineData("10:00-02:00")]   // starts in the morning
     public void BadQuietHoursAreRefused(string quietHours) =>
         Assert.False(_validator.Validate(Valid() with { QuietHours = quietHours }).IsValid);
+
+    [Theory]
+    [InlineData("22:00-05:00")]
+    [InlineData("18:00-04:00")]   // exactly 10 hours
+    [InlineData("02:00-06:00")]   // starts at the latest allowed hour
+    [InlineData("23:00-23:30")]
+    public void NightTimeQuietHoursAreAccepted(string quietHours)
+    {
+        Assert.True(_validator.Validate(Valid() with { QuietHours = quietHours }).IsValid);
+        Assert.True(RestartPolicySettings.IsValidQuietHours(quietHours));
+    }
+
+    [Fact]
+    public void TheSafetyLimitsAreHeldByTheEntityAsWellAsTheValidator()
+    {
+        string[] one = ["1h"];
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(1, "22:00-05:00", one, 24, 30, 5, true));   // deadline under 2 days
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", one, 24, 30, 4, true));   // countdown under 5 minutes
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "12:00-13:00", one, 24, 30, 5, true));   // not a night
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", [], 24, 30, 5, true));    // no snooze offered
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", one, 24, 30, 5, false));  // hold for calls off
+        Assert.Throws<DomainException>(() => RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, 1, 24));
+    }
+
+    [Fact]
+    public void ASnoozeListThatIsMissingIsABadRequestNotAnError() =>
+        Assert.False(_validator.Validate(Valid() with { SnoozeOptions = null! }).IsValid);
 
     [Fact]
     public void ValuesOutsideTheirLimitsAreRefused()
     {
+        Assert.False(_validator.Validate(Valid() with { DeadlineDays = 1 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 4 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { DeferDuringCalls = false }).IsValid);
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, 1, 24))).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeadlineDays = 0 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeadlineDays = 61 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { BusyExtensionHours = 0 }).IsValid);
@@ -126,7 +161,7 @@ public class RestartPolicyValidationTests
         Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 31 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["2h"] }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["1h", "1h"] }).IsValid);
-        Assert.True(_validator.Validate(Valid() with { SnoozeOptions = [] }).IsValid, "no snooze offered is allowed");
+        Assert.False(_validator.Validate(Valid() with { SnoozeOptions = [] }).IsValid, "at least one snooze option is required");
     }
 
     [Fact]
@@ -192,7 +227,7 @@ public class RestartPolicyHandlerTests
         _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
 
         var dto = await new UpdateRestartPolicySettingsCommandHandler(_repository.Object, _hosts.Object, _unit.Object).Handle(
-            new UpdateRestartPolicySettingsCommand(5, "23:00-04:00", ["1h"], 12, 45, 10, false, [new("Engineering", RestartTreatment.AdvanceNotice, 7, 48)]),
+            new UpdateRestartPolicySettingsCommand(5, "23:00-04:00", ["1h"], 12, 45, 10, true, [new("Engineering", RestartTreatment.AdvanceNotice, 7, 48)]),
             CancellationToken.None);
 
         Assert.Equal(5, added!.DeadlineDays);

@@ -10,10 +10,12 @@ public class UpdateRestartPolicySettingsCommandValidator : AbstractValidator<Upd
     public UpdateRestartPolicySettingsCommandValidator()
     {
         RuleFor(x => x.DeadlineDays).InclusiveBetween(RestartPolicySettings.MinDeadlineDays, RestartPolicySettings.MaxDeadlineDays);
-        RuleFor(x => x.QuietHours).Must(RestartPolicySettings.IsValidQuietHours).WithMessage("Quiet hours must look like 22:00-05:00, and start and end at different times.");
-        RuleFor(x => x.SnoozeOptions).NotNull()
-            .Must(options => options.All(RestartPolicySettings.AllowedSnoozeOptions.Contains) && options.Distinct().Count() == options.Count)
-            .WithMessage($"Snooze options can only be {string.Join(", ", RestartPolicySettings.AllowedSnoozeOptions)}, each at most once.");
+        RuleFor(x => x.QuietHours).Must(RestartPolicySettings.IsValidQuietHours).WithMessage(RestartPolicySettings.QuietHoursMessage);
+        // Stop at the null: Must would otherwise throw on it and answer 500 where this should be a 400.
+        RuleFor(x => x.SnoozeOptions).Cascade(CascadeMode.Stop).NotNull()
+            .Must(options => options.Count > 0 && options.All(RestartPolicySettings.AllowedSnoozeOptions.Contains) && options.Distinct().Count() == options.Count)
+            .WithMessage(RestartPolicySettings.SnoozeOptionsMessage);
+        RuleFor(x => x.DeferDuringCalls).Equal(true).WithMessage(RestartPolicySettings.DeferDuringCallsMessage);
         RuleFor(x => x.BusyExtensionHours).InclusiveBetween(1, RestartPolicySettings.MaxBusyExtensionHours);
         RuleFor(x => x.FinalWarningMinutes).InclusiveBetween(RestartPolicySettings.MinFinalWarningMinutes, RestartPolicySettings.MaxFinalWarningMinutes);
         RuleFor(x => x.CountdownMinutes).InclusiveBetween(RestartPolicySettings.MinCountdownMinutes, RestartPolicySettings.MaxCountdownMinutes);
