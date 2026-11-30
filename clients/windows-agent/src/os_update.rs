@@ -77,10 +77,10 @@ foreach ($update in $updates) {
 /// still says never restart (`RebootBehavior` 0; 1 always restarts and 2 may, so both are left out,
 /// as is an update that does not say).
 ///
-/// `$firmwareIds`, set by [`firmware_install_script`] alone, turns the same script into the firmware
-/// install `hardware_check`'s `firmware-update` asks for: it searches drivers instead of software, and takes
-/// only the updates it names whose `DriverClass` is `Firmware`, whatever their restart behaviour (a firmware
-/// capsule always needs one, which Windows applies at the person's next restart).
+/// `$driverIds`, set by [`driver_install_script`] alone, turns the same script into the driver and
+/// firmware install `hardware_check`'s `device-updates` asks for: it searches drivers instead of software,
+/// and takes only the updates it names, of any `DriverClass` and whatever their restart behaviour (a
+/// firmware capsule always needs one, which Windows applies at the person's next restart).
 ///
 /// A failure is reported as one line per update with Windows' own error code, because the batch's
 /// result code alone (4, "failed") names no cause and the server's `OperatingSystemUpdateFailure`
@@ -102,14 +102,14 @@ function Write-UpdateResults($phase, $updates, $results) {
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
 $criteria = "IsInstalled=0 and Type='Software' and IsHidden=0"
-if ($null -ne $firmwareIds) { $criteria = "IsInstalled=0 and Type='Driver' and IsHidden=0" }
+if ($null -ne $driverIds) { $criteria = "IsInstalled=0 and Type='Driver' and IsHidden=0" }
 $result = $searcher.Search($criteria)
 
 # EULA acceptance has to happen before the download, and only for updates that ask for one — this
 # runs unattended, so an unaccepted EULA would otherwise stall the whole install silently.
 $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
 foreach ($update in $result.Updates) {
-    if ($null -ne $firmwareIds -and ($firmwareIds -notcontains $update.Identity.UpdateID -or $update.DriverClass -ne 'Firmware')) { continue }
+    if ($null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID) { continue }
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
     # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
     # update never meets; in one batch it took the security update down with it. Left for a separate
@@ -166,20 +166,21 @@ fn install_script(only_ids: Option<&[&str]>) -> String {
     install_script_for(only_ids, None)
 }
 
-/// [`INSTALL_SCRIPT`] limited to the firmware updates `ids` names. Same quoting rule as [`install_script`].
-fn firmware_install_script(ids: &[&str]) -> String {
+/// [`INSTALL_SCRIPT`] limited to the driver and firmware updates `ids` names. Same quoting rule as
+/// [`install_script`].
+fn driver_install_script(ids: &[&str]) -> String {
     install_script_for(None, Some(ids))
 }
 
-fn install_script_for(only_ids: Option<&[&str]>, firmware_ids: Option<&[&str]>) -> String {
+fn install_script_for(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>) -> String {
     let list = |ids: Option<&[&str]>| match ids {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
     format!(
-        "$onlyIds = {}\n$firmwareIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}",
+        "$onlyIds = {}\n$driverIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}",
         list(only_ids),
-        list(firmware_ids)
+        list(driver_ids)
     )
 }
 
@@ -535,20 +536,20 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     run_install(&install_script(Some(ids)), Some(SILENT_INSTALL_BUDGET))
 }
 
-/// Installs the firmware updates Windows Update offers this device, by update id
-/// (`hardware_check`'s `firmware-update`). Only a driver update whose class is `Firmware` and whose id
-/// is listed is taken, so a forged or stale id installs nothing. Never restarts: the capsule is applied
-/// at the next restart, and Windows suspends BitLocker for it. No repair, like
-/// [`install_without_restart`]: it runs on the service thread under its own budget.
-pub fn install_firmware(ids: &[&str]) -> Result<InstallOutcome> {
+/// Installs the driver and firmware updates Windows Update offers this device, by update id
+/// (`hardware_check`'s `device-updates`). Only a driver update Windows Update still offers and whose id
+/// is listed is taken, so a forged or stale id installs nothing. Never restarts: what needs one (a
+/// firmware capsule always does, and Windows suspends BitLocker for it) is finished at the next restart.
+/// No repair, like [`install_without_restart`]: it runs on the service thread under its own budget.
+pub fn install_device_updates(ids: &[&str]) -> Result<InstallOutcome> {
     if ids.is_empty() {
-        anyhow::bail!("no firmware update to install");
+        anyhow::bail!("no driver or firmware update to install");
     }
     if let Some(id) = ids.iter().find(|id| !is_update_id(id)) {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
     }
-    crate::logging::info(&format!("installing {} firmware update(s) from Windows Update: {}", ids.len(), ids.join(", ")));
-    run_install(&firmware_install_script(ids), Some(crate::hardware_check::FIRMWARE_INSTALL_BUDGET))
+    crate::logging::info(&format!("installing {} driver or firmware update(s) from Windows Update: {}", ids.len(), ids.join(", ")));
+    run_install(&driver_install_script(ids), Some(crate::hardware_check::DEVICE_UPDATES_INSTALL_BUDGET))
 }
 
 fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
@@ -749,25 +750,25 @@ mod tests {
         let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
         assert!(install_script(Some(&[id, id])).starts_with(&format!("$onlyIds = @('{id}','{id}')\n")));
         assert!(INSTALL_SCRIPT.contains("$null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)"));
-        assert!(install_script(Some(&[id])).contains("\n$firmwareIds = $null\n"), "an ordinary install never searches drivers");
+        assert!(install_script(Some(&[id])).contains("\n$driverIds = $null\n"), "an ordinary install never searches drivers");
     }
 
-    /// The firmware install searches drivers, and takes only a listed id whose class is Firmware: the
-    /// HP test laptop is offered an "HP Inc. System Driver Update" of class OtherHardware beside it.
+    /// The device-update install searches drivers and takes only the ids it was given, which are the ones
+    /// the same search offered a minute before: whatever their class, but never anything else.
     #[test]
-    fn the_firmware_install_takes_only_the_listed_firmware() {
+    fn the_device_update_install_takes_only_the_listed_drivers() {
         let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
-        let script = firmware_install_script(&[id]);
+        let script = driver_install_script(&[id]);
 
-        assert!(script.starts_with(&format!("$onlyIds = $null\n$firmwareIds = @('{id}')\n")));
-        assert!(INSTALL_SCRIPT.contains("if ($null -ne $firmwareIds) { $criteria = \"IsInstalled=0 and Type='Driver' and IsHidden=0\" }"));
-        assert!(INSTALL_SCRIPT.contains("$null -ne $firmwareIds -and ($firmwareIds -notcontains $update.Identity.UpdateID -or $update.DriverClass -ne 'Firmware')"));
-        let filter = INSTALL_SCRIPT.find("$firmwareIds -notcontains").unwrap();
+        assert!(script.starts_with(&format!("$onlyIds = $null\n$driverIds = @('{id}')\n")));
+        assert!(INSTALL_SCRIPT.contains("if ($null -ne $driverIds) { $criteria = \"IsInstalled=0 and Type='Driver' and IsHidden=0\" }"));
+        assert!(INSTALL_SCRIPT.contains("$null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID"));
+        let filter = INSTALL_SCRIPT.find("$driverIds -notcontains").unwrap();
         let add = INSTALL_SCRIPT.find("$toInstall.Add($update)").unwrap();
         assert!(filter < add);
-        assert!(!script.contains("Restart-Computer") && !script.contains("shutdown"), "a firmware install never restarts");
-        assert!(install_firmware(&["x');Remove-Item C:\\"]).is_err());
-        assert!(install_firmware(&[]).is_err());
+        assert!(!script.contains("Restart-Computer") && !script.contains("shutdown"), "a device-update install never restarts");
+        assert!(install_device_updates(&["x');Remove-Item C:\\"]).is_err());
+        assert!(install_device_updates(&[]).is_err());
     }
 
     /// The ids end up quoted inside a script that runs as SYSTEM, so only GUID-shaped ones and

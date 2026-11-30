@@ -1,6 +1,6 @@
 //! The hardware half of an unstable-device investigation: what this PC is, what its fatal hardware
 //! errors were, whether it was on battery when it went down, how worn its battery and disks are, and
-//! whether Windows' memory test and Windows Update's firmware have anything to say. Plus the two fixes
+//! whether Windows' memory test and Windows Update's driver and firmware updates have anything to say. Plus the two fixes
 //! an investigation may ask for, each compiled in and taking no parameters.
 //!
 //! **Asked for by the server, on a log-collection request** (`hardwareCheck` and `actions`; see
@@ -19,10 +19,11 @@
 //!   `mdsched.exe`'s "check at next restart" sets. Never on a server, and not when a test ran in the last
 //!   30 days or one is already waiting. The person is told by a balloon on the tray icon (see
 //!   [`take_notice`]), and the result is read back by `health.rs` at a later check-in.
-//! - `firmware-update` installs only firmware that Windows Update itself offers for this device, by its
-//!   update id, through `os_update`'s install script. It never downloads or runs a maker's tool, never on
-//!   a server, never on battery or below half charge, and never restarts: Windows applies it at the
-//!   person's next restart, which the restart-required reporting already covers.
+//! - `device-updates` installs every driver and firmware update Windows Update itself offers for this
+//!   device, by its update id, through `os_update`'s install script. It never downloads or runs a maker's
+//!   tool, never on a server, never on battery or below half charge, and never restarts: what needs one
+//!   (firmware always does) is finished at the person's next restart, which the restart-required reporting
+//!   already covers.
 //!
 //! An unknown action string is ignored: the request carries strings, not an enum, so an older agent skips
 //! a newer action instead of failing to read the request.
@@ -41,7 +42,7 @@ use crate::os_update::{run_powershell_within, timed_out, UTF8_OUTPUT};
 use crate::{config, logging};
 
 pub const MEMORY_TEST: &str = "memory-test";
-pub const FIRMWARE_UPDATE: &str = "firmware-update";
+pub const DEVICE_UPDATES: &str = "device-updates";
 
 /// The serialized `hardware` object is held under this, dropping the oldest fatal errors and shutdowns
 /// first. `LogPayload.Sanitise` on the server re-checks the same figure.
@@ -50,7 +51,9 @@ pub const MAX_HARDWARE_BYTES: usize = 32 * 1024;
 const MAX_FATAL_ERRORS: usize = 50;
 const MAX_SHUTDOWNS: usize = 100;
 const MAX_DISKS: usize = 16;
-const MAX_FIRMWARE_OFFERED: usize = 8;
+const MAX_DEVICE_UPDATES_OFFERED: usize = 16;
+/// How many of the latest driver and firmware installs the report names.
+const MAX_DEVICE_UPDATES_INSTALLED: usize = 5;
 const MAX_TEXT: usize = 200;
 const DAY: i64 = 86_400;
 
@@ -59,11 +62,12 @@ const RECENT_TEST_SECS: i64 = 30 * DAY;
 /// A test scheduled longer ago than this, with no result and no restart seen, is treated as lost and may
 /// be scheduled again.
 const SCHEDULE_VALID_SECS: i64 = 14 * DAY;
-/// Firmware is installed only on mains power with at least this much charge.
-const MIN_FIRMWARE_CHARGE: u8 = 50;
-/// How long the firmware install may run before it is killed. It runs on the service thread, inside the
-/// check-in, so a hung Windows Update must not hold that for long; a BIOS capsule is tens of megabytes.
-pub const FIRMWARE_INSTALL_BUDGET: Duration = Duration::from_secs(20 * 60);
+/// Device updates are installed only on mains power with at least this much charge.
+const MIN_DEVICE_UPDATE_CHARGE: u8 = 50;
+/// How long the device-update install may run before it is killed. It runs on the service thread, inside
+/// the check-in, so a hung Windows Update must not hold that for long; a BIOS capsule is tens of megabytes
+/// and a graphics driver can be hundreds.
+pub const DEVICE_UPDATES_INSTALL_BUDGET: Duration = Duration::from_secs(30 * 60);
 
 /// What the tray shows when the memory test has been scheduled.
 pub const NOTICE_TITLE: &str = "Memory check at your next restart";
@@ -86,7 +90,7 @@ pub struct Hardware {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_test: Option<MemoryTest>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub firmware: Option<Firmware>,
+    pub device_updates: Option<DeviceUpdates>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionResult>,
 }
@@ -176,24 +180,29 @@ pub struct MemoryTest {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Firmware {
-    pub offered: Vec<OfferedFirmware>,
+pub struct DeviceUpdates {
+    /// Every driver and firmware update Windows Update offers this device.
+    pub offered: Vec<OfferedUpdate>,
+    /// Whether the newest driver or firmware install came after the last boot, or one just installed
+    /// asked for a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_restart: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_installed: Option<InstalledFirmware>,
+    /// The latest [`MAX_DEVICE_UPDATES_INSTALLED`] driver and firmware installs, newest first.
+    pub last_installed: Vec<InstalledUpdate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OfferedFirmware {
+pub struct OfferedUpdate {
     pub title: String,
     pub update_id: String,
+    /// Windows Update's `DriverClass`: `Firmware`, `OtherHardware`, `Display` and so on.
+    pub driver_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InstalledFirmware {
+pub struct InstalledUpdate {
     pub title: String,
     pub utc: String,
 }
@@ -218,11 +227,9 @@ pub struct Pass {
     /// The newest Windows Memory Diagnostic result: when, and whether it passed (`None` when cancelled
     /// or unfinished).
     pub last_memory_result: Option<(i64, Option<bool>)>,
-    /// When the last firmware install Windows Update recorded happened.
-    pub last_firmware_epoch: Option<i64>,
-    /// Whether the Windows Update search for firmware finished, and why not when it did not.
-    pub firmware_searched: bool,
-    pub firmware_error: Option<String>,
+    /// Whether the Windows Update search for driver updates finished, and why not when it did not.
+    pub device_updates_searched: bool,
+    pub device_updates_error: Option<String>,
 }
 
 /// The pass, started on a thread so it runs beside the log read. Its PowerShell is killed at `budget`.
@@ -340,17 +347,20 @@ if ($disks.Count -gt 0) {{ Write-Output 'DISKS_READ=1' }}
 try {{
   $session = New-Object -ComObject Microsoft.Update.Session
   $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
-  foreach ($u in $result.Updates) {{ if ($u.DriverClass -eq 'Firmware') {{ Show 'FIRMWARE_OFFERED' ($u.Identity.UpdateID + '|' + $u.Title) }} }}
-  Write-Output 'FIRMWARE_SEARCHED=1'
+  foreach ($u in $result.Updates) {{ Show 'DEVICE_UPDATE' ($u.Identity.UpdateID + '|' + $u.DriverClass + '|' + $u.Title) }}
+  Write-Output 'DEVICE_UPDATES_SEARCHED=1'
   $searcher = $session.CreateUpdateSearcher()
   $count = $searcher.GetTotalHistoryCount()
   if ($count -gt 0) {{
-    # Newest first. Operation 1 is an install; result 2 succeeded, 3 succeeded with errors.
-    $last = $searcher.QueryHistory(0, [Math]::Min($count, 500)) | Where-Object {{ $_.Operation -eq 1 -and ($_.ResultCode -eq 2 -or $_.ResultCode -eq 3) -and $_.Title -match 'Firmware' }} | Select-Object -First 1
-    # The history's dates are already UTC, with no kind set: ToUniversalTime would shift them.
-    if ($last) {{ Show 'FIRMWARE_LAST' ([DateTime]::SpecifyKind($last.Date, 'Utc').ToString('o') + '|' + $last.Title) }}
+    # Newest first. Operation 1 is an install; result 2 succeeded, 3 succeeded with errors. A history entry
+    # carries no update type (its Categories are empty), so a driver or firmware install is told by the
+    # title Windows Update gives them: "<maker> <class> Driver Update (<version>)", firmware included.
+    $searcher.QueryHistory(0, [Math]::Min($count, 500)) | Where-Object {{ $_.Operation -eq 1 -and ($_.ResultCode -eq 2 -or $_.ResultCode -eq 3) -and $_.Title -match 'Driver Update|Firmware' }} |
+      Select-Object -First {MAX_DEVICE_UPDATES_INSTALLED} |
+      # The history's dates are already UTC, with no kind set: ToUniversalTime would shift them.
+      ForEach-Object {{ Show 'DEVICE_INSTALLED' ([DateTime]::SpecifyKind($_.Date, 'Utc').ToString('o') + '|' + $_.Title) }}
   }}
-}} catch {{ Show 'FIRMWARE_ERROR' $_.Exception.Message }}
+}} catch {{ Show 'DEVICE_UPDATES_ERROR' $_.Exception.Message }}
 "#
     )
 }
@@ -442,28 +452,34 @@ pub(crate) fn parse(stdout: &str) -> Pass {
         Some((at, passed))
     });
 
-    let offered: Vec<OfferedFirmware> = all("FIRMWARE_OFFERED")
+    let offered: Vec<OfferedUpdate> = all("DEVICE_UPDATE")
         .filter_map(|line| {
-            let (id, title) = line.split_once('|')?;
-            crate::os_update::is_update_id(id).then(|| OfferedFirmware { title: cut(title, MAX_TEXT), update_id: id.to_string() })
+            let mut fields = line.splitn(3, '|');
+            let (id, class, title) = (fields.next()?, fields.next()?, fields.next()?);
+            crate::os_update::is_update_id(id)
+                .then(|| OfferedUpdate { title: cut(title, MAX_TEXT), update_id: id.to_string(), driver_class: cut(class, MAX_TEXT) })
         })
-        .take(MAX_FIRMWARE_OFFERED)
+        .take(MAX_DEVICE_UPDATES_OFFERED)
         .collect();
-    let last_installed = all("FIRMWARE_LAST").find_map(|line| {
-        let (time, title) = line.split_once('|')?;
-        let (at, utc) = utc(time)?;
-        Some((at, InstalledFirmware { title: cut(title, MAX_TEXT), utc }))
-    });
+    let mut installed: Vec<(i64, InstalledUpdate)> = all("DEVICE_INSTALLED")
+        .filter_map(|line| {
+            let (time, title) = line.split_once('|')?;
+            let (at, utc) = utc(time)?;
+            Some((at, InstalledUpdate { title: cut(title, MAX_TEXT), utc }))
+        })
+        .collect();
+    installed.sort_by(|a, b| b.0.cmp(&a.0));
+    installed.truncate(MAX_DEVICE_UPDATES_INSTALLED);
     let boot_epoch = one("BOOT").and_then(|t| utc(&t)).map(|(at, _)| at);
-    let searched = one("FIRMWARE_SEARCHED").is_some();
-    let firmware = (searched || last_installed.is_some()).then(|| Firmware {
+    let searched = one("DEVICE_UPDATES_SEARCHED").is_some();
+    let device_updates = searched.then(|| DeviceUpdates {
         offered,
-        pending_restart: match (&last_installed, boot_epoch) {
+        pending_restart: match (installed.first(), boot_epoch) {
             (Some((at, _)), Some(boot)) => Some(*at > boot),
             (None, Some(_)) => Some(false),
             _ => None,
         },
-        last_installed: last_installed.as_ref().map(|(_, installed)| installed.clone()),
+        last_installed: installed.into_iter().map(|(_, update)| update).collect(),
     });
 
     let mut shutdowns = join_shutdowns(shutdown_events, &boots, &power);
@@ -479,15 +495,14 @@ pub(crate) fn parse(stdout: &str) -> Pass {
             battery: (battery != Battery::default()).then_some(battery),
             disks: one("DISKS_READ").is_some().then_some(disks),
             memory_test: None,
-            firmware,
+            device_updates,
             actions: Vec::new(),
         },
         product_type: number("PRODUCT_TYPE").map(|v| v as u32),
         boot_epoch,
         last_memory_result,
-        last_firmware_epoch: last_installed.map(|(at, _)| at),
-        firmware_searched: searched,
-        firmware_error: one("FIRMWARE_ERROR"),
+        device_updates_searched: searched,
+        device_updates_error: one("DEVICE_UPDATES_ERROR"),
     }
 }
 
@@ -552,14 +567,14 @@ trait Machinery {
     fn memory_test_state(&self) -> MemoryTestState;
     fn save_memory_test_state(&self, state: &MemoryTestState);
     fn schedule_memory_test(&self) -> anyhow::Result<()>;
-    fn install_firmware(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome>;
+    fn install_device_updates(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome>;
 }
 
 /// The requested actions this agent knows, each once.
 fn requested(actions: &[String]) -> impl Iterator<Item = &'static str> + '_ {
     let mut seen = Vec::new();
     actions.iter().filter_map(move |action| {
-        let known = [MEMORY_TEST, FIRMWARE_UPDATE].into_iter().find(|known| *known == action.as_str());
+        let known = [MEMORY_TEST, DEVICE_UPDATES].into_iter().find(|known| *known == action.as_str());
         if known.is_none() {
             logging::info(&format!("hardware check: ignoring an action this agent does not know: {}", cut(action, 60)));
         }
@@ -579,16 +594,16 @@ fn skipped(action: &str, detail: &str) -> ActionResult {
 }
 
 /// Runs the actions against the pass and fills in what depends on them: the memory test's state and
-/// whether firmware is waiting for a restart.
+/// whether a device update is waiting for a restart.
 fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware {
     let mut results = Vec::new();
-    let mut firmware_installed = false;
+    let mut restart_needed = false;
     for action in requested(actions) {
         results.push(match action {
             MEMORY_TEST => memory_test(&pass, machine),
             _ => {
-                let (result, installed) = firmware_update(&pass, machine);
-                firmware_installed |= installed;
+                let (result, needs_restart) = device_updates(&pass, machine);
+                restart_needed |= needs_restart;
                 result
             }
         });
@@ -603,9 +618,9 @@ fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware 
         passed: pass.last_memory_result.and_then(|(_, passed)| passed),
     };
     pass.hardware.memory_test = (memory_test != MemoryTest::default()).then_some(memory_test);
-    if firmware_installed {
-        if let Some(firmware) = pass.hardware.firmware.as_mut() {
-            firmware.pending_restart = Some(true);
+    if restart_needed {
+        if let Some(updates) = pass.hardware.device_updates.as_mut() {
+            updates.pending_restart = Some(true);
         }
     }
     pass.hardware.actions = results;
@@ -634,37 +649,41 @@ fn memory_test(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
     }
 }
 
-/// The firmware install and whether it installed anything.
-fn firmware_update(pass: &Pass, machine: &dyn Machinery) -> (ActionResult, bool) {
+/// The driver and firmware install, and whether what it installed needs a restart to finish.
+fn device_updates(pass: &Pass, machine: &dyn Machinery) -> (ActionResult, bool) {
     if machine.is_server(pass) {
-        return (skipped(FIRMWARE_UPDATE, "This is a Windows Server: Kintsugi installs no firmware on a server."), false);
+        return (skipped(DEVICE_UPDATES, "This is a Windows Server: Kintsugi installs no driver or firmware update on a server."), false);
     }
-    let Some(firmware) = pass.hardware.firmware.as_ref().filter(|_| pass.firmware_searched) else {
-        let why = pass.firmware_error.as_deref().unwrap_or("the search did not run");
-        return (result(FIRMWARE_UPDATE, "failed", &format!("Could not ask Windows Update for firmware: {why}")), false);
+    let Some(updates) = pass.hardware.device_updates.as_ref().filter(|_| pass.device_updates_searched) else {
+        let why = pass.device_updates_error.as_deref().unwrap_or("the search did not run");
+        return (result(DEVICE_UPDATES, "failed", &format!("Could not ask Windows Update for driver updates: {why}")), false);
     };
-    if firmware.offered.is_empty() {
-        return (skipped(FIRMWARE_UPDATE, "Windows Update offers no firmware update for this device."), false);
+    if updates.offered.is_empty() {
+        return (skipped(DEVICE_UPDATES, "Windows Update offers no driver or firmware update for this device."), false);
     }
-    if let Err(reason) = power_allows_firmware(machine.power()) {
-        return (skipped(FIRMWARE_UPDATE, &reason), false);
+    if let Err(reason) = power_allows_device_updates(machine.power()) {
+        return (skipped(DEVICE_UPDATES, &reason), false);
     }
-    let ids: Vec<&str> = firmware.offered.iter().map(|offer| offer.update_id.as_str()).collect();
-    let titles = firmware.offered.iter().map(|offer| offer.title.as_str()).collect::<Vec<_>>().join(", ");
-    match machine.install_firmware(&ids) {
-        Ok(_) => (result(FIRMWARE_UPDATE, "done", &format!("Installed {titles}. Windows applies it at the next restart.")), true),
-        Err(err) => (result(FIRMWARE_UPDATE, "failed", &format!("Installing {titles} failed: {err:#}")), false),
+    let ids: Vec<&str> = updates.offered.iter().map(|offer| offer.update_id.as_str()).collect();
+    let titles = updates.offered.iter().map(|offer| offer.title.as_str()).collect::<Vec<_>>().join(", ");
+    match machine.install_device_updates(&ids) {
+        Ok(outcome) if outcome.reboot_required => {
+            (result(DEVICE_UPDATES, "done", &format!("Installed {titles}. Windows finishes them at the next restart.")), true)
+        }
+        Ok(_) => (result(DEVICE_UPDATES, "done", &format!("Installed {titles}.")), false),
+        Err(err) => (result(DEVICE_UPDATES, "failed", &format!("Installing {titles} failed: {err:#}")), false),
     }
 }
 
-/// Firmware goes on only with mains power and, with a battery, at least [`MIN_FIRMWARE_CHARGE`]: a
-/// capsule update that loses power part-way can leave the machine unable to start.
-fn power_allows_firmware(power: Option<(bool, Option<u8>)>) -> Result<(), String> {
+/// Device updates go on only with mains power and, with a battery, at least
+/// [`MIN_DEVICE_UPDATE_CHARGE`]: a firmware capsule that loses power part-way can leave the machine
+/// unable to start, and the same rule for every driver keeps it one rule.
+fn power_allows_device_updates(power: Option<(bool, Option<u8>)>) -> Result<(), String> {
     match power {
         None => Err("Windows could not say whether this computer is on mains power.".to_string()),
         Some((false, _)) => Err("This computer is running on battery.".to_string()),
-        Some((true, Some(percent))) if percent < MIN_FIRMWARE_CHARGE => {
-            Err(format!("The battery is at {percent}%, below the {MIN_FIRMWARE_CHARGE}% a firmware update needs."))
+        Some((true, Some(percent))) if percent < MIN_DEVICE_UPDATE_CHARGE => {
+            Err(format!("The battery is at {percent}%, below the {MIN_DEVICE_UPDATE_CHARGE}% a device update needs."))
         }
         Some((true, _)) => Ok(()),
     }
@@ -783,8 +802,8 @@ impl Machinery for Host {
         bcdedit(&["/bootsequence", "{memdiag}"])
     }
 
-    fn install_firmware(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome> {
-        crate::os_update::install_firmware(ids)
+    fn install_device_updates(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome> {
+        crate::os_update::install_device_updates(ids)
     }
 }
 
@@ -873,7 +892,15 @@ mod tests {
              SHUTDOWN=2026-11-03T19:24:02.0198542Z|6008\nSHUTDOWN=2026-11-03T19:23:54.9773382Z|41\n\
              BATTERY_DESIGN=56047\nBATTERY_FULL=48925\nBATTERY_CYCLES=39\n\
              DISK=NVMe|Healthy|OK|0|44||||SK hynix BC901 HFS512GEJ9X108N\nDISK=USB|Healthy|OK|0|0||||General UDisk\nDISKS_READ=1\n\
-             FIRMWARE_SEARCHED=1\nFIRMWARE_LAST=2026-09-16T07:47:38.0000000Z|HP Firmware Driver Update (1.5.4.0)\n"
+             DEVICE_UPDATE=0b3766e9-ec4b-4e0a-9a60-ac17f5936b19|OtherHardware|Intel SoftwareComponent Driver Update (1.0.0.265)\n\
+             DEVICE_UPDATE=b59d36a2-a239-48bb-bb03-a204282a387d|OtherHardware|HP Inc. System Driver Update (1.88.4838.0)\n\
+             DEVICE_UPDATES_SEARCHED=1\n\
+             DEVICE_INSTALLED=2026-11-06T06:00:51.0000000Z|Microsoft Corporation AudioProcessingObject Driver Update (1.0.4.55794)\n\
+             DEVICE_INSTALLED=2026-11-04T06:01:13.0000000Z|ASIX Net Driver Update (4.22.1.0)\n\
+             DEVICE_INSTALLED=2026-11-04T06:01:12.0000000Z|Intel Corporation ComputeAccelerator Driver Update (32.0.100.4841)\n\
+             DEVICE_INSTALLED=2026-11-04T06:01:07.0000000Z|ASIX Net Driver Update (4.20.2.0)\n\
+             DEVICE_INSTALLED=2026-09-16T07:47:38.0000000Z|HP Firmware Driver Update (1.5.4.0)\n\
+             DEVICE_INSTALLED=2026-09-16T07:47:36.0000000Z|HP Development Company, L.P. Keyboard Driver Update (8.10.52.511)\n"
         )
     }
 
@@ -903,9 +930,17 @@ mod tests {
             serde_json::json!({ "name": "SK hynix BC901 HFS512GEJ9X108N", "bus": "NVMe", "health": "Healthy", "operational": "OK", "wearPercent": 0, "temperatureC": 44 })
         );
         assert_eq!(
-            json["firmware"],
-            serde_json::json!({ "offered": [], "pendingRestart": false, "lastInstalled": { "title": "HP Firmware Driver Update (1.5.4.0)", "utc": "2026-09-16T07:47:38Z" } })
+            json["deviceUpdates"]["offered"],
+            serde_json::json!([
+                { "title": "Intel SoftwareComponent Driver Update (1.0.0.265)", "updateId": "0b3766e9-ec4b-4e0a-9a60-ac17f5936b19", "driverClass": "OtherHardware" },
+                { "title": "HP Inc. System Driver Update (1.88.4838.0)", "updateId": "b59d36a2-a239-48bb-bb03-a204282a387d", "driverClass": "OtherHardware" },
+            ])
         );
+        assert_eq!(json["deviceUpdates"]["pendingRestart"], false, "the newest install is older than the last boot");
+        let installed = json["deviceUpdates"]["lastInstalled"].as_array().unwrap();
+        assert_eq!(installed.len(), 5, "the latest five, newest first");
+        assert_eq!(installed[0], serde_json::json!({ "title": "Microsoft Corporation AudioProcessingObject Driver Update (1.0.4.55794)", "utc": "2026-11-06T06:00:51Z" }));
+        assert_eq!(installed[4], serde_json::json!({ "title": "HP Firmware Driver Update (1.5.4.0)", "utc": "2026-09-16T07:47:38Z" }));
         assert!(json.get("memoryTest").is_none() && json.get("actions").is_none(), "absent until the actions have run");
         assert_eq!(pass.product_type, Some(1));
     }
@@ -968,19 +1003,23 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_windows_update_search_leaves_firmware_out_and_says_why() {
-        let pass = parse("PRODUCT_TYPE=1\nFIRMWARE_ERROR=Exception from HRESULT: 0x8024402C\n");
+    fn a_failed_windows_update_search_leaves_device_updates_out_and_says_why() {
+        let pass = parse("PRODUCT_TYPE=1\nDEVICE_UPDATES_ERROR=Exception from HRESULT: 0x8024402C\n");
 
-        assert_eq!(pass.hardware.firmware, None);
-        assert_eq!(pass.firmware_error.as_deref(), Some("Exception from HRESULT: 0x8024402C"));
+        assert_eq!(pass.hardware.device_updates, None);
+        assert_eq!(pass.device_updates_error.as_deref(), Some("Exception from HRESULT: 0x8024402C"));
     }
 
     #[test]
-    fn an_offered_firmware_id_that_is_not_a_guid_is_dropped() {
-        let pass = parse("FIRMWARE_SEARCHED=1\nFIRMWARE_OFFERED=x');Remove-Item C:\\|Evil\nFIRMWARE_OFFERED=0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a|HP Firmware Driver Update (1.6.0.0)\n");
+    fn an_offered_update_id_that_is_not_a_guid_is_dropped() {
+        let pass = parse("DEVICE_UPDATES_SEARCHED=1\nDEVICE_UPDATE=x');Remove-Item C:\\|Firmware|Evil\nDEVICE_UPDATE=0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a|Firmware|HP Firmware Driver Update (1.6.0.0)\n");
 
-        let firmware = pass.hardware.firmware.unwrap();
-        assert_eq!(firmware.offered, vec![OfferedFirmware { title: "HP Firmware Driver Update (1.6.0.0)".into(), update_id: "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a".into() }]);
+        let updates = pass.hardware.device_updates.unwrap();
+        assert_eq!(
+            updates.offered,
+            vec![OfferedUpdate { title: "HP Firmware Driver Update (1.6.0.0)".into(), update_id: "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a".into(), driver_class: "Firmware".into() }]
+        );
+        assert!(updates.last_installed.is_empty());
     }
 
     #[test]
@@ -992,7 +1031,7 @@ mod tests {
     }
 
     const NOW: i64 = 1_796_000_000;
-    const FIRMWARE_ID: &str = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
+    const UPDATE_ID: &str = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
 
     /// A machine whose answers are set by the test and whose changes are recorded.
     struct Fake {
@@ -1001,6 +1040,7 @@ mod tests {
         state: RefCell<MemoryTestState>,
         schedule_fails: bool,
         install_fails: bool,
+        install_needs_restart: bool,
         scheduled: RefCell<u32>,
         installed: RefCell<Vec<String>>,
     }
@@ -1013,6 +1053,7 @@ mod tests {
                 state: RefCell::default(),
                 schedule_fails: false,
                 install_fails: false,
+                install_needs_restart: true,
                 scheduled: RefCell::new(0),
                 installed: RefCell::default(),
             }
@@ -1042,18 +1083,18 @@ mod tests {
             *self.scheduled.borrow_mut() += 1;
             Ok(())
         }
-        fn install_firmware(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome> {
+        fn install_device_updates(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome> {
             if self.install_fails {
                 anyhow::bail!("download result code 4, 0x80240022: HP Firmware");
             }
             self.installed.borrow_mut().extend(ids.iter().map(|id| id.to_string()));
-            Ok(crate::os_update::InstallOutcome { reboot_required: true })
+            Ok(crate::os_update::InstallOutcome { reboot_required: self.install_needs_restart })
         }
     }
 
-    fn pass_with_firmware(offered: bool) -> Pass {
-        let offer = if offered { format!("FIRMWARE_OFFERED={FIRMWARE_ID}|HP Firmware Driver Update (1.6.0.0)\n") } else { String::new() };
-        let mut pass = parse(&format!("PRODUCT_TYPE=1\nFIRMWARE_SEARCHED=1\n{offer}"));
+    fn pass_with_updates(offered: bool) -> Pass {
+        let offer = if offered { format!("DEVICE_UPDATE={UPDATE_ID}|Firmware|HP Firmware Driver Update (1.6.0.0)\n") } else { String::new() };
+        let mut pass = parse(&format!("PRODUCT_TYPE=1\nDEVICE_UPDATES_SEARCHED=1\n{offer}"));
         pass.boot_epoch = Some(NOW - DAY);
         pass
     }
@@ -1066,8 +1107,8 @@ mod tests {
     fn a_memory_test_is_scheduled_once_and_recorded() {
         let machine = Fake::default();
 
-        let first = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &machine);
-        let second = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &machine);
+        let first = run(pass_with_updates(false), &actions(&[MEMORY_TEST]), &machine);
+        let second = run(pass_with_updates(false), &actions(&[MEMORY_TEST]), &machine);
 
         assert_eq!(first.actions[0].outcome, "done");
         assert_eq!(*machine.scheduled.borrow(), 1, "the second request finds it already scheduled");
@@ -1082,12 +1123,12 @@ mod tests {
     #[test]
     fn a_memory_test_is_not_scheduled_on_a_server_or_after_a_recent_one() {
         let server = Fake { server: true, ..Fake::default() };
-        let skipped_on_server = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &server);
+        let skipped_on_server = run(pass_with_updates(false), &actions(&[MEMORY_TEST]), &server);
         assert_eq!(skipped_on_server.actions[0].outcome, "skipped");
         assert!(skipped_on_server.actions[0].detail.as_deref().unwrap().contains("Server"));
 
         let recent = Fake::default();
-        let mut pass = pass_with_firmware(false);
+        let mut pass = pass_with_updates(false);
         pass.last_memory_result = Some((NOW - 10 * DAY, Some(true)));
         let hardware = run(pass, &actions(&[MEMORY_TEST]), &recent);
         assert_eq!(hardware.actions[0].outcome, "skipped");
@@ -1095,7 +1136,7 @@ mod tests {
         assert_eq!(hardware.memory_test.unwrap().passed, Some(true));
 
         let old = Fake::default();
-        let mut pass = pass_with_firmware(false);
+        let mut pass = pass_with_updates(false);
         pass.last_memory_result = Some((NOW - 40 * DAY, Some(true)));
         assert_eq!(run(pass, &actions(&[MEMORY_TEST]), &old).actions[0].outcome, "done", "a test 40 days ago is not recent");
     }
@@ -1115,7 +1156,7 @@ mod tests {
     fn a_failed_schedule_is_reported_as_failed_and_not_recorded() {
         let machine = Fake { schedule_fails: true, ..Fake::default() };
 
-        let hardware = run(pass_with_firmware(false), &actions(&[MEMORY_TEST]), &machine);
+        let hardware = run(pass_with_updates(false), &actions(&[MEMORY_TEST]), &machine);
 
         assert_eq!(hardware.actions[0].outcome, "failed");
         assert!(hardware.actions[0].detail.as_deref().unwrap().contains("could not be opened"));
@@ -1123,44 +1164,49 @@ mod tests {
     }
 
     #[test]
-    fn firmware_windows_update_offers_is_installed_by_id_and_waits_for_a_restart() {
+    fn what_windows_update_offers_is_installed_by_id_and_waits_for_a_restart_when_it_needs_one() {
         let machine = Fake::default();
 
-        let hardware = run(pass_with_firmware(true), &actions(&[FIRMWARE_UPDATE]), &machine);
+        let hardware = run(pass_with_updates(true), &actions(&[DEVICE_UPDATES]), &machine);
 
-        assert_eq!(*machine.installed.borrow(), vec![FIRMWARE_ID.to_string()]);
+        assert_eq!(*machine.installed.borrow(), vec![UPDATE_ID.to_string()]);
         assert_eq!(hardware.actions[0].outcome, "done");
         assert!(hardware.actions[0].detail.as_deref().unwrap().contains("next restart"));
-        assert_eq!(hardware.firmware.unwrap().pending_restart, Some(true));
+        assert_eq!(hardware.device_updates.unwrap().pending_restart, Some(true));
+
+        let live = Fake { install_needs_restart: false, ..Fake::default() };
+        let hardware = run(pass_with_updates(true), &actions(&[DEVICE_UPDATES]), &live);
+        assert_eq!(hardware.actions[0].detail.as_deref(), Some("Installed HP Firmware Driver Update (1.6.0.0)."));
+        assert_ne!(hardware.device_updates.unwrap().pending_restart, Some(true));
     }
 
     #[test]
-    fn firmware_is_not_installed_on_a_server_with_nothing_offered_or_without_enough_power() {
+    fn nothing_is_installed_on_a_server_with_nothing_offered_or_without_enough_power() {
         let cases: [(Fake, bool, &str); 6] = [
             (Fake { server: true, ..Fake::default() }, true, "Server"),
-            (Fake::default(), false, "offers no firmware"),
+            (Fake::default(), false, "offers no driver or firmware update"),
             (Fake { power: Some((false, Some(95))), ..Fake::default() }, true, "on battery"),
             (Fake { power: Some((true, Some(49))), ..Fake::default() }, true, "49%"),
             (Fake { power: None, ..Fake::default() }, true, "mains power"),
             (Fake { power: Some((false, None)), ..Fake::default() }, true, "on battery"),
         ];
         for (machine, offered, why) in cases {
-            let hardware = run(pass_with_firmware(offered), &actions(&[FIRMWARE_UPDATE]), &machine);
+            let hardware = run(pass_with_updates(offered), &actions(&[DEVICE_UPDATES]), &machine);
             assert_eq!(hardware.actions[0].outcome, "skipped", "{why}");
             assert!(hardware.actions[0].detail.as_deref().unwrap().contains(why), "{why}: {:?}", hardware.actions[0].detail);
             assert!(machine.installed.borrow().is_empty(), "{why}");
         }
         // A desktop on mains with no battery at all may install.
         let desktop = Fake { power: Some((true, None)), ..Fake::default() };
-        assert_eq!(run(pass_with_firmware(true), &actions(&[FIRMWARE_UPDATE]), &desktop).actions[0].outcome, "done");
+        assert_eq!(run(pass_with_updates(true), &actions(&[DEVICE_UPDATES]), &desktop).actions[0].outcome, "done");
     }
 
     #[test]
-    fn firmware_without_a_windows_update_search_is_a_failure_and_installs_nothing() {
+    fn device_updates_without_a_windows_update_search_are_a_failure_and_install_nothing() {
         let machine = Fake::default();
-        let pass = parse("PRODUCT_TYPE=1\nFIRMWARE_ERROR=0x8024402C\n");
+        let pass = parse("PRODUCT_TYPE=1\nDEVICE_UPDATES_ERROR=0x8024402C\n");
 
-        let hardware = run(pass, &actions(&[FIRMWARE_UPDATE]), &machine);
+        let hardware = run(pass, &actions(&[DEVICE_UPDATES]), &machine);
 
         assert_eq!(hardware.actions[0].outcome, "failed");
         assert!(hardware.actions[0].detail.as_deref().unwrap().contains("0x8024402C"));
@@ -1168,20 +1214,20 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_firmware_install_is_failed_and_nothing_waits_for_a_restart() {
+    fn a_failed_install_is_failed_and_nothing_waits_for_a_restart() {
         let machine = Fake { install_fails: true, ..Fake::default() };
 
-        let hardware = run(pass_with_firmware(true), &actions(&[FIRMWARE_UPDATE]), &machine);
+        let hardware = run(pass_with_updates(true), &actions(&[DEVICE_UPDATES]), &machine);
 
         assert_eq!(hardware.actions[0].outcome, "failed");
-        assert_ne!(hardware.firmware.unwrap().pending_restart, Some(true));
+        assert_ne!(hardware.device_updates.unwrap().pending_restart, Some(true));
     }
 
     #[test]
     fn unknown_and_repeated_actions_are_ignored() {
         let machine = Fake::default();
 
-        let hardware = run(pass_with_firmware(false), &actions(&["reflash-everything", MEMORY_TEST, MEMORY_TEST]), &machine);
+        let hardware = run(pass_with_updates(false), &actions(&["reflash-everything", MEMORY_TEST, MEMORY_TEST]), &machine);
 
         assert_eq!(hardware.actions.len(), 1);
         assert_eq!(hardware.actions[0].action, MEMORY_TEST);
@@ -1193,9 +1239,9 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Err("the checks took longer than the time budget".to_string())).unwrap();
 
-        let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, FIRMWARE_UPDATE, "other"])).unwrap();
+        let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"])).unwrap();
 
-        assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "skipped"), (FIRMWARE_UPDATE, "skipped")]);
+        assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "skipped"), (DEVICE_UPDATES, "skipped")]);
         assert_eq!(hardware.machine, None);
     }
 
@@ -1240,7 +1286,8 @@ mod tests {
             assert!(!a.contains(forbidden), "{forbidden}");
         }
         assert!(a.contains("ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 105"), "a smart-card driver logs a 105 of its own");
-        assert!(a.contains("$u.DriverClass -eq 'Firmware'"));
+        assert!(a.contains("Search(\"IsInstalled=0 and Type='Driver' and IsHidden=0\")"));
+        assert!(a.contains("$_.Title -match 'Driver Update|Firmware'"), "history entries carry no type, so drivers are told by title");
     }
 
     #[test]

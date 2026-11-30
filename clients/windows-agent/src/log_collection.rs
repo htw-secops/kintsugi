@@ -9,7 +9,7 @@
 //! [`TIME_BUDGET`]; past it the server is told the log could not be read.
 //!
 //! An automatic device investigation's request may also ask for `hardwareCheck` and `actions`
-//! (`memory-test`, `firmware-update`). Those run `hardware_check`'s pass beside the log read, inside the
+//! (`memory-test`, `device-updates`). Those run `hardware_check`'s pass beside the log read, inside the
 //! same budget, then the actions, and the upload gains a `hardware` object. They are the one part of this
 //! module that can change the machine; see `hardware_check.rs` for how each is gated. Both fields are
 //! optional, so an older server's request reads as before.
@@ -502,11 +502,11 @@ mod tests {
     /// agent has never heard of, none of which may fail the parse.
     #[test]
     fn an_investigations_request_carries_the_hardware_check_and_actions() {
-        let r = parse_requests(r#"[{"id":"abc","periodDays":7,"detail":"Everything","hardwareCheck":true,"actions":["memory-test","firmware-update","defrag"]}]"#)
+        let r = parse_requests(r#"[{"id":"abc","periodDays":7,"detail":"Everything","hardwareCheck":true,"actions":["memory-test","device-updates","defrag"]}]"#)
             .unwrap()
             .unwrap();
         assert_eq!(r.hardware_check, Some(true));
-        assert_eq!(r.actions.unwrap(), vec!["memory-test", "firmware-update", "defrag"]);
+        assert_eq!(r.actions.unwrap(), vec!["memory-test", "device-updates", "defrag"]);
 
         let nulls = parse_requests(r#"[{"id":"abc","periodDays":7,"detail":"Everything","hardwareCheck":null,"actions":null}]"#).unwrap().unwrap();
         assert_eq!((nulls.hardware_check, nulls.actions), (None, None));

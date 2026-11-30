@@ -569,9 +569,8 @@ backend only.
 ## Hardware checks and fixes for an unstable-device investigation
 
 `hardware_check.rs` and `cper.rs` (0.41.0). The server's automatic investigation of an Unstable Windows
-host adds `hardwareCheck: true` and `actions` (`memory-test`, `firmware-update`, each only while its
-switch in Device Investigation settings is on, off by default) to the log-collection request it already
-makes. `log_collection` then runs one read-only PowerShell pass **beside** the log read, inside the same
+host adds `hardwareCheck: true` and `actions` (`memory-test`, `device-updates`) to the log-collection
+request it already makes. `log_collection` then runs one read-only PowerShell pass **beside** the log read, inside the same
 five-minute budget (38 seconds on the HP, most of it the Windows Update search), runs the actions after
 both, and uploads a `hardware` object with the log, capped at 32 KB by dropping the oldest fatal errors
 and shutdowns. A log read that fails reports the failure and runs no action, so nothing changes without
@@ -604,18 +603,24 @@ the 41, on battery with zero capacity, so joining to the last 105 before the 41 
 is the charge at that change, an upper bound on battery. Battery wear needs `Get-WmiObject` for
 `BatteryStaticData`: `Get-CimInstance` answers it "Generic failure" on the HP.
 
-**Firmware comes only from Windows Update, never from a maker's tool.** HP, Dell and Lenovo business
-models publish BIOS as a Windows Update driver of class `Firmware` (the HP got BIOS 01.05.04 as "HP
-Firmware Driver Update (1.5.4.0)"). That update is signed by the maker and Microsoft, Windows suspends
-BitLocker for exactly one reboot in its own capsule flow, and nothing is downloaded from or run by a
-third party, so there is no supply chain to defend here. `os_update::install_firmware` is the ordinary
-install script with `$firmwareIds` set: it searches `Type='Driver'` and takes only a listed id whose
-`DriverClass` is `Firmware` (the HP is offered an "HP Inc. System Driver Update" of class
-`OtherHardware` beside it, which must not come along). It is skipped on a server, with nothing offered,
-on battery, or below 50% charge, is killed after 20 minutes, and **never restarts**: Windows applies it
-at the person's next restart, which `reboot_pending` and the restart policy already see. The server
-compares the BIOS against the maker's catalog itself; a newer BIOS Windows Update does not offer is
-reported, never installed.
+**Firmware and driver updates come only from Windows Update, never from a maker's tool.** `device-updates`
+installs every update Windows Update offers this device with `Type='Driver'`, of any `DriverClass`
+(on the HP on 30 Nov 2026: "Intel SoftwareComponent Driver Update" and "HP Inc. System Driver Update",
+both `OtherHardware`), because the owner wants an investigation to fix as much as it can by itself. HP,
+Dell and Lenovo business models publish their BIOS the same way, as class `Firmware` (the HP got BIOS
+01.05.04 as "HP Firmware Driver Update (1.5.4.0)"). Each update is signed by the maker and Microsoft,
+Windows suspends BitLocker for exactly one reboot in its own firmware capsule flow, and nothing is
+downloaded from or run by a third party, so there is no supply chain to defend here.
+`os_update::install_device_updates` is the ordinary install script with `$driverIds` set: it searches
+`Type='Driver'` and takes only the ids the pass saw offered a minute before. It is skipped on a server,
+with nothing offered, on battery, or below 50% charge (the firmware rule, kept for every driver so it is
+one rule), is killed after 30 minutes (a graphics driver can be hundreds of megabytes), and **never
+restarts**: what needs a restart is finished at the person's next one, which `reboot_pending` and the
+restart policy already see. A driver that needs no restart takes effect at once, as when Windows Update
+installs it by itself. The report's `deviceUpdates.lastInstalled` is the latest five driver and firmware
+installs from the update history, told apart by title ("<maker> <class> Driver Update (<version>)"),
+because a history entry carries no update type. The server compares the BIOS against the maker's catalog
+itself; a newer BIOS Windows Update does not offer is reported, never installed.
 
 **The memory test is a one-shot boot entry.** `bcdedit /set {memdiag} passcount 1` (one pass, about 15
 minutes; a failure there is logged and the test runs Windows' default two) then

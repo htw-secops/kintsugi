@@ -96,7 +96,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
   (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
   informational`), action `outcome` (`done|skipped|failed`) and the action names `memory-test` and
-  `firmware-update` (`hardware_check::MEMORY_TEST`/`FIRMWARE_UPDATE`). The size coupling: the agent holds
+  `device-updates` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`). The size coupling: the agent holds
   `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
   one, so raise the server's figure first.
 - **`PatchingPolicySettingsDto`'s `organisationName` and `organisationLogoPng` are read by the
