@@ -41,6 +41,7 @@ public static class DependencyInjection
         services.AddScoped<ILogCollectionRepository, LogCollectionRepository>();
         services.AddScoped<IDeviceInvestigationRepository, DeviceInvestigationRepository>();
         services.AddScoped<IKpiSnapshotRepository, KpiSnapshotRepository>();
+        services.AddScoped<IKevBacklogSnapshotRepository, KevBacklogSnapshotRepository>();
         services.AddScoped<IHostActivitySettingsRepository, HostActivitySettingsRepository>();
         services.AddScoped<IWindowsPatchBaselineRepository, WindowsPatchBaselineRepository>();
         services.AddScoped<IInstalledApplicationRepository, InstalledApplicationRepository>();

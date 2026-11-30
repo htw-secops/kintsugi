@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
 
@@ -29,6 +30,12 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // keeps the last name it heard, which is what makes a host findable by its owner on the Hosts
 // screen. No length rule, for RestartBecause's reason: the entity cuts it to the column instead.
 //
+// WindowsUpdateState: what the Windows agent can see about servicing beyond the build and revision
+// above — whether a restart is pending, the last Windows Update scan and its result, and the Windows
+// Update policy (WSUS, deferral, pause). It is a JSON object kept as the agent sent it, because this
+// step only stores it so it can be seen arriving; nothing judges it yet. Null means "not reported"
+// and keeps what the server has. See clients/windows-agent/src/update_state.rs.
+//
 // TrayRunning: whether the person signed in at the console has a tray app running (IP-994). Only the
 // Windows agent sends it (clients/windows-agent/src/presence.rs, console_tray_running), and only when it
 // can tell; null from it, from the macOS and Linux agents and from an older Windows agent leaves the last
@@ -47,6 +54,7 @@ public record CreateHostCommand(
     bool? RestartRequired = null,
     string? RestartBecause = null,
     string? LoggedInUser = null,
+    JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
 
 /// <summary>

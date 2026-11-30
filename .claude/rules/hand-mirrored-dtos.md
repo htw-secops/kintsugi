@@ -32,6 +32,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against a fully patched machine. `trayRunning` (IP-994) is Windows-only for the same reason:
   null is "cannot tell", which `Host.RecordTrayRunning` keeps the last answer through and the admin
   UI's `HostSummary.trayRunning` shows as unknown, never as a missing tray.
+- **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
+  `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
+  JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
+  longer one ignored rather than refused). Nothing judges it yet, and the build and revision are deliberately not in
+  it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
+  struct changes what a later reader of the JSON finds; nothing cross-checks the two.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
   coupling as well as a shape one.** Only the Linux agent sends it (macOS and Windows have no
   equivalent inventory), and it is `Option`/nullable on both ends so that null means "this agent
