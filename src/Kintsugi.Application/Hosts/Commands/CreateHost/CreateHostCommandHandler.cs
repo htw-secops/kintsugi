@@ -44,6 +44,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
                 request.RestartBecause);
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordTrayRunning(request.TrayRunning);
+            existing.RecordWindowsUpdate(request.WindowsUpdate);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             return new CreateHostResult(ForAgent(HostDto.FromEntity(existing)), WasCreated: false, suggestedCheckInMinute);
         }
@@ -63,6 +64,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordRestartState(request.RestartRequired, request.RestartBecause, DateTimeOffset.UtcNow);
         host.RecordLoggedInUser(request.LoggedInUser);
         host.RecordTrayRunning(request.TrayRunning);
+        host.RecordWindowsUpdate(request.WindowsUpdate);
         host.RecordHeartbeat(HostStatus.Online);
 
         await _hostRepository.AddAsync(host, cancellationToken);

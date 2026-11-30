@@ -176,6 +176,11 @@ struct RegisterHostRequest {
     /// Windows agent, which the server shows as unknown. See `presence::console_tray_running`.
     #[serde(rename = "trayRunning", skip_serializing_if = "Option::is_none")]
     tray_running: Option<bool>,
+    /// The Windows Update policy and the last update scan — mirrors `CreateHostCommand.WindowsUpdate`, read-only. Sent on
+    /// every check-in: the policy is replaced whole by the server, so a key an administrator removed stops showing. An
+    /// older server ignores the unknown field. See `update_diagnostics`.
+    #[serde(rename = "windowsUpdate")]
+    windows_update: crate::update_diagnostics::WindowsUpdateReport,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -314,6 +319,7 @@ impl Agent {
             .inspect_err(|err| logging::warn(&format!("could not check for Windows updates: {err}")))
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
+        let windows_update = crate::update_diagnostics::read(os_update_status.as_ref().and_then(|status| status.scan));
 
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
         let tray_running = crate::presence::console_tray_running();
@@ -336,6 +342,7 @@ impl Agent {
             operating_system_version_id: system_info::operating_system_build(),
             logged_in_user: crate::presence::logged_on_users(),
             tray_running,
+            windows_update,
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
@@ -1068,6 +1075,7 @@ mod tests {
             operating_system_version_id: None,
             logged_in_user: None,
             tray_running,
+            windows_update: Default::default(),
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
