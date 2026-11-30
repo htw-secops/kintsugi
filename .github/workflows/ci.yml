@@ -19,8 +19,10 @@ name: CI
 on:
   push:
     branches: [main]
+  # Every base branch, not just main: work collects in a feature branch through unreviewed PRs and
+  # reaches main in one reviewed PR, so those inner PRs are the first place a regression can show.
+  # Releases stay main-only — plan-release's `if:` checks the ref, not the event.
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
