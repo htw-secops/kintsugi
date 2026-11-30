@@ -222,6 +222,10 @@ struct RegisterHostResponse {
     /// it. See `self_removal::run`.
     #[serde(default)]
     removal_requested: bool,
+    /// This host's restart policy, resolved by the server from its department (`CreateHostResult.RestartPolicy`). Absent from a
+    /// server that predates it, which leaves the agreed defaults. See `restart_config`.
+    #[serde(default)]
+    restart_policy: Option<crate::restart_config::ServerRestartPolicy>,
 }
 
 #[derive(Debug, Serialize)]
@@ -380,6 +384,10 @@ impl Agent {
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
+
+        if let Some(policy) = &host_response.restart_policy {
+            crate::restart_config::store(policy);
+        }
 
         if host_response.removal_requested {
             logging::info("the server has marked this host for removal — uninstalling instead of continuing this check-in");
