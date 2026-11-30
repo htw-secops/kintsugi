@@ -30,11 +30,13 @@ pub struct InstalledApp {
     pub available_version: Option<String>,
     /// The manager's own verdict on whether an update is pending, independent of any version
     /// string. Mirrors `ApplicationEntry.UpdateAvailable` on the server and the same field in the
-    /// Linux agent, which is the only one that sets it: Flatpak and Snap both ship rebuilds under
-    /// an unchanged version (and Flatpak often has no version to print at all), so their verdict
-    /// has to travel separately or the server's version comparison calls them current. winget's
-    /// "Available" column and `choco outdated` only ever name a package whose version string
-    /// changed, so `available_version` already carries the verdict here and this stays `None`.
+    /// Linux agent, where Flatpak and Snap both ship rebuilds under an unchanged version (and
+    /// Flatpak often has no version to print at all), so their verdict has to travel separately or
+    /// the server's version comparison calls them current. Here only winget rows set it, from the
+    /// Available column of the same listing (see `winget_rows`): the server's comparison is against
+    /// one latest version per application name, which is wrong when several winget packages share a
+    /// name. `choco outdated` is a separate command whose failure would read as "all current", so
+    /// Chocolatey rows stay `None`.
     #[serde(rename = "updateAvailable", skip_serializing_if = "Option::is_none")]
     pub update_available: Option<bool>,
     /// `Some(true)` when this application was found only in per-user installs, never machine-wide.
@@ -1270,13 +1272,22 @@ fn winget_rows(packages: Vec<WingetPackage>, per_user_msis: &HashSet<String>) ->
             ));
         }
 
+        // The verdict comes from the same `winget list` run that found the row, as SYSTEM, which is
+        // the winget `--update` runs as: a blank Available column is that winget saying the upgrade
+        // would do nothing. The server would otherwise compare this row against one LatestVersion per
+        // application *name*, and several packages share a name ("Node.js" is OpenJS.NodeJS,
+        // OpenJS.NodeJS.LTS and OpenJS.NodeJS.24): a PC on the newest Node 24 was told 26.12.1 was
+        // waiting, ran `winget upgrade`, which found nothing, and failed a patch every cycle. A per-user
+        // MSI's Available names the catalog package winget wrongly matched, so it says nothing.
+        let update_available = (!per_user).then_some(package.available.is_some());
+
         apps.push(InstalledApp {
             name: package.name,
             version: package.version,
             package_manager: Some(WINGET_NAME.to_string()),
             application_identifier: (!per_user).then_some(package.id),
             available_version: package.available,
-            update_available: None,
+            update_available,
             per_user_only: per_user.then_some(true),
         });
     }
@@ -2108,12 +2119,37 @@ mod tests {
                 package_manager: Some(WINGET_NAME.to_string()),
                 application_identifier: Some("Mozilla.Firefox".to_string()),
                 available_version: Some("154.0.1".to_string()),
-                update_available: None,
+                update_available: Some(true),
                 per_user_only: None,
             }]
         );
         assert!(scan.managed_keys.claims("Mozilla Firefox 154.0.1 (x64 en-US)", "Mozilla Firefox"));
         assert!(scan.managed_keys.claims("Mozilla.Firefox", "Something Else"));
+    }
+
+    #[test]
+    fn a_winget_row_carries_its_own_listings_verdict() {
+        // HTWHPBCD5428415, 1 Dec 2026: the newest Node 24 under OpenJS.NodeJS.24 has nothing to
+        // upgrade to, while another package named "Node.js" (OpenJS.NodeJS) is at 26.12.1.
+        let listing = concat!(
+            "Name     Id                 Version  Available Source\n",
+            "-----------------------------------------------------\n",
+            "Node.js  OpenJS.NodeJS.24   24.22.3            winget\n",
+            "Git      Git.Git            2.50.0   2.51.0    winget\n",
+        );
+        let scan = winget_rows(parse_winget_list(listing), &HashSet::new());
+        let verdicts: Vec<_> = scan.apps.iter().map(|app| (app.name.as_str(), app.update_available)).collect();
+
+        assert_eq!(verdicts, vec![("Node.js", Some(false)), ("Git", Some(true))]);
+    }
+
+    #[test]
+    fn a_per_user_msi_row_carries_no_verdict() {
+        let per_user = HashSet::from(["mozilla firefox".to_string()]);
+        let scan = winget_rows(parse_winget_list(WINGET_LIST_WITH_ARP_ROW), &per_user);
+
+        let firefox = scan.apps.iter().find(|app| app.name == "Mozilla Firefox").expect("kept as a winget row");
+        assert_eq!(firefox.update_available, None);
     }
 
     #[test]
