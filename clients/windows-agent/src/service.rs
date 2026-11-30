@@ -16,6 +16,7 @@ use crate::logging;
 use crate::os_update;
 use crate::policy;
 use crate::queue::{self, Plan, PlannedApp, RequestHandler};
+use crate::restart_watch;
 use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
@@ -974,6 +975,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     let mut failures: usize = 0;
     // A minute after starting, as the tray's poller sleeps first.
     let mut next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
+    let mut next_restart_watch_at = now_epoch() + restart_watch::TICK_SECONDS;
 
     while !shutdown.load(Ordering::SeqCst) {
         if now_epoch() >= next_check_in_at {
@@ -1012,6 +1014,14 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 agent.run_forced_patch_runs_unattended(&|| !shutdown.load(Ordering::SeqCst));
             }
             next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
+        }
+
+        if now_epoch() >= next_restart_watch_at {
+            // Dry run: reads the machine and logs what the restart policy would do, and does nothing else.
+            if !agent.was_removed() {
+                restart_watch::tick();
+            }
+            next_restart_watch_at = now_epoch() + restart_watch::TICK_SECONDS;
         }
 
         queue::process_queue(&config::queue_dir(), &mut agent, &mut restart_authorisation);

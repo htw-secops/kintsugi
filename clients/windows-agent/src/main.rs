@@ -30,6 +30,7 @@ mod preview;
 mod pty;
 mod queue;
 mod restart_policy;
+mod restart_watch;
 mod retry_state;
 mod remote_control;
 mod remote_desktop;

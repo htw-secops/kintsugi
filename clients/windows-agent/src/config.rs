@@ -325,6 +325,12 @@ pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
 }
 
+/// Where the restart policy keeps the current cycle (when a restart became necessary, snoozes, the extension) and
+/// the last report, written by the service only — see `restart_watch`.
+pub fn restart_policy_state_path() -> PathBuf {
+    program_data_root().join("restart-policy.json")
+}
+
 
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")

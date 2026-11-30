@@ -379,6 +379,23 @@ agent never ran. `PendingFileRenameOperations` is left out on purpose: antivirus
 updaters keep it non-empty most of the day, and the dialog states a pending restart as a fact. The confirm
 dialog puts that fact in front of its usual sentence, never in place of it; it is not reported to the server. Not run under Wine: the registry code is compile-checked only.
 
+## The restart policy, as a dry run
+
+`restart_policy.rs` decides when to ask, warn and restart a host that is waiting for a restart (pure, no side effects),
+and `restart_watch.rs` runs it in the **service** once a minute against the real machine. **It only logs** (`DRY_RUN`):
+lines starting `restart policy (dry run):` in `agent.log` say what it would do, and nothing is shown or restarted. The
+engine lives in the service, not the tray, because the deadline is enforced with no tray running and only the service
+can restart the host. It reads: a restart needed (`os_update::reboot_pending`); idle, from each session's last input
+(`presence::idle_seconds`, `WTSINFOEX_LEVEL1.LastInputTime`; nobody logged on is idle, unreadable is busy); a call, from
+each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\...\CapabilityAccessManager\ConsentStore`
+(started, not stopped, and under 12 hours old, so a crashed program's leftover is not a call); device local time
+(`GetLocalTime`); and whether this is a Windows Server (excluded). A cycle ends only after the flag has been clear for
+two ticks, so one unreadable key cannot restart the deadline. State is `restart-policy.json`, written by the service.
+Not done yet: presentation and full-screen detection (needs the person's own session, so it comes with the tray), the
+prompts and countdown window, the server's policy values, the report, and the restart itself. That last one also needs
+its own authority: `queue::restart_decision` only restarts within ten minutes of an install the service ran, and defers
+for a locked session, which a quiet-hours restart has to override.
+
 ## Patch now with nobody logged on
 
 The tray is what collects a forced run, and a tray runs only in somebody's session, so a host nobody
