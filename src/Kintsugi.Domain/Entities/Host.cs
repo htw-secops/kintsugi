@@ -120,6 +120,13 @@ public class Host : BaseEntity
     /// <summary>Longest <see cref="LastLoggedInUser"/> kept, matching its column.</summary>
     public const int MaxLastLoggedInUserLength = 255;
 
+    /// <summary>The Windows agent's servicing report (restart pending, last scan, update policy), as the JSON it
+    /// sent. Stored to be seen, not judged: see <see cref="RecordWindowsUpdateState"/>.</summary>
+    public string? WindowsUpdateStateJson { get; private set; }
+
+    /// <summary>Longest <see cref="WindowsUpdateStateJson"/> kept, matching its column.</summary>
+    public const int MaxWindowsUpdateStateLength = 4000;
+
     /// <summary>Whether the person signed in at the console had a Kintsugi tray app running, at the last
     /// check-in that could tell (IP-994). False is a PC whose user gets no icon and no patch prompts while
     /// its service checks in as usual, which <see cref="Kintsugi.Domain.Enums.HostStatus"/> alone reads as
@@ -407,6 +414,20 @@ public class Host : BaseEntity
         if (trayRunning is not null)
         {
             TrayRunning = trayRunning;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the Windows agent's servicing report. Null (an agent that predates it, or any other platform) keeps
+    /// what is there. One longer than the column is ignored rather than refused, for the reason
+    /// <see cref="RecordRestartState"/> gives: it must never fail the check-in that carries it. The agent keeps
+    /// every value short, so this is a guard against a bug, not something a real host hits.
+    /// </summary>
+    public void RecordWindowsUpdateState(string? json)
+    {
+        if (!string.IsNullOrWhiteSpace(json) && json.Length <= MaxWindowsUpdateStateLength)
+        {
+            WindowsUpdateStateJson = json;
         }
     }
 
