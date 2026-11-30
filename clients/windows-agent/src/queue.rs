@@ -76,6 +76,13 @@ pub enum RequestKind {
     /// - **Never instantly.** Every delay it can choose is at least [`MIN_RESTART_DELAY_SECONDS`],
     ///   and `os_update::restart` refuses anything outside the bounds as a last line.
     Restart,
+    /// "Is there a restart prompt for me to show, and here is what the person chose." The body is one of a short list of
+    /// words (`restart_prompt::request_body`) and nothing else is read. A prompt, never an instruction: the service
+    /// honours a choice only while a restart is actually pending and its policy has a cycle open, a snooze never moves the
+    /// deadline, and "restart now" still goes through the restart safeguards. Does nothing at all unless the prompts have
+    /// been switched on for this host (`restart_watch::prompts_enabled`). The answer is a JSON `restart_prompt::Reply` in
+    /// `output`.
+    RestartPrompt,
 }
 
 /// What the service answers an [`RequestKind::OsUpdate`] with when Windows said the updates it
@@ -194,6 +201,7 @@ impl RequestKind {
             RequestKind::CheckIn => "check-in.request",
             RequestKind::ForcedPatchRuns => "forced-patch-runs.request",
             RequestKind::Restart => "restart.request",
+            RequestKind::RestartPrompt => "restart-prompt.request",
         }
     }
 
@@ -205,6 +213,7 @@ impl RequestKind {
             RequestKind::CheckIn,
             RequestKind::ForcedPatchRuns,
             RequestKind::Restart,
+            RequestKind::RestartPrompt,
         ] {
             if file_name.ends_with(kind.extension()) {
                 return Some(kind);
@@ -404,32 +413,10 @@ pub trait RequestHandler {
 /// `restart` is the service's memory of its own last install, carried across calls — see
 /// [`RestartAuthorisation`].
 pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler, restart: &mut RestartAuthorisation) {
-    let Ok(entries) = fs::read_dir(queue_dir) else {
-        return;
-    };
-
-    let mut requests: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| RequestKind::from_file_name(name).is_some())
-        })
-        .collect();
-    // Lexicographic order is chronological here because every name starts with a fixed-width epoch
-    // — good until the year 2286, by which point the sort key gains a digit.
-    requests.sort();
-
-    for request_path in requests {
-        let Some(kind) = request_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(RequestKind::from_file_name)
-        else {
-            continue;
-        };
-
+    // Not the tray's restart-prompt polls: they have their own thread ([`process_restart_prompts`]), because this
+    // loop can be busy for many minutes in a check-in, a download or a patch, and a tray that waits that long for
+    // an answer gives up and loses the person's choice.
+    for (request_path, kind) in pending_requests(queue_dir, |kind| kind != RequestKind::RestartPrompt) {
         crate::logging::info(&format!("processing {kind:?} request: {}", request_path.display()));
 
         let body = fs::read_to_string(&request_path).unwrap_or_default();
@@ -441,14 +428,53 @@ pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler, restar
             result.output.trim()
         ));
 
-        // The request is removed first, and the result written second: the tray process waits on
-        // the result file, so writing it while the request still existed would leave a window where
-        // a crash here re-runs a request that has already been answered.
-        let _ = fs::remove_file(&request_path);
-        if let Ok(json) = serde_json::to_string(&result) {
-            if let Err(err) = fs::write(result_path_for(&request_path), json) {
-                crate::logging::warn(&format!("could not write the queue result: {err}"));
-            }
+        finish_request(&request_path, &result);
+    }
+}
+
+/// Answers every pending [`RequestKind::RestartPrompt`] with `answer`, which gets the request's body and returns the
+/// JSON the tray reads. Run by the restart worker thread, never by [`process_queue`]. Not logged per request: the tray
+/// polls every 30 seconds.
+pub fn process_restart_prompts(queue_dir: &Path, answer: &dyn Fn(&str) -> Result<String>) {
+    for (request_path, _) in pending_requests(queue_dir, |kind| kind == RequestKind::RestartPrompt) {
+        let body = fs::read_to_string(&request_path).unwrap_or_default();
+        let result = match answer(body.trim()) {
+            Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
+            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+        };
+        finish_request(&request_path, &result);
+    }
+}
+
+/// The pending requests of the wanted kinds, oldest first, so a request dropped while the service was already mid-run
+/// isn't silently skipped.
+fn pending_requests(queue_dir: &Path, wanted: impl Fn(RequestKind) -> bool) -> Vec<(PathBuf, RequestKind)> {
+    let Ok(entries) = fs::read_dir(queue_dir) else {
+        return Vec::new();
+    };
+
+    let mut requests: Vec<(PathBuf, RequestKind)> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter_map(|path| {
+            let kind = path.file_name().and_then(|name| name.to_str()).and_then(RequestKind::from_file_name)?;
+            wanted(kind).then_some((path, kind))
+        })
+        .collect();
+    // Lexicographic order is chronological here because every name starts with a fixed-width epoch
+    // — good until the year 2286, by which point the sort key gains a digit.
+    requests.sort_by(|a, b| a.0.cmp(&b.0));
+    requests
+}
+
+/// The request is removed first, and the result written second: the tray process waits on the result file, so
+/// writing it while the request still existed would leave a window where a crash here re-runs a request that has
+/// already been answered.
+fn finish_request(request_path: &Path, result: &RequestResult) {
+    let _ = fs::remove_file(request_path);
+    if let Ok(json) = serde_json::to_string(result) {
+        if let Err(err) = fs::write(result_path_for(request_path), json) {
+            crate::logging::warn(&format!("could not write the queue result: {err}"));
         }
     }
 }
@@ -501,6 +527,8 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler,
                 RestartDecision::Defer(reason) => RequestResult { success: true, output: reason, data: None, forced: Vec::new() },
             }
         }
+        // Answered by `process_restart_prompts` on its own thread; `process_queue` never passes one here.
+        RequestKind::RestartPrompt => RequestResult { success: false, output: "restart prompts are answered elsewhere".to_string(), data: None, forced: Vec::new() },
         RequestKind::CheckIn => match handler.check_in() {
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
@@ -616,6 +644,30 @@ mod tests {
             let name = format!("1700000000-42-0.{}", kind.extension());
             assert_eq!(RequestKind::from_file_name(&name), Some(kind));
         }
+    }
+
+    /// The tray's prompt polls are answered by their own thread: the main loop leaves them alone, so a long check-in
+    /// or patch cannot make the tray wait.
+    #[test]
+    fn restart_prompts_are_answered_by_their_own_function_and_left_alone_by_the_main_loop() {
+        let dir = scratch_dir("prompts");
+        let prompt = write_request(&dir, RequestKind::RestartPrompt, "poll").unwrap();
+        let plan = write_request(&dir, RequestKind::Plan, "").unwrap();
+        let mut handler = RecordingHandler::default();
+
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+
+        assert_eq!(handler.plans_requested, 1);
+        assert!(prompt.exists(), "the main loop did not touch the prompt request");
+        assert!(!plan.exists());
+
+        process_restart_prompts(&dir, &|body| Ok(format!("answered {body}")));
+
+        assert!(!prompt.exists());
+        let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&prompt)).unwrap()).unwrap();
+        assert_eq!((result.success, result.output.as_str()), (true, "answered poll"));
+        assert_eq!(handler.plans_requested, 1, "and the prompt function did not run the plan");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

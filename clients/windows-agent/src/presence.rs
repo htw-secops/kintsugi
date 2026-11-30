@@ -197,6 +197,16 @@ pub fn console_tray_running() -> Option<bool> {
     judge_tray(signed_in_for, found)
 }
 
+/// The console session's id, or `None` when there is none (nobody at the console, or the session is 0). The one session a plain
+/// Windows message is sent to.
+pub fn console_session_id() -> Option<u32> {
+    use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+
+    // SAFETY: no arguments; u32::MAX means "no console session".
+    let id = unsafe { WTSGetActiveConsoleSessionId() };
+    (id != 0 && id != u32::MAX).then_some(id)
+}
+
 /// The rule [`console_tray_running`] applies, split out so it is pinned by tests.
 fn judge_tray(signed_in_for_secs: i64, tray_found: bool) -> Option<bool> {
     if tray_found {

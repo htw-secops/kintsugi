@@ -975,7 +975,9 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     let mut failures: usize = 0;
     // A minute after starting, as the tray's poller sleeps first.
     let mut next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
-    let mut next_restart_watch_at = now_epoch() + restart_watch::TICK_SECONDS;
+    // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
+    // above cannot hold up a person's "I'm busy".
+    restart_watch::spawn_worker(shutdown.clone());
 
     while !shutdown.load(Ordering::SeqCst) {
         if now_epoch() >= next_check_in_at {
@@ -1016,14 +1018,6 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
             next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
         }
 
-        if now_epoch() >= next_restart_watch_at {
-            // Dry run: reads the machine and logs what the restart policy would do, and does nothing else.
-            if !agent.was_removed() {
-                restart_watch::tick();
-            }
-            next_restart_watch_at = now_epoch() + restart_watch::TICK_SECONDS;
-        }
-
         queue::process_queue(&config::queue_dir(), &mut agent, &mut restart_authorisation);
 
         // After the queue rather than only after the hourly check-in: a queue-triggered check-in
@@ -1031,6 +1025,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         // `self_removal` has just deleted is a no-op, so nothing is lost by checking once, here.
         if agent.was_removed() {
             logging::info("this host has been removed; the service is stopping");
+            restart_watch::stop();
             return;
         }
 

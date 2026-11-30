@@ -30,6 +30,7 @@ mod preview;
 mod pty;
 mod queue;
 mod restart_policy;
+mod restart_prompt;
 mod restart_watch;
 mod retry_state;
 mod remote_control;
@@ -616,6 +617,8 @@ fn run_scheduler(
     // Forced patch runs are collected on a thread of their own here, unlike the other two agents —
     // see `forced_patch_run::spawn_poller` for why the queue makes that necessary.
     let forced_rx = forced_patch_run::spawn_poller(AGENT_POLL_INTERVAL);
+    // The restart prompts, on a thread of their own for the same reason: a prompt stands on screen until it is answered.
+    restart_prompt::spawn_ui();
 
     // What the poller has collected and no cycle has run yet. A buffer rather than a straight read,
     // because the poller keeps collecting while a cycle is in flight — the schedule state is inside
