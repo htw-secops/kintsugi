@@ -1443,6 +1443,25 @@ reached is stored only after the server accepted the report):
 - None of them records what application is in front. That needs a per-user process change in all three
   agents and a privacy note, and is not built.
 
+## Windows updates downloaded ahead of the install
+
+The Windows agent fetches pending updates (feature upgrades excluded) before it installs them, so a slow or
+failed download is found on an ordinary hour; see `update_download.rs` in `clients/windows-agent/`. It reports
+where each update stands to `POST /api/update-downloads` (`ReportUpdateDownloadsCommand`, in nginx's agent
+regex, `[RequireAgentIdentity]`), and `host_update_downloads` holds one row per (host, update id).
+
+- **The report is the whole current list, not a change.** `ReportUpdateDownloadsCommandHandler` updates the
+  rows it knows and deletes the ones missing from the list: an update that is gone was installed or
+  superseded. An empty list is how a host says nothing is pending. `LastChangedUtc` moves only when the
+  state or its detail does, so an update stuck in Downloading shows its age.
+- **The states and their detail are a closed list**, checked by the validator: `NOT_STARTED`, `DOWNLOADING`,
+  `READY`, `FAILED` (detail is the error code, `0x80240022`) and `BLOCKED` (detail is `metered`,
+  `low_disk` or `low_battery`). Any other state or detail is a 400, so an agent cannot put free text on a
+  screen. The agent's Rust mirror of `UpdateDownloadInput` and these words is hand-kept, like the other
+  agent DTOs (`.claude/rules/hand-mirrored-dtos.md`). Windows only; the other two agents never send it.
+- **Additive.** An older agent never sends the report and a host that has not reported has no rows, so nothing
+  reads an absence as a problem. Nothing in the admin UI shows these rows yet.
+
 ## The device report and log collection: one device, what happened and why
 
 Opened from a device in Autonomy > Device health (`/autonomy/device/:hostId`), behind `[RequireAdminSession]` at
