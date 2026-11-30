@@ -52,8 +52,8 @@ public class GetHostSoftwareQueryHandler : IRequestHandler<GetHostSoftwareQuery,
         // Waiting to be collected, not merely unexpired: once the host has picked a push up, Failed or Installed
         // says more than Requested would.
         var waiting = (await _forcedRuns.GetCollectableForHostAsync(host.Id, DateTimeOffset.UtcNow, cancellationToken))
-            .Select(r => r.ApplicationName)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(r => (r.Platform, Name: r.ApplicationName.ToLowerInvariant()))
+            .ToHashSet();
         var scripts = new SoftwareTitleScripts(_upgradePaths);
 
         var result = new List<HostSoftwareTitleDto>();
@@ -61,7 +61,7 @@ public class GetHostSoftwareQueryHandler : IRequestHandler<GetHostSoftwareQuery,
         {
             var state = title.IsInstalledOn(inventory) ? HostSoftwareState.Installed
                 : !title.HasPackageManager(inventory) ? HostSoftwareState.NotApplicable
-                : waiting.Contains(title.Name) ? HostSoftwareState.Requested
+                : waiting.Contains((title.Platform, title.Name.ToLowerInvariant())) ? HostSoftwareState.Requested
                 : failed.Contains(title.Name) ? HostSoftwareState.Failed
                 : HostSoftwareState.NotInstalled;
             var script = await scripts.ResolveAsync(title, cancellationToken);

@@ -66,7 +66,9 @@ class _InstallSoftwareDialogState extends State<_InstallSoftwareDialog> {
       if (result.requested == 0) {
         // The forced-run handler refuses a host in maintenance or being removed by not counting it.
         setState(() => _error = '${widget.hostname} did not take the request. It may be in maintenance or being removed.');
-      } else {
+      } else if (ModalRoute.of(context)?.isCurrent ?? false) {
+        // Closed while the request was out, the dialog is still mounted for its exit animation, and a pop now
+        // would take the page beneath it. The install was accepted either way.
         Navigator.of(context).pop(title.name);
       }
     } on ApiException catch (error) {

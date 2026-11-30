@@ -100,14 +100,20 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         // whether software is present cannot depend on whether anyone has researched how to patch it.
         var inventory = await _installedApplications.GetByHostIdAsync(host.Id, cancellationToken);
         var osBucket = PlatformBucket.From(host.OperatingSystem);
-        var pushed = (await _forcedRuns.GetUnexpiredApplicationNamesAsync(host.Id, DateTimeOffset.UtcNow, cancellationToken))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // By name *and* platform: two titles may share a name under different package managers, and a push names
+        // one of them (the forced run carries the title's Platform), so only that one may be served for it.
+        var pushes = (await _forcedRuns.GetUnexpiredForHostAsync(host.Id, DateTimeOffset.UtcNow, cancellationToken))
+            .Select(r => (r.Platform, Name: r.ApplicationName.ToLowerInvariant()))
+            .ToHashSet();
+        bool Pushed(SoftwareTitle t) => pushes.Contains((t.Platform, t.Name.ToLowerInvariant()));
 
         var applicable = titles
             .Where(t => t.AppliesTo(host.Id, osBucket, inventory)
-                || (pushed.Contains(t.Name) && t.WhyNotInstallableOn(osBucket, inventory) is null))
-            // Prohibited first, so if two titles of one name both apply, the removal is the row served.
+                || (Pushed(t) && t.WhyNotInstallableOn(osBucket, inventory) is null))
+            // Prohibited first, so if two titles of one name both apply, the removal is the row served; then a
+            // pushed title, so a push beats an assigned title of the same name from another source.
             .OrderBy(t => t.Mode == SoftwareMode.Prohibited ? 0 : 1)
+            .ThenBy(t => Pushed(t) ? 0 : 1)
             .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (applicable.Count == 0)
@@ -130,7 +136,7 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
                     selfService = false;
                     break;
                 case SoftwareMode.SelfService when !installed:
-                    selfService = !pushed.Contains(title.Name);
+                    selfService = !Pushed(title);
                     break;
                 case SoftwareMode.Prohibited when installed:
                     selfService = false;

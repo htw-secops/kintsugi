@@ -286,18 +286,28 @@ public class SoftwareTitleCommandTests
     [Fact]
     public async Task InstallOnHost_Refuses_ProhibitedAnotherOsAMissingManagerAnInstalledAppAndAScriptNotReady()
     {
-        _bed.Script("Zoho Assist", "Windows", SoftwareTestbed.ActionScript, signed: true);
-        var handler = InstallOnHost();
-        async Task Refused(SoftwareTitle title) =>
-            await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new InstallSoftwareTitleOnHostCommand(title.Id, _bed.Host.Id), CancellationToken.None));
+        // Every title but "No Script" has a ready script, so each refusal can only come from its own check.
+        foreach (var (name, platform) in new[] { ("Zoho Assist", "Windows"), ("Prohibited App", "Windows"), ("Mac App", "macOS") })
+        {
+            _bed.Script(name, platform, SoftwareTestbed.ActionScript, signed: true);
+        }
 
-        await Refused(_bed.CustomTitle(SoftwareMode.Prohibited, name: "Prohibited App"));
-        await Refused(_bed.AddTitle(SoftwareTitle.Create("Mac App", "macOS", null, "macOS", null, null, SoftwareMode.Required, [], "admin")));
-        await Refused(_bed.WingetTitle(SoftwareMode.Required)); // no winget on the host
-        await Refused(_bed.CustomTitle(SoftwareMode.Required, name: "No Script"));
+        WingetScriptSigned();
+        var handler = InstallOnHost();
+        async Task Refused(SoftwareTitle title, string because)
+        {
+            var refusal = await Assert.ThrowsAsync<DomainException>(
+                () => handler.Handle(new InstallSoftwareTitleOnHostCommand(title.Id, _bed.Host.Id), CancellationToken.None));
+            Assert.Contains(because, refusal.Message);
+        }
+
+        await Refused(_bed.CustomTitle(SoftwareMode.Prohibited, name: "Prohibited App"), "is Prohibited");
+        await Refused(_bed.AddTitle(SoftwareTitle.Create("Mac App", "macOS", null, "macOS", null, null, SoftwareMode.Required, [], "admin")), "is for macOS hosts");
+        await Refused(_bed.WingetTitle(SoftwareMode.Required), "installs through winget");
+        await Refused(_bed.CustomTitle(SoftwareMode.Required, name: "No Script"), "has no script");
         var zoho = _bed.CustomTitle(SoftwareMode.SelfService);
         _bed.Install("Zoho Assist");
-        await Refused(zoho);
+        await Refused(zoho, "already installed");
 
         Assert.Empty(_forced);
         await Assert.ThrowsAsync<NotFoundException>(() => handler.Handle(new InstallSoftwareTitleOnHostCommand(zoho.Id, Guid.NewGuid()), CancellationToken.None));

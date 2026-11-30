@@ -71,21 +71,29 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
   @override
   void didUpdateWidget(HostActivityScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.hostId != widget.hostId) _load();
+    if (oldWidget.hostId != widget.hostId) {
+      // Every action on this page names a host, so the last host's must not stay pressable while the next loads.
+      _data = null;
+      _notice = null;
+      _load();
+    }
   }
 
   Future<void> _load() async {
+    final hostId = widget.hostId;
     setState(() {
       _loading = true;
       _error = null;
     });
+    // An answer for a host this page has since moved off is dropped.
+    bool current() => mounted && hostId == widget.hostId;
     try {
-      final data = await locator<GetHostActivity>()(widget.hostId);
-      if (mounted) setState(() => _data = data);
+      final data = await locator<GetHostActivity>()(hostId);
+      if (current()) setState(() => _data = data);
     } on ApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (current()) setState(() => _error = error.message);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 

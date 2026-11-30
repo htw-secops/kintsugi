@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
@@ -21,6 +23,9 @@ class _Software implements SoftwareRepository {
   ApiException? refuse;
   int requested = 1;
 
+  /// When set, an install waits for it, so a test can close the dialog while the request is out.
+  Completer<void>? hold;
+
   @override
   Future<List<HostSoftwareTitle>> forHost(String hostId) async => titles;
 
@@ -28,6 +33,7 @@ class _Software implements SoftwareRepository {
   Future<ForcedPatchRunResult> installOnHost(String id, String hostId) async {
     if (refuse case final error?) throw error;
     installs.add('$id@$hostId');
+    await hold?.future;
     return ForcedPatchRunResult(requested: requested, notRequested: const []);
   }
 
@@ -126,6 +132,22 @@ void main() {
     await tester.tap(find.byKey(const Key('install-a')));
     await tester.pumpAndSettle();
     expect(find.textContaining('did not take the request'), findsOneWidget);
+    expect(sent, isNull);
+  });
+
+  testWidgets('closing the dialog while an install is out leaves the page beneath it alone', (tester) async {
+    await open(tester, [_title('a', 'HTW Capture', 'NotInstalled')]);
+    software.hold = Completer<void>();
+
+    await tester.tap(find.byKey(const Key('install-a')));
+    await tester.pump();
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    software.hold!.complete();
+    await tester.pumpAndSettle();
+
+    expect(software.installs, ['a@h1']);
+    expect(find.text('open'), findsOneWidget);
     expect(sent, isNull);
   });
 

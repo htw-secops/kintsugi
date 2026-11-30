@@ -153,6 +153,27 @@ public class WorkListActionRowTests
     }
 
     [Fact]
+    public async Task APush_ServesOnlyTheTitleItNames_NotAnotherSourcesTitleOfTheSameName()
+    {
+        // winget's Greenshot is Required here; Chocolatey's Greenshot is pushed. One row per name, and a push names
+        // its title by platform as well as name, so the Chocolatey row is the one served while the push lives.
+        WingetReady();
+        var chocolatey = PlatformBucket.ForPackageManager("Chocolatey");
+        _bed.Install("Chocolatey");
+        _bed.Script("Chocolatey", chocolatey, SoftwareTestbed.ActionScript, signed: true);
+        _bed.WingetTitle(SoftwareMode.Required);
+        _bed.AddTitle(
+            SoftwareTitle.Create("Greenshot", chocolatey, "Chocolatey", "Windows", "greenshot", null, SoftwareMode.SelfService, [], "admin"),
+            assign: false);
+        Assert.Equal("winget", Assert.Single(await WorkListAsync(), r => r.Action is not null).PackageManager);
+
+        _bed.Push("Greenshot", platform: chocolatey);
+
+        var row = Assert.Single(await WorkListAsync(), r => r.Action is not null);
+        Assert.Equal(("Chocolatey", false), (row.PackageManager, row.SelfService));
+    }
+
+    [Fact]
     public async Task Prohibited_WhenDetected_AddsAnUninstallRow_AndDropsTheDetectedAppsUpgradeRows()
     {
         // The detected app has an upgrade row of its own (an older version, a newer one available).

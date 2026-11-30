@@ -39,10 +39,10 @@ internal sealed class SoftwareTestbed
 
     /// <summary>A forced run for <paramref name="name"/> on the testbed's host, as the host page's Install
     /// software leaves one: collected by the agent or not, and live or already expired.</summary>
-    public ForcedPatchRun Push(string name, bool collected = false, bool expired = false)
+    public ForcedPatchRun Push(string name, bool collected = false, bool expired = false, string platform = "Windows")
     {
         var requested = DateTimeOffset.UtcNow - (expired ? ForcedPatchRun.DefaultLifetime + TimeSpan.FromMinutes(1) : TimeSpan.Zero);
-        var run = ForcedPatchRun.Request(Host.Id, name, "Windows", requested, ForcedPatchRun.DefaultLifetime);
+        var run = ForcedPatchRun.Request(Host.Id, name, platform, requested, ForcedPatchRun.DefaultLifetime);
         if (collected)
         {
             run.MarkCollected(requested);
