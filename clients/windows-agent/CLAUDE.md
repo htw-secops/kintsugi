@@ -392,8 +392,10 @@ each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\..
 (`GetLocalTime`); and whether this is a Windows Server (excluded). A cycle ends only after the flag has been clear for
 two ticks, so one unreadable key cannot restart the deadline. State is `restart-policy.json`, written by the service.
 **The prompts are the tray's half, and off unless `restart-prompts-enabled` exists in the state directory** (an administrator
-creates it; a standard user cannot write there). Every 30 seconds the tray (`restart_prompt::spawn_ui`, its own thread)
-sends a `RequestKind::RestartPrompt` request, `"poll"` or `"poll presenting"` (whether the person has a full-screen app
+creates it; a standard user cannot write there). The service answers these on the restart worker's own thread (`restart_watch::spawn_worker`, with the
+minute tick), not `run_loop`, which a check-in or patch can hold for many minutes. Every 30 seconds the tray's poll
+thread (`restart_prompt::spawn_ui`; cards are shown by a second thread, so "presenting" keeps being reported while one
+is up, and the reminder and final warning are held while presenting) sends a `RequestKind::RestartPrompt` request, `"poll"` or `"poll presenting"` (whether the person has a full-screen app
 or is presenting, `SHQueryUserNotificationState`, which only their own session can read; the service counts it as a call
 for three minutes), and gets a JSON `restart_prompt::Reply` back: nothing, the reminder (Restart now, In 1 hour, In 4
 hours, Tonight), the final warning (30 minutes, says WSL, Docker and virtual machines will close, with "I'm busy: 24

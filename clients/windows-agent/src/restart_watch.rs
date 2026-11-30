@@ -45,7 +45,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Mutex;
 
 use crate::queue::{self, RestartDecision};
 use crate::restart_policy::{Action, Decision, Inputs, Method, RestartPolicy, RestartReport, RestartState, Surface, UserEnd};
@@ -93,6 +94,36 @@ const PRESENTING_VALID_SECS: i64 = 3 * 60;
 
 /// Until when (Unix seconds) the person was last reported to be presenting or full-screen. Set by [`answer`].
 static PRESENTING_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+/// Held for every load-modify-save of `restart-policy.json`, so a tick and a prompt request never write over each
+/// other's change. Both run on the worker thread today; the lock keeps that from being a thing to remember.
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Set when this host has been removed from the fleet: the worker stops ticking.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Stops the worker's ticks (the host was removed).
+pub fn stop() {
+    STOPPED.store(true, Ordering::SeqCst);
+}
+
+/// Starts the restart worker: the policy's once-a-minute [`tick`] and the answers to the tray's prompt requests, on a
+/// thread of their own. They used to run on the service's main loop, which a check-in, a pre-download or a patch can
+/// hold for many minutes; a tray whose poll or "I'm busy" goes unanswered that long gives up and drops the choice.
+/// The queue is looked at every second, as the tray itself polls for a result once a second.
+pub fn spawn_worker(shutdown: std::sync::Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut next_tick_at = now_epoch() + TICK_SECONDS as i64;
+        while !shutdown.load(Ordering::SeqCst) && !STOPPED.load(Ordering::SeqCst) {
+            crate::queue::process_restart_prompts(&config::queue_dir(), &|body| Ok(answer(body)));
+            if now_epoch() >= next_tick_at {
+                tick();
+                next_tick_at = now_epoch() + TICK_SECONDS as i64;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
 
 /// Whether the prompts are switched on: only where an administrator has created `restart-prompts-enabled` in the state
 /// directory, which a standard user cannot write. Off everywhere else, so a release changes nothing for the fleet.
@@ -448,6 +479,7 @@ fn restart_now() -> String {
 /// Answers a [`crate::queue::RequestKind::RestartPrompt`]: the body as the tray wrote it, and a JSON [`Reply`] back.
 /// Anything unreadable, or any request while the prompts are off, gets "nothing".
 pub fn answer(body: &str) -> String {
+    let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None }).unwrap_or_default();
     let Some((command, presenting)) = restart_prompt::parse_request(body) else { return nothing() };
     if !prompts_enabled() {
@@ -536,6 +568,17 @@ fn now_epoch() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Idle means: nobody logged on, or every session quiet for [`IDLE_AFTER_SECS`] and nobody at the desk. A session
+/// that is connected and unlocked is somebody present, however long since its last input (a video, a read).
+/// Anything unreadable is busy.
+fn judge_idle(idle: anyhow::Result<Option<i64>>, sessions: anyhow::Result<Vec<presence::LogonState>>) -> bool {
+    match (idle, sessions) {
+        (Ok(None), Ok(_)) => true,
+        (Ok(Some(seconds)), Ok(sessions)) => seconds >= IDLE_AFTER_SECS && !sessions.contains(&presence::LogonState::AtTheDesk),
+        _ => false,
+    }
+}
+
 fn snapshot() -> Snapshot {
     let now = now_epoch();
     let groups = match crate::system_info::operating_system() {
@@ -546,11 +589,7 @@ fn snapshot() -> Snapshot {
         now,
         local_minute_of_day: local_minute_of_day(),
         restart_pending: os_update::reboot_pending(),
-        idle: match presence::idle_seconds() {
-            Ok(None) => true,
-            Ok(Some(seconds)) => seconds >= IDLE_AFTER_SECS,
-            Err(_) => false,
-        },
+        idle: judge_idle(presence::idle_seconds(), presence::logged_on_sessions()),
         in_call: call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now,
         tray_running: presence::console_tray_running().unwrap_or(false),
         groups,
@@ -584,9 +623,11 @@ fn carry_out(method: Method, saved: &mut Saved) {
 /// One look at the machine. Logs, saves, and, where the switches allow, restarts the host or shows a plain message.
 /// Never fails.
 pub fn tick() {
+    let snapshot = snapshot();
+    let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = config::restart_policy_state_path();
     let mut saved = Saved::load(&path);
-    for line in advance(&RestartPolicy::default(), &mut saved, &snapshot()) {
+    for line in advance(&RestartPolicy::default(), &mut saved, &snapshot) {
         logging::info(&line);
     }
     if let Some(text) = saved.pending_notice.take() {
@@ -619,6 +660,18 @@ mod tests {
 
     fn policy() -> RestartPolicy {
         RestartPolicy::default()
+    }
+
+    #[test]
+    fn idle_needs_quiet_input_and_nobody_at_the_desk_and_unreadable_is_busy() {
+        use presence::LogonState::{AtTheDesk, Away};
+        let long = IDLE_AFTER_SECS + 1;
+        assert!(judge_idle(Ok(None), Ok(vec![])));
+        assert!(judge_idle(Ok(Some(long)), Ok(vec![Away])));
+        assert!(!judge_idle(Ok(Some(long)), Ok(vec![Away, AtTheDesk])), "somebody unlocked is at the desk");
+        assert!(!judge_idle(Ok(Some(IDLE_AFTER_SECS - 1)), Ok(vec![Away])));
+        assert!(!judge_idle(Ok(Some(long)), Err(anyhow::anyhow!("x"))));
+        assert!(!judge_idle(Err(anyhow::anyhow!("x")), Ok(vec![])));
     }
 
     #[test]
