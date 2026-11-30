@@ -49,6 +49,7 @@ public static class DependencyInjection
         services.AddScoped<IUpgradePathRepository, UpgradePathRepository>();
         services.AddScoped<IPatchingPolicySettingsRepository, PatchingPolicySettingsRepository>();
         services.AddScoped<IRestartPolicyRepository, RestartPolicyRepository>();
+        services.AddScoped<IRestartReportRepository, RestartReportRepository>();
         services.AddScoped<IAgentPackageRepository, AgentPackageRepository>();
         services.AddScoped<IApprovedScriptRepository, ApprovedScriptRepository>();
         services.AddScoped<IManagedApplicationRepository, ManagedApplicationRepository>();

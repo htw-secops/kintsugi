@@ -41,6 +41,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<PatchingPolicySettings> PatchingPolicySettings => Set<PatchingPolicySettings>();
     public DbSet<RestartPolicySettings> RestartPolicySettings => Set<RestartPolicySettings>();
     public DbSet<RestartDepartmentRule> RestartDepartmentRules => Set<RestartDepartmentRule>();
+    public DbSet<RestartReport> RestartReports => Set<RestartReport>();
     public DbSet<AgentPackage> AgentPackages => Set<AgentPackage>();
     public DbSet<AuthenticationSettings> AuthenticationSettings => Set<AuthenticationSettings>();
     public DbSet<AuditSettings> AuditSettings => Set<AuditSettings>();
