@@ -112,6 +112,10 @@ pub struct Saved {
     pub last_logged: Option<String>,
     #[serde(default)]
     pub last_report: Option<RestartReport>,
+    /// Whether `last_report` has reached the server. Set false when a cycle ends, true once the server took it, so a
+    /// failed send is tried again at the next check-in.
+    #[serde(default)]
+    pub report_sent: bool,
     /// The screen the tray should show, left by the last tick that wanted one, and when it stops being current.
     #[serde(default)]
     pub view: Option<PromptView>,
@@ -145,6 +149,88 @@ impl Saved {
     fn save(&self, path: &std::path::Path) {
         if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(path, text).map_err(Into::into)) {
             logging::warn(&format!("could not save the restart policy state: {err:#}"));
+        }
+    }
+}
+
+/// What the server is told about a finished cycle, as `Kintsugi.Application/RestartPolicy/Commands/ReportRestart` reads it.
+/// `method` goes by the variant's name ("Quiet", "User", "Shutdown", "Forced"), which is the server's `RestartMethod`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportRestartRequest<'a> {
+    serial_number: &'a str,
+    required_at_utc: String,
+    deadline_at_utc: String,
+    method: Method,
+    snoozes_used: u32,
+    extension_used: bool,
+    call_grace_used: bool,
+}
+
+fn rfc3339(epoch: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(epoch).ok()?.format(&time::format_description::well_known::Rfc3339).ok()
+}
+
+fn request<'a>(serial_number: &'a str, report: &RestartReport) -> Option<ReportRestartRequest<'a>> {
+    Some(ReportRestartRequest {
+        serial_number,
+        required_at_utc: rfc3339(report.required_at)?,
+        deadline_at_utc: rfc3339(report.deadline_at)?,
+        // A cycle with no way of ending recorded has nothing to report.
+        method: report.method?,
+        snoozes_used: report.snoozes_used,
+        extension_used: report.extension_used,
+        call_grace_used: report.call_grace_used,
+    })
+}
+
+/// Hands a finished cycle's report to `send` once, and remembers that it went. A failed send leaves it to be tried again.
+/// Pure apart from `send`, so every case is tested.
+fn report_if_pending(saved: &mut Saved, serial_number: &str, send: impl FnOnce(&ReportRestartRequest) -> anyhow::Result<()>) -> bool {
+    if saved.report_sent {
+        return false;
+    }
+    let Some(report) = saved.last_report.as_ref() else { return false };
+    let Some(body) = request(serial_number, report) else {
+        saved.report_sent = true;
+        return false;
+    };
+    match send(&body) {
+        Ok(()) => {
+            saved.report_sent = true;
+            true
+        }
+        Err(err) => {
+            logging::warn(&format!("could not report the restart: {err:#}"));
+            false
+        }
+    }
+}
+
+/// Tells the server how the last restart cycle ended, if it has not been told. Best-effort, like the health report: a
+/// failure is logged and never fails the check-in it rides on. The server keeps one report per cycle, so a repeat is harmless.
+pub fn report_to_server(client: &reqwest::blocking::Client, config: &config::Config, serial_number: &str) {
+    let path = config::restart_policy_state_path();
+    let mut saved = Saved::load(&path);
+    let was_sent = saved.report_sent;
+    let sent = report_if_pending(&mut saved, serial_number, |body| {
+        let response = client.post(config.restart_reports_url()).json(body).send()?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            anyhow::bail!("the server rejected it (HTTP {})", response.status())
+        }
+    });
+    if sent {
+        logging::info("reported the finished restart to the server");
+    }
+    if saved.report_sent != was_sent {
+        // Only the flag changed. Reload so a tick's changes since the load are not overwritten, and set it only if it is
+        // still the same cycle's report.
+        let mut latest = Saved::load(&path);
+        if latest.last_report == saved.last_report {
+            latest.report_sent = true;
+            latest.save(&path);
         }
     }
 }
@@ -202,6 +288,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
                 let report = policy.report(state);
                 log.push(format!("{tag}: the restart is done ({:?})", report.method));
                 saved.last_report = Some(report);
+                saved.report_sent = false;
                 saved.state = None;
                 saved.clear_ticks = 0;
                 saved.last_logged = None;
@@ -1045,5 +1132,49 @@ mod tests {
         let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false }, START);
         assert!(notice.contains("will restart on") && notice.contains("plan around that time"), "{notice}");
         assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false }, START).contains("need a restart"));
+    }
+
+    fn finished(method: Option<Method>) -> Saved {
+        let report = RestartReport { required_at: START, deadline_at: START + 3 * DAY, method, snoozes_used: 2, extension_used: true, call_grace_used: false };
+        Saved { last_report: Some(report), ..Saved::default() }
+    }
+
+    #[test]
+    fn a_finished_cycle_is_reported_once_with_the_servers_names() {
+        let mut saved = finished(Some(Method::Forced));
+        let mut body = None;
+
+        assert!(report_if_pending(&mut saved, "S1", |b| {
+            body = Some(serde_json::to_value(b).unwrap());
+            Ok(())
+        }));
+        assert!(saved.report_sent);
+        assert_eq!(
+            body.unwrap(),
+            serde_json::json!({
+                "serialNumber": "S1", "requiredAtUtc": "2027-01-15T08:00:00Z", "deadlineAtUtc": "2027-01-18T08:00:00Z",
+                "method": "Forced", "snoozesUsed": 2, "extensionUsed": true, "callGraceUsed": false
+            })
+        );
+        // Not again.
+        assert!(!report_if_pending(&mut saved, "S1", |_| panic!("sent twice")));
+    }
+
+    #[test]
+    fn a_failed_send_is_tried_again() {
+        let mut saved = finished(Some(Method::User));
+
+        assert!(!report_if_pending(&mut saved, "S1", |_| anyhow::bail!("offline")));
+        assert!(!saved.report_sent);
+        assert!(report_if_pending(&mut saved, "S1", |_| Ok(())));
+    }
+
+    #[test]
+    fn nothing_finished_and_a_cycle_with_no_ending_send_nothing() {
+        assert!(!report_if_pending(&mut Saved::default(), "S1", |_| panic!("sent")));
+
+        let mut saved = finished(None);
+        assert!(!report_if_pending(&mut saved, "S1", |_| panic!("sent")));
+        assert!(saved.report_sent, "it is not kept for ever");
     }
 }

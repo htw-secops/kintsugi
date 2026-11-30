@@ -370,6 +370,9 @@ impl Agent {
         // Best-effort and read-only: it never fails the check-in.
         health::report_new_events(&self.client, &self.config, &self.serial_number);
 
+        // How the last restart cycle ended, if the server has not been told. Best-effort, like the line above.
+        restart_watch::report_to_server(&self.client, &self.config, &self.serial_number);
+
         // An administrator's request for this PC's event log, if one is waiting. Best-effort and
         // read-only: it never fails the check-in, and with nothing pending it is one cheap GET.
         log_collection::collect_and_upload_if_requested(&self.client, &self.config, &self.serial_number);
