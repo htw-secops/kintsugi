@@ -1077,6 +1077,7 @@ mod tests {
             agent_version: "0.0.0",
             operating_system_version_id: None,
             logged_in_user: None,
+            windows_update_state: None,
             tray_running,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
