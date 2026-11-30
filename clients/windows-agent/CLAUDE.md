@@ -377,7 +377,14 @@ Windows hosts: a forced run named `macOS` or `Linux` would match nothing there a
 `RebootPending` and Windows Update `RebootRequired`), so it also sees a restart left by an install this
 agent never ran. `PendingFileRenameOperations` is left out on purpose: antivirus, Office and browser
 updaters keep it non-empty most of the day, and the dialog states a pending restart as a fact. The confirm
-dialog puts that fact in front of its usual sentence, never in place of it; it is not reported to the server. Not run under Wine: the registry code is compile-checked only.
+dialog puts that fact in front of its usual sentence, never in place of it. Not run under Wine: the registry code is compile-checked only.
+
+**The restart state is reported to the server, and only reported.** Every check-in sends `restartRequired` and
+`restartBecause` (`service::RegisterHostRequest`, the same two fields the Linux agent sends), read live from those two
+keys through `os_update::restart_reason`, and straight after an install `os_update::report_patched` sends them too,
+taking the install's own "a reboot is required" as a reason even before Windows has written the keys. An explicit
+`false` is how the server learns the host restarted. A key that cannot be read counts as "not pending", so a failed
+read sends `false`; the next check-in sends the truth. Nothing here restarts the host.
 
 ## Patch now with nobody logged on
 

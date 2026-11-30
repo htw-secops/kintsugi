@@ -176,6 +176,14 @@ struct RegisterHostRequest {
     /// Windows agent, which the server shows as unknown. See `presence::console_tray_running`.
     #[serde(rename = "trayRunning", skip_serializing_if = "Option::is_none")]
     tray_running: Option<bool>,
+    /// Whether this host is waiting for a restart to finish installing updates — mirrors
+    /// `CreateHostCommand.RestartRequired` / `RestartBecause`, which the Linux agent already sends. Sent on
+    /// every check-in so the server also learns when the host has restarted (an explicit `false`).
+    /// Read live from the registry, see `os_update::restart_reason`.
+    #[serde(rename = "restartRequired", skip_serializing_if = "Option::is_none")]
+    restart_required: Option<bool>,
+    #[serde(rename = "restartBecause", skip_serializing_if = "Option::is_none")]
+    restart_because: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -324,6 +332,7 @@ impl Agent {
             self.serial_number
         ));
 
+        let restart_because = os_update::restart_reason(false);
         let host_request = RegisterHostRequest {
             hostname,
             serial_number: self.serial_number.clone(),
@@ -336,6 +345,8 @@ impl Agent {
             operating_system_version_id: system_info::operating_system_build(),
             logged_in_user: crate::presence::logged_on_users(),
             tray_running,
+            restart_required: Some(restart_because.is_some()),
+            restart_because,
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
@@ -787,7 +798,7 @@ impl RequestHandler for Agent {
         };
         // Reported from here, not from the tray process, for the same reason the patch result above
         // is: this is the side holding the identity every agent-only route requires.
-        os_update::report_patched(&self.client, &self.config, &self.serial_number);
+        os_update::report_patched(&self.client, &self.config, &self.serial_number, outcome.reboot_required);
         Ok(outcome)
     }
 
@@ -1068,6 +1079,8 @@ mod tests {
             operating_system_version_id: None,
             logged_in_user: None,
             tray_running,
+            restart_required: None,
+            restart_because: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1075,6 +1088,38 @@ mod tests {
         assert_eq!(json(Some(true))["trayRunning"], serde_json::json!(true));
         assert!(json(None).get("trayRunning").is_none());
         assert_eq!((tray_status_text(true), tray_status_text(false)), ("running", "missing"));
+    }
+
+    /// The restart state rides on every check-in under the Linux agent's own field names, and is left off
+    /// only when it is not known (an older agent, a test), which the server reads as "change nothing".
+    #[test]
+    fn the_restart_state_is_sent_under_the_servers_field_names() {
+        let request = |restart_required, restart_because: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            tray_running: None,
+            restart_required,
+            restart_because: restart_because.map(str::to_string),
+        };
+
+        let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
+        assert_eq!(needed["restartRequired"], serde_json::json!(true));
+        assert_eq!(needed["restartBecause"], serde_json::json!("Windows Update is waiting for a restart"));
+
+        let restarted = serde_json::to_value(request(Some(false), None)).unwrap();
+        assert_eq!(restarted["restartRequired"], serde_json::json!(false), "an explicit false is how the server learns of the restart");
+        assert!(restarted.get("restartBecause").is_none());
+
+        let unknown = serde_json::to_value(request(None, None)).unwrap();
+        assert!(unknown.get("restartRequired").is_none());
     }
 
     #[test]
