@@ -45,7 +45,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Mutex;
 
 use crate::queue::{self, RestartDecision};
 use crate::restart_policy::{Action, Decision, Inputs, Method, RestartPolicy, RestartReport, RestartState, Surface, UserEnd};
@@ -94,6 +95,43 @@ const PRESENTING_VALID_SECS: i64 = 3 * 60;
 /// Until when (Unix seconds) the person was last reported to be presenting or full-screen. Set by [`answer`].
 static PRESENTING_UNTIL: AtomicI64 = AtomicI64::new(0);
 
+/// Held for every load-modify-save of `restart-policy.json`, so a tick and a prompt request never write over each
+/// other's change. Both run on the worker thread today; the lock keeps that from being a thing to remember.
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// When the policy last ordered a restart (Unix seconds, 0 for none), kept in memory for [`watch_kill_switch`].
+static ORDERED_AT: AtomicI64 = AtomicI64::new(0);
+
+/// How long after an order the kill switch can still abort it: Windows' countdown is `MIN_RESTART_DELAY_SECONDS` long.
+const ABORT_WINDOW_SECS: i64 = crate::queue::MIN_RESTART_DELAY_SECONDS as i64;
+
+/// Set when this host has been removed from the fleet: the worker stops ticking.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Stops the worker's ticks (the host was removed).
+pub fn stop() {
+    STOPPED.store(true, Ordering::SeqCst);
+}
+
+/// Starts the restart worker: the policy's once-a-minute [`tick`] and the answers to the tray's prompt requests, on a
+/// thread of their own. They used to run on the service's main loop, which a check-in, a pre-download or a patch can
+/// hold for many minutes; a tray whose poll or "I'm busy" goes unanswered that long gives up and drops the choice.
+/// The queue is looked at every second, as the tray itself polls for a result once a second.
+pub fn spawn_worker(shutdown: std::sync::Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut next_tick_at = now_epoch() + TICK_SECONDS as i64;
+        while !shutdown.load(Ordering::SeqCst) && !STOPPED.load(Ordering::SeqCst) {
+            crate::queue::process_restart_prompts(&config::queue_dir(), &|body| Ok(answer(body)));
+            watch_kill_switch();
+            if now_epoch() >= next_tick_at {
+                tick();
+                next_tick_at = now_epoch() + TICK_SECONDS as i64;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
 /// Whether the prompts are switched on: only where an administrator has created `restart-prompts-enabled` in the state
 /// directory, which a standard user cannot write. Off everywhere else, so a release changes nothing for the fleet.
 pub fn prompts_enabled() -> bool {
@@ -124,8 +162,9 @@ pub struct Saved {
     /// When the tray last collected `view`; a reminder is collected once.
     #[serde(default)]
     pub view_delivered_at: Option<i64>,
-    /// When the person first had the final warning or countdown of this deadline in front of them. A forced restart waits
-    /// a whole countdown from here, so a host that slept past its deadline is warned before it is restarted.
+    /// When the final warning or countdown of this deadline was first *delivered*: the tray collected it, or `msg.exe`
+    /// showed it. Never set while the prompts are off. Cleared after a sleep ([`note_tick`]) and when the deadline moves
+    /// back. A forced restart waits a whole countdown from here, so nobody is restarted who was not warned.
     #[serde(default)]
     pub warned_since: Option<i64>,
     /// When a restart was last ordered, so it is not ordered again while Windows' own countdown runs.
@@ -139,6 +178,15 @@ pub struct Saved {
     pub pending_notice: Option<String>,
     #[serde(default)]
     pub last_notice_at: Option<i64>,
+    /// Whether `pending_notice` is a warning (final warning or countdown), which counts as "warned" once shown.
+    #[serde(default)]
+    pub pending_notice_warns: bool,
+    /// When the last tick ran while a cycle was open. A gap much longer than a tick means the host slept.
+    #[serde(default)]
+    pub last_tick_at: Option<i64>,
+    /// Whether "the prompts are off" has been logged for this cycle, so it is said once and not every tick.
+    #[serde(default)]
+    pub logged_prompts_off: bool,
 }
 
 impl Saved {
@@ -274,11 +322,24 @@ fn tag(enforce: bool) -> &'static str {
     }
 }
 
+/// Records that a tick ran. After a gap of more than two ticks the host was asleep (or the service was stopped), and a
+/// warning delivered before it is no warning at all: the person who closed the lid during the final warning must get a
+/// fresh one, not a restart on waking.
+fn note_tick(saved: &mut Saved, now: i64) {
+    if saved.last_tick_at.is_some_and(|last| now - last > 2 * TICK_SECONDS as i64) {
+        saved.warned_since = None;
+    }
+    saved.last_tick_at = Some(now);
+}
+
 /// One step: updates `saved` and returns the lines to log. A restart or a notice it decides on is left in
 /// `saved.pending_order` / `saved.pending_notice` for [`tick`] to carry out. Pure, so every case is tested.
 pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -> Vec<String> {
     let mut log = Vec::new();
     let tag = tag(snapshot.enforce);
+    if saved.state.is_some() || snapshot.restart_pending {
+        note_tick(saved, snapshot.now);
+    }
 
     if !snapshot.restart_pending {
         if let Some(state) = saved.state.as_mut() {
@@ -296,11 +357,16 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
                 saved.warned_since = None;
                 saved.restart_ordered_at = None;
                 saved.last_notice_at = None;
+                saved.last_tick_at = None;
+                saved.logged_prompts_off = false;
             }
         }
         return log;
     }
     saved.clear_ticks = 0;
+    if snapshot.prompts_on {
+        saved.logged_prompts_off = false;
+    }
 
     let state = saved.state.get_or_insert_with(|| {
         log.push(format!("{tag}: a restart is needed"));
@@ -309,20 +375,24 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
     let decision = policy.step(state, &snapshot.inputs());
     let now = snapshot.now;
 
-    // The person is warned before they are restarted, however long the host was away: the warning starts when it is
-    // first in front of them, and a forced restart waits a whole countdown from there. Back in the ordinary phase (an
-    // extension was used, say) the next warning starts afresh.
+    // The person is warned before they are restarted, however long the host was away. "Warned" is `warned_since`: set
+    // only when a final warning or countdown was actually delivered (the tray collected it, or msg.exe showed it), with
+    // the prompts on. A forced restart waits a whole countdown from there; with no delivered warning, or one that a sleep
+    // cleared, it becomes a fresh countdown first. Back in the ordinary phase (an extension was used, say) the next
+    // warning starts afresh.
     let mut action = decision.action.clone();
     match action {
-        Action::FinalWarning { .. } | Action::Countdown { .. } => {
-            saved.warned_since.get_or_insert(now);
-        }
+        Action::FinalWarning { .. } | Action::Countdown { .. } => {}
         Action::ForceRestart => {
-            let countdown = i64::from(policy.countdown_minutes) * 60;
-            let since = *saved.warned_since.get_or_insert(now);
-            if now - since < countdown {
-                state.restart_issued = None;
-                action = Action::Countdown { restart_at: since + countdown };
+            if snapshot.enforce && snapshot.prompts_on {
+                let countdown = i64::from(policy.countdown_minutes) * 60;
+                match saved.warned_since {
+                    Some(since) if now - since >= countdown => {}
+                    other => {
+                        state.restart_issued = None;
+                        action = Action::Countdown { restart_at: other.unwrap_or(now) + countdown };
+                    }
+                }
             }
         }
         _ => saved.warned_since = None,
@@ -340,7 +410,8 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
                 }
             } else {
                 state.restart_issued = None;
-                if snapshot.enforce {
+                if snapshot.enforce && !saved.logged_prompts_off {
+                    saved.logged_prompts_off = true;
                     log.push(format!("{tag}: the deadline has come, but the prompts are off, so nobody has been warned; not restarting"));
                 }
             }
@@ -352,8 +423,9 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
     let shown = Decision { action: action.clone(), surface: decision.surface };
     let view = restart_prompt::view_for(&action, policy, state, now);
 
-    // A host whose tray is not running gets the same schedule as a plain Windows message.
-    if shown.surface == Surface::Notification && snapshot.prompts_on {
+    // A host whose tray is not running gets the same schedule as a plain Windows message, but only where the policy is
+    // enforcing too (the prompts switch alone shows nothing outside the tray), and never in the middle of a call.
+    if shown.surface == Surface::Notification && snapshot.prompts_on && snapshot.enforce && !snapshot.in_call {
         let due_notice = match &view {
             PromptView::Notify { .. } => true,
             PromptView::FinalWarning { .. } | PromptView::Countdown { .. } => saved.last_notice_at.is_none_or(|at| now - at >= NOTICE_REPEAT_SECS),
@@ -361,6 +433,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
         };
         if due_notice {
             saved.pending_notice = Some(notice_text(&view, now));
+            saved.pending_notice_warns = matches!(view, PromptView::FinalWarning { .. } | PromptView::Countdown { .. });
             saved.last_notice_at = Some(now);
         }
     }
@@ -414,21 +487,35 @@ fn notice_text(view: &PromptView, now: i64) -> String {
     }
 }
 
-/// The program and arguments that show `text` as a plain Windows message in every session: `msg.exe * /TIME:300 <text>`,
-/// from System32 by full path. Arguments, not a shell line, so the text cannot be anything but the text. `msg.exe` ships
-/// with Windows Pro, Enterprise and Education, not Home, and shows a dialog without buttons; a toast would need the
-/// person's own session.
-fn fallback_notice_command(text: &str) -> (std::path::PathBuf, Vec<String>) {
+/// The program and arguments that show `text` as a plain Windows message in one session: `msg.exe <session id> /TIME:300
+/// <text>`, from System32 by full path. Only the console session: `*` would also reach every disconnected session. Arguments,
+/// not a shell line, so the text cannot be anything but the text. `msg.exe` ships with Windows Pro, Enterprise and
+/// Education, not Home, and shows a dialog without buttons; a toast would need the person's own session.
+fn fallback_notice_command(session_id: u32, text: &str) -> (std::path::PathBuf, Vec<String>) {
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    (std::path::Path::new(&system_root).join("System32").join("msg.exe"), vec!["*".to_string(), "/TIME:300".to_string(), text.to_string()])
+    (std::path::Path::new(&system_root).join("System32").join("msg.exe"), vec![session_id.to_string(), "/TIME:300".to_string(), text.to_string()])
 }
 
-fn fallback_notice(text: &str) {
-    let (program, args) = fallback_notice_command(text);
+/// Shows `text` in the console session. Answers whether it was shown, which is what makes a warning count as delivered.
+fn fallback_notice(text: &str) -> bool {
+    let Some(session_id) = presence::console_session_id() else {
+        logging::info("restart policy: no console session to show the restart notice in");
+        return false;
+    };
+    let (program, args) = fallback_notice_command(session_id, text);
     match std::process::Command::new(&program).args(&args).output() {
-        Ok(output) if output.status.success() => logging::info("restart policy: showed the restart notice as a Windows message (no tray is running)"),
-        Ok(output) => logging::warn(&format!("restart policy: msg.exe could not show the restart notice ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim())),
-        Err(err) => logging::warn(&format!("restart policy: could not show the restart notice, msg.exe is missing or failed ({err})")),
+        Ok(output) if output.status.success() => {
+            logging::info("restart policy: showed the restart notice as a Windows message (no tray is running)");
+            true
+        }
+        Ok(output) => {
+            logging::warn(&format!("restart policy: msg.exe could not show the restart notice ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+            false
+        }
+        Err(err) => {
+            logging::warn(&format!("restart policy: could not show the restart notice, msg.exe is missing or failed ({err})"));
+            false
+        }
     }
 }
 
@@ -462,6 +549,11 @@ fn collect_view(saved: &mut Saved, now: i64) -> PromptView {
         return PromptView::None;
     }
     saved.view_delivered_at = Some(now);
+    // The tray has it: from here the person has been warned. (Only reachable with the prompts on: `answer` refuses
+    // every request otherwise.)
+    if matches!(view, PromptView::FinalWarning { .. } | PromptView::Countdown { .. }) {
+        saved.warned_since.get_or_insert(now);
+    }
     view
 }
 
@@ -539,6 +631,7 @@ fn restart_now() -> String {
 /// Answers a [`crate::queue::RequestKind::RestartPrompt`]: the body as the tray wrote it, and a JSON [`Reply`] back.
 /// Anything unreadable, or any request while the prompts are off, gets "nothing".
 pub fn answer(body: &str) -> String {
+    let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None }).unwrap_or_default();
     let Some((command, presenting)) = restart_prompt::parse_request(body) else { return nothing() };
     if !prompts_enabled() {
@@ -628,6 +721,17 @@ fn now_epoch() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Idle means: nobody logged on, or every session quiet for [`IDLE_AFTER_SECS`] and nobody at the desk. A session
+/// that is connected and unlocked is somebody present, however long since its last input (a video, a read).
+/// Anything unreadable is busy.
+fn judge_idle(idle: anyhow::Result<Option<i64>>, sessions: anyhow::Result<Vec<presence::LogonState>>) -> bool {
+    match (idle, sessions) {
+        (Ok(None), Ok(_)) => true,
+        (Ok(Some(seconds)), Ok(sessions)) => seconds >= IDLE_AFTER_SECS && !sessions.contains(&presence::LogonState::AtTheDesk),
+        _ => false,
+    }
+}
+
 fn snapshot() -> Snapshot {
     let now = now_epoch();
     let groups = match crate::system_info::operating_system() {
@@ -638,11 +742,7 @@ fn snapshot() -> Snapshot {
         now,
         local_minute_of_day: local_minute_of_day(),
         restart_pending: os_update::reboot_pending(),
-        idle: match presence::idle_seconds() {
-            Ok(None) => true,
-            Ok(Some(seconds)) => seconds >= IDLE_AFTER_SECS,
-            Err(_) => false,
-        },
+        idle: judge_idle(presence::idle_seconds(), presence::logged_on_sessions()),
         in_call: call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now,
         tray_running: presence::console_tray_running().unwrap_or(false),
         groups,
@@ -663,12 +763,41 @@ fn carry_out(method: Method, saved: &mut Saved) {
         return;
     }
     logging::info(&format!("restart policy: restarting this host ({method:?})"));
-    if let Err(err) = os_update::restart(crate::queue::MIN_RESTART_DELAY_SECONDS) {
-        logging::warn(&format!("restart policy: the restart could not be started: {err:#}"));
-        // Tried again next tick.
-        saved.restart_ordered_at = None;
-        if let Some(state) = saved.state.as_mut() {
-            state.restart_issued = None;
+    match os_update::restart(crate::queue::MIN_RESTART_DELAY_SECONDS) {
+        Ok(()) => ORDERED_AT.store(now_epoch(), Ordering::SeqCst),
+        Err(err) => {
+            logging::warn(&format!("restart policy: the restart could not be started: {err:#}"));
+            // Tried again next tick.
+            saved.restart_ordered_at = None;
+            if let Some(state) = saved.state.as_mut() {
+                state.restart_issued = None;
+            }
+        }
+    }
+}
+
+/// Whether a restart this policy ordered should be called off: it was ordered within [`ABORT_WINDOW_SECS`] (Windows is
+/// still counting down) and the enforcement switch has since been removed. Pure, so it is tested.
+fn should_abort_restart(ordered_at: i64, now: i64, enforcing: bool) -> bool {
+    ordered_at > 0 && now - ordered_at <= ABORT_WINDOW_SECS && !enforcing
+}
+
+/// The kill switch for a restart already ordered. Deleting `restart-enforcement-enabled` stops *new* restarts at the next
+/// tick, but a restart ordered a moment ago is Windows' own 60-second countdown and would still happen, so this runs every
+/// second from the worker and aborts it (`shutdown /a`).
+fn watch_kill_switch() {
+    let ordered_at = ORDERED_AT.load(Ordering::SeqCst);
+    if ordered_at == 0 {
+        return;
+    }
+    let now = now_epoch();
+    if now - ordered_at > ABORT_WINDOW_SECS {
+        ORDERED_AT.store(0, Ordering::SeqCst);
+    } else if should_abort_restart(ordered_at, now, enforcement_enabled()) {
+        ORDERED_AT.store(0, Ordering::SeqCst);
+        match os_update::abort_restart() {
+            Ok(()) => logging::info("restart policy: enforcement was switched off after a restart was ordered; the restart was aborted"),
+            Err(err) => logging::warn(&format!("restart policy: enforcement was switched off, but the ordered restart could not be aborted: {err:#}")),
         }
     }
 }
@@ -676,13 +805,17 @@ fn carry_out(method: Method, saved: &mut Saved) {
 /// One look at the machine. Logs, saves, and, where the switches allow, restarts the host or shows a plain message.
 /// Never fails.
 pub fn tick() {
+    let snapshot = snapshot();
+    let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = config::restart_policy_state_path();
     let mut saved = Saved::load(&path);
-    for line in advance(&restart_config::current_policy(), &mut saved, &snapshot()) {
+    for line in advance(&restart_config::current_policy(), &mut saved, &snapshot) {
         logging::info(&line);
     }
     if let Some(text) = saved.pending_notice.take() {
-        fallback_notice(&text);
+        if fallback_notice(&text) && saved.pending_notice_warns {
+            saved.warned_since.get_or_insert(snapshot.now);
+        }
     }
     if let Some(method) = saved.pending_order.take() {
         carry_out(method, &mut saved);
@@ -711,6 +844,32 @@ mod tests {
 
     fn policy() -> RestartPolicy {
         RestartPolicy::default()
+    }
+
+    /// The tray collects what the service left for it: this is what makes a warning "delivered".
+    fn deliver(saved: &mut Saved, now: i64) {
+        answer_with(&policy(), saved, Command::Poll, now, DAYTIME, &mut || unreachable!());
+    }
+
+    /// One tick a minute from `from` to `to`, tray running and prompts on, delivering nothing.
+    fn ticks(saved: &mut Saved, from: i64, to: i64) {
+        let mut now = from;
+        while now <= to {
+            advance(&policy(), saved, &snap_on(now, DAYTIME, false, false, true, true));
+            now += 60;
+        }
+    }
+
+    #[test]
+    fn idle_needs_quiet_input_and_nobody_at_the_desk_and_unreadable_is_busy() {
+        use presence::LogonState::{AtTheDesk, Away};
+        let long = IDLE_AFTER_SECS + 1;
+        assert!(judge_idle(Ok(None), Ok(vec![])));
+        assert!(judge_idle(Ok(Some(long)), Ok(vec![Away])));
+        assert!(!judge_idle(Ok(Some(long)), Ok(vec![Away, AtTheDesk])), "somebody unlocked is at the desk");
+        assert!(!judge_idle(Ok(Some(IDLE_AFTER_SECS - 1)), Ok(vec![Away])));
+        assert!(!judge_idle(Ok(Some(long)), Err(anyhow::anyhow!("x"))));
+        assert!(!judge_idle(Err(anyhow::anyhow!("x")), Ok(vec![])));
     }
 
     #[test]
@@ -983,8 +1142,9 @@ mod tests {
         at(&mut saved, START);
 
         at(&mut saved, due - 600);
-        assert_eq!(saved.pending_order, None);
-        at(&mut saved, due + 60);
+        deliver(&mut saved, due - 600);
+        assert_eq!(saved.warned_since, Some(due - 600), "the tray collected the final warning");
+        ticks(&mut saved, due - 540, due + 240);
         assert_eq!(saved.pending_order, None, "the countdown is running");
         at(&mut saved, due + 5 * 60);
 
@@ -992,24 +1152,107 @@ mod tests {
         assert_eq!(saved.restart_ordered_at, Some(due + 5 * 60));
     }
 
-    /// The case that must never surprise anybody: the laptop slept through the deadline and the first thing the service
-    /// sees on waking is a deadline that passed long ago.
+    /// The final warning was on screen, then the lid was closed for two days. Waking is not "the person was warned".
     #[test]
-    fn a_host_that_wakes_past_its_deadline_gets_a_whole_countdown_before_it_is_restarted() {
+    fn a_lid_closed_during_the_final_warning_gets_a_fresh_countdown_on_waking() {
         let due = START + 3 * DAY;
         let mut saved = Saved::default();
         advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, true));
+        advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
+        deliver(&mut saved, due - 600);
+        ticks(&mut saved, due - 540, due - 480);
+        assert_eq!(saved.warned_since, Some(due - 600));
 
-        let log = advance(&policy(), &mut saved, &snap_on(due + 2 * DAY, DAYTIME, false, false, true, true));
+        let wake = due + 2 * DAY;
+        advance(&policy(), &mut saved, &snap_on(wake, DAYTIME, false, false, true, true));
         assert_eq!(saved.pending_order, None, "not restarted on waking");
-        assert_eq!(saved.warned_since, Some(due + 2 * DAY));
-        assert!(matches!(saved.view, Some(PromptView::Countdown { restart_at }) if restart_at == due + 2 * DAY + 300), "{:?}", saved.view);
-        assert!(log.iter().any(|l| l.contains("would show the countdown") || l.contains("countdown")), "{log:?}");
+        assert_eq!(saved.warned_since, None, "the old warning does not count after a sleep");
+        assert!(matches!(saved.view, Some(PromptView::Countdown { restart_at }) if restart_at == wake + 300), "{:?}", saved.view);
 
-        advance(&policy(), &mut saved, &snap_on(due + 2 * DAY + 120, DAYTIME, false, false, true, true));
+        deliver(&mut saved, wake);
+        assert_eq!(saved.warned_since, Some(wake));
+        ticks(&mut saved, wake + 60, wake + 240);
         assert_eq!(saved.pending_order, None, "still counting down");
-        advance(&policy(), &mut saved, &snap_on(due + 2 * DAY + 301, DAYTIME, false, false, true, true));
+        advance(&policy(), &mut saved, &snap_on(wake + 300, DAYTIME, false, false, true, true));
         assert_eq!(saved.pending_order, Some(Method::Forced), "and only then");
+    }
+
+    #[test]
+    fn a_lid_closed_during_the_countdown_gets_a_fresh_countdown_on_waking() {
+        let due = START + 3 * DAY;
+        let mut saved = Saved::default();
+        advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, true));
+        advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
+        deliver(&mut saved, due - 600);
+        ticks(&mut saved, due - 540, due + 120);
+        deliver(&mut saved, due + 120);
+
+        let wake = due + DAY;
+        advance(&policy(), &mut saved, &snap_on(wake, DAYTIME, false, false, true, true));
+
+        assert_eq!(saved.pending_order, None);
+        assert_eq!(saved.warned_since, None);
+        assert!(matches!(saved.view, Some(PromptView::Countdown { restart_at }) if restart_at == wake + 300), "{:?}", saved.view);
+    }
+
+    /// An administrator creates the prompts file after the deadline: nobody has been warned, so a whole countdown comes first.
+    #[test]
+    fn prompts_switched_on_after_the_deadline_start_with_a_countdown_not_a_restart() {
+        let due = START + 3 * DAY;
+        let mut saved = Saved::default();
+        let off = |now| snap_on(now, DAYTIME, false, false, false, true);
+        advance(&policy(), &mut saved, &off(START));
+        advance(&policy(), &mut saved, &off(due - 600));
+        advance(&policy(), &mut saved, &off(due + 400));
+        assert_eq!((saved.pending_order, saved.warned_since), (None, None));
+
+        let on = due + 460;
+        advance(&policy(), &mut saved, &snap_on(on, DAYTIME, false, false, true, true));
+        assert_eq!(saved.pending_order, None, "the first thing seen is a countdown");
+        assert!(matches!(saved.view, Some(PromptView::Countdown { restart_at }) if restart_at == on + 300), "{:?}", saved.view);
+
+        deliver(&mut saved, on);
+        ticks(&mut saved, on + 60, on + 240);
+        assert_eq!(saved.pending_order, None);
+        advance(&policy(), &mut saved, &snap_on(on + 300, DAYTIME, false, false, true, true));
+        assert_eq!(saved.pending_order, Some(Method::Forced));
+    }
+
+    #[test]
+    fn prompts_are_off_is_logged_once_and_not_every_tick() {
+        let due = START + 3 * DAY;
+        let mut saved = Saved::default();
+        let off = |now| snap_on(now, DAYTIME, false, false, false, true);
+        advance(&policy(), &mut saved, &off(START));
+        advance(&policy(), &mut saved, &off(due - 600));
+        advance(&policy(), &mut saved, &off(due + 60));
+        let first = advance(&policy(), &mut saved, &off(due + 400));
+        let second = advance(&policy(), &mut saved, &off(due + 460));
+        let third = advance(&policy(), &mut saved, &off(due + 520));
+
+        assert!(first.iter().any(|l| l.contains("the prompts are off")), "{first:?}");
+        assert!(!second.iter().chain(&third).any(|l| l.contains("the prompts are off")), "{second:?} {third:?}");
+    }
+
+    #[test]
+    fn a_warning_shown_by_msg_exe_counts_as_delivered_only_through_tick() {
+        // `advance` only decides: the notice is pending, and nothing is "warned" until `tick` shows it.
+        let due = START + 3 * DAY;
+        let mut saved = Saved::default();
+        advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, false));
+        advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, false));
+
+        assert!(saved.pending_notice.is_some());
+        assert!(saved.pending_notice_warns);
+        assert_eq!(saved.warned_since, None);
+    }
+
+    #[test]
+    fn an_order_can_be_called_off_only_while_windows_counts_down_and_only_after_the_switch_is_removed() {
+        assert!(should_abort_restart(1_000, 1_030, false));
+        assert!(!should_abort_restart(1_000, 1_030, true), "enforcement is still on");
+        assert!(!should_abort_restart(1_000, 1_000 + ABORT_WINDOW_SECS + 1, false), "the countdown is over");
+        assert!(!should_abort_restart(0, 1_030, false), "nothing was ordered");
     }
 
     #[test]
@@ -1018,10 +1261,11 @@ mod tests {
         let mut saved = Saved::default();
         advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, true));
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
+        deliver(&mut saved, due - 600);
         assert_eq!(saved.warned_since, Some(due - 600));
 
-        answer_with(&policy(), &mut saved, Command::Busy, due - 500, DAYTIME, &mut || unreachable!());
-        advance(&policy(), &mut saved, &snap_on(due - 400, DAYTIME, false, false, true, true));
+        answer_with(&policy(), &mut saved, Command::Busy, due - 560, DAYTIME, &mut || unreachable!());
+        advance(&policy(), &mut saved, &snap_on(due - 540, DAYTIME, false, false, true, true));
 
         assert_eq!(saved.warned_since, None, "back in the ordinary phase");
     }
@@ -1091,12 +1335,25 @@ mod tests {
         assert_eq!(prompts_off.pending_notice, None);
     }
 
+    /// msg.exe is for a policy that enforces: the prompts switch alone shows nothing outside the tray. And never in a call.
+    #[test]
+    fn no_plain_message_with_only_the_prompts_switch_or_during_a_call() {
+        let mut prompts_only = Saved::default();
+        let snapshot = Snapshot { enforce: false, ..snap_on(START, DAYTIME, false, false, true, false) };
+        advance(&policy(), &mut prompts_only, &snapshot);
+        assert_eq!(prompts_only.pending_notice, None);
+
+        let mut in_call = Saved::default();
+        advance(&policy(), &mut in_call, &snap_on(START, DAYTIME, false, true, true, false));
+        assert_eq!(in_call.pending_notice, None);
+    }
+
     #[test]
     fn the_plain_message_is_msg_exe_from_system32_with_the_text_as_one_argument() {
-        let (program, args) = fallback_notice_command("Save \"your\" work; & shutdown /s");
+        let (program, args) = fallback_notice_command(2, "Save \"your\" work; & shutdown /s");
 
         assert!(program.ends_with("System32/msg.exe") || program.ends_with(r"System32\msg.exe"), "{program:?}");
-        assert_eq!(args, vec!["*".to_string(), "/TIME:300".to_string(), "Save \"your\" work; & shutdown /s".to_string()]);
+        assert_eq!(args, vec!["2".to_string(), "/TIME:300".to_string(), "Save \"your\" work; & shutdown /s".to_string()]);
     }
 
     #[test]

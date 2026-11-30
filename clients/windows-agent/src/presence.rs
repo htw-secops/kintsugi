@@ -197,6 +197,16 @@ pub fn console_tray_running() -> Option<bool> {
     judge_tray(signed_in_for, found)
 }
 
+/// The console session's id, or `None` when there is none (nobody at the console, or the session is 0). The one session a plain
+/// Windows message is sent to.
+pub fn console_session_id() -> Option<u32> {
+    use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+
+    // SAFETY: no arguments; u32::MAX means "no console session".
+    let id = unsafe { WTSGetActiveConsoleSessionId() };
+    (id != 0 && id != u32::MAX).then_some(id)
+}
+
 /// The rule [`console_tray_running`] applies, split out so it is pinned by tests.
 fn judge_tray(signed_in_for_secs: i64, tray_found: bool) -> Option<bool> {
     if tray_found {
@@ -260,6 +270,15 @@ fn is_users_process_in(pid: u32, session: u32) -> bool {
     unsafe { IsWellKnownSid(user.User.Sid, WinLocalSystemSid) == 0 }
 }
 
+/// Seconds since a session's last input, from its two FILETIMEs (100 ns ticks). No recorded input (0 or less) is
+/// unknown, not "idle for ever": it reads as 0, which is busy, the safe side for a restart.
+fn idle_for_secs(current_time: i64, last_input_time: i64) -> i64 {
+    if last_input_time <= 0 {
+        return 0;
+    }
+    ((current_time - last_input_time) / 10_000_000).max(0)
+}
+
 /// Each interactive logon's session id, state, account name, how many seconds ago it signed in and how many
 /// seconds since its last keyboard or mouse input. See [`logged_on_sessions`] for what an error means.
 fn logons() -> anyhow::Result<Vec<(u32, LogonState, String, i64, i64)>> {
@@ -318,8 +337,7 @@ fn logons() -> anyhow::Result<Vec<(u32, LogonState, String, i64, i64)>> {
             let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
             // Both FILETIMEs (100 ns ticks) from the same structure, so no clock conversion is needed.
             let signed_in_for = (level1.CurrentTime - level1.LogonTime) / 10_000_000;
-            // No recorded input at all (0) is as idle as a session gets.
-            let idle_for = if level1.LastInputTime <= 0 { i64::MAX / 2 } else { ((level1.CurrentTime - level1.LastInputTime) / 10_000_000).max(0) };
+            let idle_for = idle_for_secs(level1.CurrentTime, level1.LastInputTime);
             logons.push((level1.SessionId, state, String::from_utf16_lossy(&name[..end]), signed_in_for, idle_for));
         }
     }
@@ -336,6 +354,14 @@ fn logons() -> anyhow::Result<Vec<(u32, LogonState, String, i64, i64)>> {
 mod tests {
     use super::*;
     use windows_sys::Win32::System::RemoteDesktop::{WTSActive, WTSConnected, WTSDisconnected};
+
+    #[test]
+    fn a_session_with_no_recorded_input_is_busy_not_idle_for_ever() {
+        assert_eq!(idle_for_secs(5_000_000_000, 0), 0);
+        assert_eq!(idle_for_secs(5_000_000_000, -1), 0);
+        assert_eq!(idle_for_secs(5_000_000_000, 2_000_000_000), 300);
+        assert_eq!(idle_for_secs(1_000, 2_000), 0, "a clock that went backwards is not negative idle time");
+    }
 
     #[test]
     fn logged_on_users_are_distinct_sorted_and_none_when_nobody() {
