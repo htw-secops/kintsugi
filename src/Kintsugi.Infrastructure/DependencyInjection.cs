@@ -97,6 +97,12 @@ public static class DependencyInjection
         // so the client's own timeout is sized for that download; the release lookup has its own 30 seconds.
         services.AddHttpClient<IAppInstallerMirror, Kintsugi.Infrastructure.AppInstaller.AppInstallerMirror>(
             client => client.Timeout = TimeSpan.FromMinutes(30));
+        // Kintsugi's copies of the Windows 11 ISO for in-place repair installs. No timeout on the client (the mirror's
+        // DownloadDeadline bounds a 7 GB download instead) and no automatic redirects: the mirror follows them itself,
+        // only to Microsoft's ISO hosts (WindowsRepairMediaRules.AllowedHosts).
+        services.AddHttpClient<IWindowsRepairMedia, Kintsugi.Infrastructure.WindowsRepairMedia.WindowsRepairMediaMirror>(
+                client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         // Where the winget script can still fetch an MSI winget no longer lists (see RetiredWingetInstallerLookup).
         // Every call it makes has its own 30 seconds; this only bounds a lookup's worst case.
         services.AddHttpClient<IRetiredWingetInstallerLookup, Kintsugi.Infrastructure.AppInstaller.RetiredWingetInstallerLookup>(
