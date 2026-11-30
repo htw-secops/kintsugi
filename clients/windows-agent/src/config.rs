@@ -163,6 +163,17 @@ impl Config {
         format!("{}/api/agent-packages/{platform}/download", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// The Windows repair media on offer (`repair_install`; WindowsRepairMediaController.cs). Needs this host's
+    /// certificate, which nginx checks on that location.
+    pub fn repair_media_url(&self) -> String {
+        format!("{}/api/agent-packages/windows-media", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// One repair ISO. `file_name` must already have passed `repair_install::is_media_file_name`.
+    pub fn repair_media_file_url(&self, file_name: &str) -> String {
+        format!("{}/files/{file_name}", self.repair_media_url())
+    }
+
     /// Tells the server an application was just successfully patched — see
     /// `upgrade::report_patch_result` and Kintsugi.WebApi/Controllers/ApplicationsController.cs.
     pub fn patch_result_url(&self) -> String {
@@ -329,6 +340,16 @@ pub fn silent_attempts_path() -> PathBuf {
 /// revision — see `service::install_windows_updates_without_restart`.
 pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
+}
+
+/// The in-place repair install's state (`repair_install::State`), written by the service only.
+pub fn repair_install_path() -> PathBuf {
+    program_data_root().join("repair-install.json")
+}
+
+/// Where the repair ISO is downloaded, and where Windows setup copies its logs when it fails — see `repair_install`.
+pub fn repair_media_dir() -> PathBuf {
+    program_data_root().join("repair-media")
 }
 
 /// Where the restart policy keeps the current cycle (when a restart became necessary, snoozes, the extension) and

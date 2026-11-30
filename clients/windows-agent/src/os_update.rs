@@ -349,6 +349,8 @@ pub fn reboot_pending() -> bool {
 
     key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
         || key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+        // Windows setup run with /noreboot sets neither, so the repair install says so itself.
+        || crate::repair_install::awaiting_restart()
 }
 
 /// What the install did, beyond "it worked".
@@ -369,7 +371,26 @@ pub struct InstallOutcome {
 /// leads the reported text ("repaired with DISM, still failed: …"), so the screen tells a repair that
 /// did not help from a failure nobody tried to fix, and the codes after it still match the server's
 /// explanation.
+///
+/// Nothing is installed while an in-place repair install is running or waiting for its restart, and every result is
+/// told to `repair_install`, which schedules one when the same breakage survives a restart.
 pub fn install() -> Result<InstallOutcome> {
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        anyhow::bail!("{reason}");
+    }
+    match install_and_repair() {
+        Ok(outcome) => {
+            crate::repair_install::note_success();
+            Ok(outcome)
+        }
+        Err(failure) => Err(match crate::repair_install::note_failure(&format!("{failure:#}")) {
+            Some(note) => failure.context(note),
+            None => failure,
+        }),
+    }
+}
+
+fn install_and_repair() -> Result<InstallOutcome> {
     crate::logging::info("installing pending Windows updates");
     let failure = match run_install(None, None) {
         Ok(outcome) => return Ok(outcome),
@@ -495,7 +516,7 @@ exit 0
 /// case as there, plus 0x800f0922 (CBS_E_INSTALLERS_FAILED, servicing failing part-way), which the
 /// server does not classify yet. Its 0x80070bc9 is left out on purpose: that is ERROR_FAIL_REBOOT_REQUIRED,
 /// which a restart clears and DISM does not, and each DISM run holds the service for up to its budget.
-const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
+pub(crate) const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
@@ -547,6 +568,9 @@ const SILENT_INSTALL_BUDGET: std::time::Duration = std::time::Duration::from_sec
 pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     if let Some(id) = ids.iter().find(|id| !is_update_id(id)) {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
+    }
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        anyhow::bail!("{reason}");
     }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
     run_install(Some(ids), Some(SILENT_INSTALL_BUDGET))

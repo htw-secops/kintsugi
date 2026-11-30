@@ -1,0 +1,675 @@
+//! The in-place repair install: Windows setup run over the installed Windows from Microsoft's own ISO, keeping apps,
+//! files and settings, for a PC whose Windows Update cannot repair itself any more. Decided by Shane on 1 Dec 2026:
+//! automatic, ending in the normal restart prompt like a cumulative update. The last rung after `os_update`'s own
+//! repairs (DISM, and the component-store ladder where it is merged).
+//!
+//! **When.** An install that fails on broken servicing (`is_servicing_broken`) is noted with the time this boot
+//! started. A failure noted in two different boots makes a repair install wanted: one that a restart cleared never
+//! gets this far, and a repair install costs an hour or two and a restart.
+//!
+//! **What it runs.** The ISO comes from Kintsugi (WindowsRepairMediaController.cs), one per language, which an
+//! administrator added from Microsoft's download page. Each medium carries this server's signature over its SHA-256,
+//! build and language (`canonical_text`), checked against the key pinned at enrolment before a byte is downloaded,
+//! and the ISO is used only if it hashes to that SHA-256. On the mounted ISO, `setup.exe` must carry a valid
+//! Microsoft signature, and the install image's build must be this PC's build or newer and its language this PC's.
+//! A medium that was tried and did not take is never tried again (`State::tried`); a newer one is.
+//!
+//! **How.** On a worker thread of its own, since a download is gigabytes and setup takes most of an hour: the service
+//! thread checks in and drains the queue meanwhile. Setup starts only on mains power, with `/noreboot`, so nothing
+//! restarts underneath anyone: once setup has staged the repair, `reboot_pending` (via `awaiting_restart`) says a restart
+//! is needed and the restart prompts take it from there. Windows updates and self-update wait while setup runs or is
+//! staged. After the restart `InstallDate` tells whether it took: an in-place install resets it.
+
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::config::{self, Config};
+use crate::identity::AgentIdentity;
+
+/// Free space setup needs on the system drive beyond the ISO: its working copy (`$WINDOWS.~BT`) and `Windows.old`.
+const SETUP_HEADROOM_BYTES: u64 = 25 * 1024 * 1024 * 1024;
+
+/// How long setup may run before this agent stops waiting for it. Setup carries on by itself; a later tick finds it
+/// still running (`SetupHost`) or finished.
+const SETUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// Two boot times closer than this are the same boot. `boot_epoch` is now minus uptime, read to the second at
+/// different moments, so two readings of one boot differ by a second or two.
+const SAME_BOOT_SECONDS: u64 = 300;
+
+/// Whether the worker thread is running. A service restart starts with none, which is how a `Running` stage left by
+/// an interrupted service is recognised.
+static WORKER: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    /// When each boot started (epoch seconds) in which an install failed on broken servicing, newest last, at most three.
+    #[serde(default)]
+    broken_in_boots: Vec<u64>,
+    #[serde(default)]
+    stage: Stage,
+    /// SHA-256 of each medium a repair install was tried with and did not take.
+    #[serde(default)]
+    tried: Vec<String>,
+    /// What to tell an administrator: it leads the next Windows update failure this host reports.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Stage {
+    #[default]
+    Idle,
+    /// Wanted, and waiting for media, space, power or the download.
+    Wanted,
+    /// Setup is running. `install_date_before` is `InstallDate` when it started.
+    Running { sha256: String, started: u64, install_date_before: u64 },
+    /// Setup staged the repair; a restart finishes it.
+    Staged { sha256: String, started: u64, install_date_before: u64 },
+}
+
+/// The offer, as WindowsRepairMediaController.cs sends it (`AgentRepairMediaDto`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Offer {
+    media: Vec<Medium>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Medium {
+    file_name: String,
+    sha256: String,
+    size_bytes: u64,
+    build: u32,
+    language: String,
+    signature: String,
+}
+
+/// The text a medium's signature covers, byte for byte `WindowsRepairMediaRules.CanonicalText` on the server; a test on
+/// each side pins the same vector.
+fn canonical_text(sha256: &str, build: u32, language: &str) -> String {
+    format!("kintsugi-windows-media-v1\n{sha256}\n{build}\n{language}")
+}
+
+/// `WindowsRepairMediaRules.FileName`'s shape, checked before the name reaches a path or a URL.
+fn is_media_file_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("windows-").and_then(|r| r.strip_suffix(".iso")) else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('-').collect();
+    matches!(parts.as_slice(), [build, lang, region, hash]
+        if !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit())
+            && (2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_lowercase())
+            && region.len() == 2 && region.bytes().all(|b| b.is_ascii_uppercase())
+            && hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether a failed install says Windows' servicing is broken rather than that one update failed: a damaged component
+/// store (the codes `os_update` sends to DISM), the component-store ladder giving up (`NEEDS_REPAIR`), or every update
+/// in the run coming back "not processed" (0x80240035), which one PC showed before and after a restart while DISM
+/// itself crashed.
+pub fn is_servicing_broken(failure: &str) -> bool {
+    let lower = failure.to_ascii_lowercase();
+    if failure.contains("NEEDS_REPAIR") || crate::os_update::DAMAGED_STORE_CODES.iter().any(|code| lower.contains(code)) {
+        return true;
+    }
+    let results: Vec<&str> = lower.lines().filter(|line| line.contains(" result code ") && line.contains("0x")).collect();
+    let failed: Vec<&&str> = results.iter().filter(|line| !line.contains("result code 2,") && !line.contains("result code 3,")).collect();
+    !failed.is_empty() && failed.iter().all(|line| line.contains("0x80240035"))
+}
+
+impl State {
+    fn load() -> State {
+        fs::read_to_string(config::repair_install_path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let path = config::repair_install_path();
+        match serde_json::to_string_pretty(self) {
+            Ok(text) => {
+                if let Err(err) = fs::write(&path, text) {
+                    crate::logging::warn(&format!("could not write {}: {err}", path.display()));
+                }
+            }
+            Err(err) => crate::logging::warn(&format!("could not save the repair install state: {err}")),
+        }
+    }
+
+    /// Notes a failed install in the boot that started at `boot`. True when anything changed.
+    fn record_failure(&mut self, failure: &str, boot: u64) -> bool {
+        if !is_servicing_broken(failure) {
+            return false;
+        }
+        if self.broken_in_boots.iter().any(|seen| seen.abs_diff(boot) < SAME_BOOT_SECONDS) {
+            return false;
+        }
+        self.broken_in_boots.push(boot);
+        let keep_from = self.broken_in_boots.len().saturating_sub(3);
+        self.broken_in_boots.drain(..keep_from);
+        if self.stage == Stage::Idle && self.broken_in_boots.len() >= 2 {
+            self.stage = Stage::Wanted;
+            self.note = Some(
+                "Windows Update failed on broken servicing before and after a restart, so an in-place repair install is scheduled".into(),
+            );
+        }
+        true
+    }
+
+    /// What a Windows update install has to wait for, if anything.
+    fn blocks_updates(&self) -> Option<&'static str> {
+        match self.stage {
+            Stage::Running { .. } => Some("an in-place repair install of Windows is running; Windows updates wait for it"),
+            Stage::Staged { .. } => Some("an in-place repair install of Windows is waiting for a restart; Windows updates wait for it"),
+            _ => None,
+        }
+    }
+}
+
+/// Picks the medium for a PC in `language` on `build`: its own language, its build or newer, not tried before, newest first.
+fn choose<'a>(media: &'a [Medium], language: &str, build: u32, tried: &[String]) -> Option<&'a Medium> {
+    media
+        .iter()
+        .filter(|m| m.language.eq_ignore_ascii_case(language) && m.build >= build && !tried.contains(&m.sha256))
+        .max_by_key(|m| m.build)
+}
+
+/// Called by `os_update::install` with a failure's text. Returns what to put ahead of it in the report, if anything.
+pub fn note_failure(failure: &str) -> Option<String> {
+    let mut state = State::load();
+    if state.record_failure(failure, boot_epoch()) {
+        state.save();
+    }
+    state.note
+}
+
+/// Called by `os_update::install` after a successful install: the servicing is evidently not broken.
+pub fn note_success() {
+    let mut state = State::load();
+    if state.stage == Stage::Idle && (!state.broken_in_boots.is_empty() || state.note.is_some()) {
+        state.broken_in_boots.clear();
+        state.note = None;
+        state.save();
+    }
+}
+
+/// Why a Windows update install must not start now, if it must not: setup is running or staged.
+pub fn blocks_updates() -> Option<&'static str> {
+    State::load().blocks_updates()
+}
+
+/// Whether setup has staged a repair that only a restart finishes. Read by `os_update::reboot_pending`, which is what the
+/// restart prompts and the tray's dialogs go by.
+pub fn awaiting_restart() -> bool {
+    matches!(State::load().stage, Stage::Staged { started, .. } if boot_epoch() <= started)
+}
+
+/// Whether a self-update must wait: restarting the service under setup would lose its result.
+pub fn busy() -> bool {
+    WORKER.load(Ordering::SeqCst) || matches!(State::load().stage, Stage::Running { .. })
+}
+
+/// Moves a repair install on: settles one a restart has finished, and starts the worker for one that is wanted. Run
+/// after each hourly check-in; cheap when there is nothing to do.
+pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
+    let mut state = State::load();
+    match state.stage.clone() {
+        Stage::Idle => {}
+        Stage::Running { sha256, started, install_date_before } if !WORKER.load(Ordering::SeqCst) => {
+            // Left by a service that stopped while setup ran. Setup outlives the PowerShell that started it.
+            if setup_running() {
+                return;
+            }
+            state.stage = Stage::Staged { sha256, started, install_date_before };
+            state.save();
+        }
+        Stage::Running { .. } => {}
+        Stage::Staged { sha256, started, install_date_before } => {
+            if boot_epoch() <= started {
+                return;
+            }
+            let install_date = install_date().unwrap_or(0);
+            if install_date > install_date_before {
+                crate::logging::info("the in-place repair install finished: Windows was reinstalled over itself");
+                state.note = Some("an in-place repair install reinstalled Windows over itself; updates are being tried again".into());
+                state.broken_in_boots.clear();
+            } else {
+                crate::logging::warn("the in-place repair install did not take: Windows is as it was before the restart");
+                state.note = Some("an in-place repair install was tried and did not take (Windows rolled it back); it is not tried again with the same ISO".into());
+                state.tried.push(sha256);
+            }
+            state.stage = Stage::Idle;
+            state.save();
+            remove_media();
+        }
+        Stage::Wanted => {
+            let Some(identity) = identity.cloned() else {
+                return;
+            };
+            if WORKER.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let result = prepare_and_run(&config, &identity);
+                finish(result);
+                WORKER.store(false, Ordering::SeqCst);
+            });
+        }
+    }
+}
+
+/// What one go at the repair install came to.
+#[derive(Debug)]
+enum Outcome {
+    /// Not yet: no media, no space, no power. The reason goes on the next report; the next tick tries again.
+    Waiting(String),
+    /// Setup staged the repair.
+    Staged { sha256: String, started: u64, install_date_before: u64 },
+    /// This medium cannot repair this PC; it is not tried again.
+    Refused { sha256: String, reason: String },
+    /// Setup was still running when this agent stopped waiting; a later tick settles it.
+    StillRunning,
+}
+
+fn finish(result: Result<Outcome>) {
+    let mut state = State::load();
+    match result {
+        Ok(Outcome::Waiting(reason)) => {
+            crate::logging::info(&format!("the in-place repair install is waiting: {reason}"));
+            state.note = Some(format!("an in-place repair install is scheduled and waiting: {reason}"));
+        }
+        Ok(Outcome::Staged { sha256, started, install_date_before }) => {
+            crate::logging::info("the in-place repair install is staged; a restart finishes it");
+            state.stage = Stage::Staged { sha256, started, install_date_before };
+            state.note = Some("an in-place repair install is staged and waiting for a restart".into());
+            remove_media();
+        }
+        Ok(Outcome::Refused { sha256, reason }) => {
+            crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
+            state.stage = Stage::Idle;
+            state.tried.push(sha256);
+            state.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
+            remove_media();
+        }
+        Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
+        Err(err) => {
+            crate::logging::warn(&format!("could not prepare the in-place repair install; the next check-in tries again: {err:#}"));
+            state.note = Some(format!("an in-place repair install is scheduled; preparing it failed and is retried hourly: {err:#}"));
+        }
+    }
+    state.save();
+}
+
+fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome> {
+    let build = current_build().context("could not read this PC's Windows build")?;
+    let language = install_language().context("could not read the language Windows was installed in")?;
+    let tried = State::load().tried;
+
+    let client = crate::identity::build_client(std::time::Duration::from_secs(30), Some(identity))?;
+    let response = client.get(config.repair_media_url()).send().context("could not ask Kintsugi for repair media")?;
+    if !response.status().is_success() {
+        anyhow::bail!("Kintsugi refused the repair media request (HTTP {})", response.status());
+    }
+    let offer: Offer = response.json().context("could not read Kintsugi's repair media")?;
+    let Some(medium) = choose(&offer.media, &language, build, &tried).cloned() else {
+        return Ok(Outcome::Waiting(format!(
+            "Kintsugi has no Windows ISO for {language} at build {build} or newer yet (Clients screen, Windows repair media)"
+        )));
+    };
+    if !is_media_file_name(&medium.file_name) {
+        anyhow::bail!("Kintsugi offered repair media under an unexpected name: {}", medium.file_name);
+    }
+    crate::identity::verify_artifact_signature(identity, &canonical_text(&medium.sha256, medium.build, &medium.language), &medium.signature)
+        .context("refusing repair media this server did not sign")?;
+
+    let folder = config::repair_media_dir();
+    fs::create_dir_all(&folder).with_context(|| format!("could not create {}", folder.display()))?;
+    let iso = folder.join(&medium.file_name);
+    let partial = folder.join(format!("{}.partial", medium.file_name));
+    if !iso.exists() {
+        let have = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        let free = free_bytes_on_system_drive()?;
+        let needed = medium.size_bytes.saturating_sub(have) + SETUP_HEADROOM_BYTES;
+        if free < needed {
+            return Ok(Outcome::Waiting(format!(
+                "it needs {} GB free on the system drive and there are {} GB",
+                needed >> 30,
+                free >> 30
+            )));
+        }
+        let download = crate::identity::build_client(std::time::Duration::from_secs(4 * 60 * 60), Some(identity))?;
+        download_resuming(&download, &config.repair_media_file_url(&medium.file_name), &partial, medium.size_bytes)?;
+        if sha256_of(&partial)? != medium.sha256 {
+            let _ = fs::remove_file(&partial);
+            anyhow::bail!("the downloaded ISO does not match the SHA-256 Kintsugi signed; it is downloaded again");
+        }
+        fs::rename(&partial, &iso).context("could not move the downloaded ISO into place")?;
+    }
+
+    if !on_mains_power() {
+        return Ok(Outcome::Waiting("it starts Windows setup only on mains power".into()));
+    }
+
+    let started = now_epoch();
+    let install_date_before = install_date().unwrap_or(0);
+    let mut state = State::load();
+    state.stage = Stage::Running { sha256: medium.sha256.clone(), started, install_date_before };
+    state.note = Some("an in-place repair install of Windows is running".into());
+    state.save();
+
+    let logs = folder.join("setup-logs");
+    let _ = fs::create_dir_all(&logs);
+    let output = match crate::os_update::run_powershell_within(&setup_script(&iso, build, &language, &logs)?, SETUP_BUDGET) {
+        Ok(output) => output,
+        Err(err) if crate::os_update::timed_out(&err) => return Ok(Outcome::StillRunning),
+        Err(err) => {
+            let mut state = State::load();
+            state.stage = Stage::Wanted;
+            state.save();
+            return Err(err);
+        }
+    };
+    let said = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    crate::logging::info(&format!("Windows setup for the repair install finished (exit {}): {said}", output.status));
+    match output.status.code() {
+        Some(0) => Ok(Outcome::Staged { sha256: medium.sha256, started, install_date_before }),
+        _ => Ok(Outcome::Refused { sha256: medium.sha256, reason: format!("{said} (setup's logs: {})", logs.display()) }),
+    }
+}
+
+/// Mounts the ISO, checks it, runs setup and dismounts it. Exit 0: setup staged the repair (its own exit code 0, or 3,
+/// which in-place upgrades with `/noreboot` have been reported to return on success; the restart and `InstallDate`
+/// decide in the end). Exit 1: setup failed. Exit 2: the ISO cannot repair this PC. Everything it is given is this
+/// agent's own: paths it made and numbers it read, so nothing a server sends reaches the script's text.
+fn setup_script(iso: &Path, build: u32, language: &str, logs: &Path) -> Result<String> {
+    let quote = |path: &Path| -> Result<String> {
+        let text = path.to_str().context("a path that is not valid Unicode")?;
+        anyhow::ensure!(!text.contains('\''), "a path with a quote in it: {text}");
+        Ok(format!("'{text}'"))
+    };
+    anyhow::ensure!(language.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'), "an unexpected language tag: {language}");
+    Ok(format!(
+        r#"$ErrorActionPreference = 'Stop'
+$iso = {iso}
+$logs = {logs}
+$minBuild = {build}
+$language = '{language}'
+$mounted = $null
+try {{
+    $mounted = Mount-DiskImage -ImagePath $iso -PassThru
+    $drive = ($mounted | Get-Volume).DriveLetter
+    if (-not $drive) {{ Write-Output 'the ISO mounted without a drive letter'; exit 2 }}
+    $root = "${{drive}}:\"
+    $setup = Join-Path $root 'setup.exe'
+    $signature = Get-AuthenticodeSignature -LiteralPath $setup
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {{
+        Write-Output "setup.exe on the ISO is not signed by Microsoft ($($signature.Status))"; exit 2
+    }}
+    $image = @('sources\install.wim', 'sources\install.esd') | ForEach-Object {{ Join-Path $root $_ }} | Where-Object {{ Test-Path -LiteralPath $_ }} | Select-Object -First 1
+    if (-not $image) {{ Write-Output 'the ISO has no install image'; exit 2 }}
+    $info = Get-WindowsImage -ImagePath $image -Index 1
+    $imageBuild = [int]($info.Version.Split('.')[2])
+    if ($imageBuild -lt $minBuild) {{ Write-Output "the ISO installs build $imageBuild, older than this PC's $minBuild"; exit 2 }}
+    if (-not ($info.Languages | Where-Object {{ $_ -like "$language*" }})) {{ Write-Output "the ISO is in $($info.Languages -join ', '), not $language"; exit 2 }}
+    $process = Start-Process -FilePath $setup -ArgumentList @('/auto', 'upgrade', '/quiet', '/eula', 'accept', '/noreboot', '/dynamicupdate', 'disable', '/compat', 'ignorewarning', '/telemetry', 'disable', '/copylogs', "`"$logs`"") -Wait -PassThru -WindowStyle Hidden
+    Write-Output ('setup exit code 0x{{0:X8}}' -f $process.ExitCode)
+    if ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3) {{ exit 0 }}
+    exit 1
+}} catch {{
+    Write-Output $_.Exception.Message
+    exit 2
+}} finally {{
+    if ($mounted) {{ Dismount-DiskImage -ImagePath $iso | Out-Null }}
+}}
+"#,
+        iso = quote(iso)?,
+        logs = quote(logs)?,
+    ))
+}
+
+/// Downloads `url` to `path`, carrying on from what is already there when the server answers a range request (the
+/// controller serves the ISO with range processing). A server that ignores the range sends the whole file, which
+/// replaces the partial one.
+fn download_resuming(client: &reqwest::blocking::Client, url: &str, path: &Path, total: u64) -> Result<()> {
+    let have = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if have > total {
+        fs::remove_file(path).context("could not remove an oversized partial download")?;
+    } else if have == total {
+        return Ok(());
+    }
+    let have = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut request = client.get(url);
+    if have > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
+    }
+    let mut response = request.send().context("the repair ISO download request failed")?;
+    let mut file = match response.status() {
+        reqwest::StatusCode::PARTIAL_CONTENT => fs::OpenOptions::new().append(true).open(path)?,
+        status if status.is_success() => fs::File::create(path)?,
+        status => anyhow::bail!("the repair ISO download was refused (HTTP {status})"),
+    };
+    response.copy_to(&mut file).context("the repair ISO download stopped part-way; it resumes at the next check-in")?;
+    Ok(())
+}
+
+fn sha256_of(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn remove_media() {
+    let folder = config::repair_media_dir();
+    if let Ok(entries) = fs::read_dir(&folder) {
+        for entry in entries.flatten() {
+            let path: PathBuf = entry.path();
+            if path.extension().is_some_and(|e| e == "iso" || e == "partial") {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// When this boot started, in epoch seconds.
+fn boot_epoch() -> u64 {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    now_epoch().saturating_sub(uptime_ms / 1000)
+}
+
+/// Whether the PC is on mains power. A desktop with no battery is; a status that cannot be read counts as battery, the
+/// side that waits.
+fn on_mains_power() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid pointer to a struct of the right type.
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return false;
+    }
+    // ACLineStatus 1 is online; BatteryFlag 128 is "no system battery".
+    status.ACLineStatus == 1 || status.BatteryFlag == 128
+}
+
+fn current_version_key() -> Result<winreg::RegKey> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ | KEY_WOW64_64KEY)
+        .context("could not open Windows' CurrentVersion key")
+}
+
+fn current_build() -> Result<u32> {
+    let build: String = current_version_key()?.get_value("CurrentBuildNumber")?;
+    build.trim().parse().with_context(|| format!("an unexpected build number: {build}"))
+}
+
+/// `InstallDate` (epoch seconds), which an in-place install resets: the proof the repair took.
+fn install_date() -> Result<u64> {
+    let date: u32 = current_version_key()?.get_value("InstallDate")?;
+    Ok(u64::from(date))
+}
+
+/// The language Windows was installed in, as a tag (`en-GB`): what the ISO's language has to be.
+fn install_language() -> Result<String> {
+    let output = crate::os_update::run_powershell_within(
+        "[Globalization.CultureInfo]::GetCultureInfo([Convert]::ToInt32((Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Nls\\Language').InstallLanguage, 16)).Name",
+        std::time::Duration::from_secs(60),
+    )?;
+    let tag = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    anyhow::ensure!(!tag.is_empty() && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'), "an unexpected language: {tag}");
+    Ok(tag)
+}
+
+fn free_bytes_on_system_drive() -> Result<u64> {
+    let output = crate::os_update::run_powershell_within(
+        "(Get-Volume -DriveLetter $env:SystemDrive.Substring(0, 1)).SizeRemaining",
+        std::time::Duration::from_secs(60),
+    )?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    text.parse().with_context(|| format!("could not read the free space on the system drive: {text}"))
+}
+
+fn setup_running() -> bool {
+    crate::os_update::run_powershell_within(
+        "if (Get-Process -Name SetupHost -ErrorAction SilentlyContinue) { 'yes' }",
+        std::time::Duration::from_secs(60),
+    )
+    .map(|output| String::from_utf8_lossy(&output.stdout).contains("yes"))
+    .unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pinned on both ends: WindowsRepairMediaMirrorTests.TheSignedTextIsFixed holds the same text.
+    #[test]
+    fn the_signed_text_is_the_servers() {
+        assert_eq!(canonical_text(&"a".repeat(64), 26300, "en-GB"), format!("kintsugi-windows-media-v1\n{}\n26300\nen-GB", "a".repeat(64)));
+    }
+
+    #[test]
+    fn only_the_servers_file_names_reach_a_path() {
+        assert!(is_media_file_name("windows-26300-en-GB-1a2b3c4d5e6f.iso"));
+        assert!(is_media_file_name("windows-26100-fil-PH-1a2b3c4d5e6f.iso"));
+        for bad in ["windows-26300-en-GB-1a2b3c4d5e6f.iso.exe", "..\\windows-26300-en-GB-1a2b3c4d5e6f.iso", "windows-26300-en-GB-xyz.iso", "windows-x-en-GB-1a2b3c4d5e6f.iso", "windows-26300-EN-gb-1a2b3c4d5e6f.iso"] {
+            assert!(!is_media_file_name(bad), "{bad}");
+        }
+    }
+
+    fn line(code: &str) -> String {
+        format!("the Windows Update install exited with exit code: 1: install result code 4, {code}: 2026-11 Security Update (KB5132061)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4")
+    }
+
+    #[test]
+    fn broken_servicing_is_a_damaged_store_the_ladder_giving_up_or_nothing_processed() {
+        assert!(is_servicing_broken(&format!("repaired with DISM, still failed: {}", line("0x800F081F"))));
+        assert!(is_servicing_broken("NEEDS_REPAIR: KB5132061, 0x800F0831 still fails after a retry, DISM and the standalone package"));
+        // A fleet PC on 27 and 29 Nov 2026: every update not processed, before and after a restart.
+        assert!(is_servicing_broken(
+            "install result code 4, 0x80240035: 2026-10 .NET Framework Security Update (KB5127690)\r\ninstall result code 4, 0x80240035: 2026-11 Security Update (KB5132061) (26200.9974)\r\ninstalled 2 update(s), result code 4"
+        ));
+        // One update not processed beside one that failed for its own reason is not.
+        assert!(!is_servicing_broken("install result code 4, 0x80240035: A\r\ninstall result code 4, 0x80070643: B"));
+        // Succeeded lines beside the 0x80240035 ones do not count against it.
+        assert!(is_servicing_broken("install result code 2, 0x00000000: A\r\ninstall result code 4, 0x80240035: B"));
+        for code in ["0x80070643", "0x80070002", "0x800706BE", "0x80070070"] {
+            assert!(!is_servicing_broken(&line(code)), "{code}");
+        }
+        assert!(!is_servicing_broken("A system shutdown is in progress."));
+    }
+
+    #[test]
+    fn a_repair_install_is_wanted_only_after_the_same_breakage_in_two_boots() {
+        let failure = line("0x800F081F");
+        let mut state = State::default();
+
+        assert!(state.record_failure(&failure, 1_000_000));
+        assert_eq!(state.stage, Stage::Idle);
+        assert!(!state.record_failure(&failure, 1_000_002), "the same boot, read a moment later");
+        assert!(!state.record_failure(&line("0x80070643"), 2_000_000), "a different failure is not counted");
+        assert_eq!(state.stage, Stage::Idle);
+
+        assert!(state.record_failure(&failure, 2_000_000));
+        assert_eq!(state.stage, Stage::Wanted);
+        assert!(state.note.as_deref().unwrap().contains("before and after a restart"));
+
+        for boot in [3_000_000, 4_000_000, 5_000_000] {
+            state.record_failure(&failure, boot);
+        }
+        assert_eq!(state.broken_in_boots, vec![3_000_000, 4_000_000, 5_000_000]);
+    }
+
+    #[test]
+    fn updates_wait_while_setup_runs_or_is_staged() {
+        let running = State { stage: Stage::Running { sha256: "a".into(), started: 1, install_date_before: 1 }, ..State::default() };
+        let staged = State { stage: Stage::Staged { sha256: "a".into(), started: 1, install_date_before: 1 }, ..State::default() };
+        assert!(running.blocks_updates().unwrap().contains("running"));
+        assert!(staged.blocks_updates().unwrap().contains("restart"));
+        assert!(State { stage: Stage::Wanted, ..State::default() }.blocks_updates().is_none());
+        assert!(State::default().blocks_updates().is_none());
+    }
+
+    fn medium(build: u32, language: &str, sha: &str) -> Medium {
+        Medium { file_name: format!("windows-{build}-{language}-1a2b3c4d5e6f.iso"), sha256: sha.into(), size_bytes: 1, build, language: language.into(), signature: String::new() }
+    }
+
+    #[test]
+    fn the_medium_is_this_pcs_language_at_its_build_or_newer_and_not_tried_before() {
+        let media = [medium(26200, "en-GB", "old"), medium(26300, "en-GB", "new"), medium(26300, "en-US", "us")];
+
+        assert_eq!(choose(&media, "en-GB", 26200, &[]).unwrap().sha256, "new");
+        assert_eq!(choose(&media, "EN-gb", 26300, &[]).unwrap().sha256, "new");
+        assert_eq!(choose(&media, "en-GB", 26200, &["new".into()]).unwrap().sha256, "old");
+        assert!(choose(&media, "en-GB", 26300, &["new".into()]).is_none());
+        assert!(choose(&media, "en-GB", 26400, &[]).is_none());
+        assert!(choose(&media, "fr-FR", 26300, &[]).is_none());
+    }
+
+    #[test]
+    fn the_state_file_round_trips() {
+        let state = State {
+            broken_in_boots: vec![1, 2],
+            stage: Stage::Staged { sha256: "abc".into(), started: 3, install_date_before: 4 },
+            tried: vec!["def".into()],
+            note: Some("n".into()),
+        };
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(text.contains(r#""kind":"staged""#), "{text}");
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
+        assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
+    }
+
+    #[test]
+    fn the_setup_script_carries_only_this_agents_own_values() {
+        let script = setup_script(Path::new(r"C:\ProgramData\Kintsugi\kintsugi-agent\repair-media\windows-26300-en-GB-1a2b3c4d5e6f.iso"), 26300, "en-GB", Path::new(r"C:\ProgramData\Kintsugi\kintsugi-agent\repair-media\setup-logs")).unwrap();
+        assert!(script.contains("$minBuild = 26300"));
+        assert!(script.contains("'/auto', 'upgrade', '/quiet'") && script.contains("'/noreboot'"));
+        assert!(script.contains("O=Microsoft Corporation"));
+        assert!(setup_script(Path::new(r"C:\it's\x.iso"), 26300, "en-GB", Path::new(r"C:\logs")).is_err());
+        assert!(setup_script(Path::new(r"C:\x.iso"), 26300, "en-GB'; rm", Path::new(r"C:\logs")).is_err());
+    }
+}
