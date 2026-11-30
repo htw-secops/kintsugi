@@ -331,6 +331,12 @@ pub fn restart_policy_state_path() -> PathBuf {
     program_data_root().join("restart-policy.json")
 }
 
+/// Its presence switches the restart prompts on for this host (`restart_watch::prompts_enabled`). Not written by the agent:
+/// the state directory takes new files from administrators and SYSTEM only, so a standard user cannot turn it on.
+pub fn restart_prompts_flag_path() -> PathBuf {
+    program_data_root().join("restart-prompts-enabled")
+}
+
 
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")

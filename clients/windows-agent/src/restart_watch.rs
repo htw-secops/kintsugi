@@ -22,10 +22,19 @@
 //! start a fresh deadline. The cycle and the last report are kept in `restart-policy.json`.
 //!
 //! The report cannot yet tell the person's restart from their shutdown; both read as a restart ended it.
+//!
+//! **The prompts.** Alongside the log, each tick leaves the screen the tray should show (`Saved::view`) and the tray
+//! polls for it ([`answer`], from `queue::RequestKind::RestartPrompt`; see `restart_prompt`). The poll also carries
+//! whether the person is presenting, which feeds the "in a call" input for the next [`TICK_SECONDS`]. A choice from the
+//! tray is honoured only while a cycle is active, and none of it happens unless [`prompts_enabled`].
 
 use serde::{Deserialize, Serialize};
 
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use crate::queue::{self, RestartDecision};
 use crate::restart_policy::{Action, Decision, Inputs, RestartPolicy, RestartReport, RestartState, UserEnd};
+use crate::restart_prompt::{self, Command, PromptView, Reply};
 use crate::{config, logging, os_update, presence};
 
 /// While this is true nothing but a log line comes out of the policy. The change that shows prompts and the one
@@ -45,6 +54,28 @@ const MAX_CALL_AGE_SECS: i64 = 12 * 60 * 60;
 /// Consecutive ticks with no restart pending before the cycle is over.
 const CLEAR_TICKS_TO_END: u32 = 2;
 
+/// How long a reminder waits for the tray to collect it. It is delivered once: a tray that is not running at the time
+/// simply never shows it, and the next one comes with the next reminder.
+const NOTIFY_VALID_SECS: i64 = 10 * 60;
+
+/// How long a warning or countdown screen stays current after the tick that set it; every tick sets it again.
+const WARNING_VALID_SECS: i64 = 3 * 60;
+
+/// The final warning comes back at most this often if it is closed.
+const FINAL_WARNING_REPEAT_SECS: i64 = 5 * 60;
+
+/// How long a "presenting" answer from the tray counts as a call. The tray asks every 30 seconds.
+const PRESENTING_VALID_SECS: i64 = 3 * 60;
+
+/// Until when (Unix seconds) the person was last reported to be presenting or full-screen. Set by [`answer`].
+static PRESENTING_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+/// Whether the prompts are switched on: only where an administrator has created `restart-prompts-enabled` in the state
+/// directory, which a standard user cannot write. Off everywhere else, so a release changes nothing for the fleet.
+pub fn prompts_enabled() -> bool {
+    config::restart_prompts_flag_path().exists()
+}
+
 /// Everything kept between ticks.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -57,6 +88,14 @@ pub struct Saved {
     pub last_logged: Option<String>,
     #[serde(default)]
     pub last_report: Option<RestartReport>,
+    /// The screen the tray should show, left by the last tick that wanted one, and when it stops being current.
+    #[serde(default)]
+    pub view: Option<PromptView>,
+    #[serde(default)]
+    pub view_expires_at: i64,
+    /// When the tray last collected `view`; a reminder is collected once.
+    #[serde(default)]
+    pub view_delivered_at: Option<i64>,
 }
 
 impl Saved {
@@ -112,6 +151,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
                 saved.state = None;
                 saved.clear_ticks = 0;
                 saved.last_logged = None;
+                saved.view = None;
             }
         }
         return log;
@@ -123,6 +163,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
         RestartState::new(snapshot.now)
     });
     let decision = policy.step(state, &snapshot.inputs());
+    let view = restart_prompt::view_for(&decision.action, policy, state, snapshot.now);
     if DRY_RUN {
         // Nothing was restarted, so a later restart is not this policy's.
         state.restart_issued = None;
@@ -149,7 +190,130 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
         ));
         saved.last_logged = Some(key);
     }
+    refresh_view(saved, view, snapshot.now);
     log
+}
+
+/// Leaves `view` for the tray to collect. A reminder is new each time the engine raises it; a warning or countdown is the
+/// same screen refreshed every tick, so it is only "undelivered" when it first appears or changes kind.
+fn refresh_view(saved: &mut Saved, view: PromptView, now: i64) {
+    let expires = match view {
+        PromptView::None => return,
+        PromptView::Notify { .. } => now + NOTIFY_VALID_SECS,
+        PromptView::FinalWarning { .. } | PromptView::Countdown { .. } => now + WARNING_VALID_SECS,
+    };
+    let same_kind = saved.view.as_ref().is_some_and(|old| std::mem::discriminant(old) == std::mem::discriminant(&view));
+    if !same_kind || matches!(view, PromptView::Notify { .. }) {
+        saved.view_delivered_at = None;
+    }
+    saved.view = Some(view);
+    saved.view_expires_at = expires;
+}
+
+/// What the tray's poll gets: the current screen, or nothing. A reminder once; the final warning again only after
+/// [`FINAL_WARNING_REPEAT_SECS`]; the countdown every time, because it cannot be put away.
+fn collect_view(saved: &mut Saved, now: i64) -> PromptView {
+    let Some(view) = saved.view.clone().filter(|_| saved.view_expires_at > now) else { return PromptView::None };
+    let deliver = match &view {
+        PromptView::Notify { .. } => saved.view_delivered_at.is_none(),
+        PromptView::FinalWarning { .. } => saved.view_delivered_at.is_none_or(|at| now - at >= FINAL_WARNING_REPEAT_SECS),
+        PromptView::Countdown { .. } => true,
+        PromptView::None => false,
+    };
+    if !deliver {
+        return PromptView::None;
+    }
+    saved.view_delivered_at = Some(now);
+    view
+}
+
+/// Handles one prompt request against the saved cycle. A request is honoured only while a restart is actually pending
+/// and a cycle is open; `restart` is what "Restart now" does (it decides whether it is safe and says what it did).
+pub fn answer_with(
+    policy: &RestartPolicy,
+    saved: &mut Saved,
+    command: Command,
+    now: i64,
+    local_minute_of_day: u32,
+    restart: &mut dyn FnMut() -> String,
+) -> Reply {
+    let nothing = Reply { view: PromptView::None, message: None };
+    if !saved.state.as_ref().is_some_and(|state| state.outcome.is_none()) {
+        return nothing;
+    }
+
+    match command {
+        Command::Poll => Reply { view: collect_view(saved, now), message: None },
+        Command::RestartNow => {
+            logging::info("restart policy: the person chose Restart now");
+            saved.view = None;
+            Reply { view: PromptView::None, message: Some(restart()) }
+        }
+        Command::Snooze(choice) => {
+            let state = saved.state.as_mut().expect("a cycle is open (checked above)");
+            let until = policy.snooze(state, choice, now, local_minute_of_day);
+            logging::info(&format!("restart policy: the person chose to be reminded {} (not before {until})", choice.as_str()));
+            saved.view = None;
+            let when = match choice {
+                crate::restart_policy::Snooze::OneHour => "in 1 hour",
+                crate::restart_policy::Snooze::FourHours => "in 4 hours",
+                crate::restart_policy::Snooze::Tonight => "tonight",
+            };
+            Reply { view: PromptView::None, message: Some(format!("OK. We will remind you {when}.")) }
+        }
+        Command::Busy => {
+            let state = saved.state.as_mut().expect("a cycle is open (checked above)");
+            let message = match policy.request_busy_extension(state, now) {
+                Ok(deadline) => {
+                    logging::info(&format!("restart policy: the person used the \"I'm busy\" extension; the deadline is now {deadline}"));
+                    saved.view = None;
+                    format!("OK. The restart is postponed by {} hours.", policy.busy_extension_hours)
+                }
+                Err(reason) => {
+                    logging::info(&format!("restart policy: the \"I'm busy\" extension was refused ({reason:?})"));
+                    "The extra time has already been used, or it is too late to ask for it.".to_string()
+                }
+            };
+            Reply { view: PromptView::None, message: Some(message) }
+        }
+    }
+}
+
+/// What "Restart now" does in the service: the same safeguards as any restart (`queue::restart_decision`: everybody at
+/// their desk gets Windows' own five-minute countdown, nobody logged on a short one, and a locked or disconnected session
+/// on a shared machine defers it), after a person asked for it and a restart is pending.
+fn restart_now() -> String {
+    match queue::restart_decision(true, &presence::logged_on_sessions()) {
+        RestartDecision::RestartIn(seconds) => match os_update::restart(seconds) {
+            Ok(()) => format!("Your computer will restart in {} minute(s). Save your work.", (seconds / 60).max(1)),
+            Err(err) => {
+                logging::warn(&format!("could not start the restart the person asked for: {err:#}"));
+                "Could not start the restart. Please restart from the Start menu when you are ready.".to_string()
+            }
+        },
+        RestartDecision::Defer(reason) => {
+            logging::info(&format!("restart policy: Restart now was deferred: {reason}"));
+            "Not restarting right now: somebody else may have unsaved work on this computer. Please restart when you can.".to_string()
+        }
+    }
+}
+
+/// Answers a [`crate::queue::RequestKind::RestartPrompt`]: the body as the tray wrote it, and a JSON [`Reply`] back.
+/// Anything unreadable, or any request while the prompts are off, gets "nothing".
+pub fn answer(body: &str) -> String {
+    let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None }).unwrap_or_default();
+    let Some((command, presenting)) = restart_prompt::parse_request(body) else { return nothing() };
+    if !prompts_enabled() {
+        return nothing();
+    }
+    let now = now_epoch();
+    PRESENTING_UNTIL.store(if presenting { now + PRESENTING_VALID_SECS } else { 0 }, Ordering::SeqCst);
+
+    let path = config::restart_policy_state_path();
+    let mut saved = Saved::load(&path);
+    let reply = answer_with(&RestartPolicy::default(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
+    saved.save(&path);
+    serde_json::to_string(&reply).unwrap_or_else(|_| nothing())
 }
 
 fn describe(decision: &Decision) -> String {
@@ -238,7 +402,7 @@ fn snapshot() -> Snapshot {
             Ok(Some(seconds)) => seconds >= IDLE_AFTER_SECS,
             Err(_) => false,
         },
-        in_call: call_in_progress(now),
+        in_call: call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now,
         tray_running: presence::console_tray_running().unwrap_or(false),
         groups,
     }
@@ -390,5 +554,110 @@ mod tests {
         assert!(!in_use(0, 0, now), "never used");
         assert!(!in_use(ft(now - 13 * 3600), 0, now), "a record from 13 hours ago is a leftover, not a call");
         assert_eq!(filetime_to_unix(ft(START)), START);
+    }
+
+    fn due_pending(saved: &mut Saved, minute: u32) {
+        advance(&policy(), saved, &snap(START, minute, true, false, false));
+    }
+
+    #[test]
+    fn a_reminder_is_left_for_the_tray_and_collected_once() {
+        let mut saved = Saved::default();
+        due_pending(&mut saved, DAYTIME);
+
+        let first = answer_with(&policy(), &mut saved, Command::Poll, START + 10, DAYTIME, &mut || unreachable!());
+        let second = answer_with(&policy(), &mut saved, Command::Poll, START + 40, DAYTIME, &mut || unreachable!());
+
+        assert!(matches!(first.view, PromptView::Notify { .. }), "{first:?}");
+        assert_eq!(second.view, PromptView::None, "a reminder is collected once");
+        // The next reminder, an hour on, is new.
+        advance(&policy(), &mut saved, &snap(START + 3600, DAYTIME, true, false, false));
+        assert!(matches!(answer_with(&policy(), &mut saved, Command::Poll, START + 3610, DAYTIME, &mut || unreachable!()).view, PromptView::Notify { .. }));
+        // And one nobody collected goes stale.
+        advance(&policy(), &mut saved, &snap(START + 7200, DAYTIME, true, false, false));
+        assert_eq!(answer_with(&policy(), &mut saved, Command::Poll, START + 7200 + NOTIFY_VALID_SECS + 1, DAYTIME, &mut || unreachable!()).view, PromptView::None);
+    }
+
+    #[test]
+    fn the_countdown_is_collected_every_time_and_the_final_warning_comes_back_only_every_five_minutes() {
+        let mut saved = Saved::default();
+        let due = START + 3 * DAY;
+        due_pending(&mut saved, DAYTIME);
+
+        advance(&policy(), &mut saved, &snap(due - 600, DAYTIME, true, false, false));
+        let warning = |saved: &mut Saved, at| answer_with(&policy(), saved, Command::Poll, at, DAYTIME, &mut || unreachable!()).view;
+        assert!(matches!(warning(&mut saved, due - 590), PromptView::FinalWarning { can_extend: true, .. }));
+        assert_eq!(warning(&mut saved, due - 560), PromptView::None, "closed, and not nagged for five minutes");
+        advance(&policy(), &mut saved, &snap(due - 280, DAYTIME, true, false, false));
+        assert!(matches!(warning(&mut saved, due - 279), PromptView::FinalWarning { .. }));
+
+        advance(&policy(), &mut saved, &snap(due + 30, DAYTIME, true, false, false));
+        assert!(matches!(warning(&mut saved, due + 31), PromptView::Countdown { .. }));
+        assert!(matches!(warning(&mut saved, due + 35), PromptView::Countdown { .. }), "a countdown that was closed comes straight back");
+    }
+
+    #[test]
+    fn nothing_is_honoured_without_a_pending_restart() {
+        let mut saved = Saved::default();
+        for command in [Command::Poll, Command::RestartNow, Command::Busy, Command::Snooze(crate::restart_policy::Snooze::OneHour)] {
+            let reply = answer_with(&policy(), &mut saved, command, START, DAYTIME, &mut || panic!("must not restart"));
+            assert_eq!(reply, Reply { view: PromptView::None, message: None });
+        }
+        assert_eq!(saved, Saved::default());
+    }
+
+    #[test]
+    fn a_snooze_silences_the_reminder_and_never_reaches_past_the_final_warning() {
+        let mut saved = Saved::default();
+        due_pending(&mut saved, DAYTIME);
+
+        let reply = answer_with(&policy(), &mut saved, Command::Snooze(crate::restart_policy::Snooze::FourHours), START + 60, DAYTIME, &mut || unreachable!());
+
+        assert_eq!(reply.message.as_deref(), Some("OK. We will remind you in 4 hours."));
+        assert_eq!(saved.view, None);
+        assert_eq!(saved.state.as_ref().unwrap().snoozes_used, 1);
+        assert_eq!(saved.state.as_ref().unwrap().snoozed_until, Some(START + 60 + 4 * 3600));
+        assert!(advance(&policy(), &mut saved, &snap(START + 3600, DAYTIME, true, false, false)).is_empty(), "snoozed: nothing new to say");
+    }
+
+    #[test]
+    fn the_busy_extension_is_granted_once_and_logged_and_a_second_request_is_refused() {
+        let mut saved = Saved::default();
+        due_pending(&mut saved, DAYTIME);
+        let due = START + 3 * DAY;
+
+        let first = answer_with(&policy(), &mut saved, Command::Busy, due - 600, DAYTIME, &mut || unreachable!());
+        let second = answer_with(&policy(), &mut saved, Command::Busy, due - 500, DAYTIME, &mut || unreachable!());
+
+        assert_eq!(first.message.as_deref(), Some("OK. The restart is postponed by 24 hours."));
+        assert!(second.message.unwrap().contains("already been used"));
+        assert!(saved.state.as_ref().unwrap().extension_used);
+        assert_eq!(policy().deadline(saved.state.as_ref().unwrap()), due + DAY);
+    }
+
+    #[test]
+    fn restart_now_runs_the_restart_the_service_decides_and_reports_what_it_said() {
+        let mut saved = Saved::default();
+        due_pending(&mut saved, DAYTIME);
+        let mut asked = 0;
+
+        let reply = answer_with(&policy(), &mut saved, Command::RestartNow, START + 60, DAYTIME, &mut || {
+            asked += 1;
+            "Your computer will restart in 5 minute(s). Save your work.".to_string()
+        });
+
+        assert_eq!(asked, 1);
+        assert_eq!(reply.message.as_deref(), Some("Your computer will restart in 5 minute(s). Save your work."));
+        assert_eq!(saved.view, None);
+        assert!(saved.state.as_ref().unwrap().outcome.is_none(), "it is done only once Windows says no restart is pending");
+    }
+
+    #[test]
+    fn a_presenting_answer_counts_as_a_call_for_the_next_few_minutes() {
+        PRESENTING_UNTIL.store(START + 100, Ordering::SeqCst);
+        assert!(PRESENTING_UNTIL.load(Ordering::SeqCst) > START);
+        PRESENTING_UNTIL.store(0, Ordering::SeqCst);
+        assert!(!(PRESENTING_UNTIL.load(Ordering::SeqCst) > START));
+        assert_eq!(answer("restart-now; shutdown /s"), serde_json::to_string(&Reply { view: PromptView::None, message: None }).unwrap());
     }
 }

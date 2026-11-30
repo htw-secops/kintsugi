@@ -76,6 +76,13 @@ pub enum RequestKind {
     /// - **Never instantly.** Every delay it can choose is at least [`MIN_RESTART_DELAY_SECONDS`],
     ///   and `os_update::restart` refuses anything outside the bounds as a last line.
     Restart,
+    /// "Is there a restart prompt for me to show, and here is what the person chose." The body is one of a short list of
+    /// words (`restart_prompt::request_body`) and nothing else is read. A prompt, never an instruction: the service
+    /// honours a choice only while a restart is actually pending and its policy has a cycle open, a snooze never moves the
+    /// deadline, and "restart now" still goes through the restart safeguards. Does nothing at all unless the prompts have
+    /// been switched on for this host (`restart_watch::prompts_enabled`). The answer is a JSON `restart_prompt::Reply` in
+    /// `output`.
+    RestartPrompt,
 }
 
 /// What the service answers an [`RequestKind::OsUpdate`] with when Windows said the updates it
@@ -194,6 +201,7 @@ impl RequestKind {
             RequestKind::CheckIn => "check-in.request",
             RequestKind::ForcedPatchRuns => "forced-patch-runs.request",
             RequestKind::Restart => "restart.request",
+            RequestKind::RestartPrompt => "restart-prompt.request",
         }
     }
 
@@ -205,6 +213,7 @@ impl RequestKind {
             RequestKind::CheckIn,
             RequestKind::ForcedPatchRuns,
             RequestKind::Restart,
+            RequestKind::RestartPrompt,
         ] {
             if file_name.ends_with(kind.extension()) {
                 return Some(kind);
@@ -392,6 +401,11 @@ pub trait RequestHandler {
     fn logged_on_sessions(&mut self) -> Result<Vec<crate::presence::LogonState>>;
     /// Answers a [`RequestKind::CheckIn`]. Returns the message the tray process shows.
     fn check_in(&mut self) -> Result<String>;
+    /// Answers a [`RequestKind::RestartPrompt`] with the JSON the tray reads. The default is "nothing to show", which is also
+    /// what a service from before the prompts existed would have said.
+    fn restart_prompt(&mut self, _body: &str) -> Result<String> {
+        Ok(String::new())
+    }
 }
 
 /// The service's half of the handoff: processes every pending request found, oldest first, so a
@@ -501,6 +515,10 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler,
                 RestartDecision::Defer(reason) => RequestResult { success: true, output: reason, data: None, forced: Vec::new() },
             }
         }
+        RequestKind::RestartPrompt => match handler.restart_prompt(body) {
+            Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
+            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+        },
         RequestKind::CheckIn => match handler.check_in() {
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },

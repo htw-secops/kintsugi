@@ -391,10 +391,23 @@ each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\..
 (started, not stopped, and under 12 hours old, so a crashed program's leftover is not a call); device local time
 (`GetLocalTime`); and whether this is a Windows Server (excluded). A cycle ends only after the flag has been clear for
 two ticks, so one unreadable key cannot restart the deadline. State is `restart-policy.json`, written by the service.
-Not done yet: presentation and full-screen detection (needs the person's own session, so it comes with the tray), the
-prompts and countdown window, the server's policy values, the report, and the restart itself. That last one also needs
-its own authority: `queue::restart_decision` only restarts within ten minutes of an install the service ran, and defers
-for a locked session, which a quiet-hours restart has to override.
+**The prompts are the tray's half, and off unless `restart-prompts-enabled` exists in the state directory** (an administrator
+creates it; a standard user cannot write there). Every 30 seconds the tray (`restart_prompt::spawn_ui`, its own thread)
+sends a `RequestKind::RestartPrompt` request, `"poll"` or `"poll presenting"` (whether the person has a full-screen app
+or is presenting, `SHQueryUserNotificationState`, which only their own session can read; the service counts it as a call
+for three minutes), and gets a JSON `restart_prompt::Reply` back: nothing, the reminder (Restart now, In 1 hour, In 4
+hours, Tonight), the final warning (30 minutes, says WSL, Docker and virtual machines will close, with "I'm busy: 24
+hours" while the one extension is unused) or the countdown (five minutes, Restart now only; closing it brings it straight
+back, and it does not tick live). The service leaves the screen in `restart-policy.json` (`Saved::view`): a reminder is
+collected once, the final warning at most every five minutes, the countdown every time. A choice is another
+`RestartPrompt` request (`restart-now`, `snooze-1h`, `snooze-4h`, `snooze-tonight`, `busy`) and **is a prompt, never an
+instruction**: it is honoured only while a cycle is open, a snooze never reaches past the final warning, the extension
+is once per cycle and logged, and **Restart now goes through `queue::restart_decision`** (Windows' own countdown, and a
+locked or disconnected session on a shared machine defers it). `agent.exe --preview-popups` shows the three cards on
+any Windows PC. Still to do: the engine's own restarts (quiet and forced, which need their own authority because
+`queue::restart_decision` only restarts within ten minutes of an install the service ran, and defers for a locked
+session, which a quiet-hours restart has to override), the fallback notification for a host whose tray is not running,
+the server's policy values, and the report.
 
 ## Patch now with nobody logged on
 

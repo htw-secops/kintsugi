@@ -796,6 +796,10 @@ impl RequestHandler for Agent {
     /// brought forward. `run_loop` leaves its own next wake-up where it was — an extra check-in at
     /// the hour costs two requests and nothing else, and the tray's "Next check-in" line predicts
     /// that hourly firing rather than this one.
+    fn restart_prompt(&mut self, body: &str) -> Result<String> {
+        Ok(restart_watch::answer(body))
+    }
+
     fn check_in(&mut self) -> Result<String> {
         Agent::check_in(self, CheckInTrigger::Requested)?;
         Ok(format!("checked in as {} (agent {})", self.serial_number, env!("CARGO_PKG_VERSION")))

@@ -85,6 +85,15 @@ pub enum Snooze {
 }
 
 impl Snooze {
+    /// The word the policy and the prompt requests use for this choice: the inverse of [`Snooze::parse`].
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Snooze::OneHour => "1h",
+            Snooze::FourHours => "4h",
+            Snooze::Tonight => "tonight",
+        }
+    }
+
     /// Reads `"1h"`, `"4h"` or `"tonight"`.
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
