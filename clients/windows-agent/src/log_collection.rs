@@ -7,6 +7,12 @@
 //! The GET claims the request on the server, so the log is read and sent at the check-in that claimed
 //! it (hourly, so an administrator waits up to an hour). The work gets a hard budget of
 //! [`TIME_BUDGET`]; past it the server is told the log could not be read.
+//!
+//! An automatic device investigation's request may also ask for `hardwareCheck` and `actions`
+//! (`memory-test`, `device-updates`). Those run `hardware_check`'s pass beside the log read, inside the
+//! same budget, then the actions, and the upload gains a `hardware` object. They are the one part of this
+//! module that can change the machine; see `hardware_check.rs` for how each is gated. Both fields are
+//! optional, so an older server's request reads as before.
 
 use std::io::Write;
 use std::sync::mpsc;
@@ -20,6 +26,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::config::Config;
+use crate::hardware_check::{self, Hardware};
 use crate::logging;
 use crate::os_update::{run_powershell_within, timed_out, UTF8_OUTPUT};
 
@@ -53,6 +60,14 @@ pub(crate) struct LogCollectionRequest {
     pub id: String,
     pub period_days: i64,
     pub detail: Detail,
+    /// Windows only, and only on an automatic investigation's request (see `hardware_check`). `Option`
+    /// so a `null` reads as false rather than failing the whole request.
+    #[serde(default)]
+    pub hardware_check: Option<bool>,
+    /// Fixed action names, ignored when unknown. Strings rather than an enum, so a newer server's action
+    /// is skipped by this agent instead of failing the parse; `Option` for a `null`.
+    #[serde(default)]
+    pub actions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -69,6 +84,8 @@ pub(crate) struct LogEntry {
 struct LogPayload<'a> {
     entries: &'a [LogEntry],
     truncated_before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hardware: Option<&'a Hardware>,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,13 +107,18 @@ fn try_collect(client: &reqwest::blocking::Client, config: &Config, serial_numbe
     let Some(request) = fetch_request(client, config, serial_number)? else {
         return Ok(());
     };
+    let actions = request.actions.clone().unwrap_or_default();
+    let wants_hardware = request.hardware_check == Some(true) || !actions.is_empty();
     logging::info(&format!(
-        "log collection {} requested: {} day(s), {:?}",
+        "log collection {} requested: {} day(s), {:?}, hardware check {wants_hardware}, actions {actions:?}",
         request.id, request.period_days, request.detail
     ));
 
     let since = now_epoch() - request.period_days.clamp(MIN_DAYS, MAX_DAYS) * 86_400;
     let detail = request.detail;
+    // Beside the log read rather than after it, so the two together keep the one budget.
+    let started = std::time::Instant::now();
+    let hardware_pass = wants_hardware.then(|| hardware_check::start(since, TIME_BUDGET));
     let read = read_with_budget(TIME_BUDGET + WAIT_GRACE, move || read_log(since, detail));
 
     let entries = match read {
@@ -107,7 +129,9 @@ fn try_collect(client: &reqwest::blocking::Client, config: &Config, serial_numbe
         }
     };
 
-    let (body, kept, truncated_before) = build_payload(entries, MAX_ENTRIES, MAX_GZIP_BYTES)?;
+    // A log that could not be read returned above, so no action runs without its outcome being reported.
+    let hardware = hardware_pass.and_then(|pass| hardware_check::finish(pass, (TIME_BUDGET + WAIT_GRACE).saturating_sub(started.elapsed()), &actions));
+    let (body, kept, truncated_before) = build_payload(entries, hardware.as_ref(), MAX_ENTRIES, MAX_GZIP_BYTES)?;
     let sent = client
         .post(config.log_collection_results_url())
         .query(&[("serialNumber", serial_number), ("collectionId", request.id.as_str())])
@@ -132,9 +156,10 @@ fn try_collect(client: &reqwest::blocking::Client, config: &Config, serial_numbe
         return report_failure(client, config, serial_number, &request.id, &reason);
     }
     logging::info(&format!(
-        "log collection {} uploaded: {kept} entries{}",
+        "log collection {} uploaded: {kept} entries{}{}",
         request.id,
-        if truncated_before.is_some() { " (older ones dropped)" } else { "" }
+        if truncated_before.is_some() { " (older ones dropped)" } else { "" },
+        if hardware.is_some() { ", with the hardware checks" } else { "" }
     ));
     Ok(())
 }
@@ -314,8 +339,8 @@ fn truncate(text: &str, max: usize) -> String {
     cut(text, max)
 }
 
-fn gzip_json(entries: &[LogEntry], truncated_before: Option<String>) -> Result<Vec<u8>> {
-    let json = serde_json::to_vec(&LogPayload { entries, truncated_before }).context("could not encode the log")?;
+fn gzip_json(entries: &[LogEntry], truncated_before: Option<String>, hardware: Option<&Hardware>) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(&LogPayload { entries, truncated_before, hardware }).context("could not encode the log")?;
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(&json).context("could not compress the log")?;
     encoder.finish().context("could not compress the log")
@@ -323,8 +348,9 @@ fn gzip_json(entries: &[LogEntry], truncated_before: Option<String>) -> Result<V
 
 /// Applies the caps to `entries` (newest first) and returns the gzip body, how many entries it holds
 /// and `truncatedBefore`. Entries go out oldest first. Only the newest `max_entries` are kept, and if
-/// the gzip is still over `max_bytes`, the most that fit are kept, again dropping the oldest.
-pub(crate) fn build_payload(mut entries: Vec<LogEntry>, max_entries: usize, max_bytes: usize) -> Result<(Vec<u8>, usize, Option<String>)> {
+/// the gzip is still over `max_bytes`, the most that fit are kept, again dropping the oldest. `hardware`
+/// goes in every attempt whole: it is capped at its own 32 KB before it gets here.
+pub(crate) fn build_payload(mut entries: Vec<LogEntry>, hardware: Option<&Hardware>, max_entries: usize, max_bytes: usize) -> Result<(Vec<u8>, usize, Option<String>)> {
     let mut dropped = entries.len() > max_entries;
     entries.truncate(max_entries);
     entries.reverse(); // oldest first; the newest `n` are the last `n`
@@ -332,7 +358,7 @@ pub(crate) fn build_payload(mut entries: Vec<LogEntry>, max_entries: usize, max_
     let build = |n: usize, dropped: bool| -> Result<Vec<u8>> {
         let slice = &entries[entries.len() - n..];
         let truncated_before = if dropped { slice.first().map(|e| e.t.clone()) } else { None };
-        gzip_json(slice, truncated_before)
+        gzip_json(slice, truncated_before, hardware)
     };
 
     let mut n = entries.len();
@@ -465,11 +491,39 @@ mod tests {
     #[test]
     fn request_shape() {
         let r = parse_requests(r#"[{"id":"abc","periodDays":30,"detail":"WarningsAndErrors"}]"#).unwrap().unwrap();
-        assert_eq!(r, LogCollectionRequest { id: "abc".into(), period_days: 30, detail: Detail::WarningsAndErrors });
+        assert_eq!(r, LogCollectionRequest { id: "abc".into(), period_days: 30, detail: Detail::WarningsAndErrors, hardware_check: None, actions: None });
         let r = parse_requests(r#"[{"id":"abc","periodDays":7,"detail":"Everything"}]"#).unwrap().unwrap();
         assert_eq!(r.detail, Detail::Everything);
         assert!(parse_requests("[]").unwrap().is_none());
         assert!(parse_requests("nonsense").is_err());
+    }
+
+    /// An investigation's request: the two optional fields, a `null` for either, and an action this
+    /// agent has never heard of, none of which may fail the parse.
+    #[test]
+    fn an_investigations_request_carries_the_hardware_check_and_actions() {
+        let r = parse_requests(r#"[{"id":"abc","periodDays":7,"detail":"Everything","hardwareCheck":true,"actions":["memory-test","device-updates","defrag"]}]"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.hardware_check, Some(true));
+        assert_eq!(r.actions.unwrap(), vec!["memory-test", "device-updates", "defrag"]);
+
+        let nulls = parse_requests(r#"[{"id":"abc","periodDays":7,"detail":"Everything","hardwareCheck":null,"actions":null}]"#).unwrap().unwrap();
+        assert_eq!((nulls.hardware_check, nulls.actions), (None, None));
+    }
+
+    #[test]
+    fn the_hardware_object_rides_in_the_upload_and_is_absent_otherwise() {
+        let hardware = Hardware {
+            actions: vec![hardware_check::ActionResult { action: "memory-test".into(), outcome: "skipped", detail: Some("why".into()) }],
+            ..Hardware::default()
+        };
+
+        let (with, ..) = build_payload(vec![entry(1, "Error")], Some(&hardware), 10, 1 << 20).unwrap();
+        let (without, ..) = build_payload(vec![entry(1, "Error")], None, 10, 1 << 20).unwrap();
+
+        assert_eq!(unzip(&with)["hardware"], serde_json::json!({ "actions": [{ "action": "memory-test", "outcome": "skipped", "detail": "why" }] }));
+        assert!(unzip(&without).get("hardware").is_none());
     }
 
     #[test]
@@ -483,7 +537,7 @@ mod tests {
     #[test]
     fn payload_shape_and_round_trip() {
         let entries = vec![entry(20, "Error"), entry(10, "Warning")];
-        let (body, kept, tb) = build_payload(entries.clone(), 100, 1 << 20).unwrap();
+        let (body, kept, tb) = build_payload(entries.clone(), None, 100, 1 << 20).unwrap();
         assert_eq!(kept, 2);
         assert_eq!(tb, None);
         let v = unzip(&body);
@@ -499,7 +553,7 @@ mod tests {
 
     #[test]
     fn empty_payload_is_valid() {
-        let (body, kept, tb) = build_payload(Vec::new(), 10, 1 << 20).unwrap();
+        let (body, kept, tb) = build_payload(Vec::new(), None, 10, 1 << 20).unwrap();
         assert_eq!((kept, tb), (0, None));
         let v = unzip(&body);
         assert_eq!(v["entries"].as_array().unwrap().len(), 0);
@@ -509,7 +563,7 @@ mod tests {
     #[test]
     fn entry_cap_keeps_newest_and_sets_truncated_before() {
         let entries: Vec<LogEntry> = (0..10).rev().map(|i| entry(i * 10, "Error")).collect(); // newest first
-        let (body, kept, tb) = build_payload(entries.clone(), 4, 1 << 20).unwrap();
+        let (body, kept, tb) = build_payload(entries.clone(), None, 4, 1 << 20).unwrap();
         assert_eq!(kept, 4);
         let oldest_kept = entries[3].t.clone();
         assert_eq!(tb.as_deref(), Some(oldest_kept.as_str()));
@@ -524,14 +578,14 @@ mod tests {
     #[test]
     fn exactly_at_entry_cap_is_not_truncated() {
         let entries: Vec<LogEntry> = (0..4).rev().map(|i| entry(i, "Error")).collect();
-        let (_, kept, tb) = build_payload(entries, 4, 1 << 20).unwrap();
+        let (_, kept, tb) = build_payload(entries, None, 4, 1 << 20).unwrap();
         assert_eq!((kept, tb), (4, None));
     }
 
     #[test]
     fn real_cap_is_20000() {
         let entries: Vec<LogEntry> = (0..20_005).rev().map(|i| entry(i, "Error")).collect();
-        let (_, kept, tb) = build_payload(entries, MAX_ENTRIES, MAX_GZIP_BYTES).unwrap();
+        let (_, kept, tb) = build_payload(entries, None, MAX_ENTRIES, MAX_GZIP_BYTES).unwrap();
         assert_eq!(kept, 20_000);
         assert!(tb.is_some());
     }
@@ -557,10 +611,10 @@ mod tests {
             })
             .collect();
         let limit = 40_000;
-        let (full, ..) = build_payload(entries.clone(), 1000, usize::MAX).unwrap();
+        let (full, ..) = build_payload(entries.clone(), None, 1000, usize::MAX).unwrap();
         assert!(full.len() > limit, "test data must exceed the limit, got {}", full.len());
 
-        let (body, kept, tb) = build_payload(entries.clone(), 1000, limit).unwrap();
+        let (body, kept, tb) = build_payload(entries.clone(), None, 1000, limit).unwrap();
         assert!(body.len() <= limit);
         assert!(kept > 0 && kept < 500);
         let v = unzip(&body);
@@ -571,7 +625,7 @@ mod tests {
         assert_eq!(tb.as_deref(), out[0]["t"].as_str());
         assert_eq!(out[kept - 1]["t"], entries[0].t); // the newest survived
         // One more entry would not have fit.
-        let (bigger, ..) = build_payload(entries.clone(), kept + 1, usize::MAX).unwrap();
+        let (bigger, ..) = build_payload(entries.clone(), None, kept + 1, usize::MAX).unwrap();
         assert!(bigger.len() > limit);
     }
 
@@ -632,7 +686,7 @@ mod real_windows {
             assert!(!e.src.is_empty() && e.src.chars().count() <= MAX_SRC + 1, "source: {:?}", e.src);
             assert!(e.msg.chars().count() <= MAX_MSG + 1);
         }
-        let (body, kept, _) = build_payload(entries, MAX_ENTRIES, MAX_GZIP_BYTES).expect("the real entries should fit the caps");
+        let (body, kept, _) = build_payload(entries, None, MAX_ENTRIES, MAX_GZIP_BYTES).expect("the real entries should fit the caps");
         assert!(kept > 0 && body.len() <= MAX_GZIP_BYTES);
     }
 

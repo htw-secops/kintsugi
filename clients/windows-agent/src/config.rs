@@ -352,6 +352,12 @@ pub fn repair_media_dir() -> PathBuf {
     program_data_root().join("repair-media")
 }
 
+/// The memory test `hardware_check` scheduled, and whether the tray has told the person about it. Written by
+/// the service only.
+pub fn memory_test_state_path() -> PathBuf {
+    program_data_root().join("memory-test.json")
+}
+
 /// Where the restart policy keeps the current cycle (when a restart became necessary, snoozes, the extension) and
 /// the last report, written by the service only — see `restart_watch`.
 pub fn restart_policy_state_path() -> PathBuf {
