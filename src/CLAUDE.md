@@ -1445,6 +1445,25 @@ reached is stored only after the server accepted the report):
 - None of them records what application is in front. That needs a per-user process change in all three
   agents and a privacy note, and is not built.
 
+## Windows updates downloaded ahead of the install
+
+The Windows agent fetches pending updates (feature upgrades excluded) before it installs them, so a slow or
+failed download is found on an ordinary hour; see `update_download.rs` in `clients/windows-agent/`. It reports
+where each update stands to `POST /api/update-downloads` (`ReportUpdateDownloadsCommand`, in nginx's agent
+regex, `[RequireAgentIdentity]`), and `host_update_downloads` holds one row per (host, update id).
+
+- **The report is the whole current list, not a change.** `ReportUpdateDownloadsCommandHandler` updates the
+  rows it knows and deletes the ones missing from the list: an update that is gone was installed or
+  superseded. An empty list is how a host says nothing is pending. `LastChangedUtc` moves only when the
+  state or its detail does, so an update stuck in Downloading shows its age.
+- **The states and their detail are a closed list**, checked by the validator: `NOT_STARTED`, `DOWNLOADING`,
+  `READY`, `FAILED` (detail is the error code, `0x80240022`) and `BLOCKED` (detail is `metered`,
+  `low_disk` or `low_battery`). Any other state or detail is a 400, so an agent cannot put free text on a
+  screen. The agent's Rust mirror of `UpdateDownloadInput` and these words is hand-kept, like the other
+  agent DTOs (`.claude/rules/hand-mirrored-dtos.md`). Windows only; the other two agents never send it.
+- **Additive.** An older agent never sends the report and a host that has not reported has no rows, so nothing
+  reads an absence as a problem. Nothing in the admin UI shows these rows yet.
+
 ## The device report and log collection: one device, what happened and why
 
 Opened from a device in Autonomy > Device health (`/autonomy/device/:hostId`), behind `[RequireAdminSession]` at
@@ -1600,10 +1619,10 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 ## A host that needs a restart
 
 `Host.RestartRequiredSinceUtc` and `RestartRequiredBecause` record that a host has installed updates
-that are not all in effect until it restarts. Only the Linux agent reports it today
+that are not all in effect until it restarts. The Linux and Windows agents report it
 (`CreateHostCommand.RestartRequired` / `RestartBecause`, on every check-in, and the same two fields on
 `ReportOperatingSystemPatchedCommand`). `Host.RecordRestartState` is the one place the rules live:
-**null means "not reported" and changes nothing**, so macOS, Windows and an older Linux agent never clear a
+**null means "not reported" and changes nothing**, so macOS and an older Linux or Windows agent never clear a
 restart a host reported; an explicit true starts the clock once and keeps the first time (so "since" is
 when it was first needed, not the last check-in); an explicit false clears both, which is how the server
 learns somebody restarted the host. `RestartRequiredBecause` is cut to 500 characters, the column width,
