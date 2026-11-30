@@ -436,7 +436,7 @@ exit 0
 /// drains its queue, this install included, before it stops. A cumulative update can take most of an
 /// hour, so 60 minutes per install, twice around [`RESTORE_HEALTH`]'s 45-minute budget, plus 15 for the
 /// check-in or queue request the install may wait behind: 60 + 45 + 60 + 15 = 180 minutes. Computed
-/// from the DISM budget, so the two move together. [`RESTART_SERVICES`]' 5 minutes fits inside it.
+/// from the DISM budget, so the two move together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
 pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration =
     std::time::Duration::from_secs(60 * 60 + RESTORE_HEALTH.budget.as_secs() + 60 * 60 + 15 * 60);
 
@@ -459,6 +459,37 @@ exit 0
     budget: std::time::Duration::from_secs(5 * 60),
 };
 
+/// Empties Windows Update's download cache, `SoftwareDistribution\Download`, for a download that failed on a missing
+/// or corrupt cached file: Windows fetches each update again on the next install. Only that folder: the rest of
+/// SoftwareDistribution (DataStore holds the update history), catroot2 and the registry are left alone, which a test
+/// holds. Shane allowed this one exception to "never reset SoftwareDistribution" on 1 Dec 2026, after a
+/// fleet PC's Defender platform update failed to download with 0x80070002. BITS and Windows Update are
+/// stopped first so nothing holds a file open, and started again whatever happened, so a failed delete never
+/// leaves them stopped.
+const CLEAR_DOWNLOAD_CACHE: Repair = Repair {
+    attempt: "clear Windows Update's download cache",
+    done: "cleared Windows Update's download cache",
+    script: r#"
+$download = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
+$failed = $null
+try {
+    Stop-Service -Name wuauserv, bits -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $download) {
+        Get-ChildItem -LiteralPath $download -Force -ErrorAction Stop | Remove-Item -Recurse -Force -ErrorAction Stop
+    }
+} catch {
+    $failed = $_.Exception.Message
+}
+Start-Service -Name bits, wuauserv -ErrorAction SilentlyContinue
+if ($failed) {
+    Write-Output $failed
+    exit 1
+}
+exit 0
+"#,
+    budget: std::time::Duration::from_secs(5 * 60),
+};
+
 /// The codes that send a failure to [`RESTORE_HEALTH`]: the markers `OperatingSystemUpdateFailure.cs`
 /// (src/Kintsugi.Application/PatchFailures/) explains as "Windows' update files are damaged", lower
 /// case as there, plus 0x800f0922 (CBS_E_INSTALLERS_FAILED, servicing failing part-way), which the
@@ -470,9 +501,14 @@ const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f"
 /// what Windows Update's COM client reports when the service behind it died mid-call.
 const SERVICE_DIED_CODES: [&str; 2] = ["0x800706be", "0x800706ba"];
 
+/// The codes that send a failure to [`CLEAR_DOWNLOAD_CACHE`]: a cached file missing (ERROR_FILE_NOT_FOUND,
+/// ERROR_PATH_NOT_FOUND) or unusable (WU_E_DM_NOTDOWNLOADED, WU_E_UH_NEEDANOTHERDOWNLOAD, and CRYPT_E_NOT_FOUND when
+/// a downloaded file's signature cannot be found).
+const DOWNLOAD_CACHE_CODES: [&str; 5] = ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"];
+
 /// Which repair a failed install's text calls for, if any. The install script prints codes upper case
 /// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged store wins when
-/// both appear, since restarting a service does nothing for it.
+/// another code appears too, since nothing else repairs it, and a dead service wins over the download cache.
 fn repair_for(failure: &str) -> Option<&'static Repair> {
     let failure = failure.to_ascii_lowercase();
     let names = |codes: &[&str]| codes.iter().any(|code| failure.contains(code));
@@ -480,6 +516,8 @@ fn repair_for(failure: &str) -> Option<&'static Repair> {
         Some(&RESTORE_HEALTH)
     } else if names(&SERVICE_DIED_CODES) {
         Some(&RESTART_SERVICES)
+    } else if names(&DOWNLOAD_CACHE_CODES) {
+        Some(&CLEAR_DOWNLOAD_CACHE)
     } else {
         None
     }
@@ -830,6 +868,19 @@ mod tests {
         assert_eq!(repair_for(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))), Some(&RESTORE_HEALTH));
     }
 
+    /// A fleet PC's failure on 29 Nov 2026, as the service reported it.
+    #[test]
+    fn a_download_that_lost_its_cached_file_clears_the_download_cache() {
+        let failure = "the Windows Update install exited with exit code: 1: download result code 4, 0x80070002: Update for Windows Security platform - KB5007651 (Version 10.0.29680.1000) - Current Channel (Broad)\r\ndownload failed with result code 4";
+
+        assert_eq!(repair_for(failure), Some(&CLEAR_DOWNLOAD_CACHE));
+        for code in DOWNLOAD_CACHE_CODES {
+            assert_eq!(repair_for(&format!("download result code 4, {}: Update", code.to_ascii_uppercase())), Some(&CLEAR_DOWNLOAD_CACHE), "{code}");
+        }
+        assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800F081F: B")), Some(&RESTORE_HEALTH));
+        assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800706BE: B")), Some(&RESTART_SERVICES));
+    }
+
     #[test]
     fn a_failure_no_repair_fixes_is_left_alone() {
         assert_eq!(repair_for("install result code 4, 0x80070070: Cumulative Update"), None, "disk space");
@@ -839,7 +890,8 @@ mod tests {
     }
 
     /// Resetting SoftwareDistribution or catroot2, or editing the registry, is what the usual
-    /// "reset Windows Update" scripts do and what this agent never does unattended.
+    /// "reset Windows Update" scripts do and what this agent never does unattended. The one exception,
+    /// [`CLEAR_DOWNLOAD_CACHE`], is held to its own folder below.
     #[test]
     fn a_repair_only_runs_dism_or_restarts_services() {
         for repair in [&RESTORE_HEALTH, &RESTART_SERVICES] {
@@ -849,6 +901,15 @@ mod tests {
             }
         }
         assert!(RESTORE_HEALTH.script.contains("'/Online', '/Cleanup-Image', '/RestoreHealth'"));
+
+        let clear = CLEAR_DOWNLOAD_CACHE.script.to_ascii_lowercase();
+        for forbidden in ["catroot", "datastore", "rename-item", "hklm", "registry", "reg.exe", "-itemproperty"] {
+            assert!(!clear.contains(forbidden), "the download cache repair mentions {forbidden}");
+        }
+        assert_eq!(clear.matches("softwaredistribution").count(), 1, "one path, and it is the download folder");
+        assert!(clear.contains(r"join-path $env:systemroot 'softwaredistribution\download'"));
+        assert_eq!(clear.matches("remove-item").count(), 1);
+        assert!(clear.contains("get-childitem -literalpath $download") && clear.contains("test-path -literalpath $download"));
         assert!(!RESTORE_HEALTH.script.contains("-NoNewWindow") && !RESTORE_HEALTH.script.contains("-Redirect"), "DISM would hold the output pipe past the deadline");
     }
 
