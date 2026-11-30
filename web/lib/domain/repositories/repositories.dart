@@ -638,3 +638,9 @@ abstract interface class PatchingPolicySettingsRepository {
 
   Future<PatchingPolicySettings> update(PatchingPolicySettings settings);
 }
+
+abstract interface class RestartPolicySettingsRepository {
+  Future<RestartPolicySettings> read();
+
+  Future<RestartPolicySettings> update(RestartPolicySettings settings);
+}

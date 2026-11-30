@@ -125,6 +125,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<AuthenticationSettingsRepository>(AuthenticationSettingsRepositoryImpl(api))
     ..registerSingleton<GitHubSettingsRepository>(GitHubSettingsRepositoryImpl(api, locator<PageNavigator>()))
     ..registerSingleton<PatchingPolicySettingsRepository>(PatchingPolicySettingsRepositoryImpl(api))
+    ..registerSingleton<RestartPolicySettingsRepository>(RestartPolicySettingsRepositoryImpl(api))
     ..registerSingleton<VantaSettingsRepository>(VantaSettingsRepositoryImpl(api))
     ..registerSingleton<DeviceInvestigationSettingsRepository>(DeviceInvestigationSettingsRepositoryImpl(api))
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
@@ -156,6 +157,7 @@ void _registerUseCases() {
   final administrators = locator<AdministratorsRepository>();
   final gitHub = locator<GitHubSettingsRepository>();
   final policy = locator<PatchingPolicySettingsRepository>();
+  final restartPolicy = locator<RestartPolicySettingsRepository>();
   final vanta = locator<VantaSettingsRepository>();
   final deviceInvestigation = locator<DeviceInvestigationSettingsRepository>();
   final signatureSource = locator<OutlookSignatureSourceRepository>();
@@ -262,6 +264,8 @@ void _registerUseCases() {
     ..registerSingleton(DisconnectGitHubApp(gitHub))
     ..registerSingleton(GetPatchingPolicySettings(policy))
     ..registerSingleton(UpdatePatchingPolicySettings(policy))
+    ..registerSingleton(GetRestartPolicySettings(restartPolicy))
+    ..registerSingleton(UpdateRestartPolicySettings(restartPolicy))
     ..registerSingleton(GetVantaSettings(vanta))
     ..registerSingleton(UpdateVantaSettings(vanta))
     ..registerSingleton(GetVantaSyncStatus(vanta))

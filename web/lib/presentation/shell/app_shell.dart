@@ -334,6 +334,11 @@ class _Sidebar extends StatelessWidget {
                       path: Routes.settingsPatchingPolicy,
                       selected: location == Routes.settingsPatchingPolicy,
                     ),
+                    _SubNavLink(
+                      label: 'Restart Policy',
+                      path: Routes.settingsRestartPolicy,
+                      selected: location == Routes.settingsRestartPolicy,
+                    ),
                     // Alphabetical by label, and Vulnerabilities lands last. This subnav is a
                     // lookup rather than a workflow, so there is no other order a reader could
                     // predict.

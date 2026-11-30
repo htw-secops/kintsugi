@@ -523,3 +523,24 @@ enum SoftwareScriptState {
         SoftwareScriptState.missing => 'check-failed',
       };
 }
+
+/// Mirrors `RestartTreatment`: what a department's hosts get from the restart policy instead of the standard one. Crosses
+/// the wire as its **name** (`JsonStringEnumConverter`), in both directions, so [wireName] is what is sent and what the
+/// mapper matches.
+enum RestartTreatment {
+  /// Restarted like everyone else, but told early and exactly when.
+  advanceNotice,
+
+  /// No prompts and no restarts.
+  exempt;
+
+  String get wireName => switch (this) {
+        RestartTreatment.advanceNotice => 'AdvanceNotice',
+        RestartTreatment.exempt => 'Exempt',
+      };
+
+  String get label => switch (this) {
+        RestartTreatment.advanceNotice => 'Told the exact restart time in advance',
+        RestartTreatment.exempt => 'Never restarted by Kintsugi',
+      };
+}
