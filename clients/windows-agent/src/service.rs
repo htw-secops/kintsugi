@@ -20,6 +20,7 @@ use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::update_download;
 use crate::update_state;
 use crate::upgrade;
 use crate::{checkin_schedule, GET_ATTEMPTS, GET_ATTEMPT_TIMEOUT, GET_RETRY_DELAY, MAX_ATTEMPTS, INITIAL_BACKOFF};
@@ -410,6 +411,13 @@ impl Agent {
         Ok(())
     }
 
+    /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The
+    /// download goes ahead without an identity (it needs no server); the report needs one. See `update_download`.
+    pub fn predownload_windows_updates(&self) {
+        let report_to = self.identity.is_some().then(|| (&self.client, &self.config, self.serial_number.as_str()));
+        update_download::run(report_to);
+    }
+
     /// The hourly check-in's silent pass: patches every pending application nobody has open, with
     /// nothing shown in any session, and leaves everything else for the tray's next due cycle and
     /// its prompt. Run by `run_loop` after each scheduled check-in — whether or not anybody is
@@ -582,6 +590,12 @@ impl Agent {
         // Reports either outcome to the server itself.
         let outcome = match RequestHandler::install_os_updates(self) {
             Ok(outcome) => outcome,
+            // One update failed and another installed and asked for a restart: the failure is already reported, and
+            // the restart is still due.
+            Err(err) if os_update::failure_needs_restart(&err) => {
+                logging::error(&format!("some Windows updates failed for a forced run, and one that installed needs a restart: {err:#}"));
+                os_update::InstallOutcome { reboot_required: true }
+            }
             Err(err) => {
                 logging::error(&format!("could not install Windows updates for a forced run: {err:#}"));
                 return;
@@ -997,6 +1011,12 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
             // Whether or not the check-in succeeded, as on Linux: the pass fetches its own work
             // list, and a server that cannot be reached simply leaves it nothing to do.
             if !agent.was_removed() {
+                // Before the silent pass, so what it fetches can be installed in the same hour. Download
+                // only, bounded to ten minutes, and skipped while a self-update waits for this service
+                // to restart, like the pass. See `update_download`.
+                if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+                    agent.predownload_windows_updates();
+                }
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
             }
 
