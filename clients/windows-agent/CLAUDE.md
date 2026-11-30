@@ -420,8 +420,19 @@ five minutes (`Saved::warned_since`) and not to an instant restart; an order is 
 Windows counts down; and the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
 host whose tray is not running gets the same reminder and warnings as a plain `msg.exe * /TIME:300` message from System32
 (Pro, Enterprise and Education only, no buttons; a toast would need the person's own session), at most one every five
-minutes. Still to do: the server's policy values (exclusion by Department and Location, the switches, the numbers) and
-the report to the server.
+minutes.
+
+**The numbers and the department's treatment come from the server** (`restart_config.rs`). Each check-in answer carries this
+host's resolved policy (`restartPolicy`, the server's `HostRestartPolicyDto`; the department is applied there and never
+sent), which the service saves in `restart-policy-config.json`; the minute-by-minute watch and the prompt answers read that
+file, so they need no network, and a server that sends none (an older one) leaves the agreed defaults. Every value is held
+to the server's own limits one by one and falls back alone, so an unreadable quiet-hours window cannot stop the rest of
+the policy applying. Three treatments: **standard**; **exempt** (no prompts, no restarts); and **advance-notice** for
+departments such as developers and IT, whose long-running work a surprise restart can undo: every reminder names the exact
+time of the restart in the device's own clock ("Fri 5 Dec at 02:00", the deadline and then the countdown), one **heads-up**
+goes out `advanceNoticeHours` before the deadline whether or not the reminders are snoozed, the department may have a
+deadline of its own, and **it is never restarted silently before that time**, so the announced time is the time. The
+warning, the countdown and the forced restart at the deadline are as for everyone. Still to do: the report to the server.
 
 ## Patch now with nobody logged on
 
@@ -696,3 +707,10 @@ server checks against its copies, never an identity it takes on trust; absent, i
 the guard, judging against a fake profile) runs anywhere the agent builds. `outlook_signature::tests::real_windows`
 impersonates the test process's own user and round-trips the person's folder, hive and the guard; it is
 `cfg(windows)` and runs on CI's Windows runner (skip it under Wine).
+
+**A finished restart cycle is reported to the server** (`restart_watch::report_to_server`, called from the check-in beside the
+health report). When a cycle ends, `Saved::last_report` is kept and `report_sent` set false; the next check-in posts it to
+`POST /api/restart-reports` (required at, deadline, how it ended by the server's `RestartMethod` name, snoozes, extension
+and call grace, the times as RFC 3339 UTC) and sets `report_sent` once the server took it. A failed send is tried again at
+the next check-in, and the server keeps one report per cycle, so a repeat is harmless. A cycle with no recorded ending is
+dropped. Best-effort: it never fails the check-in. The server stores it as history and nothing acts on it.

@@ -51,7 +51,7 @@ use std::sync::Mutex;
 use crate::queue::{self, RestartDecision};
 use crate::restart_policy::{Action, Decision, Inputs, Method, RestartPolicy, RestartReport, RestartState, Surface, UserEnd};
 use crate::restart_prompt::{self, Command, PromptView, Reply};
-use crate::{config, logging, os_update, presence};
+use crate::{config, logging, os_update, presence, restart_config};
 
 /// Whether the policy may restart this host itself: only where an administrator has created
 /// `restart-enforcement-enabled` in the state directory. Off everywhere else, so nothing restarts by surprise.
@@ -150,6 +150,10 @@ pub struct Saved {
     pub last_logged: Option<String>,
     #[serde(default)]
     pub last_report: Option<RestartReport>,
+    /// Whether `last_report` has reached the server. Set false when a cycle ends, true once the server took it, so a
+    /// failed send is tried again at the next check-in.
+    #[serde(default)]
+    pub report_sent: bool,
     /// The screen the tray should show, left by the last tick that wanted one, and when it stops being current.
     #[serde(default)]
     pub view: Option<PromptView>,
@@ -193,6 +197,88 @@ impl Saved {
     fn save(&self, path: &std::path::Path) {
         if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(path, text).map_err(Into::into)) {
             logging::warn(&format!("could not save the restart policy state: {err:#}"));
+        }
+    }
+}
+
+/// What the server is told about a finished cycle, as `Kintsugi.Application/RestartPolicy/Commands/ReportRestart` reads it.
+/// `method` goes by the variant's name ("Quiet", "User", "Shutdown", "Forced"), which is the server's `RestartMethod`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportRestartRequest<'a> {
+    serial_number: &'a str,
+    required_at_utc: String,
+    deadline_at_utc: String,
+    method: Method,
+    snoozes_used: u32,
+    extension_used: bool,
+    call_grace_used: bool,
+}
+
+fn rfc3339(epoch: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(epoch).ok()?.format(&time::format_description::well_known::Rfc3339).ok()
+}
+
+fn request<'a>(serial_number: &'a str, report: &RestartReport) -> Option<ReportRestartRequest<'a>> {
+    Some(ReportRestartRequest {
+        serial_number,
+        required_at_utc: rfc3339(report.required_at)?,
+        deadline_at_utc: rfc3339(report.deadline_at)?,
+        // A cycle with no way of ending recorded has nothing to report.
+        method: report.method?,
+        snoozes_used: report.snoozes_used,
+        extension_used: report.extension_used,
+        call_grace_used: report.call_grace_used,
+    })
+}
+
+/// Hands a finished cycle's report to `send` once, and remembers that it went. A failed send leaves it to be tried again.
+/// Pure apart from `send`, so every case is tested.
+fn report_if_pending(saved: &mut Saved, serial_number: &str, send: impl FnOnce(&ReportRestartRequest) -> anyhow::Result<()>) -> bool {
+    if saved.report_sent {
+        return false;
+    }
+    let Some(report) = saved.last_report.as_ref() else { return false };
+    let Some(body) = request(serial_number, report) else {
+        saved.report_sent = true;
+        return false;
+    };
+    match send(&body) {
+        Ok(()) => {
+            saved.report_sent = true;
+            true
+        }
+        Err(err) => {
+            logging::warn(&format!("could not report the restart: {err:#}"));
+            false
+        }
+    }
+}
+
+/// Tells the server how the last restart cycle ended, if it has not been told. Best-effort, like the health report: a
+/// failure is logged and never fails the check-in it rides on. The server keeps one report per cycle, so a repeat is harmless.
+pub fn report_to_server(client: &reqwest::blocking::Client, config: &config::Config, serial_number: &str) {
+    let path = config::restart_policy_state_path();
+    let mut saved = Saved::load(&path);
+    let was_sent = saved.report_sent;
+    let sent = report_if_pending(&mut saved, serial_number, |body| {
+        let response = client.post(config.restart_reports_url()).json(body).send()?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            anyhow::bail!("the server rejected it (HTTP {})", response.status())
+        }
+    });
+    if sent {
+        logging::info("reported the finished restart to the server");
+    }
+    if saved.report_sent != was_sent {
+        // Only the flag changed. Reload so a tick's changes since the load are not overwritten, and set it only if it is
+        // still the same cycle's report.
+        let mut latest = Saved::load(&path);
+        if latest.last_report == saved.last_report {
+            latest.report_sent = true;
+            latest.save(&path);
         }
     }
 }
@@ -263,6 +349,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
                 let report = policy.report(state);
                 log.push(format!("{tag}: the restart is done ({:?})", report.method));
                 saved.last_report = Some(report);
+                saved.report_sent = false;
                 saved.state = None;
                 saved.clear_ticks = 0;
                 saved.last_logged = None;
@@ -357,7 +444,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
     let key = describe(&shown, snapshot.enforce);
     let changed = saved.last_logged.as_deref() != Some(key.as_str());
     let worth_logging = match shown.action {
-        Action::Notify => true,
+        Action::Notify | Action::HeadsUp => true,
         Action::Nothing => saved.last_logged.is_none(),
         _ => changed,
     };
@@ -379,6 +466,10 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
 /// What a plain Windows message says for a host whose tray is not running. The warnings are the same ones, in words.
 fn notice_text(view: &PromptView, now: i64) -> String {
     match view {
+        PromptView::Notify { restart_at: Some(restart_at), .. } => format!(
+            "Security updates are installed on this computer, and it will restart on {} to finish them. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
+            restart_prompt::format_local(*restart_at)
+        ),
         PromptView::Notify { .. } => {
             "Security updates are installed on this computer and need a restart. Please save your work and restart it when you can.".to_string()
         }
@@ -551,7 +642,7 @@ pub fn answer(body: &str) -> String {
 
     let path = config::restart_policy_state_path();
     let mut saved = Saved::load(&path);
-    let reply = answer_with(&RestartPolicy::default(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
+    let reply = answer_with(&restart_config::current_policy(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
     saved.save(&path);
     serde_json::to_string(&reply).unwrap_or_else(|_| nothing())
 }
@@ -562,6 +653,7 @@ fn describe(decision: &Decision, enforce: bool) -> String {
         (Action::RestartQuietly, false) => "would restart quietly now".to_string(),
         (Action::RestartQuietly, true) => "restarting quietly now".to_string(),
         (Action::Notify, _) => "would show the restart prompt".to_string(),
+        (Action::HeadsUp, _) => "would show the restart heads-up with the time".to_string(),
         (Action::FinalWarning { restart_at }, _) => format!("would show the final warning, restart at {restart_at}"),
         (Action::Countdown { restart_at }, _) => format!("would show the countdown, restart at {restart_at}"),
         (Action::ForceRestart, false) => "would force the restart now".to_string(),
@@ -717,7 +809,7 @@ pub fn tick() {
     let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = config::restart_policy_state_path();
     let mut saved = Saved::load(&path);
-    for line in advance(&RestartPolicy::default(), &mut saved, &snapshot) {
+    for line in advance(&restart_config::current_policy(), &mut saved, &snapshot) {
         logging::info(&line);
     }
     if let Some(text) = saved.pending_notice.take() {
@@ -1262,5 +1354,84 @@ mod tests {
 
         assert!(program.ends_with("System32/msg.exe") || program.ends_with(r"System32\msg.exe"), "{program:?}");
         assert_eq!(args, vec!["2".to_string(), "/TIME:300".to_string(), "Save \"your\" work; & shutdown /s".to_string()]);
+    }
+
+    #[test]
+    fn an_advance_notice_host_is_told_the_time_by_a_heads_up_and_is_not_restarted_quietly_even_when_enforcing() {
+        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_days: 7, ..policy() };
+        let due = START + 7 * DAY;
+        let mut saved = Saved::default();
+
+        advance(&notice, &mut saved, &snap_on(START, NIGHT, true, false, true, true));
+        assert_eq!(saved.pending_order, None, "idle at night, enforcing, and still not restarted early");
+        assert!(matches!(saved.view, Some(PromptView::Notify { restart_at: Some(at), heads_up: false, .. }) if at == due + 300), "{:?}", saved.view);
+
+        let log = advance(&notice, &mut saved, &snap_on(due - 24 * 3600, DAYTIME, false, false, true, true));
+        assert!(log.iter().any(|l| l.contains("heads-up")), "{log:?}");
+        assert!(matches!(saved.view, Some(PromptView::Notify { heads_up: true, .. })));
+        assert_eq!(saved.view_delivered_at, None, "undelivered: the tray will collect it");
+    }
+
+    #[test]
+    fn an_exempt_host_never_has_a_prompt_or_a_restart_ordered() {
+        let exempt = RestartPolicy { treatment: crate::restart_policy::Treatment::Exempt, ..policy() };
+        let due = START + 3 * DAY;
+        let mut saved = Saved::default();
+
+        for now in [START, due - 600, due + 400] {
+            advance(&exempt, &mut saved, &snap_on(now, NIGHT, true, false, true, false));
+            assert_eq!((saved.pending_order.clone(), saved.pending_notice.clone(), saved.view.clone()), (None, None, None));
+        }
+    }
+
+    #[test]
+    fn the_notice_for_a_host_with_no_tray_names_the_time_when_it_is_told_one() {
+        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false }, START);
+        assert!(notice.contains("will restart on") && notice.contains("plan around that time"), "{notice}");
+        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false }, START).contains("need a restart"));
+    }
+
+    fn finished(method: Option<Method>) -> Saved {
+        let report = RestartReport { required_at: START, deadline_at: START + 3 * DAY, method, snoozes_used: 2, extension_used: true, call_grace_used: false };
+        Saved { last_report: Some(report), ..Saved::default() }
+    }
+
+    #[test]
+    fn a_finished_cycle_is_reported_once_with_the_servers_names() {
+        let mut saved = finished(Some(Method::Forced));
+        let mut body = None;
+
+        assert!(report_if_pending(&mut saved, "S1", |b| {
+            body = Some(serde_json::to_value(b).unwrap());
+            Ok(())
+        }));
+        assert!(saved.report_sent);
+        assert_eq!(
+            body.unwrap(),
+            serde_json::json!({
+                "serialNumber": "S1", "requiredAtUtc": "2027-01-15T08:00:00Z", "deadlineAtUtc": "2027-01-18T08:00:00Z",
+                "method": "Forced", "snoozesUsed": 2, "extensionUsed": true, "callGraceUsed": false
+            })
+        );
+        // Not again.
+        assert!(!report_if_pending(&mut saved, "S1", |_| panic!("sent twice")));
+    }
+
+    #[test]
+    fn a_failed_send_is_tried_again() {
+        let mut saved = finished(Some(Method::User));
+
+        assert!(!report_if_pending(&mut saved, "S1", |_| anyhow::bail!("offline")));
+        assert!(!saved.report_sent);
+        assert!(report_if_pending(&mut saved, "S1", |_| Ok(())));
+    }
+
+    #[test]
+    fn nothing_finished_and_a_cycle_with_no_ending_send_nothing() {
+        assert!(!report_if_pending(&mut Saved::default(), "S1", |_| panic!("sent")));
+
+        let mut saved = finished(None);
+        assert!(!report_if_pending(&mut saved, "S1", |_| panic!("sent")));
+        assert!(saved.report_sent, "it is not kept for ever");
     }
 }

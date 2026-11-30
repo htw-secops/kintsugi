@@ -189,6 +189,12 @@ impl Config {
         format!("{}/api/host-health-events", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// A finished restart cycle, told to the server — see `restart_watch::report_to_server` and
+    /// Kintsugi.WebApi/Controllers/RestartReportsController.cs.
+    pub fn restart_reports_url(&self) -> String {
+        format!("{}/api/restart-reports", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// An administrator's request for this PC's event log, claimed by the GET — see
     /// `log_collection::collect_and_upload_if_requested`.
     pub fn log_collection_requests_url(&self) -> String {
@@ -329,6 +335,12 @@ pub fn silent_os_attempts_path() -> PathBuf {
 /// the last report, written by the service only — see `restart_watch`.
 pub fn restart_policy_state_path() -> PathBuf {
     program_data_root().join("restart-policy.json")
+}
+
+/// The restart policy the server last sent this host in a check-in answer, kept so the minute-by-minute watch needs no
+/// network (`restart_config`). Written by the service only.
+pub fn restart_policy_config_path() -> PathBuf {
+    program_data_root().join("restart-policy-config.json")
 }
 
 /// Its presence switches the restart prompts on for this host (`restart_watch::prompts_enabled`). Not written by the agent:

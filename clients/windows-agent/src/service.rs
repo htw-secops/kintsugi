@@ -199,6 +199,10 @@ struct RegisterHostResponse {
     /// it. See `self_removal::run`.
     #[serde(default)]
     removal_requested: bool,
+    /// This host's restart policy, resolved by the server from its department (`CreateHostResult.RestartPolicy`). Absent from a
+    /// server that predates it, which leaves the agreed defaults. See `restart_config`.
+    #[serde(default)]
+    restart_policy: Option<crate::restart_config::ServerRestartPolicy>,
 }
 
 #[derive(Debug, Serialize)]
@@ -351,6 +355,10 @@ impl Agent {
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
 
+        if let Some(policy) = &host_response.restart_policy {
+            crate::restart_config::store(policy);
+        }
+
         if host_response.removal_requested {
             logging::info("the server has marked this host for removal — uninstalling instead of continuing this check-in");
             self_removal::run(&self.client, &self.config, &self.serial_number);
@@ -371,6 +379,9 @@ impl Agent {
         // What this PC's own event log says about it shutting down by itself or logging hardware errors.
         // Best-effort and read-only: it never fails the check-in.
         health::report_new_events(&self.client, &self.config, &self.serial_number);
+
+        // How the last restart cycle ended, if the server has not been told. Best-effort, like the line above.
+        restart_watch::report_to_server(&self.client, &self.config, &self.serial_number);
 
         // An administrator's request for this PC's event log, if one is waiting. Best-effort and
         // read-only: it never fails the check-in, and with nothing pending it is one cheap GET.
