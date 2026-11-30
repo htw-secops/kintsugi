@@ -341,16 +341,67 @@ pub(crate) const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish"
 /// updaters queue file replacements there all the time, so it is non-empty on most machines most
 /// of the day, and the dialog states a pending restart as a fact.
 pub fn reboot_pending() -> bool {
+    let (servicing, windows_update) = reboot_pending_keys();
+    // Windows setup run with /noreboot sets neither key, so the repair install says so itself.
+    servicing == Some(true) || windows_update == Some(true) || crate::repair_install::awaiting_restart()
+}
+
+/// `(Component Based Servicing, Windows Update)`: whether each of the two keys [`reboot_pending`] reads exists,
+/// kept apart so the reason sent to the server can say which. `None` is a key that could not be read for any
+/// reason but "it is not there" (access denied, an I/O error): unknown, not "no restart".
+fn reboot_pending_keys() -> (Option<bool>, Option<bool>) {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     use winreg::RegKey;
 
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let key_exists = |path: &str| hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY).is_ok();
+    let key_exists = |path: &str| match hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) {
+        Ok(_) => Some(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    };
 
-    key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
-        || key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
-        // Windows setup run with /noreboot sets neither, so the repair install says so itself.
-        || crate::repair_install::awaiting_restart()
+    (
+        key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"),
+        key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"),
+    )
+}
+
+/// Whether this host needs a restart, and why: what the server shows beside "Restart Needed"
+/// (`Host.RestartRequired*`). `required` is `None` when the registry could not be read and nothing else
+/// says yes: the report then leaves the field out, and the server keeps what it knew, where a `false`
+/// would have cleared a real pending restart.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RestartState {
+    pub required: Option<bool>,
+    pub because: Option<String>,
+}
+
+/// `install_said_so` is the install's own answer (`InstallOutcome::reboot_required`), passed only right
+/// after an install, when Windows has said so but may not have written its registry keys yet. The first
+/// reason that applies wins; they all mean the same thing to the person reading it.
+pub fn restart_state(install_said_so: bool) -> RestartState {
+    let (servicing, windows_update) = reboot_pending_keys();
+    let state = restart_state_from(install_said_so, servicing, windows_update);
+    // A staged repair install sets neither key (see `reboot_pending`); it is the reason only when nothing else is.
+    if state.required != Some(true) && crate::repair_install::awaiting_restart() {
+        return RestartState { required: Some(true), because: Some("an in-place repair install of Windows is waiting for a restart".to_string()) };
+    }
+    state
+}
+
+fn restart_state_from(install_said_so: bool, servicing: Option<bool>, windows_update: Option<bool>) -> RestartState {
+    let yes = |because: &str| RestartState { required: Some(true), because: Some(because.to_string()) };
+    if install_said_so {
+        yes("Windows updates were installed")
+    } else if windows_update == Some(true) {
+        yes("Windows Update is waiting for a restart")
+    } else if servicing == Some(true) {
+        yes("Windows servicing is waiting for a restart")
+    } else if servicing == Some(false) && windows_update == Some(false) {
+        RestartState { required: Some(false), because: None }
+    } else {
+        RestartState { required: None, because: None }
+    }
 }
 
 /// What the install did, beyond "it worked".
@@ -612,6 +663,13 @@ pub fn failure_needs_restart(error: &anyhow::Error) -> bool {
 #[serde(rename_all = "camelCase")]
 struct ReportOsPatchResultRequest<'a> {
     serial_number: &'a str,
+    /// Mirrors `ReportOperatingSystemPatchedCommand.RestartRequired` / `RestartBecause`. A plain `false`
+    /// is what clears a restart the server was told about before, so it is sent only when both registry
+    /// keys were read and absent; unreadable is left out and the server changes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_because: Option<&'a str>,
 }
 
 /// Tells the server this host's pending Windows updates were just successfully installed, so its
@@ -619,8 +677,13 @@ struct ReportOsPatchResultRequest<'a> {
 /// check-in to re-derive them from a fresh search. Best-effort, the same as
 /// `upgrade::report_patch_result`: the update already succeeded locally by the time this is called,
 /// so a failure here is only logged, never treated as undoing the install.
-pub fn report_patched(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
-    let request = ReportOsPatchResultRequest { serial_number };
+///
+/// Also says whether the host now needs a restart (`restartRequired`), from the install's own answer and
+/// the registry: until it restarts the updates are not all in effect, so "installed" must not be read as
+/// "patched". The agent only reports it; nothing here restarts the host.
+pub fn report_patched(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, install_said_restart: bool) {
+    let state = restart_state(install_said_restart);
+    let request = ReportOsPatchResultRequest { serial_number, restart_required: state.required, restart_because: state.because.as_deref() };
 
     match client.post(config.os_patch_result_url()).json(&request).send() {
         Ok(response) if response.status().is_success() => {
@@ -942,6 +1005,45 @@ mod tests {
     #[test]
     fn a_failed_install_is_filed_under_the_name_the_server_closes_on_success() {
         assert_eq!(OS_FAILURE_APPLICATION_NAME, "Windows");
+    }
+
+    /// Which reason the server is shown: the install's own answer first (the registry keys may not be written
+    /// yet), then Windows Update's key, then servicing's; none at all is `None`, which is what sends `false`.
+    #[test]
+    fn the_restart_state_names_the_first_thing_that_needs_one_and_is_false_only_when_both_keys_read_absent() {
+        let state = |said, servicing, update| restart_state_from(said, servicing, update);
+        let yes = |why: &str| RestartState { required: Some(true), because: Some(why.to_string()) };
+        let no = RestartState { required: Some(false), because: None };
+        let unknown = RestartState { required: None, because: None };
+        let (t, f, u) = (Some(true), Some(false), None);
+
+        assert_eq!(state(false, f, f), no);
+        assert_eq!(state(true, f, f), yes("Windows updates were installed"));
+        assert_eq!(state(true, t, t), yes("Windows updates were installed"));
+        assert_eq!(state(false, f, t), yes("Windows Update is waiting for a restart"));
+        assert_eq!(state(false, t, f), yes("Windows servicing is waiting for a restart"));
+        assert_eq!(state(false, t, t), yes("Windows Update is waiting for a restart"));
+        // A key that cannot be read is not "no restart": nothing is said, so the server keeps what it knew.
+        assert_eq!(state(false, u, u), unknown);
+        assert_eq!(state(false, f, u), unknown);
+        assert_eq!(state(false, u, f), unknown);
+        // A yes stands even when the other key could not be read.
+        assert_eq!(state(false, u, t), yes("Windows Update is waiting for a restart"));
+        assert_eq!(state(true, u, u), yes("Windows updates were installed"));
+    }
+
+    /// The JSON `ReportOperatingSystemPatchedCommand` reads: camelCase. `restartRequired: false` is what clears a
+    /// restart reported earlier, so it is present for a known answer and left out for an unknown one.
+    #[test]
+    fn the_patched_report_carries_the_restart_state_in_the_servers_field_names() {
+        let needed = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: Some(true), restart_because: Some("why") }).unwrap();
+        assert_eq!(needed, serde_json::json!({ "serialNumber": "S1", "restartRequired": true, "restartBecause": "why" }));
+
+        let done = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: Some(false), restart_because: None }).unwrap();
+        assert_eq!(done, serde_json::json!({ "serialNumber": "S1", "restartRequired": false }));
+
+        let unknown = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: None, restart_because: None }).unwrap();
+        assert_eq!(unknown, serde_json::json!({ "serialNumber": "S1" }));
     }
 
     #[test]
