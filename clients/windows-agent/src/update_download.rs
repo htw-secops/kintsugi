@@ -16,10 +16,12 @@
 //! `$isUpgrade` test in [`SCRIPT`] is where that decision goes when it does.
 
 use anyhow::{Context, Result};
+use serde::Serialize;
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
-use crate::os_update::{is_update_id, run_powershell_within, UPGRADES_CATEGORY_ID, UTF8_OUTPUT};
+use crate::config::Config;
+use crate::os_update::{is_update_id, run_powershell_within, truncate_to_char_boundary, UPGRADES_CATEGORY_ID, UTF8_OUTPUT};
 
 /// How long one pass may run. The service thread drains the queue and checks in nowhere meanwhile, so
 /// it is bounded like the silent install's 15 minutes; whatever is unfinished carries on next hour.
@@ -231,13 +233,92 @@ pub fn predownload() -> Result<Vec<UpdateDownload>> {
     Ok(parse_output(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// [`predownload`], with everything it learned logged and any failure swallowed: nothing here may stop
-/// a check-in or the pass after it.
-pub fn run_and_log() {
+/// Most updates one report carries. The server accepts 200 (`ReportUpdateDownloadsCommandValidator.MaxUpdates`);
+/// this stays below it, since a report over the line is a 400 that loses all of them. The list is already in
+/// the order it was dealt with, security first, so what is cut is the least important.
+const MAX_REPORTED_UPDATES: usize = 100;
+
+/// A title is cut to this many bytes, below the server's 512-character limit
+/// (`HostUpdateDownload.MaxTitleLength`): raise the server's first.
+const MAX_TITLE_BYTES: usize = 500;
+
+/// What the server reads for a failure whose code the script could not give: E_FAIL, "unspecified error".
+const UNKNOWN_ERROR_CODE: &str = "0x80004005";
+
+/// One entry of `POST /api/update-downloads`, mirroring `UpdateDownloadInput` on the server by hand.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct UpdateDownloadInput {
+    update_id: String,
+    title: String,
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportUpdateDownloadsRequest<'a> {
+    serial_number: &'a str,
+    updates: Vec<UpdateDownloadInput>,
+}
+
+/// `0x` and 1 to 16 hex digits, the only form the server accepts for a failure.
+fn is_error_code(code: &str) -> bool {
+    code.strip_prefix("0x").is_some_and(|hex| (1..=16).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The words the server's validator lists (`ReportUpdateDownloadsCommandValidator.WireNames`), with the
+/// detail each takes. `NOT_STARTED` is one of them and is never sent: the first pass starts the download.
+fn to_wire(update: &UpdateDownload) -> UpdateDownloadInput {
+    let (state, detail) = match &update.state {
+        DownloadState::Downloading => ("DOWNLOADING", None),
+        DownloadState::Ready => ("READY", None),
+        DownloadState::Failed(code) if is_error_code(code) => ("FAILED", Some(code.clone())),
+        DownloadState::Failed(_) => ("FAILED", Some(UNKNOWN_ERROR_CODE.to_string())),
+        DownloadState::Blocked(reason) => ("BLOCKED", Some(reason.as_str().to_string())),
+    };
+    // The server refuses an empty title, which would cost the whole report.
+    let title = truncate_to_char_boundary(update.title.trim(), MAX_TITLE_BYTES);
+    UpdateDownloadInput {
+        update_id: update.id.clone(),
+        title: if title.is_empty() { update.id.clone() } else { title },
+        state,
+        detail,
+    }
+}
+
+fn report_body<'a>(serial_number: &'a str, updates: &[UpdateDownload]) -> ReportUpdateDownloadsRequest<'a> {
+    ReportUpdateDownloadsRequest { serial_number, updates: updates.iter().take(MAX_REPORTED_UPDATES).map(to_wire).collect() }
+}
+
+/// Tells the server the whole current list, which is how it knows an update that is gone was installed. An
+/// empty list is sent too: it is how a host with nothing pending clears what it reported before.
+fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, updates: &[UpdateDownload]) -> Result<()> {
+    let response = client
+        .post(config.update_downloads_url())
+        .json(&report_body(serial_number, updates))
+        .send()
+        .context("the report could not be sent")?;
+    if !response.status().is_success() {
+        anyhow::bail!("the server rejected the report (HTTP {})", response.status());
+    }
+    Ok(())
+}
+
+/// [`predownload`], with everything it learned logged and, when `report_to` is given, sent to the server.
+/// Any failure is swallowed: nothing here may stop a check-in or the pass after it. A server from before
+/// the route existed answers 404, which is logged like any other refusal and costs one request an hour.
+pub fn run(report_to: Option<(&reqwest::blocking::Client, &Config, &str)>) {
     match predownload() {
         Ok(updates) => {
             for update in &updates {
                 crate::logging::info(&format!("update pre-download: {:?}: {}", update.state, update.title));
+            }
+            if let Some((client, config, serial_number)) = report_to {
+                if let Err(err) = report(client, config, serial_number, &updates) {
+                    crate::logging::warn(&format!("could not report the update downloads to the server: {err:#}"));
+                }
             }
         }
         Err(err) if crate::os_update::timed_out(&err) => {
@@ -344,5 +425,59 @@ mod tests {
         let updates = parse_output(&stdout);
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].title, "A | title");
+    }
+
+    fn update(state: DownloadState, title: &str) -> UpdateDownload {
+        UpdateDownload { id: ID.to_string(), title: title.to_string(), state }
+    }
+
+    /// The JSON the server's `ReportUpdateDownloadsCommand` reads: camelCase, the upper-case state words, and
+    /// a detail only where the server's validator wants one.
+    #[test]
+    fn the_report_is_the_shape_and_the_words_the_server_reads() {
+        let updates = [
+            update(DownloadState::Ready, "KB1"),
+            update(DownloadState::Downloading, "KB2"),
+            update(DownloadState::Failed("0x80240022".to_string()), "KB3"),
+            update(DownloadState::Blocked(Blocked::LowDisk), "KB4"),
+        ];
+
+        let json = serde_json::to_value(report_body("S1", &updates)).unwrap();
+
+        assert_eq!(json["serialNumber"], "S1");
+        let sent = json["updates"].as_array().unwrap();
+        assert_eq!(sent[0], serde_json::json!({ "updateId": ID, "title": "KB1", "state": "READY" }));
+        assert_eq!(sent[1]["state"], "DOWNLOADING");
+        assert_eq!(sent[2], serde_json::json!({ "updateId": ID, "title": "KB3", "state": "FAILED", "detail": "0x80240022" }));
+        assert_eq!(sent[3]["detail"], "low_disk");
+        assert!(sent[1].get("detail").is_none(), "no detail where the server wants none");
+    }
+
+    /// A failure whose code is not `0x` and hex would be a 400 for the whole report, so it is sent as E_FAIL.
+    #[test]
+    fn a_failure_without_a_usable_code_is_sent_as_unspecified_so_the_report_is_not_refused() {
+        for bad in ["", "not a code", "0x", "0xZZ", "0x123456789012345678"] {
+            assert_eq!(to_wire(&update(DownloadState::Failed(bad.to_string()), "KB")).detail.as_deref(), Some(UNKNOWN_ERROR_CODE), "{bad:?}");
+        }
+        assert!(is_error_code("0x80240022") && is_error_code("0x0"));
+    }
+
+    #[test]
+    fn titles_are_cut_and_never_empty_and_the_list_is_capped_in_order() {
+        assert_eq!(to_wire(&update(DownloadState::Ready, "   ")).title, ID, "an empty title is refused by the server");
+        assert_eq!(to_wire(&update(DownloadState::Ready, &"é".repeat(400))).title.len() <= MAX_TITLE_BYTES, true);
+
+        let many: Vec<UpdateDownload> = (0..MAX_REPORTED_UPDATES + 20).map(|i| update(DownloadState::Ready, &format!("KB{i}"))).collect();
+        let body = report_body("S1", &many);
+        assert_eq!(body.updates.len(), MAX_REPORTED_UPDATES);
+        assert_eq!(body.updates[0].title, "KB0", "the first, security updates, are the ones kept");
+
+        assert!(report_body("S1", &[]).updates.is_empty(), "an empty list is sent: it clears what was reported");
+    }
+
+    #[test]
+    fn the_route_is_the_one_the_server_serves() {
+        let config = Config { api_base_url: "https://kintsugi.example.com/".to_string(), enrollment_token: None };
+        assert_eq!(config.update_downloads_url(), "https://kintsugi.example.com/api/update-downloads");
     }
 }

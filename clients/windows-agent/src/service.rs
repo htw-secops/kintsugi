@@ -401,6 +401,13 @@ impl Agent {
         Ok(())
     }
 
+    /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The
+    /// download goes ahead without an identity (it needs no server); the report needs one. See `update_download`.
+    pub fn predownload_windows_updates(&self) {
+        let report_to = self.identity.is_some().then(|| (&self.client, &self.config, self.serial_number.as_str()));
+        update_download::run(report_to);
+    }
+
     /// The hourly check-in's silent pass: patches every pending application nobody has open, with
     /// nothing shown in any session, and leaves everything else for the tray's next due cycle and
     /// its prompt. Run by `run_loop` after each scheduled check-in — whether or not anybody is
@@ -992,7 +999,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 // only, bounded to ten minutes, and skipped while a self-update waits for this service
                 // to restart, like the pass. See `update_download`.
                 if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
-                    update_download::run_and_log();
+                    agent.predownload_windows_updates();
                 }
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
             }

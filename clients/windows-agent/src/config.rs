@@ -189,6 +189,12 @@ impl Config {
         format!("{}/api/host-health-events", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Tells the server where each pending Windows update stands in the download ahead of the install — see
+    /// `update_download::run` and Kintsugi.WebApi/Controllers/HostUpdateDownloadsController.cs.
+    pub fn update_downloads_url(&self) -> String {
+        format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// An administrator's request for this PC's event log, claimed by the GET — see
     /// `log_collection::collect_and_upload_if_requested`.
     pub fn log_collection_requests_url(&self) -> String {

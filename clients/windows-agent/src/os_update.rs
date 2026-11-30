@@ -297,7 +297,7 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
 /// well past the column's 64 characters ("2026-08 Cumulative Update for Windows 11 Version 24H2 for
 /// x64-based Systems (KB5012345)"), and a plain byte slice could land inside a multi-byte character
 /// and panic.
-fn truncate_to_char_boundary(value: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_to_char_boundary(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value.to_string();
     }
