@@ -1617,10 +1617,10 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 ## A host that needs a restart
 
 `Host.RestartRequiredSinceUtc` and `RestartRequiredBecause` record that a host has installed updates
-that are not all in effect until it restarts. Only the Linux agent reports it today
+that are not all in effect until it restarts. The Linux and Windows agents report it
 (`CreateHostCommand.RestartRequired` / `RestartBecause`, on every check-in, and the same two fields on
 `ReportOperatingSystemPatchedCommand`). `Host.RecordRestartState` is the one place the rules live:
-**null means "not reported" and changes nothing**, so macOS, Windows and an older Linux agent never clear a
+**null means "not reported" and changes nothing**, so macOS and an older Linux or Windows agent never clear a
 restart a host reported; an explicit true starts the clock once and keeps the first time (so "since" is
 when it was first needed, not the last check-in); an explicit false clears both, which is how the server
 learns somebody restarted the host. `RestartRequiredBecause` is cut to 500 characters, the column width,
