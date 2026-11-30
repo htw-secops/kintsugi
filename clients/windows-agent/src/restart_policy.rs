@@ -163,6 +163,13 @@ pub struct RestartState {
     pub snoozes_used: u32,
     pub extension_used: bool,
     pub call_grace_used: bool,
+    /// Seconds added to the deadline because a grace or a first look came after it: both count from now,
+    /// not from the old deadline.
+    #[serde(default)]
+    pub late_seconds: i64,
+    /// Set by the first [`RestartPolicy::step`] of the cycle.
+    #[serde(default)]
+    pub seen: bool,
     pub last_notified_at: Option<i64>,
     /// Set when this agent decided to restart, so a restart that follows is credited to it and not to the person.
     pub restart_issued: Option<Method>,
@@ -178,6 +185,8 @@ impl RestartState {
             snoozes_used: 0,
             extension_used: false,
             call_grace_used: false,
+            late_seconds: 0,
+            seen: false,
             last_notified_at: None,
             restart_issued: None,
             outcome: None,
@@ -264,6 +273,7 @@ impl RestartPolicy {
             + i64::from(self.deadline_days) * DAY
             + if state.extension_used { i64::from(self.busy_extension_hours) * HOUR } else { 0 }
             + if state.call_grace_used { i64::from(self.call_grace_minutes) * MINUTE } else { 0 }
+            + state.late_seconds
     }
 
     /// What should happen now. Changes `state` only for what it must remember: a prompt just raised, a grace
@@ -285,9 +295,20 @@ impl RestartPolicy {
 
         let in_call = self.defer_during_calls && input.in_call_or_presenting;
         let mut due = self.deadline(state);
+        // A host first seen past its deadline (an agent started late, a restored state) has had no warning:
+        // give it a fresh final warning, with the busy extension still available.
+        if !state.seen {
+            state.seen = true;
+            if input.now >= due {
+                state.late_seconds += input.now + i64::from(self.final_warning_minutes) * MINUTE - due;
+                due = self.deadline(state);
+            }
+        }
         // Once: the deadline, or the end of its countdown, arrived in a call or a presentation.
+        // The grace counts from now when that is later than the deadline, so it is always the full length.
         if input.now >= due && in_call && !state.call_grace_used {
             state.call_grace_used = true;
+            state.late_seconds += input.now - due;
             due = self.deadline(state);
         }
 
@@ -500,6 +521,7 @@ mod tests {
         let due = deadline();
         let in_call = |now| Inputs { in_call_or_presenting: true, ..inputs(now) };
 
+        p.step(&mut state, &inputs(REQUIRED_AT));
         assert_eq!(p.step(&mut state, &in_call(due)).action, Action::FinalWarning { restart_at: due + 30 * MINUTE }, "the deadline moved, not the restart");
         assert!(state.call_grace_used);
         assert_eq!(p.step(&mut state, &in_call(due + 29 * MINUTE)).action, Action::FinalWarning { restart_at: due + 30 * MINUTE });
@@ -509,12 +531,45 @@ mod tests {
         assert_eq!(p.report(&state).call_grace_used, true);
     }
 
+    /// A call that starts during the countdown still gets the full grace, counted from now, not from the old deadline.
+    #[test]
+    fn the_call_grace_counts_from_now_when_the_call_starts_after_the_deadline() {
+        let p = policy();
+        let mut state = RestartState::new(REQUIRED_AT);
+        let due = deadline();
+        let in_call = |now| Inputs { in_call_or_presenting: true, ..inputs(now) };
+
+        p.step(&mut state, &inputs(REQUIRED_AT));
+        assert!(matches!(p.step(&mut state, &inputs(due + 4 * MINUTE)).action, Action::Countdown { .. }));
+        let now = due + 4 * MINUTE + 30;
+        assert_eq!(p.step(&mut state, &in_call(now)).action, Action::FinalWarning { restart_at: now + 30 * MINUTE });
+        assert_eq!(p.step(&mut state, &in_call(now + 29 * MINUTE)).action, Action::FinalWarning { restart_at: now + 30 * MINUTE });
+        assert!(matches!(p.step(&mut state, &in_call(now + 31 * MINUTE)).action, Action::Countdown { .. }));
+    }
+
+    /// An agent that first looks after the deadline (started late, state restored) warns first and does not restart at once.
+    #[test]
+    fn a_host_first_seen_past_its_deadline_gets_a_fresh_final_warning_with_the_extension_available() {
+        let p = policy();
+        let mut state = RestartState::new(REQUIRED_AT);
+        let now = deadline() + 2 * DAY;
+
+        assert_eq!(p.step(&mut state, &inputs(now)).action, Action::FinalWarning { restart_at: now + 30 * MINUTE });
+        assert_eq!(p.request_busy_extension(&mut state, now + MINUTE), Ok(now + 30 * MINUTE + DAY));
+        // Without the extension, the countdown and the restart follow as usual.
+        let mut state = RestartState::new(REQUIRED_AT);
+        p.step(&mut state, &inputs(now));
+        assert!(matches!(p.step(&mut state, &inputs(now + 31 * MINUTE)).action, Action::Countdown { .. }));
+        assert_eq!(p.step(&mut state, &inputs(now + 36 * MINUTE)).action, Action::ForceRestart);
+    }
+
     #[test]
     fn a_call_is_ignored_when_the_policy_says_not_to_defer() {
         let p = RestartPolicy { defer_during_calls: false, ..policy() };
         let mut state = RestartState::new(REQUIRED_AT);
         let due = deadline();
 
+        p.step(&mut state, &inputs(REQUIRED_AT));
         let in_call = Inputs { in_call_or_presenting: true, ..inputs(due) };
         assert_eq!(p.step(&mut state, &in_call).action, Action::Countdown { restart_at: due + 5 * MINUTE });
         assert!(!state.call_grace_used);
