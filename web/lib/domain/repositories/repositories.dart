@@ -719,6 +719,12 @@ abstract interface class PatchingPolicySettingsRepository {
   Future<PatchingPolicySettings> update(PatchingPolicySettings settings);
 }
 
+abstract interface class RestartPolicySettingsRepository {
+  Future<RestartPolicySettings> read();
+
+  Future<RestartPolicySettings> update(RestartPolicySettings settings);
+}
+
 /// Known-exploited findings from CrowdStrike, for one device's page.
 abstract interface class KevFindingRepository {
   Future<HostKevFindings> forHost(String hostId);
