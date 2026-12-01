@@ -579,7 +579,7 @@ exit 0
 /// (`update_repair`): the first install and three more (a second, one after DISM, one after the standalone
 /// package) at 60 minutes each, [`RESTORE_HEALTH`]'s 45-minute budget, the standalone package step's own
 /// worst case (`update_repair::MSU_STEP_WORST_CASE`), and 15 minutes for the check-in or queue request the
-/// install may wait behind: 240 + 45 + 162 + 15 = 462 minutes. Computed from the budgets, so they move
+/// install may wait behind: 240 + 45 + 282 + 15 = 582 minutes. Computed from the budgets, so they move
 /// together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
 pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration = std::time::Duration::from_secs(
     4 * 60 * 60 + RESTORE_HEALTH.budget.as_secs() + crate::update_repair::MSU_STEP_WORST_CASE.as_secs() + 15 * 60,

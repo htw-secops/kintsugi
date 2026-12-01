@@ -33,22 +33,24 @@ pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
 
 const CATALOG: &str = "https://www.catalog.update.microsoft.com";
 
-/// Pages are small; a package is not. A cumulative update is most of a gigabyte, so the download gets what an install gets.
+/// Pages are small; a package is not. The 2026-11 cumulative update for 24H2 and 25H2 x64 (KB5132061) is 4.73 GB, and this
+/// timeout covers the whole transfer, so it allows that at about 1 MB/s.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90 * 60);
 const MSU_INSTALL_BUDGET: Duration = Duration::from_secs(45 * 60);
 const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(5 * 60);
 
 /// How long the ladder is not run again for the same update and error after it ended in `NEEDS_REPAIR`. On a host whose
-/// store never recovers, the extra installs, DISM and up to 2 x 4 GB of downloads would otherwise repeat every cycle.
+/// store never recovers, the extra installs, DISM and up to 2 x 8 GB of downloads would otherwise repeat every cycle.
 /// A different KB (a newer update may install fine) or a different code starts the ladder afresh.
 const GIVE_UP_FOR_SECS: u64 = 3 * 24 * 60 * 60;
 
 /// A 24H2 cumulative update lists two files (a checkpoint and the update); a catalog answer with more is refused.
 const MAX_CATALOG_FILES: usize = 2;
 /// Nothing the catalog hands out is this big. The copy stops here and the response's own `Content-Length` is refused
-/// above it, so a hostile or broken server cannot fill the system disk as SYSTEM before the hash is looked at.
-const MAX_PACKAGE_BYTES: u64 = 4 << 30;
+/// above it, so a hostile or broken server cannot fill the system disk as SYSTEM before the hash is looked at. It was 4 GiB
+/// until a live catalog answer for KB5132061 (x64) listed a 4,730,812,571-byte package; a test keeps it above that.
+const MAX_PACKAGE_BYTES: u64 = 8 << 30;
 /// The catalog's search and download pages are a few hundred KB at most.
 const MAX_PAGE_BYTES: u64 = 4 << 20;
 
@@ -251,7 +253,7 @@ pub(crate) trait Steps {
     /// When the ladder last ended in `NEEDS_REPAIR` for this same update and code, if that was less than
     /// [`GIVE_UP_FOR_SECS`] ago, in words ("2 hours ago").
     fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String>;
-    /// Why repair work (a second install, DISM, a download of up to 4 GiB) must wait on this host right now: a low battery,
+    /// Why repair work (a second install, DISM, a download of up to 8 GiB) must wait on this host right now: a low battery,
     /// a metered connection or too little free disk. `None` when nothing stands in the way, or it could not be read.
     fn blocked(&mut self) -> Option<String>;
     /// The ladder ended in `NEEDS_REPAIR` for this update and code: remember it.
@@ -819,7 +821,7 @@ mod tests {
         assert!(parse_download(&page(MAX_CATALOG_FILES + 1)).is_none());
     }
 
-    /// DISM, a second install and a download of up to 4 GiB are not started on a low battery, a metered line or a full
+    /// DISM, a second install and a download of up to 8 GiB are not started on a low battery, a metered line or a full
     /// disk. Nothing is tried, nothing is remembered as given up (so it is not NEEDS_REPAIR and no in-place repair install is
     /// scheduled on it), and the next install tries again.
     #[test]
@@ -862,6 +864,17 @@ mod tests {
         assert!(is_server_installation(" server "));
         assert!(!is_server_installation("Client"));
         assert!(!is_server_installation(""));
+    }
+
+    /// A real catalog answer (30 Nov 2026) listed this package for KB5132061 on x64, and the old 4 GiB cap refused it.
+    #[test]
+    fn the_size_cap_allows_the_largest_package_seen() {
+        const LARGEST_SEEN: u64 = 4_730_812_571;
+        assert!(MAX_PACKAGE_BYTES > LARGEST_SEEN);
+        assert!(check_length(Some(LARGEST_SEEN), MAX_PACKAGE_BYTES).is_ok());
+        assert!(check_length(Some(MAX_PACKAGE_BYTES + 1), MAX_PACKAGE_BYTES).is_err());
+        // About 1 MB/s over the whole transfer.
+        assert!(DOWNLOAD_TIMEOUT.as_secs() >= LARGEST_SEEN / 1_000_000);
     }
 
     /// The whole of step 3 has to fit inside what the tray and the self-update helper wait for.
