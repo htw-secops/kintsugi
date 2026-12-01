@@ -305,6 +305,11 @@ class _Sidebar extends StatelessWidget {
                       selected: location == Routes.settingsAppearance,
                     ),
                     _SubNavLink(
+                      label: 'Asset Register',
+                      path: Routes.settingsAssetRegister,
+                      selected: location == Routes.settingsAssetRegister,
+                    ),
+                    _SubNavLink(
                       label: 'Auditing',
                       path: Routes.settingsAuditing,
                       selected: location == Routes.settingsAuditing,

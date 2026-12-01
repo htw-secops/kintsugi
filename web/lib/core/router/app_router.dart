@@ -29,6 +29,7 @@ import '../../presentation/settings/administrators_screen.dart';
 import '../../presentation/settings/ai_agent_screen.dart';
 import '../../presentation/settings/ai_usage_screen.dart';
 import '../../presentation/settings/appearance_screen.dart';
+import '../../presentation/settings/asset_register_screen.dart';
 import '../../presentation/settings/auditing_screen.dart';
 import '../../presentation/settings/authentication_screen.dart';
 import '../../presentation/settings/device_investigation_screen.dart';
@@ -106,6 +107,11 @@ abstract final class Routes {
   static String hostsWithHealth(Iterable<String> healths) =>
       Uri(path: hosts, queryParameters: {'health': healths.join(',')}).toString();
 
+  /// The Hosts page with its search box holding [serial], which lists that one device. The asset
+  /// register links here by this exact shape (`/hosts?search=<serial>`), so it is a contract with
+  /// something outside this repository: change it and every link from the register opens an unfiltered list.
+  static String hostsSearch(String serial) => Uri(path: hosts, queryParameters: {'search': serial}).toString();
+
   /// How many CVE ids one link may carry: they ride in an API request line, which nginx caps at 8 KB.
   static const maxCveLinkIds = 150;
 
@@ -143,6 +149,7 @@ abstract final class Routes {
   static const settingsAiAgent = '/settings/ai-agent';
   static const settingsAiUsage = '/settings/ai-usage';
   static const settingsAppearance = '/settings/appearance';
+  static const settingsAssetRegister = '/settings/asset-register';
   static const settingsAuditing = '/settings/auditing';
   static const settingsAuthentication = '/settings/authentication';
   static const settingsDeviceInvestigation = '/settings/device-investigation';
@@ -302,9 +309,12 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.hosts,
             builder: (_, state) => HostsScreen(
-              // Keyed on the query so a link from another page that only changes it rebuilds the screen.
+              // Keyed on the query, and that is load-bearing for the same reason as on /applications below:
+              // `/hosts` → `/hosts?search=X` is the same route, so without a changing key go_router reuses the
+              // element, the bloc is never created again and the link changes the address and nothing else.
               key: ValueKey(state.uri.query),
               initialFilters: hostFiltersFromQuery(state.uri.queryParameters),
+              initialSearch: state.uri.queryParameters['search'] ?? '',
             ),
           ),
           GoRoute(path: Routes.patchHealth, builder: (_, _) => const PatchHealthScreen()),
@@ -380,6 +390,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(path: Routes.settingsAiAgent, builder: (_, _) => const AiAgentSettingsScreen()),
           GoRoute(path: Routes.settingsAiUsage, builder: (_, _) => const AiUsageScreen()),
           GoRoute(path: Routes.settingsAppearance, builder: (_, _) => const AppearanceSettingsScreen()),
+          GoRoute(path: Routes.settingsAssetRegister, builder: (_, _) => const AssetRegisterSettingsScreen()),
           GoRoute(path: Routes.settingsAuditing, builder: (_, _) => const AuditingSettingsScreen()),
           GoRoute(
             path: Routes.settingsAuthentication,

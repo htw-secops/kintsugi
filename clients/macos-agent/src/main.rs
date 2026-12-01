@@ -3,6 +3,7 @@ mod chat_window;
 mod checkin_schedule;
 mod config;
 mod dialogs;
+mod disk_encryption;
 mod forced_patch_run;
 mod health;
 mod identity;
@@ -112,6 +113,12 @@ struct RegisterHostRequest {
     /// one". See `self_removal::console_username`.
     #[serde(rename = "loggedInUser", skip_serializing_if = "Option::is_none")]
     logged_in_user: Option<String>,
+    /// FileVault's state: `"on"`, `"off"` or `"unknown"` — mirrors `CreateHostCommand.DiskEncryption`.
+    /// Always sent by this build; it is `Option` only so the request can be built without it, the way
+    /// an older agent's arrives, which the server reads as "keep the last answer". See
+    /// `disk_encryption::state`.
+    #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
+    disk_encryption: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -337,8 +344,10 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
         .inspect_err(|err| logging::warn(&format!("could not check for macOS updates: {err}")))
         .ok();
 
+    let disk_encryption = disk_encryption::state();
+
     logging::info(&format!(
-        "registering host: hostname={hostname} serial_number={serial_number} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?}"
+        "registering host: hostname={hostname} serial_number={serial_number} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} disk_encryption={disk_encryption}"
     ));
 
     // Every request below needs to authenticate as this host — see nginx/default.conf, which
@@ -362,6 +371,7 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
         operating_system_latest_version: os_update_status.and_then(|s| s.latest_version),
         agent_version: env!("CARGO_PKG_VERSION"),
         logged_in_user: self_removal::console_username(),
+        disk_encryption: Some(disk_encryption.to_string()),
     };
     let host_response: RegisterHostResponse = post_with_retry(&client, &config.register_host_url(), &host_request)
         .context("failed to register host")?;
@@ -1691,5 +1701,28 @@ mod tests {
     #[test]
     fn an_identity_vanishing_from_disk_keeps_the_one_held() {
         assert_eq!(identity_to_adopt(Some(&identity("old")), None), None);
+    }
+
+    /// `diskEncryption` goes out under the server's name, and is left off only by a request built
+    /// without it (an older agent), which the server reads as "keep the last answer".
+    #[test]
+    fn the_disk_encryption_state_is_sent_under_the_servers_field_name() {
+        let request = |disk_encryption: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            logged_in_user: None,
+            disk_encryption: disk_encryption.map(str::to_string),
+        };
+        let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
+
+        assert_eq!(json(Some("on"))["diskEncryption"], serde_json::json!("on"));
+        assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
+        assert!(json(None).get("diskEncryption").is_none());
     }
 }

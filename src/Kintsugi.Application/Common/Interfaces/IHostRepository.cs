@@ -19,6 +19,10 @@ public interface IHostRepository
     /// agent has actually confirmed it uninstalled itself.</summary>
     Task<IReadOnlyList<Host>> GetAllAsync(CancellationToken cancellationToken);
 
+    /// <summary>Every host, including those whose removal was requested and not yet confirmed — which
+    /// <see cref="GetAllAsync"/> hides — read-only. The asset register's host health reports those as removed.</summary>
+    Task<IReadOnlyList<Host>> GetAllIncludingRemovedAsync(CancellationToken cancellationToken);
+
     /// <summary>The hosts with these ids that have not been removed, **tracked** so their inventory details can be
     /// changed and saved. Ids that match nothing are simply absent.</summary>
     Task<IReadOnlyList<Host>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken);
