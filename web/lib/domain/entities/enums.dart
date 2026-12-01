@@ -523,3 +523,40 @@ enum SoftwareScriptState {
         SoftwareScriptState.missing => 'check-failed',
       };
 }
+
+/// Where one host stands on one software title, as the host page's Install software dialog shows it.
+/// Mirrors `HostSoftwareState`, which crosses as its name.
+enum HostSoftwareState {
+  installed,
+
+  /// The title installs through a package manager this host does not have.
+  notApplicable,
+
+  /// An install was asked for and the host has not picked it up yet.
+  requested,
+  failed,
+  notInstalled;
+
+  String get wireName => switch (this) {
+        HostSoftwareState.installed => 'Installed',
+        HostSoftwareState.notApplicable => 'NotApplicable',
+        HostSoftwareState.requested => 'Requested',
+        HostSoftwareState.failed => 'Failed',
+        HostSoftwareState.notInstalled => 'NotInstalled',
+      };
+
+  String get label => switch (this) {
+        HostSoftwareState.installed => 'Installed',
+        HostSoftwareState.notApplicable => 'N/A',
+        HostSoftwareState.requested => 'Requested',
+        HostSoftwareState.failed => 'Failed',
+        HostSoftwareState.notInstalled => 'Not installed',
+      };
+
+  String get statusKey => switch (this) {
+        HostSoftwareState.installed => 'up-to-date',
+        HostSoftwareState.requested => 'update-available',
+        HostSoftwareState.failed => 'patch-failed',
+        HostSoftwareState.notApplicable || HostSoftwareState.notInstalled => 'unknown',
+      };
+}

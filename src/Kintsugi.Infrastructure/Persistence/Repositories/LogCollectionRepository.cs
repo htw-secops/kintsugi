@@ -47,6 +47,14 @@ public class LogCollectionRepository : ILogCollectionRepository
             .OrderByDescending(c => c.RequestedUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
+    public Task<LogCollectionHardware?> GetLatestHardwareForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
+        _context.LogCollections
+            .AsNoTracking()
+            .Where(c => c.HostId == hostId && c.Status == LogCollectionStatus.Completed && c.HardwareJson != null)
+            .OrderByDescending(c => c.RequestedUtc)
+            .Select(c => new LogCollectionHardware(c.HardwareJson!, c.CompletedUtc ?? c.RequestedUtc, c.Actions))
+            .FirstOrDefaultAsync(cancellationToken);
+
     public Task DeleteAsync(LogCollection collection, CancellationToken cancellationToken)
     {
         _context.LogCollections.Remove(collection);

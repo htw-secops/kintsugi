@@ -265,6 +265,8 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
     required String? slackWebhookUrl,
     required String? consoleBaseUrl,
     required bool clearSlackWebhook,
+    required bool scheduleMemoryTest,
+    required bool installDeviceUpdates,
   }) async =>
       deviceInvestigationSettingsFromJson(
         await _api.putJson(_path, body: {
@@ -272,6 +274,8 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
           'slackWebhookUrl': slackWebhookUrl,
           'consoleBaseUrl': consoleBaseUrl,
           'clearSlackWebhook': clearSlackWebhook,
+          'scheduleMemoryTest': scheduleMemoryTest,
+          'installDeviceUpdates': installDeviceUpdates,
         }) as Map<String, dynamic>,
       );
 

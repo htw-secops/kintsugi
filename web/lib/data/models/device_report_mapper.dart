@@ -138,6 +138,74 @@ DeviceInvestigation? deviceInvestigationOrNullFromJson(Object? raw) {
   );
 }
 
+/// Reads a `DeviceReportHardwareDto` (`Facts` is `HardwareFacts`, hand-mirrored from the Windows agent's
+/// `hardware_check.rs`), or null when there is none or the server is older than it.
+DeviceHardwareCheck? deviceHardwareCheckOrNullFromJson(Object? raw) {
+  if (raw is! Map<String, dynamic>) return null;
+  final facts = raw['facts'] as Map<String, dynamic>? ?? const {};
+  final machine = facts['machine'] as Map<String, dynamic>? ?? const {};
+  final bios = raw['bios'] as Map<String, dynamic>? ?? const {};
+  final battery = facts['battery'] as Map<String, dynamic>?;
+  final memory = facts['memoryTest'] as Map<String, dynamic>?;
+  final updates = facts['deviceUpdates'] as Map<String, dynamic>?;
+  double? number(Object? v) => (v as num?)?.toDouble();
+
+  return DeviceHardwareCheck(
+    collectedUtc: dateTimeRequiredFromJson(raw['collectedUtc']),
+    manufacturer: machine['manufacturer'] as String?,
+    model: machine['model'] as String?,
+    biosVersion: machine['biosVersion'] as String?,
+    biosVerdict: bios['verdict'] as String? ?? 'Unknown',
+    latestBios: bios['latest'] as String?,
+    latestBiosSource: bios['source'] as String?,
+    fatalRecords: listFromJson(facts['fatalErrors'], (j) {
+      final sections = listFromJson(j['sections'], (s) => s);
+      return HardwareFatalRecord(
+        occurredUtc: dateTimeFromJson(j['occurredUtc']),
+        notify: j['notify'] as String?,
+        kinds: sections.map((s) => s['kind'] as String? ?? 'other').toSet().toList(growable: false),
+        parts: sections
+            .map((s) => [s['fru'], s['detail']].whereType<String>().where((t) => t.trim().isNotEmpty).join(', '))
+            .where((t) => t.isNotEmpty)
+            .toSet()
+            .toList(growable: false),
+      );
+    }),
+    shutdowns: listFromJson(
+      facts['shutdowns'],
+      (j) => HardwareShutdownPower(
+        occurredUtc: dateTimeFromJson(j['occurredUtc']),
+        onAc: j['onAc'] as bool?,
+        chargePercent: number(j['chargePercent']),
+      ),
+    ),
+    batteryWearPercent: (battery?['wearPercent'] as num?)?.toInt(),
+    batteryCycles: (battery?['cycleCount'] as num?)?.toInt(),
+    disks: listFromJson(
+      facts['disks'],
+      (j) => HardwareDisk(
+        name: j['name'] as String?,
+        health: j['health'] as String?,
+        wearPercent: number(j['wearPercent']),
+        readErrorsUncorrected: (j['readErrorsUncorrected'] as num?)?.toInt(),
+      ),
+    ),
+    memoryTestScheduledUtc: dateTimeFromJson(memory?['scheduledUtc']),
+    memoryTestLastRunUtc: dateTimeFromJson(memory?['lastRunUtc']),
+    memoryTestPassed: memory?['passed'] as bool?,
+    offeredUpdates: listFromJson(updates?['offered'], (j) => j['title'] as String? ?? '').where((t) => t.isNotEmpty).toList(growable: false),
+    fixes: listFromJson(
+      facts['actions'],
+      (j) => HardwareFixOutcome(
+        action: j['action'] as String? ?? '',
+        outcome: j['outcome'] as String? ?? '',
+        detail: j['detail'] as String?,
+      ),
+    ),
+    asked: stringListFromJson(raw['asked']),
+  );
+}
+
 /// Reads a `DeviceReportDto`.
 DeviceReport deviceReportFromJson(Map<String, dynamic> json) {
   final host = json['host'] as Map<String, dynamic>? ?? const {};
@@ -202,5 +270,6 @@ DeviceReport deviceReportFromJson(Map<String, dynamic> json) {
     logs: logCollectionOrNullFromJson(json['logs']),
     lastCompletedLogs: logCollectionOrNullFromJson(json['lastCompletedLogs']),
     autoInvestigation: deviceInvestigationOrNullFromJson(json['autoInvestigation']),
+    hardware: deviceHardwareCheckOrNullFromJson(json['hardware']),
   );
 }

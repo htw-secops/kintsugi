@@ -21,6 +21,7 @@ import '../../domain/entities/host_activity.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
+import 'install_software_dialog.dart';
 
 /// Everything about one host in one place: what is wrong with it, what happened to it and when, what
 /// is waiting to be installed, and what the installs said when they failed.
@@ -70,21 +71,29 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
   @override
   void didUpdateWidget(HostActivityScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.hostId != widget.hostId) _load();
+    if (oldWidget.hostId != widget.hostId) {
+      // Every action on this page names a host, so the last host's must not stay pressable while the next loads.
+      _data = null;
+      _notice = null;
+      _load();
+    }
   }
 
   Future<void> _load() async {
+    final hostId = widget.hostId;
     setState(() {
       _loading = true;
       _error = null;
     });
+    // An answer for a host this page has since moved off is dropped.
+    bool current() => mounted && hostId == widget.hostId;
     try {
-      final data = await locator<GetHostActivity>()(widget.hostId);
-      if (mounted) setState(() => _data = data);
+      final data = await locator<GetHostActivity>()(hostId);
+      if (current()) setState(() => _data = data);
     } on ApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (current()) setState(() => _error = error.message);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 
@@ -119,6 +128,14 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
     final result = await showPatchNowDialog(context, [item]);
     if (result == null || !mounted) return;
     setState(() => _notice = 'Patch now sent. It is on the timeline with your name; the host picks it up '
+        'within a minute of its next check for work.');
+    await _load();
+  }
+
+  Future<void> _installSoftware(HostActivity data) async {
+    final name = await showInstallSoftwareDialog(context, hostId: data.hostId, hostname: data.hostname);
+    if (name == null || !mounted) return;
+    setState(() => _notice = 'Install of $name sent. It is on the timeline with your name; the host picks it up '
         'within a minute of its next check for work.');
     await _load();
   }
@@ -178,6 +195,11 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
               key: const Key('activity-connect'),
               label: 'Connect',
               onPressed: data == null ? null : () => _goToHost(Routes.remoteControl(data.hostId), data.hostname),
+            ),
+            SecondaryButton(
+              key: const Key('activity-install-software'),
+              label: 'Install software',
+              onPressed: data == null ? null : () => _installSoftware(data),
             ),
             SecondaryButton(label: 'Back to hosts', onPressed: () => context.go(Routes.hosts)),
             SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load),
