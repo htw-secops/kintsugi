@@ -457,7 +457,7 @@ public class Host : BaseEntity
         WuWsusServer = Truncate(report.WsusServer?.Trim(), MaxWuTextLength);
         WuUseWsusServer = report.UseWsusServer;
         WuDeferQualityUpdates = report.DeferQualityUpdates;
-        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays is >= 0 and <= MaxWuDeferDays ? report.DeferQualityUpdatesDays : null;
+        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays is >= 0 and <= MaxWuDeferDays ? (int)report.DeferQualityUpdatesDays : null;
         WuTargetReleaseVersion = Truncate(report.TargetReleaseVersion?.Trim(), MaxWuTextLength);
         WuNoAutoUpdate = report.NoAutoUpdate;
         WuPauseQualityUpdates = report.PauseQualityUpdates;
