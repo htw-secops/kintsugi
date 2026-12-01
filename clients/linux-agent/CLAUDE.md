@@ -254,6 +254,8 @@ it may run `falcon-kernel-check` if present).
 - **Busy is always false:** this agent has no call or presentation detection on Linux (`presence` only reads a locked
   screen from a user session).
 
+- **Signature.** apt, dnf, yum and rpm check no signature on a local package file by default, so before any of them runs the agent checks it: `rpm -K` (must say `signatures OK`) or `dpkg-sig --verify` (must say `GOODSIG`), against a key already on the host. CrowdStrike's public key must be imported first (`rpm --import`, or `dpkg-sig`'s keyring); without it, or without the tool, the install is refused as `signature_invalid`. Whether CrowdStrike signs its `.deb` files at all is not established: if not, Debian and Ubuntu hosts will always refuse. The server also accepts only CrowdStrike's own API hosts.
+
 **Not verified:** no real Falcon sensor, package manager, or distro install has run this; the commands and the
 `rfm-state` shape are from the vendor's public docs. Only the unit tests (fake platform and network in the core,
 pure functions here) have run. A slow installer holds up the check-in for up to 30 minutes.
@@ -270,3 +272,46 @@ Caps: 20,000 entries (newest kept) and a 5 MiB gzip body; dropping oldest sets `
 never fails the check-in, and reading has a hard 5 minute budget (the child is killed, failure reported). No
 `journalctl` or an empty journal is a valid empty result. Latency is up to the hourly check-in, and a
 collection can only reach as far back as the host's journal retention (a volatile journal keeps little).
+
+
+## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
+
+`browser_updates.rs` is the platform-neutral core and is **the same file in all three agents** (see the Windows
+`CLAUDE.md` for the contract, the schedule and the rules; never edit it here). `browser_probe.rs` is the root half and
+`browser_prompt.rs` the per-user agent's. After the security agent report in `register_and_report` (root, with an identity,
+best-effort) the service fetches the plan (`POST /api/browser-updates`) and looks at every install of a listed browser.
+
+- **Installs found:** the vendor packages `google-chrome-stable` (`/opt/google/chrome`) and `microsoft-edge-stable`
+  (`/opt/microsoft/msedge`), asked of the host's own manager (`dpkg-query`, or `rpm -q` on dnf, yum and zypper hosts; pacman
+  and apk have no vendor package, so find none); and the Flatpaks `com.google.Chrome` / `com.microsoft.Edge`, system-wide and
+  per person (uid 1000 up), the latter asked and updated **as that person**.
+- **Fixed version not on disk:** the update is the package manager for that one package, never anything else:
+  `apt-get install --only-upgrade -y <package>` (after an `apt-get update`), `dnf -y --refresh upgrade <package>`,
+  `yum -y upgrade <package>`, `zypper --non-interactive update <package>`, or `flatpak update --system|--user -y
+  --noninteractive <app id>`. Each command is killed after 10 minutes. The package name comes from the validated app key only.
+  A busy package manager (lock held) is logged and retried next pass; anything else spends the 55-minute cool-down in
+  `browser-updates.json`. This does not depend on the switch.
+- **Fixed version on disk, older process running:** a package that was upgraded under a running browser leaves it running from a
+  file that is gone (`/proc/<pid>/exe` ends in ` (deleted)`). The old file is still executable through that link, so its
+  `--version` (run **as the process's owner**, and only for a process in this process's mount namespace, because a user can mount
+  their own file at the vendor path in a namespace of their own) gives the running version. A process whose file is not deleted,
+  or whose version cannot be read, counts as not old: nobody is prompted on a guess. A Flatpak's running build is not read, so a
+  Flatpak gets the update and never the notice.
+- **The notice is off unless `browser-relaunch-enabled` exists in the state directory**, and is not started for a host nobody
+  has a graphical session on (no live per-user heartbeat), so a server is updated and never prompted. The per-user agent polls
+  every 60 seconds through `RequestKind::BrowserPrompt` (one systemd unit start per poll, so only while the switch exists)
+  and only if zenity or kdialog is installed: without a way to show it a countdown nobody saw could end in a relaunch.
+  Reminder, final warning and countdown are zenity/kdialog dialogs (`dialogs::ask`); the safe button ("Remind me", "Not now",
+  "Close") is the default and closing the window. A press is a request naming no browser, honoured only while a cycle is open.
+- **Relaunch, in the person's own session and only their own processes:** `SIGTERM` to the browser's main process (no `--type=`
+  argument), which Chrome and Edge treat as "shut down and save the session"; wait 30 seconds; start the launcher with
+  `--restore-last-session` through `systemd-run --user` (so a self-update restarting the agent's unit does not stop the new
+  browser). If something is still running after the wait, nothing is started or forced; the cycle orders it again. Never
+  `SIGKILL`, never `pkill`.
+- **`kintsugi-agent --diagnose-browsers [fixed-version]`** prints the installs, on-disk and running versions, the decision (the
+  core's `describe`, whose "start ... /ua" words are the shared Windows text) and then the Linux commands that would run. It
+  writes no log and changes nothing, but it does run the package queries and the old binary's `--version`.
+- **Not verified on a real host:** nothing here has run against a real Chrome or Edge, a real desktop session, Flatpak, rpm
+  hosts, or zenity/kdialog. The pure parts (finding installs, the commands chosen, the schedule, the words) are tested with
+  fakes; `SIGTERM` saving the session, `--version` of a deleted binary, `flatpak info`'s `Version:` line and `systemd-run
+  --user` are from documentation and must be checked on a real machine.

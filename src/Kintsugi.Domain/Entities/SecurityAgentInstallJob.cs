@@ -23,7 +23,7 @@ public class SecurityAgentInstallJob : BaseEntity
     public static readonly IReadOnlySet<string> AgentReasons = new HashSet<string>
     {
         "unsupported_os", "unsupported_architecture", "unsupported_distro", "unsupported_kernel", "low_disk",
-        "conflicting_agent", "mdm_profile_missing", "hash_mismatch", "download_failed", "install_failed", "installer_timeout",
+        "conflicting_agent", "mdm_profile_missing", "hash_mismatch", "signature_invalid", "download_failed", "install_failed", "installer_timeout",
     };
 
     /// <summary>Failures worth another try: the install itself did not work, not "this device cannot take it".</summary>

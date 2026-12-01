@@ -476,6 +476,14 @@ impl Agent {
         }
     }
 
+    /// Asks the server which browsers have a known-exploited vulnerability open here and starts their own updaters; at
+    /// most once an hour like the check. Needs an identity. See `browser_updates`.
+    pub fn update_browsers(&self) {
+        if self.identity.is_some() {
+            crate::browser_probe::run(&self.client, &self.config, &self.serial_number);
+        }
+    }
+
     /// The hourly check-in's silent pass: patches every pending application nobody has open, with
     /// nothing shown in any session, and leaves everything else for the tray's next due cycle and
     /// its prompt. Run by `run_loop` after each scheduled check-in — whether or not anybody is
@@ -1085,6 +1093,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 if !shutdown.load(Ordering::SeqCst) {
                     agent.install_missing_security_agent();
                 }
+
+                agent.update_browsers();
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
             }
 

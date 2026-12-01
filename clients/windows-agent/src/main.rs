@@ -8,6 +8,9 @@
 
 mod baseline;
 mod branding;
+mod browser_probe;
+mod browser_prompt;
+mod browser_updates;
 mod chat_window;
 mod checkin_schedule;
 mod config;
@@ -148,6 +151,15 @@ fn main() -> Result<()> {
     // What installing a missing security agent would do on this PC, offline and read-only. See `security_install`.
     if args.iter().any(|arg| arg == "--diagnose-security-install") {
         println!("{}", security_install::diagnose());
+        return Ok(());
+    }
+
+    // What the browser update check finds on this PC and what it would do, read-only. An optional fixed version
+    // (`--diagnose-browsers 999.0.0.0`) shows the decision for it. See `browser_updates`.
+    if let Some(at) = args.iter().position(|arg| arg == "--diagnose-browsers") {
+        let fixed = args.get(at + 1).filter(|arg| !arg.starts_with("--")).map(String::as_str);
+        // No log file on purpose, like --diagnose-security-agents.
+        println!("{}", browser_probe::diagnose(fixed));
         return Ok(());
     }
 
@@ -644,6 +656,7 @@ fn run_scheduler(
     let forced_rx = forced_patch_run::spawn_poller(AGENT_POLL_INTERVAL);
     // The restart prompts, on a thread of their own for the same reason: a prompt stands on screen until it is answered.
     restart_prompt::spawn_ui();
+    browser_prompt::spawn_ui();
 
     // What the poller has collected and no cycle has run yet. A buffer rather than a straight read,
     // because the poller keeps collecting while a cycle is in flight — the schedule state is inside

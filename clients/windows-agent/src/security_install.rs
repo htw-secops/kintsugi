@@ -35,6 +35,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// What is kept of the installer's text: its end, where it says what went wrong.
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(2 * 60);
+/// The certificate's common name on CrowdStrike's code-signing certificate.
+const CROWDSTRIKE_SIGNER: &str = "CrowdStrike, Inc.";
+
+/// `status=Valid` and a signer that is exactly CrowdStrike, Inc. (equal, not "contains": "Not CrowdStrike, Inc." fails).
+fn signature_is_crowdstrikes(output: &str) -> bool {
+    let line = |key: &str| output.lines().find_map(|l| l.trim().strip_prefix(key)).map(str::trim);
+    line("status=") == Some("Valid") && line("signer=") == Some(CROWDSTRIKE_SIGNER)
+}
 const DOWNLOAD_PREFIX: &str = "security-install-";
 
 /// Windows Installer's "success, a restart is needed".
@@ -155,6 +164,23 @@ impl core::Platform for WindowsPlatform<'_> {
         let path = dir.join(format!("{DOWNLOAD_PREFIX}{}-{nanos}.{extension}", std::process::id()));
         std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(path)
+    }
+
+    fn check_installer_signature(&self, installer: &Path) -> Result<(), String> {
+        // The path is the one `new_download_file` made (no quote in it). SimpleName is the certificate's CN alone, so the
+        // comma inside "CrowdStrike, Inc." cannot be mistaken for a separator.
+        let script = format!(
+            "{}$s = Get-AuthenticodeSignature -LiteralPath '{}'\nWrite-Output (\"status=\" + $s.Status)\nif ($s.SignerCertificate) {{ Write-Output (\"signer=\" + $s.SignerCertificate.GetNameInfo('SimpleName', $false)) }}\n",
+            os_update::UTF8_OUTPUT,
+            installer.display()
+        );
+        let output = os_update::run_powershell_within(&script, SIGNATURE_CHECK_BUDGET).map_err(|e| format!("the signature could not be read: {e}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        if signature_is_crowdstrikes(&text) {
+            Ok(())
+        } else {
+            Err(format!("Windows did not report a valid CrowdStrike signature ({})", text.trim().replace('\n', "; ")))
+        }
     }
 
     fn run_installer(&self, installer: &Path, customer_id: &Secret, provisioning_token: Option<&Secret>, timeout: Duration) -> InstallRun {
@@ -281,6 +307,16 @@ pub fn diagnose() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_valid_signature_by_crowdstrike_is_accepted() {
+        assert!(signature_is_crowdstrikes("status=Valid\nsigner=CrowdStrike, Inc.\n"));
+        assert!(!signature_is_crowdstrikes("status=NotSigned\n"));
+        assert!(!signature_is_crowdstrikes("status=HashMismatch\nsigner=CrowdStrike, Inc.\n"));
+        assert!(!signature_is_crowdstrikes("status=Valid\nsigner=Not CrowdStrike, Inc.\n"));
+        assert!(!signature_is_crowdstrikes("status=Valid\nsigner=Microsoft Corporation\n"));
+        assert!(!signature_is_crowdstrikes("status=Valid\n"));
+    }
     use crate::install_security_agent::{check_support, Reason};
     use std::collections::BTreeMap;
 

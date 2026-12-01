@@ -395,6 +395,57 @@ pub fn confirm_remote_control(
     Ok(choice)
 }
 
+/// Whether a dialog program is installed, so a caller can skip a prompt it could not show.
+pub fn can_ask() -> bool {
+    detect_dialog_tool().is_some()
+}
+
+/// A two-button question for the browser relaunch notice (`browser_prompt`): `Some(true)` for `yes_label`, `Some(false)`
+/// for `no_label` (including closing the window), `None` when nobody answered by the wall-clock deadline.
+///
+/// **The second button is the default, and closing the window is it,** because the first closes the person's browser: a
+/// stray Return must not do that. zenity has `--default-cancel`; kdialog has no such thing, so its labels are reversed
+/// exactly as in `confirm_remote_control`, which keeps Return and every unexpected exit status on the safe side.
+pub fn ask(message: &str, yes_label: &str, no_label: &str, timeout_seconds: u64) -> Result<Option<bool>> {
+    let tool = detect_dialog_tool().context("no dialog program (zenity or kdialog) is installed")?;
+    let deadline = now_epoch() + timeout_seconds;
+    let answer = match &tool {
+        DialogTool::Zenity(path) => {
+            let run = run_until(
+                path,
+                &[
+                    "--question",
+                    "--no-markup",
+                    "--default-cancel",
+                    &format!("--title={BROWSER_TITLE}"),
+                    &format!("--text={message}"),
+                    &format!("--ok-label={yes_label}"),
+                    &format!("--cancel-label={no_label}"),
+                    &format!("--timeout={timeout_seconds}"),
+                ],
+                deadline,
+            )?;
+            match run {
+                DialogRun::Exited(Some(0)) => Some(true),
+                DialogRun::Exited(Some(5)) | DialogRun::DeadlinePassed => None,
+                DialogRun::Exited(_) => Some(false),
+            }
+        }
+        DialogTool::KDialog(path) => {
+            let run = run_until(path, &["--title", BROWSER_TITLE, "--yes-label", no_label, "--no-label", yes_label, "--yesno", message], deadline)?;
+            match run {
+                // 1 is the No button, which this dialog labels with the first choice.
+                DialogRun::Exited(Some(1)) => Some(true),
+                DialogRun::DeadlinePassed => None,
+                DialogRun::Exited(_) => Some(false),
+            }
+        }
+    };
+    Ok(answer)
+}
+
+const BROWSER_TITLE: &str = "Browser update";
+
 /// Maps a confirm dialog's exit status onto a choice. zenity uses 5 for its own `--timeout` (a
 /// deadline this process enforced never reaches here — see `run_until`). Anything else that isn't
 /// a clean 0 is a decline, which includes the user closing the window — the conservative reading,

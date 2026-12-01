@@ -122,6 +122,7 @@ pub fn spawn_worker(shutdown: std::sync::Arc<AtomicBool>) {
         let mut next_tick_at = now_epoch() + TICK_SECONDS as i64;
         while !shutdown.load(Ordering::SeqCst) && !STOPPED.load(Ordering::SeqCst) {
             crate::queue::process_restart_prompts(&config::queue_dir(), &|body| Ok(answer(body)));
+            crate::queue::process_browser_prompts(&config::queue_dir(), &|body| Ok(crate::browser_probe::answer(body)));
             watch_kill_switch();
             if now_epoch() >= next_tick_at {
                 tick();
@@ -626,7 +627,7 @@ pub fn user_is_busy() -> bool {
 }
 
 /// The device's own clock, in minutes since local midnight.
-fn local_minute_of_day() -> u32 {
+pub(crate) fn local_minute_of_day() -> u32 {
     use windows_sys::Win32::Foundation::SYSTEMTIME;
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 

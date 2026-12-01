@@ -2317,3 +2317,26 @@ which one, and what it changes for the user is IT's decision; the policy must be
   500) and the one tag, nothing else. The API client needs **Hosts: Write** on top of the read scopes. **Not confirmed
   against a live tenant.** `FalconApi` holds the token and error handling the install provider shares.
 - Admin routes: `GET` and `PUT /api/admin/falcon-tag-policy`. There is no settings screen yet.
+
+### Applications in known-exploited findings (browsers)
+
+- A finding with a product (`SourceFinding.Product`, from Falcon's `app` facet) keeps the product, the version found and
+  the fixing version. The fixing version is the highest build-shaped number (3 or 4 numeric parts) in the remediation
+  text, compared as numbers (131.0.6778.86 is below 131.0.6778.108), and only read when the text names no KB.
+  **The remediation wording for applications was not checked against a live tenant.**
+- `KevAppCatalog` maps a product name to an app key by an **explicit table**, never a fuzzy match ("Chrome Enterprise"
+  and "Google Chrome" are `chrome`; "Microsoft Edge" is `edge`). Any other product (365 Apps, .NET, Citrix Receiver,
+  Node.js) is **report only**: shown on the device page with its fixed version, and nothing is done.
+- `POST /api/browser-updates` (agent identity, in nginx's exact-match regex) answers one host: the browsers with an open
+  finding counted against it (not a stale duplicate), the highest fixing version per app, and the CVEs. **Only a browser an
+  administrator opted in to, and that no other tool patches,** is listed (`KevBrowserPolicy`). The opt-in is
+  `FalconSettings.BrowserUpdateApps` (`"chrome"`, `"edge"`), set through `PUT /api/admin/falcon-settings`
+  (`browserUpdateApps`; null keeps it, empty turns all off) and **off until chosen**. The managed applications list is the list
+  of apps ANOTHER tool patches, which Kintsugi leaves alone (see `CheckApplicationUpdateCommandHandler`), so it is a block
+  list here: it was once read as an approval list, which patched exactly the apps the administrator had excluded and none of
+  the ones Kintsugi owns. The Windows agent does the rest: its own updater, then a relaunch prompt with a deadline. The
+  shared `browser_updates.rs` starts the updater at most `MAX_UPDATER_ATTEMPTS` (6) times per (browser, fixed version), because
+  the version is parsed from free text and can be one the host never gets; a new fixed version, or a plan that no longer names
+  the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
+  the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
+

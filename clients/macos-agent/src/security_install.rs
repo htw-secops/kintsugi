@@ -52,6 +52,16 @@ const SHORT_COMMAND: Duration = Duration::from_secs(20);
 // ---- PURE BEGIN (copied into the scratch crate that is tested on Linux; no macOS API below this line) ----
 
 const INSTALLER_PROGRAM: &str = "/usr/sbin/installer";
+const PKGUTIL_PROGRAM: &str = "/usr/sbin/pkgutil";
+const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(2 * 60);
+/// The leaf of the signing chain `pkgutil --check-signature` prints: CrowdStrike's Developer ID Installer certificate,
+/// with its Apple Team ID.
+const CROWDSTRIKE_SIGNER_LINE: &str = "1. Developer ID Installer: CrowdStrike, Inc. (X9E956P446)";
+
+/// A signed package whose first certificate is CrowdStrike's, matched as a whole line.
+fn pkg_signature_is_crowdstrikes(output: &str) -> bool {
+    output.lines().any(|l| l.trim().starts_with("Status: signed")) && output.lines().any(|l| l.trim() == CROWDSTRIKE_SIGNER_LINE)
+}
 const FALCONCTL: &str = "/Applications/Falcon.app/Contents/Resources/falconctl";
 /// The Falcon bundle ids are `com.crowdstrike.falcon.Agent` (the app) and `com.crowdstrike.falcon` (the family).
 const FALCON_BUNDLE_PREFIX: &str = "com.crowdstrike.falcon";
@@ -357,6 +367,16 @@ impl core::Platform for MacPlatform<'_> {
         Ok(path)
     }
 
+    fn check_installer_signature(&self, installer: &Path) -> Result<(), String> {
+        let args = [OsString::from("--check-signature"), installer.as_os_str().to_owned()];
+        match run_step(PKGUTIL_PROGRAM, &args, Instant::now() + SIGNATURE_CHECK_BUDGET) {
+            Step::Exited(Some(0), text) if pkg_signature_is_crowdstrikes(&text) => Ok(()),
+            Step::Exited(_, text) => Err(format!("pkgutil did not report a CrowdStrike signature ({})", tail(&text, 300).trim().replace('\n', "; "))),
+            Step::TimedOut => Err("pkgutil did not finish".to_string()),
+            Step::NotStarted => Err("pkgutil could not be started".to_string()),
+        }
+    }
+
     /// Three steps inside one deadline: the package, the license, the proof. The first failing step ends it; its
     /// text goes back raw and the core scrubs it.
     fn run_installer(&self, installer: &Path, customer_id: &Secret, provisioning_token: Option<&Secret>, timeout: Duration) -> InstallRun {
@@ -512,6 +532,17 @@ pub fn diagnose() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_signed_package_whose_leaf_is_crowdstrike_is_accepted() {
+        let good = "Package \"falcon.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Certificate Chain:\n    1. Developer ID Installer: CrowdStrike, Inc. (X9E956P446)\n       SHA256 Fingerprint: AA\n    2. Developer ID Certification Authority\n";
+        assert!(pkg_signature_is_crowdstrikes(good));
+        assert!(!pkg_signature_is_crowdstrikes("Package \"x.pkg\":\n   Status: no signature\n"));
+        assert!(!pkg_signature_is_crowdstrikes(&good.replace("X9E956P446", "ABCDE12345")));
+        assert!(!pkg_signature_is_crowdstrikes(&good.replace("1. Developer ID Installer: CrowdStrike, Inc.", "1. Developer ID Installer: Not CrowdStrike, Inc.")));
+        // A CrowdStrike line deeper in the chain is not the signer.
+        assert!(!pkg_signature_is_crowdstrikes("   Status: signed by a developer certificate issued by Apple for distribution\n    1. Developer ID Installer: Someone (AAAAAAAAAA)\n    2. Developer ID Installer: CrowdStrike, Inc. (X9E956P446)\n"));
+    }
     use crate::install_security_agent::{check_support, Reason};
     use std::collections::BTreeMap;
 

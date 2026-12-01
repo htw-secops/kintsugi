@@ -17,8 +17,12 @@ public record RunSecurityAgentInstallMaintenanceCommand : IRequest<InstallMainte
 
 public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<RunSecurityAgentInstallMaintenanceCommand, InstallMaintenanceResult>
 {
-    /// <summary>The device has to be in the vendor's host list by then, or the install does not count.</summary>
-    public static readonly TimeSpan VerifyWithin = TimeSpan.FromMinutes(30);
+    /// <summary>
+    /// The device has to be in the vendor's host list by then, or the install does not count. The only report inside the first
+    /// minutes is the one sent when the installer exits; the next fresh one comes with the hourly check-in (the report is cached for
+    /// 55 minutes), so 30 minutes failed installs that were fine.
+    /// </summary>
+    public static readonly TimeSpan VerifyWithin = TimeSpan.FromMinutes(90);
 
     /// <summary>An install that was claimed and never reported is given this long.</summary>
     public static readonly TimeSpan InstallingWithin = TimeSpan.FromMinutes(60);
@@ -126,7 +130,7 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
 
             if (job.InstalledUtc is { } installed && now - installed > VerifyWithin)
             {
-                job.Fail("verification_timeout", "The device did not show up in the vendor's host list, with the device id the agent reported, within 30 minutes.", now);
+                job.Fail("verification_timeout", $"The device did not show up in the vendor's host list, with the device id the agent reported, within {(int)VerifyWithin.TotalMinutes} minutes.", now);
                 timedOut++;
             }
         }
