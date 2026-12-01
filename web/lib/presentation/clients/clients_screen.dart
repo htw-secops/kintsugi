@@ -16,6 +16,7 @@ import '../../domain/entities/enums.dart';
 import '../../domain/usecases/client_usecases.dart';
 import '../applications/widgets/script_dialog.dart';
 import 'clients_bloc.dart';
+import 'windows_repair_media_card.dart';
 
 /// Installable agent packages, and the refresh that pulls newer builds in.
 /// What `Pages/Clients.cshtml` was.
@@ -107,6 +108,9 @@ class _ClientsView extends StatelessWidget {
             expandedPlatform: state.expandedPlatform,
             fetchingBootstrapScript: state.fetchingBootstrapScript,
           ),
+        // Keyed so the alerts coming and going above it never hand its bloc, polling and half-typed
+        // form to a fresh element.
+        const WindowsRepairMediaCard(key: ValueKey('windows-repair-media')),
       ],
     );
   }

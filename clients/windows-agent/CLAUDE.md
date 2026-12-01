@@ -432,6 +432,37 @@ host whose tray is not running gets the same reminder and warnings as a plain `m
 minutes. Still to do: the server's policy values (exclusion by Department and Location, the switches, the numbers) and
 the report to the server.
 
+## The in-place repair install (`repair_install.rs`)
+
+The last rung for a PC whose Windows Update cannot repair itself: Windows setup from Microsoft's own ISO, run over the
+installed Windows, keeping apps, files and settings. Automatic and ending in the normal restart prompt, by Shane's
+decision (1 Dec 2026).
+
+- **When.** `os_update::install` tells `repair_install` about every result. A failure on broken servicing
+  (`is_servicing_broken`: a damaged-store code, `NEEDS_REPAIR` from the component-store ladder, or every update
+  "not processed", 0x80240035) is noted with the time the current boot started. The same breakage in a second boot
+  makes a repair install wanted. Breakage that a restart clears never gets that far, and a repair install costs an
+  hour or two and a restart.
+- **Where the ISO comes from.** Kintsugi's own copy, one per language, which an administrator adds from Microsoft's
+  download page on the Clients screen (`WindowsRepairMediaController.cs`). The offer needs this host's certificate.
+  Each medium carries the server's signature over `canonical_text` (SHA-256, build, language), checked against the
+  pinned key before anything is downloaded. The ISO is used only if it hashes to that SHA-256, and only one in this
+  PC's install language at its build or newer. The download resumes across check-ins (range requests) into
+  `repair-media\`, and waits for 25 GB free beyond the ISO.
+- **What runs.** On a worker thread, never the service thread. Setup starts only on mains power. The mounted ISO's
+  `setup.exe` must carry a valid Microsoft signature, and its install image must be this PC's build or newer and in
+  its language. Then `setup.exe /auto upgrade /quiet /noreboot /dynamicupdate disable /compat ignorewarning`.
+  Dynamic Update is off because Windows Update is what is broken. `/noreboot` stages the repair, and
+  `os_update::reboot_pending` then reports a restart through `awaiting_restart`, since setup sets neither registry
+  key it reads. That restart is what the restart policy and prompts act on.
+- **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
+  staged. A service restart would lose setup's result, and an update would fight it.
+- **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
+  rolled the repair back, and that ISO is never tried again (`State::tried`); a newer one is. Whatever happened leads
+  the next Windows update failure report (`State::note`), which is how the Failed Updates screen hears of it.
+- **Not verified on a real PC yet.** That covers setup's exit code under `/noreboot` (0 and 3 are both taken as
+  staged; `InstallDate` is the real test) and whether the ISO can be deleted before the restart, as it is now.
+
 ## Patch now with nobody logged on
 
 The tray is what collects a forced run, and a tray runs only in somebody's session, so a host nobody

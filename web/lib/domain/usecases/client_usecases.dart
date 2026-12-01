@@ -1,4 +1,5 @@
 import '../entities/agent_package.dart';
+import '../entities/windows_repair_media.dart';
 import '../repositories/repositories.dart';
 
 class GetClientsView {
@@ -26,4 +27,29 @@ class GetWindowsBootstrapScript {
   final AgentPackageRepository _repository;
 
   Future<WindowsBootstrapScript> call() => _repository.windowsBootstrapScript();
+}
+
+/// The Windows repair media on offer, and the download queued, running or last failed.
+class GetWindowsRepairMedia {
+  const GetWindowsRepairMedia(this._repository);
+
+  final WindowsRepairMediaRepository _repository;
+
+  Future<WindowsRepairMediaStatus> call() => _repository.status();
+}
+
+/// Asks the server to mirror one of Microsoft's Windows 11 ISOs. This is the administrator's
+/// approval: the server signs what is given here and offers the ISO only if it hashes to it.
+class RequestWindowsRepairMedia {
+  const RequestWindowsRepairMedia(this._repository);
+
+  final WindowsRepairMediaRepository _repository;
+
+  Future<WindowsRepairMediaJob> call({
+    required String downloadUrl,
+    required String sha256,
+    required int build,
+    required String language,
+  }) =>
+      _repository.request(downloadUrl: downloadUrl, sha256: sha256, build: build, language: language);
 }

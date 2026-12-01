@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/core/widgets/alert_box.dart';
 import 'package:kintsugi_web/core/widgets/buttons.dart';
+import 'package:kintsugi_web/core/widgets/kintsugi_table.dart';
 import 'package:kintsugi_web/domain/entities/agent_package.dart';
+import 'package:kintsugi_web/domain/entities/windows_repair_media.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/client_usecases.dart';
 import 'package:kintsugi_web/presentation/clients/clients_screen.dart';
@@ -17,13 +20,17 @@ import 'package:kintsugi_web/presentation/clients/clients_screen.dart';
 /// time, the way the Applications screen's instructions panel behaves.
 void main() {
   late FakeAgentPackageRepository packages;
+  final repairMedia = FakeWindowsRepairMediaRepository();
 
   setUp(() {
     packages = FakeAgentPackageRepository(clientsView());
+    repairMedia.current = const WindowsRepairMediaStatus(media: [], job: null);
     locator
       ..registerSingleton(GetClientsView(packages))
       ..registerSingleton(RefreshClients(packages))
-      ..registerSingleton(GetWindowsBootstrapScript(packages));
+      ..registerSingleton(GetWindowsBootstrapScript(packages))
+      ..registerSingleton(GetWindowsRepairMedia(repairMedia))
+      ..registerSingleton(RequestWindowsRepairMedia(repairMedia));
   });
 
   tearDown(() => locator.reset());
@@ -44,6 +51,55 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('the repair media card says what an empty list means for the fleet', (tester) async {
+    await pumpScreen(tester, height: 2000);
+
+    expect(
+      find.text('No repair media yet. PCs that need a repair install will wait until one is added for their language.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(PrimaryButton, 'Mirror ISO'), findsOneWidget);
+  });
+
+  testWidgets('a mirrored ISO is listed, and a failed download says so in red with its reason',
+      (tester) async {
+    repairMedia.current = WindowsRepairMediaStatus(
+      media: [
+        WindowsRepairMedium(
+          fileName: 'windows-26300-en-GB-1a2b3c4d5e6f.iso',
+          sha256: '1a2b3c4d5e6f${'0' * 52}',
+          sizeBytes: 7340032000,
+          build: 26300,
+          language: 'en-GB',
+          mirroredUtc: DateTime.utc(2026, 12, 1),
+          requestedBy: 'Shane Hughes',
+        ),
+      ],
+      job: const WindowsRepairMediaJob(
+        build: 26300,
+        language: 'en-US',
+        requestedBy: 'Shane Hughes',
+        state: WindowsRepairMediaJobState.failed,
+        error: 'The SHA-256 did not match.',
+      ),
+    );
+    await pumpScreen(tester, height: 2000);
+
+    // Within the table: the Language field's hint is "en-GB" too.
+    expect(find.descendant(of: find.byType(KintsugiTable), matching: find.text('en-GB')), findsOneWidget);
+    expect(find.text('6.8 GB'), findsOneWidget);
+    expect(find.text('1a2b3c4d5e6f'), findsOneWidget);
+    expect(find.text('by Shane Hughes'), findsOneWidget);
+
+    final failure = find.text(
+      'Mirroring Windows build 26300 (en-US), asked for by Shane Hughes failed. A new request replaces '
+      'it. The SHA-256 did not match.',
+    );
+    expect(failure, findsOneWidget);
+    expect(tester.widget<AlertBox>(find.ancestor(of: failure, matching: find.byType(AlertBox))).kind,
+        AlertKind.error);
+  });
 
   testWidgets('every row has a collapsed chevron and nothing is expanded until one is pressed', (tester) async {
     await pumpScreen(tester);
@@ -103,7 +159,11 @@ void main() {
     tester.view.physicalSize = const Size(1400, 1200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const ClientsScreen()));
+    // A bare Material, not a Scaffold: the repair media form's text fields need a Material
+    // ancestor (AppShell's Scaffold is it in the app), and a Material shows no snack bar.
+    await tester.pumpWidget(
+      MaterialApp(theme: AppTheme.light(), home: const Material(child: ClientsScreen())),
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Deploy Script'));
@@ -254,4 +314,20 @@ class FakeAgentPackageRepository implements AgentPackageRepository {
         sha256: null,
         unavailableReason: 'No upstream checksum has been recorded for this package.',
       );
+}
+
+class FakeWindowsRepairMediaRepository implements WindowsRepairMediaRepository {
+  WindowsRepairMediaStatus current = const WindowsRepairMediaStatus(media: [], job: null);
+
+  @override
+  Future<WindowsRepairMediaStatus> status() async => current;
+
+  @override
+  Future<WindowsRepairMediaJob> request({
+    required String downloadUrl,
+    required String sha256,
+    required int build,
+    required String language,
+  }) =>
+      throw UnimplementedError();
 }
