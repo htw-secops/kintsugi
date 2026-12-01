@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Kintsugi can install CrowdStrike Falcon on a host where it is missing. It is off until an administrator turns it on, only installs software signed by CrowdStrike, and never installs over a sensor that is stopped or unhealthy."
+    },
+    {
+      "kind": "new",
+      "text": "Hosts details: the security agent install shows its progress, and a host that needs a person shows Needs IT attention with the reason."
+    }
+  ]
+}
