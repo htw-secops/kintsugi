@@ -73,7 +73,10 @@ public class OllamaAdapter : IAiProtocolAdapter
         }
 
         var text = message["content"]?.GetValue<string>() ?? string.Empty;
+        // "length" when num_predict, or the context window, ran out mid-answer.
+        var doneReason = response["done_reason"]?.GetValue<string>();
         return new AiChatResult(text, toolCalls, new AiChatMessage(AiChatRole.Assistant, text, toolCalls, ProviderContent: message.DeepClone()),
-            AiTokenUsage.Of(AiTokenUsage.Count(response["prompt_eval_count"]), AiTokenUsage.Count(response["eval_count"])));
+            AiTokenUsage.Of(AiTokenUsage.Count(response["prompt_eval_count"]), AiTokenUsage.Count(response["eval_count"])),
+            HitOutputLimit: doneReason == "length", StopReason: doneReason);
     }
 }
