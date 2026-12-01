@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Device health investigates an unstable device by itself: it collects the device's logs, works out the likely cause and fix, and tells support in Slack."
+    },
+    {
+      "kind": "improved",
+      "text": "The KEV backlog is recorded every day, so Autonomy's chart shows how it has changed, not just today."
+    },
+    {
+      "kind": "fixed",
+      "text": "A Windows PC whose user has no Kintsugi tray app running no longer reads healthy (Windows agent 0.38.0)."
+    }
+  ]
+}
