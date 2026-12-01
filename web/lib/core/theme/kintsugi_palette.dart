@@ -273,6 +273,9 @@ class KintsugiPalette extends ThemeExtension<KintsugiPalette> {
         // Another tool's: in the accent colour, which is a plain fact about the row and neither the
         // amber of something to do nor the red of something wrong.
         'managed-elsewhere' => action,
+        // What's new's badges: New in the accent, Improved green, and Fixed the muted default.
+        'whats-new-added' => action,
+        'whats-new-improved' => green,
         _ => muted,
       };
 

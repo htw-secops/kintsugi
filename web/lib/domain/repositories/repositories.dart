@@ -32,6 +32,7 @@ import '../entities/software_title.dart';
 import '../entities/upgrade_path.dart';
 import '../entities/upgrade_script.dart';
 import '../entities/vulnerability.dart';
+import '../entities/whats_new.dart';
 import '../entities/windows_repair_media.dart';
 
 abstract interface class SessionRepository {
@@ -53,6 +54,11 @@ abstract interface class ServerInfoRepository {
   /// browser-driven route, which is why it is not a field on [Session]: that bootstrap call is
   /// anonymous, and a build version should wait until the caller has signed in.
   Future<String> version();
+}
+
+abstract interface class WhatsNewRepository {
+  /// Every What's new entry this build ships, newest first. From the bundle, not the API.
+  Future<List<WhatsNewUpdate>> updates();
 }
 
 abstract interface class HostRepository {

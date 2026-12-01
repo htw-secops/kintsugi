@@ -70,6 +70,9 @@ flutter:
   assets:
     - assets/img/
     - assets/img/apps/
+    # What's new: one JSON file per pull request, listed through the asset manifest, so a new entry
+    # needs no edit here. See lib/data/repositories/whats_new_repository_impl.dart.
+    - assets/whats_new/
     - assets/fonts/LICENSE-Liberation.txt
 
   # The HTW face. htw-style says Arial, a system font, but Flutter web paints to a canvas that

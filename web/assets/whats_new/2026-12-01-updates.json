@@ -1,0 +1,32 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Host page: Install software puts a Required or Self-service title on that one host."
+    },
+    {
+      "kind": "new",
+      "text": "Each host's warranty end date, from HP, Microsoft (Surface) or Snipe-IT, is on its Hosts details panel, and Autonomy's Device health uses it to advise a warranty claim or a replacement."
+    },
+    {
+      "kind": "improved",
+      "text": "Device investigation on Windows runs the checks it used to leave to a person, such as a memory test and device updates, once the Windows agent that does them is rolled out."
+    },
+    {
+      "kind": "improved",
+      "text": "Windows patch compliance is judged by the build the PC is running: one waiting for a restart shows Reboot required, an unsupported build Unsupported OS, and one that cannot be judged says why."
+    },
+    {
+      "kind": "improved",
+      "text": "A Windows PC that needs a restart after installing updates shows Restart Needed."
+    },
+    {
+      "kind": "improved",
+      "text": "Windows Update failures fix themselves more often: one that has since cleared closes when the PC checks in, a broken download cache is cleared, and a PC whose Windows is too damaged to update gets an automatic in-place repair install (Windows agent 0.51.0)."
+    },
+    {
+      "kind": "fixed",
+      "text": "Node.js on Windows: PCs on the Node.js 24 line stop failing, and prompting, over an update to 26. Kintsugi asks winget on each PC whether an update applies to it."
+    }
+  ]
+}

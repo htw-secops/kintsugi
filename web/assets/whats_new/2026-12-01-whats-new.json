@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "What's new. Click the version under the Kintsugi name in the sidebar to see what each update to Kintsugi changed, newest first. The first time you open Kintsugi after an update, a window lists what changed since you last looked; close it and it stays closed until the next update."
+    }
+  ]
+}

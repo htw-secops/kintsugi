@@ -662,8 +662,9 @@ fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, managed_keys: &Manag
     }
 
     // SystemComponent=1 marks a component registered for uninstall bookkeeping but deliberately
-    // hidden from Add/Remove Programs — a redistributable's internal entry, not an application.
-    if subkey.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1 {
+    // hidden from Add/Remove Programs — a redistributable's internal entry, not an application. The one
+    // exception is an Office 2010 suite's own Windows Installer product: see `is_office_2010_suite`.
+    if subkey.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1 && !is_office_2010_suite(subkey_name, &reported_name) {
         return None;
     }
 
@@ -727,6 +728,33 @@ fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, managed_keys: &Manag
         reported_name,
         per_user: false,
     })
+}
+
+/// Whether a hidden uninstall entry is an Office 2010 suite's own Windows Installer product, which is reported although
+/// Windows hides it.
+///
+/// Office 2010 shows itself in Add/Remove Programs through a setup-controller entry (`Office14.STANDARD`) and hides the
+/// Windows Installer products behind it. When that visible entry is lost (a half-finished removal, say), the suite is
+/// still installed as far as Windows Update knows: it keeps offering Office 2010 updates, and they fail with 1603
+/// because the install is incomplete. Kintsugi saw nothing of this, so the Prohibited title removing Office 2010
+/// (Shane, 1 Dec 2026) could not reach a PC in that state. Where the visible entry does exist, both carry the same name
+/// and `keep_one_per_name` reports one.
+///
+/// The product code says what it is (`{BRMMmmmm-PPPP-LLLL-p000-D000000FF1CE}`): major version 14 is Office 2010, and a
+/// language of `0000` is the language-neutral product a suite is, never one of its language packs or proofing tools.
+fn is_office_2010_suite(subkey_name: &str, display_name: &str) -> bool {
+    let code = subkey_name.trim().to_ascii_uppercase();
+    let parts: Vec<&str> = code.trim_start_matches('{').trim_end_matches('}').split('-').collect();
+    let hex = |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit());
+    code.starts_with('{')
+        && code.ends_with('}')
+        && matches!(parts.as_slice(), [first, product, language, platform, last]
+            if hex(first, 8) && first[2..4] == *"14"
+                && hex(product, 4)
+                && *language == "0000"
+                && hex(platform, 4) && platform[1..] == *"000"
+                && *last == "0000000FF1CE")
+        && display_name.trim().ends_with(" 2010")
 }
 
 /// Puts a stripped name back the way the installer wrote it wherever two *different* entries
@@ -2371,6 +2399,23 @@ mod tests {
     fn display_name_without_version_never_reports_an_empty_name() {
         // An entry whose whole DisplayName is its version still has to be called something.
         assert_eq!(display_name_without_version("1.2.3", Some("1.2.3")), "1.2.3");
+    }
+
+    #[test]
+    fn an_office_2010_suite_is_reported_though_windows_hides_it() {
+        // A fleet PC on 1 Dec 2026: Windows Update kept offering KB2883019 for this product, invisible to Kintsugi.
+        assert!(is_office_2010_suite("{90140000-0012-0000-0000-0000000FF1CE}", "Microsoft Office Standard 2010"));
+        assert!(is_office_2010_suite("{90140000-0011-0000-1000-0000000FF1CE}", "Microsoft Office Professional Plus 2010"));
+        assert!(is_office_2010_suite("{90140000-001c-0000-0000-0000000ff1ce}", "Microsoft Access Runtime 2010"));
+        // A language pack, proofing tools or shared MUI is not the suite.
+        assert!(!is_office_2010_suite("{90140000-0012-0409-0000-0000000FF1CE}", "Microsoft Office Standard 2010"));
+        assert!(!is_office_2010_suite("{90140000-001F-0C09-0000-0000000FF1CE}", "Microsoft Office Proofing Tools 2010"));
+        // Another Office version, or something else's hidden component.
+        assert!(!is_office_2010_suite("{90160000-0012-0000-0000-0000000FF1CE}", "Microsoft Office Standard 2016"));
+        assert!(!is_office_2010_suite("{90150000-0012-0000-0000-0000000FF1CE}", "Microsoft Office Standard 2013"));
+        assert!(!is_office_2010_suite("{9A25302D-30C0-39D9-BD6F-21E6EC160475}", "Microsoft Visual C++ 2010 x86 Redistributable"));
+        assert!(!is_office_2010_suite("Office14.STANDARD", "Microsoft Office Standard 2010"));
+        assert!(!is_office_2010_suite("{90140000-0012-0000-0000-0000000FF1CE}", "Microsoft Office Standard"));
     }
 
     fn uninstall_entry(reported_name: &str, version: &str) -> UninstallEntry {

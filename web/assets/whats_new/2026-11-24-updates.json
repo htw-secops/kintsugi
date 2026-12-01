@@ -1,0 +1,28 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The admin UI has the HTW look, in light and dark, with the HTW logo in the sidebar and on the sign-in page. Light mode and Dark mode at the bottom of the sidebar switch between them."
+    },
+    {
+      "kind": "improved",
+      "text": "Hosts: a host is red only when a patch failed and still needs a fix. An unstable device shows a grey Unstable badge instead, and \"N failed patches\" opens Failed Updates for that host."
+    },
+    {
+      "kind": "new",
+      "text": "Baselines have an item that finds a Windows PC whose Google device management enrolment belongs to a deleted or suspended account, and enrols it again."
+    },
+    {
+      "kind": "new",
+      "text": "Outlook signatures: when the signature source says a person has turned their signature off for replies, their replies go without it. New mail keeps it."
+    },
+    {
+      "kind": "improved",
+      "text": "Applications: a long note in the Upgrade column, such as a failed check's full output, is now one line. Click it to read all of it."
+    },
+    {
+      "kind": "improved",
+      "text": "Overview: plain cards, with each step's number on the same line as its title."
+    }
+  ]
+}

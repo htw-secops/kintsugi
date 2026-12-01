@@ -470,6 +470,8 @@ public class ModelsDevCatalogTests
         Assert.False(vertex.RequiresApiKey);
         Assert.Equal(AiWireProtocol.Google, vertex.Models.Single(m => m.Id == "gemini-2.5-pro").Protocol);
         Assert.Equal(AiWireProtocol.Anthropic, vertex.Models.Single(m => m.Id.StartsWith("claude")).Protocol);
+        Assert.Equal(64000, vertex.Models.Single(m => m.Id.StartsWith("claude")).OutputLimit);
+        Assert.Equal(65536, vertex.Models.Single(m => m.Id == "gemini-2.5-pro").OutputLimit);
         var groq = catalog.Providers.Single(p => p.Id == "groq");
         Assert.Equal(AiWireProtocol.OpenAiChatCompletions, groq.Protocol);
         Assert.Equal("https://api.groq.com/openai/v1", groq.DefaultBaseUrl);
