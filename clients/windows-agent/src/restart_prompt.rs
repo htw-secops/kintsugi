@@ -101,6 +101,18 @@ pub struct Reply {
     pub view: PromptView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// A one-off balloon on the tray icon that has nothing to do with restarting for updates, carried on this poll
+    /// because it is the tray's one regular conversation with the service: today only "a memory test will run at the
+    /// next restart" (`hardware_check::take_notice`). Answered whether or not the restart prompts are on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<Notice>,
+}
+
+/// A balloon's title and text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub title: String,
+    pub text: String,
 }
 
 /// The screen an engine decision calls for. The quiet and forced restarts are not screens at all.
@@ -253,7 +265,7 @@ fn ask(command: Command, presenting: bool) -> anyhow::Result<Reply> {
         anyhow::bail!("the service could not answer the restart prompt request: {}", result.output);
     }
     if result.output.trim().is_empty() {
-        return Ok(Reply { view: PromptView::None, message: None });
+        return Ok(Reply { view: PromptView::None, message: None, notice: None });
     }
     Ok(serde_json::from_str(&result.output)?)
 }
@@ -350,6 +362,10 @@ fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, presenting:
 fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Result<()> {
     let presenting = presenting_now();
     let reply = ask(Command::Poll, presenting)?;
+    if let Some(notice) = &reply.notice {
+        logging::info(&format!("showing a notice from the service: {}", notice.title));
+        tray_menu::notify(&notice.title, &notice.text);
+    }
     if let Some(view) = next_to_show(held, reply.view, presenting, now_epoch()) {
         if CARD_UP.swap(true, Ordering::SeqCst) {
             // A card is up already: keep this one for when it is gone.
@@ -412,7 +428,11 @@ mod tests {
 
     #[test]
     fn a_view_survives_the_json_it_crosses_the_queue_in() {
-        let reply = Reply { view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true }, message: Some("ok".to_string()) };
+        let reply = Reply {
+            view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true },
+            message: Some("ok".to_string()),
+            notice: Some(Notice { title: "t".to_string(), text: "x".to_string() }),
+        };
 
         let json = serde_json::to_string(&reply).unwrap();
 

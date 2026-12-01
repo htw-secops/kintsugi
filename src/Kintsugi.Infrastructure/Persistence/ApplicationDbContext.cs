@@ -18,6 +18,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<Baseline> Baselines => Set<Baseline>();
     public DbSet<BaselineVersion> BaselineVersions => Set<BaselineVersion>();
     public DbSet<HostBaselineItemState> HostBaselineItemStates => Set<HostBaselineItemState>();
+    public DbSet<HostUpdateDownload> HostUpdateDownloads => Set<HostUpdateDownload>();
     public DbSet<HostFact> HostFacts => Set<HostFact>();
     public DbSet<OutlookSignatureSourceSettings> OutlookSignatureSourceSettings => Set<OutlookSignatureSourceSettings>();
     public DbSet<PersonSignature> PersonSignatures => Set<PersonSignature>();
