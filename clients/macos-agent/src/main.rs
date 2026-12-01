@@ -478,10 +478,10 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
 
     health::report_new_events(&client, config, &serial_number);
 
-    // Gated like the software-title pass above: the hourly firing or the boot one, never a request, so a
-    // "Check In Now" is not held up by it. Needs the identity (the report is authenticated); without one there
-    // is nothing to send. At most one real check an hour, never fails the check-in — see `security_agents::run`.
-    if agent_identity.is_some() && served.is_empty() && !queue::has_pending_request(&config::queue_dir()) {
+    // Not gated on a request, as on Windows and Linux: the check is cached for an hour, so a "Check In Now" pays
+    // for it at most once an hour. Needs the identity (the report is authenticated); without one there is nothing
+    // to send. Never fails the check-in — see `security_agents::run`.
+    if agent_identity.is_some() {
         security_agents::run(&client, config, &serial_number);
     }
 

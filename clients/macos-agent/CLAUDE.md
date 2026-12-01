@@ -690,15 +690,21 @@ Severity: fault = Critical, error = Error, default/info = Info; the unified log 
 
 `security_agents.rs` is the shared core (the same file in all three agents; read its header). `security_probe.rs`
 is the macOS half: a read-only look through `launchctl print system/<job>`, `ps -axco comm`, file checks and
-`falconctl stats`. It runs in the root daemon's check-in, once an hour (cached), only when the invocation served no
-request, and never fails the check-in.
+`falconctl stats`. It runs in the root daemon's check-in, about once an hour (cached for 55 minutes), on any
+check-in (a requested one included, as on Windows and Linux), and never fails the check-in.
 
-**Everything about Falcon on macOS is UNCONFIRMED.** It was written without a Mac. Not read on a real sensor:
-the launchd job `com.crowdstrike.falcond`, the process `falcond`, the paths `/Applications/Falcon.app` and
-`/Library/CS`, the `falconctl` paths, the commands `falconctl stats` and `falconctl stats agent_info`, and the
-`key: value` names parsed from them (version, agent id, sensor operational, cloud connection state, RFM state).
-Each carries an `UNCONFIRMED` comment. The fixtures in `tests/fixtures/security/` are SYNTHETIC. A wrong guess
-costs a null field, never a wrong status. The customer id (CID) is never read and is redacted from all output.
+**Falcon on macOS is partly confirmed.** Read on a real Falcon 8.11 Mac: the sensor is a system extension
+(`com.crowdstrike.falcon.Agent`), the launchd system job is `X9E956P446.com.crowdstrike.falcon.Agent`, the process is
+`com.crowdstrike.falcon.Agent`, `/Applications/Falcon.app` exists and `/Library/CS` does not (it is kept for older
+sensors). **Still UNCONFIRMED**, not read on a real sensor: the `falconctl` paths, the commands `falconctl stats` and
+`falconctl stats agent_info`, and the `key: value` names parsed from them (version, agent id, sensor operational, cloud
+connection state, RFM state). Those carry an `UNCONFIRMED` comment. The fixtures in `tests/fixtures/security/` are
+SYNTHETIC. A wrong guess costs a null field, never a wrong status. The customer id (CID) is never read and is redacted
+from all output.
+
+**Running.** The job running, the process found, or `falconctl stats` saying "Sensor operational: true" is running. A
+job that is stopped is stopped. Files on disk with no job, no process and no word from `falconctl` is *unknown* (as on
+Linux), never stopped: the names can drift between sensor versions, and a wrong "Stopped" shows red on every Mac.
 
 To capture real fixtures, on a Mac with Falcon, as root (it writes no log file and changes nothing):
 
@@ -706,7 +712,7 @@ To capture real fixtures, on a Mac with Falcon, as root (it writes no log file a
 sudo /usr/local/bin/kintsugi-agent --diagnose-security-agents
 ```
 
-Replace the agent id in the output, keep the rest, and also save `sudo launchctl print system/com.crowdstrike.falcond`
+Replace the agent id in the output, keep the rest, and also save `sudo launchctl print system/X9E956P446.com.crowdstrike.falcon.Agent`
 and `sudo falconctl stats`. Then fix the candidates and the synthetic fixtures to match, and drop the `UNCONFIRMED`
 comments for what was seen. Also run it on a Mac without Falcon: it must say missing.
 

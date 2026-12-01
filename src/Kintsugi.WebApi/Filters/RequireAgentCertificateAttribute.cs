@@ -10,17 +10,15 @@ namespace Kintsugi.WebApi.Filters;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <c>GET /api/patching-policy</c> is the case. The policy is fleet-wide — every host gets the same
-/// answer — and all three agents poll it with no <c>?serialNumber=</c> (see each agent's
-/// <c>policy.rs</c>), so <see cref="RequireAgentIdentityAttribute"/> there would find no claimed serial
-/// and refuse every agent in the fleet. Binding to a host would add nothing anyway; what matters is
-/// that the caller is an enrolled agent rather than anyone who can reach the server.
+/// <see cref="Controllers.WindowsRepairMediaController"/> is the case: the Windows repair ISO is the same for every host
+/// in a language, so binding the caller to one host would add nothing, and there is no serial number to compare.
+/// What matters is that the caller is an enrolled agent rather than anyone who can reach the server, since an
+/// anonymous 7 GB download is an egress bill. Written by Juan Roman for <c>GET /api/patching-policy</c> (f0c01637,
+/// not yet on main), whose agents poll with no <c>?serialNumber=</c>.
 /// </para>
 /// <para>
-/// Like that attribute, this is the application's half of a check nginx makes first: the route is
-/// in nginx's agent regex, which refuses a request with no verified certificate before it gets here.
-/// It exists so the route does not rely on nginx alone — while that regex was case-sensitive,
-/// <c>/api/Patching-Policy</c> reached this action with no certificate at all.
+/// Like <see cref="RequireAgentIdentityAttribute"/>, this is the application's half of a check nginx makes first (here,
+/// the <c>/api/agent-packages/windows-media</c> location), so the route does not rely on nginx alone.
 /// </para>
 /// </remarks>
 public class RequireAgentCertificateAttribute : ActionFilterAttribute

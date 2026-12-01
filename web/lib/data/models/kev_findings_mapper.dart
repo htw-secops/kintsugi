@@ -25,4 +25,5 @@ HostKevFindings hostKevFindingsFromJson(Map<String, dynamic> json) => HostKevFin
       staleDuplicates: _list(json['staleDuplicates']),
       falconMismatch: json['falconMismatch'] as bool? ?? false,
       graceHours: (json['graceHours'] as num?)?.toInt() ?? 48,
+      falconSynced: json['falconSynced'] as bool? ?? true,
     );

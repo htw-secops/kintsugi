@@ -44,8 +44,9 @@ use crate::config::Config;
 /// Every command, registry read and provider gets this long. On timeout the provider is `unknown`/`timeout`.
 pub const CHECK_BUDGET: Duration = Duration::from_secs(10);
 
-/// A result is reused for this long, so the check does not run on every check-in.
-pub const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+/// A result is reused for this long, so the check does not run on every check-in. Just under the hourly check-in: with a full
+/// hour, a check-in a few seconds early would find the result still fresh and the report would skip a cycle.
+pub const CACHE_TTL: Duration = Duration::from_secs(55 * 60);
 
 /// The server keeps at most this many entries from one report.
 const MAX_ENTRIES: usize = 20;

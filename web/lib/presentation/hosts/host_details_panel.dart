@@ -224,6 +224,7 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
               children: [
                 _Fact(label: 'Hostname', value: host.hostname, copy: true, copyKey: const Key('details-copy-hostname')),
                 _Fact(label: 'Serial', value: host.serialNumber, copy: true, copyKey: const Key('details-copy-serial')),
+                if (hostWarrantyText(host) case final warranty?) _Fact(label: 'Warranty', value: warranty),
                 _Fact(label: 'Department', value: host.department),
                 _Fact(label: 'Location', value: host.location),
                 _Fact(
@@ -659,7 +660,9 @@ class _KevSectionState extends State<_KevSection> {
               : (data.open.isEmpty ? null : StatusChip('${data.open.length} open', statusKey: 'update-available')),
           children: [
             if (data.open.isEmpty)
-              const HintText('CrowdStrike reports no open known-exploited vulnerabilities for this device.'),
+              HintText(data.falconSynced
+                  ? 'CrowdStrike reports no open known-exploited vulnerabilities for this device.'
+                  : 'Nothing is known yet: CrowdStrike is not set up, or its last sync did not work (Settings > Vulnerabilities).'),
             for (final finding in data.open)
               _Fact(
                 label: finding.cve,

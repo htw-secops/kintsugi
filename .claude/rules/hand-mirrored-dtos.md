@@ -162,7 +162,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   (`Kintsugi.Application/VulnerabilitySources/Queries/KevQueries.cs`, `GET /api/priority-updates`: `{"kbs":["KB5132061"]}`)
   against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200
   entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The admin UI reads
-  `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`) in `kev_findings_mapper.dart`.
+  `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`, `falconSynced`) in `kev_findings_mapper.dart`.
 - **The browser update plan is mirrored by hand with the Windows agent**, in snake_case. `BrowserUpdatesDto`
   (`Kintsugi.Application/VulnerabilitySources/Queries/GetBrowserUpdatesQuery.cs`, `POST /api/browser-updates`):
   `browsers[]` of `app` (`chrome` or `edge`), `fixed_version` (2 to 4 numeric parts) and `cves` against

@@ -12,10 +12,12 @@ public class CreateHostCommandHandlerTests
     private readonly Mock<IHostRepository> _hostRepository = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ICheckInLoadBalancer> _loadBalancer = new();
+    private readonly Mock<IPatchFailureRepository> _failures = new();
 
     public CreateHostCommandHandlerTests()
     {
         _loadBalancer.Setup(l => l.RecordCheckIn(It.IsAny<string>(), It.IsAny<int>())).Returns((int?)null);
+        _failures.Setup(r => r.GetOutstandingForHostAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         // The common case: nothing else holds the hostname. Tests that care override this.
         _hostRepository.Setup(r => r.GetByHostnameAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((Host?)null);
     }
@@ -30,7 +32,7 @@ public class CreateHostCommandHandlerTests
         return host;
     }
 
-    private CreateHostCommandHandler CreateHandler() => new(_hostRepository.Object, _unitOfWork.Object, _loadBalancer.Object);
+    private CreateHostCommandHandler CreateHandler() => new(_hostRepository.Object, _unitOfWork.Object, _loadBalancer.Object, _failures.Object);
 
     [Fact]
     public async Task Handle_TheCheckInAnswerCarriesNoInventoryDetailsOrPerson()
