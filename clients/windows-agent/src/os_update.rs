@@ -460,6 +460,8 @@ pub struct InstallOutcome {
     pub reboot_required: bool,
 }
 
+const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";
+
 /// Whether `install` is running, the repair ladder included. A caller that gave up waiting (the tray's timeout) does not stop it,
 /// so `repair_install::tick` asks this before it starts a repair install: two installs of Windows must not run at once.
 static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -502,7 +504,7 @@ pub fn install() -> Result<InstallOutcome> {
         anyhow::bail!("{reason}");
     }
     if crate::update_repair::package_install_running() {
-        anyhow::bail!("a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it");
+        anyhow::bail!("{WUSA_RUNNING}");
     }
     let _running = InstallRunning::start();
     match install_and_repair() {
@@ -597,7 +599,7 @@ exit 0
 /// (`update_repair`): the first install and three more (a second, one after DISM, one after the standalone
 /// package) at 60 minutes each, [`RESTORE_HEALTH`]'s 45-minute budget, the standalone package step's own
 /// worst case (`update_repair::MSU_STEP_WORST_CASE`), and 15 minutes for the check-in or queue request the
-/// install may wait behind: 240 + 45 + 282 + 15 = 582 minutes. Computed from the budgets, so they move
+/// install may wait behind: 240 + 45 + 294 + 15 = 594 minutes. Computed from the budgets, so they move
 /// together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
 pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration = std::time::Duration::from_secs(
     4 * 60 * 60 + RESTORE_HEALTH.budget.as_secs() + crate::update_repair::MSU_STEP_WORST_CASE.as_secs() + 15 * 60,
@@ -712,6 +714,9 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     }
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
     }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
     run_install(&install_script(Some(ids)), Some(SILENT_INSTALL_BUDGET))

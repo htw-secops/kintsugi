@@ -21,12 +21,16 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::{config, logging, os_update};
+
+/// Leads the failure of an install whose repair was not started because the host is on a low battery, a metered line or a
+/// full disk. It carries no HRESULT and no `NEEDS_REPAIR`, so `repair_install::is_servicing_broken` ignores it.
+pub(crate) const REPAIR_BLOCKED: &str = "REPAIR_BLOCKED";
 
 /// What leads the failure that reaches the server when every step failed. `OperatingSystemUpdateFailure` matches on it.
 pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
@@ -34,9 +38,15 @@ pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
 const CATALOG: &str = "https://www.catalog.update.microsoft.com";
 
 /// Pages are small; a package is not. The 2026-11 cumulative update for 24H2 and 25H2 x64 (KB5132061) is 4.73 GB, and this
-/// timeout covers the whole transfer, so it allows that at about 1 MB/s.
+/// deadline covers the whole transfer (`copy_capped` checks it per chunk), so it allows that at about 1 MB/s.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90 * 60);
+/// reqwest's blocking `.timeout()` covers the wait for headers and then each `read()` afresh, so it cannot bound a transfer.
+/// Set to this, it ends a stalled read; the total is `DOWNLOAD_TIMEOUT`, enforced in `copy_capped`.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(5 * 60);
+/// Space wusa needs to unpack a package, as a multiple of its size, and what must stay free beyond that.
+const UNPACK_FACTOR: u64 = 2;
+const FREE_HEADROOM_BYTES: u64 = 2 << 30;
 const MSU_INSTALL_BUDGET: Duration = Duration::from_secs(45 * 60);
 const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(5 * 60);
 
@@ -54,11 +64,12 @@ const MAX_PACKAGE_BYTES: u64 = 8 << 30;
 /// The catalog's search and download pages are a few hundred KB at most.
 const MAX_PAGE_BYTES: u64 = 4 << 20;
 
-/// The longest step 3 can take: two page requests, then for each file a download, a signature check and a `wusa`
-/// install. `os_update::PROMPTED_INSTALL_WORST_CASE` adds it to the rest of the ladder, so the tray and the
+/// The longest step 3 can take: two PowerShell checks (`blocked`, `package_install_running`) and two page requests, then for
+/// each file a download (its deadline plus one stalled read), a signature check and a `wusa` install. `os_update::PROMPTED_INSTALL_WORST_CASE` adds it to the rest of the ladder, so the tray and the
 /// self-update restart helper wait for it.
 pub(crate) const MSU_STEP_WORST_CASE: Duration = Duration::from_secs(
-    2 * PAGE_TIMEOUT.as_secs() + MAX_CATALOG_FILES as u64 * (DOWNLOAD_TIMEOUT.as_secs() + SIGNATURE_CHECK_BUDGET.as_secs() + MSU_INSTALL_BUDGET.as_secs()),
+    4 * PAGE_TIMEOUT.as_secs()
+        + MAX_CATALOG_FILES as u64 * (DOWNLOAD_TIMEOUT.as_secs() + DOWNLOAD_STALL.as_secs() + SIGNATURE_CHECK_BUDGET.as_secs() + MSU_INSTALL_BUDGET.as_secs()),
 );
 
 /// What a failed install says about a damaged component store.
@@ -280,9 +291,14 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
     // Not NEEDS_REPAIR and not remembered: that would send a laptop on battery to an in-place repair install, and keep it
     // off the repair steps for three days over something an hour on the charger fixes.
     if let Some(why) = steps.blocked() {
-        let message = format!("the component store repair of {label} was not started: {why}. It is tried again at the next install");
-        logging::warn(&message);
-        return Err(first.context(message));
+        // A new error, not `first.context(..)`: `first` carries the HRESULT, and `repair_install::is_servicing_broken` matches
+        // it, so two blocked boots would make a laptop on low battery want an in-place repair install.
+        let what = store.kb.as_deref().unwrap_or("the update");
+        let message = format!(
+            "{REPAIR_BLOCKED}: the component store repair of {what} was not started: {why}. The install had failed with a damaged component store. It is tried again at the next install"
+        );
+        logging::warn(&format!("{message} ({})", short(&first)));
+        return Err(anyhow::anyhow!(message));
     }
 
     logging::warn(&format!("the Windows update install failed with a damaged component store ({label}); trying a second install"));
@@ -508,11 +524,11 @@ fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool>
     let files = parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?;
 
     // All are downloaded and checked before the first is installed: a bad second file must not leave a half-installed pair.
-    let downloads = http_client(DOWNLOAD_TIMEOUT)?;
+    let downloads = http_client(DOWNLOAD_STALL)?;
     let mut paths = Vec::new();
     for (index, file) in files.iter().enumerate() {
         let path = dir.join(format!("package-{index}.msu"));
-        download(&downloads, &file.url, &path)?;
+        download(&downloads, &file.url, &path, DOWNLOAD_TIMEOUT)?;
         let actual = sha256_base64(&path)?;
         if actual != file.sha256 {
             anyhow::bail!("package {index} does not match the catalog's SHA-256");
@@ -531,15 +547,18 @@ fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool>
 /// A page's text, refused when it is longer than [`MAX_PAGE_BYTES`].
 fn read_page(response: reqwest::blocking::Response) -> Result<String> {
     let mut bytes = Vec::new();
-    copy_capped(response, &mut bytes, MAX_PAGE_BYTES).context("the catalog's page could not be read")?;
+    copy_capped(response, &mut bytes, MAX_PAGE_BYTES, Instant::now() + PAGE_TIMEOUT).context("the catalog's page could not be read")?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn download(client: &reqwest::blocking::Client, url: &str, path: &Path) -> Result<()> {
+fn download(client: &reqwest::blocking::Client, url: &str, path: &Path, total: Duration) -> Result<()> {
+    let started = Instant::now();
     let response = client.get(url).send().context("the download did not start")?.error_for_status()?;
     check_length(response.content_length(), MAX_PACKAGE_BYTES)?;
+    // Free space is read after any earlier file was written, so two files are summed by what the first already took.
+    check_free_space(response.content_length(), crate::update_download::free_bytes_on_system_drive())?;
     let mut file = std::fs::File::create(path).context("could not create the package file")?;
-    copy_capped(response, &mut file, MAX_PACKAGE_BYTES).context("the download did not finish")?;
+    copy_capped(response, &mut file, MAX_PACKAGE_BYTES, started + total).context("the download did not finish")?;
     file.flush()?;
     Ok(())
 }
@@ -552,13 +571,38 @@ fn check_length(length: Option<u64>, cap: u64) -> Result<()> {
     }
 }
 
-/// Copies at most `cap` bytes and fails if there is more, so nothing past the cap is ever written.
-fn copy_capped(reader: impl Read, writer: &mut impl Write, cap: u64) -> Result<u64> {
-    let copied = std::io::copy(&mut reader.take(cap + 1), writer)?;
-    if copied > cap {
-        anyhow::bail!("more than {cap} bytes");
+/// The download, then wusa's unpacking of it, then headroom. A length that is absent or a read that failed passes, the same
+/// direction as every other check here; the cap and the deadline are the backstop.
+fn check_free_space(length: Option<u64>, free: Option<u64>) -> Result<()> {
+    if let (Some(length), Some(free)) = (length, free) {
+        let needed = length.saturating_mul(UNPACK_FACTOR + 1).saturating_add(FREE_HEADROOM_BYTES);
+        if free < needed {
+            anyhow::bail!("the package is {length} bytes and needs {needed} free on the system drive, which has {free}");
+        }
     }
-    Ok(copied)
+    Ok(())
+}
+
+/// Copies at most `cap` bytes and fails if there is more, so nothing past the cap is ever written. Fails too once `deadline`
+/// has passed, checked after every chunk: the HTTP client's own timeout restarts on every read, so a slow server could
+/// otherwise keep a transfer going for hours.
+fn copy_capped(mut reader: impl Read, writer: &mut impl Write, cap: u64, deadline: Instant) -> Result<u64> {
+    let mut buffer = [0u8; 64 * 1024];
+    let mut copied: u64 = 0;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(copied);
+        }
+        copied += read as u64;
+        if copied > cap {
+            anyhow::bail!("more than {cap} bytes");
+        }
+        writer.write_all(&buffer[..read])?;
+        if Instant::now() > deadline {
+            anyhow::bail!("took longer than the time allowed, after {copied} bytes");
+        }
+    }
 }
 
 fn sha256_base64(path: &Path) -> Result<String> {
@@ -800,10 +844,38 @@ mod tests {
     #[test]
     fn a_copy_stops_at_the_cap() {
         let mut out = Vec::new();
-        assert_eq!(copy_capped(&b"abcd"[..], &mut out, 4).unwrap(), 4);
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!(copy_capped(&b"abcd"[..], &mut out, 4, later).unwrap(), 4);
         let mut out = Vec::new();
-        assert!(copy_capped(&b"abcde"[..], &mut out, 4).is_err());
+        assert!(copy_capped(&b"abcde"[..], &mut out, 4, later).is_err());
         assert!(out.len() <= 5, "nothing far past the cap is written");
+    }
+
+    /// A slow server that never stalls a read still ends at the total deadline, which `.timeout()` alone would not do.
+    #[test]
+    fn a_copy_past_its_deadline_fails_even_while_data_keeps_coming() {
+        struct Drip;
+        impl Read for Drip {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                buf[0] = 1;
+                Ok(1)
+            }
+        }
+        let mut out = Vec::new();
+        let err = copy_capped(Drip, &mut out, MAX_PACKAGE_BYTES, Instant::now() + Duration::from_millis(100)).unwrap_err();
+        assert!(format!("{err}").contains("longer than the time allowed"), "{err}");
+        assert!(!out.is_empty() && out.len() < 100, "it stopped soon after the deadline: {}", out.len());
+    }
+
+    #[test]
+    fn a_package_needs_room_to_download_unpack_and_leave_headroom() {
+        const GB: u64 = 1 << 30;
+        // The 4.73 GB package: about 14.2 GB for download plus unpack, plus 2 GB.
+        assert!(check_free_space(Some(4_730_812_571), Some(10 * GB)).is_err(), "the old 10 GB floor was not enough");
+        assert!(check_free_space(Some(4_730_812_571), Some(17 * GB)).is_ok());
+        assert!(check_free_space(None, Some(0)).is_ok());
+        assert!(check_free_space(Some(GB), None).is_ok());
     }
 
     #[test]
@@ -833,8 +905,11 @@ mod tests {
 
         let text = format!("{err:#}");
         assert!(text.contains("not started: the PC is on a low battery"), "{text}");
+        assert!(text.starts_with(REPAIR_BLOCKED), "{text}");
         assert!(!text.contains(NEEDS_REPAIR), "{text}");
-        assert!(text.contains("install result code 4, 0x800F081F"), "the original failure is still in it");
+        // The HRESULT is left out: `is_servicing_broken` would match it and ask for an in-place repair install.
+        assert!(!text.contains("0x800F081F") && !text.contains("0x800f081f"), "{text}");
+        assert!(!crate::repair_install::is_servicing_broken(&text), "{text}");
         assert!(steps.calls.is_empty(), "nothing ran: {:?}", steps.calls);
         assert!(!steps.remembered);
     }

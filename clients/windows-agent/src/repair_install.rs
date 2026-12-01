@@ -256,7 +256,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
         Stage::Wanted => {
             // Not while an update install (the repair ladder's too) runs: two installs of Windows must not overlap.
             // The stage stays Wanted, so the next tick tries again.
-            if !may_start(crate::os_update::install_running()) {
+            if !may_start(update_install_busy()) {
                 return;
             }
             let Some(identity) = identity.cloned() else {
@@ -273,6 +273,11 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
             });
         }
     }
+}
+
+/// An update install is running (the ladder included), or a `wusa` an earlier timeout left behind still works.
+fn update_install_busy() -> bool {
+    crate::os_update::install_running() || crate::update_repair::package_install_running()
 }
 
 /// Whether a wanted repair install may start now.
@@ -370,6 +375,11 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome>
 
     if !on_mains_power() {
         return Ok(Outcome::Waiting("it starts Windows setup only on mains power".into()));
+    }
+    // The ISO download above can take hours, and `tick` looked at the update install only before it. An install that began
+    // meanwhile (Wanted does not block them) must finish first: two installs of Windows must not overlap.
+    if update_install_busy() {
+        return Ok(Outcome::Waiting("a Windows update install is running; setup starts after it".into()));
     }
 
     let started = now_epoch();
