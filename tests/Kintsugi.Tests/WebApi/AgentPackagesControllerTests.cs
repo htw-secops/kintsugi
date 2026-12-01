@@ -67,9 +67,11 @@ public class AgentPackagesControllerTests
     }
 
     /// <summary>Enrollment is the one agent route with neither a certificate nor a session in front
-    /// of it, so it is the one route with a rate limit — and the only one, so nothing else slows.</summary>
+    /// of it, so it is rate limited; the integration route (IP-1011) is the other, since its caller proves itself
+    /// with a bearer token that an anonymous caller could otherwise make this server verify as fast as it likes.
+    /// Nothing else is limited, so nothing else slows.</summary>
     [Fact]
-    public void Enroll_IsTheOnlyRateLimitedAction()
+    public void Enroll_AndTheIntegrationRoute_AreTheOnlyRateLimitedActions()
     {
         var limited = typeof(AgentPackagesController).Assembly
             .GetTypes()
@@ -79,7 +81,12 @@ public class AgentPackagesControllerTests
             .Select(m => $"{m.DeclaringType!.Name}.{m.Name}")
             .ToList();
 
-        Assert.Equal(new[] { $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}" }, limited);
+        Assert.Equal(
+            new[] { $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}", $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostHealth)}" },
+            limited.Order());
+        Assert.Equal(
+            IntegrationRateLimit.PolicyName,
+            typeof(IntegrationController).GetMethod(nameof(IntegrationController.HostHealth))!.GetCustomAttribute<EnableRateLimitingAttribute>()!.PolicyName);
         Assert.Equal(
             EnrollmentRateLimit.PolicyName,
             typeof(HostsController).GetMethod(nameof(HostsController.Enroll))!.GetCustomAttribute<EnableRateLimitingAttribute>()!.PolicyName);

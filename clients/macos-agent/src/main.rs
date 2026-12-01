@@ -1,8 +1,15 @@
 mod branding;
+// UPDATER_ARGS and a few helpers are the Windows half of a file the three agents share byte for byte.
+#[allow(dead_code)]
+mod browser_updates;
+mod browser_probe;
+mod browser_prompt;
+mod browser_service;
 mod chat_window;
 mod checkin_schedule;
 mod config;
 mod dialogs;
+mod disk_encryption;
 mod forced_patch_run;
 mod health;
 mod identity;
@@ -25,6 +32,8 @@ mod remote_shell;
 mod running_apps;
 mod schedule;
 mod screen_capture;
+mod security_agents;
+mod security_probe;
 mod self_removal;
 mod self_service;
 mod self_update;
@@ -112,6 +121,12 @@ struct RegisterHostRequest {
     /// one". See `self_removal::console_username`.
     #[serde(rename = "loggedInUser", skip_serializing_if = "Option::is_none")]
     logged_in_user: Option<String>,
+    /// FileVault's state: `"on"`, `"off"` or `"unknown"` — mirrors `CreateHostCommand.DiskEncryption`.
+    /// Always sent by this build; it is `Option` only so the request can be built without it, the way
+    /// an older agent's arrives, which the server reads as "keep the last answer". See
+    /// `disk_encryption::state`.
+    #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
+    disk_encryption: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -149,13 +164,19 @@ enum Mode {
     RemoteShell,
     /// `--version`: print this build's version and exit, touching nothing.
     Version,
+    /// `--diagnose-security-agents`: print what the security agent check finds on this Mac, read-only, and
+    /// write no log file — see `security_agents::diagnose`.
+    DiagnoseSecurityAgents,
+    /// `--diagnose-browsers [fixed_version]`: print the Chrome and Edge installs found, their on-disk and running versions,
+    /// the updater that would run and the decision, read-only and with no log file — see `browser_service::diagnose`.
+    DiagnoseBrowsers(Option<String>),
     /// `--preview-popups [--organisation NAME] [--logo FILE.png]`: show every window a user can be
     /// shown, with sample content, and change nothing — see `preview`.
     PreviewPopups(Vec<String>),
 }
 
 const USAGE: &str =
-    "usage: kintsugi-agent [--agent | --remote-shell | --version | --preview-popups [--organisation NAME] [--logo FILE.png]]";
+    "usage: kintsugi-agent [--agent | --remote-shell | --version | --diagnose-security-agents | --diagnose-browsers [FIXED_VERSION] | --preview-popups [--organisation NAME] [--logo FILE.png]]";
 
 /// Reads the command line (without the program name) strictly: exactly one known flag, or none.
 ///
@@ -172,10 +193,13 @@ fn parse_mode(args: &[String]) -> std::result::Result<Mode, String> {
         [] => Ok(Mode::Daemon),
         // The one mode that takes arguments, and the one no launchd job ever passes.
         [first, rest @ ..] if first == "--preview-popups" => Ok(Mode::PreviewPopups(rest.to_vec())),
+        [flag] if flag == "--diagnose-browsers" => Ok(Mode::DiagnoseBrowsers(None)),
+        [flag, fixed] if flag == "--diagnose-browsers" => Ok(Mode::DiagnoseBrowsers(Some(fixed.clone()))),
         [flag] => match flag.as_str() {
             "--agent" => Ok(Mode::UiAgent),
             "--remote-shell" => Ok(Mode::RemoteShell),
             "--version" => Ok(Mode::Version),
+            "--diagnose-security-agents" => Ok(Mode::DiagnoseSecurityAgents),
             other => Err(format!("unrecognised argument: {other}")),
         },
         _ => Err(format!("expected at most one argument, got {}: {}", args.len(), args.join(" "))),
@@ -190,6 +214,17 @@ fn main() -> Result<()> {
     let mode = match parse_mode(&args) {
         Ok(Mode::Version) => {
             println!("kintsugi-agent {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        // Also before logging is set up: nothing here may write to the Mac being looked at (for capturing test
+        // fixtures; see "Security agent health" in CLAUDE.md).
+        Ok(Mode::DiagnoseSecurityAgents) => {
+            println!("{}", security_agents::diagnose());
+            return Ok(());
+        }
+        // Same rule: no log file, nothing started or closed.
+        Ok(Mode::DiagnoseBrowsers(fixed)) => {
+            println!("{}", browser_service::diagnose(fixed.as_deref()));
             return Ok(());
         }
         Ok(mode) => mode,
@@ -224,7 +259,7 @@ fn main() -> Result<()> {
         Mode::RemoteShell => run_remote_shell(),
         Mode::Daemon => run_daemon(),
         Mode::PreviewPopups(args) => preview::run(&args),
-        Mode::Version => unreachable!("answered before anything else ran"),
+        Mode::Version | Mode::DiagnoseSecurityAgents | Mode::DiagnoseBrowsers(_) => unreachable!("answered before anything else ran"),
     }
 }
 
@@ -280,6 +315,13 @@ fn run_daemon() -> Result<()> {
     // server address it can read, the identity in `staff`, and the queue as a `staff` drop-box;
     // the last makes sure a terminal session has a job to be served by, and puts its drop-box
     // right too. Silent on the overwhelming majority of check-ins, where there is nothing to do.
+    // A poll from the tray's browser relaunch notice wakes this job like any request. It needs no check-in: answer it and
+    // stop (the hourly and boot firings do everything else).
+    if queue::only_browser_prompts(&config::queue_dir()) {
+        queue::process_queue(&config::queue_dir(), &mut BrowserPromptOnly);
+        return Ok(());
+    }
+
     self_update::repair_installed_ownership();
     self_update::repair_quarantine_flags();
     config::repair_config_file_mode();
@@ -337,8 +379,10 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
         .inspect_err(|err| logging::warn(&format!("could not check for macOS updates: {err}")))
         .ok();
 
+    let disk_encryption = disk_encryption::state();
+
     logging::info(&format!(
-        "registering host: hostname={hostname} serial_number={serial_number} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?}"
+        "registering host: hostname={hostname} serial_number={serial_number} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} disk_encryption={disk_encryption}"
     ));
 
     // Every request below needs to authenticate as this host — see nginx/default.conf, which
@@ -362,6 +406,7 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
         operating_system_latest_version: os_update_status.and_then(|s| s.latest_version),
         agent_version: env!("CARGO_PKG_VERSION"),
         logged_in_user: self_removal::console_username(),
+        disk_encryption: Some(disk_encryption.to_string()),
     };
     let host_response: RegisterHostResponse = post_with_retry(&client, &config.register_host_url(), &host_request)
         .context("failed to register host")?;
@@ -442,6 +487,20 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
     }
 
     health::report_new_events(&client, config, &serial_number);
+
+    // Not gated on a request, as on Windows and Linux: the check is cached for an hour, so a "Check In Now" pays
+    // for it at most once an hour. Needs the identity (the report is authenticated); without one there is nothing
+    // to send. Never fails the check-in — see `security_agents::run`.
+    if agent_identity.is_some() {
+        security_agents::run(&client, config, &serial_number);
+    }
+
+    // Same gates as the security agent report: the hourly firing or the boot one, never a request, and an identity (the
+    // plan request is authenticated). Fail open: see `browser_service::run`. May take up to the updater's 10 minute bound.
+    if agent_identity.is_some() && served.is_empty() && !queue::has_pending_request(&config::queue_dir()) {
+        browser_service::run(&client, config, &serial_number);
+    }
+
     log_collection::collect_and_upload_if_requested(&client, config, &serial_number);
 
     prefetch_os_updates();
@@ -833,6 +892,32 @@ impl queue::RequestHandler for DaemonRequestHandler<'_> {
     fn check_in(&mut self) -> Result<String> {
         Ok(format!("checked in as {} (agent {})", self.serial_number, env!("CARGO_PKG_VERSION")))
     }
+
+    fn browser_prompt(&mut self, body: &str) -> String {
+        browser_service::answer(body)
+    }
+}
+
+/// Answers a queue that holds nothing but browser notice polls, without a check-in: the tray polls every minute while a
+/// relaunch is pending, and registering the host and scanning its inventory that often would be absurd.
+struct BrowserPromptOnly;
+
+impl queue::RequestHandler for BrowserPromptOnly {
+    fn patch_application(&mut self, _: &str) -> Result<()> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn download_os_updates(&mut self) -> Result<String> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn install_os_updates(&mut self, _: Option<os_update::InstallAuth>) -> Result<String> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn check_in(&mut self) -> Result<String> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn browser_prompt(&mut self, body: &str) -> String {
+        browser_service::answer(body)
+    }
 }
 
 /// The per-user LaunchAgent's job (`--agent`): runs continuously in the logged-in user's own
@@ -909,6 +994,9 @@ fn run_ui_agent() -> Result<()> {
     });
 
     // Blocks for the rest of the process's life — this call never returns normally.
+    // The browser relaunch notice: polls only while the administrator's switch file exists and a cycle is open.
+    browser_prompt::spawn();
+
     tray_menu::run(menu_tx, end_remote_session)
 }
 
@@ -1629,6 +1717,14 @@ mod tests {
     #[test]
     fn version_is_its_own_mode() {
         assert_eq!(parse(&["--version"]), Ok(Mode::Version));
+        assert_eq!(parse(&["--diagnose-security-agents"]), Ok(Mode::DiagnoseSecurityAgents));
+    }
+
+    #[test]
+    fn diagnose_browsers_takes_an_optional_fixed_version() {
+        assert_eq!(parse(&["--diagnose-browsers"]), Ok(Mode::DiagnoseBrowsers(None)));
+        assert_eq!(parse(&["--diagnose-browsers", "999.0.0.0"]), Ok(Mode::DiagnoseBrowsers(Some("999.0.0.0".to_string()))));
+        assert!(parse(&["--diagnose-browsers", "1", "2"]).is_err());
     }
 
     #[test]
@@ -1691,5 +1787,28 @@ mod tests {
     #[test]
     fn an_identity_vanishing_from_disk_keeps_the_one_held() {
         assert_eq!(identity_to_adopt(Some(&identity("old")), None), None);
+    }
+
+    /// `diskEncryption` goes out under the server's name, and is left off only by a request built
+    /// without it (an older agent), which the server reads as "keep the last answer".
+    #[test]
+    fn the_disk_encryption_state_is_sent_under_the_servers_field_name() {
+        let request = |disk_encryption: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            logged_in_user: None,
+            disk_encryption: disk_encryption.map(str::to_string),
+        };
+        let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
+
+        assert_eq!(json(Some("on"))["diskEncryption"], serde_json::json!("on"));
+        assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
+        assert!(json(None).get("diskEncryption").is_none());
     }
 }

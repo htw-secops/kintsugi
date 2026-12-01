@@ -68,15 +68,26 @@ public class AiUpgradePathResearchClientTests
 
     // The engine shares the handler, so the queue sees GitHub/GitLab lookups and AI calls in the
     // order they happen — exactly as when the providers were hand-written in this class.
-    private static AiUpgradePathResearchClient CreateClient(HttpMessageHandler handler, IAiBudgetService? budget = null) => new(
+    private static AiUpgradePathResearchClient CreateClient(HttpMessageHandler handler, IAiBudgetService? budget = null, AiCatalogDto? catalog = null) => new(
         new HttpClient(handler, disposeHandler: false),
         TestAiEngine.Over(handler),
         FakeGitHubSettings.Provider(),
         Mock.Of<IGooseCliClient>(),
         Mock.Of<IClaudeAgentSdkClient>(),
         budget ?? Mock.Of<IAiBudgetService>(),
+        Catalog(catalog ?? new AiCatalogDto(null, false, [])),
         Signer(),
         NullLogger<AiUpgradePathResearchClient>.Instance);
+
+    private static IAiModelCatalog Catalog(AiCatalogDto catalog) =>
+        Mock.Of<IAiModelCatalog>(c => c.GetAsync(It.IsAny<bool>(), It.IsAny<CancellationToken>()) == Task.FromResult(catalog));
+
+    // One provider listing the test settings' model (claude-sonnet-5) with the given output limit.
+    private static AiCatalogDto CatalogListing(long outputLimit) => new(null, false,
+    [
+        new AiCatalogProviderDto("anthropic", "Anthropic", AiWireProtocol.Anthropic, null, true, false, null,
+            [new AiCatalogModelDto("claude-sonnet-5", "Claude Sonnet 5", AiWireProtocol.Anthropic, true, false, 200000, null, OutputLimit: outputLimit)]),
+    ]);
 
     // The one signature the fake signer accepts, standing in for this server's own over a reviewed script.
     private const string ReviewedSignature = "reviewed-signature";
@@ -580,8 +591,27 @@ public class AiUpgradePathResearchClientTests
 
         await CreateClient(handler).GenerateScriptAsync(AnthropicSettings, Request(), CancellationToken.None);
 
-        // 8192 let a long script come back empty or cut off mid-line, and nothing noticed.
+        // 8192 let a long script come back empty or cut off mid-line, and nothing noticed. A model the
+        // catalogue does not know still gets 16384.
         Assert.Contains("\"max_tokens\":16384", body);
+    }
+
+    [Theory]
+    [InlineData(64000, 32768)] // the model allows more than a request can wait for: capped
+    [InlineData(20000, 20000)] // more than the old fixed 16384, which cut off Wispr Flow's redraft
+    [InlineData(8192, 8192)]   // less than 16384, which such a model refuses outright
+    public async Task GenerateScriptAsync_AsksForTheModelsOwnOutputLimit_UpToTheCap(long listed, int expected)
+    {
+        string? body = null;
+        var handler = new QueueingHandler(request =>
+        {
+            body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return AnthropicTextResponse(ValidScript);
+        });
+
+        await CreateClient(handler, catalog: CatalogListing(listed)).GenerateScriptAsync(AnthropicSettings, Request(), CancellationToken.None);
+
+        Assert.Contains($"\"max_tokens\":{expected}", body);
     }
 
     // Only means something where shellcheck is installed (the validator fails open without it, see the

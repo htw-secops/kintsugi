@@ -21,7 +21,7 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use crate::config::Config;
-use crate::os_update::{is_update_id, run_powershell_within, truncate_to_char_boundary, UPGRADES_CATEGORY_ID, UTF8_OUTPUT};
+use crate::os_update::{is_update_id, run_powershell_within, truncate_to_char_boundary, SECURITY_CATEGORY_ID, UPGRADES_CATEGORY_ID, UTF8_OUTPUT};
 
 /// How long one pass may run. The service thread drains the queue and checks in nowhere meanwhile, so
 /// it is bounded like the silent install's 15 minutes; whatever is unfinished carries on next hour.
@@ -33,9 +33,6 @@ const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
 /// On battery at or below this percentage nothing is downloaded. Plugged in, any charge is fine.
 const MIN_BATTERY_PERCENT: u8 = 30;
-
-/// Windows Update's "Security Updates" category, which is fetched first.
-const SECURITY_CATEGORY_ID: &str = "0fa1201d-4330-4fa8-8ae9-b877473b6441";
 
 /// Why a pass did not download, in the words the server's BLOCKED reason will use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +110,7 @@ fn battery() -> Option<(bool, u8)> {
 
 /// The download half of Windows Update, driven like `os_update::SEARCH_SCRIPT`. Its variables are set
 /// by [`script`]: `$blocked` (a reason, or empty) and the two category ids. One line per update, in
-/// the order it is dealt with, security updates first: `UPDATE|<id>|<STATE>|<detail>|<title>`. A
+/// the order it is dealt with, priority KBs (`$priorityKbs`, see `priority_updates`) first, then security updates: `UPDATE|<id>|<STATE>|<detail>|<title>`. A
 /// `DOWNLOADING` line is printed before each download, so a pass that is cut off leaves the update it
 /// was on as `DOWNLOADING` rather than saying nothing.
 const SCRIPT: &str = r#"
@@ -150,10 +147,10 @@ foreach ($update in $result.Updates) {
     # A feature upgrade is fetched ahead only when the device's ring is approved. There is no ring
     # yet, so it never is; this is where that test goes.
     if ($isUpgrade) { continue }
-    $pending += [pscustomobject]@{ Update = $update; Security = $isSecurity }
+    $pending += [pscustomobject]@{ Update = $update; Security = $isSecurity; Priority = (Test-PriorityKb $update) }
 }
 
-foreach ($item in @($pending | Sort-Object { -not $_.Security })) {
+foreach ($item in @($pending | Sort-Object { -not $_.Priority }, { -not $_.Security })) {
     $update = $item.Update
     if ($update.IsDownloaded) { Write-Update $update 'READY' ''; continue }
     if ($blocked) { Write-Update $update 'BLOCKED' $blocked; continue }
@@ -179,10 +176,12 @@ exit 0
 
 /// [`SCRIPT`] with its variables set ahead of it, as `os_update::install_script` does for `$onlyIds`.
 /// Every value is one of ours: a fixed GUID or a `Blocked` word.
-fn script(blocked: Option<Blocked>) -> String {
+fn script(blocked: Option<Blocked>, priority_kbs: &[String]) -> String {
     format!(
-        "{UTF8_OUTPUT}$blocked = '{}'\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n{SCRIPT}",
-        blocked.map_or("", Blocked::as_str)
+        "{UTF8_OUTPUT}$blocked = '{}'\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n$priorityKbs = {}\n{}{SCRIPT}",
+        blocked.map_or("", Blocked::as_str),
+        crate::priority_updates::powershell_list(priority_kbs),
+        crate::priority_updates::POWERSHELL_TEST
     )
 }
 
@@ -220,9 +219,9 @@ fn parse_output(stdout: &str) -> Vec<UpdateDownload> {
 }
 
 /// One pass: checks disk and battery, then lets the script search, check the network and download.
-pub fn predownload() -> Result<Vec<UpdateDownload>> {
+pub fn predownload(priority_kbs: &[String]) -> Result<Vec<UpdateDownload>> {
     let blocked = blocked_reason(free_bytes_on_system_drive(), battery());
-    let output = run_powershell_within(&script(blocked), BUDGET).context("the update pre-download did not run")?;
+    let output = run_powershell_within(&script(blocked, priority_kbs), BUDGET).context("the update pre-download did not run")?;
     if !output.status.success() {
         anyhow::bail!(
             "the update pre-download exited with {}: {}",
@@ -310,7 +309,11 @@ fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &s
 /// Any failure is swallowed: nothing here may stop a check-in or the pass after it. A server from before
 /// the route existed answers 404, which is logged like any other refusal and costs one request an hour.
 pub fn run(report_to: Option<(&reqwest::blocking::Client, &Config, &str)>) {
-    match predownload() {
+    // Once per pass; fail open (an empty list is the normal order). The install passes reuse it.
+    if let Some((client, config, _)) = report_to {
+        crate::priority_updates::refresh(client, config);
+    }
+    match predownload(&crate::priority_updates::current()) {
         Ok(updates) => {
             for update in &updates {
                 crate::logging::info(&format!("update pre-download: {:?}: {}", update.state, update.title));
@@ -350,9 +353,9 @@ mod tests {
 
     #[test]
     fn a_block_reason_reaches_the_script_in_the_words_the_server_will_use() {
-        assert!(script(Some(Blocked::LowDisk)).contains("$blocked = 'low_disk'\n"));
-        assert!(script(Some(Blocked::LowBattery)).contains("$blocked = 'low_battery'\n"));
-        assert!(script(None).contains("$blocked = ''\n"));
+        assert!(script(Some(Blocked::LowDisk), &[]).contains("$blocked = 'low_disk'\n"));
+        assert!(script(Some(Blocked::LowBattery), &[]).contains("$blocked = 'low_battery'\n"));
+        assert!(script(None, &[]).contains("$blocked = ''\n"));
         assert_eq!(Blocked::Metered.as_str(), "metered");
         assert!(SCRIPT.contains("$blocked = 'metered'"), "the script sets metered itself");
     }
@@ -388,10 +391,14 @@ mod tests {
     /// Feature upgrades are left out before anything is downloaded, and security updates go first.
     #[test]
     fn a_feature_upgrade_is_never_fetched_and_security_updates_come_first() {
-        let s = script(None);
+        let s = script(None, &["KB5132061".to_string()]);
         assert!(s.contains("$upgradesCategoryId = '3689bdc8-b205-4af4-8d4a-a63924c5e9d5'\n"));
         assert!(s.find("if ($isUpgrade) { continue }").unwrap() < s.find("$downloader.Download()").unwrap());
-        assert!(s.contains("Sort-Object { -not $_.Security }"));
+        assert!(s.contains("Sort-Object { -not $_.Priority }, { -not $_.Security }"));
+        assert!(s.contains("\n$priorityKbs = @('KB5132061')\n"));
+        assert!(s.contains("$update.KBArticleIDs"));
+        assert!(!s.contains("CreateUpdateInstaller") && !s.contains(".Install()"), "priority is order only");
+        assert!(script(None, &[]).contains("\n$priorityKbs = @()\n"));
         assert!(s.contains("$securityCategoryId = '0fa1201d-4330-4fa8-8ae9-b877473b6441'\n"));
     }
 

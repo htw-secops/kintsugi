@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Windows PCs with no Microsoft Store get winget's App Installer from Kintsugi itself, and failures that a later run settled are closed instead of staying on Failed Updates."
+    },
+    {
+      "kind": "improved",
+      "text": "Hosts, Patch Health and Autonomy load faster and put far less load on the database, and so does every agent asking for its work."
+    },
+    {
+      "kind": "fixed",
+      "text": "Find Upgrade Paths no longer fails good scripts over an unused variable, and says so when the AI's reply was cut off instead of keeping half a script."
+    },
+    {
+      "kind": "fixed",
+      "text": "A Windows upgrade script that does not parse, for example one cut off half way, is refused instead of saved."
+    }
+  ]
+}

@@ -138,7 +138,8 @@ public class ModelsDevCatalog : IAiModelCatalog
                     AsLong(model["limit"]?["context"]),
                     model["release_date"]?.ToString(),
                     AsDecimal(model["cost"]?["input"]),
-                    AsDecimal(model["cost"]?["output"])));
+                    AsDecimal(model["cost"]?["output"]),
+                    AsLong(model["limit"]?["output"])));
             }
 
             if (models.Count == 0)

@@ -41,10 +41,12 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
     private readonly ILogger<AiUpgradePathResearchClient> _logger;
 
     private readonly IAiBudgetService _budget;
+    private readonly IAiModelCatalog _catalog;
 
-    public AiUpgradePathResearchClient(HttpClient httpClient, AiEngine engine, IGitHubSettingsProvider gitHubSettingsProvider, IGooseCliClient gooseCliClient, IClaudeAgentSdkClient claudeAgentSdkClient, IAiBudgetService budget, IArtifactSigningService artifactSigningService, ILogger<AiUpgradePathResearchClient> logger)
+    public AiUpgradePathResearchClient(HttpClient httpClient, AiEngine engine, IGitHubSettingsProvider gitHubSettingsProvider, IGooseCliClient gooseCliClient, IClaudeAgentSdkClient claudeAgentSdkClient, IAiBudgetService budget, IAiModelCatalog catalog, IArtifactSigningService artifactSigningService, ILogger<AiUpgradePathResearchClient> logger)
     {
         _budget = budget;
+        _catalog = catalog;
         _artifactSigningService = artifactSigningService;
         _httpClient = httpClient;
         _httpClient.Timeout = TimeSpan.FromSeconds(300);
@@ -370,8 +372,14 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // Everything else goes through the engine: one route per feature, whichever protocol it
         // speaks. The three original single providers become fixed routes (LegacyRoute), so their
         // behaviour — model defaults, hosted search, Ollama's search loop — is unchanged.
-        _ => _engine.ResearchAsync(RouteFor(settings, AiFeature.ScriptResearch), settings.WebSearch, ResolvePrompt(request, hostingSiteContext), ResearchMaxTokens, cancellationToken),
+        _ => ResearchThroughEngineAsync(settings, ResolvePrompt(request, hostingSiteContext), cancellationToken),
     };
+
+    private async Task<string> ResearchThroughEngineAsync(AiProviderSettings settings, string prompt, CancellationToken cancellationToken)
+    {
+        var route = RouteFor(settings, AiFeature.ScriptResearch);
+        return await _engine.ResearchAsync(route, settings.WebSearch, prompt, await ScriptCeilingAsync(route, cancellationToken), cancellationToken);
+    }
 
     private async Task<string> AskProviderRawAsync(AiProviderSettings settings, AiFeature feature, string prompt, string? subject, CancellationToken cancellationToken)
     {
@@ -395,15 +403,30 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
     {
         AiProvider.GooseCli => _gooseCliClient.RunAsync(prompt, settings.Model, settings.BaseUrl, cancellationToken),
         AiProvider.ClaudeAgentSdk => _claudeAgentSdkClient.RunAsync(prompt, settings.Model, settings.ApiKey, cancellationToken),
-        _ => _engine.CompleteAsync(RouteFor(settings, feature), prompt, feature == AiFeature.ScriptRepair ? ResearchMaxTokens : RawMaxTokens(settings), cancellationToken),
+        _ => CompleteThroughEngineAsync(settings, feature, prompt, cancellationToken),
     };
 
-    /// <summary>The output ceiling for a script: Anthropic's required <c>max_tokens</c> and OpenAI's
-    /// <c>max_output_tokens</c>. It was 8192, and replies that hit it came back empty or cut off
-    /// mid-line, and nothing read the stop reason then; every adapter reports it now and the engine refuses such a
-    /// reply. A ceiling, not a target: only tokens written are billed.
-    /// The repair pass writes the whole script again, so it uses the same value.</summary>
-    private const int ResearchMaxTokens = 16384;
+    private async Task<string> CompleteThroughEngineAsync(AiProviderSettings settings, AiFeature feature, string prompt, CancellationToken cancellationToken)
+    {
+        var route = RouteFor(settings, feature);
+        // The repair pass writes the whole script again, so it gets the same room as research.
+        var ceiling = feature == AiFeature.ScriptRepair ? await ScriptCeilingAsync(route, cancellationToken) : RawMaxTokens(settings);
+        return await _engine.CompleteAsync(route, prompt, ceiling, cancellationToken);
+    }
+
+    /// <summary>How long a script this route's model may write; see <see cref="AiScriptOutput"/>.</summary>
+    private async Task<int> ScriptCeilingAsync(AiRoute route, CancellationToken cancellationToken)
+    {
+        var catalog = await _catalog.GetAsync(forceRefresh: false, cancellationToken);
+        if (!AiScriptOutput.HasOutputLimits(catalog))
+        {
+            // A catalogue cached before output limits were read. Refreshing never throws; at worst it
+            // serves the same copy again and the fallback applies, as AiBudgetService does for prices.
+            catalog = await _catalog.GetAsync(forceRefresh: true, cancellationToken);
+        }
+
+        return AiScriptOutput.CeilingFor(catalog, route.Model);
+    }
 
     /// <summary>Plain calls kept the ceilings the per-provider methods had: 4096 for Anthropic
     /// (which requires one), none for anything else.</summary>

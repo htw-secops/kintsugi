@@ -23,6 +23,8 @@ HostSummary host(
   int failed = 0,
   String? serial,
   String? ip,
+  String? securityAgents,
+  bool idChanged = false,
 }) =>
     HostSummary(
       id: 'id-$name',
@@ -44,6 +46,8 @@ HostSummary host(
       model: model,
       health: health,
       failedPatchCount: failed,
+      securityAgents: securityAgents,
+      securityAgentDeviceIdChanged: idChanged,
     );
 
 List<String> names(Iterable<HostSummary> hosts) => [for (final h in hosts) h.hostname];
@@ -59,7 +63,7 @@ void main() {
       for (final field in HostFilterField.values.where((f) => f.isTwoOption)) {
         expect(field.fixedValues, hasLength(2), reason: field.label);
       }
-      expect(HostFilterField.values.where((f) => f.isTwoOption), hasLength(5));
+      expect(HostFilterField.values.where((f) => f.isTwoOption), hasLength(6));
     });
 
     test('are read from the host', () {
@@ -81,6 +85,18 @@ void main() {
       expect(HostFilterField.model.valueOf(h), 'Surface Pro 8');
       expect(HostFilterField.health.valueOf(h), 'Pending');
       expect(HostFilterField.status.valueOf(h), 'Online');
+    });
+
+    test('security agents: the state as a word, "Not expected" when none is, and the device id flag', () {
+      expect(HostFilterField.securityAgents.valueOf(host('a', securityAgents: 'MISSING')), 'Missing');
+      expect(HostFilterField.securityAgents.valueOf(host('b', securityAgents: 'OK')), 'Ok');
+      expect(HostFilterField.securityAgents.valueOf(host('c')), 'Not expected');
+      expect(HostFilterField.deviceIdChanged.valueOf(host('d', idChanged: true)), 'Changed');
+      expect(HostFilterField.deviceIdChanged.valueOf(host('e')), 'No');
+
+      final filters = const HostFilters().withValues(HostFilterField.securityAgents, {'Missing', 'Stopped'});
+      final hosts = [host('a', securityAgents: 'MISSING'), host('b', securityAgents: 'STOPPED'), host('c', securityAgents: 'OK')];
+      expect(names(hosts.where(filters.matches)), ['a', 'b']);
     });
 
     test('the system is Windows, macOS or Linux, as the server works it out', () {

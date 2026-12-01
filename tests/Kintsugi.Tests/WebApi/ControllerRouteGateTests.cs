@@ -60,6 +60,10 @@ public class ControllerRouteGateTests : IClassFixture<ControllerRouteGateTests.R
         "RetiredWingetInstallerController.Get",
         // Behind nginx's agent-certificate regex; see PatchingPolicyController's remarks.
         "PatchingPolicyController.Get",
+        // Same shape as the patching policy: the same answer for every host, behind the agent-certificate regex.
+        "SecurityAgentProvidersController.Get",
+        // Also the same answer for every host (public KB numbers): behind the agent-certificate regex.
+        "PriorityUpdatesController.Get",
         // The routes that decide whether and how to sign in, so they cannot require being signed in.
         "SessionController.Get",
         "SessionController.Challenge",
@@ -119,6 +123,7 @@ public class ControllerRouteGateTests : IClassFixture<ControllerRouteGateTests.R
     private static bool IsGated(Endpoint endpoint) =>
         endpoint.Metadata.GetMetadata<RequireAdminSessionAttribute>() is not null
         || endpoint.Metadata.GetMetadata<RequireAgentIdentityAttribute>() is not null
+        || endpoint.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null
         || endpoint.Metadata.GetMetadata<RequireAgentCertificateAttribute>() is not null;
 
     /// <summary>

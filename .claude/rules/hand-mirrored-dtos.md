@@ -32,6 +32,17 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against a fully patched machine. `trayRunning` (IP-994) is Windows-only for the same reason:
   null is "cannot tell", which `Host.RecordTrayRunning` keeps the last answer through and the admin
   UI's `HostSummary.trayRunning` shows as unknown, never as a missing tray.
+- **The asset register's two wire shapes are mirrored by hand against the register's documented contract**
+  (IP-1011), snake_case and pinned per property with `JsonPropertyName`: `AssetRegisterResponse` (what the pull
+  reads; `snipe_url` lands in `AssetUrl`) and `IntegrationHostHealthResponse` (what host health answers). Nothing
+  cross-checks them with the register. The admin UI mirrors `HostAssetDto` in `hostAssetFromJson` and
+  `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
+  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`) are what put a field error under its box.
+- **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
+  `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
+  clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
+  so a fifth word a later agent sends is ignored by an older server's `Host.RecordDiskEncryption`
+  rather than failing the parse of the whole check-in.
 - **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
   `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
@@ -149,3 +160,24 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `test/data/device_hardware_mapper_test.dart`). A field renamed on the agent is silently dropped by
   `HardwareFacts.Sanitise`, which keeps only the names it knows, so the page goes quiet rather than
   wrong. The macOS and Linux agents ignore both request fields.
+- **The security agent report is mirrored in all three agents, in snake_case, and the words are a contract.**
+  `ReportSecurityAgentsCommand` (`Kintsugi.Application/SecurityAgents/`) against each agent's
+  `security_agents.rs` `Entry` (one file, identical in the three crates): `security_agents[]` of `provider`,
+  `status` (`ok|stopped|missing|degraded|unknown`), `status_reason` (`access_denied|timeout|not_found|parse_error|
+  unsupported_platform`), `version`, `device_id`, `cloud_connected` (null is unknown), `checked_at`, optional
+  `detail`. The validator refuses a word it does not know, so a new status or reason needs the server first.
+  The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
+  The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
+  in `host_mapper.dart`.
+- **The priority update list is mirrored by hand with the Windows agent.** `PriorityUpdatesDto`
+  (`Kintsugi.Application/VulnerabilitySources/Queries/KevQueries.cs`, `GET /api/priority-updates`: `{"kbs":["KB5132061"]}`)
+  against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200
+  entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The admin UI reads
+  `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`, `falconSynced`) in `kev_findings_mapper.dart`.
+- **The browser update plan is mirrored by hand with the Windows agent**, in snake_case. `BrowserUpdatesDto`
+  (`Kintsugi.Application/VulnerabilitySources/Queries/GetBrowserUpdatesQuery.cs`, `POST /api/browser-updates`):
+  `browsers[]` of `app` (`chrome` or `edge`), `fixed_version` (2 to 4 numeric parts) and `cves` against
+  `clients/windows-agent/src/browser_updates.rs`. The agent drops any other app, a bad version or a malformed CVE, so a
+  new browser needs the agent first. The admin UI reads `product`, `installedVersion`, `fixedVersion` and `handling`
+  (`os_update`, `browser`, `report_only`) from `HostKevFindingsDto` in `kev_findings_mapper.dart`.
+

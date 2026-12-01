@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.ScriptApproval;
 using Kintsugi.Infrastructure.AgentPackages;
@@ -13,9 +14,11 @@ using Kintsugi.Infrastructure.Security;
 using Kintsugi.Infrastructure.Storage;
 using Kintsugi.Infrastructure.Ai.Engine;
 using Kintsugi.Infrastructure.GitHubApp;
+using Kintsugi.Infrastructure.AssetRegister;
 using Kintsugi.Infrastructure.OutlookSignatures;
 using Kintsugi.Infrastructure.Vanta;
 using Kintsugi.Infrastructure.Vulnerabilities;
+using Kintsugi.Infrastructure.VulnerabilitySources;
 
 namespace Kintsugi.Infrastructure;
 
@@ -39,6 +42,17 @@ public static class DependencyInjection
         services.AddScoped<IBaselineRepository, BaselineRepository>();
         services.AddScoped<IHostEventRepository, HostEventRepository>();
         services.AddScoped<IHostUpdateDownloadRepository, HostUpdateDownloadRepository>();
+        services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();
+        services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
+        // Known-exploited findings from vulnerability sources (CrowdStrike Falcon first). A second source is one more
+        // AddScoped<IVulnerabilitySource, ...> line; the sync and the queue read the interface only.
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddScoped<IKevFindingRepository, KevFindingRepository>();
+        services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
+        services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        services.AddScoped<IVulnerabilitySource>(sp => sp.GetRequiredService<FalconVulnerabilitySource>());
         services.AddScoped<ILogCollectionRepository, LogCollectionRepository>();
         services.AddScoped<IDeviceInvestigationRepository, DeviceInvestigationRepository>();
         services.AddScoped<IKpiSnapshotRepository, KpiSnapshotRepository>();
@@ -84,6 +98,13 @@ public static class DependencyInjection
         services.AddScoped<IPersonSignatureRepository, PersonSignatureRepository>();
         services.AddSingleton<IGoogleIdTokenProvider, GoogleIdTokenProvider>();
         services.AddHttpClient<IOutlookSignatureSourceClient, OutlookSignatureSourceClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        // The asset register (IP-1011): settings, the per-serial records, and the hourly pull's client, held to the
+        // same rules as the signature source's (no redirects, redacted headers) — see IdTokenJsonFetch.
+        services.AddScoped<IAssetRegisterSettingsRepository, AssetRegisterSettingsRepository>();
+        services.AddScoped<IAssetRecordRepository, AssetRecordRepository>();
+        services.AddHttpClient<IAssetRegisterClient, AssetRegisterClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
         // Warranty lookups from the manufacturers (see WarrantySettings). Header values are redacted from the

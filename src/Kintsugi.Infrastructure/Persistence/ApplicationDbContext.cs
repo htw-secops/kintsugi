@@ -19,9 +19,15 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<BaselineVersion> BaselineVersions => Set<BaselineVersion>();
     public DbSet<HostBaselineItemState> HostBaselineItemStates => Set<HostBaselineItemState>();
     public DbSet<HostUpdateDownload> HostUpdateDownloads => Set<HostUpdateDownload>();
+    public DbSet<HostSecurityAgent> HostSecurityAgents => Set<HostSecurityAgent>();
+    public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
+    public DbSet<HostKevFinding> HostKevFindings => Set<HostKevFinding>();
+    public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();
     public DbSet<HostFact> HostFacts => Set<HostFact>();
     public DbSet<OutlookSignatureSourceSettings> OutlookSignatureSourceSettings => Set<OutlookSignatureSourceSettings>();
     public DbSet<PersonSignature> PersonSignatures => Set<PersonSignature>();
+    public DbSet<AssetRegisterSettings> AssetRegisterSettings => Set<AssetRegisterSettings>();
+    public DbSet<AssetRecord> AssetRecords => Set<AssetRecord>();
     public DbSet<HostPersonResolution> HostPersonResolutions => Set<HostPersonResolution>();
     public DbSet<HostEvent> HostEvents => Set<HostEvent>();
     public DbSet<LogCollection> LogCollections => Set<LogCollection>();

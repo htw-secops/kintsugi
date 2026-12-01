@@ -134,6 +134,17 @@ public class Host : BaseEntity
     /// than cleared when a check-in has nothing to say (nobody signed in), as <see cref="LastLoggedInUser"/> is.</summary>
     public bool? TrayRunning { get; private set; }
 
+    /// <summary>The system volume's encryption as the agent last reported it (IP-1011): one of
+    /// <see cref="DiskEncryptionStates"/> — BitLocker on Windows, FileVault on macOS, LUKS on Linux. Null until an agent
+    /// that reports it has checked in. Kept when a check-in says nothing, as <see cref="TrayRunning"/> is.</summary>
+    public string? DiskEncryption { get; private set; }
+
+    /// <summary>The words an agent may send for <see cref="DiskEncryption"/>. <c>suspended</c> is encrypted with
+    /// protection suspended (a BitLocker state); <c>unknown</c> is a check that ran and could not tell, which is
+    /// different from null, an agent that never looked.</summary>
+    public static readonly IReadOnlySet<string> DiskEncryptionStates =
+        new HashSet<string>(StringComparer.Ordinal) { "on", "off", "suspended", "unknown" };
+
     /// <summary>Windows Update policy as the host last reported it (see <see cref="WindowsUpdateReport"/>). Null in every
     /// one of these means the policy key is not set on the machine, or the agent is not a Windows one that reports it.</summary>
     public string? WuWsusServer { get; private set; }
@@ -457,7 +468,7 @@ public class Host : BaseEntity
         WuWsusServer = Truncate(report.WsusServer?.Trim(), MaxWuTextLength);
         WuUseWsusServer = report.UseWsusServer;
         WuDeferQualityUpdates = report.DeferQualityUpdates;
-        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays is >= 0 and <= MaxWuDeferDays ? report.DeferQualityUpdatesDays : null;
+        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays is >= 0 and <= MaxWuDeferDays ? (int)report.DeferQualityUpdatesDays : null;
         WuTargetReleaseVersion = Truncate(report.TargetReleaseVersion?.Trim(), MaxWuTextLength);
         WuNoAutoUpdate = report.NoAutoUpdate;
         WuPauseQualityUpdates = report.PauseQualityUpdates;
@@ -494,6 +505,17 @@ public class Host : BaseEntity
         if (trayRunning is not null)
         {
             TrayRunning = trayRunning;
+        }
+    }
+
+    /// <summary>Records the agent's disk-encryption report. Null (an older agent) keeps the last answer, and a word
+    /// outside <see cref="DiskEncryptionStates"/> is ignored rather than refused: it rides on the check-in, which must
+    /// never fail over it, and a newer agent's fifth word should leave an older server as it was.</summary>
+    public void RecordDiskEncryption(string? state)
+    {
+        if (state is not null && DiskEncryptionStates.Contains(state))
+        {
+            DiskEncryption = state;
         }
     }
 

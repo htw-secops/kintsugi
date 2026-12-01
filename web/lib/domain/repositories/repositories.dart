@@ -21,6 +21,7 @@ import '../entities/baseline.dart';
 import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
 import '../entities/host.dart';
+import '../entities/kev_findings.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
 import '../entities/patch_failure.dart';
@@ -31,6 +32,7 @@ import '../entities/software_title.dart';
 import '../entities/upgrade_path.dart';
 import '../entities/upgrade_script.dart';
 import '../entities/vulnerability.dart';
+import '../entities/whats_new.dart';
 import '../entities/windows_repair_media.dart';
 
 abstract interface class SessionRepository {
@@ -52,6 +54,11 @@ abstract interface class ServerInfoRepository {
   /// browser-driven route, which is why it is not a field on [Session]: that bootstrap call is
   /// anonymous, and a build version should wait until the caller has signed in.
   Future<String> version();
+}
+
+abstract interface class WhatsNewRepository {
+  /// Every What's new entry this build ships, newest first. From the bundle, not the API.
+  Future<List<WhatsNewUpdate>> updates();
 }
 
 abstract interface class HostRepository {
@@ -314,6 +321,21 @@ abstract interface class OutlookSignatureSourceRepository {
     required String? endpointUrl,
     required String? windowsUsernameSuffix,
   });
+}
+
+/// Settings > Asset Register: `/api/admin/asset-register`.
+abstract interface class AssetRegisterRepository {
+  Future<AssetRegisterSettings> read();
+
+  Future<AssetRegisterSettings> update({
+    required bool enabled,
+    required String? endpointUrl,
+    required String? healthAudience,
+    required List<String> healthCallers,
+  });
+
+  /// Pulls now rather than at the next hour. Null when the pull is not enabled.
+  Future<AssetRegisterPullResult?> pull();
 }
 
 /// Settings > Warranty: `/api/admin/warranty-settings`.
@@ -695,4 +717,9 @@ abstract interface class PatchingPolicySettingsRepository {
   Future<PatchingPolicySettings> read();
 
   Future<PatchingPolicySettings> update(PatchingPolicySettings settings);
+}
+
+/// Known-exploited findings from CrowdStrike, for one device's page.
+abstract interface class KevFindingRepository {
+  Future<HostKevFindings> forHost(String hostId);
 }

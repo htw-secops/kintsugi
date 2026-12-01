@@ -1654,6 +1654,8 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   Snipe-IT export an empty "Checked Out To" is a device checked back in, and keeping the previous person would be
   wrong data about a real person. `PUT /api/hosts/profile` with `clearAssignedPerson: true` removes them outright
   (the details panel's "Remove name and email"), which is the only way to delete them short of removing the host.
+- **For a host the asset register lists, Location and the person come from the register** (IP-1011), and the import
+  leaves those three alone there: see "The asset register" below.
 - **The check-in answer carries none of this.** `CreateHostResult` wraps `HostDto`, so
   `CreateHostCommandHandler.ForAgent` blanks the six inventory fields before the agent sees them: the agent has no
   use for them and the short name is a person's name.
@@ -1723,6 +1725,70 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 - `HostProfileChanged` and `AssignedPersonRevealed` are appended to `HostEventKind` (stored as strings), and the
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
+
+## The asset register: pulled in, and host health read back (IP-1011)
+
+An asset register (an inventory system that knows who holds each device, where it sits, and its asset record) and
+this server read each other, keyed by serial number, upper-cased and trimmed on both sides. Neither holds the
+other's credentials: each presents a Google-signed ID token minted for its own Workload Identity service account,
+the pattern the Outlook signature source set. Everything here is configured on Settings > Asset Register
+(`AssetRegisterSettings`, one row, nothing secret) and is inert until that is saved.
+
+**The pull** (`PullAssetRegisterCommandHandler`, hourly from `AssetRegisterPullBackgroundService`, or "Pull now"):
+
+- The token's audience is the register URL, byte for byte (`AssetRegisterSettings.TokenAudience`), for the reason
+  the signature source gives: a free audience setting would let an administrator mint a token for any other service
+  that trusts Google ID tokens. So the register must expect exactly the URL saved here.
+- The fetch is `IdTokenJsonFetch`, shared with the signature source: https only, no redirects, header values
+  redacted from logging, a 64 MiB body cap with its own deadline, and no error that carries the token or the body.
+- **Only a full, healthy answer changes anything.** `disabled`, a 401, any other error and a *short* answer (fewer
+  than half the records held, `MinimumShare`) record why and keep every record. This is the opposite of the
+  signature source, where `disabled` is a kill switch that removes every copy: there, no copy means "leave the PC
+  alone"; here, no record would mean "nobody holds this device", which is a wrong statement about a real person.
+  A real halving of the fleet is rare enough to deserve someone looking; nothing overrides the short-pull check.
+- A device with no serial is skipped, a serial listed twice keeps its last entry, and every link that is not an
+  absolute https URL is dropped before it is stored (`AssetRecord.Link`), because the admin UI opens them.
+
+**What a record holds, and what it deliberately does not.** `AssetRecord` keeps asset tag, status and since, site,
+office, device type, refresh and warranty dates, the asset-system and register links, and the register's open
+`checks` and `workflows` (status only, as JSON text). It keeps **no person**: the holder goes straight into the
+matching host's assigned person, behind the existing recorded Reveal, and the office leader is kept only as a short
+name. `checks` are shown as the register sent them and never recomputed here — the register works each one out
+once, and two systems deciding "wrong holder" separately would disagree.
+
+**The register wins for the hosts it lists.** On each kept pull, a listed host's `Location` becomes the office (the
+site when there is no office) and its assigned person becomes the holder, each change a `HostProfileChanged` event by
+"Asset register" naming fields, never values. A `null` holder is a fact in the register ("nobody holds it") and
+clears the person; a `null` office and site are an absent fact and leave the location alone.
+`ImportHostProfilesCommandHandler` leaves those three fields alone on listed hosts, so a Snipe-IT CSV cannot fight the
+hourly pull. A manual edit on the host page is not blocked; the next pull overwrites it.
+
+**The Hosts list and host page** read the records through `HostDto.Asset` (`HostAssetDto`), joined by serial in
+memory: one extra read per list. The list filters on site, device type and status in the browser.
+
+**Host health** (`GET /api/integration/v1/host-health`, `GetIntegrationHostHealthQuery`): every host, removal-requested
+ones included, as `agent_state` (`active`; `inactive`, silent for `InactiveAfterDays`; `removed`), `os_update_state`
+(the worst of `old_build`, `failing`, `reboot`, `pending`, else `ok` — see `IntegrationHostHealth.Of`), the restart
+time, the last logged-in user, the disk encryption the agent reported, and a deep link to `/hosts?search=<serial>`.
+Less than the Hosts list on purpose: no inventory, no person, no applications. The names are snake_case, pinned per
+property, because they are the register's documented contract and nothing cross-checks the two.
+
+**Who may call it is the one new kind of caller on this server, and it is fenced three ways.**
+
+1. `[RequireIntegrationCaller]` checks the bearer token itself (`GoogleIdTokenVerifier`: Google's keys via the OIDC
+   discovery document, issuer exactly `https://accounts.google.com`, the saved audience, RS256, a current lifetime),
+   then `email_verified`, then the caller list. An empty audience or list refuses everyone, and every refusal is the
+   same bare 401. It is **not an authentication scheme**: nothing turns the token into `HttpContext.User`, so it is
+   worth nothing to `[RequireAdminSession]` or `[RequireAgentIdentity]`. `IntegrationCallerRouteTests` sends a good
+   token to admin, script, software, remote-control and agent routes and expects each to refuse it.
+2. nginx gives the route its own `=` location (GET only, `Cookie` dropped, agent headers cleared) and answers every
+   other path under `/api/integration`, in any case, with 404. A new integration route needs both its attribute and
+   its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
+3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
+
+Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
+address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
+That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").
 
 ## Warranty end dates, from the manufacturers (IP-1012)
 
@@ -2131,3 +2197,92 @@ install or removal), `ClaimForcedPatchRunsCommandHandler` hands over nothing and
   rather than a new event kind. Add one if the timeline needs to filter on it.
 - **Autonomy's "In maintenance mode" cause is measured from these hosts** (`AutonomyCauseAnalyzer`), never an action:
   an administrator chose it.
+
+## Security agent health: what the server stores and expects
+
+The agent reports which security agents (CrowdStrike Falcon first) it found on the host, to its own route
+`POST /api/security-agents` (agent route: in nginx's exact-match regex, `[RequireAgentIdentity]`). The body is
+`security_agents: [{provider, status, status_reason, version, device_id, cloud_connected, checked_at, detail?}]`
+in snake_case, one entry per provider. It is the whole current list: a provider left out is dropped from
+`host_security_agents`. Adding a provider changes no column, payload or screen, because `provider` is a plain id.
+
+- **Expected providers are server configuration**, `SecurityAgents:Expected:<Windows|macOS|Linux>` (a list of
+  provider ids), read by `SecurityAgentExpectations`. Default: `crowdstrike_falcon` on all three. An empty list
+  switches the check off for that platform. There are no device groups yet, so it is per platform only.
+- **`SecurityAgentCoverage.Of`** gives the host one word, the worst expected provider: MISSING, STOPPED, DEGRADED,
+  UNKNOWN, OK. An expected provider that never reported is **UNKNOWN, not MISSING**: an older agent says nothing,
+  and nothing is not "not installed". The same rule on the agent side: access denied is `unknown`, never `missing`.
+  It does not change a host's Health colour.
+- **Device id history** (`host_security_agent_device_ids`): every id a provider reported for a host, with first
+  and last seen. "Device ID changed" is derived: more than one id for one (host, provider). It does not clear
+  itself, because nothing records that the old record in the vendor's tool was cleaned up.
+- **The validator refuses anything shaped like a Falcon customer id** (32 hex, a dash, 2 hex) in the device id,
+  the version and the detail. The agent never reads one; this is the second lock.
+- **Providers defined in configuration** (`SecurityAgents:Providers`: `{ Id, Checks: [{ Kind, Value }] }`) reach the
+  agents on `GET /api/security-agent-providers` (agent certificate, like the patching policy). `Kind` is `service`,
+  `registry`, `path` or `process`: read-only checks only. `SecurityAgentExpectations.Definitions` drops a whole
+  definition that has any other key (a `Command`, a `Run`) or kind, and the agent's own parser (`deny_unknown_fields`)
+  refuses it again, so a configuration mistake or a hostile edit cannot make an agent run anything.
+- **Hook for PR 8:** `cloud_connected` is what the host says. The vendor's own "last seen" can later confirm it
+  server-side. Nothing compares them yet.
+- Agentless tools (a cloud workload scanner, for example) have nothing on the device to check. A future
+  server-side provider type could ask the vendor's API for coverage instead. Not built.
+
+## Known-exploited findings from CrowdStrike (KEV priority)
+
+- `IVulnerabilitySource` (`Kintsugi.Application/Common/Interfaces/`) is the seam: a source returns open known-exploited
+  findings (`SourceFinding`) and nothing else. `FalconVulnerabilitySource` (Infrastructure) is the first: one OAuth token,
+  then the combined Spotlight vulnerabilities endpoint with an `after` token, never one call per host. It is read-only
+  (needs only "Vulnerabilities: Read" and "Hosts: Read"). A second source is one more `IVulnerabilitySource`
+  registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
+- The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
+  delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
+- **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
+  have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
+- `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
+  `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
+  duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the
+  device. With no current id (the Windows agent sends none when its Falcon check times out or is denied) the id may be the
+  host's own, so the finding is Open; calling it stale would take an open KEV off the priority list and clear its grace
+  clock. No match is **unmatched**: kept, never acted on.
+- The KB comes from the source's free-text remediation with one strict pattern (`KB` + 6 to 8 digits). The raw text is
+  kept. No KB (an application, no fix yet) means no priority change and never a mismatch. Only OS KBs count in this PR.
+- **Priority only reorders.** `GET /api/priority-updates` (agent certificate, in nginx's exact-match regex, the same
+  answer for every host) lists the KBs; the Windows agent puts them first in the download pass and the install order. It
+  never adds an update and never skips the approval rings.
+- **Fail open.** A source that is down, slow, rate-limited or answers with junk throws `ExternalServiceException`; the
+  sync keeps the findings it already holds, records the error on the settings row, logs a warning, and tries again next
+  hour. The agent does the same with its own fetch. Patching never waits on either. While the last sync failed, no
+  finding is shown as a mismatch (what is held may be out of date), and `HostKevFindingsDto.FalconSynced` is false, which
+  is also false when Falcon is not set up, so the page says nothing is known rather than that CrowdStrike reports none.
+- **FALCON_MISMATCH** is derived, not stored: a finding in state Open with a KB, on a host the sync has seen COMPLIANT
+  (`WindowsPatchCompliance`) for at least `FalconSettings.GraceHours` (default 48). `CompliantSinceUtc` is set by the sync
+  when it first sees the host COMPLIANT with the finding open and cleared when it is not. CrowdStrike can take hours to
+  close a finding after a reboot, so a short grace period floods the list with false alarms.
+- Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
+  blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
+  for the old address) and never returned, logged or put into an error message. There is no settings screen in
+  the admin UI yet; set it through the API.
+
+### Applications in known-exploited findings (browsers)
+
+- A finding with a product (`SourceFinding.Product`, from Falcon's `app` facet) keeps the product, the version found and
+  the fixing version. The fixing version is the highest build-shaped number (3 or 4 numeric parts) in the remediation
+  text, compared as numbers (131.0.6778.86 is below 131.0.6778.108), and only read when the text names no KB.
+  **The remediation wording for applications was not checked against a live tenant.**
+- `KevAppCatalog` maps a product name to an app key by an **explicit table**, never a fuzzy match ("Chrome Enterprise"
+  and "Google Chrome" are `chrome`; "Microsoft Edge" is `edge`). Any other product (365 Apps, .NET, Citrix Receiver,
+  Node.js) is **report only**: shown on the device page with its fixed version, and nothing is done.
+- `POST /api/browser-updates` (agent identity, in nginx's exact-match regex) answers one host: the browsers with an open
+  finding counted against it (not a stale duplicate), the highest fixing version per app, and the CVEs. **Only a browser an
+  administrator opted in to, and that no other tool patches,** is listed (`KevBrowserPolicy`). The opt-in is
+  `FalconSettings.BrowserUpdateApps` (`"chrome"`, `"edge"`), set through `PUT /api/admin/falcon-settings`
+  (`browserUpdateApps`; null keeps it, empty turns all off) and **off until chosen**. The managed applications list is the list
+  of apps ANOTHER tool patches, which Kintsugi leaves alone (see `CheckApplicationUpdateCommandHandler`), so it is a block
+  list here: it was once read as an approval list, which patched exactly the apps the administrator had excluded and none of
+  the ones Kintsugi owns. The Windows agent does the rest: its own updater, then a relaunch prompt with a deadline. The
+  shared `browser_updates.rs` starts the updater at most `MAX_UPDATER_ATTEMPTS` (6) times per (browser, fixed version), because
+  the version is parsed from free text and can be one the host never gets; a new fixed version, or a plan that no longer names
+  the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
+  the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
+
