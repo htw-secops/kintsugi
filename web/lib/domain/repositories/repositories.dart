@@ -31,6 +31,7 @@ import '../entities/software_title.dart';
 import '../entities/upgrade_path.dart';
 import '../entities/upgrade_script.dart';
 import '../entities/vulnerability.dart';
+import '../entities/windows_repair_media.dart';
 
 abstract interface class SessionRepository {
   /// Reads `GET /api/session` — the anonymous bootstrap call.
@@ -330,6 +331,39 @@ abstract interface class AssetRegisterRepository {
   Future<AssetRegisterPullResult?> pull();
 }
 
+/// Settings > Warranty: `/api/admin/warranty-settings`.
+abstract interface class WarrantySettingsRepository {
+  Future<WarrantySettings> read();
+
+  Future<WarrantySettings> update(WarrantySettingsUpdate update);
+}
+
+/// The editable half of the warranty settings. A blank or null secret keeps the stored one: the form was
+/// never given it, so it has nothing to send back unchanged.
+class WarrantySettingsUpdate {
+  const WarrantySettingsUpdate({
+    required this.enabled,
+    required this.hpClientId,
+    required this.hpClientSecret,
+    required this.surfaceTenantId,
+    required this.surfaceClientId,
+    required this.surfaceClientSecret,
+    required this.surfaceSubscriptionKey,
+    this.snipeItUrl,
+    this.snipeItToken,
+  });
+
+  final bool enabled;
+  final String? hpClientId;
+  final String? hpClientSecret;
+  final String? surfaceTenantId;
+  final String? surfaceClientId;
+  final String? surfaceClientSecret;
+  final String? surfaceSubscriptionKey;
+  final String? snipeItUrl;
+  final String? snipeItToken;
+}
+
 /// The Software screen — reads and writes `/api/admin/software`. Every write answers with the whole
 /// screen, so each method returns a [SoftwareOverview] rather than leaving the caller to re-read.
 ///
@@ -377,6 +411,22 @@ abstract interface class AgentPackageRepository {
   /// enrollment token, so it should reach the browser when somebody asks to see it and not on
   /// every load of a screen that is mostly about something else.
   Future<WindowsBootstrapScript> windowsBootstrapScript();
+}
+
+/// The Clients screen's Windows repair media card: Microsoft's ISO per language, which the Windows
+/// agent downloads for an in-place repair install when Windows Update is broken beyond DISM.
+abstract interface class WindowsRepairMediaRepository {
+  Future<WindowsRepairMediaStatus> status();
+
+  /// Asks the server to mirror one ISO. Asking is the approval: the server signs the hash, build and
+  /// language given here, then downloads the ISO and offers it only if its SHA-256 matches. A 400
+  /// names the field it refused; a 409 means another download is queued or running.
+  Future<WindowsRepairMediaJob> request({
+    required String downloadUrl,
+    required String sha256,
+    required int build,
+    required String language,
+  });
 }
 
 abstract interface class UpgradeScriptRepository {

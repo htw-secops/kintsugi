@@ -60,6 +60,9 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
         final Map<String, dynamic> asset => hostAssetFromJson(asset),
         _ => null,
       },
+      warrantyEndsUtc: dateTimeFromJson(json['warrantyEndsUtc']),
+      warrantySource: _text(json['warrantySource']),
+      warrantyCheckedUtc: dateTimeFromJson(json['warrantyCheckedUtc']),
     );
 
 /// Reads `HostDto.asset`. Every field may be absent or null: an older server sends no `asset` at all,

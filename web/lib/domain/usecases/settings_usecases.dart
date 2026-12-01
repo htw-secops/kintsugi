@@ -261,6 +261,22 @@ class PullAssetRegister {
   Future<AssetRegisterPullResult?> call() => _repository.pull();
 }
 
+class GetWarrantySettings {
+  const GetWarrantySettings(this._repository);
+
+  final WarrantySettingsRepository _repository;
+
+  Future<WarrantySettings> call() => _repository.read();
+}
+
+class UpdateWarrantySettings {
+  const UpdateWarrantySettings(this._repository);
+
+  final WarrantySettingsRepository _repository;
+
+  Future<WarrantySettings> call(WarrantySettingsUpdate update) => _repository.update(update);
+}
+
 class GetVantaSettings {
   const GetVantaSettings(this._repository);
 

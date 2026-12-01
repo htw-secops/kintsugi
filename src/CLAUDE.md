@@ -1102,6 +1102,29 @@ longer matches anything is a stale page and answers NotFound rather than acting 
 replaced it.
 
 
+## Windows repair media: Microsoft's ISO, mirrored
+
+`WindowsRepairMediaMirror` keeps a copy of the Windows 11 ISO per language under `<AgentPackages:Directory>/windows-media/`,
+for the Windows agent's in-place repair install (see `clients/windows-agent/CLAUDE.md`). It is file-based like
+`AppInstallerMirror`, so there is no table: `media.json` lists what is on offer, and `job.json` holds the one download
+queued, running or last failed.
+
+- **The administrator's request is the approval, and it is signed then.** An administrator pastes Microsoft's 24-hour
+  ISO link and the SHA-256 Microsoft lists for it on the Clients screen (`POST /api/admin/windows-media`). The server
+  signs `WindowsRepairMediaRules.CanonicalText` (hash, build, language) at once, with the script-signing key. A
+  background service downloads the ISO, and it is offered only if it hashes to that value. The agent rebuilds the text
+  byte for byte (`repair_install::canonical_text`), and both sides' tests pin one vector.
+- **Only Microsoft's ISO hosts are fetched.** The link comes from an administrator, but a server that fetched any
+  address could be pointed at its own metadata service. So `WindowsRepairMediaRules.AllowedHosts` applies over https,
+  the typed client follows no redirects itself, and the mirror follows at most three, each to an allowed host.
+- **One medium per language.** A new one replaces the old only after it has downloaded and checked out. An ISO is about
+  7 GB, which is why the GKE data volume had to grow past 10Gi. A volume too small fails the job with the numbers.
+- **The agent route is a third kind.** It is not in nginx's agent regex, because there is no serial number to compare a
+  CN against, and it is not anonymous like App Installer's copy, because 7 GB to anyone is an egress bill. Its own
+  `location ^~ /api/agent-packages/windows-media` requires a fleet certificate and streams without spooling. The
+  controller checks nginx's verdict again (`RequireAgentIdentityAttribute.NginxVerifiedACertificate`) and serves the
+  ISO with range requests, so a broken download resumes.
+
 ## Forcing a patch run out of cycle
 
 **The emergency action, and the only thing in this backend that instructs a managed host to do
@@ -1753,6 +1776,34 @@ property, because they are the register's documented contract and nothing cross-
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
 That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").
+
+## Warranty end dates, from the manufacturers (IP-1012)
+
+`Host.WarrantyEndsUtc`, `WarrantySource` and `WarrantyCheckedUtc` are filled by `LookUpWarrantiesCommandHandler`,
+run every six hours by `WarrantyLookupBackgroundService` and within a minute of saving Settings > Warranty. They
+feed the Hosts details panel and the Autonomy device-health advice (claim, or replace). Four things to know:
+
+- **The manufacturers, never NinjaOne.** Ninja's API has these dates, but Kintsugi is meant to replace Ninja. The
+  free routes are dead: PSWarranty's Surface endpoint answers "This web app is stopped" (the reason earlier attempts
+  failed) and HP's public check is behind a CAPTCHA. Both supported routes need the vendor to approve access, so
+  every credential is a setting (`WarrantySettings`) and the shapes in `HpWarrantyClient` and
+  `SurfaceWarrantyClient` are from open-source code and Microsoft's sample, not yet a live call.
+- **Microsoft is a bulk CSV, HP is one job per serial.** The Surface API Management Service exports every
+  Intune-enrolled Surface (first scan up to five business days after enrolment, then fortnightly), so it is matched
+  against every host each run, and a Surface not in Intune is not in it. Its columns are undocumented and found by
+  header name. HP is asked about everything Microsoft did not claim and that is not a Mac, because no agent reports
+  the manufacturer: HP's own "not found" tells a Dell or a VM apart. One job per serial, capped at
+  `HpLookupsPerRun`, until a live response shows how a batched job's results name their serial.
+- **Only a definite answer is recorded.** A failed call leaves `WarrantyCheckedUtc` alone so the host is asked again
+  next run; "not found" records the check with no date; HP forgetting a serial it once dated keeps the date. Answers
+  are re-asked after 30 days, since a care pack bought later extends a warranty.
+- **Snipe-IT fills what no manufacturer dated, and never overrides one.** Its `warranty_expires` is
+  `purchase_date + warranty_months` (computed, not stored), read for every host each run by `SnipeItWarrantyClient`,
+  which pages the whole asset list and fails on a short read rather than returning a partial register. Until Intune
+  is ready, the Surfaces' dates reach Snipe from NinjaOne through gwtools' `scripts/backfill-snipe-warranty-from-ninja.py`
+  (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
+  Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
+  rewritten each run.
 
 ## A host that needs a restart
 

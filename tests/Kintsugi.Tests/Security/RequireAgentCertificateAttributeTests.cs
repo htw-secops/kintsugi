@@ -10,9 +10,9 @@ using Kintsugi.WebApi.Filters;
 namespace Kintsugi.Tests.Security;
 
 /// <summary>
-/// The certificate-only check on <c>GET /api/patching-policy</c>: an enrolled agent gets through
-/// with no serial number in the request — which is how all three agents call it — and nobody else
-/// does, whatever headers they send.
+/// The certificate-only check for an agent route with no host to bind the caller to (the Windows repair media): an
+/// enrolled agent gets through with no serial number in the request, and nobody else does, whatever headers they send.
+/// Written by Juan Roman for <c>GET /api/patching-policy</c> (f0c01637), which has not reached main.
 /// </summary>
 public class RequireAgentCertificateAttributeTests
 {
@@ -33,7 +33,7 @@ public class RequireAgentCertificateAttributeTests
         return new ActionExecutingContext(actionContext, new List<IFilterMetadata>(), new Dictionary<string, object?>(), controller: new object());
     }
 
-    // No serial number anywhere in the arguments: the agents' policy.rs sends none.
+    // No serial number anywhere in the arguments: the repair media routes take none.
     [Fact]
     public void VerifiedCertificate_WithNoSerialNumber_IsAllowedThrough()
     {
@@ -60,13 +60,11 @@ public class RequireAgentCertificateAttributeTests
         Assert.Equal(StatusCodes.Status403Forbidden, (context.Result as ObjectResult)?.StatusCode);
     }
 
-    // The route itself relied on nginx alone; while nginx's agent regex was case-sensitive,
-    // /api/Patching-Policy reached this action with no certificate at all.
+    // nginx's own location requires the certificate too; this is the application's half, so the routes do not rely on
+    // nginx alone.
     [Fact]
-    public void PatchingPolicyGet_RequiresAnAgentCertificate()
+    public void TheRepairMediaRoutes_RequireAnAgentCertificate()
     {
-        var get = typeof(PatchingPolicyController).GetMethod(nameof(PatchingPolicyController.Get))!;
-
-        Assert.NotNull(get.GetCustomAttribute<RequireAgentCertificateAttribute>());
+        Assert.NotNull(typeof(WindowsRepairMediaController).GetCustomAttribute<RequireAgentCertificateAttribute>());
     }
 }

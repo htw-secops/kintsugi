@@ -42,7 +42,10 @@ public record HostDto(
     JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null,
     string? DiskEncryption = null,
-    HostAssetDto? Asset = null)
+    HostAssetDto? Asset = null,
+    DateTimeOffset? WarrantyEndsUtc = null,
+    string? WarrantySource = null,
+    DateTimeOffset? WarrantyCheckedUtc = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -113,6 +116,9 @@ public record HostDto(
             host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
             host.TrayRunning,
             host.DiskEncryption,
-            HostAssetDto.From(asset));
+            HostAssetDto.From(asset),
+            host.WarrantyEndsUtc,
+            host.WarrantySource,
+            host.WarrantyCheckedUtc);
     }
 }

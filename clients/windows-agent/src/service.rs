@@ -429,7 +429,12 @@ impl Agent {
         // Last, and only after everything above has already succeeded: check whether a newer build
         // of this agent itself has been published, and install it in place if so — see
         // `self_update`. There's no policy/schedule governing the agent's own updates.
-        self_update::check_and_apply(&self.client, &self.config, self.identity.as_ref(), env!("CARGO_PKG_VERSION"));
+        // Not while Windows setup runs for a repair install: the service restart would lose its result.
+        if crate::repair_install::busy() {
+            logging::info("not checking for a newer agent: an in-place repair install of Windows is running");
+        } else {
+            self_update::check_and_apply(&self.client, &self.config, self.identity.as_ref(), env!("CARGO_PKG_VERSION"));
+        }
 
         // Applied last, matching the macOS ordering, so a minute change never lands halfway through
         // a check-in.
@@ -437,6 +442,12 @@ impl Agent {
         self.check_in_minute = checkin_schedule::apply(&self.schedule_path, self.check_in_minute, target_minute);
 
         Ok(())
+    }
+
+    /// Moves an in-place repair install of Windows on, if one is wanted or under way — see `repair_install`. Its
+    /// download and setup run on a thread of their own, so this returns at once.
+    pub fn tick_repair_install(&self) {
+        crate::repair_install::tick(&self.config, self.identity.as_ref());
     }
 
     /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The
@@ -1046,6 +1057,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 // only, bounded to ten minutes, and skipped while a self-update waits for this service
                 // to restart, like the pass. See `update_download`.
                 if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+                    agent.tick_repair_install();
                     agent.predownload_windows_updates();
                 }
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
@@ -1196,6 +1208,7 @@ mod tests {
             logged_in_user: None,
             windows_update_state: None,
             tray_running: None,
+            windows_update: Default::default(),
             restart_required: None,
             restart_because: None,
             disk_encryption: disk_encryption.map(str::to_string),

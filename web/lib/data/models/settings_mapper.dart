@@ -252,6 +252,27 @@ AssetRegisterPullResult? assetRegisterPullResultFromJson(Object? json) => switch
       _ => null,
     };
 
+/// Reads a `WarrantySettingsDto`, from `GET`/`PUT /api/admin/warranty-settings`.
+WarrantySettings warrantySettingsFromJson(Map<String, dynamic> json) => WarrantySettings(
+      enabled: json['enabled'] as bool? ?? false,
+      hpClientId: json['hpClientId'] as String?,
+      hasHpClientSecret: json['hasHpClientSecret'] as bool? ?? false,
+      surfaceTenantId: json['surfaceTenantId'] as String?,
+      surfaceClientId: json['surfaceClientId'] as String?,
+      hasSurfaceClientSecret: json['hasSurfaceClientSecret'] as bool? ?? false,
+      hasSurfaceSubscriptionKey: json['hasSurfaceSubscriptionKey'] as bool? ?? false,
+      isHpConfigured: json['isHpConfigured'] as bool? ?? false,
+      isSurfaceConfigured: json['isSurfaceConfigured'] as bool? ?? false,
+      snipeItUrl: json['snipeItUrl'] as String?,
+      hasSnipeItToken: json['hasSnipeItToken'] as bool? ?? false,
+      isSnipeItConfigured: json['isSnipeItConfigured'] as bool? ?? false,
+      surfaceEnrolledUtc: dateTimeFromJson(json['surfaceEnrolledUtc']),
+      lastRunUtc: dateTimeFromJson(json['lastRunUtc']),
+      lastRunSummary: json['lastRunSummary'] as String?,
+      lastError: json['lastError'] as String?,
+      hostsWithWarrantyDate: (json['hostsWithWarrantyDate'] as num?)?.toInt() ?? 0,
+    );
+
 /// Reads a `PatchingPolicySettingsDto`.
 PatchingPolicySettings patchingPolicyFromJson(Map<String, dynamic> json) => PatchingPolicySettings(
       intervalValue: (json['intervalValue'] as num?)?.toInt() ?? 7,

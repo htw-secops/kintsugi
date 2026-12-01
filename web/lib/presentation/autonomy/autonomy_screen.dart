@@ -266,7 +266,11 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         const SizedBox(height: 16),
         KeyedSubtree(
           key: _healthKey,
-          child: _DeviceHealthPanel(health: data.deviceHealth, totalHosts: data.totalHosts, warranties: const {}) /* Snipe-IT fills this in later */,
+          child: _DeviceHealthPanel(
+            health: data.deviceHealth,
+            totalHosts: data.totalHosts,
+            warranties: {for (final d in data.deviceHealth.items) d.hostId: DeviceWarranty(endsUtc: d.warrantyEndsUtc)},
+          ),
         ),
         const SizedBox(height: 16),
         _Kpis(data: data),
@@ -1006,7 +1010,7 @@ class _DeviceHealthPanel extends StatelessWidget {
   final AutonomyDeviceHealth health;
   final int totalHosts;
 
-  /// Warranty by host id. Empty until Snipe-IT is connected; a device with no entry says so in words.
+  /// Warranty by host id, from the server's vendor lookup. A device with no date says so in words.
   final Map<String, DeviceWarranty> warranties;
 
   @override

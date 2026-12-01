@@ -96,7 +96,9 @@ public record AutonomyAiCostDto(decimal TotalUsd, int Calls, IReadOnlyList<AiSet
 
 /// <param name="Status">"Unstable" or "Watch". A healthy device is not listed.</param>
 /// <param name="Why">The reason in words: the counts that put it there.</param>
-public record AutonomyHealthDeviceDto(Guid HostId, string Hostname, string Status, string Why, DateTimeOffset? LastEventUtc);
+/// <param name="WarrantyEndsUtc">The manufacturer's warranty end date (<c>Host.WarrantyEndsUtc</c>), which decides whether the
+/// advice is a claim or a replacement. Null when no vendor lookup has found one.</param>
+public record AutonomyHealthDeviceDto(Guid HostId, string Hostname, string Status, string Why, DateTimeOffset? LastEventUtc, DateTimeOffset? WarrantyEndsUtc = null);
 
 /// <summary>
 /// Devices that shut down by themselves or logged hardware errors, read from each operating system's own

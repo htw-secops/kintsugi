@@ -33,8 +33,7 @@ namespace Kintsugi.Tests.WebApi;
 /// of its action and its controller class, inherited ones included, so the gate is read from there.
 ///
 /// <para>
-/// To count another attribute as a gate, add it to <see cref="IsGated"/>. A
-/// <c>[RequireAgentCertificate]</c> belongs there once it exists; it is not in this branch.
+/// To count another attribute as a gate, add it to <see cref="IsGated"/>.
 /// </para>
 /// </remarks>
 public class ControllerRouteGateTests : IClassFixture<ControllerRouteGateTests.RouteTableFactory>
@@ -120,7 +119,8 @@ public class ControllerRouteGateTests : IClassFixture<ControllerRouteGateTests.R
     private static bool IsGated(Endpoint endpoint) =>
         endpoint.Metadata.GetMetadata<RequireAdminSessionAttribute>() is not null
         || endpoint.Metadata.GetMetadata<RequireAgentIdentityAttribute>() is not null
-        || endpoint.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null;
+        || endpoint.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null
+        || endpoint.Metadata.GetMetadata<RequireAgentCertificateAttribute>() is not null;
 
     /// <summary>
     /// The real application, minus what needs the container. The "Testing" environment skips the
