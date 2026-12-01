@@ -94,10 +94,12 @@ pub trait Probe: Send + Sync {
         Err(Reason::UnsupportedPlatform)
     }
     /// A registry value read as lower-case hex (a binary value) or as text; `Ok(None)` when it is not there.
+    #[allow(dead_code)] // only the Windows probe reads these
     fn registry_hex(&self, _key: &str, _value: &str) -> Probed<Option<String>> {
         Err(Reason::UnsupportedPlatform)
     }
     /// The product version of a program file, `Ok(None)` when the file is not there.
+    #[allow(dead_code)] // only the Windows probe reads these
     fn file_version(&self, _path: &str) -> Probed<Option<String>> {
         Err(Reason::UnsupportedPlatform)
     }

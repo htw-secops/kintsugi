@@ -27,6 +27,8 @@ mod schedule;
 mod screen_capture;
 mod self_removal;
 mod self_service;
+mod security_agents;
+mod security_probe;
 mod self_update;
 mod status;
 mod system_info;
@@ -183,6 +185,13 @@ fn main() -> Result<()> {
     std::panic::set_hook(Box::new(|info| logging::error(&format!("panic: {info}"))));
 
     let args: Vec<String> = std::env::args().collect();
+
+    // What the security agent check finds on this host, read-only, for capturing test fixtures. See `security_agents`.
+    if args.iter().any(|arg| arg == "--diagnose-security-agents") {
+        // No log file on purpose: nothing here may write to the host being looked at.
+        println!("{}", security_agents::diagnose());
+        return Ok(());
+    }
 
     if args.iter().any(|arg| arg == "--agent") {
         return run_ui_agent();
@@ -526,6 +535,12 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // An administrator's on-demand request for this host's log, if one is pending. Best-effort and
     // read-only (journalctl only), time-boxed, and never fails the check-in.
     log_collection::collect_and_upload_if_requested(&client, config, &serial_number);
+
+    // Which security agents (CrowdStrike Falcon, ...) this host has, at most once an hour. Root half only, and
+    // only with an identity: the report is authenticated. Best-effort: never fails the check-in.
+    if agent_identity.is_some() {
+        security_agents::run(&client, config, &serial_number);
+    }
 
     patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref());
 

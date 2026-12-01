@@ -1,0 +1,7 @@
+# SYNTHETIC fixture, written by hand from CrowdStrike docs. Not captured from a real sensor.
+Sensor operational: true
+Version: 7.99.00000.0
+Agent ID: fedcba9876543210fedcba9876543210
+Customer ID: 0123456789abcdef0123456789abcdef-12
+Rfm state: false
+Cloud Connection State: Connected

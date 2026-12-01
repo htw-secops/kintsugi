@@ -310,6 +310,51 @@ SERVER_VERSION=1.$(git rev-list --count HEAD)+$(git rev-parse --short=7 HEAD) do
 
 ---
 
+## Adding a security agent provider
+
+The Kintsugi agent can report which security agents (CrowdStrike Falcon today) are installed and running on a
+device, so a device a security tool cannot see has a name. Adding another tool is **one provider**: the payload,
+the database and the Hosts screen do not change. Which providers the server expects, per platform, is
+configuration (`SecurityAgents:Expected:<Windows|macOS|Linux>`, default `crowdstrike_falcon`).
+
+**A simple tool: configuration only.** If the tool can be told apart by a service, a registry key, a file or
+folder, or a process, define it on the server and every agent picks it up at its next check-in:
+
+```json
+"SecurityAgents": {
+  "Providers": [
+    { "Id": "acme_edr", "Checks": [
+        { "Kind": "service",  "Value": "AcmeEdr" },
+        { "Kind": "path",     "Value": "C:\\Program Files\\AcmeEdr" },
+        { "Kind": "process",  "Value": "acmeedr.exe" } ] }
+  ],
+  "Expected": { "Windows": [ "crowdstrike_falcon", "acme_edr" ] }
+}
+```
+
+The kinds are `service`, `registry` (Windows only), `path` and `process`, and nothing else. A definition with any
+other key, such as a `command`, is dropped whole: configuration can never make an agent run anything. `Expected`
+may list one provider, the other or both, which is how two tools run side by side during a migration.
+
+**A tool that needs a command or a device id: a reviewed code module.** In each agent
+(`clients/*/src/security_probe.rs`) add a `Provider` next to `Falcon` and list it in `builtin()`. It looks through
+the `Probe` (service, path, process, a bounded command, and on Windows the registry) and returns an `Observation`:
+installed, running, version, device id, degraded, cloud connected. Rules to keep:
+
+- Read-only. Never start, stop, repair or remove anything.
+- Each field stands alone. Say `installed: Some(false)` (missing) **only if every way of looking agrees**. If a
+  probe is denied or times out, leave the field `None`; the status then becomes `unknown` with the reason, never
+  `missing`.
+- Report only the device id (for Falcon, the AID), never a tenant or customer id. `redact` and the server's
+  validator remove anything shaped like one, but do not rely on that.
+- Every candidate path or command carries a comment saying which product version it was read on. Run
+  `kintsugi-agent --diagnose-security-agents` on a real device to see what was tried and what was found, and keep
+  its output as the test fixture.
+
+`security_agents.rs` is the same file in all three agents, so a change there goes in all three. Agentless tools
+(a cloud workload scanner, for example) leave nothing on a device to check; a future server-side provider type
+could ask the vendor's API instead.
+
 ## Security notes worth knowing before you deploy
 
 * **This repository is public.** No deployment detail belongs in a tracked file — not just

@@ -685,3 +685,27 @@ Severity: fault = Critical, error = Error, default/info = Info; the unified log 
   not run on a Mac yet: the first CI run on this change is their first run.
 
 **Real-machine tests.** `log_collection::real_macos` and `health::real_macos` run the real `/usr/bin/log` and `/usr/sbin/system_profiler` and check that the reader understands what they print. They are `cfg(target_os = "macos")`, so in practice they run only on CI's macOS runner (nobody needs a Mac to get them). A fresh runner has little to say about faults, so they check the *format* (fields, timestamps, the system_profiler type names), not detection of failures; a failure there means Apple's output differs from what the parsers expect.
+
+## Security agent health
+
+`security_agents.rs` is the shared core (the same file in all three agents; read its header). `security_probe.rs`
+is the macOS half: a read-only look through `launchctl print system/<job>`, `ps -axco comm`, file checks and
+`falconctl stats`. It runs in the root daemon's check-in, once an hour (cached), only when the invocation served no
+request, and never fails the check-in.
+
+**Everything about Falcon on macOS is UNCONFIRMED.** It was written without a Mac. Not read on a real sensor:
+the launchd job `com.crowdstrike.falcond`, the process `falcond`, the paths `/Applications/Falcon.app` and
+`/Library/CS`, the `falconctl` paths, the commands `falconctl stats` and `falconctl stats agent_info`, and the
+`key: value` names parsed from them (version, agent id, sensor operational, cloud connection state, RFM state).
+Each carries an `UNCONFIRMED` comment. The fixtures in `tests/fixtures/security/` are SYNTHETIC. A wrong guess
+costs a null field, never a wrong status. The customer id (CID) is never read and is redacted from all output.
+
+To capture real fixtures, on a Mac with Falcon, as root (it writes no log file and changes nothing):
+
+```
+sudo /usr/local/bin/kintsugi-agent --diagnose-security-agents
+```
+
+Replace the agent id in the output, keep the rest, and also save `sudo launchctl print system/com.crowdstrike.falcond`
+and `sudo falconctl stats`. Then fix the candidates and the synthetic fixtures to match, and drop the `UNCONFIRMED`
+comments for what was seen. Also run it on a Mac without Falcon: it must say missing.

@@ -149,3 +149,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `test/data/device_hardware_mapper_test.dart`). A field renamed on the agent is silently dropped by
   `HardwareFacts.Sanitise`, which keeps only the names it knows, so the page goes quiet rather than
   wrong. The macOS and Linux agents ignore both request fields.
+- **The security agent report is mirrored in all three agents, in snake_case, and the words are a contract.**
+  `ReportSecurityAgentsCommand` (`Kintsugi.Application/SecurityAgents/`) against each agent's
+  `security_agents.rs` `Entry` (one file, identical in the three crates): `security_agents[]` of `provider`,
+  `status` (`ok|stopped|missing|degraded|unknown`), `status_reason` (`access_denied|timeout|not_found|parse_error|
+  unsupported_platform`), `version`, `device_id`, `cloud_connected` (null is unknown), `checked_at`, optional
+  `detail`. The validator refuses a word it does not know, so a new status or reason needs the server first.
+  The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
+  The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
+  in `host_mapper.dart`.

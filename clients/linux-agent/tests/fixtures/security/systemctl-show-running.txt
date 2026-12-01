@@ -1,0 +1,3 @@
+# SYNTHETIC fixture written by hand: systemctl show output for a unit that is running (shape from systemd docs).
+LoadState=loaded
+ActiveState=active

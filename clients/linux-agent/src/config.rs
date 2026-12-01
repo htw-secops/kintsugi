@@ -180,6 +180,18 @@ impl Config {
         format!("{}/api/host", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Tells the server which security agents (CrowdStrike Falcon, ...) this host has and how they are — see
+    /// `security_agents::run`.
+    pub fn security_agents_url(&self) -> String {
+        format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// The server's own read-only provider definitions, fetched with the agent certificate — see
+    /// `security_agents::parse_definitions`.
+    pub fn security_agent_providers_url(&self) -> String {
+        format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// The remote control socket's address.
     ///
     /// One path for both sockets — the standing control one (no `session_id`) and a session's media

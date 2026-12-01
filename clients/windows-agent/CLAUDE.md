@@ -814,3 +814,23 @@ server checks against its copies, never an identity it takes on trust; absent, i
 the guard, judging against a fake profile) runs anywhere the agent builds. `outlook_signature::tests::real_windows`
 impersonates the test process's own user and round-trips the person's folder, hive and the guard; it is
 `cfg(windows)` and runs on CI's Windows runner (skip it under Wine).
+
+## Security agent health (CrowdStrike Falcon first)
+
+`security_agents.rs` (the same file in all three agents) and `security_probe.rs` (what Windows adds). After each
+hourly check-in the service looks for the security agents and reports them to `POST /api/security-agents`, at most
+once an hour (`CACHE_TTL`), each provider on its own thread with a ten-second deadline, so one that hangs or
+panics is `unknown` and the others and the check-in go on. Read-only throughout: `sc.exe query`, `tasklist`,
+file and registry reads, one `Get-Item` for a version. **Access denied is `unknown`, never `missing`**; `missing`
+needs the services, the folders and the registry key all to say no. Windows reports `cloud_connected` as null,
+because it has no reliable local answer. The AID is read from the first answering `AG` registry value; **the
+customer id is never read**, and `redact` drops anything shaped like one from the log, the diagnostic and the
+payload.
+
+The Falcon paths were read on a real Windows 11 PC with sensor 8.11.21510.0 (1 Dec 2026), with
+`kintsugi-agent.exe --diagnose-security-agents`: it prints what each provider tried and found, writes no log file
+and sends nothing. Run it on a PC with another sensor version, and add the candidate path that answers. The
+fixtures in `tests/fixtures/security/` are that output (the device id replaced) and real `sc query` output. The
+`Registry` reads in `security_probe.rs` are compile-checked under Wine only; the real run on that PC is what
+exercised them. Providers defined on the server (`GET /api/security-agent-providers`) are fetched with each check
+and may only be a service, registry key, path or process; see the README's "Adding a security agent provider".

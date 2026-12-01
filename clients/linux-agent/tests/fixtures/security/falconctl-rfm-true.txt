@@ -1,0 +1,2 @@
+# SYNTHETIC fixture written by hand, not captured from a real sensor. Shape taken from CrowdStrike docs.
+rfm-state=true.

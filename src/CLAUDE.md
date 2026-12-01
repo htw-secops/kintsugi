@@ -2065,6 +2065,11 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   itself, because nothing records that the old record in the vendor's tool was cleaned up.
 - **The validator refuses anything shaped like a Falcon customer id** (32 hex, a dash, 2 hex) in the device id,
   the version and the detail. The agent never reads one; this is the second lock.
+- **Providers defined in configuration** (`SecurityAgents:Providers`: `{ Id, Checks: [{ Kind, Value }] }`) reach the
+  agents on `GET /api/security-agent-providers` (agent certificate, like the patching policy). `Kind` is `service`,
+  `registry`, `path` or `process`: read-only checks only. `SecurityAgentExpectations.Definitions` drops a whole
+  definition that has any other key (a `Command`, a `Run`) or kind, and the agent's own parser (`deny_unknown_fields`)
+  refuses it again, so a configuration mistake or a hostile edit cannot make an agent run anything.
 - **Hook for PR 8:** `cloud_connected` is what the host says. The vendor's own "last seen" can later confirm it
   server-side. Nothing compares them yet.
 - Agentless tools (a cloud workload scanner, for example) have nothing on the device to check. A future

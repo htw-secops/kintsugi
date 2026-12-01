@@ -317,6 +317,18 @@ impl Config {
     pub fn host_removed_url(&self) -> String {
         format!("{}/api/host-removed", self.api_base_url.trim_end_matches('/'))
     }
+
+    /// Tells the server which security agents (CrowdStrike Falcon, ...) this Mac has and how they are — see
+    /// `security_agents::run` and Kintsugi.WebApi/Controllers/HostSecurityAgentsController.cs.
+    pub fn security_agents_url(&self) -> String {
+        format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// The extra security agent definitions the server wants looked for (read-only checks only) — see
+    /// `security_agents::parse_definitions` and Kintsugi.WebApi/Controllers/SecurityAgentProvidersController.cs.
+    pub fn security_agent_providers_url(&self) -> String {
+        format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
+    }
 }
 
 pub fn default_config_path() -> PathBuf {

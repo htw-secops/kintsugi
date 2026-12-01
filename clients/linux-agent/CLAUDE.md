@@ -211,6 +211,23 @@ back to `last -x` (wtmp). It also reads the memory controller's EDAC counters (i
 report; state in `health-reported.edac`) and kernel panic records in pstore. The time reached is kept in `/var/lib/kintsugi-agent/health-reported`, written only
 after the server accepted the report.
 
+## Security agent health
+
+`security_agents.rs` (the same file in all three agents) and `security_probe.rs` (Linux's half) look for
+CrowdStrike Falcon on every timer check-in, at most once an hour, from the root service only and only with an
+identity, and report to `/api/security-agents`. Read-only: `systemctl show falcon-sensor`, a `/proc` scan,
+`/opt/CrowdStrike`, and `falconctl -g --aid|--version|--rfm-state`. The customer id is never asked for.
+
+**UNCONFIRMED: this was written with no Falcon sensor in reach.** The unit name, process names, install
+directory, `falconctl` paths and the output shapes (`aid="...".`, `version = 7.xx.xxxxx`, `rfm-state=true.`) come
+from CrowdStrike's public docs, and every constant says so. `cloud_connected` is always null: no reliable source
+was found. The fixtures in `tests/fixtures/security/` are synthetic and say so on their first line.
+
+To confirm: on a host with the sensor, as root, run `kintsugi-agent --diagnose-security-agents` (it writes no log
+file and sends nothing), and save the output under `tests/fixtures/security/` with the device id replaced. Also
+save the raw output of the three `falconctl -g` commands (not `--cid`). Then fix any constant the output
+contradicts and swap the synthetic fixtures for the real ones.
+
 ## Log collection
 
 `log_collection.rs` runs on every check-in, root side, right after the health report. One cheap GET to
