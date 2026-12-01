@@ -12,9 +12,11 @@ import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/core/theme/theme_cubit.dart';
 import 'package:kintsugi_web/data/models/host_mapper.dart';
 import 'package:kintsugi_web/domain/entities/host.dart';
+import 'package:kintsugi_web/domain/entities/whats_new.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/host_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/server_info_usecases.dart';
+import 'package:kintsugi_web/domain/usecases/whats_new_usecases.dart';
 import 'package:kintsugi_web/presentation/session/session_bloc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -42,6 +44,12 @@ class _Hosts implements HostRepository {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+// The shell route builds the What's new popup (app_router.dart), as diagnostics_link_test.dart registers.
+class _NothingNew implements WhatsNewRepository {
+  @override
+  Future<List<WhatsNewUpdate>> updates() async => const [];
+}
+
 class _NeverFullScreen implements FullScreenController {
   @override
   bool get isFullScreen => false;
@@ -64,13 +72,15 @@ class _NeverFullScreen implements FullScreenController {
 void main() {
   late _Hosts hosts;
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
     hosts = _Hosts();
     locator
+      ..registerSingleton<SharedPreferences>(await SharedPreferences.getInstance())
       ..registerSingleton<DiagnosticsLog>(DiagnosticsLog())
       ..registerSingleton<FullScreenController>(_NeverFullScreen())
       ..registerSingleton(GetServerVersion(_FakeServerInfoRepository()))
+      ..registerSingleton(GetWhatsNew(_NothingNew()))
       ..registerSingleton(GetHosts(hosts))
       ..registerSingleton(RequestHostRemoval(hosts))
       ..registerSingleton(UpdateHostProfiles(hosts));
