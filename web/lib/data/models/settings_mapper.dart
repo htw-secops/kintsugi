@@ -228,6 +228,30 @@ OutlookSignatureSource outlookSignatureSourceFromJson(Map<String, dynamic> json)
       lastPullSkippedReason: json['lastPullSkippedReason'] as String?,
     );
 
+/// Reads the answer of `GET`/`PUT /api/admin/asset-register`.
+AssetRegisterSettings assetRegisterSettingsFromJson(Map<String, dynamic> json) => AssetRegisterSettings(
+      enabled: json['enabled'] as bool? ?? false,
+      endpointUrl: json['endpointUrl'] as String?,
+      healthAudience: json['healthAudience'] as String?,
+      healthCallers: stringListFromJson(json['healthCallers']),
+      lastPullUtc: dateTimeFromJson(json['lastPullUtc']),
+      lastPullStatus: json['lastPullStatus'] as String?,
+      lastPullCount: (json['lastPullCount'] as num?)?.toInt(),
+      lastError: json['lastError'] as String?,
+      heldCount: (json['heldCount'] as num?)?.toInt() ?? 0,
+    );
+
+/// Reads the answer of `POST /api/admin/asset-register/pull`, which is a null body when the pull is not
+/// enabled here: nothing was asked of the register.
+AssetRegisterPullResult? assetRegisterPullResultFromJson(Object? json) => switch (json) {
+      final Map<String, dynamic> map => AssetRegisterPullResult(
+          status: map['status'] as String? ?? 'error',
+          count: (map['count'] as num?)?.toInt() ?? 0,
+          error: map['error'] as String?,
+        ),
+      _ => null,
+    };
+
 /// Reads a `PatchingPolicySettingsDto`.
 PatchingPolicySettings patchingPolicyFromJson(Map<String, dynamic> json) => PatchingPolicySettings(
       intervalValue: (json['intervalValue'] as num?)?.toInt() ?? 7,

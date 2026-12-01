@@ -32,6 +32,17 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against a fully patched machine. `trayRunning` (IP-994) is Windows-only for the same reason:
   null is "cannot tell", which `Host.RecordTrayRunning` keeps the last answer through and the admin
   UI's `HostSummary.trayRunning` shows as unknown, never as a missing tray.
+- **The asset register's two wire shapes are mirrored by hand against the register's documented contract**
+  (IP-1011), snake_case and pinned per property with `JsonPropertyName`: `AssetRegisterResponse` (what the pull
+  reads; `snipe_url` lands in `AssetUrl`) and `IntegrationHostHealthResponse` (what host health answers). Nothing
+  cross-checks them with the register. The admin UI mirrors `HostAssetDto` in `hostAssetFromJson` and
+  `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
+  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`) are what put a field error under its box.
+- **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
+  `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
+  clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
+  so a fifth word a later agent sends is ignored by an older server's `Host.RecordDiskEncryption`
+  rather than failing the parse of the whole check-in.
 - **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
   `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a

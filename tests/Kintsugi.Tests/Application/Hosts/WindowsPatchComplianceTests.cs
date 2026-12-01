@@ -180,7 +180,7 @@ public class WindowsPatchComplianceTests
 
         var result = (await new GetHostsQueryHandler(
                 hosts.Object, upgradePaths.Object, vulnerabilities.Object, new Mock<IInstalledPackageRepository>().Object,
-                packages.Object, failures.Object, events.Object, baselines.Object)
+                packages.Object, failures.Object, events.Object, baselines.Object, Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None)).ToDictionary(h => h.Hostname);
 
         Assert.Equal("Pending", result["CBR-SP7-4114653"].Health);

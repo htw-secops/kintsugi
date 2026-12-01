@@ -13,6 +13,7 @@ using Kintsugi.Infrastructure.Security;
 using Kintsugi.Infrastructure.Storage;
 using Kintsugi.Infrastructure.Ai.Engine;
 using Kintsugi.Infrastructure.GitHubApp;
+using Kintsugi.Infrastructure.AssetRegister;
 using Kintsugi.Infrastructure.OutlookSignatures;
 using Kintsugi.Infrastructure.Vanta;
 using Kintsugi.Infrastructure.Vulnerabilities;
@@ -84,6 +85,13 @@ public static class DependencyInjection
         services.AddScoped<IPersonSignatureRepository, PersonSignatureRepository>();
         services.AddSingleton<IGoogleIdTokenProvider, GoogleIdTokenProvider>();
         services.AddHttpClient<IOutlookSignatureSourceClient, OutlookSignatureSourceClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        // The asset register (IP-1011): settings, the per-serial records, and the hourly pull's client, held to the
+        // same rules as the signature source's (no redirects, redacted headers) — see IdTokenJsonFetch.
+        services.AddScoped<IAssetRegisterSettingsRepository, AssetRegisterSettingsRepository>();
+        services.AddScoped<IAssetRecordRepository, AssetRecordRepository>();
+        services.AddHttpClient<IAssetRegisterClient, AssetRegisterClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
         services.AddScoped<IVulnerabilitySettingsProvider, VulnerabilitySettingsProvider>();

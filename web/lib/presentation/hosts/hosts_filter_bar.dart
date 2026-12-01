@@ -144,6 +144,7 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
 
   Widget _buildFieldList(BuildContext context) {
     final palette = context.palette;
+    final hasAssets = widget.hosts.any((host) => host.asset != null);
 
     return Padding(
       padding: const EdgeInsets.all(6),
@@ -152,21 +153,24 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _MenuTitle('Filter by', palette: palette),
+          // The asset fields only once a register lists some host: on a server without one they would be
+          // three fields with nothing in them.
           for (final field in HostFilterField.values)
-            InkWell(
-              key: Key('filter-field-${field.name}'),
-              onTap: () => _openValues(field),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(field.label)),
-                    if (widget.filters.isActive(field))
-                      Text('${widget.filters.valuesOf(field).length} chosen', style: Theme.of(context).textTheme.bodySmall),
-                  ],
+            if (!field.isAsset || hasAssets || widget.filters.isActive(field))
+              InkWell(
+                key: Key('filter-field-${field.name}'),
+                onTap: () => _openValues(field),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(field.label)),
+                      if (widget.filters.isActive(field))
+                        Text('${widget.filters.valuesOf(field).length} chosen', style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
                 ),
               ),
-            ),
         ],
       ),
     );

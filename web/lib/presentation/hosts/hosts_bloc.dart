@@ -232,7 +232,8 @@ final class HostsState extends Equatable {
   /// The hosts the search leaves on screen. Matches everything an administrator identifies a host by
   /// — its name, serial number, last logged-in user, address and operating system —
   /// case-insensitively, as a substring, so a fragment of a hostname, the tail of a serial or a
-  /// person's name is enough to find one machine in a fleet.
+  /// person's name is enough to find one machine in a fleet. Trimmed, so a serial pasted with a trailing space
+  /// (or arriving that way in `/hosts?search=`) still finds its host.
   List<HostSummary> get visibleHosts => sortHosts(_matching(const {}), sort);
 
   /// The hosts the search, the Agent filter and the chosen filters leave, except that the fields in
@@ -240,12 +241,12 @@ final class HostsState extends Equatable {
   /// field excluded, so applying a bar's segment (which sets both) does not shrink the bars to the
   /// part just chosen.
   List<HostSummary> _matching(Set<HostFilterField> except) {
-    final needle = search.toLowerCase();
+    final needle = search.trim().toLowerCase();
     return [
       for (final host in hosts)
         if (_matchesAgent(host) &&
             filters.matches(host, except: except) &&
-            (search.isEmpty ||
+            (needle.isEmpty ||
                 [host.hostname, host.serialNumber, host.lastLoggedInUser, host.ipAddress, host.operatingSystem]
                     .any((field) => field?.toLowerCase().contains(needle) ?? false)))
           host,
@@ -344,10 +345,11 @@ class HostsBloc extends Bloc<HostsEvent, HostsState> with Polling<HostsEvent, Ho
     required RequestHostRemoval requestHostRemoval,
     required UpdateHostProfiles updateHostProfiles,
     HostFilters initialFilters = const HostFilters(),
+    String initialSearch = '',
   })  : _getHosts = getHosts,
         _requestHostRemoval = requestHostRemoval,
         _updateHostProfiles = updateHostProfiles,
-        super(HostsState(filters: initialFilters)) {
+        super(HostsState(filters: initialFilters, search: initialSearch)) {
     on<HostsRequested>(_onRequested);
     on<HostRemovalRequested>(_onRemovalRequested);
     on<HostsMessageDismissed>(
