@@ -215,6 +215,8 @@ void _registerUseCases() {
     ..registerSingleton(UpdateSoftwareTitle(software))
     ..registerSingleton(AssignSoftwareTitle(software))
     ..registerSingleton(RunSoftwareTitleNow(software))
+    ..registerSingleton(GetHostSoftware(software))
+    ..registerSingleton(InstallSoftwareOnHost(software))
     ..registerSingleton(DeleteSoftwareTitle(software))
     ..registerSingleton(SetScriptSecret(software))
     ..registerSingleton(DeleteScriptSecret(software))

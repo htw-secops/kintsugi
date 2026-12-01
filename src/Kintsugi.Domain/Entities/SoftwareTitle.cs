@@ -203,6 +203,27 @@ public class SoftwareTitle : BaseEntity
         IsAssignedTo(hostId, hostOsBucket) && HasPackageManager(inventory);
 
     /// <summary>
+    /// Why an administrator cannot push this title to a host from its page, or null when they can. Assignment
+    /// is not asked: a push installs on that one host whether or not the title is assigned to it. The work
+    /// list (<c>GetUpgradeStatusesQueryHandler</c>) and the push itself (<c>InstallSoftwareTitleOnHostCommand</c>)
+    /// both ask this, so a push the server accepts is always one it then serves.
+    /// </summary>
+    public string? WhyNotInstallableOn(string hostOsBucket, IEnumerable<InstalledApplication> inventory)
+    {
+        if (Mode == SoftwareMode.Prohibited)
+        {
+            return $"'{Name}' is Prohibited: Kintsugi removes it, so there is nothing to install.";
+        }
+
+        if (!string.Equals(hostOsBucket, OperatingSystem, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"'{Name}' is for {OperatingSystem} hosts.";
+        }
+
+        return HasPackageManager(inventory) ? null : $"'{Name}' installs through {PackageManager}, which this host does not have.";
+    }
+
+    /// <summary>
     /// Whether the software is on the host: any inventory row whose identifier is the package id, whose
     /// name is the title's name, or whose name starts with <see cref="DetectAs"/>, all ignoring case.
     /// The exact-name match is what guarantees an install row never shares a name with an inventory row.

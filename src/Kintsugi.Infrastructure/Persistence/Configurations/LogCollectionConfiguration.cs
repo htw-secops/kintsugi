@@ -17,6 +17,8 @@ public class LogCollectionConfiguration : IEntityTypeConfiguration<LogCollection
         builder.Property(c => c.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
         builder.Property(c => c.FailureReason).HasMaxLength(LogCollection.MaxFailureReasonLength);
         builder.Property(c => c.Content);
+        builder.Property(c => c.Actions).HasMaxLength(100).IsRequired();
+        builder.Property(c => c.HardwareJson).HasMaxLength(LogCollection.MaxHardwareLength);
 
         // What an agent's check-in and the page's polling read: the newest collection of one host.
         builder.HasIndex(c => new { c.HostId, c.RequestedUtc });

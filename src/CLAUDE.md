@@ -1285,7 +1285,9 @@ the agent will never run again closes as `NoLongerApplicable`: the application i
 have listed it (for a package manager, only when that manager's row has packages under it, so one failed `winget list`
 cannot close every winget failure; and only once the failure is more than 7 days old, `AbsenceGracePeriod`, because an
 upgrade that removed the old version and then failed leaves the app absent too, and that host must stay visible), or it is still there with no id the agent will pass as `--appId` (a per-user MSI,
-an `ARP\...` id winget could not match). The work list stops serving such an id at all, so the agent skips the row
+an `ARP\...` id winget could not match), or its own package manager reports `UpdateAvailable == false` (a winget
+package that shares its name with another, like Node.js 24 against Node.js Current: see
+`.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Action and operating-system failures are never
 closed by an absence. The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
@@ -1576,6 +1578,55 @@ checked again where it is used. `ConsoleBaseUrl` is the admin UI's address for t
 investigation (`DeviceReportDto.AutoInvestigation`), so the page shows what was found and whether Slack took it.
 Investigations go with their host (cascade) and are otherwise kept; they are one small row per device per week at most.
 
+### The investigation checks the hardware and fixes what it can (IP-1005)
+
+The first alerts ended with five steps for a person: read the WHEA record, run diagnostics and a memory test, update
+the BIOS, ask whether it was on battery, check the disk. On a **Windows** device the investigation now does them
+itself, through the request it already sends. `LogCollection.HardwareCheck` asks the agent (Windows agent 0.41.0,
+`hardware_check.rs`) to read the machine as well as the log, and `LogCollection.Actions` names the fixes, from
+`DeviceInvestigationSettings.Fixes`. Only the automatic request carries either: an administrator's Collect logs never
+schedules anything, and one already waiting is reused without them.
+
+- **The fixes are two fixed words, never a command.** `memory-test` (Windows Memory Diagnostic at the next restart, the
+  person told through the tray) and `device-updates` (every driver and firmware update Windows Update itself offers the
+  device, a BIOS capsule included, applied at the next restart). Each is compiled into the agent and takes no
+  parameter, which is why the request is unsigned: a server can ask for one of these two things and nothing else.
+  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for either and never runs a maker's
+  tool. Settings > Device Investigation has a switch for each; the model has no `HasDefaultValue(true)` on purpose,
+  since EF would then leave a false out of an INSERT, so the migration sets each column's default by hand.
+- **The updates are on by default; the memory test is opt-in, and that was learned the hard way.** On the HP test
+  laptop (ProBook 4 G1i, BIOS 01.05.04) Windows Memory Diagnostic left the machine **switched off** and logged **no
+  result**, twice on 30 Nov–1 Dec 2026: once scheduled by the agent and once by Microsoft's own `mdsched.exe`, so it is
+  the model, not the agent. Overnight that meant twelve hours off until someone pressed the power button; on a person's
+  laptop it looks like the machine died. Keep `ScheduleMemoryTest` off by default until a model is known to come back,
+  and turn it on to try Dell or Lenovo. The agent half (no second test after one that left no result; the notice
+  warning the PC may switch off) is in `clients/windows-agent/CLAUDE.md`.
+- **What comes back is facts, kept like the log.** The upload's optional `hardware` object is rebuilt by
+  `HardwareFacts.Sanitise` from the fields this server knows, every text and list cut, and stored as
+  `LogCollection.HardwareJson` (40,000 characters at most); an older agent sends none. The device report reads the
+  newest completed collection that has any (`GetLatestHardwareForHostAsync`), so an administrator's later Collect logs
+  does not hide it, and returns it as `DeviceReportDto.Hardware`.
+- **The fatal-error record is decoded on the device, because nobody else can read it.** WHEA-Logger event 1 carries
+  only a binary CPER record. On Intel's recent laptops (the HP test laptop, Core Ultra) it is a BOOT notification whose
+  every section is a Firmware Error Record Reference to Intel CrashLog: the firmware recording that the session before
+  ended in a hang or hard power-off, not a memory or processor error. `DeviceReportAnalyzer` says exactly that
+  ("The device hung or lost power, and the firmware logged a crash") instead of "processor or memory", and names the
+  part when a section is a real memory, processor or PCIe error.
+- **"Was it on battery?" is answered, not asked.** Kernel-Power 105 records `AcOnline` at every power-source change, so
+  the agent reports the source at each shutdown, plus the battery's wear and cycles. With those facts the analyzer drops
+  "Kintsugi does not read battery or power state" and its "Ask whether…" step.
+- **The BIOS is compared with the maker's own catalog** (`IFirmwareCatalog`, `FirmwareCatalogClient`): HP's per-board
+  XML, Lenovo's per-machine-type catalog and its "BIOS UEFI" package, Dell's `CatalogIndexPC.cab` and the model's cab
+  (unpacked by `bsdtar`, so the runtime image installs `libarchive-tools`; not `CatalogPC.cab`, which stopped updating
+  in June 2026). Read only. `BiosCurrency.Judge` finds the catalog's version inside the reported one (`X72 Ver.
+  01.05.04` against `01.05.04`, `N3QET53W (1.53 )` against `1.53`) and otherwise compares dotted numbers. A failed or
+  unknown lookup is "Unknown", never "Current"; answers are kept a day, failures an hour.
+- **The report and the AI are told what was already done.** `DeviceInvestigationWriter.Automated` lists the checks and
+  each fix's outcome (and a fix asked for that the agent never reported, which is an agent older than 0.41.0), as
+  "Done automatically" in the report and "Already done automatically by Kintsugi" in the prompt, which tells the model
+  never to suggest those steps again. The hardware facts go to the AI through `FailureText.ScrubForAi` like everything
+  else; the serial is never among them.
+
 ## Host inventory: department, location, model and the assigned person
 
 `Host` has six optional fields no agent ever sets: `Organization`, `Department`, `Location`, `Model`,
@@ -1794,6 +1845,19 @@ change *what* is installed or removed, swap the package, or turn an install into
 was accepted on IP-880 rather than closed, because the action-text format is the contract the agents
 (IP-881) build and verify against; covering the mode or the hosts would mean a `kintsugi-action-v2`
 text, changed on the server and in all three agents together.
+
+**Installing on one host from its page (IP-1006).** The host page's "Install software" is
+`InstallSoftwareTitleOnHostCommand`: a forced run for that host alone, by the title's name. Run now cannot
+do it, because it acts on every pending host and refuses Self-service. Agents leave Self-service rows out of
+forced runs, so the work list, not the agents, makes it act. While a forced run for the title's name and
+platform has not expired, `GetUpgradeStatusesQueryHandler` serves that host the row with `selfService: false`, even when the
+title is not assigned there. That is the gap above, used on purpose by the server, so no agent release was
+needed. It keys on *unexpired*, not *uncollected*, because the agent claims its forced runs before it
+fetches the work list. A push therefore behaves as Required on that host for up to 24 hours
+(`ForcedPatchRun.DefaultLifetime`): a failure retries hourly, and an uninstall inside that window is put
+back. `SoftwareTitle.WhyNotInstallableOn` is the one rule both ends ask (never Prohibited, the host's OS,
+the manager present), so a push the server accepts is always one it then serves. The timeline records it
+as an ordinary Patch now request.
 
 **Why App Store is excluded.** `mas install` needs the app's numeric App Store trackId, and what the
 macOS agent reports (and so what a title would hold) is the bundle id. `RecognizedPackageManager.SupportsActions`

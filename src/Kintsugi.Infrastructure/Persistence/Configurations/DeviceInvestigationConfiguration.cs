@@ -37,5 +37,7 @@ public class DeviceInvestigationSettingsConfiguration : IEntityTypeConfiguration
         builder.HasKey(s => s.Id);
         builder.Property(s => s.SlackWebhookUrl).HasMaxLength(2048);
         builder.Property(s => s.ConsoleBaseUrl).HasMaxLength(2048);
+        // No HasDefaultValue(true) here: EF would then leave a false out of the INSERT and the database would store true.
+        // The migration gives the row an administrator already saved InstallDeviceUpdates true instead (AddInvestigationHardwareCheck).
     }
 }

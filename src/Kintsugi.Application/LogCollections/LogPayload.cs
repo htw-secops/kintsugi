@@ -25,13 +25,14 @@ public static class LogPayload
 
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
-    private record Uploaded(List<UploadedEntry>? Entries, DateTimeOffset? TruncatedBefore);
+    private record Uploaded(List<UploadedEntry>? Entries, DateTimeOffset? TruncatedBefore, JsonElement? Hardware);
 
     private record UploadedEntry(DateTimeOffset T, string? Sev, string? Src, string? Msg);
 
     private record Stored(List<LogEntryDto> Entries);
 
-    public record Sanitised(byte[] Content, int Count, DateTimeOffset? TruncatedBefore);
+    /// <param name="HardwareJson">The agent's hardware facts, rebuilt by <see cref="HardwareFacts.Sanitise"/>; null when it sent none.</param>
+    public record Sanitised(byte[] Content, int Count, DateTimeOffset? TruncatedBefore, string? HardwareJson = null);
 
     /// <summary>Checks and rewrites an upload. Entries with a bad time or severity are dropped, text is cut to its
     /// limits, the newest <see cref="MaxEntries"/> are kept.</summary>
@@ -78,7 +79,7 @@ public static class LogPayload
             .OrderBy(e => e.T)
             .ToList();
 
-        return new Sanitised(Compress(new Stored(entries)), entries.Count, uploaded?.TruncatedBefore?.ToUniversalTime());
+        return new Sanitised(Compress(new Stored(entries)), entries.Count, uploaded?.TruncatedBefore?.ToUniversalTime(), HardwareFacts.Sanitise(uploaded?.Hardware));
     }
 
     public static IReadOnlyList<LogEntryDto> Read(byte[]? content)
