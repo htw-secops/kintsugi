@@ -15,6 +15,9 @@ pub struct OsUpdateStatus {
     /// silent pass. A Defender definitions update keeps its id and moves its revision, which is why
     /// both are kept.
     pub no_restart: Vec<(String, String)>,
+    /// What the search itself said (result code, how many it found), for the diagnostics report. Not set when the
+    /// output has no `RESULT=` line.
+    pub scan: Option<crate::update_diagnostics::Scan>,
     /// `ISearchResult.ResultCode` of the search (2 = succeeded), and how many updates it found.
     /// Reported as scan facts by `update_state`; `None` when the output carried no such line.
     pub result_code: Option<i32>,
@@ -303,8 +306,13 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
     let result_code = number("RESULT=").and_then(|value| value.parse::<i32>().ok());
     let count = reported.unwrap_or(0) as usize;
 
+    let has_count = stdout.lines().any(|line| line.trim().starts_with("COUNT="));
+    let scan = result_code
+        .filter(|_| has_count)
+        .map(|result_code| crate::update_diagnostics::Scan { result_code, updates_found: count });
+
     if count == 0 {
-        return OsUpdateStatus { result_code, updates_found: reported, ..OsUpdateStatus::default() };
+        return OsUpdateStatus { scan, result_code, updates_found: reported, ..OsUpdateStatus::default() };
     }
 
     // The first title is the most significant update in the search result. There's no single
@@ -329,7 +337,7 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(|(id, revision)| (id.to_string(), revision.to_string()))
         .collect();
 
-    OsUpdateStatus { available: true, latest_version, no_restart, result_code, updates_found: reported }
+    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported }
 }
 
 /// Trims `value` to at most `max_bytes`, never mid-character. A Windows update title routinely runs
@@ -1038,10 +1046,44 @@ mod tests {
     }
 
     #[test]
+    fn the_search_script_prints_the_result_code_the_parser_reads() {
+        assert!(SEARCH_SCRIPT.contains(r#"Write-Output ("RESULT=" + [int]$result.ResultCode)"#));
+    }
+
+    #[test]
+    fn a_search_that_found_nothing_still_reports_its_result_and_count() {
+        let scan = parse_search_output("RESULT=2\nCOUNT=0\n").scan;
+
+        assert_eq!(scan, Some(crate::update_diagnostics::Scan { result_code: 2, updates_found: 0 }));
+    }
+
+    #[test]
+    fn a_search_that_found_updates_reports_how_many() {
+        let scan = parse_search_output("RESULT=2\nCOUNT=2\nTITLE=a\nTITLE=b\n").scan;
+
+        assert_eq!(scan.map(|s| s.updates_found), Some(2));
+    }
+
+    /// An agent output with no `RESULT=` or no `COUNT=` is not a scan: a made-up "found 0" would read as a mismatch.
+    #[test]
+    fn output_without_a_result_or_a_count_is_not_a_scan() {
+        assert_eq!(parse_search_output("COUNT=0\n").scan, None);
+        assert_eq!(parse_search_output("RESULT=2\n").scan, None);
+    }
+
+    #[test]
     fn parse_search_output_no_updates_available() {
         let status = parse_search_output("COUNT=0\nRESULT=2\n");
 
-        assert_eq!(status, OsUpdateStatus { result_code: Some(2), updates_found: Some(0), ..OsUpdateStatus::default() });
+        assert_eq!(
+            status,
+            OsUpdateStatus {
+                result_code: Some(2),
+                updates_found: Some(0),
+                scan: Some(crate::update_diagnostics::Scan { result_code: 2, updates_found: 0 }),
+                ..OsUpdateStatus::default()
+            }
+        );
         assert!(!status.available);
     }
 
