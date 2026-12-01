@@ -64,6 +64,7 @@ void main() {
     });
     expect(data.falconSynced, isFalse);
     expect(data.open.single.kb, 'KB5132061');
+    expect(data.open.single.handling, 'report_only');
     expect(data.open.single.mismatch, isTrue);
     expect(data.staleDuplicates, hasLength(1));
     expect(data.falconMismatch, isTrue);
@@ -82,6 +83,36 @@ void main() {
     expect(find.text('CVE-2026-0001'), findsOneWidget);
     expect(find.text('Fixed by KB5132061'), findsOneWidget);
     expect(find.textContaining('1 more on an old CrowdStrike record'), findsOneWidget);
+  });
+
+  testWidgets('a browser finding says what is done, and a .NET finding is report-only', (tester) async {
+    locator.registerSingleton(GetHostKevFindings(_Repo(const HostKevFindings(
+      open: [
+        KevFinding(
+          source: 'crowdstrike_falcon',
+          cve: 'CVE-2026-1001',
+          product: 'Chrome Enterprise',
+          installedVersion: '131.0.6778.86',
+          fixedVersion: '131.0.6778.108',
+          remediation: 'Update to 131.0.6778.108 or later',
+          handling: 'browser',
+        ),
+        KevFinding(
+          source: 'crowdstrike_falcon',
+          cve: 'CVE-2026-2001',
+          product: '.NET Core',
+          installedVersion: '6.0.1',
+          fixedVersion: '6.0.36',
+        ),
+      ],
+    ))));
+    await _open(tester);
+
+    expect(find.text('Chrome Enterprise 131.0.6778.86, fixed in 131.0.6778.108'), findsOneWidget);
+    expect(find.textContaining('updates this browser with its own updater'), findsOneWidget);
+    expect(find.text('Update to 131.0.6778.108 or later'), findsOneWidget, reason: 'the raw text stays beside the parsed version');
+    expect(find.text('.NET Core 6.0.1, fixed in 6.0.36'), findsOneWidget);
+    expect(find.textContaining('Reported only: Kintsugi takes no action'), findsOneWidget);
   });
 
   testWidgets('says so when there is nothing open, and never shows a mismatch', (tester) async {

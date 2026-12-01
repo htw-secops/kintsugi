@@ -25,6 +25,19 @@ public class HostKevFinding : BaseEntity
     public string? Kb { get; private set; }
     public string? Remediation { get; private set; }
     public string? DeviceId { get; private set; }
+
+    /// <summary>The affected product as the source names it ("Chrome Enterprise"); null for an OS finding.</summary>
+    public string? Product { get; private set; }
+
+    /// <summary>The product version the source found on the device.</summary>
+    public string? InstalledVersion { get; private set; }
+
+    /// <summary>The version that fixes it, read from the remediation text; null when none is named.</summary>
+    public string? FixedVersion { get; private set; }
+
+    /// <summary>The app Kintsugi acts on (<c>chrome</c> or <c>edge</c>) from an explicit name table, null for any
+    /// other product, which is reported only.</summary>
+    public string? AppKey { get; private set; }
     public string? SourceHostname { get; private set; }
     public KevFindingState State { get; private set; }
     public DateTimeOffset FirstSeenUtc { get; private set; }
@@ -43,7 +56,8 @@ public class HostKevFinding : BaseEntity
 
     public void Refresh(
         Guid? hostId, KevFindingState state, string cve, string? kb, string? remediation,
-        string? deviceId, string? sourceHostname, DateTimeOffset now)
+        string? deviceId, string? sourceHostname, DateTimeOffset now,
+        string? product = null, string? installedVersion = null, string? fixedVersion = null, string? appKey = null)
     {
         HostId = hostId;
         State = state;
@@ -52,6 +66,10 @@ public class HostKevFinding : BaseEntity
         Remediation = Cut(remediation, MaxTextLength);
         DeviceId = Cut(deviceId, MaxFieldLength);
         SourceHostname = Cut(sourceHostname, MaxFieldLength);
+        Product = Cut(product, MaxFieldLength);
+        InstalledVersion = Cut(installedVersion, 64);
+        FixedVersion = Cut(fixedVersion, 64);
+        AppKey = appKey;
         LastSeenUtc = now;
         if (state != KevFindingState.Open)
         {

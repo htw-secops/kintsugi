@@ -75,6 +75,9 @@ features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Com",
+    # CreateEnvironmentBlock: a browser updater started as a signed-in person gets that person's environment, not
+    # SYSTEM's — see browser_updates.rs.
+    "Win32_System_Environment",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     # GetProcessHeap/HeapFree: the buffer GetDeviceRegistrationInfo allocates is freed on the process heap,

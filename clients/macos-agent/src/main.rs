@@ -1,4 +1,10 @@
 mod branding;
+// UPDATER_ARGS and a few helpers are the Windows half of a file the three agents share byte for byte.
+#[allow(dead_code)]
+mod browser_updates;
+mod browser_probe;
+mod browser_prompt;
+mod browser_service;
 mod chat_window;
 mod checkin_schedule;
 mod config;
@@ -166,13 +172,17 @@ enum Mode {
     /// `--diagnose-security-install`: print what installing a missing security agent would do on this Mac,
     /// read-only, and send and write nothing — see `security_install::diagnose`.
     DiagnoseSecurityInstall,
+
+    /// `--diagnose-browsers [fixed_version]`: print the Chrome and Edge installs found, their on-disk and running versions,
+    /// the updater that would run and the decision, read-only and with no log file — see `browser_service::diagnose`.
+    DiagnoseBrowsers(Option<String>),
     /// `--preview-popups [--organisation NAME] [--logo FILE.png]`: show every window a user can be
     /// shown, with sample content, and change nothing — see `preview`.
     PreviewPopups(Vec<String>),
 }
 
 const USAGE: &str =
-    "usage: kintsugi-agent [--agent | --remote-shell | --version | --diagnose-security-agents | --diagnose-security-install | --preview-popups [--organisation NAME] [--logo FILE.png]]";
+    "usage: kintsugi-agent [--agent | --remote-shell | --version | --diagnose-security-agents | --diagnose-security-install | --diagnose-browsers [FIXED_VERSION] | --preview-popups [--organisation NAME] [--logo FILE.png]]";
 
 /// Reads the command line (without the program name) strictly: exactly one known flag, or none.
 ///
@@ -189,6 +199,8 @@ fn parse_mode(args: &[String]) -> std::result::Result<Mode, String> {
         [] => Ok(Mode::Daemon),
         // The one mode that takes arguments, and the one no launchd job ever passes.
         [first, rest @ ..] if first == "--preview-popups" => Ok(Mode::PreviewPopups(rest.to_vec())),
+        [flag] if flag == "--diagnose-browsers" => Ok(Mode::DiagnoseBrowsers(None)),
+        [flag, fixed] if flag == "--diagnose-browsers" => Ok(Mode::DiagnoseBrowsers(Some(fixed.clone()))),
         [flag] => match flag.as_str() {
             "--agent" => Ok(Mode::UiAgent),
             "--remote-shell" => Ok(Mode::RemoteShell),
@@ -219,6 +231,11 @@ fn main() -> Result<()> {
         }
         Ok(Mode::DiagnoseSecurityInstall) => {
             println!("{}", security_install::diagnose());
+            return Ok(());
+        }
+        // Same rule: no log file, nothing started or closed.
+        Ok(Mode::DiagnoseBrowsers(fixed)) => {
+            println!("{}", browser_service::diagnose(fixed.as_deref()));
             return Ok(());
         }
         Ok(mode) => mode,
@@ -253,7 +270,7 @@ fn main() -> Result<()> {
         Mode::RemoteShell => run_remote_shell(),
         Mode::Daemon => run_daemon(),
         Mode::PreviewPopups(args) => preview::run(&args),
-        Mode::Version | Mode::DiagnoseSecurityAgents | Mode::DiagnoseSecurityInstall => unreachable!("answered before anything else ran"),
+        Mode::Version | Mode::DiagnoseSecurityAgents | Mode::DiagnoseSecurityInstall | Mode::DiagnoseBrowsers(_) => unreachable!("answered before anything else ran"),
     }
 }
 
@@ -309,6 +326,13 @@ fn run_daemon() -> Result<()> {
     // server address it can read, the identity in `staff`, and the queue as a `staff` drop-box;
     // the last makes sure a terminal session has a job to be served by, and puts its drop-box
     // right too. Silent on the overwhelming majority of check-ins, where there is nothing to do.
+    // A poll from the tray's browser relaunch notice wakes this job like any request. It needs no check-in: answer it and
+    // stop (the hourly and boot firings do everything else).
+    if queue::only_browser_prompts(&config::queue_dir()) {
+        queue::process_queue(&config::queue_dir(), &mut BrowserPromptOnly);
+        return Ok(());
+    }
+
     self_update::repair_installed_ownership();
     self_update::repair_quarantine_flags();
     config::repair_config_file_mode();
@@ -482,6 +506,12 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
         security_agents::run(&client, config, &serial_number);
         // Off unless the switch file exists; does something only when Falcon is missing — see `security_install`.
         security_install::run(&client, config, &serial_number);
+    }
+
+    // Same gates as the security agent report: the hourly firing or the boot one, never a request, and an identity (the
+    // plan request is authenticated). Fail open: see `browser_service::run`. May take up to the updater's 10 minute bound.
+    if agent_identity.is_some() && served.is_empty() && !queue::has_pending_request(&config::queue_dir()) {
+        browser_service::run(&client, config, &serial_number);
     }
 
     log_collection::collect_and_upload_if_requested(&client, config, &serial_number);
@@ -875,6 +905,32 @@ impl queue::RequestHandler for DaemonRequestHandler<'_> {
     fn check_in(&mut self) -> Result<String> {
         Ok(format!("checked in as {} (agent {})", self.serial_number, env!("CARGO_PKG_VERSION")))
     }
+
+    fn browser_prompt(&mut self, body: &str) -> String {
+        browser_service::answer(body)
+    }
+}
+
+/// Answers a queue that holds nothing but browser notice polls, without a check-in: the tray polls every minute while a
+/// relaunch is pending, and registering the host and scanning its inventory that often would be absurd.
+struct BrowserPromptOnly;
+
+impl queue::RequestHandler for BrowserPromptOnly {
+    fn patch_application(&mut self, _: &str) -> Result<()> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn download_os_updates(&mut self) -> Result<String> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn install_os_updates(&mut self, _: Option<os_update::InstallAuth>) -> Result<String> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn check_in(&mut self) -> Result<String> {
+        anyhow::bail!("not served in a browser-prompt-only run")
+    }
+    fn browser_prompt(&mut self, body: &str) -> String {
+        browser_service::answer(body)
+    }
 }
 
 /// The per-user LaunchAgent's job (`--agent`): runs continuously in the logged-in user's own
@@ -951,6 +1007,9 @@ fn run_ui_agent() -> Result<()> {
     });
 
     // Blocks for the rest of the process's life — this call never returns normally.
+    // The browser relaunch notice: polls only while the administrator's switch file exists and a cycle is open.
+    browser_prompt::spawn();
+
     tray_menu::run(menu_tx, end_remote_session)
 }
 
@@ -1673,6 +1732,13 @@ mod tests {
         assert_eq!(parse(&["--version"]), Ok(Mode::Version));
         assert_eq!(parse(&["--diagnose-security-agents"]), Ok(Mode::DiagnoseSecurityAgents));
         assert_eq!(parse(&["--diagnose-security-install"]), Ok(Mode::DiagnoseSecurityInstall));
+    }
+
+    #[test]
+    fn diagnose_browsers_takes_an_optional_fixed_version() {
+        assert_eq!(parse(&["--diagnose-browsers"]), Ok(Mode::DiagnoseBrowsers(None)));
+        assert_eq!(parse(&["--diagnose-browsers", "999.0.0.0"]), Ok(Mode::DiagnoseBrowsers(Some("999.0.0.0".to_string()))));
+        assert!(parse(&["--diagnose-browsers", "1", "2"]).is_err());
     }
 
     #[test]

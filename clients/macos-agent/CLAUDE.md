@@ -741,3 +741,45 @@ root daemon runs one pass after the security agent report (same gate: hourly or 
 real MDM profile or a real Falcon. The profile payload shapes, the `profiles` output and `falconctl license/stats`
 are from memory. Only the pure parts (core, profile parsing, argument building, support rule) were tested, in a
 scratch crate on Linux (26 tests).
+
+## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
+
+`browser_updates.rs` is the platform-neutral core and is **byte for byte the Windows agent's file** (do not edit it here;
+its Windows-only bits, such as `UPDATER_ARGS`, sit unused behind `#[allow(dead_code)]` on the `mod` line). The server
+contract, the version compare, `decide`, the relaunch cycle and `--diagnose-browsers`'s wording are explained in its header
+and in "Browser updates" in the Windows `CLAUDE.md`. macOS's halves:
+
+- `browser_probe.rs` (pure and tested, no objc2): finds `/Applications/<Name>.app` and `<home>/Applications/<Name>.app`;
+  the disk version is `CFBundleShortVersionString` (read with `plutil`, as the inventory does). A bundle in `/Applications`
+  owned by an ordinary account counts as that person's install. **The running version** comes from `ps` paths: helpers sit
+  under `<Name> Framework.framework/Versions/<version>/`. A path that cannot be read is "not old".
+- **The updater is the browser's own, never an installer we fetch.** Chrome: GoogleUpdater (`.../Google/GoogleUpdater/<version>/
+  GoogleUpdater.app/...`, `--wake`, plus `--system` for the machine copy) or Keystone (`GoogleSoftwareUpdateAgent -runMode
+  ifneeded`), under `/Library` or `<home>/Library`. Edge: Microsoft AutoUpdate's `msupdate --install --apps EDGE01`
+  (machine-wide only). A root-run updater must be owned by root and not writable by anyone else. **Who runs it:** Chrome's
+  machine updater as root; any per-user one as that person (`launchctl asuser <uid> sudo -u #<uid> -H ...`), never root
+  against a home folder; Edge's always in a signed-in person's session (the console user for a machine install). It waits
+  (logged) when there is nobody to run it as. Once per updater per 55 minutes (`browser-updates.json`), at most 10 minutes
+  per run (`upgrade::run_bounded`).
+- `browser_service.rs` (root daemon): after the security agent report in `register_and_report`, with the same gates (identity,
+  nothing served, nothing waiting), `run` fetches `POST /api/browser-updates` and runs the pass. Fail open. `answer` serves
+  `RequestKind::BrowserPrompt`. The state file is made `0644` so the tray can see whether a cycle is open.
+- `browser_prompt.rs` (per-user process): polls every minute, only when `browser-relaunch-enabled` exists **and** a cycle is
+  open, shows the reminder, final warning and countdown as ordinary `popup::choose` cards, and does the relaunch itself:
+  AppleScript `quit` by bundle id, wait 30 seconds, `open -a <bundle> --args --restore-last-session`. Only the person's own
+  processes; nothing is killed; a browser that does not quit is left running. The words say the browser closes and reopens
+  and the tabs are restored. The reminder offers "Tonight", "In 1 hour" and "Relaunch now" (four pills do not fit).
+- **A poll must not cost a check-in.** Every daemon run is a check-in, so `run_daemon` answers a queue that holds only browser
+  polls (`queue::only_browser_prompts`) and returns before anything else. Those requests are not logged.
+- **Off unless `browser-relaunch-enabled` exists** in `/Library/Application Support/kintsugi-agent/`. Off means no cycle and
+  no deadline; the updater still runs.
+- `kintsugi-agent --diagnose-browsers [fixed-version]` (for example `999.0.0.0`) prints each install, its disk and running
+  versions, the updater and the exact command that would run, and the decision. Read-only: no log, nothing started or closed.
+  (The core's own "start ... /ua" line is the Windows wording; the macOS command is in the last section of the output.)
+
+**UNCONFIRMED: nothing here has run on a Mac, and the crate was not compiled.** The pure logic (probe, cards, schedule) was
+tested in a scratch crate with stubs; the real crate cannot build on Linux (objc2). Believed and not seen: the updater paths and
+arguments above, `msupdate`'s need for a user session, the Edge application id, and that helpers keep reporting their
+original `Versions/<old>` path after the bundle was replaced on disk (if the kernel reports the new path, a pending relaunch
+is simply not detected: safe, but silent). The quit may raise a one-time Automation (TCC) prompt. Run `--diagnose-browsers`
+on a Mac with Chrome and Edge, then fix the candidates.

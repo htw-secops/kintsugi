@@ -174,6 +174,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200
   entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The admin UI reads
   `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`, `falconSynced`) in `kev_findings_mapper.dart`.
+- **The browser update plan is mirrored by hand with the Windows agent**, in snake_case. `BrowserUpdatesDto`
+  (`Kintsugi.Application/VulnerabilitySources/Queries/GetBrowserUpdatesQuery.cs`, `POST /api/browser-updates`):
+  `browsers[]` of `app` (`chrome` or `edge`), `fixed_version` (2 to 4 numeric parts) and `cves` against
+  `clients/windows-agent/src/browser_updates.rs`. The agent drops any other app, a bad version or a malformed CVE, so a
+  new browser needs the agent first. The admin UI reads `product`, `installedVersion`, `fixedVersion` and `handling`
+  (`os_update`, `browser`, `report_only`) from `HostKevFindingsDto` in `kev_findings_mapper.dart`.
 - **The security agent install exchange is mirrored by hand in all three agents.** `NextSecurityAgentInstallCommand`,
   `ClaimSecurityAgentInstallCommand`, `GetSecurityAgentInstallerQuery`, `ReportSecurityAgentInstallCommand` and their
   answers (`Kintsugi.Application/SecurityAgentInstall/SecurityAgentInstallCommands.cs`, `/api/security-agent-install/...`)

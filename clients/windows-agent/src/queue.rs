@@ -83,6 +83,11 @@ pub enum RequestKind {
     /// been switched on for this host (`restart_watch::prompts_enabled`). The answer is a JSON `restart_prompt::Reply` in
     /// `output`.
     RestartPrompt,
+    /// The same conversation for the browser relaunch prompt (`browser_prompt`).
+    /// The body is the same short list of words (`restart_prompt::request_body`) and nothing else is read. A prompt, never
+    /// an instruction: honoured only while a browser relaunch is actually pending, and the answer is a JSON
+    /// `browser_updates::BrowserReply`, answered by `browser_probe::answer`. Does nothing unless `browser-relaunch-enabled` exists in the state directory.
+    BrowserPrompt,
 }
 
 /// What the service answers an [`RequestKind::OsUpdate`] with when Windows said the updates it
@@ -205,6 +210,7 @@ impl RequestKind {
             RequestKind::ForcedPatchRuns => "forced-patch-runs.request",
             RequestKind::Restart => "restart.request",
             RequestKind::RestartPrompt => "restart-prompt.request",
+            RequestKind::BrowserPrompt => "browser-prompt.request",
         }
     }
 
@@ -217,6 +223,7 @@ impl RequestKind {
             RequestKind::ForcedPatchRuns,
             RequestKind::Restart,
             RequestKind::RestartPrompt,
+            RequestKind::BrowserPrompt,
         ] {
             if file_name.ends_with(kind.extension()) {
                 return Some(kind);
@@ -419,7 +426,7 @@ pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler, restar
     // Not the tray's restart-prompt polls: they have their own thread ([`process_restart_prompts`]), because this
     // loop can be busy for many minutes in a check-in, a download or a patch, and a tray that waits that long for
     // an answer gives up and loses the person's choice.
-    for (request_path, kind) in pending_requests(queue_dir, |kind| kind != RequestKind::RestartPrompt) {
+    for (request_path, kind) in pending_requests(queue_dir, |kind| !matches!(kind, RequestKind::RestartPrompt | RequestKind::BrowserPrompt)) {
         crate::logging::info(&format!("processing {kind:?} request: {}", request_path.display()));
 
         let body = fs::read_to_string(&request_path).unwrap_or_default();
@@ -439,7 +446,16 @@ pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler, restar
 /// JSON the tray reads. Run by the restart worker thread, never by [`process_queue`]. Not logged per request: the tray
 /// polls every 30 seconds.
 pub fn process_restart_prompts(queue_dir: &Path, answer: &dyn Fn(&str) -> Result<String>) {
-    for (request_path, _) in pending_requests(queue_dir, |kind| kind == RequestKind::RestartPrompt) {
+    answer_prompts(queue_dir, RequestKind::RestartPrompt, answer);
+}
+
+/// [`process_restart_prompts`] for the browser relaunch prompt ([`RequestKind::BrowserPrompt`]), on the same thread.
+pub fn process_browser_prompts(queue_dir: &Path, answer: &dyn Fn(&str) -> Result<String>) {
+    answer_prompts(queue_dir, RequestKind::BrowserPrompt, answer);
+}
+
+fn answer_prompts(queue_dir: &Path, wanted: RequestKind, answer: &dyn Fn(&str) -> Result<String>) {
+    for (request_path, _) in pending_requests(queue_dir, |kind| kind == wanted) {
         let body = fs::read_to_string(&request_path).unwrap_or_default();
         let result = match answer(body.trim()) {
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
@@ -537,7 +553,7 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler,
             }
         }
         // Answered by `process_restart_prompts` on its own thread; `process_queue` never passes one here.
-        RequestKind::RestartPrompt => RequestResult { success: false, output: "restart prompts are answered elsewhere".to_string(), data: None, forced: Vec::new() },
+        RequestKind::RestartPrompt | RequestKind::BrowserPrompt => RequestResult { success: false, output: "prompts are answered elsewhere".to_string(), data: None, forced: Vec::new() },
         RequestKind::CheckIn => match handler.check_in() {
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
@@ -673,6 +689,13 @@ mod tests {
         assert_eq!(handler.plans_requested, 1);
         assert!(prompt.exists(), "the main loop did not touch the prompt request");
         assert!(!plan.exists());
+
+        let browser = write_request(&dir, RequestKind::BrowserPrompt, "poll").unwrap();
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+        assert!(browser.exists(), "nor the browser prompt");
+        process_browser_prompts(&dir, &|body| Ok(format!("browser {body}")));
+        assert!(!browser.exists());
+        assert!(prompt.exists(), "each prompt function answers only its own kind");
 
         process_restart_prompts(&dir, &|body| Ok(format!("answered {body}")));
 

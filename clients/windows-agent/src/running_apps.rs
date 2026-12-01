@@ -65,12 +65,12 @@ pub fn is_open(app: &UpgradeStatus) -> Option<bool> {
 
 /// `path` lower-cased, with forward slashes turned back and quotes and a trailing separator gone,
 /// so two spellings of one folder compare equal.
-fn normalize(path: &str) -> String {
+pub(crate) fn normalize(path: &str) -> String {
     path.trim().trim_matches('"').replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
 /// Whether `image` lives somewhere under `folder`; both already [`normalize`]d.
-fn is_under(image: &str, folder: &str) -> bool {
+pub(crate) fn is_under(image: &str, folder: &str) -> bool {
     image.strip_prefix(folder).is_some_and(|rest| rest.starts_with('\\'))
 }
 

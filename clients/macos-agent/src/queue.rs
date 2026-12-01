@@ -128,6 +128,11 @@ pub enum RequestKind {
     /// `WatchPaths` starts the daemon, and every daemon invocation begins with the check-in, so
     /// the handler's answer is a confirmation of work already done.
     CheckIn,
+    /// "Is there a browser relaunch notice to show me, or: I pressed one of its buttons." The body is one of the words
+    /// `browser_updates::request_body` writes and names no browser and no path: the root daemon answers from its own open
+    /// cycle (`browser_service::answer`), so a forged request can at most ask for a notice early, or for the relaunch
+    /// the person is already owed. The answer is a JSON `BrowserReply` in the result's `output`.
+    BrowserPrompt,
 }
 
 impl RequestKind {
@@ -140,11 +145,12 @@ impl RequestKind {
             RequestKind::OsDownload => "os-download.request",
             RequestKind::OsUpdate => "os-update.request",
             RequestKind::CheckIn => "check-in.request",
+            RequestKind::BrowserPrompt => "browser-prompt.request",
         }
     }
 
     fn from_file_name(file_name: &str) -> Option<Self> {
-        [RequestKind::AppPatch, RequestKind::OsDownload, RequestKind::OsUpdate, RequestKind::CheckIn]
+        [RequestKind::AppPatch, RequestKind::OsDownload, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::BrowserPrompt]
             .into_iter()
             .find(|kind| file_name.ends_with(kind.extension()))
     }
@@ -168,9 +174,14 @@ impl RequestKind {
             // direction is precisely the bug this constant exists to record.
             RequestKind::OsDownload | RequestKind::OsUpdate => OS_UPDATE_TIMEOUT,
             RequestKind::CheckIn => CHECK_IN_TIMEOUT,
+            RequestKind::BrowserPrompt => BROWSER_PROMPT_TIMEOUT,
         }
     }
 }
+
+/// How long the tray waits for the answer to a browser notice request: a state file read, so a minute is generous. Also
+/// how old one can be before the daemon discards it unanswered.
+pub const BROWSER_PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What the daemon writes back for a completed request.
 #[derive(Debug, Serialize, Deserialize)]
@@ -401,6 +412,18 @@ pub trait RequestHandler {
     fn install_os_updates(&mut self, auth: Option<InstallAuth>) -> Result<String>;
     /// Answers a [`RequestKind::CheckIn`]. Returns the message the per-user process shows.
     fn check_in(&mut self) -> Result<String>;
+    /// Answers a [`RequestKind::BrowserPrompt`]: a JSON `BrowserReply`. Nothing here can fail the daemon.
+    fn browser_prompt(&mut self, body: &str) -> String;
+}
+
+/// Whether the queue holds requests and every one is a [`RequestKind::BrowserPrompt`]. The tray asks every minute while a
+/// browser relaunch is pending, and a full check-in for each of those would be pointless; `main::run_daemon` answers such a
+/// queue on its own and stops.
+pub fn only_browser_prompts(queue_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(queue_dir) else { return false };
+    let kinds: Vec<RequestKind> =
+        entries.filter_map(|entry| entry.ok()).filter_map(|entry| entry.file_name().to_str().and_then(RequestKind::from_file_name)).collect();
+    !kinds.is_empty() && kinds.iter().all(|kind| *kind == RequestKind::BrowserPrompt)
 }
 
 /// The epoch second the request in `file_name` was written — the leading digits of the name, which
@@ -519,7 +542,10 @@ pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler) -> Vec
             continue;
         }
 
-        crate::logging::info(&format!("processing {kind:?} request: {}", request_path.display()));
+        // Quiet for the browser poll, which comes every minute while a relaunch is pending.
+        if kind != RequestKind::BrowserPrompt {
+            crate::logging::info(&format!("processing {kind:?} request: {}", request_path.display()));
+        }
 
         // Note what an `OsUpdate` can do from here: `os_update::install` passes `-R`, so a
         // successful macOS install reboots this Mac from inside the call and nothing below ever
@@ -543,11 +569,13 @@ pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler) -> Vec
         let result = run_request(kind, body.trim(), auth, handler);
         served.push(kind);
 
-        crate::logging::info(&format!(
-            "{kind:?} request finished: success={} {}",
-            result.success,
-            result.output.trim()
-        ));
+        if kind != RequestKind::BrowserPrompt {
+            crate::logging::info(&format!(
+                "{kind:?} request finished: success={} {}",
+                result.success,
+                result.output.trim()
+            ));
+        }
 
         // The request is removed first, and the result written second: the per-user process waits
         // on the result file, so writing it while the request still existed would leave a window
@@ -759,6 +787,7 @@ fn run_request(kind: RequestKind, body: &str, auth: Option<InstallAuth>, handler
             Ok(output) => RequestResult { success: true, output },
             Err(err) => RequestResult { success: false, output: format!("{err:#}") },
         },
+        RequestKind::BrowserPrompt => RequestResult { success: true, output: handler.browser_prompt(body) },
     }
 }
 
@@ -777,6 +806,7 @@ mod tests {
         /// sidecar exists to deliver.
         os_update_auth: Option<InstallAuth>,
         check_ins: usize,
+        browser_prompts: Vec<String>,
         fail_patches: bool,
     }
 
@@ -804,6 +834,11 @@ mod tests {
             self.check_ins += 1;
             Ok("checked in".to_string())
         }
+
+        fn browser_prompt(&mut self, body: &str) -> String {
+            self.browser_prompts.push(body.to_string());
+            "{\"view\":\"none\"}".to_string()
+        }
     }
 
     fn scratch_dir(name: &str) -> PathBuf {
@@ -819,10 +854,29 @@ mod tests {
 
     #[test]
     fn request_kind_round_trips_through_its_file_name() {
-        for kind in [RequestKind::AppPatch, RequestKind::OsDownload, RequestKind::OsUpdate, RequestKind::CheckIn] {
+        for kind in [RequestKind::AppPatch, RequestKind::OsDownload, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::BrowserPrompt] {
             let name = format!("1700000000-42-0.{}", kind.extension());
             assert_eq!(RequestKind::from_file_name(&name), Some(kind));
         }
+    }
+
+    #[test]
+    fn a_browser_prompt_is_answered_with_the_handlers_reply_and_a_queue_of_only_those_skips_the_check_in() {
+        let dir = scratch_dir("browser-prompt");
+        assert!(!only_browser_prompts(&dir), "an empty queue is not one");
+        let request = write_request(&dir, RequestKind::BrowserPrompt, "poll", None).unwrap();
+        assert!(only_browser_prompts(&dir));
+        let check_in = write_request(&dir, RequestKind::CheckIn, "", None).unwrap();
+        assert!(!only_browser_prompts(&dir), "another kind in the queue means a normal run");
+        fs::remove_file(check_in).unwrap();
+
+        let mut handler = RecordingHandler::default();
+        let served = process_queue(&dir, &mut handler);
+
+        assert_eq!(served, vec![RequestKind::BrowserPrompt]);
+        assert_eq!(handler.browser_prompts, vec!["poll"]);
+        assert_eq!(read_result(&request).output, "{\"view\":\"none\"}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
