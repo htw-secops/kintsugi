@@ -80,6 +80,11 @@ foreach ($update in $updates) {
 /// still says never restart (`RebootBehavior` 0; 1 always restarts and 2 may, so both are left out,
 /// as is an update that does not say).
 ///
+/// `$driverIds`, set by [`driver_install_script`] alone, turns the same script into the driver and
+/// firmware install `hardware_check`'s `device-updates` asks for: it searches drivers instead of software,
+/// and takes only the updates it names, of any `DriverClass` and whatever their restart behaviour (a
+/// firmware capsule always needs one, which Windows applies at the person's next restart).
+///
 /// A failure is reported as one line per update with Windows' own error code, because the batch's
 /// result code alone (4, "failed") names no cause and the server's `OperatingSystemUpdateFailure`
 /// classifies by that code. And it is `Write-Output` then `exit 1`, never `Write-Error`: under
@@ -99,12 +104,15 @@ function Write-UpdateResults($phase, $updates, $results) {
 }
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
-$result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
+$criteria = "IsInstalled=0 and Type='Software' and IsHidden=0"
+if ($null -ne $driverIds) { $criteria = "IsInstalled=0 and Type='Driver' and IsHidden=0" }
+$result = $searcher.Search($criteria)
 
 # EULA acceptance has to happen before the download, and only for updates that ask for one — this
 # runs unattended, so an unaccepted EULA would otherwise stall the whole install silently.
 $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
 foreach ($update in $result.Updates) {
+    if ($null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID) { continue }
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
     # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
     # update never meets; in one batch it took the security update down with it. Left for a separate
@@ -158,11 +166,25 @@ fn search_script() -> String {
 /// [`INSTALL_SCRIPT`] with `$onlyIds` set ahead of it. The ids are quoted into the script, which is
 /// safe only because [`is_update_id`] has already held each to a GUID's characters.
 fn install_script(only_ids: Option<&[&str]>) -> String {
-    let only_ids = match only_ids {
+    install_script_for(only_ids, None)
+}
+
+/// [`INSTALL_SCRIPT`] limited to the driver and firmware updates `ids` names. Same quoting rule as
+/// [`install_script`].
+fn driver_install_script(ids: &[&str]) -> String {
+    install_script_for(None, Some(ids))
+}
+
+fn install_script_for(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>) -> String {
+    let list = |ids: Option<&[&str]>| match ids {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
-    format!("$onlyIds = {only_ids}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}")
+    format!(
+        "$onlyIds = {}\n$driverIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}",
+        list(only_ids),
+        list(driver_ids)
+    )
 }
 
 /// Windows Update's "Upgrades" category (feature upgrades such as "Windows 11, version 26H2"). A
@@ -349,14 +371,61 @@ pub(crate) const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish"
 /// updaters queue file replacements there all the time, so it is non-empty on most machines most
 /// of the day, and the dialog states a pending restart as a fact.
 pub fn reboot_pending() -> bool {
+    let (servicing, windows_update) = reboot_pending_keys();
+    servicing == Some(true) || windows_update == Some(true)
+}
+
+/// `(Component Based Servicing, Windows Update)`: whether each of the two keys [`reboot_pending`] reads exists,
+/// kept apart so the reason sent to the server can say which. `None` is a key that could not be read for any
+/// reason but "it is not there" (access denied, an I/O error): unknown, not "no restart".
+fn reboot_pending_keys() -> (Option<bool>, Option<bool>) {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     use winreg::RegKey;
 
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let key_exists = |path: &str| hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY).is_ok();
+    let key_exists = |path: &str| match hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) {
+        Ok(_) => Some(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    };
 
-    key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
-        || key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+    (
+        key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"),
+        key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"),
+    )
+}
+
+/// Whether this host needs a restart, and why: what the server shows beside "Restart Needed"
+/// (`Host.RestartRequired*`). `required` is `None` when the registry could not be read and nothing else
+/// says yes: the report then leaves the field out, and the server keeps what it knew, where a `false`
+/// would have cleared a real pending restart.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RestartState {
+    pub required: Option<bool>,
+    pub because: Option<String>,
+}
+
+/// `install_said_so` is the install's own answer (`InstallOutcome::reboot_required`), passed only right
+/// after an install, when Windows has said so but may not have written its registry keys yet. The first
+/// reason that applies wins; they all mean the same thing to the person reading it.
+pub fn restart_state(install_said_so: bool) -> RestartState {
+    let (servicing, windows_update) = reboot_pending_keys();
+    restart_state_from(install_said_so, servicing, windows_update)
+}
+
+fn restart_state_from(install_said_so: bool, servicing: Option<bool>, windows_update: Option<bool>) -> RestartState {
+    let yes = |because: &str| RestartState { required: Some(true), because: Some(because.to_string()) };
+    if install_said_so {
+        yes("Windows updates were installed")
+    } else if windows_update == Some(true) {
+        yes("Windows Update is waiting for a restart")
+    } else if servicing == Some(true) {
+        yes("Windows servicing is waiting for a restart")
+    } else if servicing == Some(false) && windows_update == Some(false) {
+        RestartState { required: Some(false), because: None }
+    } else {
+        RestartState { required: None, because: None }
+    }
 }
 
 /// What the install did, beyond "it worked".
@@ -379,7 +448,7 @@ pub struct InstallOutcome {
 /// explanation.
 pub fn install() -> Result<InstallOutcome> {
     crate::logging::info("installing pending Windows updates");
-    let failure = match run_install(None, None) {
+    let failure = match run_install(&install_script(None), None) {
         Ok(outcome) => return Ok(outcome),
         Err(failure) => failure,
     };
@@ -391,7 +460,7 @@ pub fn install() -> Result<InstallOutcome> {
         // No second install: it would fail on the same unrepaired store or service.
         return Err(failure.context(format!("tried to {}, which failed ({err:#})", repair.attempt)));
     }
-    run_install(None, None).map_err(|retry| retry.context(format!("{}, still failed", repair.done)))
+    run_install(&install_script(None), None).map_err(|retry| retry.context(format!("{}, still failed", repair.done)))
 }
 
 /// One repair [`install`] may make before its second try.
@@ -519,14 +588,29 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
     }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
-    run_install(Some(ids), Some(SILENT_INSTALL_BUDGET))
+    run_install(&install_script(Some(ids)), Some(SILENT_INSTALL_BUDGET))
 }
 
-fn run_install(only_ids: Option<&[&str]>, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
-    let script = install_script(only_ids);
+/// Installs the driver and firmware updates Windows Update offers this device, by update id
+/// (`hardware_check`'s `device-updates`). Only a driver update Windows Update still offers and whose id
+/// is listed is taken, so a forged or stale id installs nothing. Never restarts: what needs one (a
+/// firmware capsule always does, and Windows suspends BitLocker for it) is finished at the next restart.
+/// No repair, like [`install_without_restart`]: it runs on the service thread under its own budget.
+pub fn install_device_updates(ids: &[&str]) -> Result<InstallOutcome> {
+    if ids.is_empty() {
+        anyhow::bail!("no driver or firmware update to install");
+    }
+    if let Some(id) = ids.iter().find(|id| !is_update_id(id)) {
+        anyhow::bail!("refusing to install '{id}': not a Windows Update id");
+    }
+    crate::logging::info(&format!("installing {} driver or firmware update(s) from Windows Update: {}", ids.len(), ids.join(", ")));
+    run_install(&driver_install_script(ids), Some(crate::hardware_check::DEVICE_UPDATES_INSTALL_BUDGET))
+}
+
+fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
     let output = match budget {
-        Some(budget) => run_powershell_within(&script, budget)?,
-        None => run_powershell(&script)?,
+        Some(budget) => run_powershell_within(script, budget)?,
+        None => run_powershell(script)?,
     };
     let combined = format!(
         "{}{}",
@@ -558,6 +642,13 @@ pub fn failure_needs_restart(error: &anyhow::Error) -> bool {
 #[serde(rename_all = "camelCase")]
 struct ReportOsPatchResultRequest<'a> {
     serial_number: &'a str,
+    /// Mirrors `ReportOperatingSystemPatchedCommand.RestartRequired` / `RestartBecause`. A plain `false`
+    /// is what clears a restart the server was told about before, so it is sent only when both registry
+    /// keys were read and absent; unreadable is left out and the server changes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_because: Option<&'a str>,
 }
 
 /// Tells the server this host's pending Windows updates were just successfully installed, so its
@@ -565,8 +656,13 @@ struct ReportOsPatchResultRequest<'a> {
 /// check-in to re-derive them from a fresh search. Best-effort, the same as
 /// `upgrade::report_patch_result`: the update already succeeded locally by the time this is called,
 /// so a failure here is only logged, never treated as undoing the install.
-pub fn report_patched(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
-    let request = ReportOsPatchResultRequest { serial_number };
+///
+/// Also says whether the host now needs a restart (`restartRequired`), from the install's own answer and
+/// the registry: until it restarts the updates are not all in effect, so "installed" must not be read as
+/// "patched". The agent only reports it; nothing here restarts the host.
+pub fn report_patched(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, install_said_restart: bool) {
+    let state = restart_state(install_said_restart);
+    let request = ReportOsPatchResultRequest { serial_number, restart_required: state.required, restart_because: state.because.as_deref() };
 
     match client.post(config.os_patch_result_url()).json(&request).send() {
         Ok(response) if response.status().is_success() => {
@@ -721,6 +817,25 @@ mod tests {
         let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
         assert!(install_script(Some(&[id, id])).starts_with(&format!("$onlyIds = @('{id}','{id}')\n")));
         assert!(INSTALL_SCRIPT.contains("$null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)"));
+        assert!(install_script(Some(&[id])).contains("\n$driverIds = $null\n"), "an ordinary install never searches drivers");
+    }
+
+    /// The device-update install searches drivers and takes only the ids it was given, which are the ones
+    /// the same search offered a minute before: whatever their class, but never anything else.
+    #[test]
+    fn the_device_update_install_takes_only_the_listed_drivers() {
+        let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
+        let script = driver_install_script(&[id]);
+
+        assert!(script.starts_with(&format!("$onlyIds = $null\n$driverIds = @('{id}')\n")));
+        assert!(INSTALL_SCRIPT.contains("if ($null -ne $driverIds) { $criteria = \"IsInstalled=0 and Type='Driver' and IsHidden=0\" }"));
+        assert!(INSTALL_SCRIPT.contains("$null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID"));
+        let filter = INSTALL_SCRIPT.find("$driverIds -notcontains").unwrap();
+        let add = INSTALL_SCRIPT.find("$toInstall.Add($update)").unwrap();
+        assert!(filter < add);
+        assert!(!script.contains("Restart-Computer") && !script.contains("shutdown"), "a device-update install never restarts");
+        assert!(install_device_updates(&["x');Remove-Item C:\\"]).is_err());
+        assert!(install_device_updates(&[]).is_err());
     }
 
     /// The ids end up quoted inside a script that runs as SYSTEM, so only GUID-shaped ones and
@@ -865,6 +980,45 @@ mod tests {
     #[test]
     fn a_failed_install_is_filed_under_the_name_the_server_closes_on_success() {
         assert_eq!(OS_FAILURE_APPLICATION_NAME, "Windows");
+    }
+
+    /// Which reason the server is shown: the install's own answer first (the registry keys may not be written
+    /// yet), then Windows Update's key, then servicing's; none at all is `None`, which is what sends `false`.
+    #[test]
+    fn the_restart_state_names_the_first_thing_that_needs_one_and_is_false_only_when_both_keys_read_absent() {
+        let state = |said, servicing, update| restart_state_from(said, servicing, update);
+        let yes = |why: &str| RestartState { required: Some(true), because: Some(why.to_string()) };
+        let no = RestartState { required: Some(false), because: None };
+        let unknown = RestartState { required: None, because: None };
+        let (t, f, u) = (Some(true), Some(false), None);
+
+        assert_eq!(state(false, f, f), no);
+        assert_eq!(state(true, f, f), yes("Windows updates were installed"));
+        assert_eq!(state(true, t, t), yes("Windows updates were installed"));
+        assert_eq!(state(false, f, t), yes("Windows Update is waiting for a restart"));
+        assert_eq!(state(false, t, f), yes("Windows servicing is waiting for a restart"));
+        assert_eq!(state(false, t, t), yes("Windows Update is waiting for a restart"));
+        // A key that cannot be read is not "no restart": nothing is said, so the server keeps what it knew.
+        assert_eq!(state(false, u, u), unknown);
+        assert_eq!(state(false, f, u), unknown);
+        assert_eq!(state(false, u, f), unknown);
+        // A yes stands even when the other key could not be read.
+        assert_eq!(state(false, u, t), yes("Windows Update is waiting for a restart"));
+        assert_eq!(state(true, u, u), yes("Windows updates were installed"));
+    }
+
+    /// The JSON `ReportOperatingSystemPatchedCommand` reads: camelCase. `restartRequired: false` is what clears a
+    /// restart reported earlier, so it is present for a known answer and left out for an unknown one.
+    #[test]
+    fn the_patched_report_carries_the_restart_state_in_the_servers_field_names() {
+        let needed = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: Some(true), restart_because: Some("why") }).unwrap();
+        assert_eq!(needed, serde_json::json!({ "serialNumber": "S1", "restartRequired": true, "restartBecause": "why" }));
+
+        let done = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: Some(false), restart_because: None }).unwrap();
+        assert_eq!(done, serde_json::json!({ "serialNumber": "S1", "restartRequired": false }));
+
+        let unknown = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: None, restart_because: None }).unwrap();
+        assert_eq!(unknown, serde_json::json!({ "serialNumber": "S1" }));
     }
 
     #[test]

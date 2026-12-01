@@ -428,6 +428,10 @@ public class Host : BaseEntity
         }
     }
 
+    /// <summary>Numbers outside these are an agent's bug, not a reason to refuse the check-in: they are kept as unknown.</summary>
+    public const int MaxWuDeferDays = 1000;
+    public const int MaxWuUpdatesFound = 100000;
+
     /// <summary>Records the Windows Update policy and scan a Windows agent reported. Null means an agent that does not
     /// report it and changes nothing. The policy is replaced whole, so a key an administrator removed clears here too; the
     /// scan only moves when there is one, because a failed search says nothing about the last good one.</summary>
@@ -441,7 +445,7 @@ public class Host : BaseEntity
         WuWsusServer = Truncate(report.WsusServer?.Trim(), MaxWuTextLength);
         WuUseWsusServer = report.UseWsusServer;
         WuDeferQualityUpdates = report.DeferQualityUpdates;
-        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays;
+        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays is >= 0 and <= MaxWuDeferDays ? report.DeferQualityUpdatesDays : null;
         WuTargetReleaseVersion = Truncate(report.TargetReleaseVersion?.Trim(), MaxWuTextLength);
         WuNoAutoUpdate = report.NoAutoUpdate;
         WuPauseQualityUpdates = report.PauseQualityUpdates;
@@ -451,7 +455,7 @@ public class Host : BaseEntity
         {
             WuScanAtUtc = scan.ScannedAtUtc;
             WuScanResultCode = scan.ResultCode;
-            WuScanUpdatesFound = scan.UpdatesFound;
+            WuScanUpdatesFound = scan.UpdatesFound is >= 0 and <= MaxWuUpdatesFound ? scan.UpdatesFound : null;
             WuLastDetectUtc = scan.LastDetectUtc;
         }
     }

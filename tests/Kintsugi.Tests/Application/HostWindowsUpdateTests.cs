@@ -91,4 +91,19 @@ public class HostWindowsUpdateTests
 
         Assert.Equal(Host.MaxWuTextLength, host.WuWsusServer!.Length);
     }
+
+    /// A silly number must not refuse the check-in (the validator once did, which would have taken the host stale):
+    /// it is kept as unknown and the rest of the report is still recorded.
+    [Fact]
+    public void ANumberOutOfRangeIsKeptAsUnknown_AndTheRestOfTheReportStays()
+    {
+        var host = new Host("h", "S1");
+
+        host.RecordWindowsUpdate(new WindowsUpdateReport("http://wsus.example.com", DeferQualityUpdatesDays: 5000, Scan: new WindowsUpdateScan(Scanned, 2, -1)));
+
+        Assert.Equal("http://wsus.example.com", host.WuWsusServer);
+        Assert.Null(host.WuDeferQualityUpdatesDays);
+        Assert.Null(host.WuScanUpdatesFound);
+        Assert.Equal(2, host.WuScanResultCode);
+    }
 }

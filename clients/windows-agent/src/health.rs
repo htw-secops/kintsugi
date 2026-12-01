@@ -9,8 +9,10 @@
 //!
 //! The events: `Kernel-Power` 41 and `EventLog` 6008 (the machine went down without shutting down), the
 //! `WER-SystemErrorReporting` 1001 bug check (a blue screen), and `WHEA-Logger` 1, 18 (a fatal hardware
-//! error) and 19, 20 (a corrected one). The server drops one it already has, so a crash logged twice is
-//! one event.
+//! error) and 19, 20 (a corrected one), and `MemoryDiagnostics-Results` 1102 and 1202, Windows Memory
+//! Diagnostic finding errors (a test an investigation scheduled, see `hardware_check.rs`, or one somebody ran),
+//! which is a fatal hardware error too and opens a new investigation through the server's new-fatal-error rule.
+//! The server drops one it already has, so a crash logged twice is one event.
 
 use std::path::Path;
 
@@ -98,7 +100,7 @@ pub(crate) fn script(since: i64) -> String {
     format!(
         r#"{UTF8_OUTPUT}$ErrorActionPreference = 'SilentlyContinue'
 $start = [DateTimeOffset]::FromUnixTimeSeconds({since}).UtcDateTime
-$items = @(Get-WinEvent -FilterHashtable @{{ LogName = 'System'; StartTime = $start; Id = 1, 18, 19, 20, 41, 1001, 6008 }} -MaxEvents 3000 |
+$items = @(Get-WinEvent -FilterHashtable @{{ LogName = 'System'; StartTime = $start; Id = 1, 18, 19, 20, 41, 1001, 1102, 1202, 6008 }} -MaxEvents 3000 |
   ForEach-Object {{
     $m = ($_.Message -replace '\s+', ' ')
     if ($m.Length -gt {MAX_DETAIL}) {{ $m = $m.Substring(0, {MAX_DETAIL}) }}
@@ -136,6 +138,8 @@ pub(crate) fn classify(id: u32, provider: &str) -> Option<(&'static str, String)
         Some(("HardwareErrorFatal", format!("WHEA-Logger {id}")))
     } else if provider.contains("whea") && matches!(id, 19 | 20) {
         Some(("HardwareErrorCorrected", format!("WHEA-Logger {id}")))
+    } else if provider.contains("memorydiagnostics-results") && matches!(id, 1102 | 1202) {
+        Some(("HardwareErrorFatal", "Windows Memory Diagnostic".to_string()))
     } else {
         None
     }
@@ -213,6 +217,17 @@ mod tests {
         assert_eq!(classify(18, "Microsoft-Windows-WHEA-Logger"), Some(("HardwareErrorFatal", "WHEA-Logger 18".to_string())));
         assert_eq!(classify(19, "Microsoft-Windows-WHEA-Logger"), Some(("HardwareErrorCorrected", "WHEA-Logger 19".to_string())));
         assert_eq!(classify(20, "Microsoft-Windows-WHEA-Logger"), Some(("HardwareErrorCorrected", "WHEA-Logger 20".to_string())));
+        assert_eq!(classify(1202, "Microsoft-Windows-MemoryDiagnostics-Results"), Some(("HardwareErrorFatal", "Windows Memory Diagnostic".to_string())));
+        assert_eq!(classify(1102, "Microsoft-Windows-MemoryDiagnostics-Results"), Some(("HardwareErrorFatal", "Windows Memory Diagnostic".to_string())));
+    }
+
+    /// A memory test that passed (1101, 1201) or was cancelled (1103) is not a hardware error.
+    #[test]
+    fn a_memory_test_that_found_nothing_is_not_reported() {
+        for id in [1101, 1103, 1104, 1201] {
+            assert_eq!(classify(id, "Microsoft-Windows-MemoryDiagnostics-Results"), None, "{id}");
+        }
+        assert_eq!(classify(1202, "Microsoft-Windows-Kernel-General"), None);
     }
 
     /// The same number from another provider is another event: 41 or 1 mean nothing without the
