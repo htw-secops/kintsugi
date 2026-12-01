@@ -660,7 +660,9 @@ class _KevSectionState extends State<_KevSection> {
               : (data.open.isEmpty ? null : StatusChip('${data.open.length} open', statusKey: 'update-available')),
           children: [
             if (data.open.isEmpty)
-              const HintText('CrowdStrike reports no open known-exploited vulnerabilities for this device.'),
+              HintText(data.falconSynced
+                  ? 'CrowdStrike reports no open known-exploited vulnerabilities for this device.'
+                  : 'Nothing is known yet: CrowdStrike is not set up, or its last sync did not work (Settings > Vulnerabilities).'),
             for (final finding in data.open)
               _Fact(
                 label: finding.cve,

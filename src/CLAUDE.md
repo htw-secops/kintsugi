@@ -2156,11 +2156,16 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   then the combined Spotlight vulnerabilities endpoint with an `after` token, never one call per host. It is read-only
   (needs only "Vulnerabilities: Read" and "Hosts: Read"). A second source is one more `IVulnerabilitySource`
   registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
+- The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
+  delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
 - **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
   have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
 - `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
   `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
-  duplicate**: kept and shown, never counted against the device. No match is **unmatched**: kept, never acted on.
+  duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the
+  device. With no current id (the Windows agent sends none when its Falcon check times out or is denied) the id may be the
+  host's own, so the finding is Open; calling it stale would take an open KEV off the priority list and clear its grace
+  clock. No match is **unmatched**: kept, never acted on.
 - The KB comes from the source's free-text remediation with one strict pattern (`KB` + 6 to 8 digits). The raw text is
   kept. No KB (an application, no fix yet) means no priority change and never a mismatch. Only OS KBs count in this PR.
 - **Priority only reorders.** `GET /api/priority-updates` (agent certificate, in nginx's exact-match regex, the same
@@ -2168,12 +2173,15 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   never adds an update and never skips the approval rings.
 - **Fail open.** A source that is down, slow, rate-limited or answers with junk throws `ExternalServiceException`; the
   sync keeps the findings it already holds, records the error on the settings row, logs a warning, and tries again next
-  hour. The agent does the same with its own fetch. Patching never waits on either.
+  hour. The agent does the same with its own fetch. Patching never waits on either. While the last sync failed, no
+  finding is shown as a mismatch (what is held may be out of date), and `HostKevFindingsDto.FalconSynced` is false, which
+  is also false when Falcon is not set up, so the page says nothing is known rather than that CrowdStrike reports none.
 - **FALCON_MISMATCH** is derived, not stored: a finding in state Open with a KB, on a host the sync has seen COMPLIANT
   (`WindowsPatchCompliance`) for at least `FalconSettings.GraceHours` (default 48). `CompliantSinceUtc` is set by the sync
   when it first sees the host COMPLIANT with the finding open and cleared when it is not. CrowdStrike can take hours to
   close a finding after a reboot, so a short grace period floods the list with false alarms.
 - Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
-  blank keeps the stored one) and never returned, logged or put into an error message. There is no settings screen in
+  blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
+  for the old address) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
 

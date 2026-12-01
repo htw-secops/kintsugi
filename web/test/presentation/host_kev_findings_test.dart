@@ -60,7 +60,9 @@ void main() {
       ],
       'falconMismatch': true,
       'graceHours': 48,
+      'falconSynced': false,
     });
+    expect(data.falconSynced, isFalse);
     expect(data.open.single.kb, 'KB5132061');
     expect(data.open.single.mismatch, isTrue);
     expect(data.staleDuplicates, hasLength(1));
@@ -88,6 +90,14 @@ void main() {
 
     expect(find.textContaining('reports no open known-exploited'), findsOneWidget);
     expect(find.text('FALCON_MISMATCH'), findsNothing);
+  });
+
+  testWidgets('does not say CrowdStrike reports nothing when Falcon is not set up or its last sync failed', (tester) async {
+    locator.registerSingleton(GetHostKevFindings(_Repo(const HostKevFindings(falconSynced: false))));
+    await _open(tester);
+
+    expect(find.textContaining('reports no open known-exploited'), findsNothing);
+    expect(find.textContaining('Nothing is known yet'), findsOneWidget);
   });
 
   testWidgets('a failed load is a quiet line, not a crash', (tester) async {
