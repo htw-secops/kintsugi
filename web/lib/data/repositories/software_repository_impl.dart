@@ -1,7 +1,10 @@
 import '../../core/network/api_client.dart';
+import '../../core/network/json_reader.dart';
+import '../../domain/entities/application.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/software_title.dart';
 import '../../domain/repositories/repositories.dart';
+import '../models/application_mapper.dart';
 import '../models/software_mapper.dart';
 
 /// Talks to `/api/admin/software` (`AdminSoftwareController`, `[RequireAdminSession]`).
@@ -55,6 +58,16 @@ class SoftwareRepositoryImpl implements SoftwareRepository {
   Future<SoftwareRunNowResult> runNow(String id) async {
     final raw = await _api.postJson('${_title(id)}/run-now');
     return softwareRunNowResultFromJson(raw is Map<String, dynamic> ? raw : const {});
+  }
+
+  @override
+  Future<List<HostSoftwareTitle>> forHost(String hostId) async =>
+      listFromJson(await _api.getJson('$_base/hosts/${Uri.encodeComponent(hostId)}'), hostSoftwareTitleFromJson);
+
+  @override
+  Future<ForcedPatchRunResult> installOnHost(String id, String hostId) async {
+    final raw = await _api.postJson('${_title(id)}/hosts/${Uri.encodeComponent(hostId)}/install');
+    return forcedPatchRunResultFromJson(raw is Map<String, dynamic> ? raw : const {});
   }
 
   @override

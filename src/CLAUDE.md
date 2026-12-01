@@ -1823,6 +1823,19 @@ was accepted on IP-880 rather than closed, because the action-text format is the
 (IP-881) build and verify against; covering the mode or the hosts would mean a `kintsugi-action-v2`
 text, changed on the server and in all three agents together.
 
+**Installing on one host from its page (IP-1006).** The host page's "Install software" is
+`InstallSoftwareTitleOnHostCommand`: a forced run for that host alone, by the title's name. Run now cannot
+do it, because it acts on every pending host and refuses Self-service. Agents leave Self-service rows out of
+forced runs, so the work list, not the agents, makes it act. While a forced run for the title's name and
+platform has not expired, `GetUpgradeStatusesQueryHandler` serves that host the row with `selfService: false`, even when the
+title is not assigned there. That is the gap above, used on purpose by the server, so no agent release was
+needed. It keys on *unexpired*, not *uncollected*, because the agent claims its forced runs before it
+fetches the work list. A push therefore behaves as Required on that host for up to 24 hours
+(`ForcedPatchRun.DefaultLifetime`): a failure retries hourly, and an uninstall inside that window is put
+back. `SoftwareTitle.WhyNotInstallableOn` is the one rule both ends ask (never Prohibited, the host's OS,
+the manager present), so a push the server accepts is always one it then serves. The timeline records it
+as an ordinary Patch now request.
+
 **Why App Store is excluded.** `mas install` needs the app's numeric App Store trackId, and what the
 macOS agent reports (and so what a title would hold) is the bundle id. `RecognizedPackageManager.SupportsActions`
 is false for it, and Create refuses it with that reason. A Mac App Store app needs a custom title.

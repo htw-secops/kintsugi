@@ -60,3 +60,37 @@ public record SoftwareTitleDto(
 /// <param name="HasValue">Always true for a stored secret today (a secret is created by setting it); kept
 /// so the screen follows the settings screens' hasX/blank-keeps pattern.</param>
 public record ScriptSecretSummaryDto(string Name, bool HasValue, string? UpdatedBy, DateTimeOffset UpdatedUtc);
+
+/// <summary>Where one host stands on one title, as the host page's Install software dialog shows it. Travels as
+/// its name; mirrored by hand in the admin UI's <c>enums.dart</c>.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum HostSoftwareState
+{
+    /// <summary>Detected on the host.</summary>
+    Installed,
+
+    /// <summary>The title installs through a package manager the host does not have. Nothing to press.</summary>
+    NotApplicable,
+
+    /// <summary>An install was asked for and the host has not picked it up yet.</summary>
+    Requested,
+
+    /// <summary>Not installed, with an outstanding Failed Updates row for the title's name.</summary>
+    Failed,
+
+    /// <summary>Not installed, and nothing is waiting or has failed.</summary>
+    NotInstalled
+}
+
+/// <summary>One title the host page can install: Required and Self-service titles for the host's OS, assigned
+/// to it or not.</summary>
+/// <param name="Assigned">Whether the title's assignment names this host. Unassigned titles can still be pushed,
+/// once, to this host alone.</param>
+public record HostSoftwareTitleDto(
+    Guid Id,
+    string Name,
+    string? PackageManager,
+    SoftwareMode Mode,
+    bool Assigned,
+    HostSoftwareState State,
+    SoftwareScriptState ScriptState);

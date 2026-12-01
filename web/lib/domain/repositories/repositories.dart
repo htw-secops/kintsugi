@@ -335,6 +335,12 @@ abstract interface class SoftwareRepository {
 
   Future<SoftwareRunNowResult> runNow(String id);
 
+  /// The Required and Self-service titles for one host's operating system, with where the host stands.
+  Future<List<HostSoftwareTitle>> forHost(String hostId);
+
+  /// Installs one title on one host now, through a forced run for that host alone.
+  Future<ForcedPatchRunResult> installOnHost(String id, String hostId);
+
   Future<SoftwareOverview> delete(String id);
 
   Future<SoftwareOverview> setSecret(String name, String value);
