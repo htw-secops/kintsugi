@@ -7,6 +7,13 @@ import '../../domain/entities/host.dart';
 /// string, so "hosts with no department" can be chosen like any other department.
 const hostNotSet = 'Not set';
 
+/// The security agents state as the filter and the chip show it: `MISSING` becomes "Missing". A host with
+/// nothing expected of it reads "Not expected", so it is not mistaken for a covered one.
+String securityAgentsLabel(HostSummary host) => switch (host.securityAgents) {
+      null => 'Not expected',
+      final state => state[0] + state.substring(1).toLowerCase(),
+    };
+
 /// "Windows", "macOS" or "Linux", worked out from the operating-system text the same way the server's
 /// `DevicePlatform.Of` does, so the System filter and the report page agree on what a platform is.
 String hostSystem(HostSummary host) {
@@ -34,7 +41,9 @@ enum HostFilterField {
   system('System'),
   model('Model'),
   status('Status'),
-  health('Health');
+  health('Health'),
+  securityAgents('Security agents'),
+  deviceIdChanged('Device ID changed', ['Changed', 'No']);
 
   const HostFilterField(this.label, [this.fixedValues]);
 
@@ -69,6 +78,8 @@ enum HostFilterField {
         HostFilterField.model => host.model ?? hostNotSet,
         HostFilterField.status => host.status.label,
         HostFilterField.health => host.health.label,
+        HostFilterField.securityAgents => securityAgentsLabel(host),
+        HostFilterField.deviceIdChanged => host.securityAgentDeviceIdChanged ? 'Changed' : 'No',
       };
 }
 

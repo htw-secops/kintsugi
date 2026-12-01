@@ -2044,3 +2044,28 @@ install or removal), `ClaimForcedPatchRunsCommandHandler` hands over nothing and
   rather than a new event kind. Add one if the timeline needs to filter on it.
 - **Autonomy's "In maintenance mode" cause is measured from these hosts** (`AutonomyCauseAnalyzer`), never an action:
   an administrator chose it.
+
+## Security agent health: what the server stores and expects
+
+The agent reports which security agents (CrowdStrike Falcon first) it found on the host, to its own route
+`POST /api/security-agents` (agent route: in nginx's exact-match regex, `[RequireAgentIdentity]`). The body is
+`security_agents: [{provider, status, status_reason, version, device_id, cloud_connected, checked_at, detail?}]`
+in snake_case, one entry per provider. It is the whole current list: a provider left out is dropped from
+`host_security_agents`. Adding a provider changes no column, payload or screen, because `provider` is a plain id.
+
+- **Expected providers are server configuration**, `SecurityAgents:Expected:<Windows|macOS|Linux>` (a list of
+  provider ids), read by `SecurityAgentExpectations`. Default: `crowdstrike_falcon` on all three. An empty list
+  switches the check off for that platform. There are no device groups yet, so it is per platform only.
+- **`SecurityAgentCoverage.Of`** gives the host one word, the worst expected provider: MISSING, STOPPED, DEGRADED,
+  UNKNOWN, OK. An expected provider that never reported is **UNKNOWN, not MISSING**: an older agent says nothing,
+  and nothing is not "not installed". The same rule on the agent side: access denied is `unknown`, never `missing`.
+  It does not change a host's Health colour.
+- **Device id history** (`host_security_agent_device_ids`): every id a provider reported for a host, with first
+  and last seen. "Device ID changed" is derived: more than one id for one (host, provider). It does not clear
+  itself, because nothing records that the old record in the vendor's tool was cleaned up.
+- **The validator refuses anything shaped like a Falcon customer id** (32 hex, a dash, 2 hex) in the device id,
+  the version and the detail. The agent never reads one; this is the second lock.
+- **Hook for PR 8:** `cloud_connected` is what the host says. The vendor's own "last seen" can later confirm it
+  server-side. Nothing compares them yet.
+- Agentless tools (a cloud workload scanner, for example) have nothing on the device to check. A future
+  server-side provider type could ask the vendor's API for coverage instead. Not built.

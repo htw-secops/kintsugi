@@ -228,6 +228,10 @@ class _HostsViewState extends State<_HostsView> {
       TableColumnSpec(label: 'Department', width: _ColumnWidth(150, 1.0), sortKey: HostSortKey.department),
       TableColumnSpec(label: 'Location', width: _ColumnWidth(126, 1.0), sortKey: HostSortKey.location),
       TableColumnSpec(label: 'Health', width: _ColumnWidth(120, 1.4), sortKey: HostSortKey.health),
+      // Whether the security agents the server expects (CrowdStrike Falcon today) are running, as the host's own
+      // agent last found them. Filter it from the bar above the table: Missing, Stopped, Degraded, Unknown and
+      // "Device ID changed".
+      TableColumnSpec(label: 'Security agents', width: _ColumnWidth(130, 1.2)),
       const TableColumnSpec(label: 'Updates', width: FixedColumnWidth(114), alignRight: true, sortKey: HostSortKey.updates),
       // ONE column for CVEs, where there were two. The badge is the count *not confirmed fixed* (see
       // `HostSummary.unpatchedCveCount`): the one that is an alert, the same number and tooltip the old
@@ -324,7 +328,7 @@ class _HostsViewState extends State<_HostsView> {
                 // away with the text still in it.
                 child: KintsugiTable(
                   columns: columns,
-                  minWidth: 1480,
+                  minWidth: 1610,
                   gutter: _tableGutter,
                   sort: state.sort,
                   onSort: (key) => bloc.add(HostsSortChanged(key)),
@@ -401,6 +405,7 @@ class _HostsViewState extends State<_HostsView> {
         host.department == null ? const HintText('not set') : Text(host.department!),
         host.location == null ? const HintText('not set') : Text(host.location!),
         _HealthCell(host: host),
+        _SecurityAgentsCell(host: host),
         host.appUpdatesAvailableCount > 0
             ? CountBadge(
                 host.appUpdatesAvailableCount,
@@ -674,6 +679,31 @@ class _HealthCell extends StatelessWidget {
           if (host.inMaintenance) const Padding(padding: EdgeInsets.only(top: 4), child: MaintenanceBadge()),
         ],
       );
+}
+
+/// The Security agents cell: a chip for the worst expected agent, the reason as its tooltip, and a note when a
+/// security agent has reported a new device id.
+class _SecurityAgentsCell extends StatelessWidget {
+  const _SecurityAgentsCell({required this.host});
+
+  final HostSummary host;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = host.securityAgents;
+    if (state == null) return const HintText('not expected');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Tooltip(
+          message: host.securityAgentsReason ?? '',
+          child: StatusChip(securityAgentsLabel(host), statusKey: securityAgentsChipKey(state)),
+        ),
+        if (host.securityAgentDeviceIdChanged)
+          const Padding(padding: EdgeInsets.only(top: 3), child: HintText('Device ID changed')),
+      ],
+    );
+  }
 }
 
 /// "Connected" in green for a host that has checked in within the last interval, otherwise how long

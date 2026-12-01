@@ -40,7 +40,10 @@ public record HostDto(
     string? PatchCompliance = null,
     string? PatchComplianceReason = null,
     JsonElement? WindowsUpdateState = null,
-    bool? TrayRunning = null)
+    bool? TrayRunning = null,
+    string? SecurityAgents = null,
+    string? SecurityAgentsReason = null,
+    bool SecurityAgentDeviceIdChanged = false)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column

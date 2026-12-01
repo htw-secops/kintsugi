@@ -1,6 +1,8 @@
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.DeviceHealth;
+using Kintsugi.Application.SecurityAgents;
+using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -17,6 +19,8 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
     private readonly IPatchFailureRepository _patchFailureRepository;
     private readonly IHostEventRepository _hostEventRepository;
     private readonly IWindowsPatchBaselineRepository _windowsPatchBaselineRepository;
+    private readonly ISecurityAgentRepository _securityAgentRepository;
+    private readonly ISecurityAgentExpectations _securityAgentExpectations;
 
     /// <param name="patchFailureRepository">With <paramref name="hostEventRepository"/>, what the Health column is
     /// worked out from: the patch failures still outstanding and the device-health verdict. Required, not optional:
@@ -31,8 +35,12 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         IAgentPackageRepository agentPackageRepository,
         IPatchFailureRepository patchFailureRepository,
         IHostEventRepository hostEventRepository,
-        IWindowsPatchBaselineRepository windowsPatchBaselineRepository)
+        IWindowsPatchBaselineRepository windowsPatchBaselineRepository,
+        ISecurityAgentRepository securityAgentRepository,
+        ISecurityAgentExpectations securityAgentExpectations)
     {
+        _securityAgentRepository = securityAgentRepository;
+        _securityAgentExpectations = securityAgentExpectations;
         _windowsPatchBaselineRepository = windowsPatchBaselineRepository;
         _patchFailureRepository = patchFailureRepository;
         _hostEventRepository = hostEventRepository;
@@ -86,9 +94,14 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         // no Windows host would ever be judged, and every one would read Healthy.
         var windowsBaselines = await _windowsPatchBaselineRepository.GetAllAsync(cancellationToken);
 
+        var securityRows = (await _securityAgentRepository.GetAllAsync(cancellationToken)).ToLookup(r => r.HostId);
+        var idChanged = (await _securityAgentRepository.GetChangedDeviceIdsAsync(cancellationToken)).Select(c => c.HostId).ToHashSet();
+
         return hosts
             .Select(host =>
             {
+                var coverage = SecurityAgentCoverage.Of(
+                    _securityAgentExpectations.ExpectedFor(PlatformBucket.From(host.OperatingSystem)), securityRows[host.Id].ToList());
                 var (agentState, latestAgent) = AgentVersionDrift.Evaluate(host, latestByPlatform, now);
                 return HostDto.FromEntity(
                     host,
@@ -99,7 +112,12 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                     agentState,
                     failedByHost.GetValueOrDefault(host.Id),
                     unstableHosts.Contains(host.Id),
-                    windowsBaselines);
+                    windowsBaselines) with
+                {
+                    SecurityAgents = coverage?.State,
+                    SecurityAgentsReason = coverage?.Reason,
+                    SecurityAgentDeviceIdChanged = idChanged.Contains(host.Id),
+                };
             })
             .ToList();
     }
