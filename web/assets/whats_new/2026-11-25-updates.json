@@ -1,0 +1,32 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Appearance: give Kintsugi your company's colour, a picture behind every screen and your own logo. The logo also shows on the agents' patch pop-ups."
+    },
+    {
+      "kind": "new",
+      "text": "Autonomy opens with three rings: Patching, Device health and Cost of slow patching. Each flagged device in Device health says what its warranty means for it."
+    },
+    {
+      "kind": "new",
+      "text": "Baselines can enforce the Windows idle screen lock, and asking for the password when the PC wakes."
+    },
+    {
+      "kind": "improved",
+      "text": "The version under the Kintsugi name now goes up with every update and names the exact build, so you can tell whether you are on the latest."
+    },
+    {
+      "kind": "improved",
+      "text": "A failed Windows Update now shows Windows' own error code for each update, and names the failure when a missing earlier update is the cause."
+    },
+    {
+      "kind": "improved",
+      "text": "On a Windows PC whose Microsoft Store was removed, a winget failure now says so, instead of blaming a policy that does not apply."
+    },
+    {
+      "kind": "fixed",
+      "text": "winget updates: an installer that refused a per-user upgrade of a machine-wide install now retries machine-wide, and per-user installs are no longer patched, as they kept failing and prompting."
+    }
+  ]
+}
