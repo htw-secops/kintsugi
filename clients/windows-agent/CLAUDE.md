@@ -741,6 +741,26 @@ subkey name and the server researches a `Windows`-bucket script for it like any 
 stay winget rows: an AppX package has no uninstall entry to fall back to. An `ARP\` row that is a per-user MSI keeps
 its id-less winget row, because the registry scan would report it machine-wide and patchable (IP-958).
 
+## Why a PC is behind: the Windows Update policy and last scan
+
+`update_diagnostics.rs` sends `windowsUpdate` on every check-in (`CreateHostCommand.WindowsUpdate`; the server's half, and
+`DETECTION_MISMATCH`, is in "Hosts" in `src/CLAUDE.md`). It is **read-only**: `KEY_READ` on HKLM's 64-bit view, never a write,
+and it never changes a Windows Update setting. Two parts:
+
+- **Policy**, from `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate`: `WUServer`, `DeferQualityUpdates` and
+  `DeferQualityUpdatesPeriodInDays`, `PauseQualityUpdates`, `PauseFeatureUpdates`, and the target release (`TargetReleaseVersionInfo`
+  only while `TargetReleaseVersion` is 1: a name left behind with the switch off pins nothing). `UseWUServer` and
+  `NoAutoUpdate` are read from the `AU` subkey, where Windows keeps them. A missing key is `None`, and the server replaces the
+  whole policy each time, so a removed WSUS policy stops showing.
+- **Scan**: what the agent's own update search (`os_update::check`, the `RESULT=` and `COUNT=` lines of `SEARCH_SCRIPT`) said:
+  Windows' result code (2 is succeeded), how many updates it found, when, plus Windows' own `LastSuccessTime` from
+  `Auto Update\Results\Detect` when that key exists. A search that fails sends no scan, so the server keeps the last good one;
+  output with no `RESULT=` or no `COUNT=` is not a scan, because an invented "found 0" would read as a mismatch.
+
+Not sent, on purpose: the build and revision (`operatingSystemVersionId` already is) and any "latest KB". The rules are tested
+against a fake registry; the PowerShell output format was checked against a real Windows PC, but the registry reads
+themselves (`Registry`) are only compile-checked: no test runs them.
+
 ## Managed Outlook signatures (per-person baseline items)
 
 An `outlook-signature` item is the first baseline item judged per signed-in person rather than per
