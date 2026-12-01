@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/diagnostics/diagnostics_log.dart';
@@ -12,8 +13,11 @@ import '../../core/platform/full_screen.dart';
 import '../../core/theme/theme_cubit.dart';
 import '../../core/widgets/frosted.dart';
 import '../../domain/usecases/server_info_usecases.dart';
+import '../../domain/usecases/whats_new_usecases.dart';
 import '../session/session_bloc.dart';
 import '../settings/appearance_cubit.dart';
+import '../whats_new/whats_new_cubit.dart';
+import '../whats_new/whats_new_screen.dart';
 import 'diagnostics_panel.dart';
 import 'logo_spot.dart';
 import 'server_version_cubit.dart';
@@ -30,6 +34,7 @@ class AppShell extends StatelessWidget {
     required this.child,
     this.fullScreen,
     this.diagnostics,
+    this.whatsNew,
   });
 
   final String location;
@@ -56,6 +61,12 @@ class AppShell extends StatelessWidget {
   /// is what a widget test pumping this shell wants without having to register anything. The real
   /// one comes from the router — see `app_router.dart`.
   final FullScreenController? fullScreen;
+
+  /// What's new, for its page and for the popup after an update. Here rather than beside the version
+  /// cubit because the page is a child of this shell and reads the same one, so opening it marks
+  /// the popup's entries seen. Nullable and passed in, as [diagnostics] is: null is no popup, which
+  /// is what a widget test pumping this shell wants.
+  final GetWhatsNew? whatsNew;
 
   @override
   Widget build(BuildContext context) {
@@ -110,11 +121,19 @@ class AppShell extends StatelessWidget {
       ),
     );
 
-    if (diagnostics == null) return scaffold;
+    final whatsNew = this.whatsNew;
+    final page = whatsNew == null
+        ? scaffold
+        : BlocProvider(
+            create: (_) => WhatsNewCubit(whatsNew, locator<SharedPreferences>()),
+            child: WhatsNewPopup(onWhatsNewPage: location == Routes.whatsNew, child: scaffold),
+          );
+
+    if (diagnostics == null) return page;
 
     // Above the page rather than around the panel: this is how a *screen* reaches the log to
     // record into it, and screens are the `child` here. See `DiagnosticsLogScope.maybeOf`.
-    return DiagnosticsLogScope(log: diagnostics, child: scaffold);
+    return DiagnosticsLogScope(log: diagnostics, child: page);
   }
 }
 
@@ -380,7 +399,8 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-/// The logo spot, the product's name and, once it has arrived, the server's version beneath it.
+/// The logo spot, the product's name and, once it has arrived, the server's version beneath it,
+/// which opens What's new — the ATS's "Version 1.27.0 · What's new" footer link (IP-765).
 ///
 /// The spot shows the HTW logo (the reverse artwork, because the sidebar is navy in both themes) or
 /// a company's own, which replaces it and stays still; see [LogoSpot]. The HTW logo is the official
@@ -406,8 +426,20 @@ class _Brand extends StatelessWidget {
           Text('Kintsugi', style: body.copyWith(color: palette.onNav, fontSize: 18, fontWeight: FontWeight.w700)),
           if (company != null && company.isNotEmpty)
             Text(company, style: body.copyWith(color: palette.navMuted, fontSize: 13)),
-          if (version != null)
-            Text('v$version', style: body.copyWith(color: palette.navMuted, fontSize: 13)),
+          _HoverTarget(
+            selected: false,
+            semanticLabel: version == null ? "What's new" : "Version $version, What's new",
+            onTap: () => context.go(Routes.whatsNew),
+            builder: (hovering) => Text(
+              version == null ? "What's new" : "v$version · What's new",
+              style: body.copyWith(
+                color: palette.navMuted,
+                fontSize: 13,
+                decoration: hovering ? TextDecoration.underline : null,
+                decorationColor: palette.navMuted,
+              ),
+            ),
+          ),
         ],
       ),
     );
