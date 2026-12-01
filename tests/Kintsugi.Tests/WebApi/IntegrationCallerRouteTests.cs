@@ -1,0 +1,255 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.Repositories;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
+using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
+using Kintsugi.Infrastructure.Persistence;
+using Kintsugi.WebApi.Filters;
+using Kintsugi.WebApi.Security;
+
+namespace Kintsugi.Tests.WebApi;
+
+/// <summary>
+/// The integration caller (IP-1011), against the real application: a Google-style ID token is accepted on
+/// <c>/api/integration/v1/host-health</c> only for the saved audience, a verified email and a listed caller — and the
+/// same good token opens nothing else, admin, agent, script or remote control alike. Tokens are minted with a local key
+/// that the test's <see cref="GoogleIdTokenVerifier"/> trusts in place of Google's published ones; everything else is
+/// the production verifier and filter.
+/// </summary>
+public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteTests.Factory>
+{
+    public const string Audience = "https://kintsugi.example.com/api/integration/v1/host-health";
+    public const string Caller = "register-reader@project.iam.gserviceaccount.com";
+    private const string Path = "/api/integration/v1/host-health";
+
+    private readonly Factory _factory;
+
+    public IntegrationCallerRouteTests(Factory factory) => _factory = factory;
+
+    private async Task<HttpResponseMessage> Get(string path, string? token, HttpMethod? method = null)
+    {
+        using var request = new HttpRequestMessage(method ?? HttpMethod.Get, path);
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        if (request.Method != HttpMethod.Get)
+        {
+            request.Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
+        }
+
+        return await _factory.CreateClient().SendAsync(request);
+    }
+
+    [Fact]
+    public async Task TheRightAudience_AVerifiedEmail_AndAListedCaller_ReadHostHealth()
+    {
+        var response = await Get(Path, Factory.Token());
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var host = body.RootElement.GetProperty("hosts").EnumerateArray().Single();
+        Assert.Equal("5CG4123ABC", host.GetProperty("serial").GetString());
+        Assert.Equal("active", host.GetProperty("agent_state").GetString());
+        Assert.Equal("on", host.GetProperty("disk_encryption").GetString());
+        Assert.EndsWith("/hosts?search=5CG4123ABC", host.GetProperty("host_url").GetString());
+        Assert.True(body.RootElement.TryGetProperty("generated_at", out _));
+        // Less than the Hosts list, on purpose: no inventory, no person.
+        Assert.False(host.TryGetProperty("assignedShortName", out _));
+        Assert.False(host.TryGetProperty("location", out _));
+    }
+
+    public static IEnumerable<object?[]> Refused() =>
+    [
+        ["no token", null],
+        ["a wrong audience", Factory.Token(audience: "https://somewhere-else.example.com/")],
+        ["an unverified email", Factory.Token(emailVerified: false)],
+        ["an unlisted email", Factory.Token(email: "someone-else@project.iam.gserviceaccount.com")],
+        ["a wrong issuer", Factory.Token(issuer: "https://issuer.example.com")],
+        ["an expired token", Factory.Token(expires: DateTime.UtcNow.AddMinutes(-10))],
+        ["another key's signature", Factory.Token(key: new RsaSecurityKey(RSA.Create(2048)) { KeyId = "other" })],
+        ["garbage", "not-a-token"],
+    ];
+
+    [Theory]
+    [MemberData(nameof(Refused))]
+    public async Task EverythingElse_IsABare401(string why, string? token)
+    {
+        var response = await Get(Path, token);
+
+        Assert.True(response.StatusCode == HttpStatusCode.Unauthorized, why);
+        // MVC's generic "Unauthorized" problem body at most: never which check failed, which would tell a prober
+        // how far its token got.
+        var body = await response.Content.ReadAsStringAsync();
+        foreach (var word in new[] { "audience", "email", "caller", "verif", "issuer", "expire", "configured" })
+        {
+            Assert.DoesNotContain(word, body, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>One route of each kind the caller must never reach. Each refuses the good token: it is checked only
+    /// by <see cref="RequireIntegrationCallerAttribute"/>, never turned into a signed-in user or an agent identity.</summary>
+    [Theory]
+    [InlineData("GET", "/api/hosts")]
+    [InlineData("GET", "/api/admin/asset-register")]
+    [InlineData("PUT", "/api/admin/asset-register")]
+    [InlineData("POST", "/api/admin/asset-register/pull")]
+    [InlineData("GET", "/api/admin/settings/authentication")]
+    [InlineData("POST", "/api/upgrade-paths/sign-script")]
+    [InlineData("POST", "/api/upgrade-paths/save")]
+    [InlineData("POST", "/api/admin/software")]
+    [InlineData("POST", "/api/admin/remote-control/sessions")]
+    [InlineData("POST", "/api/agent-packages")]
+    [InlineData("POST", "/api/host")]
+    [InlineData("GET", "/api/upgrade-paths?serialNumber=5CG4123ABC")]
+    [InlineData("GET", "/api/baseline?serialNumber=5CG4123ABC")]
+    public async Task TheGoodToken_OpensNoOtherRoute(string method, string path)
+    {
+        var response = await Get(path, Factory.Token(), new HttpMethod(method));
+
+        // A refusal of some kind — 401/403 from the gate, or 400 where MVC's model validation answers a POST before
+        // the gate runs. Never a success, and never a 404 (every path here is real, so a typo cannot pass vacuously).
+        Assert.True(
+            (int)response.StatusCode is >= 400 and < 500 && response.StatusCode != HttpStatusCode.NotFound,
+            $"{method} {path} answered {(int)response.StatusCode} to an integration caller");
+    }
+
+    [Theory]
+    [InlineData("/api/hosts")]
+    [InlineData("/api/admin/asset-register")]
+    [InlineData("/api/admin/settings/authentication")]
+    public async Task TheGoodToken_IsNotASignedInAdministrator(string path)
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(path, Factory.Token())).StatusCode);
+    }
+
+    [Fact]
+    public void OnlyHostHealth_CarriesTheAttribute_AndItIsRateLimited()
+    {
+        var endpoints = _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
+            .Where(e => e.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null)
+            .ToList();
+
+        var only = Assert.Single(endpoints);
+        Assert.Equal("api/integration/v1/host-health", only.RoutePattern.RawText);
+        Assert.Equal(["GET"], only.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
+        Assert.Equal(IntegrationRateLimit.PolicyName, only.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
+        Assert.Null(only.Metadata.GetMetadata<RequireAdminSessionAttribute>());
+    }
+
+    [Fact]
+    public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest()
+    {
+        var config = NginxConfig.Read();
+        var start = config.IndexOf("location = /api/integration/v1/host-health {", StringComparison.Ordinal);
+        Assert.True(start >= 0, "the route needs its own = location in nginx/default.conf");
+        var block = config[start..config.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
+
+        Assert.Contains("limit_except GET", block);
+        Assert.Contains("proxy_set_header Cookie \"\";", block);
+        Assert.Contains("proxy_set_header X-Agent-Cert-Cn \"\";", block);
+        Assert.Contains("proxy_set_header X-Agent-Cert-Verified \"\";", block);
+        Assert.Contains("location ~* ^/api/integration(/|$) {\n        return 404;", config);
+        Assert.DoesNotMatch(NginxConfig.AgentRegex(config), Path);
+        Assert.True(start < config.LastIndexOf("location / {", StringComparison.Ordinal), "above the SPA fallback");
+    }
+
+    /// <summary>The real application with an in-memory database holding: sign-in enabled (so admin routes are
+    /// actually gated), the asset register settings naming <see cref="Audience"/> and <see cref="Caller"/>, and one
+    /// host. Shaped like <c>ControllerRouteGateTests.RouteTableFactory</c>.</summary>
+    public sealed class Factory : WebApplicationFactory<Program>
+    {
+        private static readonly RsaSecurityKey Key = new(RSA.Create(2048)) { KeyId = "test-key" };
+
+        private readonly string _keyRing = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kintsugi-integration-" + Guid.NewGuid().ToString("N"));
+        private readonly string _database = "integration-caller-" + Guid.NewGuid().ToString("N");
+        private bool _seeded;
+
+        public static string Token(
+            string audience = Audience,
+            string email = Caller,
+            bool emailVerified = true,
+            string issuer = GoogleIdTokenVerifier.Issuer,
+            DateTime? expires = null,
+            SecurityKey? key = null) =>
+            new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+            {
+                Issuer = issuer,
+                Audience = audience,
+                Claims = new Dictionary<string, object> { ["email"] = email, ["email_verified"] = emailVerified },
+                NotBefore = (expires ?? DateTime.UtcNow.AddMinutes(30)).AddMinutes(-60),
+                IssuedAt = (expires ?? DateTime.UtcNow.AddMinutes(30)).AddMinutes(-60),
+                Expires = expires ?? DateTime.UtcNow.AddMinutes(30),
+                SigningCredentials = new SigningCredentials(key ?? Key, SecurityAlgorithms.RsaSha256),
+            });
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Testing");
+            builder.UseSetting("ConnectionStrings:Database", "Host=unused;Database=unused");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
+                services.AddDbContext<ApplicationDbContext>(options => options.UseInMemoryDatabase(_database));
+                services.Configure<KeyManagementOptions>(options =>
+                    options.XmlRepository = new FileSystemXmlRepository(Directory.CreateDirectory(_keyRing), NullLoggerFactory.Instance));
+                foreach (var hosted in services.Where(d => d.ServiceType == typeof(IHostedService)).ToList())
+                {
+                    services.Remove(hosted);
+                }
+
+                var keys = new OpenIdConnectConfiguration();
+                keys.SigningKeys.Add(Key);
+                services.RemoveAll<IIdTokenVerifier>();
+                services.AddSingleton<IIdTokenVerifier>(new GoogleIdTokenVerifier(new StaticConfigurationManager<OpenIdConnectConfiguration>(keys)));
+            });
+        }
+
+        protected override IHost CreateHost(IHostBuilder builder)
+        {
+            var host = base.CreateHost(builder);
+            if (!_seeded)
+            {
+                using var scope = host.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                db.AuthenticationSettings.Add(
+                    AuthenticationSettings.Create(AuthProvider.GoogleWorkspace, "client-id", "secret", null, null, null, true, ["admin@example.com"]));
+                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()]));
+                var pc = new Kintsugi.Domain.Entities.Host("PC-1", " 5cg4123abc ", "Windows 11 Pro", agentVersion: "0.44.0");
+                pc.RecordHeartbeat(HostStatus.Online);
+                pc.RecordDiskEncryption("on");
+                db.Hosts.Add(pc);
+                db.SaveChanges();
+                _seeded = true;
+            }
+
+            return host;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing && Directory.Exists(_keyRing))
+            {
+                Directory.Delete(_keyRing, recursive: true);
+            }
+        }
+    }
+}

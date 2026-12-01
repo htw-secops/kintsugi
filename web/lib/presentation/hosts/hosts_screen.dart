@@ -36,10 +36,14 @@ import 'hosts_overview.dart';
 /// (press it again to reverse), and it opens with connected hosts first, then the rest by how recently
 /// they checked in.
 class HostsScreen extends StatelessWidget {
-  const HostsScreen({super.key, this.initialFilters = const HostFilters()});
+  const HostsScreen({super.key, this.initialFilters = const HostFilters(), this.initialSearch = ''});
 
   /// Filters already applied when the page opens, from a link such as the Autonomy page's rings.
   final HostFilters initialFilters;
+
+  /// What the search box holds when the page opens: `/hosts?search=<serial>`, the asset register's link to
+  /// one device (see `Routes.hostsSearch`).
+  final String initialSearch;
 
   @override
   Widget build(BuildContext context) => BlocProvider(
@@ -48,6 +52,7 @@ class HostsScreen extends StatelessWidget {
           requestHostRemoval: locator<RequestHostRemoval>(),
           updateHostProfiles: locator<UpdateHostProfiles>(),
           initialFilters: initialFilters,
+          initialSearch: initialSearch,
         )..add(const HostsRequested()),
         child: const _HostsView(),
       );

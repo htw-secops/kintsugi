@@ -41,12 +41,14 @@ public record HostDto(
     string? PatchComplianceReason = null,
     JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null,
-    string? SecurityAgents = null,
-    string? SecurityAgentsReason = null,
-    bool SecurityAgentDeviceIdChanged = false,
+    string? DiskEncryption = null,
+    HostAssetDto? Asset = null,
     DateTimeOffset? WarrantyEndsUtc = null,
     string? WarrantySource = null,
-    DateTimeOffset? WarrantyCheckedUtc = null)
+    DateTimeOffset? WarrantyCheckedUtc = null,
+    string? SecurityAgents = null,
+    string? SecurityAgentsReason = null,
+    bool SecurityAgentDeviceIdChanged = false)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -55,7 +57,8 @@ public record HostDto(
     /// </summary>
     /// <remarks>
     /// <c>Health</c>, <c>FailedPatchCount</c> and <c>Unstable</c> are only complete when the caller passes the open
-    /// patch failures and the device-health verdict, as the Hosts list does. A caller that cannot (a single host by
+    /// patch failures and the device-health verdict, as the Hosts list does. <c>Asset</c> is filled only when the caller
+    /// passes the host's asset register record, as both the list and the single-host read do. A caller that cannot (a single host by
     /// id) gets the part that comes from the host itself: its agent and when it was last seen.
     /// </remarks>
     public static HostDto FromEntity(
@@ -67,7 +70,8 @@ public record HostDto(
         AgentUpdateState agentUpdateState = AgentUpdateState.Unknown,
         int failedPatchCount = 0,
         bool unstable = false,
-        IReadOnlyList<WindowsPatchBaseline>? windowsBaselines = null)
+        IReadOnlyList<WindowsPatchBaseline>? windowsBaselines = null,
+        AssetRecord? asset = null)
     {
         var now = DateTimeOffset.UtcNow;
         // Null baselines means the caller did not load them (a single host by id): no verdict, not "compliant".
@@ -114,9 +118,10 @@ public record HostDto(
             compliance?.Reason,
             host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
             host.TrayRunning,
-            // Named: the security agent fields sit between the tray and the warranty ones and are set by the Hosts list.
-            WarrantyEndsUtc: host.WarrantyEndsUtc,
-            WarrantySource: host.WarrantySource,
-            WarrantyCheckedUtc: host.WarrantyCheckedUtc);
+            host.DiskEncryption,
+            HostAssetDto.From(asset),
+            host.WarrantyEndsUtc,
+            host.WarrantySource,
+            host.WarrantyCheckedUtc);
     }
 }
