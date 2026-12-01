@@ -55,6 +55,9 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       maintenanceUntilUtc: dateTimeFromJson(json['maintenanceUntilUtc']),
       maintenanceReason: json['maintenanceReason'] as String?,
       trayRunning: json['trayRunning'] as bool?,
+      warrantyEndsUtc: dateTimeFromJson(json['warrantyEndsUtc']),
+      warrantySource: _text(json['warrantySource']),
+      warrantyCheckedUtc: dateTimeFromJson(json['warrantyCheckedUtc']),
     );
 
 /// A string field where "" means the same as null, so a cleared value and an absent one are one thing

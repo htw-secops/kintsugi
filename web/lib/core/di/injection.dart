@@ -21,6 +21,7 @@ import '../../data/repositories/upgrade_path_repository_impl.dart';
 import '../../data/repositories/upgrade_script_repository_impl.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../data/repositories/vulnerability_repository_impl.dart';
+import '../../data/repositories/windows_repair_media_repository_impl.dart';
 import '../../domain/usecases/ai_usage_usecases.dart';
 import '../../domain/usecases/appearance_usecases.dart';
 import '../../domain/usecases/application_usecases.dart';
@@ -113,6 +114,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<SoftwareRepository>(SoftwareRepositoryImpl(api))
     ..registerSingleton<UpgradePathRepository>(UpgradePathRepositoryImpl(api))
     ..registerSingleton<AgentPackageRepository>(AgentPackageRepositoryImpl(api))
+    ..registerSingleton<WindowsRepairMediaRepository>(WindowsRepairMediaRepositoryImpl(api))
     ..registerSingleton<UpgradeScriptRepository>(UpgradeScriptRepositoryImpl(api))
     ..registerSingleton<AiRoutingRepository>(AiRoutingRepositoryImpl(api))
     ..registerSingleton<AiAgentSettingsRepository>(AiAgentSettingsRepositoryImpl(api))
@@ -128,6 +130,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<VantaSettingsRepository>(VantaSettingsRepositoryImpl(api))
     ..registerSingleton<DeviceInvestigationSettingsRepository>(DeviceInvestigationSettingsRepositoryImpl(api))
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
+    ..registerSingleton<WarrantySettingsRepository>(WarrantySettingsRepositoryImpl(api))
     ..registerSingleton<VulnerabilityRepository>(VulnerabilityRepositoryImpl(api))
     ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api));
 
@@ -147,6 +150,7 @@ void _registerUseCases() {
   final baselines = locator<BaselineRepository>();
   final software = locator<SoftwareRepository>();
   final packages = locator<AgentPackageRepository>();
+  final repairMedia = locator<WindowsRepairMediaRepository>();
   final scripts = locator<UpgradeScriptRepository>();
   final ai = locator<AiAgentSettingsRepository>();
   final aiUsage = locator<AiUsageRepository>();
@@ -159,6 +163,7 @@ void _registerUseCases() {
   final vanta = locator<VantaSettingsRepository>();
   final deviceInvestigation = locator<DeviceInvestigationSettingsRepository>();
   final signatureSource = locator<OutlookSignatureSourceRepository>();
+  final warranty = locator<WarrantySettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
   final vulnerabilitySettings = locator<VulnerabilitySettingsRepository>();
@@ -239,6 +244,8 @@ void _registerUseCases() {
     ..registerSingleton(GetClientsView(packages))
     ..registerSingleton(RefreshClients(packages))
     ..registerSingleton(GetWindowsBootstrapScript(packages))
+    ..registerSingleton(GetWindowsRepairMedia(repairMedia))
+    ..registerSingleton(RequestWindowsRepairMedia(repairMedia))
     ..registerSingleton(GetUpgradeScriptsView(scripts))
     ..registerSingleton(RefreshApprovedScripts(scripts))
     ..registerSingleton(AdoptApprovedScript(scripts))
@@ -273,6 +280,8 @@ void _registerUseCases() {
     ..registerSingleton(SendDeviceInvestigationTestAlert(deviceInvestigation))
     ..registerSingleton(GetOutlookSignatureSource(signatureSource))
     ..registerSingleton(UpdateOutlookSignatureSource(signatureSource))
+    ..registerSingleton(GetWarrantySettings(warranty))
+    ..registerSingleton(UpdateWarrantySettings(warranty))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
     ..registerSingleton(GetCpeMappings(vulnerabilities))

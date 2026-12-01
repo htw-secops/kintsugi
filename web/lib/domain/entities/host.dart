@@ -119,6 +119,9 @@ class HostSummary extends Equatable {
     this.maintenanceUntilUtc,
     this.maintenanceReason,
     this.trayRunning,
+    this.warrantyEndsUtc,
+    this.warrantySource,
+    this.warrantyCheckedUtc,
   });
 
   final String id;
@@ -193,6 +196,13 @@ class HostSummary extends Equatable {
   /// from 0.38.0, and the server keeps the last answer while nobody is signed in.
   final bool? trayRunning;
 
+  /// The warranty end date the server's vendor lookup found by serial number (Settings > Warranty), and
+  /// which vendor said so: "HP" or "Microsoft". Checked with no end date means no configured vendor
+  /// recognised the serial; never checked leaves all three null.
+  final DateTime? warrantyEndsUtc;
+  final String? warrantySource;
+  final DateTime? warrantyCheckedUtc;
+
   bool get restartRequired => restartRequiredSinceUtc != null;
 
   /// Where the host belongs, as an administrator or an import set them. All null until somebody does:
@@ -258,5 +268,8 @@ class HostSummary extends Equatable {
         maintenanceUntilUtc,
         maintenanceReason,
         trayRunning,
+        warrantyEndsUtc,
+        warrantySource,
+        warrantyCheckedUtc,
       ];
 }
