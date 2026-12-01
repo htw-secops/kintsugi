@@ -5,6 +5,10 @@
       "text": "Host page: Install software puts a Required or Self-service title on that one host."
     },
     {
+      "kind": "new",
+      "text": "Each host's warranty end date, from HP, Microsoft (Surface) or Snipe-IT, is on its Hosts details panel, and Autonomy's Device health uses it to advise a warranty claim or a replacement."
+    },
+    {
       "kind": "improved",
       "text": "Device investigation on Windows runs the checks it used to leave to a person, such as a memory test and device updates, once the Windows agent that does them is rolled out."
     },
