@@ -175,6 +175,7 @@ class AutonomyHealthDevice extends Equatable {
     required this.status,
     required this.why,
     required this.lastEventUtc,
+    this.warrantyEndsUtc,
   });
 
   final String hostId;
@@ -187,10 +188,13 @@ class AutonomyHealthDevice extends Equatable {
   final String why;
   final DateTime? lastEventUtc;
 
+  /// From the server's HP / Microsoft lookup by serial number (Settings > Warranty). Null until one finds it.
+  final DateTime? warrantyEndsUtc;
+
   bool get isUnstable => status == 'Unstable';
 
   @override
-  List<Object?> get props => [hostId, hostname, status, why, lastEventUtc];
+  List<Object?> get props => [hostId, hostname, status, why, lastEventUtc, warrantyEndsUtc];
 }
 
 /// Devices that shut down by themselves or logged hardware errors, read from each operating system's own

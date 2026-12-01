@@ -108,6 +108,9 @@ Map<String, dynamic> _json(
   bool unstable = false,
   bool maintenance = false,
   bool? tray,
+  String? warrantyEnds,
+  String? warrantySource,
+  String? warrantyChecked,
 }) =>
     {
       'id': id,
@@ -133,6 +136,9 @@ Map<String, dynamic> _json(
       'unstable': unstable,
       'inMaintenance': maintenance,
       'trayRunning': tray,
+      'warrantyEndsUtc': warrantyEnds,
+      'warrantySource': warrantySource,
+      'warrantyCheckedUtc': warrantyChecked,
     };
 
 /// Four hosts, built so each rule has something to show:
@@ -141,20 +147,24 @@ Map<String, dynamic> _json(
 ///  * charlie - connected 2 min ago, HR, Perth, Healthy;
 ///  * delta  - not online, 40 days ago, no department or location, Healthy.
 /// Only alpha has a model: nothing fills it yet but the Snipe-IT import.
+/// Warranty: alpha's runs to 2099 (Microsoft), delta's ended in 2025 (HP), bravo was looked up and found
+/// nowhere, and charlie has never been looked up.
 List<HostSummary> _hosts() => [
       hostFromJson(_json('a', 'alpha',
           status: 1, seen: const Duration(minutes: 10), serial: 'A1', os: 'Windows 11 Pro', model: 'Surface Laptop 7',
           department: 'Technology', location: 'Sydney', health: 'Problem', reason: '2 failed patches',
           failed: 2, person: true, shortName: 'Alex M.', ip: '10.0.0.5', agent: '0.12.5', osUpdate: false,
-          updates: 7, cves: 5, cvesFixed: 3, tray: false)),
+          updates: 7, cves: 5, cvesFixed: 3, tray: false, warrantyEnds: '2099-03-15T12:00:00Z',
+          warrantySource: 'Microsoft', warrantyChecked: '2026-12-01T12:00:00Z')),
       hostFromJson(_json('b', 'bravo',
           status: 2, seen: const Duration(days: 3), serial: 'B2', os: 'Ubuntu 24.04', department: 'HR',
-          location: 'Adelaide', health: 'Pending', reason: 'Agent behind')),
+          location: 'Adelaide', health: 'Pending', reason: 'Agent behind', warrantyChecked: '2026-12-01T12:00:00Z')),
       hostFromJson(_json('c', 'charlie',
           status: 1, seen: const Duration(minutes: 2), serial: 'C3', os: 'macOS 15', department: 'HR', location: 'Perth',
           unstable: true)),
       hostFromJson(_json('d', 'delta', status: 2, seen: const Duration(days: 40), serial: 'D4', os: 'Windows 11',
-          maintenance: true)),
+          maintenance: true, warrantyEnds: '2025-01-02T12:00:00Z', warrantySource: 'HP',
+          warrantyChecked: '2026-12-01T12:00:00Z')),
     ];
 
 const _assetsCsv = 'Asset Tag,Serial,Model Name,Checked Out To,Location,Department,Email\r\n'
@@ -258,6 +268,16 @@ void main() {
       expect(h.healthReason, isNull);
       expect(h.failedPatchCount, 0);
       expect(h.unstable, isFalse);
+    });
+
+    test('reads the warranty end date, source and check time, and none from an older server', () {
+      final h = _hosts().first;
+      expect(h.warrantyEndsUtc!.toUtc(), DateTime.utc(2099, 3, 15, 12));
+      expect(h.warrantySource, 'Microsoft');
+      expect(h.warrantyCheckedUtc!.toUtc(), DateTime.utc(2026, 12, 1, 12));
+
+      final old = hostFromJson({'id': 'x', 'hostname': 'old', 'serialNumber': 'S'});
+      expect((old.warrantyEndsUtc, old.warrantySource, old.warrantyCheckedUtc), (null, null, null));
     });
 
     test('reads a blank string as nothing, and an unknown health as healthy', () {
@@ -453,6 +473,33 @@ void main() {
       expect(find.descendant(of: row('CVEs not fixed'), matching: find.text('5')), findsOneWidget);
       expect(find.descendant(of: row('CVEs up to date'), matching: find.text('3')), findsOneWidget);
       expect(find.descendant(of: row('Tray app'), matching: find.text('Not running for the signed-in user')), findsOneWidget);
+    });
+
+    testWidgets('Warranty says when it ends or ended and who said so, or that no vendor found it', (tester) async {
+      await pump(tester);
+      Finder row(String label) => find.ancestor(of: find.text(label), matching: find.byType(Row)).first;
+
+      for (final (hostname, expected) in [
+        ('alpha', 'Ends 2099-03-15 (Microsoft)'),
+        ('delta', 'Ended 2025-01-02 (HP)'),
+        ('bravo', 'Not found at HP or Microsoft (checked 2026-12-01)'),
+      ]) {
+        await tester.tap(find.text(hostname));
+        await tester.pumpAndSettle();
+        expect(find.descendant(of: row('Warranty'), matching: find.text(expected)), findsOneWidget, reason: hostname);
+        await tester.tap(find.byKey(const Key('details-close')));
+        await tester.pumpAndSettle();
+      }
+    });
+
+    testWidgets('a host never looked up has no Warranty row, as a blank Model has none', (tester) async {
+      await pump(tester);
+
+      await tester.tap(find.text('charlie'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Serial'), findsOneWidget);
+      expect(find.text('Warranty'), findsNothing);
     });
 
     testWidgets('a host whose agent does not report the tray shows no tray line', (tester) async {

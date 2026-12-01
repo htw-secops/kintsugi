@@ -1614,6 +1614,28 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
 
+## Warranty end dates, from the manufacturers (IP-1012)
+
+`Host.WarrantyEndsUtc`, `WarrantySource` and `WarrantyCheckedUtc` are filled by `LookUpWarrantiesCommandHandler`,
+run every six hours by `WarrantyLookupBackgroundService` and within a minute of saving Settings > Warranty. They
+feed the Hosts details panel and the Autonomy device-health advice (claim, or replace). Four things to know:
+
+- **The manufacturers, never NinjaOne.** Ninja's API has these dates, but Kintsugi is meant to replace Ninja. The
+  free routes are dead: PSWarranty's Surface endpoint answers "This web app is stopped" (the reason earlier attempts
+  failed) and HP's public check is behind a CAPTCHA. Both supported routes need the vendor to approve access, so
+  every credential is a setting (`WarrantySettings`) and the shapes in `HpWarrantyClient` and
+  `SurfaceWarrantyClient` are from open-source code and Microsoft's sample, not yet a live call.
+- **Microsoft is a bulk CSV, HP is one job per serial.** The Surface API Management Service exports every
+  Intune-enrolled Surface (first scan up to five business days after enrolment, then fortnightly), so it is matched
+  against every host each run, and a Surface not in Intune is not in it. Its columns are undocumented and found by
+  header name. HP is asked about everything Microsoft did not claim and that is not a Mac, because no agent reports
+  the manufacturer: HP's own "not found" tells a Dell or a VM apart. One job per serial, capped at
+  `HpLookupsPerRun`, until a live response shows how a batched job's results name their serial.
+- **Only a definite answer is recorded.** A failed call leaves `WarrantyCheckedUtc` alone so the host is asked again
+  next run; "not found" records the check with no date; HP forgetting a serial it once dated keeps the date. Answers
+  are re-asked after 30 days, since a care pack bought later extends a warranty.
+- Apple, Dell and Lenovo are not covered. Apple's route is the Apple Business Manager API, Dell's is TechDirect.
+
 ## A host that needs a restart
 
 `Host.RestartRequiredSinceUtc` and `RestartRequiredBecause` record that a host has installed updates

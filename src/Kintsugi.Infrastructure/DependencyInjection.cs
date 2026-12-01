@@ -86,6 +86,13 @@ public static class DependencyInjection
         services.AddHttpClient<IOutlookSignatureSourceClient, OutlookSignatureSourceClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
+        // Warranty lookups from the manufacturers (see WarrantySettings). Header values are redacted from the
+        // client logs because the token requests carry the client secret.
+        services.AddScoped<IWarrantySettingsRepository, WarrantySettingsRepository>();
+        services.AddHttpClient<IHpWarrantyClient, Kintsugi.Infrastructure.Warranties.HpWarrantyClient>().RedactLoggedHeaders(_ => true);
+        services.AddHttpClient<ISurfaceWarrantyClient, Kintsugi.Infrastructure.Warranties.SurfaceWarrantyClient>(
+                client => client.Timeout = TimeSpan.FromMinutes(2))
+            .RedactLoggedHeaders(_ => true);
         services.AddScoped<IVulnerabilitySettingsProvider, VulnerabilitySettingsProvider>();
         services.AddScoped<IVulnerabilityRepository, VulnerabilityRepository>();
         services.AddScoped<IInstalledPackageRepository, InstalledPackageRepository>();
