@@ -183,6 +183,11 @@ struct RegisterHostRequest {
     /// Windows agent, which the server shows as unknown. See `presence::console_tray_running`.
     #[serde(rename = "trayRunning", skip_serializing_if = "Option::is_none")]
     tray_running: Option<bool>,
+    /// The Windows Update policy and the last update scan — mirrors `CreateHostCommand.WindowsUpdate`, read-only. Sent on
+    /// every check-in: the policy is replaced whole by the server, so a key an administrator removed stops showing. An
+    /// older server ignores the unknown field. See `update_diagnostics`.
+    #[serde(rename = "windowsUpdate")]
+    windows_update: crate::update_diagnostics::WindowsUpdateReport,
     /// Whether this host is waiting for a restart to finish installing updates — mirrors
     /// `CreateHostCommand.RestartRequired` / `RestartBecause`, which the Linux agent already sends. Sent on
     /// every check-in so the server also learns when the host has restarted (an explicit `false`).
@@ -329,6 +334,7 @@ impl Agent {
             .inspect_err(|err| logging::warn(&format!("could not check for Windows updates: {err}")))
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
+        let windows_update = crate::update_diagnostics::read(os_update_status.as_ref().and_then(|status| status.scan));
 
         // Best-effort and read-only, like the update check above.
         let windows_update_state = update_state::collect(os_update_status.as_ref())
@@ -357,6 +363,7 @@ impl Agent {
             logged_in_user: crate::presence::logged_on_users(),
             windows_update_state,
             tray_running,
+            windows_update,
             restart_required: restart.required,
             restart_because: restart.because,
         };
@@ -1127,6 +1134,7 @@ mod tests {
             logged_in_user: None,
             windows_update_state: None,
             tray_running,
+            windows_update: Default::default(),
             restart_required: None,
             restart_because: None,
         };
@@ -1155,6 +1163,7 @@ mod tests {
             logged_in_user: None,
             windows_update_state: None,
             tray_running: None,
+            windows_update: Default::default(),
             restart_required,
             restart_because: restart_because.map(str::to_string),
         };

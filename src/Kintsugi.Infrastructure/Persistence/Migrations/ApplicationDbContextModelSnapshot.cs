@@ -1041,6 +1041,42 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
 
+                    b.Property<bool?>("WuDeferQualityUpdates")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("WuDeferQualityUpdatesDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("WuLastDetectUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("WuNoAutoUpdate")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("WuPauseFeatureUpdates")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("WuPauseQualityUpdates")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("WuScanAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("WuScanResultCode")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("WuScanUpdatesFound")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("WuTargetReleaseVersion")
+                        .HasColumnType("text");
+
+                    b.Property<bool?>("WuUseWsusServer")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("WuWsusServer")
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Hostname")
