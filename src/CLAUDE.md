@@ -1102,6 +1102,29 @@ longer matches anything is a stale page and answers NotFound rather than acting 
 replaced it.
 
 
+## Windows repair media: Microsoft's ISO, mirrored
+
+`WindowsRepairMediaMirror` keeps a copy of the Windows 11 ISO per language under `<AgentPackages:Directory>/windows-media/`,
+for the Windows agent's in-place repair install (see `clients/windows-agent/CLAUDE.md`). It is file-based like
+`AppInstallerMirror`, so there is no table: `media.json` lists what is on offer, and `job.json` holds the one download
+queued, running or last failed.
+
+- **The administrator's request is the approval, and it is signed then.** An administrator pastes Microsoft's 24-hour
+  ISO link and the SHA-256 Microsoft lists for it on the Clients screen (`POST /api/admin/windows-media`). The server
+  signs `WindowsRepairMediaRules.CanonicalText` (hash, build, language) at once, with the script-signing key. A
+  background service downloads the ISO, and it is offered only if it hashes to that value. The agent rebuilds the text
+  byte for byte (`repair_install::canonical_text`), and both sides' tests pin one vector.
+- **Only Microsoft's ISO hosts are fetched.** The link comes from an administrator, but a server that fetched any
+  address could be pointed at its own metadata service. So `WindowsRepairMediaRules.AllowedHosts` applies over https,
+  the typed client follows no redirects itself, and the mirror follows at most three, each to an allowed host.
+- **One medium per language.** A new one replaces the old only after it has downloaded and checked out. An ISO is about
+  7 GB, which is why the GKE data volume had to grow past 10Gi. A volume too small fails the job with the numbers.
+- **The agent route is a third kind.** It is not in nginx's agent regex, because there is no serial number to compare a
+  CN against, and it is not anonymous like App Installer's copy, because 7 GB to anyone is an egress bill. Its own
+  `location ^~ /api/agent-packages/windows-media` requires a fleet certificate and streams without spooling. The
+  controller checks nginx's verdict again (`RequireAgentIdentityAttribute.NginxVerifiedACertificate`) and serves the
+  ISO with range requests, so a broken download resumes.
+
 ## Forcing a patch run out of cycle
 
 **The emergency action, and the only thing in this backend that instructs a managed host to do
@@ -1618,6 +1641,8 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   Snipe-IT export an empty "Checked Out To" is a device checked back in, and keeping the previous person would be
   wrong data about a real person. `PUT /api/hosts/profile` with `clearAssignedPerson: true` removes them outright
   (the details panel's "Remove name and email"), which is the only way to delete them short of removing the host.
+- **For a host the asset register lists, Location and the person come from the register** (IP-1011), and the import
+  leaves those three alone there: see "The asset register" below.
 - **The check-in answer carries none of this.** `CreateHostResult` wraps `HostDto`, so
   `CreateHostCommandHandler.ForAgent` blanks the six inventory fields before the agent sees them: the agent has no
   use for them and the short name is a person's name.
@@ -1648,22 +1673,137 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 - **A Windows host below the patch baseline is Pending, with the reason.** `WindowsPatchCompliance` (pure) judges the
   build and revision the agent already sends as `OperatingSystemVersionId` (`"26200.9457"`) against
   `windows_patch_baselines` (one row per build: minimum revision, the date Microsoft released it, grace days, seeded by
-  the migration with 9974 for 26100, 26200 and 26300 from 2026-11-10 and 14 days). Four states on the host list's
-  `PatchCompliance`: `COMPLIANT`; `DUE` (below the minimum, still inside the grace); `NON_COMPLIANT` (below it, grace
-  over: `HostStanding` makes that Pending); `STALE` (no check-in for 7 days, judged after the revision is read, so a
-  host that sends none is unjudged, not stale). **No verdict (null) is not "compliant"**: a host that is not Windows,
-  sends no revision or is on a build newer than the oldest baseline with no row of its own gets none. A Windows
-  *client* build older than every row (19045, 22631) is `NON_COMPLIANT` ("no longer serviced"); Windows Server is
-  exempt, because its builds are older and still serviced. **A baseline vouches only while it is current**:
+  the migration with 9974 for 26100, 26200 and 26300 from 2026-11-10 and 14 days). Seven states on the host list's
+  `PatchCompliance`, with a plain `PatchComplianceReason`: `COMPLIANT`; `DUE` (below the minimum, still inside the
+  grace); `NON_COMPLIANT` (below it, grace over); `REBOOT_REQUIRED` (below it, and `Host.RestartRequiredSinceUtc` is set:
+  the update may be installed but **only the running build counts**, so a pending restart never makes a host patched);
+  `STALE` (no check-in for 7 days, judged after the revision is read); `UNSUPPORTED_OS`; and `UNKNOWN`. A host that is not
+  Windows gets no verdict (null). **Everything else that cannot be judged is `UNKNOWN` with the reason, which is not
+  "compliant"**: no revision reported or malformed, a build newer than the oldest baseline with no row of its own, a
+  Windows Server build (still serviced, no baseline), or a baseline that is no longer current. `UNSUPPORTED_OS` is a
+  Windows *client* build older than every row (19045, 22631: Microsoft no longer services it) and, new, **26100 for the
+  Home and Pro editions** once `Windows11_24H2HomeProEndUtc` (2026-10-13) has passed; the edition is read from the OS name
+  (`"Windows 11 Pro 24H2 (26100)"`), so Enterprise and Education stay on the baseline. Windows 10 ESU cannot be seen from
+  the server, so a 19045 host on ESU reads unsupported too. **A baseline vouches only while it is current**:
   `COMPLIANT` needs `now` within `BaselineCurrentDays` (35) of the row's release date. After that a host at or above the
-  old minimum gets no verdict, and one below it keeps `DUE`/`NON_COMPLIANT` (behind either way). Nothing writes the
+  old minimum is `UNKNOWN`, and one below it keeps its verdict (behind either way). Nothing writes the
   table but its migration, so **each Patch Tuesday needs a new migration that updates the three rows** (`MinUbr` and
   `EffectiveFromUtc` from Microsoft's release notes), and a new feature build needs a row. Until that is done after
   35 days, no Windows host reads `COMPLIANT`, which is the point: the screen goes quiet rather than wrong. There is no
-  screen to edit the table yet. `GetHostById` does not load baselines, so its `PatchCompliance` is null.
+  screen to edit the table yet. `GetHostById` does not load baselines, so its `PatchCompliance` is null. The verdict is
+  computed when the list is read, never stored.
+- **`DETECTION_MISMATCH` is the eighth state, and it needs the agent's last update scan.** A Windows host below the
+  minimum whose last search found **0** updates (`Host.WuScanUpdatesFound`, from the Windows agent's `windowsUpdate.scan`)
+  reads `DETECTION_MISMATCH`: the baseline says an update is due and Windows says there is nothing to install, so something
+  hides it (a WSUS server, a deferral, a pause, a broken scan). It is judged after `REBOOT_REQUIRED`, because a host that
+  installed the update and waits to restart also finds nothing, and it counts against health exactly when the verdict it
+  replaces would have (past the grace), so no host changes colour. No scan reported, or a scan that found something, leaves
+  the old verdicts alone. The same report stores the Windows Update policy (`Host.Wu*` columns: WSUS server and whether it is
+  used, quality deferral and its days, target release, `NoAutoUpdate`, the two pauses) and the scan's time, result code and
+  Windows' own last detection time. **Policy is replaced whole on each report** (a removed WSUS policy must stop showing),
+  **the scan only moves when there is one** (a failed search says nothing about the last good one), and an agent that sends no
+  `windowsUpdate` changes nothing. Nothing on the Hosts screen shows the policy yet; it is stored so that "why is it behind"
+  has an answer. Build and revision are not repeated here, and there is no "latest KB" field.
+- **The health colour did not move.** `PatchVerdict.CountsAgainstHealth` is what `HostStanding` reads: true for
+  `NON_COMPLIANT`, for the older-than-every-row `UNSUPPORTED_OS` (Pending before, Pending now) and for `REBOOT_REQUIRED`
+  only once past the grace (a host that restarted late was `NON_COMPLIANT` before). The new 26100 Home/Pro rule and
+  `UNKNOWN` do not count, so no host changed colour with the new states; flip the flag on the Home/Pro verdict to make
+  those hosts amber.
 - `HostProfileChanged` and `AssignedPersonRevealed` are appended to `HostEventKind` (stored as strings), and the
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
+
+## The asset register: pulled in, and host health read back (IP-1011)
+
+An asset register (an inventory system that knows who holds each device, where it sits, and its asset record) and
+this server read each other, keyed by serial number, upper-cased and trimmed on both sides. Neither holds the
+other's credentials: each presents a Google-signed ID token minted for its own Workload Identity service account,
+the pattern the Outlook signature source set. Everything here is configured on Settings > Asset Register
+(`AssetRegisterSettings`, one row, nothing secret) and is inert until that is saved.
+
+**The pull** (`PullAssetRegisterCommandHandler`, hourly from `AssetRegisterPullBackgroundService`, or "Pull now"):
+
+- The token's audience is the register URL, byte for byte (`AssetRegisterSettings.TokenAudience`), for the reason
+  the signature source gives: a free audience setting would let an administrator mint a token for any other service
+  that trusts Google ID tokens. So the register must expect exactly the URL saved here.
+- The fetch is `IdTokenJsonFetch`, shared with the signature source: https only, no redirects, header values
+  redacted from logging, a 64 MiB body cap with its own deadline, and no error that carries the token or the body.
+- **Only a full, healthy answer changes anything.** `disabled`, a 401, any other error and a *short* answer (fewer
+  than half the records held, `MinimumShare`) record why and keep every record. This is the opposite of the
+  signature source, where `disabled` is a kill switch that removes every copy: there, no copy means "leave the PC
+  alone"; here, no record would mean "nobody holds this device", which is a wrong statement about a real person.
+  A real halving of the fleet is rare enough to deserve someone looking; nothing overrides the short-pull check.
+- A device with no serial is skipped, a serial listed twice keeps its last entry, and every link that is not an
+  absolute https URL is dropped before it is stored (`AssetRecord.Link`), because the admin UI opens them.
+
+**What a record holds, and what it deliberately does not.** `AssetRecord` keeps asset tag, status and since, site,
+office, device type, refresh and warranty dates, the asset-system and register links, and the register's open
+`checks` and `workflows` (status only, as JSON text). It keeps **no person**: the holder goes straight into the
+matching host's assigned person, behind the existing recorded Reveal, and the office leader is kept only as a short
+name. `checks` are shown as the register sent them and never recomputed here — the register works each one out
+once, and two systems deciding "wrong holder" separately would disagree.
+
+**The register wins for the hosts it lists.** On each kept pull, a listed host's `Location` becomes the office (the
+site when there is no office) and its assigned person becomes the holder, each change a `HostProfileChanged` event by
+"Asset register" naming fields, never values. A `null` holder is a fact in the register ("nobody holds it") and
+clears the person; a `null` office and site are an absent fact and leave the location alone.
+`ImportHostProfilesCommandHandler` leaves those three fields alone on listed hosts, so a Snipe-IT CSV cannot fight the
+hourly pull. A manual edit on the host page is not blocked; the next pull overwrites it.
+
+**The Hosts list and host page** read the records through `HostDto.Asset` (`HostAssetDto`), joined by serial in
+memory: one extra read per list. The list filters on site, device type and status in the browser.
+
+**Host health** (`GET /api/integration/v1/host-health`, `GetIntegrationHostHealthQuery`): every host, removal-requested
+ones included, as `agent_state` (`active`; `inactive`, silent for `InactiveAfterDays`; `removed`), `os_update_state`
+(the worst of `old_build`, `failing`, `reboot`, `pending`, else `ok` — see `IntegrationHostHealth.Of`), the restart
+time, the last logged-in user, the disk encryption the agent reported, and a deep link to `/hosts?search=<serial>`.
+Less than the Hosts list on purpose: no inventory, no person, no applications. The names are snake_case, pinned per
+property, because they are the register's documented contract and nothing cross-checks the two.
+
+**Who may call it is the one new kind of caller on this server, and it is fenced three ways.**
+
+1. `[RequireIntegrationCaller]` checks the bearer token itself (`GoogleIdTokenVerifier`: Google's keys via the OIDC
+   discovery document, issuer exactly `https://accounts.google.com`, the saved audience, RS256, a current lifetime),
+   then `email_verified`, then the caller list. An empty audience or list refuses everyone, and every refusal is the
+   same bare 401. It is **not an authentication scheme**: nothing turns the token into `HttpContext.User`, so it is
+   worth nothing to `[RequireAdminSession]` or `[RequireAgentIdentity]`. `IntegrationCallerRouteTests` sends a good
+   token to admin, script, software, remote-control and agent routes and expects each to refuse it.
+2. nginx gives the route its own `=` location (GET only, `Cookie` dropped, agent headers cleared) and answers every
+   other path under `/api/integration`, in any case, with 404. A new integration route needs both its attribute and
+   its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
+3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
+
+Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
+address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
+That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").
+
+## Warranty end dates, from the manufacturers (IP-1012)
+
+`Host.WarrantyEndsUtc`, `WarrantySource` and `WarrantyCheckedUtc` are filled by `LookUpWarrantiesCommandHandler`,
+run every six hours by `WarrantyLookupBackgroundService` and within a minute of saving Settings > Warranty. They
+feed the Hosts details panel and the Autonomy device-health advice (claim, or replace). Four things to know:
+
+- **The manufacturers, never NinjaOne.** Ninja's API has these dates, but Kintsugi is meant to replace Ninja. The
+  free routes are dead: PSWarranty's Surface endpoint answers "This web app is stopped" (the reason earlier attempts
+  failed) and HP's public check is behind a CAPTCHA. Both supported routes need the vendor to approve access, so
+  every credential is a setting (`WarrantySettings`) and the shapes in `HpWarrantyClient` and
+  `SurfaceWarrantyClient` are from open-source code and Microsoft's sample, not yet a live call.
+- **Microsoft is a bulk CSV, HP is one job per serial.** The Surface API Management Service exports every
+  Intune-enrolled Surface (first scan up to five business days after enrolment, then fortnightly), so it is matched
+  against every host each run, and a Surface not in Intune is not in it. Its columns are undocumented and found by
+  header name. HP is asked about everything Microsoft did not claim and that is not a Mac, because no agent reports
+  the manufacturer: HP's own "not found" tells a Dell or a VM apart. One job per serial, capped at
+  `HpLookupsPerRun`, until a live response shows how a batched job's results name their serial.
+- **Only a definite answer is recorded.** A failed call leaves `WarrantyCheckedUtc` alone so the host is asked again
+  next run; "not found" records the check with no date; HP forgetting a serial it once dated keeps the date. Answers
+  are re-asked after 30 days, since a care pack bought later extends a warranty.
+- **Snipe-IT fills what no manufacturer dated, and never overrides one.** Its `warranty_expires` is
+  `purchase_date + warranty_months` (computed, not stored), read for every host each run by `SnipeItWarrantyClient`,
+  which pages the whole asset list and fails on a short read rather than returning a partial register. Until Intune
+  is ready, the Surfaces' dates reach Snipe from NinjaOne through gwtools' `scripts/backfill-snipe-warranty-from-ninja.py`
+  (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
+  Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
+  rewritten each run.
 
 ## A host that needs a restart
 
@@ -2082,11 +2222,16 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   then the combined Spotlight vulnerabilities endpoint with an `after` token, never one call per host. It is read-only
   (needs only "Vulnerabilities: Read" and "Hosts: Read"). A second source is one more `IVulnerabilitySource`
   registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
+- The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
+  delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
 - **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
   have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
 - `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
   `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
-  duplicate**: kept and shown, never counted against the device. No match is **unmatched**: kept, never acted on.
+  duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the
+  device. With no current id (the Windows agent sends none when its Falcon check times out or is denied) the id may be the
+  host's own, so the finding is Open; calling it stale would take an open KEV off the priority list and clear its grace
+  clock. No match is **unmatched**: kept, never acted on.
 - The KB comes from the source's free-text remediation with one strict pattern (`KB` + 6 to 8 digits). The raw text is
   kept. No KB (an application, no fix yet) means no priority change and never a mismatch. Only OS KBs count in this PR.
 - **Priority only reorders.** `GET /api/priority-updates` (agent certificate, in nginx's exact-match regex, the same
@@ -2094,13 +2239,16 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   never adds an update and never skips the approval rings.
 - **Fail open.** A source that is down, slow, rate-limited or answers with junk throws `ExternalServiceException`; the
   sync keeps the findings it already holds, records the error on the settings row, logs a warning, and tries again next
-  hour. The agent does the same with its own fetch. Patching never waits on either.
+  hour. The agent does the same with its own fetch. Patching never waits on either. While the last sync failed, no
+  finding is shown as a mismatch (what is held may be out of date), and `HostKevFindingsDto.FalconSynced` is false, which
+  is also false when Falcon is not set up, so the page says nothing is known rather than that CrowdStrike reports none.
 - **FALCON_MISMATCH** is derived, not stored: a finding in state Open with a KB, on a host the sync has seen COMPLIANT
   (`WindowsPatchCompliance`) for at least `FalconSettings.GraceHours` (default 48). `CompliantSinceUtc` is set by the sync
   when it first sees the host COMPLIANT with the finding open and cleared when it is not. CrowdStrike can take hours to
   close a finding after a reboot, so a short grace period floods the list with false alarms.
 - Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
-  blank keeps the stored one) and never returned, logged or put into an error message. There is no settings screen in
+  blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
+  for the old address) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
 
 

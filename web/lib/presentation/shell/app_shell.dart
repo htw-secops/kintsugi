@@ -305,6 +305,11 @@ class _Sidebar extends StatelessWidget {
                       selected: location == Routes.settingsAppearance,
                     ),
                     _SubNavLink(
+                      label: 'Asset Register',
+                      path: Routes.settingsAssetRegister,
+                      selected: location == Routes.settingsAssetRegister,
+                    ),
+                    _SubNavLink(
                       label: 'Auditing',
                       path: Routes.settingsAuditing,
                       selected: location == Routes.settingsAuditing,
@@ -334,7 +339,7 @@ class _Sidebar extends StatelessWidget {
                       path: Routes.settingsPatchingPolicy,
                       selected: location == Routes.settingsPatchingPolicy,
                     ),
-                    // Alphabetical by label, and Vulnerabilities lands last. This subnav is a
+                    // Alphabetical by label, and Warranty lands last. This subnav is a
                     // lookup rather than a workflow, so there is no other order a reader could
                     // predict.
                     _SubNavLink(
@@ -346,6 +351,11 @@ class _Sidebar extends StatelessWidget {
                       label: 'Vulnerabilities',
                       path: Routes.settingsVulnerabilities,
                       selected: location == Routes.settingsVulnerabilities,
+                    ),
+                    _SubNavLink(
+                      label: 'Warranty',
+                      path: Routes.settingsWarranty,
+                      selected: location == Routes.settingsWarranty,
                     ),
                   ],
                 ),

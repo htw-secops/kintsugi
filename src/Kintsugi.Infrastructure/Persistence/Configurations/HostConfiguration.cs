@@ -22,6 +22,7 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Property(h => h.AgentVersion).HasMaxLength(64);
         builder.Property(h => h.MaintenanceReason).HasMaxLength(Host.MaxMaintenanceReasonLength);
         builder.Property(h => h.LastLoggedInUser).HasMaxLength(Host.MaxLastLoggedInUserLength);
+        builder.Property(h => h.DiskEncryption).HasMaxLength(20);
         builder.Property(h => h.WindowsUpdateStateJson).HasMaxLength(Host.MaxWindowsUpdateStateLength);
         // os-release ID, and os-release VERSION_ID / the Windows build-with-revision. Both are
         // short machine-readable tokens rather than the prose OperatingSystem carries.
@@ -32,6 +33,7 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Property(h => h.Department).HasMaxLength(Host.MaxProfileTextLength);
         builder.Property(h => h.Location).HasMaxLength(Host.MaxProfileTextLength);
         builder.Property(h => h.Model).HasMaxLength(Host.MaxModelLength);
+        builder.Property(h => h.WarrantySource).HasMaxLength(32);
         builder.Property(h => h.AssignedName).HasMaxLength(Host.MaxAssignedNameLength);
         builder.Property(h => h.AssignedEmail).HasMaxLength(Host.MaxAssignedEmailLength);
 

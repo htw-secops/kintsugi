@@ -134,6 +134,38 @@ public class Host : BaseEntity
     /// than cleared when a check-in has nothing to say (nobody signed in), as <see cref="LastLoggedInUser"/> is.</summary>
     public bool? TrayRunning { get; private set; }
 
+    /// <summary>The system volume's encryption as the agent last reported it (IP-1011): one of
+    /// <see cref="DiskEncryptionStates"/> — BitLocker on Windows, FileVault on macOS, LUKS on Linux. Null until an agent
+    /// that reports it has checked in. Kept when a check-in says nothing, as <see cref="TrayRunning"/> is.</summary>
+    public string? DiskEncryption { get; private set; }
+
+    /// <summary>The words an agent may send for <see cref="DiskEncryption"/>. <c>suspended</c> is encrypted with
+    /// protection suspended (a BitLocker state); <c>unknown</c> is a check that ran and could not tell, which is
+    /// different from null, an agent that never looked.</summary>
+    public static readonly IReadOnlySet<string> DiskEncryptionStates =
+        new HashSet<string>(StringComparer.Ordinal) { "on", "off", "suspended", "unknown" };
+
+    /// <summary>Windows Update policy as the host last reported it (see <see cref="WindowsUpdateReport"/>). Null in every
+    /// one of these means the policy key is not set on the machine, or the agent is not a Windows one that reports it.</summary>
+    public string? WuWsusServer { get; private set; }
+    public bool? WuUseWsusServer { get; private set; }
+    public bool? WuDeferQualityUpdates { get; private set; }
+    public int? WuDeferQualityUpdatesDays { get; private set; }
+    public string? WuTargetReleaseVersion { get; private set; }
+    public bool? WuNoAutoUpdate { get; private set; }
+    public bool? WuPauseQualityUpdates { get; private set; }
+    public bool? WuPauseFeatureUpdates { get; private set; }
+
+    /// <summary>The agent's last update search: when, Windows' result code, how many updates it found. Kept when a later
+    /// check-in has no scan (the search failed), so it always says what the last successful one found.</summary>
+    public DateTimeOffset? WuScanAtUtc { get; private set; }
+    public int? WuScanResultCode { get; private set; }
+    public int? WuScanUpdatesFound { get; private set; }
+    public DateTimeOffset? WuLastDetectUtc { get; private set; }
+
+    /// <summary>Longest WSUS address or target release kept. The columns are unbounded text, so this cut is the only limit.</summary>
+    public const int MaxWuTextLength = 255;
+
     /// <summary>Set once an admin has asked for this host to be removed — the next check-in's
     /// response tells the agent to uninstall itself completely from the host machine. See
     /// <see cref="RequestRemoval"/> and <see cref="DeletedAtUtc"/>.</summary>
@@ -171,6 +203,18 @@ public class Host : BaseEntity
     public string? AssignedName { get; private set; }
 
     public string? AssignedEmail { get; private set; }
+
+    /// <summary>The last day the manufacturer covers this device, the latest of all its warranties and care packs.
+    /// Looked up by serial number from the manufacturer itself (<c>LookUpWarrantiesCommandHandler</c>), never from
+    /// another management tool. Null with <see cref="WarrantyCheckedUtc"/> set means no vendor asked knew the serial.</summary>
+    public DateTimeOffset? WarrantyEndsUtc { get; private set; }
+
+    /// <summary>Which manufacturer answered, one of <see cref="WarrantySettings"/>' source names. Null when none has.</summary>
+    public string? WarrantySource { get; private set; }
+
+    /// <summary>When a vendor last gave a definite answer for this serial, found or not. A lookup that failed
+    /// (a timeout, a refused token) leaves it alone so the host is asked again on the next run.</summary>
+    public DateTimeOffset? WarrantyCheckedUtc { get; private set; }
 
     private Host()
     {
@@ -407,13 +451,71 @@ public class Host : BaseEntity
         }
     }
 
+    /// <summary>Numbers outside these are an agent's bug, not a reason to refuse the check-in: they are kept as unknown.</summary>
+    public const int MaxWuDeferDays = 1000;
+    public const int MaxWuUpdatesFound = 100000;
+
+    /// <summary>Records the Windows Update policy and scan a Windows agent reported. Null means an agent that does not
+    /// report it and changes nothing. The policy is replaced whole, so a key an administrator removed clears here too; the
+    /// scan only moves when there is one, because a failed search says nothing about the last good one.</summary>
+    public void RecordWindowsUpdate(WindowsUpdateReport? report)
+    {
+        if (report is null)
+        {
+            return;
+        }
+
+        WuWsusServer = Truncate(report.WsusServer?.Trim(), MaxWuTextLength);
+        WuUseWsusServer = report.UseWsusServer;
+        WuDeferQualityUpdates = report.DeferQualityUpdates;
+        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays is >= 0 and <= MaxWuDeferDays ? report.DeferQualityUpdatesDays : null;
+        WuTargetReleaseVersion = Truncate(report.TargetReleaseVersion?.Trim(), MaxWuTextLength);
+        WuNoAutoUpdate = report.NoAutoUpdate;
+        WuPauseQualityUpdates = report.PauseQualityUpdates;
+        WuPauseFeatureUpdates = report.PauseFeatureUpdates;
+
+        if (report.Scan is { } scan)
+        {
+            WuScanAtUtc = scan.ScannedAtUtc;
+            WuScanResultCode = scan.ResultCode;
+            WuScanUpdatesFound = scan.UpdatesFound is >= 0 and <= MaxWuUpdatesFound ? scan.UpdatesFound : null;
+            WuLastDetectUtc = scan.LastDetectUtc;
+        }
+    }
+
     /// <summary>Records whether the host says its signed-in user has a tray running. Null means it had nothing to
     /// say, or is an agent that does not report it, and leaves the last answer alone — see <see cref="TrayRunning"/>.</summary>
+    /// <summary>A vendor's definite answer: <paramref name="endsUtc"/> from <paramref name="source"/>, or, with both
+    /// null, that no vendor asked recognised this serial.</summary>
+    public void RecordWarranty(string? source, DateTimeOffset? endsUtc, DateTimeOffset checkedUtc)
+    {
+        if ((source is null) != (endsUtc is null))
+        {
+            throw new DomainException("A warranty found names its vendor and its end date; one not found names neither.");
+        }
+
+        WarrantySource = source;
+        WarrantyEndsUtc = endsUtc;
+        WarrantyCheckedUtc = checkedUtc;
+        MarkUpdated();
+    }
+
     public void RecordTrayRunning(bool? trayRunning)
     {
         if (trayRunning is not null)
         {
             TrayRunning = trayRunning;
+        }
+    }
+
+    /// <summary>Records the agent's disk-encryption report. Null (an older agent) keeps the last answer, and a word
+    /// outside <see cref="DiskEncryptionStates"/> is ignored rather than refused: it rides on the check-in, which must
+    /// never fail over it, and a newer agent's fifth word should leave an older server as it was.</summary>
+    public void RecordDiskEncryption(string? state)
+    {
+        if (state is not null && DiskEncryptionStates.Contains(state))
+        {
+            DiskEncryption = state;
         }
     }
 

@@ -36,6 +36,7 @@ class HostKevFindings {
     this.staleDuplicates = const [],
     this.falconMismatch = false,
     this.graceHours = 48,
+    this.falconSynced = true,
   });
 
   final List<KevFinding> open;
@@ -44,4 +45,8 @@ class HostKevFindings {
   final List<KevFinding> staleDuplicates;
   final bool falconMismatch;
   final int graceHours;
+
+  /// Falcon is set up and its last sync worked. False means "nothing open" is not known to be true.
+  /// Defaults to true so an older server, which does not send it, keeps the old wording.
+  final bool falconSynced;
 }

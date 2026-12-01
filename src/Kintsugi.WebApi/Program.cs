@@ -40,10 +40,19 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 
-// Only one route is limited — enrollment, the single agent route with neither a client certificate
-// nor a session in front of it. See EnrollmentRateLimit for the figures and why they are per
-// source address. Every other route keeps its existing gate and no limiter.
-builder.Services.AddRateLimiter(EnrollmentRateLimit.Configure);
+// Two routes are limited: enrollment, the one agent route with neither a client certificate nor a session in
+// front of it, and the integration routes, whose callers prove themselves with a bearer ID token. See
+// EnrollmentRateLimit and IntegrationRateLimit for the figures and why they are per source address. Every
+// other route keeps its existing gate and no limiter.
+builder.Services.AddRateLimiter(options =>
+{
+    EnrollmentRateLimit.Configure(options);
+    IntegrationRateLimit.Configure(options);
+});
+
+// Integration callers (IP-1011): Google ID tokens, verified against Google's published keys, which the
+// configuration manager caches and refreshes. A singleton so the keys are fetched once, not per call.
+builder.Services.AddSingleton<IIdTokenVerifier>(_ => new GoogleIdTokenVerifier(GoogleIdTokenVerifier.GoogleKeys()));
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
@@ -99,9 +108,17 @@ builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureRepai
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.DeviceInvestigationBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.AppInstaller.AppInstallerMirrorBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.WindowsRepairMedia.WindowsRepairMediaBackgroundService>();
 // Managed Outlook signatures: pulled from the signature source hourly and once at start-up. Inert until
 // the source is configured and enabled — see OutlookSignatureSourceSettings.
 builder.Services.AddHostedService<Kintsugi.WebApi.OutlookSignatures.OutlookSignaturePullBackgroundService>();
+// The asset register (IP-1011): pulled hourly and once at start-up, inert until configured and enabled — see
+// AssetRegisterSettings.
+builder.Services.AddHostedService<Kintsugi.WebApi.AssetRegister.AssetRegisterPullBackgroundService>();
+// One instance is both the hosted service and the trigger a settings save wakes it through.
+builder.Services.AddSingleton<Kintsugi.WebApi.Warranties.WarrantyLookupBackgroundService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Kintsugi.WebApi.Warranties.WarrantyLookupBackgroundService>());
+builder.Services.AddSingleton<IWarrantyLookupTrigger>(sp => sp.GetRequiredService<Kintsugi.WebApi.Warranties.WarrantyLookupBackgroundService>());
 
 // The Vanta sync, registered the same way for the same reason. It differs from the three above in
 // having a clock of its own as well as a trigger: it pushes the fleet's patch state to Vanta on a

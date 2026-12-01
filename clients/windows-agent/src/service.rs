@@ -186,6 +186,11 @@ struct RegisterHostRequest {
     /// Windows agent, which the server shows as unknown. See `presence::console_tray_running`.
     #[serde(rename = "trayRunning", skip_serializing_if = "Option::is_none")]
     tray_running: Option<bool>,
+    /// The Windows Update policy and the last update scan — mirrors `CreateHostCommand.WindowsUpdate`, read-only. Sent on
+    /// every check-in: the policy is replaced whole by the server, so a key an administrator removed stops showing. An
+    /// older server ignores the unknown field. See `update_diagnostics`.
+    #[serde(rename = "windowsUpdate")]
+    windows_update: crate::update_diagnostics::WindowsUpdateReport,
     /// Whether this host is waiting for a restart to finish installing updates — mirrors
     /// `CreateHostCommand.RestartRequired` / `RestartBecause`, which the Linux agent already sends. Sent on
     /// every check-in so the server also learns when the host has restarted (an explicit `false`).
@@ -194,6 +199,13 @@ struct RegisterHostRequest {
     restart_required: Option<bool>,
     #[serde(rename = "restartBecause", skip_serializing_if = "Option::is_none")]
     restart_because: Option<String>,
+    /// BitLocker's state on `%SystemDrive%`: `"on"`, `"off"`, `"suspended"` or `"unknown"` — mirrors
+    /// `CreateHostCommand.DiskEncryption`. Always sent by this build, unlike `trayRunning`: a check
+    /// that could not tell says `"unknown"`. It is `Option` only so the request can be built without
+    /// it, the way an older agent's arrives, which the server reads as "keep the last answer". See
+    /// `disk_encryption::state`.
+    #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
+    disk_encryption: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -332,6 +344,7 @@ impl Agent {
             .inspect_err(|err| logging::warn(&format!("could not check for Windows updates: {err}")))
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
+        let windows_update = crate::update_diagnostics::read(os_update_status.as_ref().and_then(|status| status.scan));
 
         // Best-effort and read-only, like the update check above.
         let windows_update_state = update_state::collect(os_update_status.as_ref())
@@ -340,9 +353,10 @@ impl Agent {
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
         let tray_running = crate::presence::console_tray_running();
         record_tray_state(tray_running);
+        let disk_encryption = crate::disk_encryption::state();
 
         logging::info(&format!(
-            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} tray_running={tray_running:?}",
+            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} tray_running={tray_running:?} disk_encryption={disk_encryption}",
             self.serial_number
         ));
 
@@ -360,8 +374,10 @@ impl Agent {
             logged_in_user: crate::presence::logged_on_users(),
             windows_update_state,
             tray_running,
+            windows_update,
             restart_required: restart.required,
             restart_because: restart.because,
+            disk_encryption: Some(disk_encryption.to_string()),
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
@@ -416,7 +432,12 @@ impl Agent {
         // Last, and only after everything above has already succeeded: check whether a newer build
         // of this agent itself has been published, and install it in place if so — see
         // `self_update`. There's no policy/schedule governing the agent's own updates.
-        self_update::check_and_apply(&self.client, &self.config, self.identity.as_ref(), env!("CARGO_PKG_VERSION"));
+        // Not while Windows setup runs for a repair install: the service restart would lose its result.
+        if crate::repair_install::busy() {
+            logging::info("not checking for a newer agent: an in-place repair install of Windows is running");
+        } else {
+            self_update::check_and_apply(&self.client, &self.config, self.identity.as_ref(), env!("CARGO_PKG_VERSION"));
+        }
 
         // Applied last, matching the macOS ordering, so a minute change never lands halfway through
         // a check-in.
@@ -424,6 +445,12 @@ impl Agent {
         self.check_in_minute = checkin_schedule::apply(&self.schedule_path, self.check_in_minute, target_minute);
 
         Ok(())
+    }
+
+    /// Moves an in-place repair install of Windows on, if one is wanted or under way — see `repair_install`. Its
+    /// download and setup run on a thread of their own, so this returns at once.
+    pub fn tick_repair_install(&self) {
+        crate::repair_install::tick(&self.config, self.identity.as_ref());
     }
 
     /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The
@@ -1051,6 +1078,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 // only, bounded to ten minutes, and skipped while a self-update waits for this service
                 // to restart, like the pass. See `update_download`.
                 if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+                    agent.tick_repair_install();
                     agent.predownload_windows_updates();
                 }
                 agent.report_security_agents();
@@ -1140,8 +1168,10 @@ mod tests {
             logged_in_user: None,
             windows_update_state: None,
             tray_running,
+            windows_update: Default::default(),
             restart_required: None,
             restart_because: None,
+            disk_encryption: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1168,8 +1198,10 @@ mod tests {
             logged_in_user: None,
             windows_update_state: None,
             tray_running: None,
+            windows_update: Default::default(),
             restart_required,
             restart_because: restart_because.map(str::to_string),
+            disk_encryption: None,
         };
 
         let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
@@ -1182,6 +1214,35 @@ mod tests {
 
         let unknown = serde_json::to_value(request(None, None)).unwrap();
         assert!(unknown.get("restartRequired").is_none());
+    }
+
+    /// `diskEncryption` goes out under the server's name, and is left off only by a request built
+    /// without it (an older agent), which the server reads as "keep the last answer".
+    #[test]
+    fn the_disk_encryption_state_is_sent_under_the_servers_field_name() {
+        let request = |disk_encryption: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            windows_update: Default::default(),
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: disk_encryption.map(str::to_string),
+        };
+        let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
+
+        assert_eq!(json(Some("suspended"))["diskEncryption"], serde_json::json!("suspended"));
+        assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
+        assert!(json(None).get("diskEncryption").is_none());
     }
 
     #[test]

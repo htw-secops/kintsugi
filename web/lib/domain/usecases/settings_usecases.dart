@@ -226,6 +226,57 @@ class UpdateOutlookSignatureSource {
       );
 }
 
+class GetAssetRegisterSettings {
+  const GetAssetRegisterSettings(this._repository);
+
+  final AssetRegisterRepository _repository;
+
+  Future<AssetRegisterSettings> call() => _repository.read();
+}
+
+class UpdateAssetRegisterSettings {
+  const UpdateAssetRegisterSettings(this._repository);
+
+  final AssetRegisterRepository _repository;
+
+  Future<AssetRegisterSettings> call({
+    required bool enabled,
+    required String? endpointUrl,
+    required String? healthAudience,
+    required List<String> healthCallers,
+  }) =>
+      _repository.update(
+        enabled: enabled,
+        endpointUrl: endpointUrl,
+        healthAudience: healthAudience,
+        healthCallers: healthCallers,
+      );
+}
+
+class PullAssetRegister {
+  const PullAssetRegister(this._repository);
+
+  final AssetRegisterRepository _repository;
+
+  Future<AssetRegisterPullResult?> call() => _repository.pull();
+}
+
+class GetWarrantySettings {
+  const GetWarrantySettings(this._repository);
+
+  final WarrantySettingsRepository _repository;
+
+  Future<WarrantySettings> call() => _repository.read();
+}
+
+class UpdateWarrantySettings {
+  const UpdateWarrantySettings(this._repository);
+
+  final WarrantySettingsRepository _repository;
+
+  Future<WarrantySettings> call(WarrantySettingsUpdate update) => _repository.update(update);
+}
+
 class GetVantaSettings {
   const GetVantaSettings(this._repository);
 

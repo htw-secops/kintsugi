@@ -312,6 +312,67 @@ class OutlookSignatureSourceRepositoryImpl implements OutlookSignatureSourceRepo
       );
 }
 
+/// Talks to `/api/admin/asset-register`. The PUT body is the settings alone; the pull-status fields are
+/// the pull's to write.
+class AssetRegisterRepositoryImpl implements AssetRegisterRepository {
+  const AssetRegisterRepositoryImpl(this._api);
+
+  final ApiClient _api;
+
+  static const _path = '/api/admin/asset-register';
+
+  @override
+  Future<AssetRegisterSettings> read() async =>
+      assetRegisterSettingsFromJson(await _api.getJson(_path) as Map<String, dynamic>);
+
+  @override
+  Future<AssetRegisterSettings> update({
+    required bool enabled,
+    required String? endpointUrl,
+    required String? healthAudience,
+    required List<String> healthCallers,
+  }) async =>
+      assetRegisterSettingsFromJson(
+        await _api.putJson(_path, body: {
+          'enabled': enabled,
+          'endpointUrl': endpointUrl,
+          'healthAudience': healthAudience,
+          'healthCallers': healthCallers,
+        }) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<AssetRegisterPullResult?> pull() async => assetRegisterPullResultFromJson(await _api.postJson('$_path/pull'));
+}
+
+/// Talks to `/api/admin/warranty-settings`.
+class WarrantySettingsRepositoryImpl implements WarrantySettingsRepository {
+  const WarrantySettingsRepositoryImpl(this._api);
+
+  final ApiClient _api;
+
+  static const _path = '/api/admin/warranty-settings';
+
+  @override
+  Future<WarrantySettings> read() async =>
+      warrantySettingsFromJson(await _api.getJson(_path) as Map<String, dynamic>);
+
+  @override
+  Future<WarrantySettings> update(WarrantySettingsUpdate update) async => warrantySettingsFromJson(
+        await _api.putJson(_path, body: {
+          'enabled': update.enabled,
+          'hpClientId': update.hpClientId,
+          'hpClientSecret': update.hpClientSecret,
+          'surfaceTenantId': update.surfaceTenantId,
+          'surfaceClientId': update.surfaceClientId,
+          'surfaceClientSecret': update.surfaceClientSecret,
+          'surfaceSubscriptionKey': update.surfaceSubscriptionKey,
+          'snipeItUrl': update.snipeItUrl,
+          'snipeItToken': update.snipeItToken,
+        }) as Map<String, dynamic>,
+      );
+}
+
 class PatchingPolicySettingsRepositoryImpl implements PatchingPolicySettingsRepository {
   const PatchingPolicySettingsRepositoryImpl(this._api);
 

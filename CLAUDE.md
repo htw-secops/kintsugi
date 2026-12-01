@@ -105,6 +105,10 @@ Both halves of this are invisible from the C# you are editing, and each has ship
 3. **Any new server-side route** needs a `location` in `nginx/default.conf` *above* the SPA
    fallback, which is deliberately the last block in the file — otherwise nginx answers it with
    `index.html`: a 200 containing markup, much harder to diagnose than a 404.
+4. **An integration route** (another system calling with a Google ID token) carries
+   `[RequireIntegrationCaller]`, lives under `/api/integration/`, and needs its own `=` location in
+   `nginx/default.conf`, because everything else under that prefix is a 404 there. See "The asset
+   register" in `src/CLAUDE.md`.
 
 **Agent authentication is two layers, and adding a route needs both.** nginx requires a client
 certificate signed by the fleet CA on an *exact-match*, case-insensitive regex —
