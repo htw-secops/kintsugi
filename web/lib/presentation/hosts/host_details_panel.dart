@@ -10,6 +10,7 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/host.dart';
 import '../../domain/entities/kev_findings.dart';
+import '../../domain/entities/security_agent_install.dart';
 import '../../domain/usecases/host_usecases.dart';
 import 'host_os_update.dart';
 import 'hosts_format.dart';
@@ -303,6 +304,7 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
             const SizedBox(height: 12),
             _KevSection(hostId: host.id),
             const SizedBox(height: 12),
+            _SecurityInstallSection(hostId: host.id),
             _Section(
               title: 'Assigned person',
               badge: const StatusChip('Admins only', statusKey: 'update-available'),
@@ -688,6 +690,105 @@ class _KevSectionState extends State<_KevSection> {
                 ),
               ),
           ],
+        );
+      },
+    );
+  }
+}
+
+const _installHeadlines = {
+  'queued': 'Waiting to install',
+  'prechecks_failed': 'Not installed: this device did not pass the checks',
+  'installing': 'Installing',
+  'installed': 'Installed, waiting for CrowdStrike to confirm',
+  'verified': 'Installed and confirmed',
+  'failed': 'Install failed',
+};
+
+const _installReasons = {
+  'unsupported_os': 'This operating system is not supported.',
+  'unsupported_architecture': 'This processor type is not supported.',
+  'unsupported_distro': 'This Linux version is not supported.',
+  'unsupported_kernel': 'This Linux kernel is not supported.',
+  'low_disk': 'Not enough free disk space.',
+  'conflicting_agent': 'Another security agent is already installed.',
+  'mdm_profile_missing': 'The required management profile is missing.',
+  'hash_mismatch': 'The downloaded installer did not match its checksum.',
+  'download_failed': 'The installer could not be downloaded.',
+  'install_failed': 'The installer failed.',
+  'installer_timeout': 'The installer took too long.',
+  'verification_timeout': 'CrowdStrike did not confirm the install in time.',
+  'sensor_stopped': 'The CrowdStrike sensor is stopped.',
+  'sensor_degraded': 'The CrowdStrike sensor is running but not healthy.',
+  'sensor_unknown': 'The CrowdStrike sensor state is unknown.',
+};
+
+/// The device's security agent install attempts, newest first. A read-only look that loads when the panel opens.
+/// Shows nothing when there are none, when the load fails, or when the app has no such source wired in.
+class _SecurityInstallSection extends StatefulWidget {
+  const _SecurityInstallSection({required this.hostId});
+
+  final String hostId;
+
+  @override
+  State<_SecurityInstallSection> createState() => _SecurityInstallSectionState();
+}
+
+class _SecurityInstallSectionState extends State<_SecurityInstallSection> {
+  Future<List<SecurityAgentInstall>>? _load;
+
+  @override
+  void initState() {
+    super.initState();
+    if (locator.isRegistered<GetHostSecurityAgentInstalls>()) {
+      _load = locator<GetHostSecurityAgentInstalls>()(widget.hostId);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final load = _load;
+    if (load == null) return const SizedBox.shrink();
+    final palette = Theme.of(context).extension<KintsugiPalette>()!;
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+    return FutureBuilder<List<SecurityAgentInstall>>(
+      future: load,
+      builder: (context, snapshot) {
+        final data = snapshot.data;
+        if (data == null || data.isEmpty) return const SizedBox.shrink();
+        final rows = [...data]..sort((a, b) => (b.createdAtUtc ?? epoch).compareTo(a.createdAtUtc ?? epoch));
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _Section(
+            title: 'Security agent install',
+            children: [
+              for (final job in rows)
+                _Fact(
+                  label: '${job.provider} ${job.version}',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _installHeadlines[job.status] ?? job.status,
+                        style: TextStyle(
+                          color: job.status == 'failed' || job.status == 'prechecks_failed' ? palette.red : null,
+                        ),
+                      ),
+                      if (job.reason != null) HintText(_installReasons[job.reason] ?? job.reason!),
+                      HintText('Attempts: ${job.attempts}'),
+                      if (job.flaggedForIt) const StatusChip('Needs IT attention', statusKey: 'patch-failed'),
+                      if (job.error != null)
+                        Text(
+                          job.error!,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         );
       },
     );

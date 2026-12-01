@@ -1,6 +1,6 @@
 [package]
 name = "kintsugi-agent"
-version = "0.28.0"
+version = "0.30.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Background agent that registers this Mac with the patching system's host inventory."
@@ -28,6 +28,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 base64 = "0.22"
+# Hashing the installer of a missing security agent (install_security_agent.rs, shared with the other agents).
+sha2 = "0.10"
 # This agent's own mutual-TLS identity: generates its client keypair/CSR locally at enrollment
 # (rcgen — the private key never leaves this machine) and verifies the server's signature over
 # every Script/Command it's handed before ever executing one (p256) — see identity.rs.

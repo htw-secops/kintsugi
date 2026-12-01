@@ -80,6 +80,8 @@ const DAEMON_LOG_PATH: &str = "/Library/Application Support/kintsugi-agent/daemo
 /// always overwritten wholesale on every install/reinstall (see packaging/install.sh), whereas
 /// this needs to survive one.
 /// Where the time of the last health report is kept, so the next one reads only what is new.
+const SECURITY_INSTALL_FLAG_PATH: &str = "/Library/Application Support/kintsugi-agent/security-agent-install-enabled";
+const SECURITY_INSTALL_DIR: &str = "/Library/Application Support/kintsugi-agent/security-install";
 const HEALTH_STATE_PATH: &str = "/Library/Application Support/kintsugi-agent/health-reported";
 
 const CHECKIN_SCHEDULE_PATH: &str = "/Library/Application Support/kintsugi-agent/checkin-schedule.json";
@@ -326,9 +328,26 @@ impl Config {
 
     /// The extra security agent definitions the server wants looked for (read-only checks only) — see
     /// `security_agents::parse_definitions` and Kintsugi.WebApi/Controllers/SecurityAgentProvidersController.cs.
+    /// One of the four routes that install a missing security agent: `next`, `claim`, `installer`, `report`. See
+    /// `install_security_agent` and Kintsugi.WebApi's security agent install controller.
+    pub fn security_agent_install_url(&self, verb: &str) -> String {
+        format!("{}/api/security-agent-install/{verb}", self.api_base_url.trim_end_matches('/'))
+    }
+
     pub fn security_agent_providers_url(&self) -> String {
         format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
     }
+}
+
+/// The switch for installing a missing security agent (`security_install`). Off by default: an administrator creates
+/// the file, per Mac.
+pub fn security_install_flag_path() -> PathBuf {
+    PathBuf::from(SECURITY_INSTALL_FLAG_PATH)
+}
+
+/// Where the installer is downloaded to: a folder only root can use, made by `security_install`.
+pub fn security_install_dir() -> PathBuf {
+    PathBuf::from(SECURITY_INSTALL_DIR)
 }
 
 pub fn default_config_path() -> PathBuf {

@@ -2103,3 +2103,36 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   blank keeps the stored one) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
 
+
+## Installing a missing security agent
+
+`SecurityAgentInstallPlanner` (called by the security agent report handler once the report is saved) creates a
+`SecurityAgentInstallJob` when the policy's provider is expected for the host's platform and the host's row says `Missing`.
+The agent then runs `next -> claim -> installer -> report` (`/api/security-agent-install/...`, in nginx's exact-match
+regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `install_security_agent.rs`. Load-bearing:
+
+- **Nothing is on by default.** `SecurityAgentInstallPolicy.InstallsEnabled` is the kill switch and is checked again at
+  `claim`, so a job queued before it was thrown cannot start. There are no rings: `MaxInstallsPerHour` (counted at `claim`
+  by `LastStartedUtc`) is what limits a mistake. A platform with no pinned version gets no installs. Servers, maintenance
+  and `ExcludeTerms` hosts are skipped (`SecurityAgentInstallPlanner.WhyNot`, pure).
+- **Never over an existing install.** Stopped, degraded and unknown give a flagged `PrechecksFailed` record
+  (`sensor_stopped|sensor_degraded|sensor_unknown`) and nothing else. Those records do not block a later job; a flagged
+  failure does, until `clear-flag`.
+- **Installers come only from the provider** (`ISecurityAgentInstallProvider`; Falcon: Sensor Download API). `next` only
+  offers a job once the server holds a copy whose SHA-256 and size matched the API's, saved under
+  `agent-packages/security-installers/<sha>.<kind>` (same volume as agent packages). The background service
+  (`SecurityAgentInstallBackgroundService`, every minute) downloads each installer once; a mismatch deletes the file,
+  marks the installer rejected, logs an **error** (the alert) and the waiting jobs fail as `hash_mismatch`. The agent
+  hashes the file again itself.
+- **The customer ID and provisioning token exist only in the `claim` answer** (`ClaimInstallDto.ToString` hides them).
+  The CCID is fetched from the API each time, never stored. Error text from an agent is scrubbed with the real CCID, the
+  token and a CCID-shaped pattern; if the CCID cannot be fetched to scrub with, the text is dropped.
+- **Retries:** `install_failed|download_failed|installer_timeout` go back to the queue after 1 h, then 4 h; three attempts
+  in all, then `Failed` + flagged. Any other reason is flagged at once. An install claimed and never reported is failed
+  after 60 minutes.
+- **Verified means two things:** the agent's own report says `ok` with a device id (after the install), and
+  `DeviceExistsAsync` (Hosts API) finds that id within 30 minutes; otherwise `verification_timeout`, flagged.
+- **Not confirmed against the live API:** the Sensor Download endpoints, the filter and the field names
+  (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
+  (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
+  `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.

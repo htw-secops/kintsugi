@@ -25,7 +25,9 @@ mod remote_shell;
 mod running_apps;
 mod schedule;
 mod screen_capture;
+mod install_security_agent;
 mod security_agents;
+mod security_install;
 mod security_probe;
 mod self_removal;
 mod self_service;
@@ -154,13 +156,16 @@ enum Mode {
     /// `--diagnose-security-agents`: print what the security agent check finds on this Mac, read-only, and
     /// write no log file — see `security_agents::diagnose`.
     DiagnoseSecurityAgents,
+    /// `--diagnose-security-install`: print what installing a missing security agent would do on this Mac,
+    /// read-only, and send and write nothing — see `security_install::diagnose`.
+    DiagnoseSecurityInstall,
     /// `--preview-popups [--organisation NAME] [--logo FILE.png]`: show every window a user can be
     /// shown, with sample content, and change nothing — see `preview`.
     PreviewPopups(Vec<String>),
 }
 
 const USAGE: &str =
-    "usage: kintsugi-agent [--agent | --remote-shell | --version | --diagnose-security-agents | --preview-popups [--organisation NAME] [--logo FILE.png]]";
+    "usage: kintsugi-agent [--agent | --remote-shell | --version | --diagnose-security-agents | --diagnose-security-install | --preview-popups [--organisation NAME] [--logo FILE.png]]";
 
 /// Reads the command line (without the program name) strictly: exactly one known flag, or none.
 ///
@@ -182,6 +187,7 @@ fn parse_mode(args: &[String]) -> std::result::Result<Mode, String> {
             "--remote-shell" => Ok(Mode::RemoteShell),
             "--version" => Ok(Mode::Version),
             "--diagnose-security-agents" => Ok(Mode::DiagnoseSecurityAgents),
+            "--diagnose-security-install" => Ok(Mode::DiagnoseSecurityInstall),
             other => Err(format!("unrecognised argument: {other}")),
         },
         _ => Err(format!("expected at most one argument, got {}: {}", args.len(), args.join(" "))),
@@ -202,6 +208,10 @@ fn main() -> Result<()> {
         // fixtures; see "Security agent health" in CLAUDE.md).
         Ok(Mode::DiagnoseSecurityAgents) => {
             println!("{}", security_agents::diagnose());
+            return Ok(());
+        }
+        Ok(Mode::DiagnoseSecurityInstall) => {
+            println!("{}", security_install::diagnose());
             return Ok(());
         }
         Ok(mode) => mode,
@@ -460,6 +470,8 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
     // is nothing to send. At most one real check an hour, never fails the check-in — see `security_agents::run`.
     if agent_identity.is_some() && served.is_empty() && !queue::has_pending_request(&config::queue_dir()) {
         security_agents::run(&client, config, &serial_number);
+        // Off unless the switch file exists; does something only when Falcon is missing — see `security_install`.
+        security_install::run(&client, config, &serial_number);
     }
 
     log_collection::collect_and_upload_if_requested(&client, config, &serial_number);
@@ -1650,6 +1662,7 @@ mod tests {
     fn version_is_its_own_mode() {
         assert_eq!(parse(&["--version"]), Ok(Mode::Version));
         assert_eq!(parse(&["--diagnose-security-agents"]), Ok(Mode::DiagnoseSecurityAgents));
+        assert_eq!(parse(&["--diagnose-security-install"]), Ok(Mode::DiagnoseSecurityInstall));
     }
 
     #[test]

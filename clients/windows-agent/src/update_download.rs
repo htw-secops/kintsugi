@@ -89,7 +89,7 @@ fn blocked_reason(free_bytes: Option<u64>, battery: Option<(bool, u8)>) -> Optio
     None
 }
 
-fn free_bytes_on_system_drive() -> Option<u64> {
+pub(crate) fn free_bytes_on_system_drive() -> Option<u64> {
     let root = crate::win32::wide(&format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string())));
     let mut free: u64 = 0;
     // SAFETY: `root` is NUL-terminated and outlives the call; the two out-pointers we do not want are

@@ -22,6 +22,7 @@ import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
+import '../entities/security_agent_install.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
 import '../entities/patch_failure.dart';
@@ -651,4 +652,9 @@ abstract interface class PatchingPolicySettingsRepository {
 /// Known-exploited findings from CrowdStrike, for one device's page.
 abstract interface class KevFindingRepository {
   Future<HostKevFindings> forHost(String hostId);
+}
+
+/// The security agent install attempts for one device's page, as the admin API lists them.
+abstract interface class SecurityAgentInstallRepository {
+  Future<List<SecurityAgentInstall>> forHost(String hostId);
 }

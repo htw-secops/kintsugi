@@ -163,3 +163,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200
   entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The admin UI reads
   `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`) in `kev_findings_mapper.dart`.
+- **The security agent install exchange is mirrored by hand in all three agents.** `NextSecurityAgentInstallCommand`,
+  `ClaimSecurityAgentInstallCommand`, `GetSecurityAgentInstallerQuery`, `ReportSecurityAgentInstallCommand` and their
+  answers (`Kintsugi.Application/SecurityAgentInstall/SecurityAgentInstallCommands.cs`, `/api/security-agent-install/...`)
+  against `install_security_agent.rs`, which is **one file, byte-identical in the three agents** (`cmp` them). The
+  `serialNumber` key is camelCase, every other key snake_case. The reason words (`SecurityAgentInstallJob.AgentReasons`)
+  are a closed list on both sides: the server refuses a word it does not know, so a new reason needs the server first.
+  The admin UI reads `SecurityAgentInstallJobDto` (camelCase) in `security_install_mapper.dart`.

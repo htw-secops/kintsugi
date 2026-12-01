@@ -201,6 +201,12 @@ impl Config {
         format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// One of the four routes that install a missing security agent: `next`, `claim`, `installer`, `report`. See
+    /// `install_security_agent` and Kintsugi.WebApi's security agent install controller.
+    pub fn security_agent_install_url(&self, verb: &str) -> String {
+        format!("{}/api/security-agent-install/{verb}", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// The providers the server defines beyond the built-in ones: read-only checks only. See
     /// `security_agents::parse_definitions` and Kintsugi.WebApi/Controllers/SecurityAgentProvidersController.cs.
     pub fn security_agent_providers_url(&self) -> String {
@@ -374,6 +380,19 @@ pub fn restart_enforcement_flag_path() -> PathBuf {
 }
 
 
+/// Its presence lets this agent install a missing security agent when the server has a job for this PC
+/// (`service::Agent::install_missing_security_agent`). Off by default; an administrator creates it per device, in a
+/// directory only administrators and SYSTEM can write to, like [`restart_prompts_flag_path`].
+pub fn security_install_flag_path() -> PathBuf {
+    program_data_root().join("security-agent-install-enabled")
+}
+
+/// Written when an install said a restart is needed to finish; [`crate::os_update::reboot_pending`] counts it until the
+/// host has restarted. Service only.
+pub fn restart_after_install_marker_path() -> PathBuf {
+    program_data_root().join("restart-after-security-install")
+}
+
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")
 }
@@ -454,6 +473,8 @@ mod tests {
             baseline_cache_path(),
             health_state_path(),
             self_update_restart_marker_path(),
+            security_install_flag_path(),
+            restart_after_install_marker_path(),
         ] {
             assert!(path.starts_with(&root), "{} is not under {}", path.display(), root.display());
         }
