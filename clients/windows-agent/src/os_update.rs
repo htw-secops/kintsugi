@@ -483,6 +483,9 @@ pub fn install() -> Result<InstallOutcome> {
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it");
+    }
     let _running = InstallRunning::start();
     match install_and_repair() {
         Ok(outcome) => {
@@ -649,14 +652,13 @@ const SERVICE_DIED_CODES: [&str; 2] = ["0x800706be", "0x800706ba"];
 const DOWNLOAD_CACHE_CODES: [&str; 5] = ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"];
 
 /// Which repair a failed install's text calls for, if any. The install script prints codes upper case
-/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged store wins when
-/// another code appears too, since nothing else repairs it, and a dead service wins over the download cache.
+/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged component store is not here: it has its
+/// own ladder (`update_repair`), which `install_and_repair` tries first with exactly the same codes, so nothing carrying
+/// one ever reaches this function. A dead service wins over the download cache.
 fn repair_for(failure: &str) -> Option<&'static Repair> {
     let failure = failure.to_ascii_lowercase();
     let names = |codes: &[&str]| codes.iter().any(|code| failure.contains(code));
-    if names(&DAMAGED_STORE_CODES) {
-        Some(&RESTORE_HEALTH)
-    } else if names(&SERVICE_DIED_CODES) {
+    if names(&SERVICE_DIED_CODES) {
         Some(&RESTART_SERVICES)
     } else if names(&DOWNLOAD_CACHE_CODES) {
         Some(&CLEAR_DOWNLOAD_CACHE)
@@ -1037,8 +1039,8 @@ mod tests {
         assert!(script.contains("Write-Output 'nothing to install'\n    exit 0"));
     }
 
-    /// What a batch of three with one failure prints must still reach `repair_for` and name its
-    /// cause, since that text is what the server's Failed Updates screen shows.
+    /// What a batch of three with one failure prints must still name its cause, since that text is what the server's Failed
+    /// Updates screen shows. The ladder takes it (a damaged-store code), so `repair_for` has nothing to say about it.
     #[test]
     fn the_failed_update_in_a_mixed_batch_is_named_with_its_hresult() {
         let output = "skipped feature upgrade: Windows 11, version 26H2\r\n\
@@ -1046,26 +1048,30 @@ mod tests {
             install result code 4, 0x800F081F: 2026-11 .NET Update (KB5130001)\r\n\
             install result code 2, 0x00000000: Security Intelligence Update (KB2267602)\r\n\
             failed 1 of 3 update(s)";
-        assert_eq!(repair_for(output), Some(&RESTORE_HEALTH));
+        assert_eq!(crate::update_repair::store_failure(output).unwrap().hresult, "0x800F081F");
+        assert_eq!(repair_for(output), None);
         assert!(output.contains("0x800F081F: 2026-11 .NET Update (KB5130001)"));
     }
 
     /// The two production failures this repair was written for, as the service reports them.
     #[test]
-    fn a_damaged_store_is_repaired_with_dism_and_a_dead_service_by_restarting_it() {
+    fn a_damaged_store_goes_to_the_ladder_and_a_dead_service_is_repaired_by_restarting_it() {
         let failure = |code: &str| {
             format!("the Windows Update install exited with exit code: 1: install result code 4, {code}: 2026-11 Security Update (KB5132061)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4")
         };
 
-        assert_eq!(repair_for(&failure("0x800F081F")), Some(&RESTORE_HEALTH));
         assert_eq!(repair_for(&failure("0x800706BE")), Some(&RESTART_SERVICES));
+        // `install_and_repair` asks the ladder first, so these never reach `repair_for`: every damaged-store code is the
+        // ladder's, and none is also a repair here (the RESTORE_HEALTH arm that once was could not be reached).
         for code in DAMAGED_STORE_CODES {
-            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTORE_HEALTH), "{code}");
+            assert!(crate::update_repair::store_failure(&failure(&code.to_ascii_uppercase())).is_some(), "{code}");
+            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), None, "{code}");
         }
         for code in SERVICE_DIED_CODES {
             assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTART_SERVICES), "{code}");
         }
-        assert_eq!(repair_for(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))), Some(&RESTORE_HEALTH));
+        // A damaged store beside a dead service: the ladder takes it before `repair_for` is asked.
+        assert!(crate::update_repair::store_failure(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))).is_some());
     }
 
     /// A fleet PC's failure on 29 Nov 2026, as the service reported it.
@@ -1077,7 +1083,7 @@ mod tests {
         for code in DOWNLOAD_CACHE_CODES {
             assert_eq!(repair_for(&format!("download result code 4, {}: Update", code.to_ascii_uppercase())), Some(&CLEAR_DOWNLOAD_CACHE), "{code}");
         }
-        assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800F081F: B")), Some(&RESTORE_HEALTH));
+        assert!(crate::update_repair::store_failure(&format!("{failure}\ninstall result code 4, 0x800F081F: B")).is_some(), "the ladder takes it first");
         assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800706BE: B")), Some(&RESTART_SERVICES));
     }
 

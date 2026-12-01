@@ -81,7 +81,7 @@ pub struct UpdateDownload {
 /// What stops a download before it starts. `None` for "could not read it": a reading that fails must
 /// not stop updates for ever, the same direction as the other checks in `presence`. Metered is the
 /// script's own check, as it is read through Windows' network cost API.
-fn blocked_reason(free_bytes: Option<u64>, battery: Option<(bool, u8)>) -> Option<Blocked> {
+pub(crate) fn blocked_reason(free_bytes: Option<u64>, battery: Option<(bool, u8)>) -> Option<Blocked> {
     if free_bytes.is_some_and(|free| free < MIN_FREE_BYTES) {
         return Some(Blocked::LowDisk);
     }
@@ -92,7 +92,7 @@ fn blocked_reason(free_bytes: Option<u64>, battery: Option<(bool, u8)>) -> Optio
     None
 }
 
-fn free_bytes_on_system_drive() -> Option<u64> {
+pub(crate) fn free_bytes_on_system_drive() -> Option<u64> {
     let root = crate::win32::wide(&format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string())));
     let mut free: u64 = 0;
     // SAFETY: `root` is NUL-terminated and outlives the call; the two out-pointers we do not want are
@@ -102,7 +102,7 @@ fn free_bytes_on_system_drive() -> Option<u64> {
 }
 
 /// `(on battery, percent)`; `None` when Windows does not say (255 is "unknown" for both fields).
-fn battery() -> Option<(bool, u8)> {
+pub(crate) fn battery() -> Option<(bool, u8)> {
     // SAFETY: an all-zero SYSTEM_POWER_STATUS is a valid value, and the call fills it in.
     let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     if unsafe { GetSystemPowerStatus(&mut status) } == 0 || status.ACLineStatus == 255 || status.BatteryLifePercent == 255 {

@@ -123,13 +123,18 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    /// This PC. `None` when the build cannot be read: better to give up than to pick a package for the wrong Windows.
-    fn this_pc() -> Option<Target> {
+    /// This PC. An error when the build cannot be read (better to give up than to pick a package for the wrong Windows) and
+    /// on Windows Server, whose build numbers are shared with a client release and whose package is a different product.
+    fn this_pc() -> Result<Target> {
         use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
         let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ | KEY_WOW64_64KEY)
-            .ok()?;
-        let build: String = key.get_value("CurrentBuildNumber").ok()?;
+            .context("could not read this PC's Windows build")?;
+        let installation_type: String = key.get_value("InstallationType").unwrap_or_default();
+        if is_server_installation(&installation_type) {
+            anyhow::bail!("this is Windows Server, and the catalog step only knows the client editions");
+        }
+        let build: String = key.get_value("CurrentBuildNumber").context("could not read this PC's Windows build")?;
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64-based"
         } else if cfg!(target_arch = "x86") {
@@ -137,8 +142,13 @@ impl Target {
         } else {
             "x64-based"
         };
-        Some(Target { build: build.trim().parse().ok()?, arch })
+        Ok(Target { build: build.trim().parse().context("could not read this PC's Windows build")?, arch })
     }
+}
+
+/// `InstallationType` is "Client", "Server" or "Server Core".
+fn is_server_installation(installation_type: &str) -> bool {
+    installation_type.trim().to_ascii_lowercase().starts_with("server")
 }
 
 /// The feature release a Windows build is, as the catalog writes it in a title ("24H2", lower case here). Builds that
@@ -241,6 +251,9 @@ pub(crate) trait Steps {
     /// When the ladder last ended in `NEEDS_REPAIR` for this same update and code, if that was less than
     /// [`GIVE_UP_FOR_SECS`] ago, in words ("2 hours ago").
     fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String>;
+    /// Why repair work (a second install, DISM, a download of up to 4 GiB) must wait on this host right now: a low battery,
+    /// a metered connection or too little free disk. `None` when nothing stands in the way, or it could not be read.
+    fn blocked(&mut self) -> Option<String>;
     /// The ladder ended in `NEEDS_REPAIR` for this update and code: remember it.
     fn gave_up(&mut self, failure: &StoreFailure);
     /// An install went through: forget any earlier give-up.
@@ -258,6 +271,14 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
             "{NEEDS_REPAIR}: {label} still fails. The repair steps were not run again: they ended the same way {when}, and run again only after {} days or for another update. This host needs an in-place repair install of Windows",
             GIVE_UP_FOR_SECS / 86_400
         );
+        logging::warn(&message);
+        return Err(first.context(message));
+    }
+
+    // Not NEEDS_REPAIR and not remembered: that would send a laptop on battery to an in-place repair install, and keep it
+    // off the repair steps for three days over something an hour on the charger fixes.
+    if let Some(why) = steps.blocked() {
+        let message = format!("the component store repair of {label} was not started: {why}. It is tried again at the next install");
         logging::warn(&message);
         return Err(first.context(message));
     }
@@ -337,7 +358,7 @@ impl Steps for RealSteps {
 
     fn msu(&mut self, failure: &StoreFailure) -> Result<bool> {
         let kb = failure.kb.as_deref().context("no KB number")?;
-        let target = Target::this_pc().context("could not read this PC's Windows build")?;
+        let target = Target::this_pc()?;
         let dir = config::update_repair_dir();
         // Whatever an earlier attempt left; never reused, so a file here was not checked by this run.
         let _ = std::fs::remove_dir_all(&dir);
@@ -349,6 +370,10 @@ impl Steps for RealSteps {
 
     fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String> {
         GaveUp::load().filter(|saved| saved.matches(failure)).and_then(|saved| saved.ago(now_epoch()))
+    }
+
+    fn blocked(&mut self) -> Option<String> {
+        repair_blocked()
     }
 
     fn gave_up(&mut self, failure: &StoreFailure) {
@@ -403,6 +428,55 @@ pub(crate) fn clear_gave_up() {
 
 fn now_epoch() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A line of PowerShell output is the answer when it contains `word`.
+fn printed(stdout: &str, word: &str) -> bool {
+    stdout.contains(word)
+}
+
+/// Words for [`repair_blocked`], as they appear in the failure text on the Failed Updates screen.
+fn blocked_words(reason: crate::update_download::Blocked) -> &'static str {
+    use crate::update_download::Blocked;
+    match reason {
+        Blocked::LowDisk => "there is too little free space on the system drive",
+        Blocked::LowBattery => "the PC is on a low battery",
+        Blocked::Metered => "the connection is metered",
+    }
+}
+
+/// `Fixed` and `Variable` are the two costed kinds, as in `update_download`. A failure to read it (no connection profile, no
+/// WinRT) leaves it unblocked, the same direction as every other check there.
+const METERED_SCRIPT: &str = r#"
+try {
+    $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
+    $connection = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+    if ($null -ne $connection) {
+        $cost = "$($connection.GetConnectionCost().NetworkCostType)"
+        if ($cost -eq 'Fixed' -or $cost -eq 'Variable') { 'metered' }
+    }
+} catch { }
+"#;
+
+/// The same free space, battery and metered rules the pre-download uses, because the repair downloads from Windows Update
+/// and Microsoft too, as SYSTEM, with nobody asked.
+fn repair_blocked() -> Option<String> {
+    use crate::update_download as download;
+    let reason = download::blocked_reason(download::free_bytes_on_system_drive(), download::battery()).or_else(|| {
+        let script = format!("{}{METERED_SCRIPT}", os_update::UTF8_OUTPUT);
+        let answered = os_update::run_powershell_within(&script, PAGE_TIMEOUT).map(|output| printed(&String::from_utf8_lossy(&output.stdout), "metered"));
+        answered.unwrap_or(false).then_some(download::Blocked::Metered)
+    })?;
+    Some(blocked_words(reason).to_string())
+}
+
+/// Whether a `wusa.exe` is running. A timeout kills the PowerShell that started one but not the wusa itself (it is started
+/// with `Start-Process`, like DISM, so it finishes what it began: stopping a servicing operation half way is the worse
+/// outcome), so the next install must not start while it works. A reading that fails counts as not running, as before.
+pub(crate) fn package_install_running() -> bool {
+    os_update::run_powershell_within("if (Get-Process -Name wusa -ErrorAction SilentlyContinue) { 'yes' }", PAGE_TIMEOUT)
+        .map(|output| printed(&String::from_utf8_lossy(&output.stdout), "yes"))
+        .unwrap_or(false)
 }
 
 /// No redirects: a catalog or download address that redirects is not one this module trusts, and `trusted_url` only
@@ -745,6 +819,51 @@ mod tests {
         assert!(parse_download(&page(MAX_CATALOG_FILES + 1)).is_none());
     }
 
+    /// DISM, a second install and a download of up to 4 GiB are not started on a low battery, a metered line or a full
+    /// disk. Nothing is tried, nothing is remembered as given up (so it is not NEEDS_REPAIR and no in-place repair install is
+    /// scheduled on it), and the next install tries again.
+    #[test]
+    fn a_blocked_host_is_left_alone_and_is_not_marked_as_needing_repair() {
+        let mut steps = Scripted::new(vec![true], true, Some(false));
+        steps.blocked = Some("the PC is on a low battery".to_string());
+
+        let err = ladder(&mut steps).unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.contains("not started: the PC is on a low battery"), "{text}");
+        assert!(!text.contains(NEEDS_REPAIR), "{text}");
+        assert!(text.contains("install result code 4, 0x800F081F"), "the original failure is still in it");
+        assert!(steps.calls.is_empty(), "nothing ran: {:?}", steps.calls);
+        assert!(!steps.remembered);
+    }
+
+    #[test]
+    fn each_reason_a_repair_waits_is_said_in_words() {
+        use crate::update_download::Blocked;
+        assert!(blocked_words(Blocked::LowDisk).contains("free"));
+        assert!(blocked_words(Blocked::LowBattery).contains("battery"));
+        assert!(blocked_words(Blocked::Metered).contains("metered"));
+    }
+
+    #[test]
+    fn the_metered_and_wusa_answers_are_read_from_what_powershell_printed() {
+        assert!(printed("metered\r\n", "metered"));
+        assert!(!printed("", "metered"));
+        assert!(!printed("Unrestricted", "metered"));
+        assert!(printed("yes", "yes") && !printed("no", "yes"));
+    }
+
+    /// The catalog step knows client Windows only: on a server the same build number belongs to another product (Server 2025
+    /// is build 26100, the same as Windows 11 24H2), and `pick_update` would take the client package.
+    #[test]
+    fn windows_server_is_not_a_target() {
+        assert!(is_server_installation("Server"));
+        assert!(is_server_installation("Server Core"));
+        assert!(is_server_installation(" server "));
+        assert!(!is_server_installation("Client"));
+        assert!(!is_server_installation(""));
+    }
+
     /// The whole of step 3 has to fit inside what the tray and the self-update helper wait for.
     #[test]
     fn the_ladder_fits_inside_what_callers_wait() {
@@ -761,11 +880,13 @@ mod tests {
         gave_up_ago: Option<String>,
         remembered: bool,
         forgot: bool,
+        /// What `blocked` answers: why repair work must wait, if it must.
+        blocked: Option<String>,
     }
 
     impl Scripted {
         fn new(installs: Vec<bool>, dism_ok: bool, msu: Option<bool>) -> Scripted {
-            Scripted { installs, dism_ok, msu, calls: vec![], gave_up_ago: None, remembered: false, forgot: false }
+            Scripted { installs, dism_ok, msu, calls: vec![], gave_up_ago: None, remembered: false, forgot: false, blocked: None }
         }
     }
 
@@ -784,6 +905,9 @@ mod tests {
         }
         fn recently_gave_up(&mut self, _: &StoreFailure) -> Option<String> {
             self.gave_up_ago.clone()
+        }
+        fn blocked(&mut self) -> Option<String> {
+            self.blocked.clone()
         }
         fn gave_up(&mut self, _: &StoreFailure) {
             self.remembered = true;
