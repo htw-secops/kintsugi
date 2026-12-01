@@ -11,11 +11,13 @@ import 'package:kintsugi_web/core/router/app_router.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/core/theme/theme_cubit.dart';
 import 'package:kintsugi_web/domain/entities/host.dart';
+import 'package:kintsugi_web/domain/entities/whats_new.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/application_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/host_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/server_info_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/upgrade_path_usecases.dart';
+import 'package:kintsugi_web/domain/usecases/whats_new_usecases.dart';
 import 'package:kintsugi_web/presentation/session/session_bloc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -61,6 +63,12 @@ class _FakeHostRepository implements HostRepository {
   Future<void> endMaintenance(String id) async {}
 }
 
+/// Nothing listed, so no What's new popup covers the panel this test taps.
+class _NothingNew implements WhatsNewRepository {
+  @override
+  Future<List<WhatsNewUpdate>> updates() async => const [];
+}
+
 class _NeverFullScreen implements FullScreenController {
   @override
   bool get isFullScreen => false;
@@ -88,7 +96,7 @@ void main() {
   late DiagnosticsLog log;
   late FakeApplicationRepository applications;
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
     log = DiagnosticsLog();
     applications = FakeApplicationRepository(overview());
@@ -107,7 +115,9 @@ void main() {
       ..registerSingleton(StartUpgradePathScan(upgradePaths))
       ..registerSingleton(GetUpgradePathScanStatus(upgradePaths))
       ..registerSingleton(StartUpdateCheck(upgradePaths))
-      ..registerSingleton(GetUpdateCheckStatus(upgradePaths));
+      ..registerSingleton(GetUpdateCheckStatus(upgradePaths))
+      ..registerSingleton(GetWhatsNew(_NothingNew()))
+      ..registerSingleton<SharedPreferences>(await SharedPreferences.getInstance());
   });
 
   tearDown(() => locator.reset());

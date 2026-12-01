@@ -1,0 +1,24 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Host page: Install software puts a Required or Self-service title on that one host."
+    },
+    {
+      "kind": "improved",
+      "text": "Device investigation on Windows runs the checks it used to leave to a person, such as a memory test and device updates, once the Windows agent that does them is rolled out."
+    },
+    {
+      "kind": "improved",
+      "text": "Windows patch compliance is judged by the build the PC is running: one waiting for a restart shows Reboot required, an unsupported build Unsupported OS, and one that cannot be judged says why."
+    },
+    {
+      "kind": "improved",
+      "text": "A Windows PC that needs a restart after installing updates shows Restart Needed."
+    },
+    {
+      "kind": "fixed",
+      "text": "Node.js on Windows: PCs on the Node.js 24 line stop failing, and prompting, over an update to 26. Kintsugi asks winget on each PC whether an update applies to it."
+    }
+  ]
+}

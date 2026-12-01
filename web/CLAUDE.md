@@ -380,6 +380,30 @@ middleware used to be. The OIDC provider is still configured at runtime from the
 (`DynamicOpenIdConnectOptionsConfigurator`), not at startup.
 
 
+## What's new
+
+**One JSON file per pull request in `assets/whats_new/`, read from the bundle, not the API.** Named
+`YYYY-MM-DD-<slug>.json` (the date it was written; lower case, digits and dashes), holding
+`{"changes": [{"kind": "new" | "improved" | "fixed", "text": "..."}]}`. The `pubspec.yaml` entry is
+the directory, and `WhatsNewRepositoryImpl` finds files through the asset manifest, so adding one
+edits nothing shared. There is no version in it: the server's is stamped at build time (root
+`CLAUDE.md`, Conventions), so an entry cannot know the number it ships under. The page groups by date.
+
+**Write what an administrator will notice, in the screens' own words**, one or two sentences per
+change, never which file changed: `new` for a page, a field or a button, `improved` for something that
+works or reads better, `fixed` for a bug. An agent change needs no entry (its notes are on the Clients
+screen), but one an administrator sees on a server screen can have one.
+
+**Seen is per browser, by entry id, not by date.** `WhatsNewCubit` keeps the ids under
+`flutter.kintsugi-whats-new-seen`. A PR written on Monday can merge after one written on Tuesday that a
+browser has already been shown, and a date cut-off would hide it. A browser with nothing stored is
+shown the latest day only, as the ATS shows a newcomer the current release. The popup is
+`WhatsNewPopup`, under the cubit `AppShell` provides; closing it however it closes, or opening the
+page, stores every id. The shell gets `GetWhatsNew` from the router, like `diagnostics`, so a test that
+pumps the shell alone gets no popup; one that pumps the real router registers a fake
+(`diagnostics_link_test.dart`). `test/data/whats_new_entries_test.dart` fails a misnamed or malformed
+file, which the app would otherwise skip or show as an empty page.
+
 ## The diagnostics panel: error and log output outlives the screen that produced it
 
 **A run's output is recorded into `core/diagnostics/diagnostics_log.dart` and drawn by the shell,
