@@ -114,8 +114,9 @@ public record HostDto(
             compliance?.Reason,
             host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
             host.TrayRunning,
-            host.WarrantyEndsUtc,
-            host.WarrantySource,
-            host.WarrantyCheckedUtc);
+            // Named: the security agent fields sit between the tray and the warranty ones and are set by the Hosts list.
+            WarrantyEndsUtc: host.WarrantyEndsUtc,
+            WarrantySource: host.WarrantySource,
+            WarrantyCheckedUtc: host.WarrantyCheckedUtc);
     }
 }
