@@ -55,6 +55,9 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       maintenanceUntilUtc: dateTimeFromJson(json['maintenanceUntilUtc']),
       maintenanceReason: json['maintenanceReason'] as String?,
       trayRunning: json['trayRunning'] as bool?,
+      securityAgents: json['securityAgents'] as String?,
+      securityAgentsReason: json['securityAgentsReason'] as String?,
+      securityAgentDeviceIdChanged: json['securityAgentDeviceIdChanged'] as bool? ?? false,
       diskEncryption: _text(json['diskEncryption'])?.toLowerCase(),
       asset: switch (json['asset']) {
         final Map<String, dynamic> asset => hostAssetFromJson(asset),

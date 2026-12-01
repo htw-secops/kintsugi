@@ -1,0 +1,12 @@
+Security agent diagnosis (read-only; customer ids are redacted)
+
+[crowdstrike_falcon]
+  tried: service CSFalconService: Running
+  tried: service CSAgent: Running
+  tried: path C:\Program Files\CrowdStrike: true
+  tried: path C:\Windows\System32\drivers\CrowdStrike: true
+  tried: registry SYSTEM\CurrentControlSet\Services\CSAgent: true
+  tried: device id from SYSTEM\CurrentControlSet\Services\CSAgent\Sim\AG: read
+  tried: version from C:\Program Files\CrowdStrike\CSFalconService.exe: read
+  saw: installed=Some(true) running=Some(true) degraded=None cloud_connected=None problem=None
+  would report: {"provider":"crowdstrike_falcon","status":"ok","status_reason":null,"version":"8.11.21510.0","device_id":"<this device's AID>","cloud_connected":null,"checked_at":"2026-12-01T01:56:07Z"}

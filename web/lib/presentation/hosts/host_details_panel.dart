@@ -10,6 +10,7 @@ import '../../core/widgets/buttons.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/host.dart';
+import '../../domain/entities/kev_findings.dart';
 import '../../domain/usecases/host_usecases.dart';
 import 'host_os_update.dart';
 import 'hosts_format.dart';
@@ -311,6 +312,8 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 ],
               ],
             ),
+            const SizedBox(height: 12),
+            _KevSection(hostId: host.id),
             const SizedBox(height: 12),
             _Section(
               title: 'Assigned person',
@@ -744,3 +747,108 @@ class _MaintenanceDialogState extends State<_MaintenanceDialog> {
     );
   }
 }
+
+/// The device's open known-exploited vulnerabilities as CrowdStrike reports them, the KB that fixes each, and whether
+/// Kintsugi and CrowdStrike disagree (FALCON_MISMATCH). A read-only look: it loads when the panel opens and changes
+/// nothing. Shows nothing when the app has no such source wired in, and says so quietly when the load fails.
+class _KevSection extends StatefulWidget {
+  const _KevSection({required this.hostId});
+
+  final String hostId;
+
+  @override
+  State<_KevSection> createState() => _KevSectionState();
+}
+
+class _KevSectionState extends State<_KevSection> {
+  Future<HostKevFindings>? _load;
+
+  @override
+  void initState() {
+    super.initState();
+    if (locator.isRegistered<GetHostKevFindings>()) {
+      _load = locator<GetHostKevFindings>()(widget.hostId);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final load = _load;
+    if (load == null) return const SizedBox.shrink();
+    final palette = Theme.of(context).extension<KintsugiPalette>()!;
+    return FutureBuilder<HostKevFindings>(
+      future: load,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const _Section(
+            title: 'Known-exploited vulnerabilities',
+            children: [HintText('Could not load the CrowdStrike findings for this device.')],
+          );
+        }
+        final data = snapshot.data;
+        if (data == null) {
+          return const _Section(title: 'Known-exploited vulnerabilities', children: [HintText('Loading…')]);
+        }
+        return _Section(
+          title: 'Known-exploited vulnerabilities',
+          badge: data.falconMismatch
+              ? const StatusChip('FALCON_MISMATCH', statusKey: 'patch-failed')
+              : (data.open.isEmpty ? null : StatusChip('${data.open.length} open', statusKey: 'update-available')),
+          children: [
+            if (data.open.isEmpty)
+              HintText(data.falconSynced
+                  ? 'CrowdStrike reports no open known-exploited vulnerabilities for this device.'
+                  : 'Nothing is known yet: CrowdStrike is not set up, or its last sync did not work (Settings > Vulnerabilities).'),
+            for (final finding in data.open)
+              _Fact(
+                label: finding.cve,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _kevHeadline(finding),
+                      style: TextStyle(color: finding.mismatch ? palette.red : null),
+                    ),
+                    if (finding.kb == null && finding.product != null) HintText(_kevHandling(finding)),
+                    if (finding.mismatch)
+                      HintText(
+                        'Kintsugi says this device is COMPLIANT, but CrowdStrike still has this open more than '
+                        '${data.graceHours} hours later. Either an update was missed or CrowdStrike has a stale record.',
+                      ),
+                    // The raw wording stays even when a version was read from it: the read can be wrong, and the reader should see what it came from.
+                    if (finding.kb == null && finding.remediation != null) HintText(finding.remediation!),
+                  ],
+                ),
+              ),
+            if (data.staleDuplicates.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: HintText(
+                  '${data.staleDuplicates.length} more on an old CrowdStrike record of this device (it was reinstalled). '
+                  'Not counted against it.',
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// One line for a finding: the fixing KB for an operating system finding, otherwise the product, the version found and
+/// the version that fixes it.
+String _kevHeadline(KevFinding finding) {
+  if (finding.kb != null) return 'Fixed by ${finding.kb}';
+  final product = finding.product;
+  if (product == null) return 'No Windows update named';
+  final found = finding.installedVersion == null ? '' : ' ${finding.installedVersion}';
+  final fix = finding.fixedVersion == null ? 'no fixed version named' : 'fixed in ${finding.fixedVersion}';
+  return '$product$found, $fix';
+}
+
+/// What Kintsugi does about it, so nobody wonders whether an application finding is being worked on.
+String _kevHandling(KevFinding finding) => switch (finding.handling) {
+      'browser' => 'Kintsugi updates this browser with its own updater and asks the person to relaunch it '
+          '(tabs are restored).',
+      _ => 'Reported only: Kintsugi takes no action on this application.',
+    };

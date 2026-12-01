@@ -21,6 +21,8 @@ use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::priority_updates;
+use crate::security_agents;
 use crate::update_download;
 use crate::update_state;
 use crate::upgrade;
@@ -457,6 +459,22 @@ impl Agent {
         update_download::run(report_to);
     }
 
+    /// Looks for the security agents and tells the server, at most once an hour. Needs an identity for the report;
+    /// without one there is nothing to send, so it is skipped. See `security_agents`.
+    pub fn report_security_agents(&self) {
+        if self.identity.is_some() {
+            security_agents::run(&self.client, &self.config, &self.serial_number);
+        }
+    }
+
+    /// Asks the server which browsers have a known-exploited vulnerability open here and starts their own updaters; at
+    /// most once an hour like the check. Needs an identity. See `browser_updates`.
+    pub fn update_browsers(&self) {
+        if self.identity.is_some() {
+            crate::browser_probe::run(&self.client, &self.config, &self.serial_number);
+        }
+    }
+
     /// The hourly check-in's silent pass: patches every pending application nobody has open, with
     /// nothing shown in any session, and leaves everything else for the tray's next due cycle and
     /// its prompt. Run by `run_loop` after each scheduled check-in — whether or not anybody is
@@ -838,6 +856,8 @@ impl RequestHandler for Agent {
     }
 
     fn install_os_updates(&mut self) -> Result<os_update::InstallOutcome> {
+        // Once for this install; fail open to the normal order. See `priority_updates`.
+        priority_updates::refresh(&self.client, &self.config);
         let outcome = match os_update::install() {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -1060,6 +1080,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     agent.tick_repair_install();
                     agent.predownload_windows_updates();
                 }
+                agent.report_security_agents();
+                agent.update_browsers();
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
             }
 
