@@ -132,6 +132,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<VantaSettingsRepository>(VantaSettingsRepositoryImpl(api))
     ..registerSingleton<DeviceInvestigationSettingsRepository>(DeviceInvestigationSettingsRepositoryImpl(api))
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
+    ..registerSingleton<AssetRegisterRepository>(AssetRegisterRepositoryImpl(api))
     ..registerSingleton<WarrantySettingsRepository>(WarrantySettingsRepositoryImpl(api))
     ..registerSingleton<VulnerabilityRepository>(VulnerabilityRepositoryImpl(api))
     ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api));
@@ -165,6 +166,7 @@ void _registerUseCases() {
   final vanta = locator<VantaSettingsRepository>();
   final deviceInvestigation = locator<DeviceInvestigationSettingsRepository>();
   final signatureSource = locator<OutlookSignatureSourceRepository>();
+  final assetRegister = locator<AssetRegisterRepository>();
   final warranty = locator<WarrantySettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
@@ -283,6 +285,9 @@ void _registerUseCases() {
     ..registerSingleton(SendDeviceInvestigationTestAlert(deviceInvestigation))
     ..registerSingleton(GetOutlookSignatureSource(signatureSource))
     ..registerSingleton(UpdateOutlookSignatureSource(signatureSource))
+    ..registerSingleton(GetAssetRegisterSettings(assetRegister))
+    ..registerSingleton(UpdateAssetRegisterSettings(assetRegister))
+    ..registerSingleton(PullAssetRegister(assetRegister))
     ..registerSingleton(GetWarrantySettings(warranty))
     ..registerSingleton(UpdateWarrantySettings(warranty))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))

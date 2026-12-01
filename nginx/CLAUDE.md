@@ -28,6 +28,13 @@ client certificate at all. The block is a plain `location /api` for that reason.
 means adding a location above it or the client answers it with `index.html` — a 200 containing
 markup, much harder to diagnose than a 404.
 
+**`/api/integration/` is closed except for exact locations** (IP-1011). An integration caller proves
+itself with a bearer ID token checked in the application, so its route gets an `=` location of its own:
+GET only, `Cookie` dropped so a browser session cannot ride along, both agent headers cleared. A
+case-insensitive regex after it answers every other path under the prefix with 404 rather than letting
+it fall through to `location /api`, so a new integration route is reachable only once someone adds its
+location on purpose.
+
 **Every `location` that proxies must set or clear `X-Agent-Cert-Cn` and `X-Agent-Cert-Verified`.**
 The application trusts both (`RequireAgentIdentityAttribute`), and `proxy_set_header` is the only
 thing that stops a client's own copy reaching it. The two certificate locations set them from the
