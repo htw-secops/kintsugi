@@ -148,9 +148,12 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
               RestartDepartmentRule(
                 department: rule.department,
                 treatment: rule.treatment,
-                deadlineDays: int.tryParse(rule.deadline.text),
-                advanceNoticeHours:
-                    int.tryParse(rule.notice.text) ?? RestartPolicySettings.defaultAdvanceNoticeHours,
+                // An Exempt rule hides these two fields, so a stale hidden value must not be sent: the server would
+                // reject it with an error no visible field can show.
+                deadlineDays: rule.treatment == RestartTreatment.exempt ? null : int.tryParse(rule.deadline.text),
+                advanceNoticeHours: rule.treatment == RestartTreatment.exempt
+                    ? RestartPolicySettings.defaultAdvanceNoticeHours
+                    : int.tryParse(rule.notice.text) ?? RestartPolicySettings.defaultAdvanceNoticeHours,
               ),
           ],
         )));

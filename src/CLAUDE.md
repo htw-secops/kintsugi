@@ -2134,4 +2134,5 @@ install or removal), `ClaimForcedPatchRunsCommandHandler` hands over nothing and
 `Shutdown`, `Forced`, by name) and what was used (snoozes, the busy extension, the call grace). It is stored as a
 `RestartReport` (`restart_reports`), one per host and `RequiredAtUtc`, so a retried report adds nothing (the answer is 204
 either way). History only: nothing reads it to decide anything, and no screen shows it yet. A removed host's reports go
-with it. The fields mirror the agent's `RestartReport` in `restart_policy.rs`, by hand.
+with it. The agent's `RestartReport` in `restart_policy.rs` is the same facts but not the same shape: times are epoch `i64`, the
+wire names are snake_case, `method` is an `Option`, and it carries no serial number. The mapping is by hand.
