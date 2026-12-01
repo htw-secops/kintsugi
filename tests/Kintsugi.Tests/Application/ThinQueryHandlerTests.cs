@@ -66,7 +66,7 @@ public class ThinQueryHandlerTests
         var installedPackageRepository = new Mock<IInstalledPackageRepository>();
 
         var result = await new GetHostsQueryHandler(
-                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), Mock.Of<IAssetRecordRepository>())
+                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None);
 
         Assert.Equal(2, result.Count);
@@ -95,7 +95,7 @@ public class ThinQueryHandlerTests
 
         var result = await new GetHostsQueryHandler(
                 repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object,
-                new Mock<IInstalledPackageRepository>().Object, agentPackages.Object, NoFailures(), NoHealthEvents(), NoBaselines(), Mock.Of<IAssetRecordRepository>())
+                new Mock<IInstalledPackageRepository>().Object, agentPackages.Object, NoFailures(), NoHealthEvents(), NoBaselines(), SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None);
 
         var old = result.Single(h => h.Hostname == "old");
@@ -131,7 +131,7 @@ public class ThinQueryHandlerTests
         var installedPackageRepository = new Mock<IInstalledPackageRepository>();
 
         var result = await new GetHostsQueryHandler(
-                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), Mock.Of<IAssetRecordRepository>())
+                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None);
 
         Assert.Equal(3, result.Single(h => h.Id == hostWithUpdates.Id).AppUpdatesAvailableCount);
@@ -173,7 +173,7 @@ public class ThinQueryHandlerTests
         var installedPackageRepository = new Mock<IInstalledPackageRepository>();
 
         var result = await new GetHostsQueryHandler(
-                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), Mock.Of<IAssetRecordRepository>())
+                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None);
 
         var dto = Assert.Single(result);
@@ -205,7 +205,7 @@ public class ThinQueryHandlerTests
         var installedPackageRepository = new Mock<IInstalledPackageRepository>();
 
         var result = await new GetHostsQueryHandler(
-                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), Mock.Of<IAssetRecordRepository>())
+                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None);
 
         Assert.Equal(1, result.Single(h => h.Id == hostBehind.Id).UnpatchedCveCount);
@@ -250,7 +250,7 @@ public class ThinQueryHandlerTests
             });
 
         var result = await new GetHostsQueryHandler(
-                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), Mock.Of<IAssetRecordRepository>())
+                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None);
 
         Assert.Equal(1, result.Single(h => h.Id == hostOsPending.Id).UnpatchedCveCount);
@@ -296,7 +296,7 @@ public class ThinQueryHandlerTests
             });
 
         var result = await new GetHostsQueryHandler(
-                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), Mock.Of<IAssetRecordRepository>())
+                repository.Object, upgradePathRepository.Object, vulnerabilityRepository.Object, installedPackageRepository.Object, new Mock<IAgentPackageRepository>().Object, NoFailures(), NoHealthEvents(), NoBaselines(), SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None);
 
         Assert.Equal(0, result.Single(h => h.Id == hostWithUnrelatedUpdatePending.Id).UnpatchedCveCount);

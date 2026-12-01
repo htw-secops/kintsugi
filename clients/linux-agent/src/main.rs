@@ -18,6 +18,10 @@ mod pty;
 mod queue;
 mod retry_state;
 mod backend;
+mod browser_probe;
+mod browser_prompt;
+#[allow(dead_code)] // the Windows-only parts of the shared core (UPDATER_ARGS, ...) are unused here
+mod browser_updates;
 mod remote_control;
 mod remote_ipc;
 mod remote_protocol;
@@ -28,6 +32,8 @@ mod schedule;
 mod screen_capture;
 mod self_removal;
 mod self_service;
+mod security_agents;
+mod security_probe;
 mod self_update;
 mod status;
 mod system_info;
@@ -190,6 +196,21 @@ fn main() -> Result<()> {
     std::panic::set_hook(Box::new(|info| logging::error(&format!("panic: {info}"))));
 
     let args: Vec<String> = std::env::args().collect();
+
+    // What the security agent check finds on this host, read-only, for capturing test fixtures. See `security_agents`.
+    if args.iter().any(|arg| arg == "--diagnose-security-agents") {
+        // No log file on purpose: nothing here may write to the host being looked at.
+        println!("{}", security_agents::diagnose());
+        return Ok(());
+    }
+
+    // What the browser update check finds on this host and what it would do, read-only. An optional fixed version
+    // (`--diagnose-browsers 999.0.0.0`) shows the decision for it. No log file on purpose. See `browser_updates`.
+    if let Some(at) = args.iter().position(|arg| arg == "--diagnose-browsers") {
+        let fixed = args.get(at + 1).map(String::as_str).filter(|arg| !arg.starts_with("--"));
+        println!("{}", browser_probe::diagnose(fixed));
+        return Ok(());
+    }
 
     if args.iter().any(|arg| arg == "--agent") {
         return run_ui_agent();
@@ -537,6 +558,19 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // read-only (journalctl only), time-boxed, and never fails the check-in.
     log_collection::collect_and_upload_if_requested(&client, config, &serial_number);
 
+    // Which security agents (CrowdStrike Falcon, ...) this host has, at most once an hour. Root half only, and
+    // only with an identity: the report is authenticated. Best-effort: never fails the check-in.
+    if agent_identity.is_some() {
+        security_agents::run(&client, config, &serial_number);
+    }
+
+    // Chrome and Edge builds with an open known-exploited vulnerability: update the package, and ask for a relaunch when
+    // the update is on disk but the old browser is still running. Root half only, with an identity, best-effort: never
+    // fails the check-in. See `browser_updates`.
+    if agent_identity.is_some() {
+        browser_probe::run(&client, config, &serial_number);
+    }
+
     patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref());
 
     // The software-title pass: Required and Prohibited titles acted on silently, and the
@@ -850,6 +884,10 @@ impl RequestHandler for ServiceHandler<'_> {
     /// invocation, exactly as `run_daemon` does — see `check_in`'s own requirement. Builds its own
     /// client rather than reusing `self.client`, because a check-in may *enroll* (the identity this
     /// handler was given could be one the server has since refused) and the client has to follow.
+    fn browser_prompt(&mut self, body: &str) -> Result<String> {
+        Ok(browser_probe::answer(body))
+    }
+
     fn check_in(&mut self) -> Result<String> {
         check_in(self.config, CheckInTrigger::Requested)?;
         Ok(format!("checked in as {} (agent {})", self.serial_number, env!("CARGO_PKG_VERSION")))
@@ -985,6 +1023,9 @@ fn run_ui_agent() -> Result<()> {
     // leaves the host reporting as unreachable rather than offering a session that would show a
     // black screen.
     std::thread::spawn(remote_session::run);
+
+    // The browser relaunch notice's two threads: they poll the root service while `browser-relaunch-enabled` exists.
+    browser_prompt::spawn_ui();
 
     // The wait for a first policy happens on the scheduler's thread, not here, so the icon appears
     // immediately — see `wait_for_policy` for what used to happen instead.

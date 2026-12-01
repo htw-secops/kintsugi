@@ -225,6 +225,9 @@ class HostSummary extends Equatable {
     this.maintenanceUntilUtc,
     this.maintenanceReason,
     this.trayRunning,
+    this.securityAgents,
+    this.securityAgentsReason,
+    this.securityAgentDeviceIdChanged = false,
     this.diskEncryption,
     this.asset,
     this.warrantyEndsUtc,
@@ -303,6 +306,18 @@ class HostSummary extends Equatable {
   /// then makes the host Pending with the reason. Null is unknown: only the Windows agent reports it,
   /// from 0.38.0, and the server keeps the last answer while nobody is signed in.
   final bool? trayRunning;
+
+  /// The host's security agent coverage, mirroring `HostDto.SecurityAgents`: `OK`, `MISSING`, `STOPPED`,
+  /// `DEGRADED` or `UNKNOWN`, the worst of the providers the server expects on this platform. Null when none is
+  /// expected. A provider that has not reported (an older agent) is `UNKNOWN`, never `MISSING`.
+  final String? securityAgents;
+
+  /// Which provider caused [securityAgents] and why, in a sentence.
+  final String? securityAgentsReason;
+
+  /// A security agent has reported more than one device id for this host, so the vendor's tool probably holds an
+  /// old duplicate record to clean up.
+  final bool securityAgentDeviceIdChanged;
 
   /// The system volume's encryption as the agent last reported it, mirroring `HostDto.DiskEncryption`:
   /// `on`, `off`, `suspended` (encrypted, protection suspended) or `unknown` (the check could not tell).
@@ -384,6 +399,9 @@ class HostSummary extends Equatable {
         maintenanceUntilUtc,
         maintenanceReason,
         trayRunning,
+        securityAgents,
+        securityAgentsReason,
+        securityAgentDeviceIdChanged,
         diskEncryption,
         asset,
         warrantyEndsUtc,

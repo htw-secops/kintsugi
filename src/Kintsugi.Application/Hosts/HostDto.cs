@@ -45,7 +45,10 @@ public record HostDto(
     HostAssetDto? Asset = null,
     DateTimeOffset? WarrantyEndsUtc = null,
     string? WarrantySource = null,
-    DateTimeOffset? WarrantyCheckedUtc = null)
+    DateTimeOffset? WarrantyCheckedUtc = null,
+    string? SecurityAgents = null,
+    string? SecurityAgentsReason = null,
+    bool SecurityAgentDeviceIdChanged = false)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
