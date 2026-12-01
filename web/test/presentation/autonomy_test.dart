@@ -117,6 +117,8 @@ Map<String, dynamic> _json({int connected = 14, bool history = false, String per
             'status': 'Unstable',
             'why': '4 unexpected shutdowns in the last 7 days, 17 in 30 days. 10 fatal hardware errors in 30 days',
             'lastEventUtc': '2026-11-06T04:04:00Z',
+            // In the past, so the advice the screen draws for it does not change as the clock moves.
+            'warrantyEndsUtc': '2025-01-02T12:00:00Z',
           },
           {
             'hostId': 'hh2',
@@ -318,6 +320,11 @@ void main() {
       expect(data.deviceHealth.items.first.hostname, 'laptop-ceo');
       expect(data.deviceHealth.items.first.isUnstable, isTrue);
       expect(data.deviceHealth.items.last.isUnstable, isFalse);
+    });
+
+    test('reads a device\'s warranty end date, and none when the server sends none', () {
+      expect(data.deviceHealth.items.first.warrantyEndsUtc!.toUtc(), DateTime.utc(2025, 1, 2, 12));
+      expect(data.deviceHealth.items.last.warrantyEndsUtc, isNull);
     });
 
     test('an older server with no device health reads as none', () {
@@ -576,10 +583,10 @@ void main() {
       expect(rings.every((r) => r.total == 0 || r.slices.isNotEmpty), isTrue);
     });
 
-    test('with no warranty date the advice says it is pending, and guesses nothing', () {
+    test('with no warranty date the advice says it is not known, and guesses nothing', () {
       final advice = warrantyAdvice(unstable, null, now);
       expect(advice.tone, WarrantyTone.unknown);
-      expect(advice.text, contains('pending'));
+      expect(advice.text, 'Warranty: not known (no vendor lookup has found this device yet)');
     });
 
     test('an unstable device in warranty is a claim, and urgent in the last 30 days', () {
@@ -740,10 +747,11 @@ void main() {
       expect(find.textContaining('10 fatal hardware errors'), findsOneWidget);
     });
 
-    testWidgets('each flagged device says what the warranty means for it, and that no date is known yet', (tester) async {
+    testWidgets('each flagged device says what its looked-up warranty means for it, or that none is known', (tester) async {
       await pump(tester);
 
-      expect(find.textContaining('Warranty: pending'), findsNWidgets(2));
+      expect(find.textContaining('Warranty ended 2025-01-02'), findsOneWidget, reason: 'laptop-ceo has a date');
+      expect(find.textContaining('Warranty: not known'), findsOneWidget, reason: 'design-win-02 has none');
       expect(find.byKey(const Key('ring-Patching')), findsOneWidget);
     });
 
