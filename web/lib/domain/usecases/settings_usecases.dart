@@ -299,12 +299,16 @@ class UpdateDeviceInvestigationSettings {
     required String? slackWebhookUrl,
     required String? consoleBaseUrl,
     required bool clearSlackWebhook,
+    required bool scheduleMemoryTest,
+    required bool installDeviceUpdates,
   }) =>
       _repository.update(
         enabled: enabled,
         slackWebhookUrl: slackWebhookUrl,
         consoleBaseUrl: consoleBaseUrl,
         clearSlackWebhook: clearSlackWebhook,
+        scheduleMemoryTest: scheduleMemoryTest,
+        installDeviceUpdates: installDeviceUpdates,
       );
 }
 

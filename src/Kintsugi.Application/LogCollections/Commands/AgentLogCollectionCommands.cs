@@ -48,7 +48,7 @@ public class CompleteLogCollectionCommandHandler : IRequestHandler<CompleteLogCo
         // Before the upload is unzipped: Sanitise can expand up to 64 MB, and a finished collection must not cost that.
         collection.EnsureCanComplete();
         var sanitised = LogPayload.Sanitise(request.Gzip, collection.PeriodDays, now);
-        collection.Complete(now, sanitised.Content, sanitised.Count, sanitised.TruncatedBefore);
+        collection.Complete(now, sanitised.Content, sanitised.Count, sanitised.TruncatedBefore, sanitised.HardwareJson);
         await _events.LogsCollectedAsync(host.Id, $"{sanitised.Count} entries, {Size(sanitised.Content.Length)}", now, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return sanitised.Count;

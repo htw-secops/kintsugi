@@ -39,6 +39,6 @@ public class ClaimLogCollectionRequestsCommandHandler : IRequestHandler<ClaimLog
 
         collection.MarkClaimed(now);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return [new LogCollectionRequestDto(collection.Id, collection.PeriodDays, collection.Detail.ToString())];
+        return [new LogCollectionRequestDto(collection.Id, collection.PeriodDays, collection.Detail.ToString(), collection.HardwareCheck, collection.ActionList)];
     }
 }
