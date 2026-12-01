@@ -191,6 +191,13 @@ struct RegisterHostRequest {
     restart_required: Option<bool>,
     #[serde(rename = "restartBecause", skip_serializing_if = "Option::is_none")]
     restart_because: Option<String>,
+    /// BitLocker's state on `%SystemDrive%`: `"on"`, `"off"`, `"suspended"` or `"unknown"` — mirrors
+    /// `CreateHostCommand.DiskEncryption`. Always sent by this build, unlike `trayRunning`: a check
+    /// that could not tell says `"unknown"`. It is `Option` only so the request can be built without
+    /// it, the way an older agent's arrives, which the server reads as "keep the last answer". See
+    /// `disk_encryption::state`.
+    #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
+    disk_encryption: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -337,9 +344,10 @@ impl Agent {
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
         let tray_running = crate::presence::console_tray_running();
         record_tray_state(tray_running);
+        let disk_encryption = crate::disk_encryption::state();
 
         logging::info(&format!(
-            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} tray_running={tray_running:?}",
+            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} tray_running={tray_running:?} disk_encryption={disk_encryption}",
             self.serial_number
         ));
 
@@ -359,6 +367,7 @@ impl Agent {
             tray_running,
             restart_required: restart.required,
             restart_because: restart.because,
+            disk_encryption: Some(disk_encryption.to_string()),
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
@@ -1117,6 +1126,7 @@ mod tests {
             tray_running,
             restart_required: None,
             restart_because: None,
+            disk_encryption: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1145,6 +1155,7 @@ mod tests {
             tray_running: None,
             restart_required,
             restart_because: restart_because.map(str::to_string),
+            disk_encryption: None,
         };
 
         let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
@@ -1157,6 +1168,34 @@ mod tests {
 
         let unknown = serde_json::to_value(request(None, None)).unwrap();
         assert!(unknown.get("restartRequired").is_none());
+    }
+
+    /// `diskEncryption` goes out under the server's name, and is left off only by a request built
+    /// without it (an older agent), which the server reads as "keep the last answer".
+    #[test]
+    fn the_disk_encryption_state_is_sent_under_the_servers_field_name() {
+        let request = |disk_encryption: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: disk_encryption.map(str::to_string),
+        };
+        let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
+
+        assert_eq!(json(Some("suspended"))["diskEncryption"], serde_json::json!("suspended"));
+        assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
+        assert!(json(None).get("diskEncryption").is_none());
     }
 
     #[test]

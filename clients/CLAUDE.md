@@ -927,3 +927,30 @@ configuration files still present. Those are not installed software.
 package list travels in the same request as the application inventory, so a report rejected for
 being one package over the line would take that host's applications down with it. The agent
 truncates and warns instead. Raise the server's figure before raising this one, never after.
+
+## Disk encryption
+
+**All three agents say on every check-in whether the system volume is encrypted, in one of four
+words.** Each agent's `disk_encryption::state` fills `RegisterHostRequest.diskEncryption`, which
+`CreateHostCommand.DiskEncryption` mirrors and `Host.RecordDiskEncryption` keeps:
+
+| | Reads | Can say |
+|---|---|---|
+| macOS | the first line of `fdesetup status`, in the root daemon | `on`, `off`, `unknown` |
+| Windows | BitLocker on `%SystemDrive%` through WMI's `Win32_EncryptableVolume`, in the service, killed after 60 s | `on`, `off`, `suspended`, `unknown` |
+| Linux | `findmnt` for the device under `/`, then `lsblk -s` for a `crypt` layer beneath it, in the root service | `on`, `off`, `unknown` |
+
+**`unknown` and absent are different answers, and this build never sends absent.** `unknown` is "the
+check ran and could not tell" — the command missing or failing, output it does not recognise, a
+root on ZFS or an overlay — and the server stores it. An absent field is an older agent, and the
+server keeps the last answer through it, as it does for `trayRunning`. So never fold a failed check
+into `off` (an unreadable machine would be counted unencrypted) or into absent (a machine nobody
+can read any more would go on showing its last `on`). For the same reason `state` returns a word,
+never an error: the answer rides on the check-in and must not fail or delay it.
+
+**Windows reads WMI's numbers, not `manage-bde -status`**, whose text is translated on a non-English
+Windows. `suspended` is Windows-only and means the volume holds encrypted data with protection off:
+protectors suspended (BIOS updates do this), part-way through encrypting or decrypting, or a clear
+key waiting to be activated. `off` is a fully decrypted volume and nothing else. **Linux says `off`
+only when lsblk's answer reached a `disk`** with no `crypt` on the way, so an empty or unrecognised
+answer is `unknown` rather than a confident "not encrypted".
