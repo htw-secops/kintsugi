@@ -20,5 +20,8 @@ public class WarrantySettingsConfiguration : IEntityTypeConfiguration<WarrantySe
         builder.Property(s => s.LastError).HasMaxLength(WarrantySettings.MaxTextLength);
         builder.Ignore(s => s.IsHpConfigured);
         builder.Ignore(s => s.IsSurfaceConfigured);
+        builder.Ignore(s => s.IsSnipeItConfigured);
+        builder.Property(s => s.SnipeItUrl).HasMaxLength(WarrantySettings.MaxUrlLength);
+        builder.Property(s => s.SnipeItToken).HasMaxLength(4000);
     }
 }

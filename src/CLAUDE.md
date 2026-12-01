@@ -1634,7 +1634,13 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
 - **Only a definite answer is recorded.** A failed call leaves `WarrantyCheckedUtc` alone so the host is asked again
   next run; "not found" records the check with no date; HP forgetting a serial it once dated keeps the date. Answers
   are re-asked after 30 days, since a care pack bought later extends a warranty.
-- Apple, Dell and Lenovo are not covered. Apple's route is the Apple Business Manager API, Dell's is TechDirect.
+- **Snipe-IT fills what no manufacturer dated, and never overrides one.** Its `warranty_expires` is
+  `purchase_date + warranty_months` (computed, not stored), read for every host each run by `SnipeItWarrantyClient`,
+  which pages the whole asset list and fails on a short read rather than returning a partial register. Until Intune
+  is ready, the Surfaces' dates reach Snipe from NinjaOne through gwtools' `scripts/backfill-snipe-warranty-from-ninja.py`
+  (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
+  Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
+  rewritten each run.
 
 ## A host that needs a restart
 

@@ -2556,6 +2556,14 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastRunUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("SnipeItToken")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("SnipeItUrl")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
                     b.Property<string>("SurfaceClientId")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");

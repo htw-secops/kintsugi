@@ -22,7 +22,7 @@ public class GetWarrantySettingsQueryHandler : IRequestHandler<GetWarrantySettin
         var withDate = (await _hosts.GetAllAsync(cancellationToken)).Count(h => h.WarrantyEndsUtc is not null);
 
         return s is null
-            ? new WarrantySettingsDto(false, null, false, null, null, false, false, false, false, null, null, null, null, withDate)
+            ? new WarrantySettingsDto(false, null, false, null, null, false, false, false, false, null, false, false, null, null, null, null, withDate)
             : new WarrantySettingsDto(
                 s.Enabled,
                 s.HpClientId,
@@ -33,6 +33,9 @@ public class GetWarrantySettingsQueryHandler : IRequestHandler<GetWarrantySettin
                 s.SurfaceSubscriptionKey is not null,
                 s.IsHpConfigured,
                 s.IsSurfaceConfigured,
+                s.SnipeItUrl,
+                s.SnipeItToken is not null,
+                s.IsSnipeItConfigured,
                 s.SurfaceEnrolledUtc,
                 s.LastRunUtc,
                 s.LastRunSummary,

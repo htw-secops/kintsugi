@@ -93,6 +93,10 @@ public static class DependencyInjection
         services.AddHttpClient<ISurfaceWarrantyClient, Kintsugi.Infrastructure.Warranties.SurfaceWarrantyClient>(
                 client => client.Timeout = TimeSpan.FromMinutes(2))
             .RedactLoggedHeaders(_ => true);
+        services.AddHttpClient<ISnipeItWarrantyClient, Kintsugi.Infrastructure.Warranties.SnipeItWarrantyClient>(
+                client => client.Timeout = TimeSpan.FromMinutes(2))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
         services.AddScoped<IVulnerabilitySettingsProvider, VulnerabilitySettingsProvider>();
         services.AddScoped<IVulnerabilityRepository, VulnerabilityRepository>();
         services.AddScoped<IInstalledPackageRepository, InstalledPackageRepository>();

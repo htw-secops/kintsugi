@@ -7,7 +7,8 @@ using Kintsugi.Domain.Entities;
 namespace Kintsugi.Application.Warranties.Commands.LookUpWarranties;
 
 /// <summary>
-/// One warranty run: match every host against Microsoft's Surface export, then ask HP about the hosts that are due.
+/// One warranty run: match every host against Microsoft's Surface export, ask HP about the hosts that are due, then
+/// fill whatever no manufacturer dated from Snipe-IT's asset register.
 /// Run by <c>WarrantyLookupBackgroundService</c>. Returns null when there was nothing to do (no settings, or the
 /// lookup switched off), otherwise what it also wrote to <see cref="WarrantySettings"/>.
 /// </summary>
@@ -32,12 +33,14 @@ public class LookUpWarrantiesCommandHandler : IRequestHandler<LookUpWarrantiesCo
     private readonly IHostRepository _hosts;
     private readonly IHpWarrantyClient _hp;
     private readonly ISurfaceWarrantyClient _surface;
+    private readonly ISnipeItWarrantyClient _snipeIt;
     private readonly IUnitOfWork _unitOfWork;
 
     public LookUpWarrantiesCommandHandler(
         IWarrantySettingsRepository settings, IHostRepository hosts, IHpWarrantyClient hp, ISurfaceWarrantyClient surface,
-        IUnitOfWork unitOfWork)
+        ISnipeItWarrantyClient snipeIt, IUnitOfWork unitOfWork)
     {
+        _snipeIt = snipeIt;
         _settings = settings;
         _hosts = hosts;
         _hp = hp;
@@ -145,6 +148,39 @@ public class LookUpWarrantiesCommandHandler : IRequestHandler<LookUpWarrantiesCo
             catch (ExternalServiceException ex)
             {
                 errors.Add($"HP: {ex.Message}");
+            }
+        }
+
+        if (settings.IsSnipeItConfigured)
+        {
+            try
+            {
+                var register = await _snipeIt.ListWarrantiesAsync(settings.SnipeItUrl!, settings.SnipeItToken!, cancellationToken);
+                var dated = 0;
+                foreach (var host in hosts)
+                {
+                    // A manufacturer's date, from this run or an earlier one, always wins over the register's.
+                    var vendorDated = answers.TryGetValue(host.Id, out var answer)
+                        ? answer.Source is not null
+                        : host.WarrantySource is WarrantySettings.SourceHp or WarrantySettings.SourceMicrosoft;
+                    if (vendorDated || !register.TryGetValue(Key(host.SerialNumber), out var ends))
+                    {
+                        continue;
+                    }
+
+                    dated++;
+                    // Rewriting an unchanged date would touch every such host every run, so only a change is kept.
+                    if (answers.ContainsKey(host.Id) || host.WarrantySource != WarrantySettings.SourceSnipeIt || host.WarrantyEndsUtc != ends)
+                    {
+                        answers[host.Id] = (WarrantySettings.SourceSnipeIt, ends);
+                    }
+                }
+
+                summary.Add($"Snipe-IT: {dated} hosts no manufacturer dated have a warranty there");
+            }
+            catch (ExternalServiceException ex)
+            {
+                errors.Add($"Snipe-IT: {ex.Message}");
             }
         }
 

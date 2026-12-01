@@ -46,6 +46,8 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     SurfaceClientId = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: true),
                     SurfaceClientSecret = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
                     SurfaceSubscriptionKey = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
+                    SnipeItUrl = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
+                    SnipeItToken = table.Column<string>(type: "character varying(4000)", maxLength: 4000, nullable: true),
                     SurfaceEnrolledUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
                     LastRunUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
                     LastRunSummary = table.Column<string>(type: "character varying(1000)", maxLength: 1000, nullable: true),

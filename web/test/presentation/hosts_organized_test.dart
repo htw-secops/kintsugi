@@ -482,7 +482,7 @@ void main() {
       for (final (hostname, expected) in [
         ('alpha', 'Ends 2099-03-15 (Microsoft)'),
         ('delta', 'Ended 2025-01-02 (HP)'),
-        ('bravo', 'Not found at HP or Microsoft (checked 2026-12-01)'),
+        ('bravo', 'No warranty found (checked 2026-12-01)'),
       ]) {
         await tester.tap(find.text(hostname));
         await tester.pumpAndSettle();

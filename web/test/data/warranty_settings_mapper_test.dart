@@ -14,6 +14,9 @@ void main() {
       'hasSurfaceSubscriptionKey': false,
       'isHpConfigured': true,
       'isSurfaceConfigured': false,
+      'snipeItUrl': 'https://snipe.example.com',
+      'hasSnipeItToken': true,
+      'isSnipeItConfigured': true,
       'surfaceEnrolledUtc': '2026-11-20T00:00:00+00:00',
       'lastRunUtc': '2026-12-01T03:00:00+00:00',
       'lastRunSummary': '12 found at HP, 3 not found.',
@@ -30,6 +33,9 @@ void main() {
     expect(settings.hasSurfaceSubscriptionKey, isFalse);
     expect(settings.isHpConfigured, isTrue);
     expect(settings.isSurfaceConfigured, isFalse);
+    expect(settings.snipeItUrl, 'https://snipe.example.com');
+    expect(settings.hasSnipeItToken, isTrue);
+    expect(settings.isSnipeItConfigured, isTrue);
     // dateTimeFromJson converts to local time for display; the instant is what must survive.
     expect(settings.surfaceEnrolledUtc!.toUtc(), DateTime.utc(2026, 11, 20));
     expect(settings.lastRunUtc!.toUtc(), DateTime.utc(2026, 12, 1, 3));
@@ -48,6 +54,8 @@ void main() {
     expect(settings.hasSurfaceSubscriptionKey, isFalse);
     expect(settings.isHpConfigured, isFalse);
     expect(settings.isSurfaceConfigured, isFalse);
+    expect(settings.snipeItUrl, isNull);
+    expect(settings.isSnipeItConfigured, isFalse);
     expect(settings.surfaceEnrolledUtc, isNull);
     expect(settings.lastRunUtc, isNull);
     expect(settings.lastError, isNull);

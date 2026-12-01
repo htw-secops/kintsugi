@@ -17,7 +17,9 @@ public record UpdateWarrantySettingsCommand(
     string? SurfaceTenantId,
     string? SurfaceClientId,
     string? SurfaceClientSecret,
-    string? SurfaceSubscriptionKey) : IRequest<WarrantySettingsDto>;
+    string? SurfaceSubscriptionKey,
+    string? SnipeItUrl = null,
+    string? SnipeItToken = null) : IRequest<WarrantySettingsDto>;
 
 public class UpdateWarrantySettingsCommandValidator : AbstractValidator<UpdateWarrantySettingsCommand>
 {
@@ -29,6 +31,12 @@ public class UpdateWarrantySettingsCommandValidator : AbstractValidator<UpdateWa
         RuleFor(c => c.HpClientSecret).MaximumLength(WarrantySettings.MaxSecretLength);
         RuleFor(c => c.SurfaceClientSecret).MaximumLength(WarrantySettings.MaxSecretLength);
         RuleFor(c => c.SurfaceSubscriptionKey).MaximumLength(WarrantySettings.MaxSecretLength);
+        RuleFor(c => c.SnipeItToken).MaximumLength(4000);
+        RuleFor(c => c.SnipeItUrl)
+            .MaximumLength(WarrantySettings.MaxUrlLength)
+            .Must(u => WarrantySettings.IsHttpsUrl(u!.Trim()))
+            .WithMessage("Enter the Snipe-IT address as an absolute https:// URL: the API token is sent to it.")
+            .When(c => !string.IsNullOrWhiteSpace(c.SnipeItUrl));
 
         // The tenant id goes into the token URL's path, so anything but a GUID or a domain name is refused here.
         RuleFor(c => c.SurfaceTenantId)
@@ -60,13 +68,15 @@ public class UpdateWarrantySettingsCommandHandler : IRequestHandler<UpdateWarran
         if (settings is null)
         {
             settings = WarrantySettings.Create(
-                r.Enabled, r.HpClientId, r.HpClientSecret, r.SurfaceTenantId, r.SurfaceClientId, r.SurfaceClientSecret, r.SurfaceSubscriptionKey);
+                r.Enabled, r.HpClientId, r.HpClientSecret, r.SurfaceTenantId, r.SurfaceClientId, r.SurfaceClientSecret, r.SurfaceSubscriptionKey,
+                r.SnipeItUrl, r.SnipeItToken);
             await _repository.AddAsync(settings, cancellationToken);
         }
         else
         {
             settings.Update(
-                r.Enabled, r.HpClientId, r.HpClientSecret, r.SurfaceTenantId, r.SurfaceClientId, r.SurfaceClientSecret, r.SurfaceSubscriptionKey);
+                r.Enabled, r.HpClientId, r.HpClientSecret, r.SurfaceTenantId, r.SurfaceClientId, r.SurfaceClientSecret, r.SurfaceSubscriptionKey,
+                r.SnipeItUrl, r.SnipeItToken);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);

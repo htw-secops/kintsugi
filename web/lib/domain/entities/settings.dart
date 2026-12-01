@@ -669,7 +669,8 @@ class OutlookSignatureSource extends Equatable {
 }
 
 /// Settings > Warranty: the HP and Microsoft Surface credentials the server looks warranty end dates up
-/// with, by serial number, and how the last lookup went. Mirrors `WarrantySettingsDto`.
+/// with, by serial number, the Snipe-IT register it falls back to, and how the last lookup went. Mirrors
+/// `WarrantySettingsDto`.
 ///
 /// No secret is ever carried: the `has…` flags say only whether one is stored, which is what lets the form
 /// offer "leave blank to keep it", as the Vanta screen does.
@@ -684,6 +685,9 @@ class WarrantySettings extends Equatable {
     required this.hasSurfaceSubscriptionKey,
     required this.isHpConfigured,
     required this.isSurfaceConfigured,
+    this.snipeItUrl,
+    this.hasSnipeItToken = false,
+    this.isSnipeItConfigured = false,
     this.surfaceEnrolledUtc,
     this.lastRunUtc,
     this.lastRunSummary,
@@ -702,6 +706,11 @@ class WarrantySettings extends Equatable {
   /// Whether that vendor has what a lookup needs. One that has not is skipped, not failed.
   final bool isHpConfigured;
   final bool isSurfaceConfigured;
+
+  /// Snipe-IT's address and whether a token is stored. The register dates any host no manufacturer did.
+  final String? snipeItUrl;
+  final bool hasSnipeItToken;
+  final bool isSnipeItConfigured;
 
   /// When this tenant was enrolled with Microsoft's Surface API; its first data can take 5 business days.
   final DateTime? surfaceEnrolledUtc;
@@ -723,6 +732,9 @@ class WarrantySettings extends Equatable {
         hasSurfaceSubscriptionKey,
         isHpConfigured,
         isSurfaceConfigured,
+        snipeItUrl,
+        hasSnipeItToken,
+        isSnipeItConfigured,
         surfaceEnrolledUtc,
         lastRunUtc,
         lastRunSummary,

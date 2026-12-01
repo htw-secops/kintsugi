@@ -28,7 +28,7 @@ String? hostRelativeAgo(DateTime? when, {DateTime? now}) {
 }
 
 /// The details panel's Warranty line: "Ends 2027-03-15 (HP)", "Ended 2025-01-02 (Microsoft)", or
-/// "Not found at HP or Microsoft (checked 2026-12-01)" when a lookup ran and no vendor knew the serial.
+/// "No warranty found (checked 2026-12-01)" when a lookup ran and no source had a date for the serial.
 /// Null when no lookup has run, so the row is left out, as a blank Model is.
 ///
 /// [now] is a parameter only so a test can pin the clock.
@@ -37,7 +37,7 @@ String? hostWarrantyText(HostSummary host, {DateTime? now}) {
   final ends = host.warrantyEndsUtc;
   if (ends == null) {
     final checked = host.warrantyCheckedUtc;
-    return checked == null ? null : 'Not found at HP or Microsoft (checked ${day.format(checked.toLocal())})';
+    return checked == null ? null : 'No warranty found (checked ${day.format(checked.toLocal())})';
   }
   final verb = ends.isBefore(now ?? DateTime.now()) ? 'Ended' : 'Ends';
   final source = host.warrantySource == null ? '' : ' (${host.warrantySource})';

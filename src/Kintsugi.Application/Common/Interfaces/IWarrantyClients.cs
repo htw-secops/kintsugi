@@ -37,6 +37,17 @@ public interface ISurfaceWarrantyClient
     Task<IReadOnlyDictionary<string, DateTimeOffset>?> ExportAsync(SurfaceCredentials credentials, CancellationToken cancellationToken);
 }
 
+/// <summary>Snipe-IT's asset list (<c>/api/v1/hardware</c>), implemented by <c>SnipeItWarrantyClient</c>.</summary>
+public interface ISnipeItWarrantyClient
+{
+    /// <summary>
+    /// Every asset Snipe-IT has a warranty expiry for, keyed by upper-case serial number. Throws
+    /// <see cref="Exceptions.ExternalServiceException"/> on any failure, including a read that came back short: a
+    /// partial list would look like assets with no warranty, not like an error.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, DateTimeOffset>> ListWarrantiesAsync(string baseUrl, string token, CancellationToken cancellationToken);
+}
+
 public record SurfaceCredentials(string TenantId, string ClientId, string ClientSecret, string SubscriptionKey);
 
 /// <summary>Starts a warranty lookup soon rather than at the next scheduled run. Implemented by

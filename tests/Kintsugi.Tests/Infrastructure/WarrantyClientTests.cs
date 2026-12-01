@@ -144,6 +144,44 @@ public class WarrantyClientTests
     }
 
     [Fact]
+    public async Task SnipeIt_PagesTheWholeList_KeepsEachSerialsLatestExpiry_AndReadsOnlyTheIsoDate()
+    {
+        var script = new Script((request, _) => request.RequestUri!.Query switch
+        {
+            "?limit=500&offset=0" => (HttpStatusCode.OK, """
+                {"total":3,"rows":[
+                  {"serial":"012345678901","warranty_expires":{"date":"2026-09-19","formatted":"19/09/2026"}},
+                  {"serial":"5cd5428414","warranty_expires":"2027-03-15 00:00:00"}]}
+                """),
+            "?limit=500&offset=2" => (HttpStatusCode.OK, """{"total":3,"rows":[{"serial":"012345678901","warranty_expires":{"date":"2027-01-01"}},{"serial":"X","warranty_expires":null}]}"""),
+            var other => throw new InvalidOperationException(other),
+        });
+
+        var register = await new SnipeItWarrantyClient(new HttpClient(script)).ListWarrantiesAsync("https://snipe.example.com/", "tok", CancellationToken.None);
+
+        Assert.Equal(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), register["012345678901"]);
+        Assert.Equal(new DateTimeOffset(2027, 3, 15, 0, 0, 0, TimeSpan.Zero), register["5CD5428414"]);
+        Assert.False(register.ContainsKey("X"));
+        Assert.Equal("https://snipe.example.com/api/v1/hardware?limit=500&offset=0", script.Seen[0].Url);
+        Assert.Equal("Bearer tok", script.Seen[0].Auth);
+    }
+
+    [Fact]
+    public async Task SnipeIt_AShortReadOrAnErrorBody_IsAFailure_NotAnEmptyRegister()
+    {
+        var shortRead = new Script((request, _) => request.RequestUri!.Query.EndsWith("offset=0")
+            ? (HttpStatusCode.OK, """{"total":900,"rows":[{"serial":"A"}]}""")
+            : (HttpStatusCode.OK, """{"total":900,"rows":[]}"""));
+        var errorBody = new Script((_, _) => (HttpStatusCode.OK, """{"status":"error","messages":"Unauthorized"}"""));
+
+        await Assert.ThrowsAsync<ExternalServiceException>(() =>
+            new SnipeItWarrantyClient(new HttpClient(shortRead)).ListWarrantiesAsync("https://snipe.example.com", "t", CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() =>
+            new SnipeItWarrantyClient(new HttpClient(errorBody)).ListWarrantiesAsync("https://snipe.example.com", "t", CancellationToken.None));
+        Assert.Contains("Unauthorized", ex.Message);
+    }
+
+    [Fact]
     public void Surface_ParseExport_WithoutTheColumnsItNeeds_NamesTheColumnsItGot()
     {
         var ex = Assert.Throws<ExternalServiceException>(() => SurfaceWarrantyClient.ParseExport("Device,Model\nA,B\n"));
