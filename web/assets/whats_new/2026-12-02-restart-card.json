@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "A host's Restart Needed card no longer says Kintsugi does not restart a Linux host when the host runs Windows."
+    }
+  ]
+}
