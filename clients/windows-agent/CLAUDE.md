@@ -870,7 +870,7 @@ impersonates the test process's own user and round-trips the person's folder, hi
 
 `security_agents.rs` (the same file in all three agents) and `security_probe.rs` (what Windows adds). After each
 hourly check-in the service looks for the security agents and reports them to `POST /api/security-agents`, at most
-once an hour (`CACHE_TTL`), each provider on its own thread with a ten-second deadline, so one that hangs or
+about once an hour (`CACHE_TTL`, 55 minutes), each provider on its own thread with a ten-second deadline, so one that hangs or
 panics is `unknown` and the others and the check-in go on. Read-only throughout: `sc.exe query`, `tasklist`,
 file and registry reads, one `Get-Item` for a version. **Access denied is `unknown`, never `missing`**; `missing`
 needs the services, the folders and the registry key all to say no. Windows reports `cloud_connected` as null,
