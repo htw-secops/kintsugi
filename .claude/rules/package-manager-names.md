@@ -26,7 +26,7 @@ silently stops an entire manager's applications resolving.
   adding an identifier server-side. A `pkg` cask whose bundle is in /Applications is no longer
   reported as a Homebrew row at all — see the last bullet.
 - **"Is this installation behind" is answered by the agent's package manager first and a version
-  comparison second, and the Linux agent is the only one that supplies the first answer.**
+  comparison second, and the Linux agent and the Windows agent's winget rows supply the first answer.**
   `InstalledApp.update_available` (→ `ApplicationEntry.UpdateAvailable` →
   `InstalledApplication.UpdateAvailable`) is what `flatpak remote-ls --updates` / `snap refresh
   --list` said about exactly this installation; `UpgradePathRepository.InstallationUpdateStatus`
@@ -45,9 +45,16 @@ silently stops an entire manager's applications resolving.
   (`UpsertPackageManagerUpgradePathsAsync`), or the installation is neither counted nor
   patchable, and it must not erase a `LatestVersion` the row already had from `--update-version`.
   And a `ReportPatchResult` clears the verdict along with recording the new version, or the host
-  stays counted as behind until its next inventory report. macOS and Windows leave the field
-  `None` on purpose: `brew outdated`, winget's Available column and `choco outdated` only ever name
-  a package whose version string changed, so there `available_version` already is the verdict.
+  stays counted as behind until its next inventory report. **The comparison is also wrong whenever
+  two packages share one name**, because `LatestVersion` is per (application name, manager), not per
+  catalog id: winget files Node.js as `OpenJS.NodeJS`, `OpenJS.NodeJS.LTS` and `OpenJS.NodeJS.24`, so
+  PCs on the newest Node 24 were told 26.12.1 (Current's) was waiting, ran `winget upgrade`, which found
+  nothing, and failed a patch every cycle (Dec 2026). So the Windows agent sends winget's verdict too,
+  from the Available column of the same `winget list` the row came from, as SYSTEM like the upgrade
+  (`system_info::winget_rows`; a failed listing reports no rows, so there is nothing to call current).
+  The failure reconciler closes a failure whose installation reports `false` as `NoLongerApplicable`.
+  macOS and Chocolatey still leave the field `None`: `brew outdated` and `choco outdated` are
+  separate commands, so their failure would read as "everything current".
 - **`brew info --json=v2` writes a cask stanza as a bare string when it names one item and as an
   array when it names several**, and reading only the array form is a security bug rather than a
   missed optimization. `strings_in` in the macOS agent's `system_info.rs` handles both. It shipped

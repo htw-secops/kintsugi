@@ -15,7 +15,7 @@ public class WorkListActionRowTests
     private static readonly string WingetBucket = PlatformBucket.ForPackageManager("winget");
 
     private async Task<IReadOnlyList<UpgradeStatusDto>> WorkListAsync() =>
-        await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets)
+        await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets, _bed.ForcedRuns)
             .Handle(new GetUpgradeStatusesQuery("SERIAL-1"), CancellationToken.None);
 
     /// <summary>winget on the host, and its bucket's script signed with the action modes in it.</summary>
@@ -114,6 +114,63 @@ public class WorkListActionRowTests
         _bed.CustomTitle(SoftwareMode.SelfService, detectAs: "Zoho Assist");
 
         Assert.DoesNotContain(await WorkListAsync(), r => r.Action is not null);
+    }
+
+    [Fact]
+    public async Task SelfService_PushedFromTheHostPage_IsServedAsAnOrdinaryInstall_UntilThePushExpires()
+    {
+        // Collected still counts: the agent claims its forced runs before it fetches this list.
+        ZohoScript();
+        _bed.CustomTitle(SoftwareMode.SelfService);
+        _bed.Push("zoho assist", collected: true);
+
+        Assert.False(Assert.Single(await WorkListAsync()).SelfService);
+
+        _bed.Context.ForcedPatchRuns.RemoveRange(_bed.Context.ForcedPatchRuns);
+        _bed.Push("Zoho Assist", expired: true);
+
+        Assert.True(Assert.Single(await WorkListAsync()).SelfService);
+    }
+
+    [Fact]
+    public async Task APush_IsServedToAHostTheTitleIsNotAssignedTo_ButNeverForAProhibitedTitle()
+    {
+        ZohoScript();
+        var title = _bed.AddTitle(SoftwareTitle.Create("Zoho Assist", "Windows", null, "Windows", null, null, SoftwareMode.Required, [], "admin"), assign: false);
+        Assert.Empty(await WorkListAsync());
+
+        _bed.Push("Zoho Assist");
+
+        var row = Assert.Single(await WorkListAsync());
+        Assert.Equal(("Install", false), (row.Action, row.SelfService));
+
+        // A push never makes a removal: an unassigned Prohibited title stays off this host's list.
+        title.Update(SoftwareMode.Prohibited, null, []);
+        _bed.Install("Zoho Assist");
+        _bed.Context.SaveChanges();
+
+        Assert.DoesNotContain(await WorkListAsync(), r => r.Action is not null);
+    }
+
+    [Fact]
+    public async Task APush_ServesOnlyTheTitleItNames_NotAnotherSourcesTitleOfTheSameName()
+    {
+        // winget's Greenshot is Required here; Chocolatey's Greenshot is pushed. One row per name, and a push names
+        // its title by platform as well as name, so the Chocolatey row is the one served while the push lives.
+        WingetReady();
+        var chocolatey = PlatformBucket.ForPackageManager("Chocolatey");
+        _bed.Install("Chocolatey");
+        _bed.Script("Chocolatey", chocolatey, SoftwareTestbed.ActionScript, signed: true);
+        _bed.WingetTitle(SoftwareMode.Required);
+        _bed.AddTitle(
+            SoftwareTitle.Create("Greenshot", chocolatey, "Chocolatey", "Windows", "greenshot", null, SoftwareMode.SelfService, [], "admin"),
+            assign: false);
+        Assert.Equal("winget", Assert.Single(await WorkListAsync(), r => r.Action is not null).PackageManager);
+
+        _bed.Push("Greenshot", platform: chocolatey);
+
+        var row = Assert.Single(await WorkListAsync(), r => r.Action is not null);
+        Assert.Equal(("Chocolatey", false), (row.PackageManager, row.SelfService));
     }
 
     [Fact]

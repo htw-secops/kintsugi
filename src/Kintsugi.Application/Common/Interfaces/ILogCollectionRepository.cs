@@ -23,6 +23,10 @@ public interface ILogCollectionRepository
     /// <summary>The newest completed collection for a host, with its content.</summary>
     Task<LogCollection?> GetLatestCompletedForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
+    /// <summary>The hardware facts from the newest completed collection that carried any, without the log: an administrator's
+    /// own Collect logs, which asks for none, must not hide what the last investigation found.</summary>
+    Task<LogCollectionHardware?> GetLatestHardwareForHostAsync(Guid hostId, CancellationToken cancellationToken);
+
     Task DeleteAsync(LogCollection collection, CancellationToken cancellationToken);
 
     Task<int> DeleteOlderThanAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken);

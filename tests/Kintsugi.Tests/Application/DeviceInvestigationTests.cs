@@ -262,6 +262,44 @@ public class RunDeviceInvestigationsCommandHandlerTests
     }
 
     [Fact]
+    public async Task AWindowsDeviceIsAskedForItsHardwareAndTheUpdatesByDefault()
+    {
+        await Run();
+
+        var collection = Assert.Single(_requested);
+        Assert.True(collection.HardwareCheck);
+        Assert.Equal([LogCollection.DeviceUpdatesAction], collection.ActionList);
+        _recorder.Verify(r => r.LogsRequestedAsync(
+            _host.Id, DeviceInvestigation.Requester, It.Is<string>(s => !s.Contains("memory test") && s.Contains("Windows Update")),
+            It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task TheMemoryTestIsAskedForOnlyOnceSwitchedOn()
+    {
+        _settings = DeviceInvestigationSettings.Create(true, Webhook, null, scheduleMemoryTest: true);
+
+        await Run();
+
+        Assert.Equal([LogCollection.MemoryTestAction, LogCollection.DeviceUpdatesAction], Assert.Single(_requested).ActionList);
+        _recorder.Verify(r => r.LogsRequestedAsync(
+            _host.Id, DeviceInvestigation.Requester, It.Is<string>(s => s.Contains("memory test") && s.Contains("Windows Update")),
+            It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task FixesSwitchedOffAreNotAskedForButTheHardwareIsStillChecked()
+    {
+        _settings = DeviceInvestigationSettings.Create(true, Webhook, null, scheduleMemoryTest: false, installDeviceUpdates: false);
+
+        await Run();
+
+        var collection = Assert.Single(_requested);
+        Assert.True(collection.HardwareCheck);
+        Assert.Empty(collection.ActionList);
+    }
+
+    [Fact]
     public async Task AnAdministratorsWaitingRequestIsUsedRatherThanASecondOne()
     {
         var theirs = LogCollection.Request(_host.Id, "admin@example.com", 30, LogCollectionDetail.Everything, DateTimeOffset.UtcNow.AddMinutes(-5));

@@ -9,6 +9,8 @@ using Kintsugi.Application.SoftwareTitles.Commands.AssignSoftwareTitle;
 using Kintsugi.Application.SoftwareTitles.Commands.CreateSoftwareTitle;
 using Kintsugi.Application.SoftwareTitles.Commands.DeleteScriptSecret;
 using Kintsugi.Application.SoftwareTitles.Commands.DeleteSoftwareTitle;
+using Kintsugi.Application.SoftwareTitles.Commands.InstallSoftwareTitleOnHost;
+using Kintsugi.Application.SoftwareTitles.Queries.GetHostSoftware;
 using Kintsugi.Application.SoftwareTitles.Commands.RunSoftwareTitleNow;
 using Kintsugi.Application.SoftwareTitles.Commands.SetScriptSecret;
 using Kintsugi.Application.SoftwareTitles.Commands.UpdateSoftwareTitle;
@@ -258,6 +260,95 @@ public class SoftwareTitleCommandTests
         await Assert.ThrowsAsync<DomainException>(() => handler.Handle(new RunSoftwareTitleNowCommand(required.Id), CancellationToken.None));
         Assert.Empty(_forced);
     }
+
+    // ---- Install on one host (the host page) ----
+
+    private InstallSoftwareTitleOnHostCommandHandler InstallOnHost() =>
+        new(_bed.Titles, _bed.Hosts, _bed.Installed, _bed.UpgradePaths, _sender.Object);
+
+    [Fact]
+    public async Task InstallOnHost_RequestsAForcedRunForThatHostAlone_SelfServiceAndUnassignedIncluded()
+    {
+        _bed.Script("Zoho Assist", "Windows", SoftwareTestbed.ActionScript, signed: true);
+        var other = new Host("pc-2", "SERIAL-2", "Windows 11");
+        _bed.Context.Hosts.Add(other);
+        var title = _bed.AddTitle(
+            SoftwareTitle.Create("Zoho Assist", "Windows", null, "Windows", null, null, SoftwareMode.SelfService, [], "admin"), assign: false);
+
+        var result = await InstallOnHost().Handle(new InstallSoftwareTitleOnHostCommand(title.Id, _bed.Host.Id, "admin@example.com"), CancellationToken.None);
+
+        var forced = Assert.Single(_forced);
+        Assert.Equal(("Zoho Assist", "Windows", "admin@example.com"), (forced.ApplicationName, forced.Platform, forced.RequestedBy));
+        Assert.Equal(["pc-1"], forced.HostNames);
+        Assert.Equal(1, result.Requested);
+    }
+
+    [Fact]
+    public async Task InstallOnHost_Refuses_ProhibitedAnotherOsAMissingManagerAnInstalledAppAndAScriptNotReady()
+    {
+        // Every title but "No Script" has a ready script, so each refusal can only come from its own check.
+        foreach (var (name, platform) in new[] { ("Zoho Assist", "Windows"), ("Prohibited App", "Windows"), ("Mac App", "macOS") })
+        {
+            _bed.Script(name, platform, SoftwareTestbed.ActionScript, signed: true);
+        }
+
+        WingetScriptSigned();
+        var handler = InstallOnHost();
+        async Task Refused(SoftwareTitle title, string because)
+        {
+            var refusal = await Assert.ThrowsAsync<DomainException>(
+                () => handler.Handle(new InstallSoftwareTitleOnHostCommand(title.Id, _bed.Host.Id), CancellationToken.None));
+            Assert.Contains(because, refusal.Message);
+        }
+
+        await Refused(_bed.CustomTitle(SoftwareMode.Prohibited, name: "Prohibited App"), "is Prohibited");
+        await Refused(_bed.AddTitle(SoftwareTitle.Create("Mac App", "macOS", null, "macOS", null, null, SoftwareMode.Required, [], "admin")), "is for macOS hosts");
+        await Refused(_bed.WingetTitle(SoftwareMode.Required), "installs through winget");
+        await Refused(_bed.CustomTitle(SoftwareMode.Required, name: "No Script"), "has no script");
+        var zoho = _bed.CustomTitle(SoftwareMode.SelfService);
+        _bed.Install("Zoho Assist");
+        await Refused(zoho, "already installed");
+
+        Assert.Empty(_forced);
+        await Assert.ThrowsAsync<NotFoundException>(() => handler.Handle(new InstallSoftwareTitleOnHostCommand(zoho.Id, Guid.NewGuid()), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task HostSoftware_ListsInstallableTitlesForTheHostsOs_WithWhereTheHostStands()
+    {
+        WingetScriptSigned();
+        _bed.Script("Zoho Assist", "Windows", SoftwareTestbed.ActionScript, signed: true);
+        _bed.Script("Waiting", "Windows", SoftwareTestbed.ActionScript, signed: true);
+        _bed.Script("Broken", "Windows", SoftwareTestbed.ActionScript, signed: true);
+        _bed.WingetTitle(SoftwareMode.Required);                                     // no winget on the host
+        _bed.CustomTitle(SoftwareMode.SelfService);                                  // installed below
+        _bed.AddTitle(SoftwareTitle.Create("Waiting", "Windows", null, "Windows", null, null, SoftwareMode.SelfService, [], "admin"), assign: false);
+        _bed.CustomTitle(SoftwareMode.Required, name: "Broken");
+        _bed.CustomTitle(SoftwareMode.Required, name: "Unscripted");
+        _bed.CustomTitle(SoftwareMode.Prohibited, name: "Removed");                 // never listed
+        _bed.AddTitle(SoftwareTitle.Create("Mac App", "macOS", null, "macOS", null, null, SoftwareMode.Required, [], "admin")); // other OS
+        _bed.Install("Zoho Assist");
+        _bed.Push("Waiting");
+        _bed.Push("Broken", collected: true);
+        _bed.Context.PatchFailures.Add(PatchFailure.Open(_bed.Host.Id, "Broken", "Windows", null, "installed", "exit 1", DateTimeOffset.UtcNow));
+        _bed.Context.SaveChanges();
+
+        var rows = await new GetHostSoftwareQueryHandler(_bed.Titles, _bed.Hosts, _bed.Installed, _bed.Failures, _bed.ForcedRuns, _bed.UpgradePaths)
+            .Handle(new GetHostSoftwareQuery(_bed.Host.Id), CancellationToken.None);
+
+        Assert.Equal(
+            [
+                ("Broken", HostSoftwareState.Failed, true, SoftwareScriptState.Ready),
+                ("Greenshot", HostSoftwareState.NotApplicable, true, SoftwareScriptState.Ready),
+                ("Unscripted", HostSoftwareState.NotInstalled, true, SoftwareScriptState.Missing),
+                ("Waiting", HostSoftwareState.Requested, false, SoftwareScriptState.Ready),
+                ("Zoho Assist", HostSoftwareState.Installed, true, SoftwareScriptState.Ready),
+            ],
+            rows.Select(r => (r.Name, r.State, r.Assigned, r.ScriptState)));
+    }
+
+    private void WingetScriptSigned() =>
+        _bed.Script("winget", PlatformBucket.ForPackageManager("winget"), WingetUpgradeScript.Build(), signed: true);
 
     // ---- Delete ----
 
