@@ -25,7 +25,8 @@ public static class RestartPolicyResolver
             settings.BusyExtensionHours,
             settings.FinalWarningMinutes,
             settings.CountdownMinutes,
-            settings.DeferDuringCalls,
+            // Always on: a row saved before the hold became fixed may still say false, and the agent must never hear it.
+            true,
             rule?.Treatment switch
             {
                 RestartTreatment.AdvanceNotice => AdvanceNotice,

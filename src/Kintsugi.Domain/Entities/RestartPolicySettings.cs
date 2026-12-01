@@ -32,6 +32,9 @@ public class RestartPolicySettings : BaseEntity
     /// lasts at most <see cref="MaxQuietHours"/> hours.</summary>
     public const int QuietStartEarliestHour = 18;
     public const int QuietStartLatestHour = 2;
+    /// <summary>The window must also end at night: from <see cref="QuietStartEarliestHour"/>:00 round to this hour the next morning.
+    /// Without it 02:00-12:00 (ten hours) would pass, and a restart could happen at 11:00.</summary>
+    public const int QuietEndLatestHour = 8;
     public const int MaxQuietHours = 10;
 
     /// <summary>The snooze choices a person may be offered, in the words the agent reads.</summary>
@@ -121,7 +124,7 @@ public class RestartPolicySettings : BaseEntity
         MarkUpdated();
     }
 
-    public const string QuietHoursMessage = "Quiet hours must look like 22:00-05:00: a night that starts between 18:00 and 02:00 and lasts at most 10 hours.";
+    public const string QuietHoursMessage = "Quiet hours must look like 22:00-05:00: a night that starts between 18:00 and 02:00, ends by 08:00 (or before midnight) and lasts at most 10 hours.";
     public static readonly string SnoozeOptionsMessage = $"Choose at least one snooze option, from {string.Join(", ", AllowedSnoozeOptions)}, each at most once.";
     public const string DeferDuringCallsMessage = "The hold for a call or presentation cannot be turned off.";
 
@@ -129,7 +132,7 @@ public class RestartPolicySettings : BaseEntity
         SnoozeOptions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary><c>HH:MM-HH:MM</c>, 24-hour, ends not equal (the agent's <c>QuietHours::parse</c>), and a night: the start is from
-    /// 18:00 to 02:00 and the window lasts at most <see cref="MaxQuietHours"/> hours. The agent accepts more; the server
+    /// 18:00 to 02:00, the end is no later than 08:00 (or is in the evening) and the window lasts at most <see cref="MaxQuietHours"/> hours. The agent accepts more; the server
     /// only ever sends this.</summary>
     public static bool IsValidQuietHours(string? text)
     {
@@ -141,8 +144,10 @@ public class RestartPolicySettings : BaseEntity
 
         var start = Minutes(parts[0]);
         var length = (Minutes(parts[1]) - start + 24 * 60) % (24 * 60);
+        var end = Minutes(parts[1]);
         var startsAtNight = start >= QuietStartEarliestHour * 60 || start <= QuietStartLatestHour * 60;
-        return startsAtNight && length <= MaxQuietHours * 60;
+        var endsAtNight = end >= QuietStartEarliestHour * 60 || end <= QuietEndLatestHour * 60;
+        return startsAtNight && endsAtNight && length <= MaxQuietHours * 60;
     }
 
     private static int Minutes(string clock) => int.Parse(clock[..2]) * 60 + int.Parse(clock[3..]);

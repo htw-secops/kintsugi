@@ -117,6 +117,8 @@ public class RestartPolicyValidationTests
     [InlineData("12:00-13:00")]   // a lunch break: a locked laptop would restart at midday
     [InlineData("18:00-05:00")]   // 11 hours: longer than the 10 allowed
     [InlineData("10:00-02:00")]   // starts in the morning
+    [InlineData("02:00-12:00")]   // starts late enough and is 10 hours, but ends at midday
+    [InlineData("01:00-09:00")]   // ends after 08:00
     public void BadQuietHoursAreRefused(string quietHours) =>
         Assert.False(_validator.Validate(Valid() with { QuietHours = quietHours }).IsValid);
 
