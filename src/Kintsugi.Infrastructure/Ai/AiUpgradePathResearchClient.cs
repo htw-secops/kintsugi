@@ -400,7 +400,8 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
 
     /// <summary>The output ceiling for a script: Anthropic's required <c>max_tokens</c> and OpenAI's
     /// <c>max_output_tokens</c>. It was 8192, and replies that hit it came back empty or cut off
-    /// mid-line (nothing reads the stop reason). A ceiling, not a target: only tokens written are billed.
+    /// mid-line, and nothing read the stop reason then; every adapter reports it now and the engine refuses such a
+    /// reply. A ceiling, not a target: only tokens written are billed.
     /// The repair pass writes the whole script again, so it uses the same value.</summary>
     private const int ResearchMaxTokens = 16384;
 
@@ -1248,12 +1249,21 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             ? await RunScriptAnalyzerAsync(script, cancellationToken)
             : await RunShellcheckAsync(script, cancellationToken);
 
-        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk)
+        // The analyzers fail open when they cannot run; this does not, and it is the same check signing
+        // applies, so a draft that passes here is never refused there for being cut off.
+        var incomplete = await ScriptSyntaxCheck.FindProblemAsync(script, language, cancellationToken);
+
+        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk && incomplete is null)
         {
             return (true, null);
         }
 
         var errorParts = new List<string>();
+
+        if (incomplete is not null)
+        {
+            errorParts.Add("Completeness check: " + incomplete);
+        }
 
         if (missingCliTokens.Count > 0)
         {
