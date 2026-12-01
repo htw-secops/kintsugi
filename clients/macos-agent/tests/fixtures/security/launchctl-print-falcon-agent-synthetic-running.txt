@@ -1,0 +1,5 @@
+# SYNTHETIC fixture, written by hand. Not captured from a real Mac. Only the job name is real.
+system/X9E956P446.com.crowdstrike.falcon.Agent = {
+	active count = 1
+	state = running
+}

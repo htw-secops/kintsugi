@@ -224,6 +224,7 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
               children: [
                 _Fact(label: 'Hostname', value: host.hostname, copy: true, copyKey: const Key('details-copy-hostname')),
                 _Fact(label: 'Serial', value: host.serialNumber, copy: true, copyKey: const Key('details-copy-serial')),
+                if (hostWarrantyText(host) case final warranty?) _Fact(label: 'Warranty', value: warranty),
                 _Fact(label: 'Department', value: host.department),
                 _Fact(label: 'Location', value: host.location),
                 _Fact(

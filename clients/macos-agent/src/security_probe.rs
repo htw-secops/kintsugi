@@ -1,9 +1,8 @@
 //! How macOS looks at a security agent, and what this agent knows about CrowdStrike Falcon. The shared half is
 //! `security_agents.rs`; read its header first.
 //!
-//! **UNCONFIRMED: nothing here has been read on a real sensor.** There was no Mac when this was written. Every
-//! launchd label, path and `falconctl` command below comes from CrowdStrike's documentation and carries an
-//! `UNCONFIRMED` comment. The fixtures in `tests/fixtures/security/` are SYNTHETIC. To replace them, run
+//! **Partly UNCONFIRMED.** The launchd job, the process and the install path were read on a Falcon 8.11 Mac. The
+//! `falconctl` paths and commands below come from CrowdStrike's documentation and carry an `UNCONFIRMED` comment. The fixtures in `tests/fixtures/security/` are SYNTHETIC. To replace them, run
 //! `kintsugi-agent --diagnose-security-agents` on a Mac with Falcon (see "Security agent health" in this agent's
 //! `CLAUDE.md`). A candidate that is wrong costs a missing field, never a wrong status, because each field is read
 //! on its own and an unreadable one is `None`.
@@ -128,13 +127,15 @@ fn denied(lowercase: &str) -> bool {
 /// CrowdStrike Falcon on macOS.
 pub struct Falcon;
 
-/// The sensor's launchd daemon. UNCONFIRMED: from CrowdStrike docs, not read on a real sensor.
-const SERVICE: &str = "com.crowdstrike.falcond";
+/// The sensor's launchd system job. Read on a Falcon 8.11 Mac, where the sensor is a system extension
+/// (`com.crowdstrike.falcon.Agent`) and the job carries the team id.
+const SERVICE: &str = "X9E956P446.com.crowdstrike.falcon.Agent";
 
-/// The sensor's process. UNCONFIRMED: from CrowdStrike docs, not read on a real sensor.
-const PROCESS: &str = "falcond";
+/// The sensor's process, as `ps -axco comm` prints it. Read on a Falcon 8.11 Mac.
+const PROCESS: &str = "com.crowdstrike.falcon.Agent";
 
-/// Where the sensor installs, in order. UNCONFIRMED: from CrowdStrike docs, not read on a real sensor.
+/// Where the sensor installs, in order. `/Applications/Falcon.app` is there on a Falcon 8.11 Mac and `/Library/CS` is not;
+/// `/Library/CS` is kept for older sensors. Files alone say the sensor is installed, never that it runs.
 const DIRECTORIES: [&str; 2] = ["/Applications/Falcon.app", "/Library/CS"];
 
 /// The sensor's command line tool, tried in order. UNCONFIRMED: from CrowdStrike docs, not read on a real sensor.
@@ -218,13 +219,15 @@ fn falcon(probe: &dyn Probe) -> Observation {
         _ => None,
     };
 
+    // A job that is explicitly stopped is stopped. Failing that, "Sensor operational: true" is the sensor's own word that
+    // it runs, so it counts even when the job and process names above were not found. Files on disk with no job, no
+    // process and no word from falconctl say nothing about running: unknown, as on Linux, never stopped.
     obs.running = if service_state == Some(ServiceState::Running) || process_up {
         Some(true)
     } else if service_state == Some(ServiceState::Stopped) {
         Some(false)
-    } else if present && service_state == Some(ServiceState::NotInstalled) && process.is_ok() && obs.problem.is_none() {
-        // Files on disk, no launchd job and no process, and nothing that could not be read: stopped.
-        Some(false)
+    } else if stats.operational == Some(true) {
+        Some(true)
     } else {
         None
     };
@@ -335,8 +338,8 @@ mod tests {
 
     // SYNTHETIC: written by hand from CrowdStrike docs, not captured from a real sensor.
     const STATS: &str = include_str!("../tests/fixtures/security/falconctl-stats-synthetic-connected.txt");
-    const LAUNCHCTL_RUNNING: &str = include_str!("../tests/fixtures/security/launchctl-print-falcond-synthetic-running.txt");
-    const LAUNCHCTL_NOT_FOUND: &str = include_str!("../tests/fixtures/security/launchctl-print-falcond-synthetic-not-found.txt");
+    const LAUNCHCTL_RUNNING: &str = include_str!("../tests/fixtures/security/launchctl-print-falcon-agent-synthetic-running.txt");
+    const LAUNCHCTL_NOT_FOUND: &str = include_str!("../tests/fixtures/security/launchctl-print-falcon-agent-synthetic-not-found.txt");
     const AID: &str = "fedcba9876543210fedcba9876543210";
     const CID: &str = "0123456789abcdef0123456789abcdef-12";
     const CTL0: &str = FALCONCTL_CANDIDATES[0];
@@ -382,12 +385,36 @@ mod tests {
         assert_eq!(entry(&probe).status, Status::Stopped);
     }
 
+    /// What a Falcon 8.11 Mac really has (read on one): the sensor is a system extension, the launchd system job is
+    /// `X9E956P446.com.crowdstrike.falcon.Agent`, the process is `com.crowdstrike.falcon.Agent`, `/Applications/Falcon.app`
+    /// exists and `/Library/CS` does not. Literals, not the constants, so a drift in the constants fails here.
     #[test]
-    fn files_on_disk_with_no_job_and_no_process_is_stopped() {
+    fn a_falcon_8_11_mac_is_ok() {
         let mut probe = FakeProbe::default();
-        probe.paths.insert(DIRECTORIES[1].into(), Ok(true));
+        probe.services.insert("X9E956P446.com.crowdstrike.falcon.Agent".into(), Ok(ServiceState::Running));
+        probe.processes.insert("com.crowdstrike.falcon.Agent".into(), Ok(true));
+        probe.paths.insert("/Applications/Falcon.app".into(), Ok(true));
+        probe.paths.insert("/Library/CS".into(), Ok(false));
 
-        assert_eq!(entry(&probe).status, Status::Stopped);
+        assert_eq!(entry(&probe).status, Status::Ok);
+    }
+
+    #[test]
+    fn a_sensor_that_says_it_is_operational_is_running_even_when_the_job_and_process_names_are_not_found() {
+        let mut probe = FakeProbe::default();
+        probe.paths.insert(DIRECTORIES[0].into(), Ok(true));
+        probe.paths.insert(CTL0.into(), Ok(true));
+        probe.commands.insert(stats_key(CTL0), Ok(STATS.into()));
+
+        assert_eq!(entry(&probe).status, Status::Ok);
+    }
+
+    #[test]
+    fn files_on_disk_with_no_job_no_process_and_nothing_from_falconctl_is_unknown_not_stopped() {
+        let mut probe = FakeProbe::default();
+        probe.paths.insert(DIRECTORIES[0].into(), Ok(true));
+
+        assert_eq!(entry(&probe).status, Status::Unknown);
     }
 
     #[test]

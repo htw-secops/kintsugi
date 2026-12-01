@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_theme.dart';
@@ -24,6 +25,25 @@ String? hostRelativeAgo(DateTime? when, {DateTime? now}) {
   if (months < 12) return months == 1 ? 'a month ago' : '$months months ago';
   final years = days ~/ 365;
   return years <= 1 ? 'a year ago' : '$years years ago';
+}
+
+/// The details panel's Warranty line: "Ends 2027-03-15 (HP)", "Ended 2025-01-02 (Microsoft)", or
+/// "No warranty found (checked 2026-12-01)" when a lookup ran and no source had a date for the serial.
+/// Null when no lookup has run, so the row is left out, as a blank Model is.
+///
+/// [now] is a parameter only so a test can pin the clock.
+String? hostWarrantyText(HostSummary host, {DateTime? now}) {
+  final day = DateFormat('yyyy-MM-dd');
+  final ends = host.warrantyEndsUtc;
+  if (ends == null) {
+    final checked = host.warrantyCheckedUtc;
+    return checked == null ? null : 'No warranty found (checked ${day.format(checked.toLocal())})';
+  }
+  final verb = ends.isBefore(now ?? DateTime.now()) ? 'Ended' : 'Ends';
+  final source = host.warrantySource == null ? '' : ' (${host.warrantySource})';
+  // A vendor's end date is a calendar day the server stores as midnight UTC; local time would show the day
+  // before anywhere west of UTC.
+  return '$verb ${day.format(ends.toUtc())}$source';
 }
 
 /// The status-chip key each health state is drawn with: the palette's green, amber and red.
