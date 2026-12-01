@@ -21,6 +21,7 @@ use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::security_agents;
 use crate::update_download;
 use crate::update_state;
 use crate::upgrade;
@@ -428,6 +429,14 @@ impl Agent {
     pub fn predownload_windows_updates(&self) {
         let report_to = self.identity.is_some().then(|| (&self.client, &self.config, self.serial_number.as_str()));
         update_download::run(report_to);
+    }
+
+    /// Looks for the security agents and tells the server, at most once an hour. Needs an identity for the report;
+    /// without one there is nothing to send, so it is skipped. See `security_agents`.
+    pub fn report_security_agents(&self) {
+        if self.identity.is_some() {
+            security_agents::run(&self.client, &self.config, &self.serial_number);
+        }
     }
 
     /// The hourly check-in's silent pass: patches every pending application nobody has open, with
@@ -1032,6 +1041,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
                     agent.predownload_windows_updates();
                 }
+                agent.report_security_agents();
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
             }
 

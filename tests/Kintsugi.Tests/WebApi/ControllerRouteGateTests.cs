@@ -61,6 +61,8 @@ public class ControllerRouteGateTests : IClassFixture<ControllerRouteGateTests.R
         "RetiredWingetInstallerController.Get",
         // Behind nginx's agent-certificate regex; see PatchingPolicyController's remarks.
         "PatchingPolicyController.Get",
+        // Same shape as the patching policy: the same answer for every host, behind the agent-certificate regex.
+        "SecurityAgentProvidersController.Get",
         // The routes that decide whether and how to sign in, so they cannot require being signed in.
         "SessionController.Get",
         "SessionController.Challenge",

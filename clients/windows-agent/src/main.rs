@@ -43,6 +43,8 @@ mod remote_session;
 mod running_apps;
 mod schedule;
 mod screen_capture;
+mod security_agents;
+mod security_probe;
 mod secure_attention;
 mod self_removal;
 mod self_service;
@@ -128,6 +130,13 @@ fn main() -> Result<()> {
     // PC, with or without the agent installed. See `preview`.
     if args.iter().any(|arg| arg == "--preview-popups") {
         return preview::run(&args);
+    }
+
+    // What the security agent check finds on this PC, read-only, for capturing test fixtures. See `security_agents`.
+    if args.iter().any(|arg| arg == "--diagnose-security-agents") {
+        // No log file on purpose: nothing here may write to the PC being looked at.
+        println!("{}", security_agents::diagnose());
+        return Ok(());
     }
 
     if args.iter().any(|arg| arg == "--agent") {

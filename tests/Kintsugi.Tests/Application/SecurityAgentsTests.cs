@@ -161,6 +161,36 @@ public class SecurityAgentsTests
     }
 
     [Fact]
+    public void ConfigDefinedProviders_AreReadOnlyChecksOnly_AndOneThatDefinesACommandIsRefused()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["SecurityAgents:Providers:0:Id"] = "fake_edr",
+            ["SecurityAgents:Providers:0:Checks:0:Kind"] = "service",
+            ["SecurityAgents:Providers:0:Checks:0:Value"] = "FakeEdr",
+            ["SecurityAgents:Providers:0:Checks:1:Kind"] = "path",
+            ["SecurityAgents:Providers:0:Checks:1:Value"] = @"C:\Program Files\FakeEdr",
+            ["SecurityAgents:Providers:1:Id"] = "sneaky_edr",
+            ["SecurityAgents:Providers:1:Command"] = "powershell -c whoami",
+            ["SecurityAgents:Providers:1:Checks:0:Kind"] = "service",
+            ["SecurityAgents:Providers:1:Checks:0:Value"] = "X",
+            ["SecurityAgents:Providers:2:Id"] = "exec_kind",
+            ["SecurityAgents:Providers:2:Checks:0:Kind"] = "command",
+            ["SecurityAgents:Providers:2:Checks:0:Value"] = "whoami",
+            ["SecurityAgents:Providers:3:Id"] = "nested_cmd",
+            ["SecurityAgents:Providers:3:Checks:0:Kind"] = "service",
+            ["SecurityAgents:Providers:3:Checks:0:Value"] = "Y",
+            ["SecurityAgents:Providers:3:Checks:0:Run"] = "whoami",
+        }).Build();
+
+        var definitions = new SecurityAgentExpectations(config).Definitions();
+
+        var only = Assert.Single(definitions);
+        Assert.Equal("fake_edr", only.Id);
+        Assert.Equal(["service", "path"], only.Checks.Select(c => c.Kind));
+    }
+
+    [Fact]
     public async Task TheHostsList_ShowsAnExpectedAgentThatIsMissing_AndADeviceIdThatChanged()
     {
         var bare = new Host("bare", "S2", "Windows 11");

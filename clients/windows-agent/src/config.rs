@@ -195,6 +195,18 @@ impl Config {
         format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Tells the server which security agents (CrowdStrike Falcon, ...) this PC has and how they are — see
+    /// `security_agents::run` and Kintsugi.WebApi/Controllers/HostSecurityAgentsController.cs.
+    pub fn security_agents_url(&self) -> String {
+        format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// The providers the server defines beyond the built-in ones: read-only checks only. See
+    /// `security_agents::parse_definitions` and Kintsugi.WebApi/Controllers/SecurityAgentProvidersController.cs.
+    pub fn security_agent_providers_url(&self) -> String {
+        format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// An administrator's request for this PC's event log, claimed by the GET — see
     /// `log_collection::collect_and_upload_if_requested`.
     pub fn log_collection_requests_url(&self) -> String {
