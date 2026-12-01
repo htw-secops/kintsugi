@@ -10,7 +10,8 @@
 //! The server picks the package (`deb` or `rpm`). This agent then runs, as root and in this order:
 //! 1. the package manager: `apt-get install -y <file>` (`dpkg -i` only when there is no apt-get); `dnf`, `yum`,
 //!    `zypper --non-interactive install`, or `rpm -ivh` when none of those exists. **Signature checks are never
-//!    turned off**: a package the manager does not trust fails (the sensor's signing key must already be on the host).
+//!    turned off**, but apt, dnf, yum and rpm check no signature on a *local file* by default, so before any of them runs,
+//!    [`LinuxPlatform::check_installer_signature`] checks it (`rpm -K`, `dpkg-sig --verify`) against a key already on the host.
 //! 2. `/opt/CrowdStrike/falconctl -s -f --cid=<id> [--provisioning-token=<token>]`
 //! 3. `systemctl enable --now falcon-sensor` (or `service falcon-sensor start` when systemd is not there)
 //! 4. `falconctl -g --rfm-state`: reduced functionality mode means the kernel is not really supported.
@@ -68,6 +69,18 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const KERNEL_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const SHORT_STEP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `rpm -K` says "digests signatures OK" only when a signature was checked against a key in the rpm database. "digests OK"
+/// alone (unsigned, or the key is missing: NOKEY) is not enough. Older rpm prints "... gpg OK" instead.
+fn rpm_signature_is_good(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    !["nokey", "not ok", "missing", "bad"].iter().any(|bad| lower.contains(bad)) && (lower.contains("signatures ok") || lower.trim_end().ends_with("gpg ok") || lower.trim_end().ends_with("pgp ok"))
+}
+
+/// `dpkg-sig --verify` prints `GOODSIG _gpgbuilder <key id>` for a good signature, and NOSIG, BADSIG or UNKNOWNSIG otherwise.
+fn deb_signature_is_good(output: &str) -> bool {
+    output.contains("GOODSIG") && !["NOSIG", "BADSIG", "UNKNOWNSIG", "EXPSIG", "REVKEYSIG"].iter().any(|bad| output.contains(bad))
+}
 /// What is kept of the installer's text: its end, where it says what went wrong.
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DOWNLOAD_PREFIX: &str = "security-install-";
@@ -391,6 +404,27 @@ impl core::Platform for LinuxPlatform<'_> {
         Ok(path)
     }
 
+    /// apt, dnf, yum and rpm do not check the signature of a package given as a local file by default, so it is checked
+    /// here, before any of them sees it: `rpm -K` for an rpm and `dpkg-sig --verify` for a deb. Both only say "good" for a
+    /// key already on this host (CrowdStrike's public key has to be imported first: `rpm --import` or the keyring
+    /// `dpkg-sig` reads), so a host without it refuses rather than trusting the SHA-256 alone.
+    fn check_installer_signature(&self, installer: &Path) -> Result<(), String> {
+        let (tool, args, good): (&str, Vec<String>, fn(&str) -> bool) = match installer.extension().and_then(|e| e.to_str()) {
+            Some("rpm") => ("rpm", vec!["-K".into(), installer.display().to_string()], rpm_signature_is_good),
+            Some("deb") => ("dpkg-sig", vec!["--verify".into(), installer.display().to_string()], deb_signature_is_good),
+            _ => return Err("this is not a deb or rpm file".to_string()),
+        };
+        let Some(program) = find_tool(tool) else {
+            return Err(format!("{tool} is not installed, so the package's signature cannot be checked"));
+        };
+        match run_within(&program, &args, SHORT_STEP_TIMEOUT) {
+            Ended::Done { code: Some(0), text } if good(&text) => Ok(()),
+            Ended::Done { text, .. } => Err(format!("{tool} did not report a good signature from a key on this host ({})", text.trim().replace('\n', "; "))),
+            Ended::TimedOut => Err(format!("{tool} did not finish")),
+            Ended::NotStarted(why) => Err(format!("{tool} could not be started: {why}")),
+        }
+    }
+
     fn run_installer(&self, installer: &Path, customer_id: &Secret, provisioning_token: Option<&Secret>, timeout: Duration) -> InstallRun {
         let failed = |code: Option<i32>, text: String| InstallRun { outcome: Outcome::Failed(code), output: text };
         let kind = match installer.extension().and_then(|e| e.to_str()) {
@@ -580,6 +614,19 @@ pub fn diagnose() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_checked_signature_makes_a_package_good() {
+        assert!(rpm_signature_is_good("falcon.rpm: digests signatures OK\n"));
+        assert!(rpm_signature_is_good("falcon.rpm: (sha1) dsa sha1 md5 gpg OK\n"));
+        assert!(!rpm_signature_is_good("falcon.rpm: digests OK\n"));
+        assert!(!rpm_signature_is_good("falcon.rpm: digests SIGNATURES NOT OK\n"));
+        assert!(!rpm_signature_is_good("falcon.rpm: RSA sha256 (MISSING KEYS: NOKEY) digests signatures OK\n"));
+        assert!(deb_signature_is_good("GOODSIG _gpgbuilder 1234ABCD 1700000000\n"));
+        assert!(!deb_signature_is_good("NOSIG falcon.deb\n"));
+        assert!(!deb_signature_is_good("UNKNOWNSIG _gpgbuilder 1234ABCD\n"));
+        assert!(!deb_signature_is_good("GOODSIG _gpgbuilder 1\nBADSIG _gpgbuilder 2\n"));
+    }
     use std::collections::BTreeMap;
 
     const CID: &str = "0123456789ABCDEF0123456789ABCDEF-7A";

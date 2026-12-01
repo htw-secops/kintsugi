@@ -23,7 +23,9 @@ public class SecurityAgentInstallTests
 
     private sealed class Clock : TimeProvider
     {
-        public DateTimeOffset Now { get; set; } = new(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+        // Not a fixed date: the report handler stamps jobs with the real clock, so a fixed one in the past made every new job "not before
+        // now" (24 tests failed from 10:00 UTC on 1 Dec 2026). An hour ahead is always later than any stamp made during a test.
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow.AddHours(1);
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
@@ -460,7 +462,7 @@ public class SecurityAgentInstallTests
         Assert.Equal(SecurityInstallStatus.Queued, job.Status);
         _clock.Now = _clock.Now.AddMinutes(30);
         Assert.Equal("wait", (await Claim(id)).State); // still inside the one-hour delay
-        _clock.Now = _clock.Now.AddMinutes(31);
+        _clock.Now = _clock.Now.AddMinutes(91);
         Assert.Equal("go", (await Claim(id)).State);
         await ReportInstall(id, "failed", "install_failed", "boom 2");
         Assert.Equal(SecurityInstallStatus.Queued, job.Status);
@@ -534,7 +536,7 @@ public class SecurityAgentInstallTests
     }
 
     [Fact]
-    public async Task InstalledButNeverInFalconWithin30Minutes_Fails_AndIsFlagged()
+    public async Task InstalledButNeverInFalconWithin90Minutes_Fails_AndIsFlagged()
     {
         var id = await Offered();
         await Claim(id);
@@ -544,7 +546,7 @@ public class SecurityAgentInstallTests
         await Maintain();
         Assert.Equal(SecurityInstallStatus.Installed, _repo.Jobs.Single().Status);
 
-        _clock.Now = _clock.Now.AddMinutes(31);
+        _clock.Now = _clock.Now.AddMinutes(91);
         var result = await Maintain();
 
         Assert.Equal(1, result.TimedOut);

@@ -136,6 +136,14 @@ public class FalconSettings : BaseEntity
             throw new DomainException("The API base URL must be an absolute https:// URL.");
         }
 
+        // The agents run an installer this API names, as root or SYSTEM. An address that is not CrowdStrike's would let whoever
+        // runs it choose what the fleet installs, so only CrowdStrike's own API hosts are accepted.
+        var host = uri.IdnHost.ToLowerInvariant();
+        if (!host.StartsWith("api.", StringComparison.Ordinal) || !(host.EndsWith(".crowdstrike.com", StringComparison.Ordinal) || host.EndsWith(".crowdstrike.mil", StringComparison.Ordinal)))
+        {
+            throw new DomainException("The API base URL must be one of CrowdStrike's API hosts, such as https://api.crowdstrike.com.");
+        }
+
         return url;
     }
 }

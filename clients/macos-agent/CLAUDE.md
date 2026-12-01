@@ -741,6 +741,8 @@ root daemon runs one pass after the security agent report (same gate: hourly or 
 real MDM profile or a real Falcon. The profile payload shapes, the `profiles` output and `falconctl license/stats`
 are from memory. Only the pure parts (core, profile parsing, argument building, support rule) were tested, in a
 scratch crate on Linux (26 tests).
+- **Signature.** After the SHA-256 and before `installer` runs, `pkgutil --check-signature` must exit 0 with a `Status: signed...` line and the first certificate exactly `Developer ID Installer: CrowdStrike, Inc. (X9E956P446)`, else `failed` / `signature_invalid`. The server also accepts only CrowdStrike's own API hosts. Not compiled or run on a Mac; the `pkgutil` output shape is from memory (the pure parser is tested).
+
 
 ## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
 

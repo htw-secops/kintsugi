@@ -141,6 +141,7 @@ pub enum Reason {
     ConflictingAgent,
     MdmProfileMissing,
     HashMismatch,
+    SignatureInvalid,
     DownloadFailed,
     InstallFailed,
     InstallerTimeout,
@@ -474,6 +475,11 @@ pub trait Platform {
     fn busy(&self) -> bool;
     /// A new, empty file in a folder only administrators can write, named by the platform (never by the server).
     fn new_download_file(&self, extension: &str) -> Result<PathBuf, String>;
+    /// Whether the downloaded file carries the vendor's own signature (Windows: Authenticode signed by CrowdStrike, Inc.;
+    /// macOS: `pkgutil --check-signature` with CrowdStrike's Team ID). The SHA-256 only says the file is the one the server
+    /// listed; this says CrowdStrike made it, so a server pointed at another source cannot make the fleet run its file.
+    /// `Err` carries a plain reason and nothing is run.
+    fn check_installer_signature(&self, installer: &Path) -> Result<(), String>;
     /// Runs the installer silently with both secrets as arguments, for at most `timeout`, and captures its text.
     fn run_installer(&self, installer: &Path, customer_id: &Secret, provisioning_token: Option<&Secret>, timeout: Duration) -> InstallRun;
     /// After a successful install: hand the "restart needed" to the restart policy.
@@ -688,8 +694,14 @@ pub fn run_cycle(platform: &dyn Platform, http: &dyn Http, serial: &str) -> Cycl
         Err(err) => return fail(Reason::DownloadFailed, &format!("the installer could not be read back: {err}")),
     }
 
+    // The vendor's own signature, checked on the file that was hashed and is about to run, before anything runs it.
+    if let Err(err) = platform.check_installer_signature(&file.0) {
+        drop(file);
+        return fail(Reason::SignatureInvalid, &format!("the installer's signature was not accepted: {err}"));
+    }
+
     // 6. Install, report, refresh.
-    say(platform, "the installer matches its checksum; running it", &[]);
+    say(platform, "the installer matches its checksum and its signature; running it", &[]);
     let run = platform.run_installer(&file.0, &customer_id, token.as_ref(), INSTALLER_TIMEOUT);
     drop(file);
     let words = |prefix: String| format!("{prefix}{}", run.output);
@@ -794,6 +806,7 @@ mod tests {
         files: RefCell<Vec<PathBuf>>,
         restart_noted: RefCell<bool>,
         refreshed: RefCell<bool>,
+        signature: Result<(), String>,
     }
 
     impl FakePlatform {
@@ -811,6 +824,7 @@ mod tests {
                 files: RefCell::new(vec![]),
                 restart_noted: RefCell::new(false),
                 refreshed: RefCell::new(false),
+                signature: Ok(()),
             }
         }
     }
@@ -838,6 +852,9 @@ mod tests {
             std::fs::write(&path, b"").map_err(|e| e.to_string())?;
             self.files.borrow_mut().push(path.clone());
             Ok(path)
+        }
+        fn check_installer_signature(&self, _installer: &Path) -> Result<(), String> {
+            self.signature.clone()
         }
         fn run_installer(&self, _installer: &Path, customer_id: &Secret, token: Option<&Secret>, _timeout: Duration) -> InstallRun {
             *self.ran.borrow_mut() += 1;
@@ -944,6 +961,18 @@ mod tests {
         assert!(platform.files.borrow().iter().all(|f| !f.exists()));
         let report = http.report_body();
         assert_eq!((report["status"].as_str(), report["reason"].as_str()), (Some("failed"), Some("hash_mismatch")));
+        assert!(!*platform.refreshed.borrow());
+    }
+
+    #[test]
+    fn a_file_without_the_vendors_signature_is_deleted_and_never_run() {
+        let (mut platform, http) = (FakePlatform::new(), FakeHttp::new());
+        platform.signature = Err("signed by somebody else".into());
+        assert_eq!(cycle(&platform, &http), Cycle::Failed(Reason::SignatureInvalid));
+        assert_eq!(*platform.ran.borrow(), 0);
+        assert!(platform.files.borrow().iter().all(|f| !f.exists()));
+        let report = http.report_body();
+        assert_eq!((report["status"].as_str(), report["reason"].as_str()), (Some("failed"), Some("signature_invalid")));
         assert!(!*platform.refreshed.borrow());
     }
 

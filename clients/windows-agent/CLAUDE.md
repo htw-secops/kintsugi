@@ -915,6 +915,8 @@ hourly report the service runs one pass (`Agent::install_missing_security_agent`
 - **Diagnose.** `kintsugi-agent.exe --diagnose-security-install` prints the facts, each pre-check and what it would
   do. Offline, read-only.
 
+- **Signature.** After the SHA-256 and before anything runs, `check_installer_signature` asks `Get-AuthenticodeSignature`: status `Valid` and the certificate's common name exactly `CrowdStrike, Inc.`, else `failed` / `signature_invalid` and the file is deleted. The hash only says the file is the server's; this says CrowdStrike made it, so a server whose Falcon address was changed cannot make the fleet run its file. The server also accepts only `api.*.crowdstrike.com` / `.crowdstrike.mil` as the Falcon API address.
+
 **Not verified:** a real sensor installer has never been run (the arguments and exit codes are the vendor's
 documented ones); a real Falcon was not used; the unit tests use a fake platform and a fake network, and the Wine run
 cannot start a Windows installer or read the real registry and session state. The macOS floor and the arm64 rows in

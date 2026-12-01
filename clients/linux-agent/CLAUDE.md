@@ -254,6 +254,8 @@ it may run `falcon-kernel-check` if present).
 - **Busy is always false:** this agent has no call or presentation detection on Linux (`presence` only reads a locked
   screen from a user session).
 
+- **Signature.** apt, dnf, yum and rpm check no signature on a local package file by default, so before any of them runs the agent checks it: `rpm -K` (must say `signatures OK`) or `dpkg-sig --verify` (must say `GOODSIG`), against a key already on the host. CrowdStrike's public key must be imported first (`rpm --import`, or `dpkg-sig`'s keyring); without it, or without the tool, the install is refused as `signature_invalid`. Whether CrowdStrike signs its `.deb` files at all is not established: if not, Debian and Ubuntu hosts will always refuse. The server also accepts only CrowdStrike's own API hosts.
+
 **Not verified:** no real Falcon sensor, package manager, or distro install has run this; the commands and the
 `rfm-state` shape are from the vendor's public docs. Only the unit tests (fake platform and network in the core,
 pure functions here) have run. A slow installer holds up the check-in for up to 30 minutes.

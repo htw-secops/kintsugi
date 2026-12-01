@@ -873,6 +873,7 @@ const _installReasons = {
   'conflicting_agent': 'Another security agent is already installed.',
   'mdm_profile_missing': 'The required management profile is missing.',
   'hash_mismatch': 'The downloaded installer did not match its checksum.',
+  'signature_invalid': 'The installer was not signed by CrowdStrike.',
   'download_failed': 'The installer could not be downloaded.',
   'install_failed': 'The installer failed.',
   'installer_timeout': 'The installer took too long.',
