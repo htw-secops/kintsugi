@@ -85,9 +85,13 @@ public class FalconSettings : BaseEntity
 
     private void Apply(bool enabled, string? clientId, string? clientSecret, string? apiBaseUrl, int? graceHours)
     {
-        ClientSecret = string.IsNullOrWhiteSpace(clientSecret) ? ClientSecret : clientSecret.Trim();
+        var newUrl = NormalizeUrl(apiBaseUrl);
+        // The secret is sent to the API address, so a stored one must never follow a changed address: it was given for the
+        // old one. Re-entering it with the new address is what says it is meant for it.
+        var addressChanged = !string.Equals(newUrl ?? DefaultApiBaseUrl, ApiBaseUrl ?? DefaultApiBaseUrl, StringComparison.OrdinalIgnoreCase);
+        ClientSecret = !string.IsNullOrWhiteSpace(clientSecret) ? clientSecret.Trim() : addressChanged ? null : ClientSecret;
         ClientId = string.IsNullOrWhiteSpace(clientId) ? null : clientId.Trim();
-        ApiBaseUrl = NormalizeUrl(apiBaseUrl);
+        ApiBaseUrl = newUrl;
 
         if (graceHours is not null)
         {

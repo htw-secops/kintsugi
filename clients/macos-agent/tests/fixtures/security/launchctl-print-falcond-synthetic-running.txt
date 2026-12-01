@@ -1,7 +1,0 @@
-# SYNTHETIC fixture, written by hand. Not captured from a real Mac.
-system/com.crowdstrike.falcond = {
-	active count = 1
-	path = /Library/LaunchDaemons/com.crowdstrike.falcond.plist
-	state = running
-	program = /Library/CS/falcond
-}

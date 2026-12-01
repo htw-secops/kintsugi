@@ -31,6 +31,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<HostFact> HostFacts => Set<HostFact>();
     public DbSet<OutlookSignatureSourceSettings> OutlookSignatureSourceSettings => Set<OutlookSignatureSourceSettings>();
     public DbSet<PersonSignature> PersonSignatures => Set<PersonSignature>();
+    public DbSet<AssetRegisterSettings> AssetRegisterSettings => Set<AssetRegisterSettings>();
+    public DbSet<AssetRecord> AssetRecords => Set<AssetRecord>();
     public DbSet<HostPersonResolution> HostPersonResolutions => Set<HostPersonResolution>();
     public DbSet<HostEvent> HostEvents => Set<HostEvent>();
     public DbSet<LogCollection> LogCollections => Set<LogCollection>();
@@ -59,6 +61,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<ScriptSecret> ScriptSecrets => Set<ScriptSecret>();
     public DbSet<GitHubSettings> GitHubSettings => Set<GitHubSettings>();
     public DbSet<VantaSettings> VantaSettings => Set<VantaSettings>();
+    public DbSet<WarrantySettings> WarrantySettings => Set<WarrantySettings>();
     public DbSet<RemoteControlSession> RemoteControlSessions => Set<RemoteControlSession>();
     public DbSet<VulnerabilitySettings> VulnerabilitySettings => Set<VulnerabilitySettings>();
 

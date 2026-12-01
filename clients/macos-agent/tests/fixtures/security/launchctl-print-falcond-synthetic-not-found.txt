@@ -1,2 +1,0 @@
-# SYNTHETIC fixture, written by hand. This goes to stderr, exit code 113.
-Could not find service "com.crowdstrike.falcond" in domain for system
