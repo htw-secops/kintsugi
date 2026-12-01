@@ -34,7 +34,11 @@ enum HostFilterField {
   system('System'),
   model('Model'),
   status('Status'),
-  health('Health');
+  health('Health'),
+  // From the asset register (`HostSummary.asset`). Offered only once some host has an asset.
+  site('Site'),
+  deviceType('Device type'),
+  assetStatus('Asset status');
 
   const HostFilterField(this.label, [this.fixedValues]);
 
@@ -51,7 +55,14 @@ enum HostFilterField {
   /// of the Snipe-IT export, and no agent reports it. Until one does, almost every host has none, and
   /// a "Not set" bar or filter value would be the biggest thing on the page and say nothing. So a host
   /// with no model is simply not in the model's groups or value lists, and its cell is left blank.
-  bool get listsNotSet => this != HostFilterField.model;
+  ///
+  /// False for the asset fields too: a host the register does not list has no site rather than an unset
+  /// one, so it matches only while the field is not filtering at all.
+  bool get listsNotSet => this != HostFilterField.model && !isAsset;
+
+  /// Read from the asset register rather than from the host itself.
+  bool get isAsset =>
+      this == HostFilterField.site || this == HostFilterField.deviceType || this == HostFilterField.assetStatus;
 
   /// What [host] has for this field, as the string the filter compares and the chip shows.
   String valueOf(HostSummary host) => switch (this) {
@@ -69,15 +80,26 @@ enum HostFilterField {
         HostFilterField.model => host.model ?? hostNotSet,
         HostFilterField.status => host.status.label,
         HostFilterField.health => host.health.label,
+        HostFilterField.site => host.asset?.site ?? hostNotSet,
+        HostFilterField.deviceType => host.asset?.deviceType ?? hostNotSet,
+        HostFilterField.assetStatus => host.asset?.status ?? hostNotSet,
       };
 }
 
-/// The Health filter a link asks for: `?health=Pending,Problem`. Only [HostHealthState] labels are taken, so a
+/// The filters a link asks for: `?health=Pending,Problem`. Only [HostHealthState] labels are taken, so a
 /// mistyped or stale link opens the page with no filter rather than one that matches nothing.
+///
+/// `?site=`, `?deviceType=` and `?assetStatus=` take one register value each, as written: a register's
+/// names are free text (a comma is a fair character in one), and the chip shows what was asked for.
 HostFilters hostFiltersFromQuery(Map<String, String> query) {
   final known = {for (final h in HostHealthState.values) h.label};
   final wanted = (query['health'] ?? '').split(',').where(known.contains);
-  return const HostFilters().withValues(HostFilterField.health, wanted);
+  var filters = const HostFilters().withValues(HostFilterField.health, wanted);
+  for (final field in [HostFilterField.site, HostFilterField.deviceType, HostFilterField.assetStatus]) {
+    final value = query[field.name]?.trim() ?? '';
+    if (value.isNotEmpty) filters = filters.withValues(field, {value});
+  }
+  return filters;
 }
 
 /// The filters the administrator has chosen: for each field, the values it may have.
