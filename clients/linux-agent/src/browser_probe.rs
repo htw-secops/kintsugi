@@ -382,7 +382,7 @@ pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &
         if !scan.relaunch.is_empty() && !switch {
             logging::info("browser updates: a browser needs to be restarted to finish its update, but the relaunch notice is off");
         }
-        let due: Vec<UpdaterRun> = due_updaters(&scan.updaters, &saved.updater_started, now).into_iter().cloned().collect();
+        let due: Vec<UpdaterRun> = saved.updaters_due(&scan.updaters, now).into_iter().cloned().collect();
         for run in due {
             let specs = updater_specs(&host, &run);
             if specs.is_empty() {
@@ -393,12 +393,12 @@ pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &
             match execute(&specs) {
                 Outcome::Done => {
                     logging::info(&format!("browser updates: the {} update finished", run.app.display_name()));
-                    saved.updater_started.insert(run.key.clone(), now);
+                    saved.note_updater_started(&run, now);
                 }
                 Outcome::Busy => logging::info(&format!("browser updates: the package manager is busy; the {} update is tried again next pass", run.app.display_name())),
                 Outcome::Failed(why) => {
                     logging::warn(&format!("browser updates: the {} update failed: {why}", run.app.display_name()));
-                    saved.updater_started.insert(run.key.clone(), now);
+                    saved.note_updater_started(&run, now);
                 }
             }
         }
@@ -542,6 +542,11 @@ impl Host for SystemHost {
             }
             let (Ok(exe), Ok(owner)) = (std::fs::metadata(proc.join("exe")), std::fs::metadata(&proc)) else { continue };
             use std::os::unix::fs::MetadataExt;
+            // The owner was read a moment ago and a pid can be reused, so root's own processes are never queried: running
+            // a binary as uid 0 on the strength of a stale read is exactly what this must not do.
+            if !may_query_as(owner.uid()) {
+                continue;
+            }
             if !seen.insert((exe.dev(), exe.ino())) {
                 continue;
             }
@@ -557,6 +562,11 @@ impl Host for SystemHost {
         versions.dedup();
         versions
     }
+}
+
+/// Whether the old binary of a process owned by `uid` may be run for its `--version`: never as root.
+fn may_query_as(uid: u32) -> bool {
+    uid != 0
 }
 
 /// `/opt/google/chrome/chrome (deleted)` under `dir`: the file the process started from, which an update replaced.
@@ -648,6 +658,12 @@ mod tests {
 
     fn scan(host: &FakeHost, app: App, fixed: &str) -> Scan {
         evaluate(&find_installs(host, app), &plan(app, fixed))
+    }
+
+    #[test]
+    fn a_process_owned_by_root_is_never_queried_for_its_version() {
+        assert!(!may_query_as(0));
+        assert!(may_query_as(1000));
     }
 
     #[test]

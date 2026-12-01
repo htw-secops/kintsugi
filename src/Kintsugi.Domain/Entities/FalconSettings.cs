@@ -31,6 +31,13 @@ public class FalconSettings : BaseEntity
     public string? ApiBaseUrl { get; private set; }
     public int GraceHours { get; private set; } = DefaultGraceHours;
 
+    /// <summary>The browsers (app keys such as "chrome") an administrator has chosen to let Kintsugi update when a known-exploited
+    /// finding names them, comma separated. Empty until someone opts in, so nothing is updated by default. This is the opt-in;
+    /// it is not the managed applications list, which names what another tool patches and so what must be left alone.</summary>
+    public string BrowserUpdateAppKeys { get; private set; } = "";
+
+    public IReadOnlyList<string> BrowserUpdateApps => BrowserUpdateAppKeys.Length == 0 ? [] : BrowserUpdateAppKeys.Split(',');
+
     public DateTimeOffset? LastSyncUtc { get; private set; }
     public string? LastSyncStatus { get; private set; }
     public int? LastSyncFindings { get; private set; }
@@ -56,6 +63,11 @@ public class FalconSettings : BaseEntity
         Apply(enabled, clientId, clientSecret, apiBaseUrl, graceHours);
         MarkUpdated();
     }
+
+    /// <summary>Replaces the choice. Keys are trimmed and lower-cased, and each is kept once; the Application layer refuses a key
+    /// Kintsugi has no updater for.</summary>
+    public void SetBrowserUpdateApps(IEnumerable<string> apps) =>
+        BrowserUpdateAppKeys = string.Join(',', apps.Select(a => a.Trim().ToLowerInvariant()).Where(a => a.Length > 0).Distinct().Order());
 
     public void ClearClientSecret()
     {

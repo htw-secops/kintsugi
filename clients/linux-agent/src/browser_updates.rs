@@ -60,6 +60,12 @@ pub const SHOWN_CVES: usize = 5;
 /// An updater is not started again within this long. A little under an hour, so an hourly pass that runs a few minutes
 /// early still starts it.
 pub const UPDATER_COOLDOWN_SECS: i64 = 55 * 60;
+
+/// How many times an updater is started for one (browser, fixed version) before it is left alone: about six hours of hourly
+/// passes. A host the updater cannot bring to that version (the server's version is parsed from free text and can name a
+/// build this host never gets) would otherwise run it every hour for ever. A new fixed version, or a plan that no longer
+/// names the browser, starts the count afresh.
+pub const MAX_UPDATER_ATTEMPTS: u32 = 6;
 /// The arguments both browsers' updaters get: update everything now, as the scheduled task would.
 pub const UPDATER_ARGS: [&str; 3] = ["/ua", "/installsource", "scheduler"];
 /// A plan older than this is not acted on (the server has not been reachable for two days).
@@ -264,6 +270,8 @@ pub fn decide(disk: &str, running: &[String], fixed: &str) -> Verdict {
 pub struct UpdaterRun {
     pub key: String,
     pub app: App,
+    /// What the plan wanted when this was listed, so attempts are counted per (browser, fixed version).
+    pub fixed_version: String,
     pub scope: Scope,
     pub updater: PathBuf,
 }
@@ -304,7 +312,7 @@ pub fn evaluate(installs: &[Install], plan: &[Entry]) -> Scan {
                     Some(updater) => {
                         let key = format!("{}|{}", entry.app.as_str(), lower(updater));
                         if !scan.updaters.iter().any(|run| run.key == key) {
-                            scan.updaters.push(UpdaterRun { key, app: entry.app, scope: install.scope.clone(), updater: updater.clone() });
+                            scan.updaters.push(UpdaterRun { key, app: entry.app, fixed_version: entry.fixed_version.clone(), scope: install.scope.clone(), updater: updater.clone() });
                         }
                     }
                     None => scan.notes.push(format!("{what} is below {} and no updater was found; nothing to start", entry.fixed_version)),
@@ -539,6 +547,8 @@ pub struct Saved {
     pub cycle: Option<Cycle>,
     pub clear_scans: u32,
     pub updater_started: BTreeMap<String, i64>,
+    /// Updater starts per "<app>|<fixed version>", see [`MAX_UPDATER_ATTEMPTS`].
+    pub updater_attempts: BTreeMap<String, u32>,
     pub scanned_at: i64,
 }
 
@@ -554,8 +564,36 @@ impl Saved {
         }
     }
 
+    fn attempt_key(app: App, fixed_version: &str) -> String {
+        format!("{}|{fixed_version}", app.as_str())
+    }
+
+    /// The updaters to start now: past the cool-down and under [`MAX_UPDATER_ATTEMPTS`].
+    pub fn updaters_due<'a>(&self, runs: &'a [UpdaterRun], now: i64) -> Vec<&'a UpdaterRun> {
+        due_updaters(runs, &self.updater_started, now)
+            .into_iter()
+            .filter(|run| self.updater_attempts.get(&Self::attempt_key(run.app, &run.fixed_version)).copied().unwrap_or(0) < MAX_UPDATER_ATTEMPTS)
+            .collect()
+    }
+
+    /// Records a start for the cool-down and the cap, and says so when it was the last one allowed.
+    pub fn note_updater_started(&mut self, run: &UpdaterRun, now: i64) {
+        self.updater_started.insert(run.key.clone(), now);
+        let attempts = self.updater_attempts.entry(Self::attempt_key(run.app, &run.fixed_version)).or_insert(0);
+        *attempts += 1;
+        if *attempts == MAX_UPDATER_ATTEMPTS {
+            log(&format!(
+                "the {} updater has been started {MAX_UPDATER_ATTEMPTS} times and the install is still below {}; it is not started again for this version (the version may be one this host never gets)",
+                run.app.display_name(),
+                run.fixed_version
+            ));
+        }
+    }
+
     /// Takes a fresh plan from the server. An empty one ends the cycle at once.
     pub fn set_plan(&mut self, plan: Vec<Entry>, now: i64) {
+        let wanted: Vec<String> = plan.iter().map(|entry| Self::attempt_key(entry.app, &entry.fixed_version)).collect();
+        self.updater_attempts.retain(|key, _| wanted.contains(key));
         self.plan = plan;
         self.plan_at = now;
         if self.plan.is_empty() {
@@ -847,6 +885,27 @@ mod tests {
         assert!(due_updaters(&runs, &started, NOW + 30 * 60).is_empty(), "still cooling down");
         assert_eq!(due_updaters(&runs, &started, NOW + UPDATER_COOLDOWN_SECS).len(), 1);
         assert_eq!(due_updaters(&runs, &started, NOW - DAY).len(), 1, "a stamp from the future does not hold it back");
+    }
+
+    #[test]
+    fn an_updater_that_never_reaches_the_fixed_version_stops_after_the_cap_and_starts_afresh_for_a_new_version() {
+        // The server's fixed version can be one this host never gets (text that names another build). Without a cap the
+        // updater would start every hour for ever.
+        let runs = evaluate(&[machine("131.0.6778.86", &[])], &plan(App::Chrome, FIXED)).updaters;
+        let mut saved = Saved::default();
+        let mut now = NOW;
+        for _ in 0..MAX_UPDATER_ATTEMPTS {
+            assert_eq!(saved.updaters_due(&runs, now).len(), 1);
+            saved.note_updater_started(&runs[0], now);
+            now += UPDATER_COOLDOWN_SECS;
+        }
+        assert!(saved.updaters_due(&runs, now).is_empty(), "capped");
+
+        let newer = evaluate(&[machine("131.0.6778.86", &[])], &plan(App::Chrome, "132.0.1.1")).updaters;
+        assert_eq!(saved.updaters_due(&newer, now).len(), 1, "a different fixed version is a new attempt");
+
+        saved.set_plan(Vec::new(), now);
+        assert!(saved.updater_attempts.is_empty(), "a plan that no longer names the browser forgets the attempts");
     }
 
     fn opened(now: i64) -> Saved {

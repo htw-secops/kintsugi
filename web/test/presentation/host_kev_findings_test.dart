@@ -94,6 +94,7 @@ void main() {
           product: 'Chrome Enterprise',
           installedVersion: '131.0.6778.86',
           fixedVersion: '131.0.6778.108',
+          remediation: 'Update to 131.0.6778.108 or later',
           handling: 'browser',
         ),
         KevFinding(
@@ -109,6 +110,7 @@ void main() {
 
     expect(find.text('Chrome Enterprise 131.0.6778.86, fixed in 131.0.6778.108'), findsOneWidget);
     expect(find.textContaining('updates this browser with its own updater'), findsOneWidget);
+    expect(find.text('Update to 131.0.6778.108 or later'), findsOneWidget, reason: 'the raw text stays beside the parsed version');
     expect(find.text('.NET Core 6.0.1, fixed in 6.0.36'), findsOneWidget);
     expect(find.textContaining('Reported only: Kintsugi takes no action'), findsOneWidget);
   });

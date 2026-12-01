@@ -38,6 +38,8 @@ public class FalconSettingsConfiguration : IEntityTypeConfiguration<FalconSettin
         builder.Property(s => s.ClientSecret).HasMaxLength(256);
         builder.Property(s => s.ApiBaseUrl).HasMaxLength(256);
         builder.Property(s => s.GraceHours).HasDefaultValue(FalconSettings.DefaultGraceHours);
+        builder.Property(s => s.BrowserUpdateAppKeys).HasMaxLength(64).HasDefaultValue("");
+        builder.Ignore(s => s.BrowserUpdateApps);
         builder.Property(s => s.LastSyncStatus).HasMaxLength(16);
         builder.Property(s => s.LastError).HasMaxLength(FalconSettings.MaxErrorLength);
         builder.Ignore(s => s.IsConfigured);

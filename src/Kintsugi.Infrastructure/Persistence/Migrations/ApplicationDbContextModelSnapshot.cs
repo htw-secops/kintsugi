@@ -843,6 +843,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<string>("BrowserUpdateAppKeys")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("");
+
                     b.Property<string>("ClientId")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");

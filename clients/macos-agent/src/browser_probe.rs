@@ -301,7 +301,7 @@ pub fn pass(host: &dyn Host, runner: &dyn Runner, saved: &mut Saved, now: i64, e
     if !scan.relaunch.is_empty() && !enabled {
         logging::info("browser updates: a browser needs to be restarted to finish its update, but the relaunch prompt is off");
     }
-    let due: Vec<UpdaterRun> = due_updaters(&scan.updaters, &saved.updater_started, now).into_iter().cloned().collect();
+    let due: Vec<UpdaterRun> = saved.updaters_due(&scan.updaters, now).into_iter().cloned().collect();
     for run in due {
         let name = run.app.display_name();
         let command = match command_for(host, &run) {
@@ -314,7 +314,7 @@ pub fn pass(host: &dyn Host, runner: &dyn Runner, saved: &mut Saved, now: i64, e
         match runner.run(&command) {
             Ok(()) => {
                 logging::info(&format!("browser updates: ran the {name} updater for a version below the fixed one"));
-                saved.updater_started.insert(run.key.clone(), now);
+                saved.note_updater_started(&run, now);
             }
             Err(err) => logging::warn(&format!("browser updates: the {name} updater failed: {err:#}")),
         }
@@ -385,8 +385,13 @@ impl Host for SystemHost {
         std::fs::metadata(path).ok().map(|m| m.uid())
     }
 
+    /// The file is a real file (a link is refused, not followed), and so is every folder above it a real folder: each owned
+    /// by root and writable by nobody else. Root runs this path, so whoever can write any folder on the way to it can swap
+    /// what root runs.
     fn root_trusted(&self, path: &Path) -> bool {
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+        let only_root_writes = |m: &std::fs::Metadata| m.uid() == 0 && m.mode() & 0o022 == 0;
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && only_root_writes(&m))
+            && path.ancestors().skip(1).all(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && only_root_writes(&m)))
     }
 
     fn console_uid(&self) -> Option<u32> {

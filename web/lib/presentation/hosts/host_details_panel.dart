@@ -679,7 +679,8 @@ class _KevSectionState extends State<_KevSection> {
                         'Kintsugi says this device is COMPLIANT, but CrowdStrike still has this open more than '
                         '${data.graceHours} hours later. Either an update was missed or CrowdStrike has a stale record.',
                       ),
-                    if (finding.kb == null && finding.fixedVersion == null && finding.remediation != null) HintText(finding.remediation!),
+                    // The raw wording stays even when a version was read from it: the read can be wrong, and the reader should see what it came from.
+                    if (finding.kb == null && finding.remediation != null) HintText(finding.remediation!),
                   ],
                 ),
               ),

@@ -189,12 +189,12 @@ pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &
         if !scan.relaunch.is_empty() && !enabled {
             logging::info("browser updates: a browser needs to be restarted to finish its update, but the relaunch prompt is off");
         }
-        let due: Vec<UpdaterRun> = due_updaters(&scan.updaters, &saved.updater_started, now).into_iter().cloned().collect();
+        let due: Vec<UpdaterRun> = saved.updaters_due(&scan.updaters, now).into_iter().cloned().collect();
         for run in due {
             match start_updater(&run) {
                 Ok(true) => {
                     logging::info(&format!("browser updates: started the {} updater for a version below the fixed one", run.app.display_name()));
-                    saved.updater_started.insert(run.key.clone(), now);
+                    saved.note_updater_started(&run, now);
                 }
                 Ok(false) => logging::info(&format!("browser updates: nobody from the profile of a per-user {} install is signed in; its updater waits", run.app.display_name())),
                 Err(err) => logging::warn(&format!("browser updates: could not start the {} updater: {err:#}", run.app.display_name())),
