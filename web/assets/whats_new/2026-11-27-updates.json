@@ -1,0 +1,52 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Maintenance mode: put a host in maintenance from its details panel on Hosts, for an hour up to seven days or until you end it. Kintsugi gives it no patch work meanwhile; the host stays on and keeps checking in."
+    },
+    {
+      "kind": "new",
+      "text": "Failed Updates: when an AI-written script keeps failing, Kintsugi drafts a repair in the background. The row shows Repair drafted with the changes, and nothing runs until a person signs it."
+    },
+    {
+      "kind": "new",
+      "text": "Vulnerabilities > Exposed Applications lists the applications with open CVEs that Kintsugi cannot patch itself. Managed Elsewhere labels now say who decided them: you, or Kintsugi (auto), with a Confirm button."
+    },
+    {
+      "kind": "new",
+      "text": "Hosts judge a Windows PC's patching by its build and revision, so a PC months behind on cumulative updates no longer reads Healthy."
+    },
+    {
+      "kind": "new",
+      "text": "Autonomy: a CVE ring showing which CVEs reach the most applications, a calendar of CVEs by day, and a KEV backlog chart: devices with an open exploited vulnerability each day, within target and overdue. Every ring is now the same size."
+    },
+    {
+      "kind": "new",
+      "text": "Autonomy: click a ring slice, the Devices delayed tile or a CVE to open the hosts or CVEs it counts."
+    },
+    {
+      "kind": "improved",
+      "text": "Kintsugi opens on Autonomy, now first in the sidebar. Overview moves to the bottom, after Settings."
+    },
+    {
+      "kind": "improved",
+      "text": "Applications loads much faster: it no longer downloads every upgrade script each time it refreshes."
+    },
+    {
+      "kind": "improved",
+      "text": "The winget script fixes three more failures by itself: an installer that cannot upgrade in place (it removes the old version and installs the new), a dropped network (it retries), and an old installer Windows has lost (it fetches it again, even when winget no longer lists that version)."
+    },
+    {
+      "kind": "fixed",
+      "text": "Patch now reaches a Windows PC nobody is logged on to."
+    },
+    {
+      "kind": "fixed",
+      "text": "CVE Reporting no longer calls the fleet clean when most of it has not been assessed: it says how much has been, and Known exploited stays amber."
+    },
+    {
+      "kind": "improved",
+      "text": "Software: Self-service is described as it now looks, the tray popup on Windows and the menu on macOS and Linux."
+    }
+  ]
+}
