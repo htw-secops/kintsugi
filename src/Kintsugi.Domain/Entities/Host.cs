@@ -172,6 +172,18 @@ public class Host : BaseEntity
 
     public string? AssignedEmail { get; private set; }
 
+    /// <summary>The last day the manufacturer covers this device, the latest of all its warranties and care packs.
+    /// Looked up by serial number from the manufacturer itself (<c>LookUpWarrantiesCommandHandler</c>), never from
+    /// another management tool. Null with <see cref="WarrantyCheckedUtc"/> set means no vendor asked knew the serial.</summary>
+    public DateTimeOffset? WarrantyEndsUtc { get; private set; }
+
+    /// <summary>Which manufacturer answered, one of <see cref="WarrantySettings"/>' source names. Null when none has.</summary>
+    public string? WarrantySource { get; private set; }
+
+    /// <summary>When a vendor last gave a definite answer for this serial, found or not. A lookup that failed
+    /// (a timeout, a refused token) leaves it alone so the host is asked again on the next run.</summary>
+    public DateTimeOffset? WarrantyCheckedUtc { get; private set; }
+
     private Host()
     {
     }
@@ -409,6 +421,21 @@ public class Host : BaseEntity
 
     /// <summary>Records whether the host says its signed-in user has a tray running. Null means it had nothing to
     /// say, or is an agent that does not report it, and leaves the last answer alone — see <see cref="TrayRunning"/>.</summary>
+    /// <summary>A vendor's definite answer: <paramref name="endsUtc"/> from <paramref name="source"/>, or, with both
+    /// null, that no vendor asked recognised this serial.</summary>
+    public void RecordWarranty(string? source, DateTimeOffset? endsUtc, DateTimeOffset checkedUtc)
+    {
+        if ((source is null) != (endsUtc is null))
+        {
+            throw new DomainException("A warranty found names its vendor and its end date; one not found names neither.");
+        }
+
+        WarrantySource = source;
+        WarrantyEndsUtc = endsUtc;
+        WarrantyCheckedUtc = checkedUtc;
+        MarkUpdated();
+    }
+
     public void RecordTrayRunning(bool? trayRunning)
     {
         if (trayRunning is not null)

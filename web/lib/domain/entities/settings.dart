@@ -668,6 +668,81 @@ class OutlookSignatureSource extends Equatable {
       ];
 }
 
+/// Settings > Warranty: the HP and Microsoft Surface credentials the server looks warranty end dates up
+/// with, by serial number, the Snipe-IT register it falls back to, and how the last lookup went. Mirrors
+/// `WarrantySettingsDto`.
+///
+/// No secret is ever carried: the `has…` flags say only whether one is stored, which is what lets the form
+/// offer "leave blank to keep it", as the Vanta screen does.
+class WarrantySettings extends Equatable {
+  const WarrantySettings({
+    required this.enabled,
+    this.hpClientId,
+    required this.hasHpClientSecret,
+    this.surfaceTenantId,
+    this.surfaceClientId,
+    required this.hasSurfaceClientSecret,
+    required this.hasSurfaceSubscriptionKey,
+    required this.isHpConfigured,
+    required this.isSurfaceConfigured,
+    this.snipeItUrl,
+    this.hasSnipeItToken = false,
+    this.isSnipeItConfigured = false,
+    this.surfaceEnrolledUtc,
+    this.lastRunUtc,
+    this.lastRunSummary,
+    this.lastError,
+    required this.hostsWithWarrantyDate,
+  });
+
+  final bool enabled;
+  final String? hpClientId;
+  final bool hasHpClientSecret;
+  final String? surfaceTenantId;
+  final String? surfaceClientId;
+  final bool hasSurfaceClientSecret;
+  final bool hasSurfaceSubscriptionKey;
+
+  /// Whether that vendor has what a lookup needs. One that has not is skipped, not failed.
+  final bool isHpConfigured;
+  final bool isSurfaceConfigured;
+
+  /// Snipe-IT's address and whether a token is stored. The register dates any host no manufacturer did.
+  final String? snipeItUrl;
+  final bool hasSnipeItToken;
+  final bool isSnipeItConfigured;
+
+  /// When this tenant was enrolled with Microsoft's Surface API; its first data can take 5 business days.
+  final DateTime? surfaceEnrolledUtc;
+
+  /// Null until the first lookup has run.
+  final DateTime? lastRunUtc;
+  final String? lastRunSummary;
+  final String? lastError;
+  final int hostsWithWarrantyDate;
+
+  @override
+  List<Object?> get props => [
+        enabled,
+        hpClientId,
+        hasHpClientSecret,
+        surfaceTenantId,
+        surfaceClientId,
+        hasSurfaceClientSecret,
+        hasSurfaceSubscriptionKey,
+        isHpConfigured,
+        isSurfaceConfigured,
+        snipeItUrl,
+        hasSnipeItToken,
+        isSnipeItConfigured,
+        surfaceEnrolledUtc,
+        lastRunUtc,
+        lastRunSummary,
+        lastError,
+        hostsWithWarrantyDate,
+      ];
+}
+
 /// Mirrors `ClaudeAgentSdkStatus`. Same three fields as [GooseCliStatus] and deliberately not the
 /// same type: they answer the same question about different things, and `version` here is the
 /// version of the `claude` binary installed in the API image.

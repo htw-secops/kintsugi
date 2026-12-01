@@ -40,7 +40,10 @@ public record HostDto(
     string? PatchCompliance = null,
     string? PatchComplianceReason = null,
     JsonElement? WindowsUpdateState = null,
-    bool? TrayRunning = null)
+    bool? TrayRunning = null,
+    DateTimeOffset? WarrantyEndsUtc = null,
+    string? WarrantySource = null,
+    DateTimeOffset? WarrantyCheckedUtc = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -107,6 +110,9 @@ public record HostDto(
             compliance?.State,
             compliance?.Reason,
             host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
-            host.TrayRunning);
+            host.TrayRunning,
+            host.WarrantyEndsUtc,
+            host.WarrantySource,
+            host.WarrantyCheckedUtc);
     }
 }
