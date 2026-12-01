@@ -88,6 +88,17 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `HostPersonResolution.MaxWindowsUserLength` (256) and `PersonSignature.MaxEmailLength` (254) bound
   what the people route accepts. An agent that sends longer is refused with a 400, not truncated, so
   keep the agent's own caps below them.
+- **The log-collection request's `hardwareCheck` and `actions`, and the upload's `hardware` object, are
+  Windows-only too** (the unstable-device investigation). Only `clients/windows-agent/src/log_collection.rs`
+  reads the request fields (both optional: `hardwareCheck` an `Option<bool>`, `actions` strings, never an
+  enum, so an action a newer server adds is skipped rather than failing the parse), and only
+  `hardware_check.rs` writes `hardware`; the macOS and Linux agents never see either. The words inside are
+  a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
+  (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
+  informational`), action `outcome` (`done|skipped|failed`) and the action names `memory-test` and
+  `device-updates` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`). The size coupling: the agent holds
+  `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
+  one, so raise the server's figure first.
 - **`PatchingPolicySettingsDto`'s `organisationName` and `organisationLogoPng` are read by the
   Windows and macOS agents** (each one's `RawPolicy` and `branding.rs`), for their end-user popups.
   The Linux agent's `RawPolicy` ignores unknown keys, so it is untouched until it brands its own

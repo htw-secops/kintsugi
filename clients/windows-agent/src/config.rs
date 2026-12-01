@@ -331,6 +331,12 @@ pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
 }
 
+/// The memory test `hardware_check` scheduled, and whether the tray has told the person about it. Written by
+/// the service only.
+pub fn memory_test_state_path() -> PathBuf {
+    program_data_root().join("memory-test.json")
+}
+
 /// Where the restart policy keeps the current cycle (when a restart became necessary, snoozes, the extension) and
 /// the last report, written by the service only — see `restart_watch`.
 pub fn restart_policy_state_path() -> PathBuf {
@@ -350,6 +356,11 @@ pub fn restart_enforcement_flag_path() -> PathBuf {
     program_data_root().join("restart-enforcement-enabled")
 }
 
+
+/// What the repair ladder remembers between check-ins (`update_repair::GaveUp`), written by the service only.
+pub fn update_repair_state_path() -> PathBuf {
+    program_data_root().join("update-repair.json")
+}
 
 /// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
 /// state directory so a standard user can read but not replace a file after it was checked.

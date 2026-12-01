@@ -39,6 +39,11 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MSU_INSTALL_BUDGET: Duration = Duration::from_secs(45 * 60);
 const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(5 * 60);
 
+/// How long the ladder is not run again for the same update and error after it ended in `NEEDS_REPAIR`. On a host whose
+/// store never recovers, the extra installs, DISM and up to 2 x 4 GB of downloads would otherwise repeat every cycle.
+/// A different KB (a newer update may install fine) or a different code starts the ladder afresh.
+const GIVE_UP_FOR_SECS: u64 = 3 * 24 * 60 * 60;
+
 /// A 24H2 cumulative update lists two files (a checkpoint and the update); a catalog answer with more is refused.
 const MAX_CATALOG_FILES: usize = 2;
 /// Nothing the catalog hands out is this big. The copy stops here and the response's own `Content-Length` is refused
@@ -61,7 +66,7 @@ pub(crate) struct StoreFailure {
     pub hresult: String,
     /// The update that failed with it, "KB5132061", when the text names one.
     pub kb: Option<String>,
-    /// That update's title, which is what picks the right row in the catalog.
+    /// That update's title as Windows Update printed it. Only the KB is read from it: the catalog words titles differently.
     pub title: Option<String>,
 }
 
@@ -109,17 +114,78 @@ pub(crate) fn parse_search(html: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The one update that is this failure's. With the failed update's title: the row whose title is exactly it (the catalog
-/// lists a KB once per Windows version and architecture, and a guess would install the wrong one). Without it: the only
-/// x64 row. More than one or none is `None`: better to give up than to install somebody else's update.
-pub(crate) fn pick_update<'a>(rows: &'a [(String, String)], kb: &str, title: Option<&str>) -> Option<&'a str> {
-    let normal = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-    let mut chosen = rows.iter().filter(|(_, row)| {
-        let row = normal(row);
-        row.contains(&kb.to_ascii_lowercase()) && title.map_or(row.contains("x64"), |title| row == normal(title))
-    });
-    let first = chosen.next()?;
-    chosen.next().is_none().then_some(first.0.as_str())
+/// What the catalog's rows are matched against: this PC's own Windows build and architecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub build: u32,
+    /// How the catalog spells the architecture in a title: "x64-based", "arm64-based" or "x86-based".
+    pub arch: &'static str,
+}
+
+impl Target {
+    /// This PC. `None` when the build cannot be read: better to give up than to pick a package for the wrong Windows.
+    fn this_pc() -> Option<Target> {
+        use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+        let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ | KEY_WOW64_64KEY)
+            .ok()?;
+        let build: String = key.get_value("CurrentBuildNumber").ok()?;
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64-based"
+        } else if cfg!(target_arch = "x86") {
+            "x86-based"
+        } else {
+            "x64-based"
+        };
+        Some(Target { build: build.trim().parse().ok()?, arch })
+    }
+}
+
+/// The feature release a Windows build is, as the catalog writes it in a title ("24H2", lower case here). Builds that
+/// share a servicing branch (26100 and 26200 get the same cumulative update, listed once for each) are told apart by it.
+fn feature_release(build: u32) -> Option<&'static str> {
+    match build {
+        26300 => Some("26h2"),
+        26200 => Some("25h2"),
+        26100 => Some("24h2"),
+        22631 => Some("23h2"),
+        22621 => Some("22h2"),
+        19045 => Some("22h2"),
+        _ => None,
+    }
+}
+
+/// The one update that is this failure's, by KB, product and architecture, and by Windows release when the KB is listed
+/// for more than one. Not by the failed update's title: Windows Update names an update "2026-11 Security Update (KB5132061)
+/// (26200.9974)" where the catalog says "2026-11 Cumulative Update for Windows 11, version 25H2 for x64-based Systems
+/// (KB5132061) (26200.9974)", so the two never agree. Checked against live catalog pages (see the tests): a KB is listed
+/// once per product and architecture, so "KB5044284" gives a server row, an arm64 row and a Windows 11 x64 row, and a 25H2-era KB
+/// gives a row for 24H2 and another for 25H2 as well. More than one match left, or none, is `None`: better to give up
+/// than to install somebody else's update.
+pub(crate) fn pick_update<'a>(rows: &'a [(String, String)], kb: &str, target: Target) -> Option<&'a str> {
+    // Lower case, commas gone ("Windows 11, version 25H2" and "Windows 11 Version 24H2" are one phrase), one space.
+    let normal = |text: &str| text.replace(',', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let product = if target.build >= 22000 { "windows 11" } else { "windows 10" };
+    let kb = kb.to_ascii_lowercase();
+    let mut matching: Vec<&(String, String)> = rows
+        .iter()
+        .filter(|(_, row)| {
+            let row = normal(row);
+            row.contains(&kb) && row.contains(product) && row.contains(target.arch) && !row.contains("server")
+        })
+        .collect();
+    if matching.len() > 1 {
+        let release = feature_release(target.build);
+        let build_marker = format!("({}.", target.build);
+        matching.retain(|(_, row)| {
+            let row = normal(row);
+            release.is_some_and(|release| row.contains(&format!("version {release}"))) || row.contains(&build_marker)
+        });
+    }
+    match matching.as_slice() {
+        [(id, _)] => Some(id.as_str()),
+        _ => None,
+    }
 }
 
 /// One file of the catalog's download dialog.
@@ -172,6 +238,13 @@ pub(crate) trait Steps {
     fn dism(&mut self) -> Result<()>;
     /// Downloads, checks and installs the update's standalone package. True when Windows wants a restart to finish it.
     fn msu(&mut self, failure: &StoreFailure) -> Result<bool>;
+    /// When the ladder last ended in `NEEDS_REPAIR` for this same update and code, if that was less than
+    /// [`GIVE_UP_FOR_SECS`] ago, in words ("2 hours ago").
+    fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String>;
+    /// The ladder ended in `NEEDS_REPAIR` for this update and code: remember it.
+    fn gave_up(&mut self, failure: &StoreFailure);
+    /// An install went through: forget any earlier give-up.
+    fn recovered(&mut self);
 }
 
 /// Runs the ladder for `first`, the failure of the install that started it. `Ok` carries what fixed it, `Err` is the
@@ -180,16 +253,31 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
     let mut tried: Vec<String> = Vec::new();
     let label = store.kb.as_deref().map_or_else(|| store.hresult.clone(), |kb| format!("{kb}, {}", store.hresult));
 
+    if let Some(when) = steps.recently_gave_up(store) {
+        let message = format!(
+            "{NEEDS_REPAIR}: {label} still fails. The repair steps were not run again: they ended the same way {when}, and run again only after {} days or for another update. This host needs an in-place repair install of Windows",
+            GIVE_UP_FOR_SECS / 86_400
+        );
+        logging::warn(&message);
+        return Err(first.context(message));
+    }
+
     logging::warn(&format!("the Windows update install failed with a damaged component store ({label}); trying a second install"));
     match steps.install() {
-        Ok(outcome) => return Ok((outcome, "a second install")),
+        Ok(outcome) => {
+            steps.recovered();
+            return Ok((outcome, "a second install"));
+        }
         Err(err) => tried.push(format!("a second install failed ({})", short(&err))),
     }
 
     logging::warn("still failing; repairing the component store with DISM and installing again");
     match steps.dism() {
         Ok(()) => match steps.install() {
-            Ok(outcome) => return Ok((outcome, "DISM /RestoreHealth")),
+            Ok(outcome) => {
+                steps.recovered();
+                return Ok((outcome, "DISM /RestoreHealth"));
+            }
             Err(err) => tried.push(format!("DISM ran and the install still failed ({})", short(&err))),
         },
         Err(err) => tried.push(format!("DISM did not finish ({})", short(&err))),
@@ -201,8 +289,16 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
             Ok(msu_wants_restart) => match steps.install() {
                 Ok(mut outcome) => {
                     outcome.reboot_required |= msu_wants_restart;
+                    steps.recovered();
                     return Ok((outcome, "the standalone package from the Microsoft Update Catalog"));
                 }
+                // wusa may have installed it and asked for a restart (3010): that must still reach the caller, which
+                // looks for this marker in a failure (`os_update::failure_needs_restart`), or the restart is lost.
+                Err(err) if msu_wants_restart => tried.push(format!(
+                    "the standalone package installed ({}) and the install still failed ({})",
+                    os_update::REBOOT_REQUIRED_MARKER,
+                    short(&err)
+                )),
                 Err(err) => tried.push(format!("the standalone package installed and the install still failed ({})", short(&err))),
             },
             Err(err) => tried.push(format!("the standalone package failed ({})", short(&err))),
@@ -216,6 +312,7 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
         tried.join(", then ")
     );
     logging::error(&message);
+    steps.gave_up(store);
     Err(first.context(message))
 }
 
@@ -231,7 +328,7 @@ pub(crate) struct RealSteps;
 
 impl Steps for RealSteps {
     fn install(&mut self) -> Result<os_update::InstallOutcome> {
-        os_update::run_install(None, None)
+        os_update::install_pending()
     }
 
     fn dism(&mut self) -> Result<()> {
@@ -240,14 +337,72 @@ impl Steps for RealSteps {
 
     fn msu(&mut self, failure: &StoreFailure) -> Result<bool> {
         let kb = failure.kb.as_deref().context("no KB number")?;
+        let target = Target::this_pc().context("could not read this PC's Windows build")?;
         let dir = config::update_repair_dir();
         // Whatever an earlier attempt left; never reused, so a file here was not checked by this run.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).context("could not create the folder for the package")?;
-        let result = fetch_check_and_install(kb, failure.title.as_deref(), &dir);
+        let result = fetch_check_and_install(kb, target, &dir);
         let _ = std::fs::remove_dir_all(&dir);
         result
     }
+
+    fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String> {
+        GaveUp::load().filter(|saved| saved.matches(failure)).and_then(|saved| saved.ago(now_epoch()))
+    }
+
+    fn gave_up(&mut self, failure: &StoreFailure) {
+        GaveUp { kb: failure.kb.clone(), hresult: failure.hresult.clone(), at: now_epoch() }.save();
+    }
+
+    fn recovered(&mut self) {
+        clear_gave_up();
+    }
+}
+
+/// What the ladder remembers between check-ins, in `update-repair.json` beside the other state files, written by the
+/// service only: which update and which code it ended in `NEEDS_REPAIR` for, and when (epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct GaveUp {
+    kb: Option<String>,
+    hresult: String,
+    at: u64,
+}
+
+impl GaveUp {
+    fn matches(&self, failure: &StoreFailure) -> bool {
+        self.kb == failure.kb && self.hresult == failure.hresult
+    }
+
+    /// "5 hours ago" while still inside [`GIVE_UP_FOR_SECS`], else `None`. A stamp from the future (the clock was ahead
+    /// when it was written) counts as expired: trusting it would hold the ladder off until the clock caught up.
+    fn ago(&self, now: u64) -> Option<String> {
+        let age = now.checked_sub(self.at).filter(|age| *age < GIVE_UP_FOR_SECS)?;
+        Some(if age < 3600 { "less than an hour ago".to_string() } else if age < 86_400 { format!("{} hours ago", age / 3600) } else { format!("{} days ago", age / 86_400) })
+    }
+
+    fn load() -> Option<GaveUp> {
+        serde_json::from_str(&std::fs::read_to_string(config::update_repair_state_path()).ok()?).ok()
+    }
+
+    fn save(&self) {
+        let path = config::update_repair_state_path();
+        if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(&path, text).map_err(Into::into)) {
+            logging::warn(&format!("could not save {}: {err:#}", path.display()));
+        }
+    }
+}
+
+/// Forgets a give-up: an install went through, so the store is not as broken as it was.
+pub(crate) fn clear_gave_up() {
+    let path = config::update_repair_state_path();
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// No redirects: a catalog or download address that redirects is not one this module trusts, and `trusted_url` only
@@ -262,10 +417,10 @@ fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
         .context("could not build an HTTP client")
 }
 
-fn fetch_check_and_install(kb: &str, title: Option<&str>, dir: &Path) -> Result<bool> {
+fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool> {
     let pages = http_client(PAGE_TIMEOUT)?;
     let search = read_page(pages.get(format!("{CATALOG}/Search.aspx?q={kb}")).send()?.error_for_status()?)?;
-    let id = pick_update(&parse_search(&search), kb, title).context("the catalog does not list one matching update")?.to_string();
+    let id = pick_update(&parse_search(&search), kb, target).context("the catalog does not list one matching update")?.to_string();
     let dialog = read_page(
         pages
             .post(format!("{CATALOG}/DownloadDialog.aspx"))
@@ -437,21 +592,68 @@ mod tests {
         assert_eq!(rows[0], ("a62b9737-1fe8-4df1-94b4-8ec61855a8d0".to_string(), TITLE.to_string()));
     }
 
+    const X64_24H2: Target = Target { build: 26100, arch: "x64-based" };
+    const X64_25H2: Target = Target { build: 26200, arch: "x64-based" };
+
+    fn catalog_rows(titles: &[&str]) -> Vec<(String, String)> {
+        titles.iter().enumerate().map(|(i, title)| (format!("{i:08x}-0000-4000-8000-000000000000"), title.to_string())).collect()
+    }
+
+    /// Search results copied from the live Microsoft Update Catalog on 1 Dec 2026 (titles only): KB5044284 is listed for the
+    /// server, for Windows 11 on arm64 and for Windows 11 on x64, and a bare "only the x64 row" picked wrongly between two.
     #[test]
-    fn the_row_whose_title_is_the_failed_updates_is_picked() {
-        let rows = parse_search(SEARCH);
-        assert_eq!(pick_update(&rows, "KB5132061", Some(TITLE)), Some("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
-        // With no title the only x64 row.
-        assert_eq!(pick_update(&rows, "KB5132061", None), Some("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
+    fn a_kb_listed_for_server_and_arm64_picks_the_windows_11_x64_row() {
+        let rows = catalog_rows(&[
+            "2024-10 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5044284)",
+            "2024-10 Cumulative Update for Windows 11 Version 24H2 for arm64-based Systems (KB5044284)",
+            "2024-10 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5044284)",
+        ]);
+        assert_eq!(pick_update(&rows, "KB5044284", X64_24H2), Some(rows[2].0.as_str()));
+        assert_eq!(pick_update(&rows, "KB5044284", Target { arch: "arm64-based", ..X64_24H2 }), Some(rows[1].0.as_str()));
+    }
+
+    /// Live too: a 25H2-era KB is listed for 24H2 and for 25H2, each with its own build in the title, and the titles word
+    /// the release differently ("Version 24H2", "version 25H2" after a comma).
+    #[test]
+    fn a_kb_listed_for_two_releases_picks_the_one_this_pcs_build_belongs_to() {
+        let rows = catalog_rows(&[
+            "2025-10 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5066835) (26100.6899)",
+            "2025-10 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5066835) (26100.6899)",
+            "2025-10 Cumulative Update for Windows 11 Version 24H2 for arm64-based Systems (KB5066835) (26100.6899)",
+            "2025-10 Cumulative Update for Windows 11, version 25H2 for arm64-based Systems (KB5066835) (26200.6899)",
+            "2025-10 Cumulative Update for Windows 11, version 25H2 for x64-based Systems (KB5066835) (26200.6899)",
+        ]);
+        assert_eq!(pick_update(&rows, "KB5066835", X64_24H2), Some(rows[0].0.as_str()));
+        assert_eq!(pick_update(&rows, "KB5066835", X64_25H2), Some(rows[4].0.as_str()));
+        // A build this module has no release name for is told apart by the build in the title, or not at all.
+        assert_eq!(pick_update(&rows, "KB5066835", Target { build: 26200, ..X64_25H2 }), Some(rows[4].0.as_str()));
+        assert_eq!(pick_update(&rows, "KB5066835", Target { build: 26999, ..X64_25H2 }), None);
+    }
+
+    /// The failed update's own title is not used: Windows Update says "(KB…) (26200.9974)" and nothing else the catalog says.
+    #[test]
+    fn the_failed_updates_own_wording_does_not_matter() {
+        let rows = catalog_rows(&["2026-11 Cumulative Update for Windows 11, version 25H2 for x64-based Systems (KB5132061) (26200.9974)"]);
+        let failure = store_failure("install result code 4, 0x800F081F: 2026-11 Security Update (KB5132061) (26200.9974)").unwrap();
+        assert_eq!(pick_update(&rows, failure.kb.as_deref().unwrap(), X64_25H2), Some(rows[0].0.as_str()));
     }
 
     #[test]
     fn nothing_is_picked_when_it_is_not_clear_which_row_is_meant() {
         let rows = parse_search(SEARCH);
-        assert_eq!(pick_update(&rows, "KB5132061", Some("2026-11 Cumulative Update for Windows 10")), None);
-        assert_eq!(pick_update(&rows, "KB9999999", Some(TITLE)), None);
+        assert_eq!(pick_update(&rows, "KB9999999", X64_24H2), None, "another KB");
+        assert_eq!(pick_update(&rows, "KB5132061", Target { build: 19045, ..X64_24H2 }), None, "a Windows 10 PC has no Windows 11 row");
+        assert_eq!(pick_update(&rows, "KB5132061", Target { arch: "x86-based", ..X64_24H2 }), None);
+        let server_only = catalog_rows(&["2026-11 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5132061)"]);
+        assert_eq!(pick_update(&server_only, "KB5132061", X64_24H2), None, "never a server package for a client PC");
         let twice = [rows[0].clone(), rows[0].clone()];
-        assert_eq!(pick_update(&twice, "KB5132061", Some(TITLE)), None);
+        assert_eq!(pick_update(&twice, "KB5132061", X64_24H2), None);
+    }
+
+    #[test]
+    fn the_search_pages_row_is_picked_by_kb_product_and_architecture() {
+        let rows = parse_search(SEARCH);
+        assert_eq!(pick_update(&rows, "KB5132061", X64_24H2), Some("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
     }
 
     const URL0: &str = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_95.msu";
@@ -555,6 +757,16 @@ mod tests {
         dism_ok: bool,
         msu: Option<bool>,
         calls: Vec<&'static str>,
+        /// What `recently_gave_up` answers, and what `gave_up` and `recovered` did.
+        gave_up_ago: Option<String>,
+        remembered: bool,
+        forgot: bool,
+    }
+
+    impl Scripted {
+        fn new(installs: Vec<bool>, dism_ok: bool, msu: Option<bool>) -> Scripted {
+            Scripted { installs, dism_ok, msu, calls: vec![], gave_up_ago: None, remembered: false, forgot: false }
+        }
     }
 
     impl Steps for Scripted {
@@ -570,6 +782,15 @@ mod tests {
             self.calls.push("msu");
             self.msu.ok_or_else(|| anyhow!("no standalone package"))
         }
+        fn recently_gave_up(&mut self, _: &StoreFailure) -> Option<String> {
+            self.gave_up_ago.clone()
+        }
+        fn gave_up(&mut self, _: &StoreFailure) {
+            self.remembered = true;
+        }
+        fn recovered(&mut self) {
+            self.forgot = true;
+        }
     }
 
     fn ladder(steps: &mut Scripted) -> Result<(os_update::InstallOutcome, &'static str)> {
@@ -578,7 +799,7 @@ mod tests {
 
     #[test]
     fn a_failure_the_second_install_gets_through_is_fixed_at_step_one() {
-        let mut steps = Scripted { installs: vec![true], dism_ok: true, msu: Some(false), calls: vec![] };
+        let mut steps = Scripted::new(vec![true], true, Some(false));
         let (_, fixed) = ladder(&mut steps).unwrap();
         assert_eq!(fixed, "a second install");
         assert_eq!(steps.calls, ["install"]);
@@ -586,7 +807,7 @@ mod tests {
 
     #[test]
     fn a_failure_that_needs_dism_is_fixed_at_step_two() {
-        let mut steps = Scripted { installs: vec![false, true], dism_ok: true, msu: Some(false), calls: vec![] };
+        let mut steps = Scripted::new(vec![false, true], true, Some(false));
         let (_, fixed) = ladder(&mut steps).unwrap();
         assert_eq!(fixed, "DISM /RestoreHealth");
         assert_eq!(steps.calls, ["install", "dism", "install"]);
@@ -594,7 +815,7 @@ mod tests {
 
     #[test]
     fn a_failure_that_needs_the_package_is_fixed_at_step_three_and_keeps_its_restart() {
-        let mut steps = Scripted { installs: vec![false, false, true], dism_ok: true, msu: Some(true), calls: vec![] };
+        let mut steps = Scripted::new(vec![false, false, true], true, Some(true));
         let (outcome, fixed) = ladder(&mut steps).unwrap();
         assert!(fixed.contains("standalone package"));
         assert!(outcome.reboot_required, "wusa asked for a restart");
@@ -603,7 +824,7 @@ mod tests {
 
     #[test]
     fn dism_failing_to_run_does_not_stop_the_package_step() {
-        let mut steps = Scripted { installs: vec![false, true], dism_ok: false, msu: Some(false), calls: vec![] };
+        let mut steps = Scripted::new(vec![false, true], false, Some(false));
         let (_, fixed) = ladder(&mut steps).unwrap();
         assert!(fixed.contains("standalone package"));
         assert_eq!(steps.calls, ["install", "dism", "msu", "install"]);
@@ -611,7 +832,7 @@ mod tests {
 
     #[test]
     fn when_every_step_fails_the_host_needs_repair_with_the_kb_and_the_code() {
-        let mut steps = Scripted { installs: vec![false, false], dism_ok: true, msu: None, calls: vec![] };
+        let mut steps = Scripted::new(vec![false, false], true, None);
         let err = ladder(&mut steps).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.starts_with("NEEDS_REPAIR: KB5132061, 0x800F081F"), "{text}");
@@ -622,10 +843,72 @@ mod tests {
 
     #[test]
     fn with_no_kb_the_package_step_is_skipped_and_the_host_needs_repair() {
-        let mut steps = Scripted { installs: vec![false, false], dism_ok: true, msu: Some(false), calls: vec![] };
+        let mut steps = Scripted::new(vec![false, false], true, Some(false));
         let no_kb = StoreFailure { kb: None, title: None, ..store() };
         let err = run_ladder(anyhow!("x"), &no_kb, &mut steps).unwrap_err();
         assert!(format!("{err:#}").starts_with("NEEDS_REPAIR: 0x800F081F"));
         assert_eq!(steps.calls, ["install", "dism", "install"]);
+    }
+
+    #[test]
+    fn a_fix_is_remembered_as_a_recovery_and_a_give_up_is_remembered_too() {
+        let mut fixed = Scripted::new(vec![false, true], true, Some(false));
+        ladder(&mut fixed).unwrap();
+        assert!(fixed.forgot && !fixed.remembered);
+
+        let mut failed = Scripted::new(vec![false, false], true, None);
+        ladder(&mut failed).unwrap_err();
+        assert!(failed.remembered && !failed.forgot);
+    }
+
+    /// The same update failing the same way, after the ladder gave up on it a day ago, does not repeat DISM and the
+    /// downloads. The failure still says NEEDS_REPAIR, so the server's explanation and the in-place repair install keep their cue.
+    #[test]
+    fn a_recent_give_up_for_the_same_update_skips_the_ladder_but_still_says_needs_repair() {
+        let mut steps = Scripted::new(vec![], true, Some(true));
+        steps.gave_up_ago = Some("a day ago".to_string());
+        let err = ladder(&mut steps).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(steps.calls.is_empty(), "no install, no DISM, no download: {:?}", steps.calls);
+        assert!(text.starts_with("NEEDS_REPAIR: KB5132061, 0x800F081F"), "{text}");
+        assert!(text.contains("a day ago") && text.contains("3 days"), "{text}");
+        assert!(text.contains("install result code 4, 0x800F081F"), "the original failure is still in it");
+        assert!(!steps.remembered, "skipping must not move the clock forward, or the ladder would never run again");
+    }
+
+    #[test]
+    fn a_give_up_is_for_one_update_and_one_code_and_for_three_days() {
+        let saved = GaveUp { kb: Some("KB5132061".into()), hresult: "0x800F081F".into(), at: 1_000_000 };
+        assert!(saved.matches(&store()));
+        assert!(!saved.matches(&StoreFailure { kb: Some("KB5132062".into()), ..store() }), "a newer update starts afresh");
+        assert!(!saved.matches(&StoreFailure { hresult: "0x80073712".into(), ..store() }), "another code starts afresh");
+        assert_eq!(saved.ago(1_000_000 + 600).as_deref(), Some("less than an hour ago"));
+        assert_eq!(saved.ago(1_000_000 + 5 * 3600).as_deref(), Some("5 hours ago"));
+        assert_eq!(saved.ago(1_000_000 + 2 * 86_400 + 5).as_deref(), Some("2 days ago"));
+        assert_eq!(saved.ago(1_000_000 + GIVE_UP_FOR_SECS), None, "three days is over");
+        assert_eq!(saved.ago(999_000), None, "a stamp from a clock that was ahead counts as expired");
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<GaveUp>(&text).unwrap(), saved);
+    }
+
+    /// wusa said 3010 (installed, restart wanted), then the install failed again: the restart must not be lost with the
+    /// failure, which is how `os_update::failure_needs_restart` finds it.
+    #[test]
+    fn a_restart_wusa_asked_for_survives_a_failure_after_it() {
+        let mut steps = Scripted::new(vec![false, false, false], true, Some(true));
+        let err = ladder(&mut steps).unwrap_err();
+        assert!(os_update::failure_needs_restart(&err), "{err:#}");
+        assert!(format!("{err:#}").starts_with("NEEDS_REPAIR"));
+
+        let mut steps = Scripted::new(vec![false, false, false], true, Some(false));
+        let err = ladder(&mut steps).unwrap_err();
+        assert!(!os_update::failure_needs_restart(&err), "no restart was asked for, none is claimed");
+    }
+
+    /// The ladder's installs are bounded at the 60 minutes the callers' worst case counts, and that is what is passed.
+    #[test]
+    fn the_ladders_installs_are_bounded_by_what_callers_wait_for() {
+        assert_eq!(os_update::LADDER_INSTALL_BUDGET, Duration::from_secs(60 * 60));
+        assert!(os_update::PROMPTED_INSTALL_WORST_CASE >= 4 * os_update::LADDER_INSTALL_BUDGET + Duration::from_secs(45 * 60) + MSU_STEP_WORST_CASE);
     }
 }

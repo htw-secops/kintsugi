@@ -377,7 +377,16 @@ Windows hosts: a forced run named `macOS` or `Linux` would match nothing there a
 `RebootPending` and Windows Update `RebootRequired`), so it also sees a restart left by an install this
 agent never ran. `PendingFileRenameOperations` is left out on purpose: antivirus, Office and browser
 updaters keep it non-empty most of the day, and the dialog states a pending restart as a fact. The confirm
-dialog puts that fact in front of its usual sentence, never in place of it; it is not reported to the server. Not run under Wine: the registry code is compile-checked only.
+dialog puts that fact in front of its usual sentence, never in place of it. Not run under Wine: the registry code is compile-checked only.
+
+**The restart state is reported to the server, and only reported.** Every check-in sends `restartRequired` and
+`restartBecause` (`service::RegisterHostRequest`, the same two fields the Linux agent sends), read live from those two
+keys through `os_update::restart_state`, and straight after an install `os_update::report_patched` sends them too,
+taking the install's own "a reboot is required" as a reason even before Windows has written the keys. An explicit
+`false` is how the server learns the host restarted, so it is sent only when both keys were read and are absent. A key
+that cannot be read (anything but "not found": access denied, an I/O error) is unknown: with no other key saying yes,
+`restartRequired` is left out and the server keeps what it knew, because a `false` would clear a real pending restart
+and its "since" time. A `true` stands even if the other key could not be read. Nothing here restarts the host.
 
 ## The restart policy, as a dry run
 
@@ -539,7 +548,9 @@ helper reads the same cache for the consent dialog and the banner.
 ## Device health
 
 `health.rs` reads the System event log through PowerShell (`os_update::run_powershell`) and reports
-Kernel-Power 41, EventLog 6008, WER 1001, and WHEA-Logger fatal/corrected events to
+Kernel-Power 41, EventLog 6008, WER 1001, WHEA-Logger fatal/corrected events, and Windows Memory
+Diagnostic finding errors (MemoryDiagnostics-Results 1102/1202, as `HardwareErrorFatal` with source
+"Windows Memory Diagnostic", so a failed test opens a new investigation) to
 `/api/host-health-events` — see "Device health" in `src/CLAUDE.md`. Read-only, newest 20 per kind, a
 one-line excerpt each. Called from `service.rs` on each check-in before the self-update. The time reached
 is kept beside the other state files and written only after the server accepted the report. Needs the
@@ -564,7 +575,114 @@ redirected output in the OEM code page and the agent decodes it as UTF-8. The re
 GET, so it reaches the admin at the next hourly check-in, not instantly. Uses `flate2` with the pure-Rust
 backend only.
 
-**Real-machine tests.** `log_collection::real_windows` and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
+## Hardware checks and fixes for an unstable-device investigation
+
+`hardware_check.rs` and `cper.rs` (0.43.0). The server's automatic investigation of an Unstable Windows
+host adds `hardwareCheck: true` and `actions` (`memory-test`, `device-updates`) to the log-collection
+request it already makes. `log_collection` then runs one read-only PowerShell pass **beside** the log read, inside the same
+five-minute budget (38 seconds on the HP, most of it the Windows Update search), runs the actions after
+both, and uploads a `hardware` object with the log, capped at 32 KB by dropping the oldest fatal errors
+and shutdowns. A log read that fails reports the failure and runs no action, so nothing changes without
+its outcome reaching the server. The actions are the only things in log collection that change the
+machine; each is logged and reported `done`, `skipped` or `failed`, and an unknown action string is
+ignored. There is no WUA lock to take: everything here runs on the service thread, which is also the
+only thread that installs Windows updates.
+
+**A WHEA fatal event is a CPER record, and nobody could read it before.** WHEA-Logger 1 carries only
+`RawData` (`Properties[1]`; the pass takes whichever property is a byte array, for event 18), which
+Event Viewer shows as hex, so "read the WHEA record" was a step neither a person nor the AI could do.
+`cper.rs` parses the UEFI header (signature, section count, notification type) and each section
+descriptor (type, severity, FRU text when its validation bit says so), and inside the bodies the x86
+processor's check types, the memory card/module/bank and the PCIe device and its address. The HP test
+laptop's fatal records (3 and 9 Nov 2026) are **`BOOT` notifications with six "Firmware Error Record
+Reference" sections each**: SoC firmware record type 2, GUID `8f87f311-c998-4d9e-a0c4-6065518c4f6d`,
+the record these Intel "AI PC" laptops write for the SoC's CrashLog. They mean "the firmware recorded a
+crash after a hang or a hard power-off", not memory or processor, and that one fact is what the
+investigation most needed. No public document we found ties that GUID to CrashLog by name, so the agent
+sends the type and GUID as the section's `detail` and leaves naming it to the server. The fixtures in `tests/fixtures/cper/` are those two records with
+every section body zeroed (the repository is public; platform, partition and FRU ids were zero already),
+plus synthetic processor, memory and PCIe sections in the tests.
+
+**"Was it on battery when it went down" comes from the log, not the user.** Kernel-Power 105 records
+`AcOnline` and both capacities at every power-source change. Each 41/6008 pair (one crash logs both,
+seconds apart in the same boot) is anchored to the boot that logged it (the Kernel-General 12 before
+it) and joined to the last 105 **before that boot**: Windows logs a 105 of its own two seconds after
+the 41, on battery with zero capacity, so joining to the last 105 before the 41 read every crash as
+"on battery". Name the provider too, since a smart-card driver logs a 105 of its own. `chargePercent`
+is the charge at that change, an upper bound on battery. Battery wear needs `Get-WmiObject` for
+`BatteryStaticData`: `Get-CimInstance` answers it "Generic failure" on the HP.
+
+**Firmware and driver updates come only from Windows Update, never from a maker's tool.** `device-updates`
+installs every update Windows Update offers this device with `Type='Driver'`, of any `DriverClass`
+(on the HP on 30 Nov 2026: "Intel SoftwareComponent Driver Update" and "HP Inc. System Driver Update",
+both `OtherHardware`), because the owner wants an investigation to fix as much as it can by itself. HP,
+Dell and Lenovo business models publish their BIOS the same way, as class `Firmware` (the HP got BIOS
+01.05.04 as "HP Firmware Driver Update (1.5.4.0)"). Each update is signed by the maker and Microsoft,
+Windows suspends BitLocker for exactly one reboot in its own firmware capsule flow, and nothing is
+downloaded from or run by a third party, so there is no supply chain to defend here.
+`os_update::install_device_updates` is the ordinary install script with `$driverIds` set: it searches
+`Type='Driver'` and takes only the ids the pass saw offered a minute before. It is skipped on a server,
+with nothing offered, on battery, or below 50% charge (the firmware rule, kept for every driver so it is
+one rule), is killed after 30 minutes (a graphics driver can be hundreds of megabytes), and **never
+restarts**: what needs a restart is finished at the person's next one, which `reboot_pending` and the
+restart policy already see. A driver that needs no restart takes effect at once, as when Windows Update
+installs it by itself. The report's `deviceUpdates.lastInstalled` is the latest five driver and firmware
+installs from the update history, told apart by title ("<maker> <class> Driver Update (<version>)"),
+because a history entry carries no update type. The server compares the BIOS against the maker's catalog
+itself; a newer BIOS Windows Update does not offer is reported, never installed.
+
+**The memory test is a one-shot boot entry.** `bcdedit /set {memdiag} passcount 1` (one pass, about 15
+minutes; a failure there is logged and the test runs Windows' default two) then
+`bcdedit /bootsequence {memdiag}`, the same as `mdsched.exe`'s "check at next restart": the next boot
+runs memtest and the one after is Windows. It is skipped:
+- on a server;
+- when a result is under 30 days old;
+- while one is pending: `memory-test.json` in the state directory says it was scheduled, with no restart
+  and no result since, under 14 days ago (past that it may be scheduled again);
+- for good after a test that left no result. See below.
+
+The person is told once, by a balloon: `restart_watch::answer` puts `hardware_check::take_notice` on the
+tray's 30-second `RestartPrompt` poll whether or not the restart prompts are on, and the tray shows it
+with `tray_menu::notify`. A host with no tray running is told when one next polls, unless it has
+restarted by then. The result is read back by `health.rs` (above).
+
+**On the HP ProBook 4 G1i the test switches the machine off and leaves no result, so the action is
+opt-in.** The server's "Schedule a memory test" switch is off by default (#171). This was tested on the
+HP twice, 30 Nov and 1 Dec 2026, BIOS 01.05.04, 32 GB:
+- once scheduled by this agent;
+- once by Shane running `mdsched.exe` himself, "Restart now and check for problems".
+
+Both times the same thing happened:
+- Windows restarted cleanly (1074, 109 Reboot, 13).
+- Boot manager used up the one-shot.
+- The HP was then **off** until someone pressed the power button: 12 hours the first time, at most 16
+  minutes after the restart the second.
+- No MemoryDiagnostics-Results event of any id was logged, even after sign-in.
+- There was no WHEA record, so neither power-off was a SoC crash.
+- It was on AC, and BitLocker unlocked by TPM, with the expected 24641s after a cold boot.
+
+Windows logs nothing from the memtest phase, and the measured-boot log is saved only for boots that reach
+Windows, so whether the pass finished can't be told. Three things follow in `hardware_check.rs`:
+- **No second test.** A test whose restart has happened with no newer result is *unfinished*
+  (`MemoryTestState::unfinished`), and `memory-test` is then skipped for good with "The last memory test
+  (<date>) left no result after the restart". Only a newer result clears it. On a test PC, delete
+  `memory-test.json` to try again.
+- **The report keeps saying so.** After the restart, `memoryTest` is still `{ scheduledUtc }`, with
+  `lastRunUtc` absent or older than it. Within this shape the server can't tell "waiting for the restart"
+  from "restarted, no result".
+- **The balloon warns of the power-off:** "the computer may switch itself off: press the power button".
+
+It stays available to try on Dell and Lenovo.
+
+**Running the actions by hand on a test PC.** `hardware_check::real_windows::the_requested_actions_run_as_log_collection_runs_them`
+is ignored, and with `KINTSUGI_HARDWARE_ACTIONS=memory-test,device-updates` it runs the actions for real
+through `start` and `finish`, as log collection does, minus the HTTP. **Run it as SYSTEM** (a one-off
+scheduled task), not from an SSH or remote PowerShell session. In one of those, Windows Update's COM API
+refuses to download with `0x80070005` even when elevated. On the HP that read as both drivers failing,
+and the same run as SYSTEM installed them. The service is SYSTEM, so the agent itself never meets this.
+
+**Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
+report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
 
 ## Device baselines (audit, plus an enforce pilot)
 
@@ -709,11 +827,17 @@ that fixed an install is logged ("was fixed by ..."); a fix is reported to the s
 for the step. Any other failure keeps its old path (`repair_for`: the Windows Update services restart, or none).
 
 **The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
-`Search.aspx?q=<KB>` lists a row per Windows version and architecture, so the row is the one whose title equals the failed
-update's title (else the only x64 row; more than one or none gives up rather than install somebody else's update).
-`DownloadDialog.aspx` takes the `updateIDs` JSON and answers with `downloadInformation[0].files[N].url` and `.sha256`: a
-24H2 cumulative update lists **two** files, a checkpoint update first, and both are installed in that order. If Microsoft
-changes either page, step 3 fails and the ladder goes on to step 4, which is safe.
+`Search.aspx?q=<KB>` lists a row per product, architecture and Windows release, and **the row is picked by KB, product and
+architecture** (`pick_update`, against this PC's build and architecture read from the registry), never by the failed update's
+title: Windows Update names it "2026-11 Security Update (KB5132061) (26200.9974)" and the catalog "2026-11 Cumulative Update for
+Windows 11, version 25H2 for x64-based Systems (KB5132061) (26200.9974)", so they do not agree. Checked against live pages on
+1 Dec 2026: KB5044284 lists a server row, a Windows 11 arm64 row and a Windows 11 x64 row; KB5066835 lists Windows 11 24H2 and
+25H2, each for arm64 and x64, plus server. A "server" row is never taken for a client PC. When two rows are left, the PC's
+feature release (`feature_release`: 26100 is 24H2, 26200 25H2, 26300 26H2, with the catalog's two spellings of "version") or
+its build in the title's "(26200." tells them apart; more than one or none gives up rather than install somebody else's
+update. `DownloadDialog.aspx` takes the `updateIDs` JSON and answers with `downloadInformation[0].files[N].url` and `.sha256`
+(format re-checked live on 1 Dec 2026): a 24H2 cumulative update lists **two** files, a checkpoint update first, and both are
+installed in that order. If Microsoft changes either page, step 3 fails and the ladder goes on to step 4, which is safe.
 
 **Nothing from the catalog is trusted on its word.** A file is used only if its address is https on `*.delivery.mp.microsoft.com`
 or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 equals the catalog's, and
@@ -722,4 +846,10 @@ It is kept in `config::update_repair_dir()` inside the locked state directory, r
 update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check has not been run on a real Windows
 host; if `.msu` files turn out not to carry one, step 3 fails closed and a host goes to step 4.
 
-**Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 4 GiB (`Content-Length` refused above it, and the copy stopped at it), and a catalog answer with more than two files is refused. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (162 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 462 minutes, so a test pins that it stays above.
+**Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 4 GiB (`Content-Length` refused above it, and the copy stopped at it), and a catalog answer with more than two files is refused. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (162 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 462 minutes, so a test pins that it stays above. **Each of the ladder's own installs is killed after `os_update::LADDER_INSTALL_BUDGET` (60 minutes)**, the figure that worst case counts; the first install, the one that failed, is `os_update::install`'s ordinary one and has no deadline of its own.
+
+**It does not repeat itself every cycle.** When the ladder ends in `NEEDS_REPAIR` it writes `update-repair.json` (the KB, the code, the time). For the next three days (`GIVE_UP_FOR_SECS`) the same KB with the same code skips the second install, DISM and the download, and fails at once with the same `NEEDS_REPAIR` text ("... ended the same way 5 hours ago ..."), so the server's explanation and the in-place repair install's cue (`repair_install::is_servicing_broken` looks for `NEEDS_REPAIR`) are unchanged. A different KB, a different code, or three days start it afresh; skipping never moves the clock forward; a stamp from a clock that was ahead counts as expired. Any install that goes through (the ladder's or `os_update::install`'s own) deletes the file.
+
+**A restart that wusa asked for is not lost with a later failure.** wusa's 3010 means installed, restart wanted. If the install after it then fails, the `NEEDS_REPAIR` text carries `os_update::REBOOT_REQUIRED_MARKER`, which `os_update::failure_needs_restart` reads, so a forced run still restarts the host; the registry's own pending-restart keys report it to the server either way.
+
+**Hand-over to the in-place repair install (`repair_install.rs`, #176).** `NEEDS_REPAIR` is the cue, and nothing here starts the repair install: `repair_install::note_failure` is told every failed install's text and schedules one only after the same servicing breakage in two different boots, which this ladder's repeated `NEEDS_REPAIR` (also while backed off) satisfies. While setup runs or is staged `os_update::install` returns before the ladder starts. After a repair install the next install that works clears the give-up.
