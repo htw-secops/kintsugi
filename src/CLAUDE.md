@@ -2313,9 +2313,15 @@ which one, and what it changes for the user is IT's decision; the policy must be
   idempotent). Every tag change is a log line (`Falcon tag ... added|removed for host ...`).
 - **Turning it off** stops every Falcon call. Tags already set stay on the devices until IT removes them in Falcon (or
   the feature is turned on again and the hosts become compliant).
-- **Falcon.** `FalconHostTagger` sends `POST /devices/entities/devices/tags/v1` with `action`, `device_ids` (batches of
-  500) and the one tag, nothing else. The API client needs **Hosts: Write** on top of the read scopes. **Not confirmed
-  against a live tenant.** `FalconApi` holds the token and error handling the install provider shares.
+- **Falcon.** `FalconHostTagger` sends `PATCH /devices/entities/devices/tags/v1` (Falcon's UpdateDeviceTags; a POST is
+  refused, and the tests' fake refuses it too) with `action`, `device_ids` (batches of 500) and the one tag, nothing
+  else. The answer is read per device: `SetTagAsync` returns the ids Falcon reported an error for (named by an error's
+  `id`, or missing from `resources` when errors are present), and the handler marks only the others, so one device Falcon
+  no longer knows does not stop every other change. Errors that name no device fail the whole batch. A row whose old tag
+  could not be removed does not get the new id tagged until the removal works, or the old tag would be forgotten. The API
+  client needs **Hosts: Write** on top of the read scopes. **Hosts Write can also contain or hide hosts**, so prefer a separate
+  API client with only that scope for tagging, and keep the sync's client read-only (today the one Falcon client is used for
+  both). **Not confirmed against a live tenant.** `FalconApi` holds the token and error handling the install provider shares.
 - Admin routes: `GET` and `PUT /api/admin/falcon-tag-policy`. There is no settings screen yet.
 
 ### Applications in known-exploited findings (browsers)

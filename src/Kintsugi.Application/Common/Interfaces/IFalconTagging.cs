@@ -6,8 +6,9 @@ namespace Kintsugi.Application.Common.Interfaces;
 public interface IFalconHostTagger
 {
     /// <summary>Idempotent: adding a tag a device has, or removing one it lacks, is not an error. Throws
-    /// <c>ExternalServiceException</c> when Falcon refuses or cannot be reached, so the caller keeps its records and retries.</summary>
-    Task SetTagAsync(IReadOnlyCollection<string> deviceIds, bool add, CancellationToken cancellationToken);
+    /// <c>ExternalServiceException</c> when Falcon refuses or cannot be reached at all, so the caller keeps its records and retries.
+    /// Returns the device ids Falcon reported an error for, so one device it no longer knows does not hold back the others.</summary>
+    Task<IReadOnlySet<string>> SetTagAsync(IReadOnlyCollection<string> deviceIds, bool add, CancellationToken cancellationToken);
 }
 
 public interface IFalconTagRepository

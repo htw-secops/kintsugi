@@ -149,7 +149,9 @@ public class RunFalconTaggingCommandHandler : IRequestHandler<RunFalconTaggingCo
         }
 
         problem = await Apply(toRemove.Select(r => (r.Row, r.DeviceId, r.Reason)).ToList(), add: false, live, changes, problem, cancellationToken, now);
-        problem = await Apply(toAdd.Select(r => (r.Row, r.DeviceId, $"non-compliant for {policy.ThresholdDays} days or more")).ToList(), add: true, live, changes, problem, cancellationToken, now);
+        // A row whose old tag could not be removed still holds it: tagging the new id now would forget the old one for good.
+        // It waits for the next run, when the removal is tried again.
+        problem = await Apply(toAdd.Where(r => r.Row.TaggedDeviceId is null).Select(r => (r.Row, r.DeviceId, $"non-compliant for {policy.ThresholdDays} days or more")).ToList(), add: true, live, changes, problem, cancellationToken, now);
 
         // A forgotten row is dropped only once its tag is off.
         foreach (var (row, _, _, forget) in toRemove)
@@ -175,9 +177,10 @@ public class RunFalconTaggingCommandHandler : IRequestHandler<RunFalconTaggingCo
             return problem;
         }
 
+        IReadOnlySet<string> notChanged;
         try
         {
-            await _tagger.SetTagAsync(items.Select(i => i.DeviceId).Distinct().ToList(), add, cancellationToken);
+            notChanged = await _tagger.SetTagAsync(items.Select(i => i.DeviceId).Distinct().ToList(), add, cancellationToken);
         }
         catch (ExternalServiceException ex)
         {
@@ -185,7 +188,15 @@ public class RunFalconTaggingCommandHandler : IRequestHandler<RunFalconTaggingCo
             return problem is null ? failed : $"{problem} {failed}";
         }
 
-        foreach (var (row, deviceId, reason) in items)
+        // Per device: the ones Falcon refused stay as they were and are tried again; the rest are marked.
+        var refused = items.Count(i => notChanged.Contains(i.DeviceId));
+        if (refused > 0)
+        {
+            var failed = $"Falcon did not {(add ? "add" : "remove")} the tag for {refused} of {items.Count} devices (will retry).";
+            problem = problem is null ? failed : $"{problem} {failed}";
+        }
+
+        foreach (var (row, deviceId, reason) in items.Where(i => !notChanged.Contains(i.DeviceId)))
         {
             if (add)
             {

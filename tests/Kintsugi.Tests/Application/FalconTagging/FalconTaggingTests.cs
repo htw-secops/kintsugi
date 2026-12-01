@@ -34,7 +34,10 @@ public class FalconTaggingTests
     {
         public List<(string[] Ids, bool Add)> Calls { get; } = [];
         public bool Down { get; set; }
-        public Task SetTagAsync(IReadOnlyCollection<string> deviceIds, bool add, CancellationToken ct)
+        /// <summary>Device ids Falcon reports an error for, per direction: the tag is not changed on them.</summary>
+        public HashSet<string> RefusedAdd { get; } = [];
+        public HashSet<string> RefusedRemove { get; } = [];
+        public Task<IReadOnlySet<string>> SetTagAsync(IReadOnlyCollection<string> deviceIds, bool add, CancellationToken ct)
         {
             if (Down)
             {
@@ -42,7 +45,8 @@ public class FalconTaggingTests
             }
 
             Calls.Add((deviceIds.ToArray(), add));
-            return Task.CompletedTask;
+            var refused = deviceIds.Where(id => (add ? RefusedAdd : RefusedRemove).Contains(id)).ToHashSet();
+            return Task.FromResult<IReadOnlySet<string>>(refused);
         }
     }
 
@@ -283,6 +287,44 @@ public class FalconTaggingTests
         Assert.True(_tagger.Calls[1].Add);
         Assert.Equal([newAid], _tagger.Calls[1].Ids);
         Assert.Equal(newAid, _repo.Rows.Single().TaggedDeviceId);
+    }
+
+    [Fact]
+    public async Task AFailedRemovalOfTheOldTag_DoesNotTagTheNewId_AndTheNextRunTriesBoth()
+    {
+        const string newAid = "fedcba9876543210fedcba9876543210";
+        var host = AddHost(Behind, aid: newAid);
+        Row(host, behindDays: 12, tagged: Aid);
+        _tagger.RefusedRemove.Add(Aid);
+
+        var first = await Run();
+
+        // The old tag is still on the old id and still remembered, so it is not lost behind a new one.
+        Assert.Equal(Aid, _repo.Rows.Single().TaggedDeviceId);
+        Assert.DoesNotContain(_tagger.Calls, c => c.Add);
+        Assert.Contains("will retry", first.Problem);
+
+        _tagger.RefusedRemove.Clear();
+        await Run();
+        Assert.Equal(newAid, _repo.Rows.Single().TaggedDeviceId);
+    }
+
+    [Fact]
+    public async Task OneDeviceFalconRefuses_DoesNotHoldBackTheOthersRemoval()
+    {
+        const string otherAid = "00112233445566778899aabbccddeeff";
+        var gone = AddHost(Current, name: "gone");
+        var fine = AddHost(Current, aid: otherAid, name: "fine");
+        Row(gone, compliantHours: 100, tagged: Aid);
+        Row(fine, compliantHours: 100, tagged: otherAid);
+        _tagger.RefusedRemove.Add(Aid);
+
+        var result = await Run();
+
+        var rows = _repo.Rows.ToDictionary(r => r.HostId);
+        Assert.Equal(Aid, rows[gone.Id].TaggedDeviceId);
+        Assert.Null(rows[fine.Id].TaggedDeviceId);
+        Assert.Contains("1 of 2", result.Problem);
     }
 
     [Fact]

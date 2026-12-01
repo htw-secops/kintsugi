@@ -11,14 +11,16 @@ namespace Kintsugi.Infrastructure.FalconTagging;
 
 /// <summary>
 /// Adds or removes <see cref="FalconTag.Name"/> on devices through Falcon's Hosts API
-/// (<c>POST /devices/entities/devices/tags/v1</c>). It sends that one tag and no other field, so it cannot touch any other
+/// (<c>PATCH /devices/entities/devices/tags/v1</c>). It sends that one tag and no other field, so it cannot touch any other
 /// tag or host setting. The API client needs "Hosts: Write" for this, on top of the read scopes the rest of the Falcon
 /// integration uses.
 /// </summary>
 /// <remarks>
 /// The path and body were written from Falcon's documentation and the tests use synthetic answers: they are not
-/// confirmed against a live tenant. Falcon answers an add or remove with a list of per-device errors; any error is
-/// treated as a failure of the whole batch, which the caller retries (add and remove are idempotent).
+/// confirmed against a live tenant. Falcon answers an add or remove with <c>resources</c> (one entry per device it changed) and a
+/// list of <c>errors</c>. A device is failed when an error names it (<c>id</c>) or, with errors present, when it is missing from
+/// <c>resources</c>; the failed ids go back to the caller, which retries only those (add and remove are idempotent). Errors
+/// with no <c>resources</c> and no ids cannot be matched to devices, so they fail the whole batch.
 /// </remarks>
 public class FalconHostTagger : IFalconHostTagger
 {
@@ -34,12 +36,13 @@ public class FalconHostTagger : IFalconHostTagger
         _settings = settings;
     }
 
-    public async Task SetTagAsync(IReadOnlyCollection<string> deviceIds, bool add, CancellationToken cancellationToken)
+    public async Task<IReadOnlySet<string>> SetTagAsync(IReadOnlyCollection<string> deviceIds, bool add, CancellationToken cancellationToken)
     {
+        var failed = new HashSet<string>();
         var ids = deviceIds.Where(i => !string.IsNullOrWhiteSpace(i)).Distinct().ToList();
         if (ids.Count == 0)
         {
-            return;
+            return failed;
         }
 
         var root = await FalconApi.RootAsync(_settings, cancellationToken);
@@ -49,7 +52,7 @@ public class FalconHostTagger : IFalconHostTagger
             var body = JsonSerializer.Serialize(new { action = add ? "add" : "remove", device_ids = batch, tags = new[] { FalconTag.Name } });
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(root, Path)) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+                using var request = new HttpRequestMessage(HttpMethod.Patch, new Uri(root, Path)) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 using var response = await _http.SendAsync(request, cancellationToken);
                 if (!response.IsSuccessStatusCode)
@@ -60,7 +63,21 @@ public class FalconHostTagger : IFalconHostTagger
                 using var doc = JsonDocument.Parse(await FalconApi.ReadBodyAsync(response, cancellationToken));
                 if (doc.RootElement.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0)
                 {
-                    throw new ExternalServiceException($"Falcon reported {errors.GetArrayLength()} error(s) changing the tag.");
+                    var named = errors.EnumerateArray()
+                        .Select(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null)
+                        .Where(id => id is not null).Select(id => id!).ToHashSet();
+                    var changed = doc.RootElement.TryGetProperty("resources", out var resources) && resources.ValueKind == JsonValueKind.Array
+                        ? resources.EnumerateArray()
+                            .Where(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+                                && !(r.TryGetProperty("updated", out var updated) && updated.ValueKind == JsonValueKind.False))
+                            .Select(r => r.GetProperty("id").GetString()!).ToHashSet()
+                        : [];
+                    if (named.Count == 0 && changed.Count == 0)
+                    {
+                        throw new ExternalServiceException($"Falcon reported {errors.GetArrayLength()} error(s) changing the tag and did not say for which devices.");
+                    }
+
+                    failed.UnionWith(batch.Where(id => named.Contains(id) || !changed.Contains(id)));
                 }
             }
             catch (HttpRequestException ex)
@@ -72,5 +89,7 @@ public class FalconHostTagger : IFalconHostTagger
                 throw new ExternalServiceException("Falcon answered with something that is not the expected JSON.");
             }
         }
+
+        return failed;
     }
 }
