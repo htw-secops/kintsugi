@@ -67,7 +67,10 @@ public sealed record IntegrationHostHealth(
             : Active;
 
         var compliance = WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, baselines, now);
-        var osUpdateState = WindowsPatchCompliance.IsNoLongerServiced(host.OperatingSystem, host.OperatingSystemVersionId, baselines) ? OldBuild
+        // UnsupportedOs also covers an edition past its own end of servicing (24H2 Home and Pro), which has a baseline row
+        // and so is not IsNoLongerServiced; that one skips the stale check, so an old build stays old while offline.
+        var osUpdateState = WindowsPatchCompliance.IsNoLongerServiced(host.OperatingSystem, host.OperatingSystemVersionId, baselines)
+                            || compliance?.State == WindowsPatchCompliance.UnsupportedOs ? OldBuild
             : osUpdateFailing ? Failing
             : host.RestartRequiredSinceUtc is not null ? Reboot
             : host.OperatingSystemUpdateAvailable == true

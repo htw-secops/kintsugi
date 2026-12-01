@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 
@@ -45,6 +46,10 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // send it (BitLocker, FileVault, LUKS — each agent's disk_encryption.rs); null from an older agent keeps the last
 // answer, and any other word is ignored — see Host.RecordDiskEncryption. A string, not an enum, so a word a newer
 // agent adds cannot fail an older server's check-in.
+//
+// WindowsUpdate: why a Windows host is or is not getting updates (the Windows Update policy and the last update
+// scan), read-only, from the Windows agent only (clients/windows-agent/src/update_diagnostics.rs). Null from every
+// other agent and from an older Windows one changes nothing - see Host.RecordWindowsUpdate.
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -61,7 +66,8 @@ public record CreateHostCommand(
     string? LoggedInUser = null,
     JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null,
-    string? DiskEncryption = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
+    string? DiskEncryption = null,
+    WindowsUpdateReport? WindowsUpdate = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
 
 /// <summary>
 /// <paramref name="SuggestedCheckInMinute"/> is only ever non-null when

@@ -145,6 +145,27 @@ public class Host : BaseEntity
     public static readonly IReadOnlySet<string> DiskEncryptionStates =
         new HashSet<string>(StringComparer.Ordinal) { "on", "off", "suspended", "unknown" };
 
+    /// <summary>Windows Update policy as the host last reported it (see <see cref="WindowsUpdateReport"/>). Null in every
+    /// one of these means the policy key is not set on the machine, or the agent is not a Windows one that reports it.</summary>
+    public string? WuWsusServer { get; private set; }
+    public bool? WuUseWsusServer { get; private set; }
+    public bool? WuDeferQualityUpdates { get; private set; }
+    public int? WuDeferQualityUpdatesDays { get; private set; }
+    public string? WuTargetReleaseVersion { get; private set; }
+    public bool? WuNoAutoUpdate { get; private set; }
+    public bool? WuPauseQualityUpdates { get; private set; }
+    public bool? WuPauseFeatureUpdates { get; private set; }
+
+    /// <summary>The agent's last update search: when, Windows' result code, how many updates it found. Kept when a later
+    /// check-in has no scan (the search failed), so it always says what the last successful one found.</summary>
+    public DateTimeOffset? WuScanAtUtc { get; private set; }
+    public int? WuScanResultCode { get; private set; }
+    public int? WuScanUpdatesFound { get; private set; }
+    public DateTimeOffset? WuLastDetectUtc { get; private set; }
+
+    /// <summary>Longest WSUS address or target release kept. The columns are unbounded text, so this cut is the only limit.</summary>
+    public const int MaxWuTextLength = 255;
+
     /// <summary>Set once an admin has asked for this host to be removed — the next check-in's
     /// response tells the agent to uninstall itself completely from the host machine. See
     /// <see cref="RequestRemoval"/> and <see cref="DeletedAtUtc"/>.</summary>
@@ -415,6 +436,38 @@ public class Host : BaseEntity
         if (!string.IsNullOrWhiteSpace(loggedInUser))
         {
             LastLoggedInUser = Truncate(loggedInUser.Trim(), MaxLastLoggedInUserLength);
+        }
+    }
+
+    /// <summary>Numbers outside these are an agent's bug, not a reason to refuse the check-in: they are kept as unknown.</summary>
+    public const int MaxWuDeferDays = 1000;
+    public const int MaxWuUpdatesFound = 100000;
+
+    /// <summary>Records the Windows Update policy and scan a Windows agent reported. Null means an agent that does not
+    /// report it and changes nothing. The policy is replaced whole, so a key an administrator removed clears here too; the
+    /// scan only moves when there is one, because a failed search says nothing about the last good one.</summary>
+    public void RecordWindowsUpdate(WindowsUpdateReport? report)
+    {
+        if (report is null)
+        {
+            return;
+        }
+
+        WuWsusServer = Truncate(report.WsusServer?.Trim(), MaxWuTextLength);
+        WuUseWsusServer = report.UseWsusServer;
+        WuDeferQualityUpdates = report.DeferQualityUpdates;
+        WuDeferQualityUpdatesDays = report.DeferQualityUpdatesDays is >= 0 and <= MaxWuDeferDays ? report.DeferQualityUpdatesDays : null;
+        WuTargetReleaseVersion = Truncate(report.TargetReleaseVersion?.Trim(), MaxWuTextLength);
+        WuNoAutoUpdate = report.NoAutoUpdate;
+        WuPauseQualityUpdates = report.PauseQualityUpdates;
+        WuPauseFeatureUpdates = report.PauseFeatureUpdates;
+
+        if (report.Scan is { } scan)
+        {
+            WuScanAtUtc = scan.ScannedAtUtc;
+            WuScanResultCode = scan.ResultCode;
+            WuScanUpdatesFound = scan.UpdatesFound is >= 0 and <= MaxWuUpdatesFound ? scan.UpdatesFound : null;
+            WuLastDetectUtc = scan.LastDetectUtc;
         }
     }
 

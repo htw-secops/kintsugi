@@ -118,6 +118,8 @@ public class AssetRegisterRulesTests
 
         var old = Seen(versionId: "22631.4000");
         Assert.Equal(IntegrationHostHealth.OldBuild, Health(old, failing: true).OsUpdateState);
+        Assert.Equal(IntegrationHostHealth.OldBuild, Health(Seen(versionId: "26100.9974")).OsUpdateState); // 24H2 Pro, past 13 Oct 2026
+        Assert.Equal(IntegrationHostHealth.Ok, Health(Seen("Windows 11 Enterprise", "26100.9974")).OsUpdateState);
         Assert.Equal(IntegrationHostHealth.Ok, Health(Seen("Windows Server 2022 Standard", "20348.2000")).OsUpdateState);
         Assert.Equal(IntegrationHostHealth.Ok, Health(Seen("macOS 15.1", null)).OsUpdateState);
     }

@@ -31,7 +31,7 @@ public static class HostStanding
         AgentUpdateState agent,
         DateTimeOffset? lastSeenUtc,
         DateTimeOffset now,
-        (string State, string Reason)? patchCompliance = null,
+        PatchVerdict? patchCompliance = null,
         bool? trayRunning = null)
     {
         var problems = new List<string>();
@@ -55,9 +55,9 @@ public static class HostStanding
             pending.Add("Agent behind");
         }
 
-        // Only a host out of compliance, not one still inside its grace period (Due) or one not heard from
-        // (Stale, which the not-seen rule below already makes amber).
-        if (patchCompliance is { State: WindowsPatchCompliance.NonCompliant })
+        // Only a host the verdict says counts: out of compliance, not one still inside its grace period (Due), one not
+        // heard from (Stale, which the not-seen rule below already makes amber) or one that could not be judged.
+        if (patchCompliance is { CountsAgainstHealth: true })
         {
             pending.Add(patchCompliance.Value.Reason);
         }
