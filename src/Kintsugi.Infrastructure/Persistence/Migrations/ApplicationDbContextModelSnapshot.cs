@@ -815,6 +815,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("InstallDeviceUpdates")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ScheduleMemoryTest")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("SlackWebhookUrl")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
@@ -1526,6 +1532,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Actions")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<DateTimeOffset?>("ClaimedUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -1552,6 +1563,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("FailureReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<bool>("HardwareCheck")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("HardwareJson")
+                        .HasMaxLength(40000)
+                        .HasColumnType("character varying(40000)");
 
                     b.Property<Guid>("HostId")
                         .HasColumnType("uuid");

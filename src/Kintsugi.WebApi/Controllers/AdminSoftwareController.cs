@@ -7,9 +7,11 @@ using Kintsugi.Application.SoftwareTitles.Commands.AssignSoftwareTitle;
 using Kintsugi.Application.SoftwareTitles.Commands.CreateSoftwareTitle;
 using Kintsugi.Application.SoftwareTitles.Commands.DeleteScriptSecret;
 using Kintsugi.Application.SoftwareTitles.Commands.DeleteSoftwareTitle;
+using Kintsugi.Application.SoftwareTitles.Commands.InstallSoftwareTitleOnHost;
 using Kintsugi.Application.SoftwareTitles.Commands.RunSoftwareTitleNow;
 using Kintsugi.Application.SoftwareTitles.Commands.SetScriptSecret;
 using Kintsugi.Application.SoftwareTitles.Commands.UpdateSoftwareTitle;
+using Kintsugi.Application.SoftwareTitles.Queries.GetHostSoftware;
 using Kintsugi.Application.SoftwareTitles.Queries.GetSoftware;
 using Kintsugi.Domain.Enums;
 using Kintsugi.WebApi.Filters;
@@ -74,6 +76,23 @@ public class AdminSoftwareController : ControllerBase
         Ok(await _sender.Send(
             new AssignSoftwareTitleCommand(id, request.AllHosts, request.HostNames ?? Array.Empty<string>(), AdminIdentity.SignerOf(User)),
             cancellationToken));
+
+    /// <summary>The Required and Self-service titles for one host's OS, with where the host stands on each:
+    /// the host page's Install software dialog.</summary>
+    [HttpGet("hosts/{hostId:guid}")]
+    [ProducesResponseType(typeof(IReadOnlyList<HostSoftwareTitleDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<HostSoftwareTitleDto>>> ForHost(Guid hostId, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetHostSoftwareQuery(hostId), cancellationToken));
+
+    /// <summary>Installs one title on one host now, assigned or not and Self-service included, through a
+    /// forced patch run for that host alone.</summary>
+    [HttpPost("{id:guid}/hosts/{hostId:guid}/install")]
+    [ProducesResponseType(typeof(RequestForcedPatchRunsResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<RequestForcedPatchRunsResult>> InstallOnHost(Guid id, Guid hostId, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new InstallSoftwareTitleOnHostCommand(id, hostId, AdminIdentity.SignerOf(User)), cancellationToken));
 
     /// <summary>Asks every host still pending (or failed) to act now, through forced patch runs.</summary>
     [HttpPost("{id:guid}/run-now")]

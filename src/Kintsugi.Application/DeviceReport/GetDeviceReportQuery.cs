@@ -20,13 +20,17 @@ public class GetDeviceReportQueryHandler : IRequestHandler<GetDeviceReportQuery,
     private readonly IHostEventRepository _events;
     private readonly ILogCollectionRepository _collections;
     private readonly IDeviceInvestigationRepository _investigations;
+    private readonly IFirmwareCatalog _firmware;
 
-    public GetDeviceReportQueryHandler(IHostRepository hosts, IHostEventRepository events, ILogCollectionRepository collections, IDeviceInvestigationRepository investigations)
+    public GetDeviceReportQueryHandler(
+        IHostRepository hosts, IHostEventRepository events, ILogCollectionRepository collections, IDeviceInvestigationRepository investigations,
+        IFirmwareCatalog firmware)
     {
         _hosts = hosts;
         _events = events;
         _collections = collections;
         _investigations = investigations;
+        _firmware = firmware;
     }
 
     public async Task<DeviceReportDto> Handle(GetDeviceReportQuery request, CancellationToken cancellationToken)
@@ -56,11 +60,24 @@ public class GetDeviceReportQueryHandler : IRequestHandler<GetDeviceReportQuery,
         var completed = await _collections.GetLatestCompletedForHostAsync(host.Id, cancellationToken);
         IReadOnlyList<LogEntryDto>? log = completed is null ? null : LogPayload.Read(completed.Content);
 
+        // What the last investigation's hardware check found, and whether the BIOS is the maker's newest. The catalog
+        // lookup never throws and is kept a day, so an unreachable maker costs one request an hour, never the report.
+        var stored = await _collections.GetLatestHardwareForHostAsync(host.Id, cancellationToken);
+        var facts = HardwareFacts.Read(stored?.HardwareJson);
+        DeviceReportHardwareDto? hardware = null;
+        if (stored is not null && facts is not null)
+        {
+            var latest = await _firmware.GetLatestBiosAsync(facts.Machine?.Manufacturer, facts.Machine?.Board, cancellationToken);
+            hardware = new DeviceReportHardwareDto(
+                stored.CompletedUtc, facts, BiosCurrency.Judge(facts.Machine?.BiosVersion, latest), stored.Actions.Split(',', StringSplitOptions.RemoveEmptyEntries));
+        }
+
         var hypotheses = DeviceReportAnalyzer.Analyze(
             platform,
             health30.Select(e => new HealthEventFact(e.OccurredUtc, e.Kind, e.Subject, e.Detail)).ToList(),
             actions30,
-            log);
+            log,
+            hardware);
 
         var events = health30
             .Where(e => e.OccurredUtc >= period)
@@ -88,7 +105,8 @@ public class GetDeviceReportQueryHandler : IRequestHandler<GetDeviceReportQuery,
             runs,
             summary?.ToDto(now),
             completed is null ? null : LogCollectionSummary.From(completed).ToDto(now),
-            await _investigations.GetLatestForHostAsync(host.Id, cancellationToken) is { } investigation ? DeviceInvestigationDto.From(investigation) : null);
+            await _investigations.GetLatestForHostAsync(host.Id, cancellationToken) is { } investigation ? DeviceInvestigationDto.From(investigation) : null,
+            hardware);
     }
 }
 

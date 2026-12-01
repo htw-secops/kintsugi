@@ -65,6 +65,23 @@ public static class DeviceInvestigationWriter
             data.AppendLine($"- {h.Title} ({h.Confidence}). Evidence: {S(string.Join(" ", h.Evidence))} Check next: {S(string.Join(" ", h.CheckNext))}");
         }
 
+        if (report.Hardware is { } hardware)
+        {
+            data.AppendLine();
+            data.Append(HardwareFactsText(hardware, S));
+        }
+
+        var done = Automated(report);
+        if (done.Count > 0)
+        {
+            data.AppendLine();
+            data.AppendLine("Already done automatically by Kintsugi:");
+            foreach (var line in done)
+            {
+                data.AppendLine($"- {S(line)}");
+            }
+        }
+
         data.AppendLine();
         data.Append(LogExcerpt(report, log, S));
 
@@ -86,6 +103,13 @@ public static class DeviceInvestigationWriter
             do (run the maker's hardware diagnostics, update the BIOS or a named driver, replace the battery, back up
             and replace the disk). Never tell anyone to download or run a file or script from a link.
 
+            Kintsugi has already read the hardware facts listed in the data off the computer (the decoded fatal-error
+            records, the power source at each shutdown, the battery, the disks, the BIOS against the maker's newest)
+            and carried out the steps listed under "Already done". Never tell anyone to do those again (read the WHEA
+            record in Event Viewer, ask whether it was on battery, check the disk's health, run a memory test, install
+            a BIOS or driver update Windows Update offers): build on what they found, and give only what is left for a
+            person.
+
             Answer with JSON only, in exactly this shape:
             {"likelyCause": "the single most likely cause, under 120 characters", "confidence": "High, Medium or Low", "explanation": "two to four plain sentences on what the evidence shows", "steps": ["up to five steps to fix or confirm it, most useful first"]}
 
@@ -95,8 +119,69 @@ public static class DeviceInvestigationWriter
             """;
     }
 
+    /// <summary>What Kintsugi checked and did on the device by itself for this investigation, in words, for the report and the
+    /// prompt. Empty when the device had no hardware check (not Windows, or an agent older than 0.41.0).</summary>
+    public static IReadOnlyList<string> Automated(DeviceReportDto report)
+    {
+        if (report.Hardware is not { } hardware)
+        {
+            return [];
+        }
+
+        var facts = hardware.Facts;
+        var checkedParts = new List<string>();
+        if (facts.FatalErrors is { Count: > 0 } records)
+        {
+            checkedParts.Add($"decoded {records.Count} fatal-error record{(records.Count == 1 ? "" : "s")}");
+        }
+
+        if (facts.Shutdowns is { Count: > 0 } || facts.Battery is not null)
+        {
+            checkedParts.Add("read the battery and the power source at each shutdown");
+        }
+
+        if (facts.Disks is { Count: > 0 })
+        {
+            checkedParts.Add("read the disks' health");
+        }
+
+        checkedParts.Add(hardware.Bios.Verdict switch
+        {
+            "Current" => $"confirmed the BIOS is {hardware.Bios.Source}'s newest ({hardware.Bios.Latest})",
+            "Behind" => $"found the BIOS ({hardware.Bios.Installed}) behind {hardware.Bios.Source}'s {hardware.Bios.Latest}",
+            _ => "could not check the BIOS against the maker's newest",
+        });
+
+        var lines = new List<string> { $"Checked the hardware: {string.Join(", ", checkedParts)}." };
+        foreach (var action in facts.Actions ?? [])
+        {
+            var detail = string.IsNullOrWhiteSpace(action.Detail) ? "" : $": {action.Detail}";
+            lines.Add((action.Action, action.Outcome) switch
+            {
+                ("memory-test", "done") => "Scheduled Windows Memory Diagnostic for the next restart, and told the person.",
+                ("memory-test", "skipped") => $"Did not schedule a memory test{detail}.",
+                ("memory-test", _) => $"Could not schedule the memory test{detail}.",
+                ("device-updates", "done") => $"Installed the device updates Windows Update offered{detail}; they take effect at the next restart.",
+                ("device-updates", "skipped") => $"Installed no device updates{detail}.",
+                ("device-updates", _) => $"Could not install the device updates{detail}.",
+                _ => $"{action.Action}: {action.Outcome}{detail}.",
+            });
+        }
+
+        // Asked for and not answered: an agent older than the fixes, or one that could not get to them.
+        foreach (var asked in hardware.Asked.Where(a => !(facts.Actions ?? []).Any(d => d.Action == a)))
+        {
+            lines.Add(asked == LogCollection.MemoryTestAction
+                ? "A memory test was asked for, but the agent did not report doing it (it may be older than 0.41.0)."
+                : "Device updates were asked for, but the agent did not report installing them (it may be older than 0.41.0).");
+        }
+
+        return lines;
+    }
+
     /// <summary>The finding from the AI's answer, or null when it is not the JSON asked for.</summary>
-    public static DeviceInvestigationFinding? Parse(string? answer, string why)
+    /// <param name="done">What Kintsugi did by itself (<see cref="Automated"/>), listed before the steps for a person.</param>
+    public static DeviceInvestigationFinding? Parse(string? answer, string why, IReadOnlyList<string>? done = null)
     {
         var start = answer?.IndexOf('{') ?? -1;
         var end = answer?.LastIndexOf('}') ?? -1;
@@ -129,6 +214,7 @@ public static class DeviceInvestigationWriter
             text.AppendLine(explanation).AppendLine();
         }
 
+        AppendDone(text, done);
         var steps = (parsed.Steps ?? []).Select(s => Cut(Line(s ?? string.Empty), MaxLineChars)).Where(s => s.Length > 0).Take(MaxSteps).ToList();
         if (steps.Count > 0)
         {
@@ -153,6 +239,7 @@ public static class DeviceInvestigationWriter
         var top = ranked.FirstOrDefault();
         var text = new StringBuilder();
         text.AppendLine($"Why it was flagged: {report.Health.Why}.").AppendLine();
+        AppendDone(text, Automated(report));
 
         if (top is not null)
         {
@@ -210,6 +297,76 @@ public static class DeviceInvestigationWriter
         text.Append(investigation.WrittenByAi
             ? "_Written by AI from the device's health events and log. Check it before acting on it._"
             : "_From Kintsugi's fixed rules; the AI was not used._");
+        return text.ToString();
+    }
+
+    private static void AppendDone(StringBuilder text, IReadOnlyList<string>? done)
+    {
+        if (done is not { Count: > 0 })
+        {
+            return;
+        }
+
+        text.AppendLine("Done automatically:");
+        foreach (var line in done)
+        {
+            text.AppendLine($"- {line}");
+        }
+
+        text.AppendLine();
+    }
+
+    /// <summary>The hardware check, one fact a line. The machine's maker and model and the BIOS go to the AI; the serial
+    /// never does (it is not in the facts, and every line is scrubbed anyway).</summary>
+    private static string HardwareFactsText(DeviceReportHardwareDto hardware, Func<string?, string> scrub)
+    {
+        var facts = hardware.Facts;
+        var text = new StringBuilder();
+        text.AppendLine($"Hardware checked on the device by Kintsugi ({hardware.CollectedUtc:yyyy-MM-dd HH:mm} UTC):");
+        if (facts.Machine is { } m)
+        {
+            text.AppendLine($"- Machine: {scrub($"{m.Manufacturer} {m.Model}")}; BIOS {scrub(m.BiosVersion)} ({scrub(m.BiosDate)}).");
+        }
+
+        text.AppendLine(hardware.Bios.Verdict switch
+        {
+            "Current" => $"- BIOS is the newest {hardware.Bios.Source} publishes ({scrub(hardware.Bios.Latest)}).",
+            "Behind" => $"- BIOS is behind: {hardware.Bios.Source} publishes {scrub(hardware.Bios.Latest)}.",
+            _ => "- Whether the BIOS is the maker's newest could not be checked.",
+        });
+
+        foreach (var e in (facts.FatalErrors ?? []).Take(10))
+        {
+            var sections = string.Join("; ", (e.Sections ?? []).Select(s => string.Join(" ", new[] { s.Kind, s.Severity, s.Fru, s.Detail }.Where(t => !string.IsNullOrWhiteSpace(t)))));
+            text.AppendLine($"- Fatal-error record {e.OccurredUtc:yyyy-MM-dd HH:mm}, reported via {scrub(e.Notify)}: {scrub(sections)}");
+        }
+
+        foreach (var s in (facts.Shutdowns ?? []).Take(20))
+        {
+            var power = s.OnAc switch { true => "on the charger", false => "on battery", _ => "power source unknown" };
+            text.AppendLine($"- Unexpected shutdown {s.OccurredUtc:yyyy-MM-dd HH:mm}: {power}{(s.ChargePercent is { } c ? $", {c:0}% charge" : "")}.");
+        }
+
+        if (facts.Battery is { } b)
+        {
+            text.AppendLine($"- Battery: {(b.WearPercent is { } w ? $"{w}% worn" : "wear unknown")}{(b.CycleCount is { } c ? $", {c} cycles" : "")}.");
+        }
+
+        foreach (var d in (facts.Disks ?? []).Take(4))
+        {
+            text.AppendLine($"- Disk {scrub(d.Name)} ({scrub(d.Bus)}): health {scrub(d.Health)}, {(d.WearPercent is { } w ? $"{w:0}% worn" : "wear unknown")}, uncorrected read errors {d.ReadErrorsUncorrected?.ToString() ?? "unknown"}.");
+        }
+
+        if (facts.MemoryTest is { } t)
+        {
+            text.AppendLine($"- Memory test: {(t.Passed switch { true => "passed", false => "found errors", _ => "no result yet" })}{(t.LastRunUtc is { } at ? $" ({at:yyyy-MM-dd})" : "")}.");
+        }
+
+        foreach (var o in (facts.DeviceUpdates?.Offered ?? []).Take(10))
+        {
+            text.AppendLine($"- Windows Update offers: {scrub(o.Title)} ({scrub(o.DriverClass)}).");
+        }
+
         return text.ToString();
     }
 
