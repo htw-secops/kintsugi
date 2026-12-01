@@ -810,18 +810,34 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 """;
         }
 
+        // Windows' `--appId` is not always an uninstall key. `ResolvePath` (UpgradePathRepository)
+        // tries the OS bucket before the package manager's, so a script researched for this bucket is
+        // also served to hosts where winget or Chocolatey matched the same application, and there the
+        // agent's identifier is the package id (`winget_rows` in the Windows agent's system_info.rs).
+        // A script that trusted the key name failed on those hosts: 25 PCs on 2 Dec 2026, "Uninstall
+        // registry key for 'Microsoft.VCRedist.2005.x64' not found". Hence the DisplayName fallback,
+        // which matches how the agent strips a version out of a name (`display_name_without_version`).
         var updateSection = isWindows
             ? """
               `--update` mode — this one DOES run on the managed Windows host itself (as SYSTEM, from a
               service), so Windows tooling is fine here:
               - Re-run the same latest-version check as `--update-version` internally.
               - Determine the currently installed version by reading `DisplayVersion` from the
-                application's key under
-                `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\<appId>` (also check
+                application's uninstall registry entry, and find that entry before touching anything.
+                `--appId` is usually the entry's key name, so look first for
+                `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\<appId>` (and
                 `HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\<appId>` for a
-                32-bit application on 64-bit Windows), and verify that key exists before touching
-                anything — treat a missing key as a fatal error (wrong app / not installed), not
-                something to silently ignore.
+                32-bit application on 64-bit Windows). But on a host where winget or Chocolatey has
+                matched this installation to one of its packages, `--appId` is that package's id
+                instead (`Microsoft.VCRedist.2005.x64`, `firefox`) and no key has that name. So when
+                neither key exists, search every key under both paths for the entries whose
+                `DisplayName` is `--appName`, or becomes `--appName` once its own `DisplayVersion` (or
+                a leading part of it) and any separator before it are removed: Kintsugi reports
+                `LibreOffice 26.8.0.3` as `LibreOffice` and `7-Zip 24.09 (x64)` as `7-Zip (x64)`.
+                Several matching entries are copies of one application, and the installed version is
+                the lowest `DisplayVersion` among them, which is the one Kintsugi reported. No entry
+                found either way is a fatal error (wrong app / not installed), not something to
+                silently ignore.
               - If already at or above the latest version, print a message and exit 0 without
                 downloading or changing anything (idempotent).
               - If the application is currently running, close it gracefully before replacing it —
@@ -856,9 +872,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - For an `.msix`/`.appx`: install via `Add-AppxPackage`.
               - For any other distribution form, use your best judgement for the equivalent
                 non-interactive Windows approach.
-              - End by re-reading `DisplayVersion` from the registry and verifying it now meets the
-                latest version determined above, and exit non-zero with a clear error on stderr if it
-                doesn't.
+              - End by re-reading `DisplayVersion` from the registry, finding the entry again the same
+                way (an upgrade can replace the key, an MSI's product code especially), and verifying
+                it now meets the latest version determined above, and exit non-zero with a clear error
+                on stderr if it doesn't.
               """
             : """
               `--update` mode — this one DOES run on the managed Mac itself, so macOS tools are fine here.
