@@ -155,13 +155,14 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
 
     private static AutonomyDeviceHealthDto BuildHealth(AutonomyInputs inputs)
     {
-        var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
+        var hosts = inputs.Hosts.ToDictionary(h => h.Id);
         return new AutonomyDeviceHealthDto(
             inputs.Health.Count(a => a.Health == Kintsugi.Application.DeviceHealth.HostHealth.Unstable),
             inputs.Health.Count(a => a.Health == Kintsugi.Application.DeviceHealth.HostHealth.Watch),
             inputs.Health
                 .Take(GetAutonomyQueryHandlerLimits.HealthRows)
-                .Select(a => new AutonomyHealthDeviceDto(a.HostId, names[a.HostId], a.Health.ToString(), a.Why, a.LastEventUtc))
+                .Select(a => new AutonomyHealthDeviceDto(
+                    a.HostId, hosts[a.HostId].Hostname, a.Health.ToString(), a.Why, a.LastEventUtc, hosts[a.HostId].WarrantyEndsUtc))
                 .ToList());
     }
 

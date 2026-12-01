@@ -122,6 +122,9 @@ class HostSummary extends Equatable {
     this.securityAgents,
     this.securityAgentsReason,
     this.securityAgentDeviceIdChanged = false,
+    this.warrantyEndsUtc,
+    this.warrantySource,
+    this.warrantyCheckedUtc,
   });
 
   final String id;
@@ -208,6 +211,13 @@ class HostSummary extends Equatable {
   /// old duplicate record to clean up.
   final bool securityAgentDeviceIdChanged;
 
+  /// The warranty end date the server's vendor lookup found by serial number (Settings > Warranty), and
+  /// which vendor said so: "HP" or "Microsoft". Checked with no end date means no configured vendor
+  /// recognised the serial; never checked leaves all three null.
+  final DateTime? warrantyEndsUtc;
+  final String? warrantySource;
+  final DateTime? warrantyCheckedUtc;
+
   bool get restartRequired => restartRequiredSinceUtc != null;
 
   /// Where the host belongs, as an administrator or an import set them. All null until somebody does:
@@ -276,5 +286,8 @@ class HostSummary extends Equatable {
         securityAgents,
         securityAgentsReason,
         securityAgentDeviceIdChanged,
+        warrantyEndsUtc,
+        warrantySource,
+        warrantyCheckedUtc,
       ];
 }
