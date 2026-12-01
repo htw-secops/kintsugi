@@ -317,6 +317,21 @@ abstract interface class OutlookSignatureSourceRepository {
   });
 }
 
+/// Settings > Asset Register: `/api/admin/asset-register`.
+abstract interface class AssetRegisterRepository {
+  Future<AssetRegisterSettings> read();
+
+  Future<AssetRegisterSettings> update({
+    required bool enabled,
+    required String? endpointUrl,
+    required String? healthAudience,
+    required List<String> healthCallers,
+  });
+
+  /// Pulls now rather than at the next hour. Null when the pull is not enabled.
+  Future<AssetRegisterPullResult?> pull();
+}
+
 /// Settings > Warranty: `/api/admin/warranty-settings`.
 abstract interface class WarrantySettingsRepository {
   Future<WarrantySettings> read();

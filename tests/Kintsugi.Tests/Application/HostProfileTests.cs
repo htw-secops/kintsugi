@@ -119,7 +119,7 @@ public class GetHostsHealthTests
 
         return new GetHostsQueryHandler(
             _hosts.Object, upgradePaths.Object, vulnerabilities.Object, new Mock<IInstalledPackageRepository>().Object, packages.Object,
-            _failures.Object, _events.Object, _baselines.Object, SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting());
+            _failures.Object, _events.Object, _baselines.Object, SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>());
     }
 
     [Fact]
@@ -241,7 +241,7 @@ public class HostProfileCommandTests
         var b = new Host("b", "XYZ789");
         _hosts.Setup(r => r.GetBySerialNumbersAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { a, b });
 
-        var result = await new ImportHostProfilesCommandHandler(_hosts.Object, _events.Object, _unit.Object).Handle(
+        var result = await new ImportHostProfilesCommandHandler(_hosts.Object, _events.Object, _unit.Object, Mock.Of<IAssetRecordRepository>()).Handle(
             new ImportHostProfilesCommand(
             [
                 new HostProfileRow("abc123", "Wrong"),                                        // superseded by the last row for this serial
@@ -266,7 +266,7 @@ public class HostProfileCommandTests
         var host = new Host("a", "S1");
         _hosts.Setup(r => r.GetBySerialNumbersAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { host });
 
-        await new ImportHostProfilesCommandHandler(_hosts.Object, _events.Object, _unit.Object).Handle(
+        await new ImportHostProfilesCommandHandler(_hosts.Object, _events.Object, _unit.Object, Mock.Of<IAssetRecordRepository>()).Handle(
             new ImportHostProfilesCommand([new HostProfileRow("S1", AssignedName: "Alex Morgan", AssignedEmail: "alex.morgan@example.com")], "example.admin"),
             CancellationToken.None);
 
@@ -284,7 +284,7 @@ public class HostProfileCommandTests
         _hosts.Setup(r => r.GetBySerialNumbersAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { returned, untouched });
 
-        await new ImportHostProfilesCommandHandler(_hosts.Object, _events.Object, _unit.Object).Handle(
+        await new ImportHostProfilesCommandHandler(_hosts.Object, _events.Object, _unit.Object, Mock.Of<IAssetRecordRepository>()).Handle(
             new ImportHostProfilesCommand(
             [
                 new HostProfileRow("S1", AssignedName: "", AssignedEmail: ""),   // ticked, and checked back in

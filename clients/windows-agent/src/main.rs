@@ -13,6 +13,7 @@ mod checkin_schedule;
 mod config;
 mod cper;
 mod dialogs;
+mod disk_encryption;
 mod forced_patch_run;
 mod google_mdm;
 mod hardware_check;

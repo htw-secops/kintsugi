@@ -367,7 +367,7 @@ configuration, which is precisely what cannot be captured. Callers that need to 
 provider, which is also where the `hobleyd/kintsugi` default is resolved — at read time, so the
 default lives in one place rather than being written into every row.
 
-**The settings subnav is alphabetical by label.** AI Agent, Auditing, Authentication, Device Investigation,
+**The settings subnav is alphabetical by label.** AI Agent, Asset Register, Auditing, Authentication, Device Investigation,
 GitHub, Outlook Signatures, Patching Policy, Vanta. It is a lookup rather than a workflow, so there is no other order a reader
 could predict; keep it that way when adding one.
 
@@ -1022,3 +1022,35 @@ silently re-maps every value.
 - **The Terminal tab on the host activity page is a panel with an "Open terminal" button, not an embedded terminal.** `RemoteControlBloc.close()` does not end the server session, only an explicit disconnect event does, so embedding would leave an orphaned root shell whenever the tab is left. The header Terminal and Connect buttons and the tab all go to the existing routes.
 - **The table has twelve columns, sized to fit a 1,600px page with no sideways scroll** (the approved mockup's, fewer than the old table): Select, Hostname, Serial, Model (OS beneath), Department, Location, Health, Updates, CVEs, Status, Last uptime, Actions. Each flexible column is a `_ColumnWidth(min, flex)`: never below what its cell needs on one line, and sharing the rest. Hostname and Serial never wrap (ellipsis). **Do not add a column back without taking a width from another**: the minimums add up to about 1,470 and `minWidth` is 1,500. OS update, IP address, agent version and failed-patch count are not columns; they are rows of the details panel (`HostOsUpdate` is the old OS Update cell, moved to its own file), and the IP address is also on the hover card. CVEs is one column: the badge is the count *not confirmed fixed* (`unpatchedCveCount`, the one that alerts) and the count confirmed already up to date is in its tooltip and the panel.
 - The activity timeline has two more event kinds, `HostProfileChanged` and `AssignedPersonRevealed`. New kinds are appended to the enum so the existing ordinals do not move.
+
+## The asset register on the Hosts page, and its settings
+
+The server's half (the hourly pull, what a short pull keeps, the host-health route) is in `src/CLAUDE.md`. The shapes
+are `HostDto.diskEncryption` and `HostDto.asset`, read by `hostFromJson` / `hostAssetFromJson` in `host_mapper.dart`
+and pinned by `test/data/host_asset_mapper_test.dart`; every field may be absent, because an older server sends none.
+
+- **The Asset section shows the register's answer and computes nothing.** `asset.checks` are drawn as sent, a chip of
+  `tag` beside its `label`, never worked out here: comparing the holder with the last logged-in user in Dart would be
+  a second author of a rule the register owns, free to disagree with it. `host_asset_panel_test.dart` pins a host whose
+  holder and last user differ getting no badge when the register sent none. Workflows are status only, each a link.
+- **The holder is the host's assigned person, not an asset field.** The server writes it into `AssignedName`/
+  `AssignedEmail`, so the section shows `assignedShortName` (or the revealed name) and Reveal stays the one personal-data
+  path, with its recorded reveal. Do not add a holder field to `HostAsset`.
+- **Links are https only, on both ends.** The server drops anything else and `_https` in the mapper drops it again;
+  they open through `PageNavigator.openInNewTab`. The record link reads `assetUrl` and is labelled "Asset record",
+  never by product: the system behind the register is the deployment's choice.
+- **Disk encryption** is a Device fact, hidden when null like the tray app. Off is red and Suspended amber.
+- **Site, Device type and Asset status are ordinary "+ Add filter" fields** (`HostFilterField.isAsset`), offered only
+  once some loaded host has an asset. Their values are what the loaded hosts carry, with no `Not set`: a host the
+  register does not list matches only while the field is not filtering. `?site=`, `?deviceType=` and `?assetStatus=`
+  set one value each, beside `?health=`. Tested in `hosts_asset_filters_test.dart`.
+- **`/hosts?search=<serial>` (`Routes.hostsSearch`) is a contract with the register**, which links each device there.
+  The search is trimmed and case-insensitive and already matches the serial. The route's `ValueKey(state.uri.query)` is
+  load-bearing, as on `/applications`: without it `/hosts` → `/hosts?search=X` reuses the screen and filters nothing.
+  `hosts_search_link_test.dart` pumps the real `createRouter` and fails with the key removed.
+- **Settings > Asset Register** (`asset_register_screen.dart`, `/api/admin/asset-register`) is Outlook Signatures'
+  shape, for its reason: the pull's token audience *is* the register URL, so there is no audience box for it, and the
+  register must expect that exact string. The host-health audience is a separate box because it is what Kintsugi
+  accepts, not what it mints. Allowed callers are one per line, and empty refuses everyone. "Pull now" pulls with the
+  saved settings and then re-reads the status; a null answer means the pull is switched off here. Its errors are kept
+  apart from the settings error so a failed pull does not read as a failed save.

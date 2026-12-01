@@ -58,14 +58,65 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       securityAgents: json['securityAgents'] as String?,
       securityAgentsReason: json['securityAgentsReason'] as String?,
       securityAgentDeviceIdChanged: json['securityAgentDeviceIdChanged'] as bool? ?? false,
+      diskEncryption: _text(json['diskEncryption'])?.toLowerCase(),
+      asset: switch (json['asset']) {
+        final Map<String, dynamic> asset => hostAssetFromJson(asset),
+        _ => null,
+      },
       warrantyEndsUtc: dateTimeFromJson(json['warrantyEndsUtc']),
       warrantySource: _text(json['warrantySource']),
       warrantyCheckedUtc: dateTimeFromJson(json['warrantyCheckedUtc']),
     );
 
+/// Reads `HostDto.asset`. Every field may be absent or null: an older server sends no `asset` at all,
+/// and the register itself leaves most of them blank for a device it knows little about.
+HostAsset hostAssetFromJson(Map<String, dynamic> json) => HostAsset(
+      assetTag: _text(json['assetTag']),
+      status: _text(json['status']),
+      statusSince: _date(json['statusSince']),
+      site: _text(json['site']),
+      office: _text(json['office']),
+      officeLeaderShortName: _text(json['officeLeaderShortName']),
+      deviceType: _text(json['deviceType']),
+      refreshDue: _date(json['refreshDue']),
+      warrantyEnd: _date(json['warrantyEnd']),
+      checks: [
+        for (final check in listFromJson(json['checks'], (c) => c))
+          if (_text(check['tag']) case final tag?)
+            AssetCheck(key: _text(check['key']) ?? '', label: _text(check['label']) ?? tag, tag: tag),
+      ],
+      workflows: [
+        for (final flow in listFromJson(json['workflows'], (w) => w))
+          if (_text(flow['kind']) case final kind?)
+            AssetWorkflow(
+              kind: kind,
+              state: _text(flow['state']),
+              since: _date(flow['since']),
+              url: _https(flow['url']),
+            ),
+      ],
+      assetUrl: _https(json['assetUrl']),
+      registerUrl: _https(json['registerUrl']),
+      receivedAtUtc: dateTimeFromJson(json['receivedAtUtc']),
+    );
+
 /// A string field where "" means the same as null, so a cleared value and an absent one are one thing
 /// on screen.
 String? _text(Object? raw) => raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
+
+/// A `yyyy-MM-dd` date, read as a local midnight. Only the first ten characters, and never through
+/// `toLocal`, so a day is never shifted into the one before by the browser's offset.
+DateTime? _date(Object? raw) {
+  final text = _text(raw);
+  return text == null || text.length < 10 ? null : DateTime.tryParse(text.substring(0, 10));
+}
+
+/// A link the panel opens in a new tab: https only. The server already drops anything else; this is
+/// the client not taking that on trust for a link an administrator clicks from a signed-in session.
+String? _https(Object? raw) {
+  final text = _text(raw);
+  return text != null && Uri.tryParse(text)?.scheme == 'https' ? text : null;
+}
 
 /// Reads the answer of `GET /api/hosts/{id}/assigned-person`.
 AssignedPerson assignedPersonFromJson(Map<String, dynamic> json) =>

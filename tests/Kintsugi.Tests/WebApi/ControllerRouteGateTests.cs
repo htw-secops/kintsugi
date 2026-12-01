@@ -123,6 +123,7 @@ public class ControllerRouteGateTests : IClassFixture<ControllerRouteGateTests.R
     private static bool IsGated(Endpoint endpoint) =>
         endpoint.Metadata.GetMetadata<RequireAdminSessionAttribute>() is not null
         || endpoint.Metadata.GetMetadata<RequireAgentIdentityAttribute>() is not null
+        || endpoint.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null
         || endpoint.Metadata.GetMetadata<RequireAgentCertificateAttribute>() is not null;
 
     /// <summary>

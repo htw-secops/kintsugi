@@ -21,12 +21,15 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
     private readonly IWindowsPatchBaselineRepository _windowsPatchBaselineRepository;
     private readonly ISecurityAgentRepository _securityAgentRepository;
     private readonly ISecurityAgentExpectations _securityAgentExpectations;
+    private readonly IAssetRecordRepository _assetRecords;
 
     /// <param name="patchFailureRepository">With <paramref name="hostEventRepository"/>, what the Health column is
     /// worked out from: the patch failures still outstanding and the device-health verdict. Required, not optional:
     /// a missing registration would otherwise quietly paint every host green.</param>
     /// <param name="windowsPatchBaselineRepository">The minimum update revision per Windows build, for the
     /// patch-compliance verdict on each Windows host.</param>
+    /// <param name="assetRecords">The asset register's records, for each host's <c>Asset</c> (the list's site, device
+    /// type and status filters).</param>
     public GetHostsQueryHandler(
         IHostRepository hostRepository,
         IUpgradePathRepository upgradePathRepository,
@@ -37,10 +40,12 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         IHostEventRepository hostEventRepository,
         IWindowsPatchBaselineRepository windowsPatchBaselineRepository,
         ISecurityAgentRepository securityAgentRepository,
-        ISecurityAgentExpectations securityAgentExpectations)
+        ISecurityAgentExpectations securityAgentExpectations,
+        IAssetRecordRepository assetRecords)
     {
         _securityAgentRepository = securityAgentRepository;
         _securityAgentExpectations = securityAgentExpectations;
+        _assetRecords = assetRecords;
         _windowsPatchBaselineRepository = windowsPatchBaselineRepository;
         _patchFailureRepository = patchFailureRepository;
         _hostEventRepository = hostEventRepository;
@@ -97,6 +102,10 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         var securityRows = (await _securityAgentRepository.GetAllAsync(cancellationToken)).ToLookup(r => r.HostId);
         var idChanged = (await _securityAgentRepository.GetChangedDeviceIdsAsync(cancellationToken)).Select(c => c.HostId).ToHashSet();
 
+        // One read per list, joined by serial in memory; the register keys by serial, upper-cased and trimmed.
+        var assets = (await _assetRecords.GetAllAsync(cancellationToken) ?? [])
+            .ToDictionary(r => r.SerialNumber, StringComparer.Ordinal);
+
         return hosts
             .Select(host =>
             {
@@ -112,7 +121,8 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                     agentState,
                     failedByHost.GetValueOrDefault(host.Id),
                     unstableHosts.Contains(host.Id),
-                    windowsBaselines) with
+                    windowsBaselines,
+                    assets.GetValueOrDefault(AssetRecord.NormalizeSerial(host.SerialNumber))) with
                 {
                     SecurityAgents = coverage?.State,
                     SecurityAgentsReason = coverage?.Reason,
