@@ -242,19 +242,19 @@ pub fn presenting_now() -> bool {
 
 /// How long the tray waits for the service to answer one prompt request. The service answers these on a thread of its
 /// own (`restart_watch::spawn_worker`), so a normal answer takes seconds.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many times a choice is sent before the person is told it did not get through.
-const CHOICE_ATTEMPTS: u32 = 3;
+pub(crate) const CHOICE_ATTEMPTS: u32 = 3;
 
 /// How long a reminder stays up unanswered. The service sends it once and asks again after its own reminder period.
-const REMINDER_TIMEOUT_SECS: u64 = 10 * 60;
+pub(crate) const REMINDER_TIMEOUT_SECS: u64 = 10 * 60;
 
 /// Whether a card is on screen (or on its way to it) on the UI thread. The poll thread keeps polling meanwhile, so
 /// "presenting" is still reported, and keeps what it collected until the card is gone.
 static CARD_UP: AtomicBool = AtomicBool::new(false);
 
-fn now_epoch() -> i64 {
+pub(crate) fn now_epoch() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -271,7 +271,7 @@ fn ask(command: Command, presenting: bool) -> anyhow::Result<Reply> {
 }
 
 /// Runs `attempt` up to `attempts` times, pausing between tries, and answers the first success or the last error.
-fn with_retries<T>(attempts: u32, pause: Duration, mut attempt: impl FnMut() -> anyhow::Result<T>) -> anyhow::Result<T> {
+pub(crate) fn with_retries<T>(attempts: u32, pause: Duration, mut attempt: impl FnMut() -> anyhow::Result<T>) -> anyhow::Result<T> {
     let mut last = None;
     for tried in 0..attempts.max(1) {
         if tried > 0 {
@@ -340,7 +340,7 @@ fn show(view: PromptView) -> anyhow::Result<()> {
 /// Decides what to show now, from what the service just sent and what is still being held from before. The reminder
 /// and the final warning are held while the person is presenting or has a full-screen app, and shown when that ends;
 /// the countdown is the last word and is never held. A held warning or countdown whose time has passed is dropped.
-fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, presenting: bool, now: i64) -> Option<PromptView> {
+pub(crate) fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, presenting: bool, now: i64) -> Option<PromptView> {
     match incoming {
         PromptView::None => {}
         // A countdown is not replaced by anything softer.

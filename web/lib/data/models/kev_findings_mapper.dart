@@ -10,6 +10,10 @@ KevFinding _finding(Map<String, dynamic> json) => KevFinding(
       firstSeenUtc: dateTimeFromJson(json['firstSeenUtc']),
       compliantSinceUtc: dateTimeFromJson(json['compliantSinceUtc']),
       mismatch: json['mismatch'] as bool? ?? false,
+      product: json['product'] as String?,
+      installedVersion: json['installedVersion'] as String?,
+      fixedVersion: json['fixedVersion'] as String?,
+      handling: json['handling'] as String? ?? 'report_only',
     );
 
 List<KevFinding> _list(Object? value) =>

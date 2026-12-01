@@ -667,15 +667,16 @@ class _KevSectionState extends State<_KevSection> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      finding.kb != null ? 'Fixed by ${finding.kb}' : 'No Windows update named',
+                      _kevHeadline(finding),
                       style: TextStyle(color: finding.mismatch ? palette.red : null),
                     ),
+                    if (finding.kb == null && finding.product != null) HintText(_kevHandling(finding)),
                     if (finding.mismatch)
                       HintText(
                         'Kintsugi says this device is COMPLIANT, but CrowdStrike still has this open more than '
                         '${data.graceHours} hours later. Either an update was missed or CrowdStrike has a stale record.',
                       ),
-                    if (finding.kb == null && finding.remediation != null) HintText(finding.remediation!),
+                    if (finding.kb == null && finding.fixedVersion == null && finding.remediation != null) HintText(finding.remediation!),
                   ],
                 ),
               ),
@@ -693,3 +694,21 @@ class _KevSectionState extends State<_KevSection> {
     );
   }
 }
+
+/// One line for a finding: the fixing KB for an operating system finding, otherwise the product, the version found and
+/// the version that fixes it.
+String _kevHeadline(KevFinding finding) {
+  if (finding.kb != null) return 'Fixed by ${finding.kb}';
+  final product = finding.product;
+  if (product == null) return 'No Windows update named';
+  final found = finding.installedVersion == null ? '' : ' ${finding.installedVersion}';
+  final fix = finding.fixedVersion == null ? 'no fixed version named' : 'fixed in ${finding.fixedVersion}';
+  return '$product$found, $fix';
+}
+
+/// What Kintsugi does about it, so nobody wonders whether an application finding is being worked on.
+String _kevHandling(KevFinding finding) => switch (finding.handling) {
+      'browser' => 'Kintsugi updates this browser with its own updater and asks the person to relaunch it '
+          '(tabs are restored).',
+      _ => 'Reported only: Kintsugi takes no action on this application.',
+    };

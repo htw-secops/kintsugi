@@ -201,6 +201,12 @@ impl Config {
         format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Asks the server which Chrome or Edge versions fix an open known-exploited vulnerability on this host — see
+    /// `browser_updates` for the contract.
+    pub fn browser_updates_url(&self) -> String {
+        format!("{}/api/browser-updates", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// The providers the server defines beyond the built-in ones: read-only checks only. See
     /// `security_agents::parse_definitions` and Kintsugi.WebApi/Controllers/SecurityAgentProvidersController.cs.
     pub fn security_agent_providers_url(&self) -> String {
@@ -373,6 +379,19 @@ pub fn restart_enforcement_flag_path() -> PathBuf {
     program_data_root().join("restart-enforcement-enabled")
 }
 
+/// What `browser_updates` keeps between passes: the server's plan, when a browser relaunch first became pending, snoozes,
+/// and when each browser updater was last started. Written by the service only.
+pub fn browser_updates_state_path() -> PathBuf {
+    program_data_root().join("browser-updates.json")
+}
+
+/// Its presence switches the browser relaunch prompt on for this host (`browser_updates::prompts_enabled`). Not written by
+/// the agent, and writable only by administrators and SYSTEM, like [`restart_prompts_flag_path`]. Starting the browser's own
+/// updater does not depend on it.
+pub fn browser_relaunch_flag_path() -> PathBuf {
+    program_data_root().join("browser-relaunch-enabled")
+}
+
 
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")
@@ -422,6 +441,7 @@ mod tests {
 
         assert_eq!(config.register_host_url(), "https://example.test:8443/api/host");
         assert_eq!(config.enroll_url(), "https://example.test:8443/api/host/enroll");
+        assert_eq!(config.browser_updates_url(), "https://example.test:8443/api/browser-updates");
         assert_eq!(
             config.agent_package_latest_url("windows"),
             "https://example.test:8443/api/agent-packages/windows/latest"

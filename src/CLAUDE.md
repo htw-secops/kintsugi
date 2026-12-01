@@ -2103,3 +2103,17 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   blank keeps the stored one) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
 
+### Applications in known-exploited findings (browsers)
+
+- A finding with a product (`SourceFinding.Product`, from Falcon's `app` facet) keeps the product, the version found and
+  the fixing version. The fixing version is the highest build-shaped number (3 or 4 numeric parts) in the remediation
+  text, compared as numbers (131.0.6778.86 is below 131.0.6778.108), and only read when the text names no KB.
+  **The remediation wording for applications was not checked against a live tenant.**
+- `KevAppCatalog` maps a product name to an app key by an **explicit table**, never a fuzzy match ("Chrome Enterprise"
+  and "Google Chrome" are `chrome`; "Microsoft Edge" is `edge`). Any other product (365 Apps, .NET, Citrix Receiver,
+  Node.js) is **report only**: shown on the device page with its fixed version, and nothing is done.
+- `POST /api/browser-updates` (agent identity, in nginx's exact-match regex) answers one host: the browsers with an open
+  finding counted against it (not a stale duplicate), the highest fixing version per app, and the CVEs. **Only an app
+  approved in the managed applications list** ("Google Chrome", "Microsoft Edge", `KevAppCatalog.CatalogNameFor`) is
+  listed. The Windows agent does the rest: its own updater, then a relaunch prompt with a deadline.
+

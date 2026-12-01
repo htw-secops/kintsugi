@@ -836,6 +836,41 @@ exercised them. Providers defined on the server (`GET /api/security-agent-provid
 and may only be a service, registry key, path or process; see the README's "Adding a security agent provider".
 
 
+## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
+
+`browser_updates.rs` is the **platform-neutral core and is the same file in all three agents** (std, serde, serde_json and
+anyhow only; the one allowed difference is its `log` line). It holds the server contract (`POST /api/browser-updates`,
+`{"browsers":[{"app","fixed_version","cves"}]}`, written in its module doc), the numeric version compare, `decide`
+(relaunch, run the updater, or nothing) and the relaunch schedule. `browser_probe.rs` is Windows's half (finding installs,
+running versions, starting updaters, the hourly pass and the prompt answers) and `browser_prompt.rs` the tray's.
+After each hourly check-in the service fetches the plan (a failure or an empty plan does nothing, and is logged) and
+looks at every install of a listed browser: per machine (`Program Files`, `Program Files (x86)`) and per user
+(`C:\Users\<profile>\AppData\Local`, every real profile; the service is SYSTEM, so HKCU is not anybody's).
+
+- **Fixed version not on disk:** the browser's own updater, `GoogleUpdate.exe` or `MicrosoftEdgeUpdate.exe`
+  `/ua /installsource scheduler`. A machine updater is started by the service. A per-user one is started **as that
+  person** (`browser_probe::start_as_user`: `WTSQueryUserToken` per signed-in session, matched to the install's profile
+  with `GetUserProfileDirectoryW`, `CreateProcessAsUserW` with their own environment block), never as SYSTEM against
+  SYSTEM's profile; a profile nobody is signed in to waits. Once per updater per 55 minutes (`browser-updates.json`).
+  It does not depend on the switch below.
+- **Fixed version on disk but an older process still running:** the running version is the folder of the loaded
+  `chrome.dll`/`msedge.dll` (`EnumProcessModulesEx`). This starts a relaunch cycle, on `restart_prompt`'s pattern:
+  the tray polls through `RequestKind::BrowserPrompt`, the service answers with a view (reminder, final warning in the
+  last hour, five-minute countdown), the deadline is three days from when the relaunch **first** became pending (kept in
+  `browser-updates.json`), a snooze never passes it, presenting defers it once. A choice is a request that names nothing
+  and is honoured only while a cycle is open. **The tray does the relaunch, in the person's own session and only to their
+  own processes**: `WM_CLOSE` on the main windows (the browser saves its session), wait 30 seconds, start it again with
+  `--restore-last-session`; if it is still running (background mode), ask `chrome://restart` / `edge://restart`. Nothing is
+  killed. The words say the browser closes and reopens and the tabs are restored.
+- **Off unless `browser-relaunch-enabled` exists in the state directory** (same pattern as `restart-prompts-enabled`).
+  Off means no cycle and no deadline; the updater trigger still runs.
+- **Limits:** one deadline for all users of a PC; a tray drops a prompt for a browser it has none of running, and the
+  reminder period is spent when any tray collects it. None of this has been run on a real Windows PC with a real
+  browser: the pure parts are tested, the Win32 calls are compile-checked (Wine has no sessions or browsers).
+- `kintsugi-agent.exe --diagnose-browsers [fixed-version]` (for example `999.0.0.0`) prints each install found (machine or
+  per-user with the profile folder name), the on-disk and running versions, the updater path and the decision. Read-only:
+  no log, nothing started or closed.
+
 ## Priority updates (known-exploited KBs)
 
 **The server serves a list of KB numbers to patch first, and the agent only uses it to sort.**

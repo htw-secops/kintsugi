@@ -9,6 +9,10 @@ class KevFinding {
     this.firstSeenUtc,
     this.compliantSinceUtc,
     this.mismatch = false,
+    this.product,
+    this.installedVersion,
+    this.fixedVersion,
+    this.handling = 'report_only',
   });
 
   final String source;
@@ -27,6 +31,17 @@ class KevFinding {
 
   /// FALCON_MISMATCH: Kintsugi says COMPLIANT, CrowdStrike still has it open after the grace period.
   final bool mismatch;
+
+  /// The affected product as CrowdStrike names it ("Chrome Enterprise"); null for an operating system finding.
+  final String? product;
+  final String? installedVersion;
+
+  /// The version that fixes it, when the remediation names one.
+  final String? fixedVersion;
+
+  /// `os_update` (the KB goes first), `browser` (Chrome or Edge: updated and relaunched) or `report_only`
+  /// (shown here, nothing is done).
+  final String handling;
 }
 
 /// What a device's page shows about known-exploited findings.
