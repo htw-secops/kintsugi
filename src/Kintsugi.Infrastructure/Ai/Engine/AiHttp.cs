@@ -17,9 +17,10 @@ public class AiHttp
     public AiHttp(HttpClient httpClient, GoogleCloudAccessTokenProvider googleCloudTokens)
     {
         _httpClient = httpClient;
-        // Research with several search rounds can run long; this is the ceiling per round trip,
-        // the same one the per-provider client used before.
-        _httpClient.Timeout = TimeSpan.FromSeconds(300);
+        // The ceiling per round trip. Calls are not streamed, so a whole script answer (up to
+        // AiScriptOutput.Max tokens, with hosted search in the same request) must arrive inside one:
+        // 32k tokens at 40 a second is about 14 minutes. It was 300 seconds when answers were half that.
+        _httpClient.Timeout = TimeSpan.FromSeconds(900);
         _googleCloudTokens = googleCloudTokens;
     }
 

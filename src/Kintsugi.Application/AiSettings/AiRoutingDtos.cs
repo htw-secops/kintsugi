@@ -58,6 +58,8 @@ public record AiCatalogProviderDto(
 /// <param name="InputPerMillion">US dollars per million input tokens, as models.dev lists it; null
 /// when it lists none. Used to estimate what a call cost — see <c>AiPricing</c>.</param>
 /// <param name="OutputPerMillion">The same for output tokens.</param>
+/// <param name="OutputLimit">The most tokens the model will write in one answer, as models.dev lists
+/// it; null when it lists none. Bounds what a script call asks for — see <c>AiScriptOutput</c>.</param>
 public record AiCatalogModelDto(
     string Id,
     string Name,
@@ -67,4 +69,5 @@ public record AiCatalogModelDto(
     long? ContextLimit,
     string? ReleaseDate,
     decimal? InputPerMillion = null,
-    decimal? OutputPerMillion = null);
+    decimal? OutputPerMillion = null,
+    long? OutputLimit = null);
