@@ -83,6 +83,112 @@ class HostProfileImportResult extends Equatable {
   List<Object?> get props => [matched, notFound, updated];
 }
 
+/// One finding the asset register made about a device ("In use, but signed in by someone else"),
+/// mirroring an entry of `HostDto.asset.checks`. **Shown, never computed**: the register is what knows
+/// the holder, the status and the rules, so the client draws [tag] and [label] as sent and never
+/// works one out itself (comparing the holder with the last logged-in user here would be a second
+/// author of the rule, free to disagree with the register's).
+class AssetCheck extends Equatable {
+  const AssetCheck({required this.key, required this.label, required this.tag});
+
+  /// The register's stable name for the check (`wrong_holder`). Not shown.
+  final String key;
+
+  /// The sentence a reader sees.
+  final String label;
+
+  /// The short badge text.
+  final String tag;
+
+  @override
+  List<Object?> get props => [key, label, tag];
+}
+
+/// A request open against a device in the asset register (a claim, a return), status only:
+/// what kind, where it is, since when, and a link to it. Mirrors an entry of `HostDto.asset.workflows`.
+class AssetWorkflow extends Equatable {
+  const AssetWorkflow({required this.kind, this.state, this.since, this.url});
+
+  final String kind;
+  final String? state;
+  final DateTime? since;
+
+  /// https only; the mapper drops anything else.
+  final String? url;
+
+  @override
+  List<Object?> get props => [kind, state, since, url];
+}
+
+/// What the asset register says about a host, mirroring `HostDto.asset`. Null on the host when the
+/// register does not list its serial, or no register is configured; every field here may be null too.
+///
+/// The holder is deliberately not here: the server writes it into the host's assigned person, so it
+/// is shown through [HostSummary.assignedShortName] and the panel's Reveal, which keep the
+/// personal-data fence and its recorded reveal.
+class HostAsset extends Equatable {
+  const HostAsset({
+    this.assetTag,
+    this.status,
+    this.statusSince,
+    this.site,
+    this.office,
+    this.officeLeaderShortName,
+    this.deviceType,
+    this.refreshDue,
+    this.warrantyEnd,
+    this.checks = const [],
+    this.workflows = const [],
+    this.assetUrl,
+    this.registerUrl,
+    this.receivedAtUtc,
+  });
+
+  final String? assetTag;
+  final String? status;
+
+  /// Dates only: the register sends `yyyy-MM-dd`, read as a local midnight so the day never shifts.
+  final DateTime? statusSince;
+  final String? site;
+  final String? office;
+
+  /// Short form only ("Sam E."), like [HostSummary.assignedShortName].
+  final String? officeLeaderShortName;
+  final String? deviceType;
+  final DateTime? refreshDue;
+  final DateTime? warrantyEnd;
+  final List<AssetCheck> checks;
+  final List<AssetWorkflow> workflows;
+
+  /// The device's record in whatever asset-management system the register reads. The panel labels it
+  /// "Asset record", never by product, since that system is the deployment's choice.
+  final String? assetUrl;
+
+  /// The device's page in the register itself.
+  final String? registerUrl;
+
+  /// When Kintsugi last received this from the register.
+  final DateTime? receivedAtUtc;
+
+  @override
+  List<Object?> get props => [
+        assetTag,
+        status,
+        statusSince,
+        site,
+        office,
+        officeLeaderShortName,
+        deviceType,
+        refreshDue,
+        warrantyEnd,
+        checks,
+        workflows,
+        assetUrl,
+        registerUrl,
+        receivedAtUtc,
+      ];
+}
+
 /// A host in the fleet, as the Hosts screen lists it. Mirrors `HostDto`.
 class HostSummary extends Equatable {
   const HostSummary({
@@ -119,6 +225,8 @@ class HostSummary extends Equatable {
     this.maintenanceUntilUtc,
     this.maintenanceReason,
     this.trayRunning,
+    this.diskEncryption,
+    this.asset,
   });
 
   final String id;
@@ -193,6 +301,14 @@ class HostSummary extends Equatable {
   /// from 0.38.0, and the server keeps the last answer while nobody is signed in.
   final bool? trayRunning;
 
+  /// The system volume's encryption as the agent last reported it, mirroring `HostDto.DiskEncryption`:
+  /// `on`, `off`, `suspended` (encrypted, protection suspended) or `unknown` (the check could not tell).
+  /// Null is an agent too old to report it; the server keeps the last answer through a null.
+  final String? diskEncryption;
+
+  /// What the asset register says about this host, or null when it does not list it.
+  final HostAsset? asset;
+
   bool get restartRequired => restartRequiredSinceUtc != null;
 
   /// Where the host belongs, as an administrator or an import set them. All null until somebody does:
@@ -258,5 +374,7 @@ class HostSummary extends Equatable {
         maintenanceUntilUtc,
         maintenanceReason,
         trayRunning,
+        diskEncryption,
+        asset,
       ];
 }

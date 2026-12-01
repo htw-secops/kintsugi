@@ -315,6 +315,21 @@ abstract interface class OutlookSignatureSourceRepository {
   });
 }
 
+/// Settings > Asset Register: `/api/admin/asset-register`.
+abstract interface class AssetRegisterRepository {
+  Future<AssetRegisterSettings> read();
+
+  Future<AssetRegisterSettings> update({
+    required bool enabled,
+    required String? endpointUrl,
+    required String? healthAudience,
+    required List<String> healthCallers,
+  });
+
+  /// Pulls now rather than at the next hour. Null when the pull is not enabled.
+  Future<AssetRegisterPullResult?> pull();
+}
+
 /// The Software screen — reads and writes `/api/admin/software`. Every write answers with the whole
 /// screen, so each method returns a [SoftwareOverview] rather than leaving the caller to re-read.
 ///
