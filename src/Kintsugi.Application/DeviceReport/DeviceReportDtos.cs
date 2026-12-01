@@ -21,6 +21,11 @@ public record DeviceReportInstallRunDto(DateTimeOffset AtUtc, string Subject, bo
 /// <param name="Confidence">"High", "Medium", "Low" or "Unlikely".</param>
 public record DeviceHypothesisDto(string Title, string Confidence, IReadOnlyList<string> Evidence, IReadOnlyList<string> CheckNext);
 
+/// <summary>The last hardware check: what the agent found (<see cref="Facts"/>, as it reported it), whether the BIOS is the
+/// maker's newest, and which fixes that investigation asked for (<c>memory-test</c>, <c>device-updates</c>); what came of
+/// each is in <c>Facts.Actions</c>.</summary>
+public record DeviceReportHardwareDto(DateTimeOffset CollectedUtc, HardwareFacts Facts, BiosCheckDto Bios, IReadOnlyList<string> Asked);
+
 public record DeviceReportDto(
     DeviceReportHostDto Host,
     int Days,
@@ -32,4 +37,5 @@ public record DeviceReportDto(
     IReadOnlyList<DeviceReportInstallRunDto> InstallRuns,
     LogCollectionDto? Logs,
     LogCollectionDto? LastCompletedLogs,
-    DeviceInvestigationDto? AutoInvestigation = null);
+    DeviceInvestigationDto? AutoInvestigation = null,
+    DeviceReportHardwareDto? Hardware = null);

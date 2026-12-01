@@ -175,8 +175,9 @@ public class PatchFailureReconciler
 
     /// <summary>
     /// Whether the agent will never run this failure's patch again, so no success report will ever close it:
-    /// the application is gone from an inventory that would have listed it, or it is still there with no
-    /// identifier the agent will pass to a Script row's <c>--appId</c>.
+    /// the application is gone from an inventory that would have listed it, it is still there with no
+    /// identifier the agent will pass to a Script row's <c>--appId</c>, or its own package manager says it has
+    /// no update pending.
     /// </summary>
     /// <remarks>
     /// "Would have listed it" is the guard against a scan that half-failed. A package-manager failure counts an
@@ -214,6 +215,14 @@ public class PatchFailureReconciler
             var managerRow = inventory.FirstOrDefault(a =>
                 a.ParentApplicationId is null && string.Equals(PackageManagerCatalog.Canonicalize(a.Name), manager, StringComparison.OrdinalIgnoreCase));
             return managerRow is not null && inventory.Any(a => a.ParentApplicationId == managerRow.Id);
+        }
+
+        // The host's own package manager says nothing is pending for this installation, so the work list
+        // serves it no patch (UpgradePathRepository.InstallationUpdateStatus). Several winget packages share
+        // the name "Node.js": PCs on the newest Node 24 failed every cycle against Node 26's 26.12.1.
+        if (installed.UpdateAvailable == false)
+        {
+            return true;
         }
 
         return path?.Method == UpgradeMethod.Script && !InstallationRules.IsUsableIdentifier(installed.ApplicationIdentifier);

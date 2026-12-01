@@ -266,6 +266,8 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
     required String? slackWebhookUrl,
     required String? consoleBaseUrl,
     required bool clearSlackWebhook,
+    required bool scheduleMemoryTest,
+    required bool installDeviceUpdates,
   }) async =>
       deviceInvestigationSettingsFromJson(
         await _api.putJson(_path, body: {
@@ -273,6 +275,8 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
           'slackWebhookUrl': slackWebhookUrl,
           'consoleBaseUrl': consoleBaseUrl,
           'clearSlackWebhook': clearSlackWebhook,
+          'scheduleMemoryTest': scheduleMemoryTest,
+          'installDeviceUpdates': installDeviceUpdates,
         }) as Map<String, dynamic>,
       );
 
@@ -305,6 +309,34 @@ class OutlookSignatureSourceRepositoryImpl implements OutlookSignatureSourceRepo
           'enabled': enabled,
           'endpointUrl': endpointUrl,
           'windowsUsernameSuffix': windowsUsernameSuffix,
+        }) as Map<String, dynamic>,
+      );
+}
+
+/// Talks to `/api/admin/warranty-settings`.
+class WarrantySettingsRepositoryImpl implements WarrantySettingsRepository {
+  const WarrantySettingsRepositoryImpl(this._api);
+
+  final ApiClient _api;
+
+  static const _path = '/api/admin/warranty-settings';
+
+  @override
+  Future<WarrantySettings> read() async =>
+      warrantySettingsFromJson(await _api.getJson(_path) as Map<String, dynamic>);
+
+  @override
+  Future<WarrantySettings> update(WarrantySettingsUpdate update) async => warrantySettingsFromJson(
+        await _api.putJson(_path, body: {
+          'enabled': update.enabled,
+          'hpClientId': update.hpClientId,
+          'hpClientSecret': update.hpClientSecret,
+          'surfaceTenantId': update.surfaceTenantId,
+          'surfaceClientId': update.surfaceClientId,
+          'surfaceClientSecret': update.surfaceClientSecret,
+          'surfaceSubscriptionKey': update.surfaceSubscriptionKey,
+          'snipeItUrl': update.snipeItUrl,
+          'snipeItToken': update.snipeItToken,
         }) as Map<String, dynamic>,
       );
 }

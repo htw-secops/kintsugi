@@ -40,7 +40,10 @@ public record HostDto(
     string? PatchCompliance = null,
     string? PatchComplianceReason = null,
     JsonElement? WindowsUpdateState = null,
-    bool? TrayRunning = null)
+    bool? TrayRunning = null,
+    DateTimeOffset? WarrantyEndsUtc = null,
+    string? WarrantySource = null,
+    DateTimeOffset? WarrantyCheckedUtc = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -67,7 +70,7 @@ public record HostDto(
         // Null baselines means the caller did not load them (a single host by id): no verdict, not "compliant".
         var compliance = windowsBaselines is null
             ? null
-            : WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, windowsBaselines, now);
+            : WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, windowsBaselines, now, host.RestartRequiredSinceUtc is not null, host.WuScanUpdatesFound, host.WuScanAtUtc);
         var standing = HostStanding.Of(failedPatchCount, agentUpdateState, host.LastSeenUtc, now, compliance, host.TrayRunning);
 
         return new(
@@ -107,6 +110,9 @@ public record HostDto(
             compliance?.State,
             compliance?.Reason,
             host.WindowsUpdateStateJson is { } json ? JsonSerializer.Deserialize<JsonElement>(json) : null,
-            host.TrayRunning);
+            host.TrayRunning,
+            host.WarrantyEndsUtc,
+            host.WarrantySource,
+            host.WarrantyCheckedUtc);
     }
 }

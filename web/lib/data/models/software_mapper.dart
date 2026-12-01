@@ -70,3 +70,23 @@ SoftwareRunNowResult softwareRunNowResultFromJson(Map<String, dynamic> json) => 
       result: forcedPatchRunResultFromJson(json),
       overview: isSoftwareOverviewJson(json) ? softwareOverviewFromJson(json) : null,
     );
+
+HostSoftwareState? hostSoftwareStateFromJson(Object? raw) => raw is String
+    ? enumFromJson<HostSoftwareState?>(
+        raw,
+        HostSoftwareState.values,
+        [for (final s in HostSoftwareState.values) s.wireName],
+        null,
+      )
+    : null;
+
+/// Reads a `HostSoftwareTitleDto`.
+HostSoftwareTitle hostSoftwareTitleFromJson(Map<String, dynamic> json) => HostSoftwareTitle(
+      id: json['id']?.toString() ?? '',
+      name: json['name'] as String? ?? '',
+      packageManager: _text(json['packageManager']),
+      mode: softwareModeFromJson(json['mode']),
+      assigned: json['assigned'] as bool? ?? false,
+      state: hostSoftwareStateFromJson(json['state']),
+      scriptState: softwareScriptStateFromJson(json['scriptState']),
+    );

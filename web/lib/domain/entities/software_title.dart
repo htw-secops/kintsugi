@@ -156,6 +156,44 @@ class SoftwareRunNowResult extends Equatable {
   List<Object?> get props => [result, overview];
 }
 
+/// One title the host page's Install software dialog lists. Mirrors `HostSoftwareTitleDto`.
+class HostSoftwareTitle extends Equatable {
+  const HostSoftwareTitle({
+    required this.id,
+    required this.name,
+    this.packageManager,
+    required this.mode,
+    required this.assigned,
+    required this.state,
+    required this.scriptState,
+  });
+
+  final String id;
+  final String name;
+  final String? packageManager;
+
+  /// Null for a mode this client does not know.
+  final SoftwareMode? mode;
+
+  /// Whether the title's assignment names this host. An unassigned title can still be installed here.
+  final bool assigned;
+
+  /// Null for a state this client does not know.
+  final HostSoftwareState? state;
+  final SoftwareScriptState? scriptState;
+
+  /// Whether Install can be pressed: not already there, the host has the manager, and an agent will run the
+  /// script. A second press while [HostSoftwareState.requested] is allowed; the server renews the request.
+  bool get canInstall =>
+      scriptState == SoftwareScriptState.ready &&
+      state != null &&
+      state != HostSoftwareState.installed &&
+      state != HostSoftwareState.notApplicable;
+
+  @override
+  List<Object?> get props => [id, name, packageManager, mode, assigned, state, scriptState];
+}
+
 /// What the Add Software dialog produces. Mirrors the `POST /api/admin/software` body.
 class SoftwareTitleDraft extends Equatable {
   const SoftwareTitleDraft({

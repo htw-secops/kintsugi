@@ -88,6 +88,17 @@ public static class DependencyInjection
         services.AddHttpClient<IOutlookSignatureSourceClient, OutlookSignatureSourceClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
+        // Warranty lookups from the manufacturers (see WarrantySettings). Header values are redacted from the
+        // client logs because the token requests carry the client secret.
+        services.AddScoped<IWarrantySettingsRepository, WarrantySettingsRepository>();
+        services.AddHttpClient<IHpWarrantyClient, Kintsugi.Infrastructure.Warranties.HpWarrantyClient>().RedactLoggedHeaders(_ => true);
+        services.AddHttpClient<ISurfaceWarrantyClient, Kintsugi.Infrastructure.Warranties.SurfaceWarrantyClient>(
+                client => client.Timeout = TimeSpan.FromMinutes(2))
+            .RedactLoggedHeaders(_ => true);
+        services.AddHttpClient<ISnipeItWarrantyClient, Kintsugi.Infrastructure.Warranties.SnipeItWarrantyClient>(
+                client => client.Timeout = TimeSpan.FromMinutes(2))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
         services.AddScoped<IVulnerabilitySettingsProvider, VulnerabilitySettingsProvider>();
         services.AddScoped<IVulnerabilityRepository, VulnerabilityRepository>();
         services.AddScoped<IInstalledPackageRepository, InstalledPackageRepository>();
@@ -142,6 +153,14 @@ public static class DependencyInjection
         // No redirects: a webhook that redirects is not one, and following it would send the message somewhere else.
         services.AddHttpClient<IChatWebhookClient, Kintsugi.Infrastructure.Notifications.ChatWebhookClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        // The makers' BIOS catalogs, read by the device report. The cache is a singleton so a day's answers survive the
+        // typed client, which is transient.
+        services.AddSingleton<Kintsugi.Infrastructure.Firmware.FirmwareCatalogCache>();
+        services.AddHttpClient<IFirmwareCatalog, Kintsugi.Infrastructure.Firmware.FirmwareCatalogClient>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(60);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Kintsugi");
+        });
         // The Vanta sync. Its access token is held by a *singleton* alongside the typed client
         // rather than inside it, because Vanta permits one active token per application and revokes
         // the previous one whenever a new one is issued — two components each holding their own

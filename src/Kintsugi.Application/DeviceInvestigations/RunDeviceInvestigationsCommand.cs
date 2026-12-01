@@ -84,7 +84,7 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
         }
 
         var now = DateTimeOffset.UtcNow;
-        var moved = await OpenAsync(now, cancellationToken);
+        var moved = await OpenAsync(settings, now, cancellationToken);
 
         var alertSince = now - RunDeviceInvestigationsCommand.AlertWindow;
         foreach (var investigation in await _investigations.GetUnfinishedAsync(alertSince, cancellationToken))
@@ -111,7 +111,7 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
         return moved;
     }
 
-    private async Task<int> OpenAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<int> OpenAsync(DeviceInvestigationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var unstable = HostHealthAssessor.AssessAll(await _events.GetHealthEventsSinceAsync(now.AddDays(-30), cancellationToken), now)
             .Where(a => a.Health == HostHealth.Unstable);
@@ -143,9 +143,20 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
             var collectionId = open is not null && open.IsActiveAt(now) ? open.Id : (Guid?)null;
             if (collectionId is null)
             {
-                var collection = LogCollection.Request(host.Id, DeviceInvestigation.Requester, RunDeviceInvestigationsCommand.LogPeriodDays, LogCollectionDetail.WarningsAndErrors, now);
+                // Only the Windows agent reads hardware facts and carries out fixes (hardware_check.rs). An administrator's
+                // request reused above asks for neither: the fixes are this investigation's, never a side effect of Collect logs.
+                var windows = DevicePlatform.Of(host.OperatingSystem) == "Windows";
+                var fixes = windows ? settings.Fixes : [];
+                var collection = LogCollection.Request(
+                    host.Id, DeviceInvestigation.Requester, RunDeviceInvestigationsCommand.LogPeriodDays, LogCollectionDetail.WarningsAndErrors, now,
+                    hardwareCheck: windows, actions: fixes);
                 await _collections.AddAsync(collection, cancellationToken);
-                await _recorder.LogsRequestedAsync(host.Id, DeviceInvestigation.Requester, $"Last {RunDeviceInvestigationsCommand.LogPeriodDays} days, warnings and errors, for an automatic investigation", now, cancellationToken);
+                var asked = windows
+                    ? fixes.Count == 0 ? ", and the hardware checked" : $", the hardware checked, and {DescribeFixes(fixes)}"
+                    : string.Empty;
+                await _recorder.LogsRequestedAsync(
+                    host.Id, DeviceInvestigation.Requester,
+                    $"Last {RunDeviceInvestigationsCommand.LogPeriodDays} days, warnings and errors, for an automatic investigation{asked}", now, cancellationToken);
                 collectionId = collection.Id;
             }
 
@@ -156,6 +167,13 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
 
         return opened;
     }
+
+    private static string DescribeFixes(IReadOnlyList<string> fixes) => string.Join(" and ", fixes.Select(f => f switch
+    {
+        LogCollection.MemoryTestAction => "a memory test scheduled for the next restart",
+        LogCollection.DeviceUpdatesAction => "the device updates Windows Update offers installed",
+        _ => f,
+    }));
 
     private async Task<bool> LogSettledAsync(DeviceInvestigation investigation, DateTimeOffset now, CancellationToken cancellationToken)
     {
@@ -196,7 +214,7 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(RunDeviceInvestigationsCommand.AiTimeout);
                 var answer = await _client.WriteInvestigationAsync(provider, DeviceInvestigationWriter.Prompt(report, log, model), timeout.Token);
-                if (DeviceInvestigationWriter.Parse(answer, report.Health.Why) is { } finding)
+                if (DeviceInvestigationWriter.Parse(answer, report.Health.Why, DeviceInvestigationWriter.Automated(report)) is { } finding)
                 {
                     return (finding, true);
                 }

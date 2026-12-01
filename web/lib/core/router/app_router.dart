@@ -39,6 +39,7 @@ import '../../presentation/settings/restart_policy_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
+import '../../presentation/settings/warranty_screen.dart';
 import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
@@ -151,6 +152,7 @@ abstract final class Routes {
   static const settingsRestartPolicy = '/settings/restart-policy';
   static const settingsVanta = '/settings/vanta';
   static const settingsVulnerabilities = '/settings/vulnerabilities';
+  static const settingsWarranty = '/settings/warranty';
   static const signIn = '/login';
 
   /// Signed in, but the account is not on the administrators list.
@@ -413,6 +415,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             path: Routes.settingsVulnerabilities,
             builder: (_, _) => const VulnerabilitiesSettingsScreen(),
           ),
+          GoRoute(path: Routes.settingsWarranty, builder: (_, _) => const WarrantySettingsScreen()),
           GoRoute(
             path: Routes.vulnerabilities,
             builder: (_, state) => CveReportingScreen(

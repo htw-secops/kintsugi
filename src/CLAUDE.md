@@ -1262,7 +1262,9 @@ the agent will never run again closes as `NoLongerApplicable`: the application i
 have listed it (for a package manager, only when that manager's row has packages under it, so one failed `winget list`
 cannot close every winget failure; and only once the failure is more than 7 days old, `AbsenceGracePeriod`, because an
 upgrade that removed the old version and then failed leaves the app absent too, and that host must stay visible), or it is still there with no id the agent will pass as `--appId` (a per-user MSI,
-an `ARP\...` id winget could not match). The work list stops serving such an id at all, so the agent skips the row
+an `ARP\...` id winget could not match), or its own package manager reports `UpdateAvailable == false` (a winget
+package that shares its name with another, like Node.js 24 against Node.js Current: see
+`.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Action and operating-system failures are never
 closed by an absence. The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
@@ -1553,6 +1555,55 @@ checked again where it is used. `ConsoleBaseUrl` is the admin UI's address for t
 investigation (`DeviceReportDto.AutoInvestigation`), so the page shows what was found and whether Slack took it.
 Investigations go with their host (cascade) and are otherwise kept; they are one small row per device per week at most.
 
+### The investigation checks the hardware and fixes what it can (IP-1005)
+
+The first alerts ended with five steps for a person: read the WHEA record, run diagnostics and a memory test, update
+the BIOS, ask whether it was on battery, check the disk. On a **Windows** device the investigation now does them
+itself, through the request it already sends. `LogCollection.HardwareCheck` asks the agent (Windows agent 0.41.0,
+`hardware_check.rs`) to read the machine as well as the log, and `LogCollection.Actions` names the fixes, from
+`DeviceInvestigationSettings.Fixes`. Only the automatic request carries either: an administrator's Collect logs never
+schedules anything, and one already waiting is reused without them.
+
+- **The fixes are two fixed words, never a command.** `memory-test` (Windows Memory Diagnostic at the next restart, the
+  person told through the tray) and `device-updates` (every driver and firmware update Windows Update itself offers the
+  device, a BIOS capsule included, applied at the next restart). Each is compiled into the agent and takes no
+  parameter, which is why the request is unsigned: a server can ask for one of these two things and nothing else.
+  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for either and never runs a maker's
+  tool. Settings > Device Investigation has a switch for each; the model has no `HasDefaultValue(true)` on purpose,
+  since EF would then leave a false out of an INSERT, so the migration sets each column's default by hand.
+- **The updates are on by default; the memory test is opt-in, and that was learned the hard way.** On the HP test
+  laptop (ProBook 4 G1i, BIOS 01.05.04) Windows Memory Diagnostic left the machine **switched off** and logged **no
+  result**, twice on 30 Nov–1 Dec 2026: once scheduled by the agent and once by Microsoft's own `mdsched.exe`, so it is
+  the model, not the agent. Overnight that meant twelve hours off until someone pressed the power button; on a person's
+  laptop it looks like the machine died. Keep `ScheduleMemoryTest` off by default until a model is known to come back,
+  and turn it on to try Dell or Lenovo. The agent half (no second test after one that left no result; the notice
+  warning the PC may switch off) is in `clients/windows-agent/CLAUDE.md`.
+- **What comes back is facts, kept like the log.** The upload's optional `hardware` object is rebuilt by
+  `HardwareFacts.Sanitise` from the fields this server knows, every text and list cut, and stored as
+  `LogCollection.HardwareJson` (40,000 characters at most); an older agent sends none. The device report reads the
+  newest completed collection that has any (`GetLatestHardwareForHostAsync`), so an administrator's later Collect logs
+  does not hide it, and returns it as `DeviceReportDto.Hardware`.
+- **The fatal-error record is decoded on the device, because nobody else can read it.** WHEA-Logger event 1 carries
+  only a binary CPER record. On Intel's recent laptops (the HP test laptop, Core Ultra) it is a BOOT notification whose
+  every section is a Firmware Error Record Reference to Intel CrashLog: the firmware recording that the session before
+  ended in a hang or hard power-off, not a memory or processor error. `DeviceReportAnalyzer` says exactly that
+  ("The device hung or lost power, and the firmware logged a crash") instead of "processor or memory", and names the
+  part when a section is a real memory, processor or PCIe error.
+- **"Was it on battery?" is answered, not asked.** Kernel-Power 105 records `AcOnline` at every power-source change, so
+  the agent reports the source at each shutdown, plus the battery's wear and cycles. With those facts the analyzer drops
+  "Kintsugi does not read battery or power state" and its "Ask whether…" step.
+- **The BIOS is compared with the maker's own catalog** (`IFirmwareCatalog`, `FirmwareCatalogClient`): HP's per-board
+  XML, Lenovo's per-machine-type catalog and its "BIOS UEFI" package, Dell's `CatalogIndexPC.cab` and the model's cab
+  (unpacked by `bsdtar`, so the runtime image installs `libarchive-tools`; not `CatalogPC.cab`, which stopped updating
+  in June 2026). Read only. `BiosCurrency.Judge` finds the catalog's version inside the reported one (`X72 Ver.
+  01.05.04` against `01.05.04`, `N3QET53W (1.53 )` against `1.53`) and otherwise compares dotted numbers. A failed or
+  unknown lookup is "Unknown", never "Current"; answers are kept a day, failures an hour.
+- **The report and the AI are told what was already done.** `DeviceInvestigationWriter.Automated` lists the checks and
+  each fix's outcome (and a fix asked for that the agent never reported, which is an agent older than 0.41.0), as
+  "Done automatically" in the report and "Already done automatically by Kintsugi" in the prompt, which tells the model
+  never to suggest those steps again. The hardware facts go to the AI through `FailureText.ScrubForAi` like everything
+  else; the serial is never among them.
+
 ## Host inventory: department, location, model and the assigned person
 
 `Host` has six optional fields no agent ever sets: `Organization`, `Department`, `Location`, `Model`,
@@ -1597,22 +1648,73 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 - **A Windows host below the patch baseline is Pending, with the reason.** `WindowsPatchCompliance` (pure) judges the
   build and revision the agent already sends as `OperatingSystemVersionId` (`"26200.9457"`) against
   `windows_patch_baselines` (one row per build: minimum revision, the date Microsoft released it, grace days, seeded by
-  the migration with 9974 for 26100, 26200 and 26300 from 2026-11-10 and 14 days). Four states on the host list's
-  `PatchCompliance`: `COMPLIANT`; `DUE` (below the minimum, still inside the grace); `NON_COMPLIANT` (below it, grace
-  over: `HostStanding` makes that Pending); `STALE` (no check-in for 7 days, judged after the revision is read, so a
-  host that sends none is unjudged, not stale). **No verdict (null) is not "compliant"**: a host that is not Windows,
-  sends no revision or is on a build newer than the oldest baseline with no row of its own gets none. A Windows
-  *client* build older than every row (19045, 22631) is `NON_COMPLIANT` ("no longer serviced"); Windows Server is
-  exempt, because its builds are older and still serviced. **A baseline vouches only while it is current**:
+  the migration with 9974 for 26100, 26200 and 26300 from 2026-11-10 and 14 days). Seven states on the host list's
+  `PatchCompliance`, with a plain `PatchComplianceReason`: `COMPLIANT`; `DUE` (below the minimum, still inside the
+  grace); `NON_COMPLIANT` (below it, grace over); `REBOOT_REQUIRED` (below it, and `Host.RestartRequiredSinceUtc` is set:
+  the update may be installed but **only the running build counts**, so a pending restart never makes a host patched);
+  `STALE` (no check-in for 7 days, judged after the revision is read); `UNSUPPORTED_OS`; and `UNKNOWN`. A host that is not
+  Windows gets no verdict (null). **Everything else that cannot be judged is `UNKNOWN` with the reason, which is not
+  "compliant"**: no revision reported or malformed, a build newer than the oldest baseline with no row of its own, a
+  Windows Server build (still serviced, no baseline), or a baseline that is no longer current. `UNSUPPORTED_OS` is a
+  Windows *client* build older than every row (19045, 22631: Microsoft no longer services it) and, new, **26100 for the
+  Home and Pro editions** once `Windows11_24H2HomeProEndUtc` (2026-10-13) has passed; the edition is read from the OS name
+  (`"Windows 11 Pro 24H2 (26100)"`), so Enterprise and Education stay on the baseline. Windows 10 ESU cannot be seen from
+  the server, so a 19045 host on ESU reads unsupported too. **A baseline vouches only while it is current**:
   `COMPLIANT` needs `now` within `BaselineCurrentDays` (35) of the row's release date. After that a host at or above the
-  old minimum gets no verdict, and one below it keeps `DUE`/`NON_COMPLIANT` (behind either way). Nothing writes the
+  old minimum is `UNKNOWN`, and one below it keeps its verdict (behind either way). Nothing writes the
   table but its migration, so **each Patch Tuesday needs a new migration that updates the three rows** (`MinUbr` and
   `EffectiveFromUtc` from Microsoft's release notes), and a new feature build needs a row. Until that is done after
   35 days, no Windows host reads `COMPLIANT`, which is the point: the screen goes quiet rather than wrong. There is no
-  screen to edit the table yet. `GetHostById` does not load baselines, so its `PatchCompliance` is null.
+  screen to edit the table yet. `GetHostById` does not load baselines, so its `PatchCompliance` is null. The verdict is
+  computed when the list is read, never stored.
+- **`DETECTION_MISMATCH` is the eighth state, and it needs the agent's last update scan.** A Windows host below the
+  minimum whose last search found **0** updates (`Host.WuScanUpdatesFound`, from the Windows agent's `windowsUpdate.scan`)
+  reads `DETECTION_MISMATCH`: the baseline says an update is due and Windows says there is nothing to install, so something
+  hides it (a WSUS server, a deferral, a pause, a broken scan). It is judged after `REBOOT_REQUIRED`, because a host that
+  installed the update and waits to restart also finds nothing, and it counts against health exactly when the verdict it
+  replaces would have (past the grace), so no host changes colour. No scan reported, or a scan that found something, leaves
+  the old verdicts alone. The same report stores the Windows Update policy (`Host.Wu*` columns: WSUS server and whether it is
+  used, quality deferral and its days, target release, `NoAutoUpdate`, the two pauses) and the scan's time, result code and
+  Windows' own last detection time. **Policy is replaced whole on each report** (a removed WSUS policy must stop showing),
+  **the scan only moves when there is one** (a failed search says nothing about the last good one), and an agent that sends no
+  `windowsUpdate` changes nothing. Nothing on the Hosts screen shows the policy yet; it is stored so that "why is it behind"
+  has an answer. Build and revision are not repeated here, and there is no "latest KB" field.
+- **The health colour did not move.** `PatchVerdict.CountsAgainstHealth` is what `HostStanding` reads: true for
+  `NON_COMPLIANT`, for the older-than-every-row `UNSUPPORTED_OS` (Pending before, Pending now) and for `REBOOT_REQUIRED`
+  only once past the grace (a host that restarted late was `NON_COMPLIANT` before). The new 26100 Home/Pro rule and
+  `UNKNOWN` do not count, so no host changed colour with the new states; flip the flag on the Home/Pro verdict to make
+  those hosts amber.
 - `HostProfileChanged` and `AssignedPersonRevealed` are appended to `HostEventKind` (stored as strings), and the
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
+
+## Warranty end dates, from the manufacturers (IP-1012)
+
+`Host.WarrantyEndsUtc`, `WarrantySource` and `WarrantyCheckedUtc` are filled by `LookUpWarrantiesCommandHandler`,
+run every six hours by `WarrantyLookupBackgroundService` and within a minute of saving Settings > Warranty. They
+feed the Hosts details panel and the Autonomy device-health advice (claim, or replace). Four things to know:
+
+- **The manufacturers, never NinjaOne.** Ninja's API has these dates, but Kintsugi is meant to replace Ninja. The
+  free routes are dead: PSWarranty's Surface endpoint answers "This web app is stopped" (the reason earlier attempts
+  failed) and HP's public check is behind a CAPTCHA. Both supported routes need the vendor to approve access, so
+  every credential is a setting (`WarrantySettings`) and the shapes in `HpWarrantyClient` and
+  `SurfaceWarrantyClient` are from open-source code and Microsoft's sample, not yet a live call.
+- **Microsoft is a bulk CSV, HP is one job per serial.** The Surface API Management Service exports every
+  Intune-enrolled Surface (first scan up to five business days after enrolment, then fortnightly), so it is matched
+  against every host each run, and a Surface not in Intune is not in it. Its columns are undocumented and found by
+  header name. HP is asked about everything Microsoft did not claim and that is not a Mac, because no agent reports
+  the manufacturer: HP's own "not found" tells a Dell or a VM apart. One job per serial, capped at
+  `HpLookupsPerRun`, until a live response shows how a batched job's results name their serial.
+- **Only a definite answer is recorded.** A failed call leaves `WarrantyCheckedUtc` alone so the host is asked again
+  next run; "not found" records the check with no date; HP forgetting a serial it once dated keeps the date. Answers
+  are re-asked after 30 days, since a care pack bought later extends a warranty.
+- **Snipe-IT fills what no manufacturer dated, and never overrides one.** Its `warranty_expires` is
+  `purchase_date + warranty_months` (computed, not stored), read for every host each run by `SnipeItWarrantyClient`,
+  which pages the whole asset list and fails on a short read rather than returning a partial register. Until Intune
+  is ready, the Surfaces' dates reach Snipe from NinjaOne through gwtools' `scripts/backfill-snipe-warranty-from-ninja.py`
+  (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
+  Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
+  rewritten each run.
 
 ## A host that needs a restart
 
@@ -1803,6 +1905,19 @@ change *what* is installed or removed, swap the package, or turn an install into
 was accepted on IP-880 rather than closed, because the action-text format is the contract the agents
 (IP-881) build and verify against; covering the mode or the hosts would mean a `kintsugi-action-v2`
 text, changed on the server and in all three agents together.
+
+**Installing on one host from its page (IP-1006).** The host page's "Install software" is
+`InstallSoftwareTitleOnHostCommand`: a forced run for that host alone, by the title's name. Run now cannot
+do it, because it acts on every pending host and refuses Self-service. Agents leave Self-service rows out of
+forced runs, so the work list, not the agents, makes it act. While a forced run for the title's name and
+platform has not expired, `GetUpgradeStatusesQueryHandler` serves that host the row with `selfService: false`, even when the
+title is not assigned there. That is the gap above, used on purpose by the server, so no agent release was
+needed. It keys on *unexpired*, not *uncollected*, because the agent claims its forced runs before it
+fetches the work list. A push therefore behaves as Required on that host for up to 24 hours
+(`ForcedPatchRun.DefaultLifetime`): a failure retries hourly, and an uninstall inside that window is put
+back. `SoftwareTitle.WhyNotInstallableOn` is the one rule both ends ask (never Prohibited, the host's OS,
+the manager present), so a push the server accepts is always one it then serves. The timeline records it
+as an ordinary Patch now request.
 
 **Why App Store is excluded.** `mas install` needs the app's numeric App Store trackId, and what the
 macOS agent reports (and so what a title would hold) is the bundle id. `RecognizedPackageManager.SupportsActions`

@@ -129,6 +129,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<VantaSettingsRepository>(VantaSettingsRepositoryImpl(api))
     ..registerSingleton<DeviceInvestigationSettingsRepository>(DeviceInvestigationSettingsRepositoryImpl(api))
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
+    ..registerSingleton<WarrantySettingsRepository>(WarrantySettingsRepositoryImpl(api))
     ..registerSingleton<VulnerabilityRepository>(VulnerabilityRepositoryImpl(api))
     ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api));
 
@@ -161,6 +162,7 @@ void _registerUseCases() {
   final vanta = locator<VantaSettingsRepository>();
   final deviceInvestigation = locator<DeviceInvestigationSettingsRepository>();
   final signatureSource = locator<OutlookSignatureSourceRepository>();
+  final warranty = locator<WarrantySettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
   final vulnerabilitySettings = locator<VulnerabilitySettingsRepository>();
@@ -214,6 +216,8 @@ void _registerUseCases() {
     ..registerSingleton(UpdateSoftwareTitle(software))
     ..registerSingleton(AssignSoftwareTitle(software))
     ..registerSingleton(RunSoftwareTitleNow(software))
+    ..registerSingleton(GetHostSoftware(software))
+    ..registerSingleton(InstallSoftwareOnHost(software))
     ..registerSingleton(DeleteSoftwareTitle(software))
     ..registerSingleton(SetScriptSecret(software))
     ..registerSingleton(DeleteScriptSecret(software))
@@ -275,6 +279,8 @@ void _registerUseCases() {
     ..registerSingleton(SendDeviceInvestigationTestAlert(deviceInvestigation))
     ..registerSingleton(GetOutlookSignatureSource(signatureSource))
     ..registerSingleton(UpdateOutlookSignatureSource(signatureSource))
+    ..registerSingleton(GetWarrantySettings(warranty))
+    ..registerSingleton(UpdateWarrantySettings(warranty))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
     ..registerSingleton(GetCpeMappings(vulnerabilities))

@@ -196,6 +196,9 @@ DeviceInvestigationSettings deviceInvestigationSettingsFromJson(Map<String, dyna
       enabled: json['enabled'] as bool? ?? false,
       hasSlackWebhook: json['hasSlackWebhook'] as bool? ?? false,
       consoleBaseUrl: json['consoleBaseUrl'] as String?,
+      // A server older than the fixes sends neither, and has none: read each as what it will default to.
+      scheduleMemoryTest: json['scheduleMemoryTest'] as bool? ?? false,
+      installDeviceUpdates: json['installDeviceUpdates'] as bool? ?? true,
     );
 
 /// Reads a `VantaSyncStatusDto`.
@@ -223,6 +226,27 @@ OutlookSignatureSource outlookSignatureSourceFromJson(Map<String, dynamic> json)
       copyCount: (json['copyCount'] as num?)?.toInt() ?? 0,
       lastPullSkipped: (json['lastPullSkipped'] as num?)?.toInt() ?? 0,
       lastPullSkippedReason: json['lastPullSkippedReason'] as String?,
+    );
+
+/// Reads a `WarrantySettingsDto`, from `GET`/`PUT /api/admin/warranty-settings`.
+WarrantySettings warrantySettingsFromJson(Map<String, dynamic> json) => WarrantySettings(
+      enabled: json['enabled'] as bool? ?? false,
+      hpClientId: json['hpClientId'] as String?,
+      hasHpClientSecret: json['hasHpClientSecret'] as bool? ?? false,
+      surfaceTenantId: json['surfaceTenantId'] as String?,
+      surfaceClientId: json['surfaceClientId'] as String?,
+      hasSurfaceClientSecret: json['hasSurfaceClientSecret'] as bool? ?? false,
+      hasSurfaceSubscriptionKey: json['hasSurfaceSubscriptionKey'] as bool? ?? false,
+      isHpConfigured: json['isHpConfigured'] as bool? ?? false,
+      isSurfaceConfigured: json['isSurfaceConfigured'] as bool? ?? false,
+      snipeItUrl: json['snipeItUrl'] as String?,
+      hasSnipeItToken: json['hasSnipeItToken'] as bool? ?? false,
+      isSnipeItConfigured: json['isSnipeItConfigured'] as bool? ?? false,
+      surfaceEnrolledUtc: dateTimeFromJson(json['surfaceEnrolledUtc']),
+      lastRunUtc: dateTimeFromJson(json['lastRunUtc']),
+      lastRunSummary: json['lastRunSummary'] as String?,
+      lastError: json['lastError'] as String?,
+      hostsWithWarrantyDate: (json['hostsWithWarrantyDate'] as num?)?.toInt() ?? 0,
     );
 
 /// Reads a `PatchingPolicySettingsDto`.

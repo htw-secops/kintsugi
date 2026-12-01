@@ -339,7 +339,7 @@ class _Sidebar extends StatelessWidget {
                       path: Routes.settingsRestartPolicy,
                       selected: location == Routes.settingsRestartPolicy,
                     ),
-                    // Alphabetical by label, and Vulnerabilities lands last. This subnav is a
+                    // Alphabetical by label, and Warranty lands last. This subnav is a
                     // lookup rather than a workflow, so there is no other order a reader could
                     // predict.
                     _SubNavLink(
@@ -351,6 +351,11 @@ class _Sidebar extends StatelessWidget {
                       label: 'Vulnerabilities',
                       path: Routes.settingsVulnerabilities,
                       selected: location == Routes.settingsVulnerabilities,
+                    ),
+                    _SubNavLink(
+                      label: 'Warranty',
+                      path: Routes.settingsWarranty,
+                      selected: location == Routes.settingsWarranty,
                     ),
                   ],
                 ),

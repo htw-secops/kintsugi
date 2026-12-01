@@ -127,6 +127,32 @@ public class PatchFailureSelfHealTests
         Assert.Equal(PatchFailureResolution.NoLongerApplicable, resolution);
     }
 
+    /// HTWHPBCD5428415, 1 Dec 2026: Node.js 24.22.3 is the newest OpenJS.NodeJS.24, while the "Node.js" row's
+    /// latest is OpenJS.NodeJS's 26.12.1. winget lists nothing to upgrade, so the agent is never served the patch.
+    [Fact]
+    public async Task AnInstallationItsOwnManagerCallsCurrent_IsNoLongerApplicable()
+    {
+        var winget = Winget();
+        var failure = WingetFailure("Node.js", "26.12.1");
+        Path("Node.js", "26.12.1");
+        var node = new InstalledApplication(_hostId, "Node.js", "24.22.3", "OpenJS.NodeJS.24", updateAvailable: false);
+        node.SetParent(winget.Id);
+
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, await Reconcile(failure, winget, node));
+    }
+
+    [Fact]
+    public async Task AnInstallationItsOwnManagerCallsBehind_StaysOutstanding()
+    {
+        var winget = Winget();
+        var failure = WingetFailure("Node.js", "26.12.1");
+        Path("Node.js", "26.12.1");
+        var node = new InstalledApplication(_hostId, "Node.js", "24.22.3", "OpenJS.NodeJS", updateAvailable: true);
+        node.SetParent(winget.Id);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, await Reconcile(failure, winget, node));
+    }
+
     [Fact]
     public async Task AnApplicationGoneFromAWingetListingThatWorked_IsNoLongerApplicable()
     {
