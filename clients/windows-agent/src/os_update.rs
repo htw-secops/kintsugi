@@ -442,6 +442,30 @@ pub struct InstallOutcome {
     pub reboot_required: bool,
 }
 
+/// Whether `install` is running, the repair ladder included. A caller that gave up waiting (the tray's timeout) does not stop it,
+/// so `repair_install::tick` asks this before it starts a repair install: two installs of Windows must not run at once.
+static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn install_running() -> bool {
+    INSTALL_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Marks `install` as running until it is dropped, on every way out, a panic included.
+pub(crate) struct InstallRunning;
+
+impl InstallRunning {
+    pub(crate) fn start() -> Self {
+        INSTALL_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for InstallRunning {
+    fn drop(&mut self) {
+        INSTALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Installs everything the search finds. Runs as SYSTEM, from the service — the one privileged step
 /// the tray process explicitly hands off (see `queue`).
 ///
@@ -459,6 +483,7 @@ pub fn install() -> Result<InstallOutcome> {
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
+    let _running = InstallRunning::start();
     match install_and_repair() {
         Ok(outcome) => {
             crate::repair_install::note_success();

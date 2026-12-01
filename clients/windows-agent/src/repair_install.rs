@@ -254,6 +254,11 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
             remove_media();
         }
         Stage::Wanted => {
+            // Not while an update install (the repair ladder's too) runs: two installs of Windows must not overlap.
+            // The stage stays Wanted, so the next tick tries again.
+            if !may_start(crate::os_update::install_running()) {
+                return;
+            }
             let Some(identity) = identity.cloned() else {
                 return;
             };
@@ -268,6 +273,11 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
             });
         }
     }
+}
+
+/// Whether a wanted repair install may start now.
+fn may_start(update_install_running: bool) -> bool {
+    !update_install_running
 }
 
 /// What one go at the repair install came to.
@@ -566,6 +576,24 @@ mod tests {
     use super::*;
 
     /// Pinned on both ends: WindowsRepairMediaMirrorTests.TheSignedTextIsFixed holds the same text.
+    #[test]
+    fn a_repair_install_does_not_start_while_an_update_install_runs() {
+        assert!(!may_start(true));
+        assert!(may_start(false));
+    }
+
+    #[test]
+    fn the_install_running_mark_is_set_until_the_install_ends_and_cleared_even_by_a_panic() {
+        assert!(!crate::os_update::install_running());
+        let result = std::panic::catch_unwind(|| {
+            let _mark = crate::os_update::InstallRunning::start();
+            assert!(crate::os_update::install_running());
+            panic!("the install failed");
+        });
+        assert!(result.is_err());
+        assert!(!crate::os_update::install_running());
+    }
+
     #[test]
     fn the_signed_text_is_the_servers() {
         assert_eq!(canonical_text(&"a".repeat(64), 26300, "en-GB"), format!("kintsugi-windows-media-v1\n{}\n26300\nen-GB", "a".repeat(64)));
