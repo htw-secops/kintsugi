@@ -680,6 +680,71 @@ class OutlookSignatureSource extends Equatable {
       ];
 }
 
+/// Where the asset register is read from, who may read host health back, and how the last hourly pull
+/// went. Mirrors the answer of `GET /api/admin/asset-register`. Nothing here is a credential: the server
+/// mints an ID token for its own identity per pull, with [endpointUrl] as the audience.
+class AssetRegisterSettings extends Equatable {
+  const AssetRegisterSettings({
+    required this.enabled,
+    this.endpointUrl,
+    this.healthAudience,
+    this.healthCallers = const [],
+    this.lastPullUtc,
+    this.lastPullStatus,
+    this.lastPullCount,
+    this.lastError,
+    this.heldCount = 0,
+  });
+
+  final bool enabled;
+
+  /// The register's feed. The pull's ID token carries this exact string as its audience.
+  final String? endpointUrl;
+
+  /// The audience a host-health caller's token must carry: what Kintsugi *accepts*, not what it mints.
+  final String? healthAudience;
+
+  /// Service-account emails allowed to read host health. Empty refuses everyone.
+  final List<String> healthCallers;
+
+  /// Null until the first pull has run.
+  final DateTime? lastPullUtc;
+
+  /// `ok`, `disabled` (the register said it has nothing to give) or `error`; null before the first pull.
+  final String? lastPullStatus;
+  final int? lastPullCount;
+  final String? lastError;
+
+  /// Asset records held now. A failed, disabled or short pull keeps them all.
+  final int heldCount;
+
+  @override
+  List<Object?> get props => [
+        enabled,
+        endpointUrl,
+        healthAudience,
+        healthCallers,
+        lastPullUtc,
+        lastPullStatus,
+        lastPullCount,
+        lastError,
+        heldCount,
+      ];
+}
+
+/// What "Pull now" did: the answer of `POST /api/admin/asset-register/pull`.
+class AssetRegisterPullResult extends Equatable {
+  const AssetRegisterPullResult({required this.status, required this.count, this.error});
+
+  /// `ok`, `disabled` or `error`.
+  final String status;
+  final int count;
+  final String? error;
+
+  @override
+  List<Object?> get props => [status, count, error];
+}
+
 /// Settings > Warranty: the HP and Microsoft Surface credentials the server looks warranty end dates up
 /// with, by serial number, the Snipe-IT register it falls back to, and how the last lookup went. Mirrors
 /// `WarrantySettingsDto`.

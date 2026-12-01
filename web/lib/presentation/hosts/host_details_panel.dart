@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/network/api_exception.dart';
+import '../../core/platform/page_navigator.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/buttons.dart';
@@ -249,6 +250,8 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 // What the table has no column for any more. The OS update state is the old column's
                 // own chip, latest-version text and restart tag.
                 _Fact(label: 'OS update', child: HostOsUpdate(host: host)),
+                // Only when the agent said, as with the tray app: null is an agent too old to report it.
+                if (host.diskEncryption != null) _Fact(label: 'Disk encryption', child: _DiskEncryption(host.diskEncryption!)),
                 _Fact(label: 'IP address', value: host.ipAddress, mono: true),
                 _Fact(label: 'Agent version', value: host.agentVersion),
                 // Only when the agent said: an unknown here is a Mac, a Linux host or an older Windows agent,
@@ -266,6 +269,14 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 _Fact(label: 'CVEs up to date', value: '${host.patchedCveCount}'),
               ],
             ),
+            if (host.asset != null) ...[
+              const SizedBox(height: 12),
+              _AssetSection(
+                asset: host.asset!,
+                // The holder is the host's assigned person: shown short, or as revealed below, never fetched here.
+                holder: _cleared ? null : (revealed?.name ?? host.assignedShortName),
+              ),
+            ],
             const SizedBox(height: 12),
             _Section(
               title: 'Maintenance mode',
@@ -437,6 +448,131 @@ class _ActionsMenu extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The system volume's encryption. Off is red and Suspended amber, the panel's problem and warning colours,
+/// because either means a lost device's disk can be read; a value a newer agent sends is shown as it came.
+class _DiskEncryption extends StatelessWidget {
+  const _DiskEncryption(this.state);
+
+  final String state;
+
+  @override
+  Widget build(BuildContext context) {
+    final (chip, hint) = switch (state) {
+      'on' => (const StatusChip('On', statusKey: 'up-to-date'), null),
+      'off' => (const StatusChip('Off', statusKey: 'patch-failed'), 'The system volume is not encrypted.'),
+      'suspended' => (const StatusChip('Suspended', statusKey: 'update-available'), 'Encrypted, but protection is suspended.'),
+      'unknown' => (const StatusChip('Unknown', statusKey: 'unknown'), 'The agent could not tell.'),
+      final other => (StatusChip(other, statusKey: 'unknown'), null),
+    };
+    return Row(
+      key: const Key('details-disk-encryption'),
+      children: [
+        chip,
+        if (hint != null) ...[const SizedBox(width: 8), Flexible(child: HintText(hint))],
+      ],
+    );
+  }
+}
+
+/// What the asset register says about this host. Its checks come first and are drawn **exactly as the
+/// register sent them**: the client never works one out, so a rule lives in one place, the register.
+/// Links open in a new tab through [PageNavigator], like every other link out of this app.
+class _AssetSection extends StatelessWidget {
+  const _AssetSection({required this.asset, required this.holder});
+
+  final HostAsset asset;
+
+  /// The host's assigned person as the panel already shows it (short name, or revealed under Assigned
+  /// person). The register writes its holder there, so there is no second personal-data path here.
+  final String? holder;
+
+  static final _day = DateFormat('d MMM yyyy');
+
+  static String? _date(DateTime? day) => day == null ? null : _day.format(day);
+
+  static void _open(String url) => locator<PageNavigator>().openInNewTab(url);
+
+  /// "Claim · Waiting for approval · since 28 Nov 2026": status only, nothing here acts on it.
+  static String _workflowLine(AssetWorkflow flow) => [
+        flow.kind[0].toUpperCase() + flow.kind.substring(1),
+        flow.state,
+        if (flow.since != null) 'since ${_date(flow.since)}',
+      ].nonNulls.join(' · ');
+
+  @override
+  Widget build(BuildContext context) {
+    final status = [asset.status, if (asset.statusSince != null) 'since ${_date(asset.statusSince)}'].nonNulls.join(' · ');
+    final received = asset.receivedAtUtc;
+
+    return _Section(
+      title: 'Asset',
+      children: [
+        for (final check in asset.checks)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                Tooltip(
+                  message: check.label,
+                  child: StatusChip(check.tag, key: Key('asset-check-${check.key}'), statusKey: 'update-available'),
+                ),
+                const SizedBox(width: 8),
+                Flexible(child: HintText(check.label)),
+              ],
+            ),
+          ),
+        _Fact(label: 'Asset tag', value: asset.assetTag, copy: true, copyKey: const Key('details-copy-asset-tag')),
+        _Fact(label: 'Status', value: status.isEmpty ? null : status),
+        _Fact(label: 'Holder', value: holder),
+        _Fact(label: 'Site', value: asset.site),
+        _Fact(label: 'Office', value: asset.office),
+        _Fact(label: 'Office leader', value: asset.officeLeaderShortName),
+        _Fact(label: 'Device type', value: asset.deviceType),
+        _Fact(label: 'Refresh due', value: _date(asset.refreshDue)),
+        _Fact(label: 'Warranty end', value: _date(asset.warrantyEnd)),
+        if (asset.workflows.isNotEmpty)
+          _Fact(
+            label: 'Open requests',
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final flow in asset.workflows)
+                    flow.url == null
+                        ? Text(_workflowLine(flow))
+                        : LinkText(label: _workflowLine(flow), onTap: () => _open(flow.url!)),
+                ],
+              ),
+            ),
+          ),
+        if (asset.assetUrl != null || asset.registerUrl != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 6,
+              children: [
+                if (asset.assetUrl != null)
+                  LinkText(key: const Key('asset-record-link'), label: 'Asset record', onTap: () => _open(asset.assetUrl!)),
+                if (asset.registerUrl != null)
+                  LinkText(key: const Key('asset-register-link'), label: 'Asset register', onTap: () => _open(asset.registerUrl!)),
+              ],
+            ),
+          ),
+        if (received != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: HintText(
+              'Kintsugi last received this from the asset register at '
+              '${DateFormat('d MMM yyyy, HH:mm').format(received.toLocal())}.',
+            ),
+          ),
+      ],
     );
   }
 }

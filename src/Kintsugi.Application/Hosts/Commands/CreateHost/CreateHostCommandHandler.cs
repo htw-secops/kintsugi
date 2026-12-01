@@ -49,6 +49,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
+            existing.RecordDiskEncryption(request.DiskEncryption);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
             if (request.OperatingSystemUpdateAvailable == false)
             {
@@ -75,6 +76,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordLoggedInUser(request.LoggedInUser);
         host.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
         host.RecordTrayRunning(request.TrayRunning);
+        host.RecordDiskEncryption(request.DiskEncryption);
         host.RecordWindowsUpdate(request.WindowsUpdate);
         host.RecordHeartbeat(HostStatus.Online);
 
@@ -119,6 +121,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         AssignedShortName = null,
         HasAssignedPerson = false,
         WindowsUpdateState = null,
+        Asset = null,
     };
 
     /// <summary>
