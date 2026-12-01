@@ -8,6 +8,9 @@
 
 mod baseline;
 mod branding;
+mod browser_probe;
+mod browser_prompt;
+mod browser_updates;
 mod chat_window;
 mod checkin_schedule;
 mod config;
@@ -27,6 +30,7 @@ mod outlook_signature;
 mod patch_cycle;
 mod policy;
 mod presence;
+mod priority_updates;
 mod progress_window;
 mod popup;
 mod preview;
@@ -45,6 +49,8 @@ mod repair_install;
 mod running_apps;
 mod schedule;
 mod screen_capture;
+mod security_agents;
+mod security_probe;
 mod secure_attention;
 mod self_removal;
 mod self_service;
@@ -131,6 +137,22 @@ fn main() -> Result<()> {
     // PC, with or without the agent installed. See `preview`.
     if args.iter().any(|arg| arg == "--preview-popups") {
         return preview::run(&args);
+    }
+
+    // What the security agent check finds on this PC, read-only, for capturing test fixtures. See `security_agents`.
+    if args.iter().any(|arg| arg == "--diagnose-security-agents") {
+        // No log file on purpose: nothing here may write to the PC being looked at.
+        println!("{}", security_agents::diagnose());
+        return Ok(());
+    }
+
+    // What the browser update check finds on this PC and what it would do, read-only. An optional fixed version
+    // (`--diagnose-browsers 999.0.0.0`) shows the decision for it. See `browser_updates`.
+    if let Some(at) = args.iter().position(|arg| arg == "--diagnose-browsers") {
+        let fixed = args.get(at + 1).filter(|arg| !arg.starts_with("--")).map(String::as_str);
+        // No log file on purpose, like --diagnose-security-agents.
+        println!("{}", browser_probe::diagnose(fixed));
+        return Ok(());
     }
 
     if args.iter().any(|arg| arg == "--agent") {
@@ -626,6 +648,7 @@ fn run_scheduler(
     let forced_rx = forced_patch_run::spawn_poller(AGENT_POLL_INTERVAL);
     // The restart prompts, on a thread of their own for the same reason: a prompt stands on screen until it is answered.
     restart_prompt::spawn_ui();
+    browser_prompt::spawn_ui();
 
     // What the poller has collected and no cycle has run yet. A buffer rather than a straight read,
     // because the poller keeps collecting while a cycle is in flight — the schedule state is inside

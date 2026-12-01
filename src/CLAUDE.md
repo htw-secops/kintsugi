@@ -2184,3 +2184,92 @@ install or removal), `ClaimForcedPatchRunsCommandHandler` hands over nothing and
   rather than a new event kind. Add one if the timeline needs to filter on it.
 - **Autonomy's "In maintenance mode" cause is measured from these hosts** (`AutonomyCauseAnalyzer`), never an action:
   an administrator chose it.
+
+## Security agent health: what the server stores and expects
+
+The agent reports which security agents (CrowdStrike Falcon first) it found on the host, to its own route
+`POST /api/security-agents` (agent route: in nginx's exact-match regex, `[RequireAgentIdentity]`). The body is
+`security_agents: [{provider, status, status_reason, version, device_id, cloud_connected, checked_at, detail?}]`
+in snake_case, one entry per provider. It is the whole current list: a provider left out is dropped from
+`host_security_agents`. Adding a provider changes no column, payload or screen, because `provider` is a plain id.
+
+- **Expected providers are server configuration**, `SecurityAgents:Expected:<Windows|macOS|Linux>` (a list of
+  provider ids), read by `SecurityAgentExpectations`. Default: `crowdstrike_falcon` on all three. An empty list
+  switches the check off for that platform. There are no device groups yet, so it is per platform only.
+- **`SecurityAgentCoverage.Of`** gives the host one word, the worst expected provider: MISSING, STOPPED, DEGRADED,
+  UNKNOWN, OK. An expected provider that never reported is **UNKNOWN, not MISSING**: an older agent says nothing,
+  and nothing is not "not installed". The same rule on the agent side: access denied is `unknown`, never `missing`.
+  It does not change a host's Health colour.
+- **Device id history** (`host_security_agent_device_ids`): every id a provider reported for a host, with first
+  and last seen. "Device ID changed" is derived: more than one id for one (host, provider). It does not clear
+  itself, because nothing records that the old record in the vendor's tool was cleaned up.
+- **The validator refuses anything shaped like a Falcon customer id** (32 hex, a dash, 2 hex) in the device id,
+  the version and the detail. The agent never reads one; this is the second lock.
+- **Providers defined in configuration** (`SecurityAgents:Providers`: `{ Id, Checks: [{ Kind, Value }] }`) reach the
+  agents on `GET /api/security-agent-providers` (agent certificate, like the patching policy). `Kind` is `service`,
+  `registry`, `path` or `process`: read-only checks only. `SecurityAgentExpectations.Definitions` drops a whole
+  definition that has any other key (a `Command`, a `Run`) or kind, and the agent's own parser (`deny_unknown_fields`)
+  refuses it again, so a configuration mistake or a hostile edit cannot make an agent run anything.
+- **Hook for PR 8:** `cloud_connected` is what the host says. The vendor's own "last seen" can later confirm it
+  server-side. Nothing compares them yet.
+- Agentless tools (a cloud workload scanner, for example) have nothing on the device to check. A future
+  server-side provider type could ask the vendor's API for coverage instead. Not built.
+
+## Known-exploited findings from CrowdStrike (KEV priority)
+
+- `IVulnerabilitySource` (`Kintsugi.Application/Common/Interfaces/`) is the seam: a source returns open known-exploited
+  findings (`SourceFinding`) and nothing else. `FalconVulnerabilitySource` (Infrastructure) is the first: one OAuth token,
+  then the combined Spotlight vulnerabilities endpoint with an `after` token, never one call per host. It is read-only
+  (needs only "Vulnerabilities: Read" and "Hosts: Read"). A second source is one more `IVulnerabilitySource`
+  registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
+- The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
+  delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
+- **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
+  have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
+- `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
+  `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
+  duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the
+  device. With no current id (the Windows agent sends none when its Falcon check times out or is denied) the id may be the
+  host's own, so the finding is Open; calling it stale would take an open KEV off the priority list and clear its grace
+  clock. No match is **unmatched**: kept, never acted on.
+- The KB comes from the source's free-text remediation with one strict pattern (`KB` + 6 to 8 digits). The raw text is
+  kept. No KB (an application, no fix yet) means no priority change and never a mismatch. Only OS KBs count in this PR.
+- **Priority only reorders.** `GET /api/priority-updates` (agent certificate, in nginx's exact-match regex, the same
+  answer for every host) lists the KBs; the Windows agent puts them first in the download pass and the install order. It
+  never adds an update and never skips the approval rings.
+- **Fail open.** A source that is down, slow, rate-limited or answers with junk throws `ExternalServiceException`; the
+  sync keeps the findings it already holds, records the error on the settings row, logs a warning, and tries again next
+  hour. The agent does the same with its own fetch. Patching never waits on either. While the last sync failed, no
+  finding is shown as a mismatch (what is held may be out of date), and `HostKevFindingsDto.FalconSynced` is false, which
+  is also false when Falcon is not set up, so the page says nothing is known rather than that CrowdStrike reports none.
+- **FALCON_MISMATCH** is derived, not stored: a finding in state Open with a KB, on a host the sync has seen COMPLIANT
+  (`WindowsPatchCompliance`) for at least `FalconSettings.GraceHours` (default 48). `CompliantSinceUtc` is set by the sync
+  when it first sees the host COMPLIANT with the finding open and cleared when it is not. CrowdStrike can take hours to
+  close a finding after a reboot, so a short grace period floods the list with false alarms.
+- Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
+  blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
+  for the old address) and never returned, logged or put into an error message. There is no settings screen in
+  the admin UI yet; set it through the API.
+
+### Applications in known-exploited findings (browsers)
+
+- A finding with a product (`SourceFinding.Product`, from Falcon's `app` facet) keeps the product, the version found and
+  the fixing version. The fixing version is the highest build-shaped number (3 or 4 numeric parts) in the remediation
+  text, compared as numbers (131.0.6778.86 is below 131.0.6778.108), and only read when the text names no KB.
+  **The remediation wording for applications was not checked against a live tenant.**
+- `KevAppCatalog` maps a product name to an app key by an **explicit table**, never a fuzzy match ("Chrome Enterprise"
+  and "Google Chrome" are `chrome`; "Microsoft Edge" is `edge`). Any other product (365 Apps, .NET, Citrix Receiver,
+  Node.js) is **report only**: shown on the device page with its fixed version, and nothing is done.
+- `POST /api/browser-updates` (agent identity, in nginx's exact-match regex) answers one host: the browsers with an open
+  finding counted against it (not a stale duplicate), the highest fixing version per app, and the CVEs. **Only a browser an
+  administrator opted in to, and that no other tool patches,** is listed (`KevBrowserPolicy`). The opt-in is
+  `FalconSettings.BrowserUpdateApps` (`"chrome"`, `"edge"`), set through `PUT /api/admin/falcon-settings`
+  (`browserUpdateApps`; null keeps it, empty turns all off) and **off until chosen**. The managed applications list is the list
+  of apps ANOTHER tool patches, which Kintsugi leaves alone (see `CheckApplicationUpdateCommandHandler`), so it is a block
+  list here: it was once read as an approval list, which patched exactly the apps the administrator had excluded and none of
+  the ones Kintsugi owns. The Windows agent does the rest: its own updater, then a relaunch prompt with a deadline. The
+  shared `browser_updates.rs` starts the updater at most `MAX_UPDATER_ATTEMPTS` (6) times per (browser, fixed version), because
+  the version is parsed from free text and can be one the host never gets; a new fixed version, or a plan that no longer names
+  the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
+  the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
+
