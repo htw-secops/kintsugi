@@ -1618,6 +1618,8 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   Snipe-IT export an empty "Checked Out To" is a device checked back in, and keeping the previous person would be
   wrong data about a real person. `PUT /api/hosts/profile` with `clearAssignedPerson: true` removes them outright
   (the details panel's "Remove name and email"), which is the only way to delete them short of removing the host.
+- **For a host the asset register lists, Location and the person come from the register** (IP-1011), and the import
+  leaves those three alone there: see "The asset register" below.
 - **The check-in answer carries none of this.** `CreateHostResult` wraps `HostDto`, so
   `CreateHostCommandHandler.ForAgent` blanks the six inventory fields before the agent sees them: the agent has no
   use for them and the short name is a person's name.
@@ -1664,6 +1666,70 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 - `HostProfileChanged` and `AssignedPersonRevealed` are appended to `HostEventKind` (stored as strings), and the
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
+
+## The asset register: pulled in, and host health read back (IP-1011)
+
+An asset register (an inventory system that knows who holds each device, where it sits, and its asset record) and
+this server read each other, keyed by serial number, upper-cased and trimmed on both sides. Neither holds the
+other's credentials: each presents a Google-signed ID token minted for its own Workload Identity service account,
+the pattern the Outlook signature source set. Everything here is configured on Settings > Asset Register
+(`AssetRegisterSettings`, one row, nothing secret) and is inert until that is saved.
+
+**The pull** (`PullAssetRegisterCommandHandler`, hourly from `AssetRegisterPullBackgroundService`, or "Pull now"):
+
+- The token's audience is the register URL, byte for byte (`AssetRegisterSettings.TokenAudience`), for the reason
+  the signature source gives: a free audience setting would let an administrator mint a token for any other service
+  that trusts Google ID tokens. So the register must expect exactly the URL saved here.
+- The fetch is `IdTokenJsonFetch`, shared with the signature source: https only, no redirects, header values
+  redacted from logging, a 64 MiB body cap with its own deadline, and no error that carries the token or the body.
+- **Only a full, healthy answer changes anything.** `disabled`, a 401, any other error and a *short* answer (fewer
+  than half the records held, `MinimumShare`) record why and keep every record. This is the opposite of the
+  signature source, where `disabled` is a kill switch that removes every copy: there, no copy means "leave the PC
+  alone"; here, no record would mean "nobody holds this device", which is a wrong statement about a real person.
+  A real halving of the fleet is rare enough to deserve someone looking; nothing overrides the short-pull check.
+- A device with no serial is skipped, a serial listed twice keeps its last entry, and every link that is not an
+  absolute https URL is dropped before it is stored (`AssetRecord.Link`), because the admin UI opens them.
+
+**What a record holds, and what it deliberately does not.** `AssetRecord` keeps asset tag, status and since, site,
+office, device type, refresh and warranty dates, the asset-system and register links, and the register's open
+`checks` and `workflows` (status only, as JSON text). It keeps **no person**: the holder goes straight into the
+matching host's assigned person, behind the existing recorded Reveal, and the office leader is kept only as a short
+name. `checks` are shown as the register sent them and never recomputed here — the register works each one out
+once, and two systems deciding "wrong holder" separately would disagree.
+
+**The register wins for the hosts it lists.** On each kept pull, a listed host's `Location` becomes the office (the
+site when there is no office) and its assigned person becomes the holder, each change a `HostProfileChanged` event by
+"Asset register" naming fields, never values. A `null` holder is a fact in the register ("nobody holds it") and
+clears the person; a `null` office and site are an absent fact and leave the location alone.
+`ImportHostProfilesCommandHandler` leaves those three fields alone on listed hosts, so a Snipe-IT CSV cannot fight the
+hourly pull. A manual edit on the host page is not blocked; the next pull overwrites it.
+
+**The Hosts list and host page** read the records through `HostDto.Asset` (`HostAssetDto`), joined by serial in
+memory: one extra read per list. The list filters on site, device type and status in the browser.
+
+**Host health** (`GET /api/integration/v1/host-health`, `GetIntegrationHostHealthQuery`): every host, removal-requested
+ones included, as `agent_state` (`active`; `inactive`, silent for `InactiveAfterDays`; `removed`), `os_update_state`
+(the worst of `old_build`, `failing`, `reboot`, `pending`, else `ok` — see `IntegrationHostHealth.Of`), the restart
+time, the last logged-in user, the disk encryption the agent reported, and a deep link to `/hosts?search=<serial>`.
+Less than the Hosts list on purpose: no inventory, no person, no applications. The names are snake_case, pinned per
+property, because they are the register's documented contract and nothing cross-checks the two.
+
+**Who may call it is the one new kind of caller on this server, and it is fenced three ways.**
+
+1. `[RequireIntegrationCaller]` checks the bearer token itself (`GoogleIdTokenVerifier`: Google's keys via the OIDC
+   discovery document, issuer exactly `https://accounts.google.com`, the saved audience, RS256, a current lifetime),
+   then `email_verified`, then the caller list. An empty audience or list refuses everyone, and every refusal is the
+   same bare 401. It is **not an authentication scheme**: nothing turns the token into `HttpContext.User`, so it is
+   worth nothing to `[RequireAdminSession]` or `[RequireAgentIdentity]`. `IntegrationCallerRouteTests` sends a good
+   token to admin, script, software, remote-control and agent routes and expects each to refuse it.
+2. nginx gives the route its own `=` location (GET only, `Cookie` dropped, agent headers cleared) and answers every
+   other path under `/api/integration`, in any case, with 404. A new integration route needs both its attribute and
+   its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
+3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
+
+Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
+address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
+That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").
 
 ## A host that needs a restart
 

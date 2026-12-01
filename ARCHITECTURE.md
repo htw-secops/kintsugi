@@ -8,8 +8,8 @@ been kept current by the people editing that code.
 
 Six flows are drawn: an agent **enrolling**, an agent **checking in**, an agent **patching**, and
 on the server side **client updates**, **script creation and approval**, and **vulnerability
-management**. Remote control, the Vanta sync and audit shipping are out of scope here; see
-`src/CLAUDE.md` and `clients/CLAUDE.md`.
+management**. Remote control, the Vanta sync, the asset register and audit shipping are out of scope
+here; see `src/CLAUDE.md` and `clients/CLAUDE.md`.
 
 ## The participants
 

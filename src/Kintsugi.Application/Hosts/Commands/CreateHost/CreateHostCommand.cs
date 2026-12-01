@@ -40,6 +40,11 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // Windows agent sends it (clients/windows-agent/src/presence.rs, console_tray_running), and only when it
 // can tell; null from it, from the macOS and Linux agents and from an older Windows agent leaves the last
 // answer in place — see Host.RecordTrayRunning. False makes the host Pending (HostStanding).
+//
+// DiskEncryption: the system volume's encryption, "on", "off", "suspended" or "unknown" (IP-1011). All three agents
+// send it (BitLocker, FileVault, LUKS — each agent's disk_encryption.rs); null from an older agent keeps the last
+// answer, and any other word is ignored — see Host.RecordDiskEncryption. A string, not an enum, so a word a newer
+// agent adds cannot fail an older server's check-in.
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -55,7 +60,8 @@ public record CreateHostCommand(
     string? RestartBecause = null,
     string? LoggedInUser = null,
     JsonElement? WindowsUpdateState = null,
-    bool? TrayRunning = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
+    bool? TrayRunning = null,
+    string? DiskEncryption = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
 
 /// <summary>
 /// <paramref name="SuggestedCheckInMinute"/> is only ever non-null when

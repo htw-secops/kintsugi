@@ -65,8 +65,7 @@ public static class WindowsPatchCompliance
         var baseline = baselines.FirstOrDefault(b => b.Build == build);
         if (baseline is null)
         {
-            var oldest = baselines.Select(b => int.TryParse(b.Build, out var n) ? n : int.MaxValue).DefaultIfEmpty(0).Min();
-            return int.TryParse(build, out var number) && number < oldest && !operatingSystem!.Contains("Server", StringComparison.OrdinalIgnoreCase)
+            return IsNoLongerServiced(operatingSystem, operatingSystemVersionId, baselines)
                 ? (NonCompliant, $"Windows {reached} is a build that is no longer serviced")
                 : null;
         }
@@ -82,6 +81,25 @@ public static class WindowsPatchCompliance
         return now < baseline.EffectiveFromUtc.AddDays(baseline.GraceDays)
             ? (Due, behind)
             : (NonCompliant, behind);
+    }
+
+    /// <summary>
+    /// Whether this is a Windows <em>client</em> build older than every baseline row — one Microsoft no longer services,
+    /// and no update will bring up to date. Windows Server is exempt: its builds are older and still serviced. Judged
+    /// without the stale check, since an old build stays old however long ago it last checked in. The asset register's
+    /// <c>old_build</c> (<c>IntegrationHostHealth</c>) reads this.
+    /// </summary>
+    public static bool IsNoLongerServiced(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines)
+    {
+        if (PlatformBucket.From(operatingSystem) != PlatformBucket.Windows
+            || !TryParse(operatingSystemVersionId, out var build, out _)
+            || baselines.Any(b => b.Build == build))
+        {
+            return false;
+        }
+
+        var oldest = baselines.Select(b => int.TryParse(b.Build, out var n) ? n : int.MaxValue).DefaultIfEmpty(0).Min();
+        return int.TryParse(build, out var number) && number < oldest && !operatingSystem!.Contains("Server", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Reads <c>"26200.9457"</c> (or <c>"10.0.26200.9457"</c>); anything else is not a verdict.</summary>
