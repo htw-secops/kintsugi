@@ -32,6 +32,7 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Property(h => h.Department).HasMaxLength(Host.MaxProfileTextLength);
         builder.Property(h => h.Location).HasMaxLength(Host.MaxProfileTextLength);
         builder.Property(h => h.Model).HasMaxLength(Host.MaxModelLength);
+        builder.Property(h => h.WarrantySource).HasMaxLength(32);
         builder.Property(h => h.AssignedName).HasMaxLength(Host.MaxAssignedNameLength);
         builder.Property(h => h.AssignedEmail).HasMaxLength(Host.MaxAssignedEmailLength);
 

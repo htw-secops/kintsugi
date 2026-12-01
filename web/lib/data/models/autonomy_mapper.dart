@@ -71,6 +71,7 @@ AutonomyDeviceHealth _health(Object? raw) {
         status: j['status'] as String? ?? 'Watch',
         why: j['why'] as String? ?? '',
         lastEventUtc: dateTimeFromJson(j['lastEventUtc']),
+        warrantyEndsUtc: dateTimeFromJson(j['warrantyEndsUtc']),
       ),
     ),
   );

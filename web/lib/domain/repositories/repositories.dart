@@ -321,6 +321,39 @@ abstract interface class OutlookSignatureSourceRepository {
   });
 }
 
+/// Settings > Warranty: `/api/admin/warranty-settings`.
+abstract interface class WarrantySettingsRepository {
+  Future<WarrantySettings> read();
+
+  Future<WarrantySettings> update(WarrantySettingsUpdate update);
+}
+
+/// The editable half of the warranty settings. A blank or null secret keeps the stored one: the form was
+/// never given it, so it has nothing to send back unchanged.
+class WarrantySettingsUpdate {
+  const WarrantySettingsUpdate({
+    required this.enabled,
+    required this.hpClientId,
+    required this.hpClientSecret,
+    required this.surfaceTenantId,
+    required this.surfaceClientId,
+    required this.surfaceClientSecret,
+    required this.surfaceSubscriptionKey,
+    this.snipeItUrl,
+    this.snipeItToken,
+  });
+
+  final bool enabled;
+  final String? hpClientId;
+  final String? hpClientSecret;
+  final String? surfaceTenantId;
+  final String? surfaceClientId;
+  final String? surfaceClientSecret;
+  final String? surfaceSubscriptionKey;
+  final String? snipeItUrl;
+  final String? snipeItToken;
+}
+
 /// The Software screen — reads and writes `/api/admin/software`. Every write answers with the whole
 /// screen, so each method returns a [SoftwareOverview] rather than leaving the caller to re-read.
 ///
