@@ -207,48 +207,9 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
         }
     }
 
-    private async Task<Uri> RootAsync(CancellationToken cancellationToken)
-    {
-        var settings = await _settings.GetAsync(cancellationToken);
-        if (settings is null || !settings.IsConfigured)
-        {
-            throw new ExternalServiceException("Falcon is not set up: save the API client ID and secret first.");
-        }
+    private Task<Uri> RootAsync(CancellationToken cancellationToken) => FalconApi.RootAsync(_settings, cancellationToken);
 
-        var baseUrl = settings.ApiBaseUrl ?? FalconSettings.DefaultApiBaseUrl;
-        return Uri.TryCreate(baseUrl, UriKind.Absolute, out var root) && root.Scheme == Uri.UriSchemeHttps
-            ? root
-            : throw new ExternalServiceException("The Falcon API base URL is not an absolute https:// URL, so nothing was sent.");
-    }
-
-    private async Task<string> TokenAsync(Uri root, CancellationToken cancellationToken)
-    {
-        var settings = (await _settings.GetAsync(cancellationToken))!;
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(root, "/oauth2/token"))
-            {
-                Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["client_id"] = settings.ClientId!, ["client_secret"] = settings.ClientSecret! }),
-            };
-            using var response = await _http.SendAsync(request, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new ExternalServiceException(Describe(response.StatusCode, "Falcon refused the API client: check the client ID and secret"));
-            }
-
-            using var doc = JsonDocument.Parse(await ReadBodyAsync(response, cancellationToken));
-            var token = doc.RootElement.TryGetProperty("access_token", out var t) ? t.GetString() : null;
-            return string.IsNullOrEmpty(token) ? throw new ExternalServiceException("Falcon returned no access token.") : token;
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
-        }
-        catch (JsonException)
-        {
-            throw new ExternalServiceException("Falcon answered with something that is not the expected JSON.");
-        }
-    }
+    private Task<string> TokenAsync(Uri root, CancellationToken cancellationToken) => FalconApi.TokenAsync(_http, _settings, root, cancellationToken);
 
     private async Task<JsonDocument> GetJsonAsync(string pathAndQuery, CancellationToken cancellationToken)
     {
@@ -282,13 +243,9 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
         return request;
     }
 
-    private static string Describe(HttpStatusCode status, string hint) =>
-        status == HttpStatusCode.TooManyRequests ? "Falcon rate-limited the request (HTTP 429)." : $"{hint} (HTTP {(int)status}).";
+    private static string Describe(HttpStatusCode status, string hint) => FalconApi.Describe(status, hint);
 
-    private static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
-        response.Content.Headers.ContentLength > MaxResponseBytes
-            ? throw new ExternalServiceException("Falcon's answer is larger than the limit.")
-            : await response.Content.ReadAsStringAsync(cancellationToken);
+    private static Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken) => FalconApi.ReadBodyAsync(response, cancellationToken);
 
     private static List<JsonElement> Resources(JsonElement root) =>
         root.TryGetProperty("resources", out var r) && r.ValueKind == JsonValueKind.Array ? r.EnumerateArray().ToList() : [];

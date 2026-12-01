@@ -2136,3 +2136,36 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
   (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
   `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.
+
+## Tagging a host in Falcon while it is behind on patches
+
+When a host stays `NON_COMPLIANT` (see `WindowsPatchCompliance`) for a set time, Kintsugi adds one tag,
+`FalconGroupingTags/kintsugi-noncompliant`, to its Falcon device, so IT can build a Falcon host group from it and
+attach a stricter prevention policy until the host is patched. **Off by default.** Whether to apply a stricter policy,
+which one, and what it changes for the user is IT's decision; the policy must be tested in Falcon before the tag is used.
+
+- **Where "since when" comes from.** Compliance is computed live and has no history, so `HostFalconTag` (one row per
+  host, `HostId` is not a foreign key on purpose) keeps `NonCompliantSinceUtc` / `CompliantSinceUtc` and the device id it
+  tagged. Only the two clear verdicts move a clock: `DUE`, `STALE` and no verdict change nothing. Only Windows has a
+  verdict today, so only Windows hosts are ever tagged.
+- **The run** (`RunFalconTaggingCommand`, hourly from `FalconTagBackgroundService`, 3 minutes after start) does nothing
+  and calls nothing while `FalconTagPolicy.Enabled` is false (the default, also when no row exists). The policy:
+  threshold 7 days, safety limit 10% (never less than 1 device, so a single test host can be tagged), compliant wait 24 hours.
+- **Adding.** A host non-compliant for the threshold gets the tag on its **current** Falcon device id only (the
+  `HostSecurityAgent` row for `crowdstrike_falcon` with status `Ok`), never an old id from `HostSecurityAgentDeviceId`.
+  A host with no good Falcon row is left alone.
+- **Removing.** The tag comes off once the host has been compliant for the compliant wait (so a device that flips does
+  not flap in and out of the group), when its device id changed (the old id is untagged, the new one tagged), or when
+  the host was deleted or decommissioned. Removing is never held back by the safety limit.
+- **Safety limit.** If more hosts qualify for adding than 10% of the devices Falcon knows (hosts with a good Falcon row),
+  the run tags none of them and records the problem in `FalconTagPolicy.LastProblem`; the service logs it as an error,
+  which is the alert. Because a host's clock starts when Kintsugi first sees it behind, turning the feature on does not
+  tag anything for the first 7 days; if the whole fleet is behind then, the limit stops it.
+- **Failures.** A Falcon error leaves every record as it was and the next run tries again (add and remove are
+  idempotent). Every tag change is a log line (`Falcon tag ... added|removed for host ...`).
+- **Turning it off** stops every Falcon call. Tags already set stay on the devices until IT removes them in Falcon (or
+  the feature is turned on again and the hosts become compliant).
+- **Falcon.** `FalconHostTagger` sends `POST /devices/entities/devices/tags/v1` with `action`, `device_ids` (batches of
+  500) and the one tag, nothing else. The API client needs **Hosts: Write** on top of the read scopes. **Not confirmed
+  against a live tenant.** `FalconApi` holds the token and error handling the install provider shares.
+- Admin routes: `GET` and `PUT /api/admin/falcon-tag-policy`. There is no settings screen yet.

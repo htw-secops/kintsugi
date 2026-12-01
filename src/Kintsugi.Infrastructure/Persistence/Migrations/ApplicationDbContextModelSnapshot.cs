@@ -890,6 +890,57 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("falcon_settings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.FalconTagPolicy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ConfirmCompliantHours")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(24);
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LastProblem")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("LastProblemUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("LastRunTagged")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("LastRunUntagged")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LastRunUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("MaxPercent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(10);
+
+                    b.Property<int>("ThresholdDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(7);
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("falcon_tag_policy", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.ForcedPatchRun", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1278,6 +1329,42 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("host_facts", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.HostFalconTag", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CompliantSinceUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("NonCompliantSinceUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TaggedDeviceId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("TaggedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HostId")
+                        .IsUnique();
+
+                    b.ToTable("host_falcon_tags", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.HostKevFinding", b =>

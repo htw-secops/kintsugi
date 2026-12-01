@@ -91,3 +91,27 @@ public class SecurityAgentInstallJobConfiguration : IEntityTypeConfiguration<Sec
         builder.HasOne<Host>().WithMany().HasForeignKey(j => j.HostId).OnDelete(DeleteBehavior.Cascade);
     }
 }
+
+public class FalconTagPolicyConfiguration : IEntityTypeConfiguration<FalconTagPolicy>
+{
+    public void Configure(EntityTypeBuilder<FalconTagPolicy> builder)
+    {
+        builder.ToTable("falcon_tag_policy");
+        builder.HasKey(p => p.Id);
+        builder.Property(p => p.ThresholdDays).HasDefaultValue(FalconTagPolicy.DefaultThresholdDays);
+        builder.Property(p => p.MaxPercent).HasDefaultValue(FalconTagPolicy.DefaultMaxPercent);
+        builder.Property(p => p.ConfirmCompliantHours).HasDefaultValue(FalconTagPolicy.DefaultConfirmCompliantHours);
+        builder.Property(p => p.LastProblem).HasMaxLength(FalconTagPolicy.MaxMessageLength);
+    }
+}
+
+public class HostFalconTagConfiguration : IEntityTypeConfiguration<HostFalconTag>
+{
+    public void Configure(EntityTypeBuilder<HostFalconTag> builder)
+    {
+        builder.ToTable("host_falcon_tags");
+        builder.HasKey(r => r.Id);
+        builder.Property(r => r.TaggedDeviceId).HasMaxLength(HostFalconTag.MaxDeviceIdLength);
+        builder.HasIndex(r => r.HostId).IsUnique();
+    }
+}

@@ -26,6 +26,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<SecurityAgentInstallPolicy> SecurityAgentInstallPolicies => Set<SecurityAgentInstallPolicy>();
     public DbSet<SecurityAgentInstaller> SecurityAgentInstallers => Set<SecurityAgentInstaller>();
     public DbSet<SecurityAgentInstallJob> SecurityAgentInstallJobs => Set<SecurityAgentInstallJob>();
+    public DbSet<FalconTagPolicy> FalconTagPolicies => Set<FalconTagPolicy>();
+    public DbSet<HostFalconTag> HostFalconTags => Set<HostFalconTag>();
     public DbSet<HostFact> HostFacts => Set<HostFact>();
     public DbSet<OutlookSignatureSourceSettings> OutlookSignatureSourceSettings => Set<OutlookSignatureSourceSettings>();
     public DbSet<PersonSignature> PersonSignatures => Set<PersonSignature>();

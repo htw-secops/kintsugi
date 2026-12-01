@@ -125,6 +125,7 @@ builder.Services.AddHostedService<VulnerabilityAssessmentBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.VulnerabilitySources.KevSyncBackgroundService>();
 // Installers for the install queue, and settling installs: inert until installs are switched on.
 builder.Services.AddHostedService<Kintsugi.WebApi.SecurityAgentInstall.SecurityAgentInstallBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.FalconTagging.FalconTagBackgroundService>();
 
 // Remote control's live half: which hosts are reachable right now, and the relay that joins an
 // administrator's browser socket to an agent's. Registered the same two ways as the coordinators
