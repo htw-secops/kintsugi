@@ -14,6 +14,7 @@ import '../../data/repositories/host_activity_repository_impl.dart';
 import '../../data/repositories/patch_failure_repository_impl.dart';
 import '../../data/repositories/remote_control_repository_impl.dart';
 import '../../data/repositories/server_info_repository_impl.dart';
+import '../../data/repositories/whats_new_repository_impl.dart';
 import '../../data/repositories/session_repository_impl.dart';
 import '../../data/repositories/settings_repository_impl.dart';
 import '../../data/repositories/software_repository_impl.dart';
@@ -34,6 +35,7 @@ import '../../domain/usecases/host_activity_usecases.dart';
 import '../../domain/usecases/patch_failure_usecases.dart';
 import '../../domain/usecases/remote_control_usecases.dart';
 import '../../domain/usecases/server_info_usecases.dart';
+import '../../domain/usecases/whats_new_usecases.dart';
 import '../../domain/usecases/session_usecases.dart';
 import '../../domain/usecases/settings_usecases.dart';
 import '../../domain/usecases/software_usecases.dart';
@@ -102,6 +104,7 @@ Future<void> configureDependencies() async {
   locator
     ..registerSingleton<SessionRepository>(SessionRepositoryImpl(api, locator<PageNavigator>()))
     ..registerSingleton<ServerInfoRepository>(ServerInfoRepositoryImpl(api))
+    ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
     ..registerSingleton<ApplicationRepository>(ApplicationRepositoryImpl(api))
@@ -171,6 +174,7 @@ void _registerUseCases() {
     ..registerSingleton(SignIn(session))
     ..registerSingleton(SignOut(session))
     ..registerSingleton(GetServerVersion(server))
+    ..registerSingleton(GetWhatsNew(locator<WhatsNewRepository>()))
     ..registerSingleton(GetHosts(hosts))
     ..registerSingleton(RequestHostRemoval(hosts))
     ..registerSingleton(RevealAssignedPerson(hosts))

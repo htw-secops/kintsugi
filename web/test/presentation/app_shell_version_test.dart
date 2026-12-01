@@ -70,7 +70,8 @@ void main() {
 
     // Left-aligned under the HTW logo, so "under" is the same left edge, one line down.
     final brand = tester.getTopLeft(find.text('Kintsugi'));
-    final version = tester.getTopLeft(find.text('v1.0.0'));
+    // The version is also the link to What's new, as the ATS's footer is.
+    final version = tester.getTopLeft(find.text("v1.0.0 · What's new"));
     expect(version.dy, greaterThan(brand.dy));
     expect((version.dx - brand.dx).abs(), lessThan(1));
   });
