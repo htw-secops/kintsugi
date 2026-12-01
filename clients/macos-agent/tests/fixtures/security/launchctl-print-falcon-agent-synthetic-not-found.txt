@@ -1,0 +1,2 @@
+# SYNTHETIC fixture, written by hand. This goes to stderr, exit code 113.
+Could not find service "X9E956P446.com.crowdstrike.falcon.Agent" in domain for system

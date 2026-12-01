@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.ScriptApproval;
 using Kintsugi.Infrastructure.AgentPackages;
@@ -17,6 +18,7 @@ using Kintsugi.Infrastructure.AssetRegister;
 using Kintsugi.Infrastructure.OutlookSignatures;
 using Kintsugi.Infrastructure.Vanta;
 using Kintsugi.Infrastructure.Vulnerabilities;
+using Kintsugi.Infrastructure.VulnerabilitySources;
 
 namespace Kintsugi.Infrastructure;
 
@@ -40,6 +42,17 @@ public static class DependencyInjection
         services.AddScoped<IBaselineRepository, BaselineRepository>();
         services.AddScoped<IHostEventRepository, HostEventRepository>();
         services.AddScoped<IHostUpdateDownloadRepository, HostUpdateDownloadRepository>();
+        services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();
+        services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
+        // Known-exploited findings from vulnerability sources (CrowdStrike Falcon first). A second source is one more
+        // AddScoped<IVulnerabilitySource, ...> line; the sync and the queue read the interface only.
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddScoped<IKevFindingRepository, KevFindingRepository>();
+        services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
+        services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        services.AddScoped<IVulnerabilitySource>(sp => sp.GetRequiredService<FalconVulnerabilitySource>());
         services.AddScoped<ILogCollectionRepository, LogCollectionRepository>();
         services.AddScoped<IDeviceInvestigationRepository, DeviceInvestigationRepository>();
         services.AddScoped<IKpiSnapshotRepository, KpiSnapshotRepository>();

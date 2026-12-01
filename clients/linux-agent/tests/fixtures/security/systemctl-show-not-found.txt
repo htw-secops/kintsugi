@@ -1,0 +1,3 @@
+# SYNTHETIC fixture written by hand: systemctl show output for a unit that does not exist (shape from systemd docs).
+LoadState=not-found
+ActiveState=inactive

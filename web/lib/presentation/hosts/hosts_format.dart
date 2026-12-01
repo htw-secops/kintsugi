@@ -142,3 +142,11 @@ class FailedPatchesLink extends StatelessWidget {
         ),
       );
 }
+
+/// Green only for a host whose expected agents are all running. Unknown and degraded are amber: not proven
+/// bad, but not covered either. Missing and stopped are red.
+String securityAgentsChipKey(String state) => switch (state) {
+      'OK' => 'up-to-date',
+      'MISSING' || 'STOPPED' => 'patch-failed',
+      _ => 'update-available',
+    };

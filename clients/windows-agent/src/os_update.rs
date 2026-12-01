@@ -111,7 +111,14 @@ $result = $searcher.Search($criteria)
 # EULA acceptance has to happen before the download, and only for updates that ask for one — this
 # runs unattended, so an unaccepted EULA would otherwise stall the whole install silently.
 $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
-foreach ($update in $result.Updates) {
+# Order only: priority KBs first, then security updates, then the rest. The filters below decide what is
+# installed; this sort never adds an update to the batch.
+function Test-SecurityCategory($update) {
+    foreach ($category in $update.Categories) { if ($category.CategoryID -eq $securityCategoryId) { return $true } }
+    return $false
+}
+$ordered = @($result.Updates | Sort-Object { -not (Test-PriorityKb $_) }, { -not (Test-SecurityCategory $_) })
+foreach ($update in $ordered) {
     if ($null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID) { continue }
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
     # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
@@ -176,20 +183,31 @@ fn driver_install_script(ids: &[&str]) -> String {
 }
 
 fn install_script_for(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>) -> String {
+    install_script_with_priority(only_ids, driver_ids, &crate::priority_updates::current())
+}
+
+/// `priority_kbs` only orders the batch (see [`INSTALL_SCRIPT`]); each entry is re-validated by
+/// `priority_updates::powershell_list` before it is quoted.
+fn install_script_with_priority(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>, priority_kbs: &[String]) -> String {
     let list = |ids: Option<&[&str]>| match ids {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
     format!(
-        "$onlyIds = {}\n$driverIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{INSTALL_SCRIPT}",
+        "$onlyIds = {}\n$driverIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n$priorityKbs = {}\n{}{INSTALL_SCRIPT}",
         list(only_ids),
-        list(driver_ids)
+        list(driver_ids),
+        crate::priority_updates::powershell_list(priority_kbs),
+        crate::priority_updates::POWERSHELL_TEST
     )
 }
 
 /// Windows Update's "Upgrades" category (feature upgrades such as "Windows 11, version 26H2"). A
 /// fixed Microsoft id, so it is quoted into the script by [`install_script`], like `$onlyIds`.
 pub(crate) const UPGRADES_CATEGORY_ID: &str = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5";
+
+/// Windows Update's "Security Updates" category, which is ordered ahead of the rest.
+pub(crate) const SECURITY_CATEGORY_ID: &str = "0fa1201d-4330-4fa8-8ae9-b877473b6441";
 
 /// A Windows Update `UpdateID`: a GUID, so hex digits and dashes only.
 pub(crate) fn is_update_id(id: &str) -> bool {
@@ -884,6 +902,22 @@ mod tests {
         assert!(install_script(Some(&[id, id])).starts_with(&format!("$onlyIds = @('{id}','{id}')\n")));
         assert!(INSTALL_SCRIPT.contains("$null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)"));
         assert!(install_script(Some(&[id])).contains("\n$driverIds = $null\n"), "an ordinary install never searches drivers");
+    }
+
+    /// Priority KBs only reorder the batch: they are sorted first and never select an update.
+    #[test]
+    fn the_install_orders_priority_kbs_first_and_never_selects_by_them() {
+        let kbs = vec!["KB5132061".to_string()];
+        let script = install_script_with_priority(None, None, &kbs);
+        assert!(script.contains("\n$priorityKbs = @('KB5132061')\n"));
+        assert!(script.contains("Sort-Object { -not (Test-PriorityKb $_) }, { -not (Test-SecurityCategory $_) }"));
+        // The sort comes before the filters, and the filters (not the priority list) decide what is added.
+        assert!(script.find("$ordered = ").unwrap() < script.find("$toInstall.Add($update)").unwrap());
+        assert!(script.contains("foreach ($update in $ordered)"));
+        assert_eq!(script.matches("$priorityKbs").count(), 2, "only the assignment and the sort helper read it");
+        assert!(install_script_with_priority(None, None, &[]).contains("\n$priorityKbs = @()\n"));
+        let evil = vec!["KB1'; Remove-Item C:\\ #".to_string()];
+        assert!(!install_script_with_priority(None, None, &evil).contains("Remove-Item"));
     }
 
     /// The device-update install searches drivers and takes only the ids it was given, which are the ones

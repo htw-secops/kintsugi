@@ -1,4 +1,5 @@
 import '../entities/host.dart';
+import '../entities/kev_findings.dart';
 import '../repositories/repositories.dart';
 
 class GetHosts {
@@ -79,4 +80,13 @@ class ImportHostProfiles {
   final HostRepository _repository;
 
   Future<HostProfileImportResult> call(List<HostProfileImportRow> rows) => _repository.importProfiles(rows);
+}
+
+/// A device's open known-exploited findings, the fixing KB and the mismatch status. A read, so the panel loads it on open.
+class GetHostKevFindings {
+  const GetHostKevFindings(this._repository);
+
+  final KevFindingRepository _repository;
+
+  Future<HostKevFindings> call(String hostId) => _repository.forHost(hostId);
 }
