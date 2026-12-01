@@ -1262,7 +1262,9 @@ the agent will never run again closes as `NoLongerApplicable`: the application i
 have listed it (for a package manager, only when that manager's row has packages under it, so one failed `winget list`
 cannot close every winget failure; and only once the failure is more than 7 days old, `AbsenceGracePeriod`, because an
 upgrade that removed the old version and then failed leaves the app absent too, and that host must stay visible), or it is still there with no id the agent will pass as `--appId` (a per-user MSI,
-an `ARP\...` id winget could not match). The work list stops serving such an id at all, so the agent skips the row
+an `ARP\...` id winget could not match), or its own package manager reports `UpdateAvailable == false` (a winget
+package that shares its name with another, like Node.js 24 against Node.js Current: see
+`.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Action and operating-system failures are never
 closed by an absence. The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
