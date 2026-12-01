@@ -246,7 +246,7 @@ fn main() -> Result<()> {
         Mode::RemoteShell => run_remote_shell(),
         Mode::Daemon => run_daemon(),
         Mode::PreviewPopups(args) => preview::run(&args),
-        Mode::Version | Mode::DiagnoseSecurityAgents => unreachable!("answered before anything else ran"),
+        Mode::Version | Mode::DiagnoseSecurityAgents | Mode::DiagnoseSecurityInstall => unreachable!("answered before anything else ran"),
     }
 }
 

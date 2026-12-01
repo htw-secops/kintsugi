@@ -1063,7 +1063,8 @@ mod tests {
         assert!(error.contains("exit code 1603") && error.contains("[redacted]"), "{error}");
         let everything = format!("{} {}", platform.logs.borrow().join("\n"), http.sent.borrow().iter().filter(|(v, _)| *v == Verb::Report).map(|(_, b)| b.clone()).collect::<String>());
         for secret in [CID, TOKEN, &CID.to_lowercase(), &TOKEN.to_lowercase()] {
-            assert!(!everything.to_lowercase().contains(&secret.to_lowercase()), "{secret} leaked: {everything}");
+            // The message names no value: a failing assert must not print the secret it found.
+            assert!(!everything.to_lowercase().contains(&secret.to_lowercase()), "a secret leaked into the log or the error");
         }
     }
 
