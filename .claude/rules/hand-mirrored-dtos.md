@@ -158,3 +158,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
   The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
   in `host_mapper.dart`.
+- **The priority update list is mirrored by hand with the Windows agent.** `PriorityUpdatesDto`
+  (`Kintsugi.Application/VulnerabilitySources/Queries/KevQueries.cs`, `GET /api/priority-updates`: `{"kbs":["KB5132061"]}`)
+  against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200
+  entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The admin UI reads
+  `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`) in `kev_findings_mapper.dart`.

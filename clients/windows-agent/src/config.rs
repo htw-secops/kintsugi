@@ -207,6 +207,11 @@ impl Config {
         format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Windows KB numbers to patch first. See `priority_updates`.
+    pub fn priority_updates_url(&self) -> String {
+        format!("{}/api/priority-updates", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// An administrator's request for this PC's event log, claimed by the GET — see
     /// `log_collection::collect_and_upload_if_requested`.
     pub fn log_collection_requests_url(&self) -> String {

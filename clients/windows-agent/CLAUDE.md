@@ -834,3 +834,17 @@ fixtures in `tests/fixtures/security/` are that output (the device id replaced) 
 `Registry` reads in `security_probe.rs` are compile-checked under Wine only; the real run on that PC is what
 exercised them. Providers defined on the server (`GET /api/security-agent-providers`) are fetched with each check
 and may only be a service, registry key, path or process; see the README's "Adding a security agent provider".
+
+
+## Priority updates (known-exploited KBs)
+
+**The server serves a list of KB numbers to patch first, and the agent only uses it to sort.**
+`priority_updates.rs` fetches `GET /api/priority-updates` (`{"kbs":["KB5132061"]}`, at most 200) with
+the mutual-TLS client, one attempt with a 10 s timeout, once per pass (`update_download::run` and the
+prompted install). It **fails open**: any error or bad JSON is a warning and an empty list, so patching
+and the check-in go on in the normal order. Every entry must match `^KB[0-9]{6,8}$` before it is quoted
+into PowerShell as `$priorityKbs` (it is checked again in `powershell_list`). The scripts match
+`"KB" + $update.KBArticleIDs[i]`. Order becomes priority, then the Security category, then the rest, in
+both the download pass and `INSTALL_SCRIPT`. The list never adds an update: the existing filters
+(feature upgrades, `$onlyIds`, approval rings and policy) still decide what is handled. Not checked on
+real Windows Update: that the installer keeps the collection order (it may reorder for dependencies).

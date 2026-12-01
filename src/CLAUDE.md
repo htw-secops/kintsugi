@@ -2074,3 +2074,32 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   server-side. Nothing compares them yet.
 - Agentless tools (a cloud workload scanner, for example) have nothing on the device to check. A future
   server-side provider type could ask the vendor's API for coverage instead. Not built.
+
+## Known-exploited findings from CrowdStrike (KEV priority)
+
+- `IVulnerabilitySource` (`Kintsugi.Application/Common/Interfaces/`) is the seam: a source returns open known-exploited
+  findings (`SourceFinding`) and nothing else. `FalconVulnerabilitySource` (Infrastructure) is the first: one OAuth token,
+  then the combined Spotlight vulnerabilities endpoint with an `after` token, never one call per host. It is read-only
+  (needs only "Vulnerabilities: Read" and "Hosts: Read"). A second source is one more `IVulnerabilitySource`
+  registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
+- **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
+  have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
+- `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
+  `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
+  duplicate**: kept and shown, never counted against the device. No match is **unmatched**: kept, never acted on.
+- The KB comes from the source's free-text remediation with one strict pattern (`KB` + 6 to 8 digits). The raw text is
+  kept. No KB (an application, no fix yet) means no priority change and never a mismatch. Only OS KBs count in this PR.
+- **Priority only reorders.** `GET /api/priority-updates` (agent certificate, in nginx's exact-match regex, the same
+  answer for every host) lists the KBs; the Windows agent puts them first in the download pass and the install order. It
+  never adds an update and never skips the approval rings.
+- **Fail open.** A source that is down, slow, rate-limited or answers with junk throws `ExternalServiceException`; the
+  sync keeps the findings it already holds, records the error on the settings row, logs a warning, and tries again next
+  hour. The agent does the same with its own fetch. Patching never waits on either.
+- **FALCON_MISMATCH** is derived, not stored: a finding in state Open with a KB, on a host the sync has seen COMPLIANT
+  (`WindowsPatchCompliance`) for at least `FalconSettings.GraceHours` (default 48). `CompliantSinceUtc` is set by the sync
+  when it first sees the host COMPLIANT with the finding open and cleared when it is not. CrowdStrike can take hours to
+  close a finding after a reboot, so a short grace period floods the list with false alarms.
+- Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
+  blank keeps the stored one) and never returned, logged or put into an error message. There is no settings screen in
+  the admin UI yet; set it through the API.
+

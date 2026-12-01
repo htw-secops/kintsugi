@@ -379,3 +379,23 @@ could ask the vendor's API instead.
   Kintsugi administrators too. Matching Entra administrators on their object ID instead is tracked
   in #33.
 * `/swagger` is reachable without signing in — route disclosure only, but worth knowing.
+
+## CrowdStrike known-exploited findings (patch priority)
+
+Kintsugi can ask CrowdStrike Falcon which known-exploited vulnerabilities (CISA KEV) are open on each device and which
+Windows update (KB) fixes each one. Updates that close a KEV are downloaded and installed **first**; nothing else about
+patching changes, and nothing is installed outside the normal approval rings. If a device is COMPLIANT in Kintsugi but
+CrowdStrike still has the KEV open after a grace period (48 hours by default), the device page shows `FALCON_MISMATCH`
+with the CVE and the KB.
+
+To turn it on (someone with Falcon console access creates the API client):
+
+1. In Falcon, create an API client with **read-only** scopes: Vulnerabilities (Spotlight) Read and Hosts Read. No write scope.
+2. As an administrator, save it: `PUT /api/admin/falcon-settings` with `enabled`, `clientId`, `clientSecret`, and optionally
+   `apiBaseUrl` (default `https://api.crowdstrike.com`) and `graceHours`. The secret is never shown again. A blank secret keeps the stored one.
+3. The server pulls hourly. `GET /api/admin/falcon-settings` shows the last sync: findings, stale duplicates, unmatched, and the last error.
+
+Findings are matched to devices by the CrowdStrike device ID the agent reports (see the security agent provider section),
+then serial number, then hostname. A finding on an old device ID is shown as a stale duplicate and not counted. If
+Falcon is unreachable, patching carries on in the normal order. Another scanner can be added by implementing
+`IVulnerabilitySource`.

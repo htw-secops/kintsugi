@@ -9,6 +9,8 @@ public interface ISecurityAgentRepository
 
     Task<IReadOnlyList<HostSecurityAgentDeviceId>> GetDeviceIdsForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<HostSecurityAgentDeviceId>> GetAllDeviceIdsAsync(CancellationToken cancellationToken);
+
     Task<IReadOnlyList<HostSecurityAgent>> GetAllAsync(CancellationToken cancellationToken);
 
     /// <summary>The (host, provider) pairs that have reported more than one device id.</summary>

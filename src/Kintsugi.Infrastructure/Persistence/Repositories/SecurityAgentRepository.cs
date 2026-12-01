@@ -19,6 +19,9 @@ public class SecurityAgentRepository : ISecurityAgentRepository
     public async Task<IReadOnlyList<HostSecurityAgentDeviceId>> GetDeviceIdsForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
         await _context.HostSecurityAgentDeviceIds.Where(a => a.HostId == hostId).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<HostSecurityAgentDeviceId>> GetAllDeviceIdsAsync(CancellationToken cancellationToken) =>
+        await _context.HostSecurityAgentDeviceIds.AsNoTracking().ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<HostSecurityAgent>> GetAllAsync(CancellationToken cancellationToken) =>
         await _context.HostSecurityAgents.AsNoTracking().ToListAsync(cancellationToken);
 

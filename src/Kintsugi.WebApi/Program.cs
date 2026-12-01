@@ -121,6 +121,8 @@ builder.Services.AddSingleton<IVulnerabilityRunCoordinator>(sp => sp.GetRequired
 // nothing fails without it until somebody presses Assess now.
 builder.Services.AddSingleton<IVulnerabilityRunProgress>(sp => sp.GetRequiredService<VulnerabilityRunCoordinator>());
 builder.Services.AddHostedService<VulnerabilityAssessmentBackgroundService>();
+// Known-exploited findings from vulnerability sources (Falcon first), hourly; inert until Falcon is set up.
+builder.Services.AddHostedService<Kintsugi.WebApi.VulnerabilitySources.KevSyncBackgroundService>();
 
 // Remote control's live half: which hosts are reachable right now, and the relay that joins an
 // administrator's browser socket to an agent's. Registered the same two ways as the coordinators

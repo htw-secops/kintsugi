@@ -21,6 +21,7 @@ use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::priority_updates;
 use crate::security_agents;
 use crate::update_download;
 use crate::update_state;
@@ -820,6 +821,8 @@ impl RequestHandler for Agent {
     }
 
     fn install_os_updates(&mut self) -> Result<os_update::InstallOutcome> {
+        // Once for this install; fail open to the normal order. See `priority_updates`.
+        priority_updates::refresh(&self.client, &self.config);
         let outcome = match os_update::install() {
             Ok(outcome) => outcome,
             Err(err) => {

@@ -26,6 +26,7 @@ mod outlook_signature;
 mod patch_cycle;
 mod policy;
 mod presence;
+mod priority_updates;
 mod progress_window;
 mod popup;
 mod preview;
