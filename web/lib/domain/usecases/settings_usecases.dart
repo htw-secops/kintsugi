@@ -410,3 +410,19 @@ class ManageAiRouting {
           required String? baseUrl}) =>
       _repository.updateWebSearch(backend: backend, apiKey: apiKey, clearApiKey: clearApiKey, baseUrl: baseUrl);
 }
+
+class GetRestartPolicySettings {
+  const GetRestartPolicySettings(this._repository);
+
+  final RestartPolicySettingsRepository _repository;
+
+  Future<RestartPolicySettings> call() => _repository.read();
+}
+
+class UpdateRestartPolicySettings {
+  const UpdateRestartPolicySettings(this._repository);
+
+  final RestartPolicySettingsRepository _repository;
+
+  Future<RestartPolicySettings> call(RestartPolicySettings settings) => _repository.update(settings);
+}
