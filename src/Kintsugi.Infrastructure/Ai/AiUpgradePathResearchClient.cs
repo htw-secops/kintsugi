@@ -811,9 +811,9 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         }
 
         // Windows' `--appId` is not always an uninstall key. `ResolvePath` (UpgradePathRepository)
-        // tries the OS bucket before the package manager's, so a script researched for this bucket is
-        // also served to hosts where winget or Chocolatey matched the same application, and there the
-        // agent's identifier is the package id (`winget_rows` in the Windows agent's system_info.rs).
+        // falls back to the OS bucket when the managing winget or Chocolatey has no row of its own for
+        // the application, so a script researched for this bucket is also served to those hosts, and
+        // there the agent's identifier is the package id (`winget_rows` in the Windows agent's system_info.rs).
         // A script that trusted the key name failed on those hosts: 25 PCs on 2 Dec 2026, "Uninstall
         // registry key for 'Microsoft.VCRedist.2005.x64' not found". Hence the DisplayName fallback,
         // which matches how the agent strips a version out of a name (`display_name_without_version`).
