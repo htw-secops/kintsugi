@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Failed Updates: an application that winget installed is now patched through winget, not through a separate Windows script. Adobe Acrobat and similar apps no longer fail the same way on every PC and retry."
+    }
+  ]
+}
