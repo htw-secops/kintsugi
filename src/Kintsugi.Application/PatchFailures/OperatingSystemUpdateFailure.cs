@@ -105,11 +105,12 @@ public static class OperatingSystemUpdateFailure
         // text also holds those codes, which would otherwise say to run the repair that was just run. The disk-space,
         // restart and unreachable rules still come first, so a NEEDS_REPAIR text that also names one of those shows that cause.
         new(Windows, ["NEEDS_REPAIR"],
-            new Cause("Needs an in-place repair install",
+            new Cause("Kintsugi will reinstall Windows over itself",
                 "Windows' update store is damaged beyond what the agent can fix. It tried a second install, DISM /RestoreHealth and "
                 + "the update's standalone package from the Microsoft Update Catalog, and the update still would not install.",
-                "Run an in-place repair install on the host (Windows setup from the matching ISO, keeping files and apps), then patch again. "
-                + "The KB and error code are at the start of the output below.")),
+                "Nothing to do by hand. If the update still fails after the next restart, Kintsugi reinstalls Windows over itself from its own copy of "
+                + "Microsoft's ISO, keeping files and apps, and asks for a restart. That needs an ISO for this Windows build and language on the "
+                + "Clients screen. The KB and error code are at the start of the output below.")),
         new(Windows, ["0x80073712", "0x800f0831", "0x800f081f", "0x80070bc9"],
             new Cause("Windows' update files are damaged",
                 "Part of Windows' own update store is corrupt or missing, so the update cannot be applied.",
