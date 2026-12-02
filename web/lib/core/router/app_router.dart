@@ -37,6 +37,7 @@ import '../../presentation/settings/device_investigation_screen.dart';
 import '../../presentation/settings/github_screen.dart';
 import '../../presentation/settings/outlook_signatures_screen.dart';
 import '../../presentation/settings/patching_policy_screen.dart';
+import '../../presentation/settings/restart_policy_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
@@ -158,6 +159,7 @@ abstract final class Routes {
   static const settingsGitHub = '/settings/github';
   static const settingsOutlookSignatures = '/settings/outlook-signatures';
   static const settingsPatchingPolicy = '/settings/patching-policy';
+  static const settingsRestartPolicy = '/settings/restart-policy';
   static const settingsVanta = '/settings/vanta';
   static const settingsVulnerabilities = '/settings/vulnerabilities';
   static const settingsWarranty = '/settings/warranty';
@@ -416,6 +418,10 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.settingsPatchingPolicy,
             builder: (_, _) => const PatchingPolicySettingsScreen(),
+          ),
+          GoRoute(
+            path: Routes.settingsRestartPolicy,
+            builder: (_, _) => const RestartPolicySettingsScreen(),
           ),
           GoRoute(path: Routes.settingsVanta, builder: (_, _) => const VantaSettingsScreen()),
           GoRoute(

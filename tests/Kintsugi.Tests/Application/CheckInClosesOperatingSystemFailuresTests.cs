@@ -1,6 +1,7 @@
 using Moq;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Hosts.Commands.CreateHost;
+using Kintsugi.Application.RestartPolicy;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -47,7 +48,7 @@ public class CheckInClosesOperatingSystemFailuresTests
         hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(host);
         var failures = new Mock<IPatchFailureRepository>();
         failures.Setup(r => r.GetOutstandingForHostAsync(host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(outstanding);
-        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object);
+        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object, Mock.Of<IRestartPolicyRepository>());
 
         await handler.Handle(new CreateHostCommand(host.Hostname, "S1", OperatingSystemUpdateAvailable: available), CancellationToken.None);
     }

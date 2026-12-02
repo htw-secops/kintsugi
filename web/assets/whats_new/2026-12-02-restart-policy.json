@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings: Restart Policy lets you give a department advance notice of its restart instead of the standard forced one, or exempt it so its PCs are never restarted. IT and developer teams no longer get a surprise restart while they work."
+    }
+  ]
+}
