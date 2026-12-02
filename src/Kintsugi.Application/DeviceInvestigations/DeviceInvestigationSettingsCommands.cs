@@ -9,6 +9,8 @@ namespace Kintsugi.Application.DeviceInvestigations;
 public record DeviceInvestigationSettingsDto(bool Enabled, bool HasSlackWebhook, string? ConsoleBaseUrl, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true);
 
 /// <param name="Status">"WaitingForLog" or "Reported".</param>
+/// <param name="Step">The repair ladder's step this investigation took (<see cref="DeviceRepairLadder.Steps"/>), or null when it took none.</param>
+/// <param name="NextStep">What Kintsugi tries next if the device keeps crashing; null when nothing is left.</param>
 public record DeviceInvestigationDto(
     Guid Id,
     DateTimeOffset OpenedUtc,
@@ -19,11 +21,19 @@ public record DeviceInvestigationDto(
     string? Report,
     bool WrittenByAi,
     DateTimeOffset? AlertedUtc,
-    string? AlertError)
+    string? AlertError,
+    int Rung = 0,
+    string? Step = null,
+    string? NextStep = null,
+    int StepCount = 0,
+    bool Escalated = false,
+    string? EscalatedBecause = null)
 {
     public static DeviceInvestigationDto From(DeviceInvestigation i) => new(
         i.Id, i.OpenedUtc, i.Why, i.ReportedUtc is null ? "WaitingForLog" : "Reported", i.ReportedUtc, i.LikelyCause, i.Report,
-        i.WrittenByAi, i.AlertedUtc, i.AlertError);
+        i.WrittenByAi, i.AlertedUtc, i.AlertError,
+        i.Rung, DeviceRepairLadder.StepAt(i.Rung)?.Name, i.Escalated || i.Rung == 0 ? null : DeviceRepairLadder.StepAt(i.Rung + 1)?.Name,
+        DeviceRepairLadder.Steps.Count, i.Escalated, i.EscalatedBecause);
 }
 
 public record GetDeviceInvestigationSettingsQuery : IRequest<DeviceInvestigationSettingsDto>;

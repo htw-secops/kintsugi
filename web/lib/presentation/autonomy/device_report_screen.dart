@@ -480,6 +480,18 @@ class _AutoInvestigation extends StatelessWidget {
               : "Waiting for the device's log since ${stampLabel(i.openedUtc)}",
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
+        // The repair ladder: what this investigation tried, and either what comes next or why a person is needed.
+        if (reported && i.escalated) ...[
+          const SizedBox(height: 8),
+          Text('Needs repair or replacement', style: TextStyle(fontWeight: FontWeight.w700, color: palette.amber)),
+          if (i.escalatedBecause != null) Text(i.escalatedBecause!),
+        ] else if (i.step != null) ...[
+          const SizedBox(height: 8),
+          Text('Repair step ${i.rung} of ${i.stepCount}: ${i.step}', style: const TextStyle(fontWeight: FontWeight.w600)),
+          HintText(i.nextStep == null
+              ? 'If it keeps crashing, Kintsugi asks a person to repair or replace it.'
+              : 'If it keeps crashing once this has had time to work, Kintsugi tries ${i.nextStep} next. Nobody is told until it runs out of repairs.'),
+        ],
         if (cause.isNotEmpty) ...[
           const SizedBox(height: 10),
           Text(cause, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),

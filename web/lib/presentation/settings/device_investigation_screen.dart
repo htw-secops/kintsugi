@@ -93,7 +93,9 @@ class _FormState extends State<_Form> {
           return PageScaffold(
             title: 'Device Investigation',
             subtitle: 'When a device turns Unstable (three or more unexpected shutdowns in 7 days, or a fatal '
-                'hardware error in 30), Kintsugi investigates it by itself and posts what it found to Slack.',
+                'hardware error in 30), Kintsugi investigates it and works through its repairs one at a time: on a Windows PC '
+                'the driver and firmware updates, then a repair of Windows\' system files and the disk, then Windows reinstalled '
+                'over itself. Slack is told only when the hardware names a failing part or every repair has been tried.',
             children: [
               if (state.settings.error != null) AlertBox.error(state.settings.error!),
               if (state.settings.saved) const AlertBox.success('Device investigation settings saved.'),
@@ -133,7 +135,8 @@ class _FormState extends State<_Form> {
                       'Off by default: on an HP ProBook the test switched the PC off and recorded no result, so '
                       'the person had to turn it back on. Updates, a BIOS update included, are only what Windows Update itself offers the PC, never '
                       "a maker's tool, and take effect at the next restart. Kintsugi never restarts the PC for "
-                      'either. Needs Windows agent 0.41.0 or later.',
+                      'either. Needs Windows agent 0.41.0 or later. The later repairs (system files and disk, then the '
+                      'in-place reinstall, which needs a Windows ISO on the Clients screen) need 0.60.0.',
                     ),
                     const SizedBox(height: 16),
                     const SubHeadingTight('Slack'),

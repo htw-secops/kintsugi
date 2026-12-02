@@ -106,8 +106,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `hardware_check.rs` writes `hardware`; the macOS and Linux agents never see either. The words inside are
   a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
   (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
-  informational`), action `outcome` (`done|skipped|failed`) and the action names `memory-test` and
-  `device-updates` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`). The size coupling: the agent holds
+  informational`), action `outcome` (`done|skipped|failed`) and the action names `memory-test`,
+  `device-updates`, `system-repair` and `repair-install` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/
+  `SYSTEM_REPAIR`/`REPAIR_INSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
+  `DeviceInvestigationWriter.Automated`). The size coupling: the agent holds
   `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
   one, so raise the server's figure first.
 - **`PatchingPolicySettingsDto`'s `organisationName` and `organisationLogoPng` are read by the
@@ -153,7 +155,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   to an unfiltered page — a 200 that looks fine, which is why nothing would report it.
 - **The device-investigation hardware check is Windows-only and crosses three places.** The server
   sends `LogCollectionRequestDto.HardwareCheck` and `Actions` (`"memory-test"`, `"device-updates"`,
-  strings so an agent skips one it does not know); the Windows agent's `hardware_check.rs` answers
+  `"system-repair"`, `"repair-install"`, strings so an agent skips one it does not know); the Windows agent's `hardware_check.rs` answers
   with the upload's `hardware` object, which `HardwareFacts` (`Kintsugi.Application/LogCollections/`)
   mirrors field by field; and the admin UI reads it back from `DeviceReportHardwareDto` in
   `deviceHardwareCheckOrNullFromJson` (`web/lib/data/models/device_report_mapper.dart`, pinned by

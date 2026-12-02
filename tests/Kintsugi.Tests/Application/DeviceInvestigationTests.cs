@@ -19,7 +19,8 @@ public class DeviceInvestigationWriterTests
     private static readonly DateTimeOffset Now = new(2026, 11, 27, 6, 0, 0, TimeSpan.Zero);
 
     internal static DeviceReportDto Report(
-        IReadOnlyList<DeviceHypothesisDto>? hypotheses = null, bool logCollected = true, string hostname = "LAPTOP-CEO-01", string serial = "SN12345") => new(
+        IReadOnlyList<DeviceHypothesisDto>? hypotheses = null, bool logCollected = true, string hostname = "LAPTOP-CEO-01", string serial = "SN12345",
+        HardwareFacts? hardware = null) => new(
         new DeviceReportHostDto(Guid.NewGuid(), hostname, "Windows 11 Pro 24H2", "Windows", serial, "0.20.0", Now),
         30,
         new DeviceReportHealthDto("Unstable", "4 unexpected shutdowns in the last 7 days, 5 in 30 days", 4, 5, 0, 0),
@@ -33,7 +34,8 @@ public class DeviceInvestigationWriterTests
         ],
         [],
         null,
-        logCollected ? new LogCollectionDto(Guid.NewGuid(), "Completed", Now, "admin", 7, "WarningsAndErrors", Now, Now, Now, null, 3, 100, null, Now) : null);
+        logCollected ? new LogCollectionDto(Guid.NewGuid(), "Completed", Now, "admin", 7, "WarningsAndErrors", Now, Now, Now, null, 3, 100, null, Now) : null,
+        Hardware: hardware is null ? null : new DeviceReportHardwareDto(Now, hardware, new BiosCheckDto("Unknown", null, null, null, null), []));
 
     [Fact]
     public void ThePromptCarriesTheEvidenceButNotTheDevicesNameOrSerial()
@@ -149,6 +151,140 @@ public class DeviceInvestigationWriterTests
         // A version is not an address and stays readable.
         Assert.Contains("BIOS 1.18.0", text);
     }
+
+    [Fact]
+    public void TheAlertSaysWhyAPersonIsNeededAndWhatTheWarrantyIs()
+    {
+        var investigation = DeviceInvestigation.Open(Guid.NewGuid(), "why", 0, null, Now, rung: 1);
+        investigation.Reported("A failing disk", "report", writtenByAi: false, Now, escalatedBecause: "The disk (SSD <x>) is failing: 12 uncorrected read errors. Replace the disk.");
+        var warranty = DeviceInvestigationWriter.Warranty(Now.AddMonths(6), "Microsoft", Now);
+
+        var text = DeviceInvestigationWriter.ChatText("LAPTOP-CEO-01", investigation, null, warranty);
+
+        Assert.StartsWith("*Needs repair or replacement: LAPTOP-CEO-01*", text);
+        Assert.Contains("*Why:* The disk (SSD ‹x›) is failing", text);
+        Assert.Contains("*Warranty:* under warranty until 27 May 2027 (Microsoft): claim it.", text);
+        Assert.Equal("ended 27 Nov 2025.", DeviceInvestigationWriter.Warranty(Now.AddYears(-1), null, Now));
+        Assert.Equal("not known.", DeviceInvestigationWriter.Warranty(null, null, Now));
+    }
+}
+
+public class DeviceRepairLadderTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 2, 6, 0, 0, TimeSpan.Zero);
+    private static readonly Guid HostId = Guid.NewGuid();
+    private static readonly DeviceInvestigationSettings Settings = DeviceInvestigationSettings.Create(true, null, null);
+
+    private static DeviceInvestigation Latest(int rung, DateTimeOffset reported, string? escalated = null)
+    {
+        var investigation = DeviceInvestigation.Open(HostId, "why", 0, null, reported.AddHours(-1), rung);
+        investigation.Reported("cause", "report", false, reported, escalated);
+        return investigation;
+    }
+
+    private static HealthEventRecord Fatal(DateTimeOffset at) => new(HostId, HostEventKind.HardwareErrorFatal, at);
+
+    private static HealthEventRecord Shutdown(DateTimeOffset at) => new(HostId, HostEventKind.UnexpectedShutdown, at);
+
+    [Fact]
+    public void ADeviceNeverInvestigatedStartsAtTheFirstStep_AndALadderTwoMonthsOldStartsAgain()
+    {
+        Assert.Equal(1, DeviceRepairLadder.NextRung(null, [Fatal(Now)], Now));
+        Assert.Equal(1, DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-61)), [Fatal(Now)], Now));
+    }
+
+    [Fact]
+    public void TheNextStepWaitsUntilTheLastOneHasHadTimeToWork()
+    {
+        var latest = Latest(1, Now.AddDays(-2));
+
+        Assert.Null(DeviceRepairLadder.NextRung(latest, [Fatal(Now.AddHours(-1))], Now));
+        Assert.Equal(2, DeviceRepairLadder.NextRung(latest, [Fatal(Now.AddDays(1).AddHours(1))], Now.AddDays(1).AddHours(2)));
+    }
+
+    [Fact]
+    public void TheCrashesThatStartedItNeverClimbTheLadder()
+    {
+        // The fatal error that opened step 1 keeps the device Unstable for 30 days; it must not count against step 1.
+        var latest = Latest(1, Now.AddDays(-10));
+        Assert.Null(DeviceRepairLadder.NextRung(latest, [Fatal(Now.AddDays(-11)), Shutdown(Now.AddHours(-3))], Now));
+        Assert.Equal(2, DeviceRepairLadder.NextRung(latest, [Shutdown(Now.AddHours(-3)), Shutdown(Now.AddHours(-2)), Shutdown(Now.AddHours(-1))], Now));
+    }
+
+    [Fact]
+    public void TheRepairInstallGetsAWeek_AndAfterItNothingIsLeft()
+    {
+        Assert.Null(DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-5)), [Fatal(Now.AddHours(-1))], Now));
+        var next = DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-8)), [Fatal(Now.AddHours(-1))], Now);
+        Assert.Equal(0, DeviceRepairLadder.ForPlatform(next!.Value, windows: true, Settings));
+    }
+
+    [Fact]
+    public void AnEscalatedDeviceIsLookedAtAgainAtMostWeekly_AndOnlyIfStillCrashing()
+    {
+        var escalated = Latest(0, Now.AddDays(-3), escalated: "nothing left");
+        Assert.Null(DeviceRepairLadder.NextRung(escalated, [Fatal(Now.AddHours(-1))], Now));
+
+        var weekOld = Latest(0, Now.AddDays(-8), escalated: "nothing left");
+        Assert.Null(DeviceRepairLadder.NextRung(weekOld, [Fatal(Now.AddDays(-9))], Now));
+        Assert.Equal(0, DeviceRepairLadder.ForPlatform(DeviceRepairLadder.NextRung(weekOld, [Fatal(Now.AddHours(-1))], Now)!.Value, true, Settings));
+    }
+
+    [Fact]
+    public void AnInvestigationStillWaitingForItsLogHoldsTheNextOneBack() =>
+        Assert.Null(DeviceRepairLadder.NextRung(DeviceInvestigation.Open(HostId, "why", 1, null, Now.AddDays(-5), 1), [Fatal(Now)], Now));
+
+    [Fact]
+    public void AStepWithNothingToAskIsPassedOver_AndAMacGetsNoSteps()
+    {
+        var noUpdates = DeviceInvestigationSettings.Create(true, null, null, scheduleMemoryTest: false, installDeviceUpdates: false);
+
+        Assert.Equal(2, DeviceRepairLadder.ForPlatform(1, windows: true, noUpdates));
+        Assert.Equal([LogCollection.SystemRepairAction], DeviceRepairLadder.Actions(2, noUpdates));
+        Assert.Equal([LogCollection.RepairInstallAction], DeviceRepairLadder.Actions(3, noUpdates));
+        Assert.Equal(0, DeviceRepairLadder.ForPlatform(1, windows: false, Settings));
+    }
+
+    [Fact]
+    public void APartTheHardwareSaysIsFailingIsEscalatedWhateverTheStep()
+    {
+        var disk = DeviceInvestigationWriterTests.Report(hardware: new HardwareFacts(Disks: [new HardwareDisk("SSD", "NVMe", "Unhealthy", "OK", 3, 40, 12, 0, 900)]));
+        Assert.StartsWith("The disk (SSD) is failing: Windows rates its health Unhealthy, 12 uncorrected read errors.", DeviceRepairLadder.EscalationReason(disk, 1, "Windows", Settings));
+
+        var memory = DeviceInvestigationWriterTests.Report(hardware: new HardwareFacts(MemoryTest: new HardwareMemoryTest(null, Now, false)));
+        Assert.Contains("Windows Memory Diagnostic found memory errors", DeviceRepairLadder.EscalationReason(memory, 2, "Windows", Settings));
+
+        var battery = DeviceInvestigationWriterTests.Report(hardware: new HardwareFacts(
+            Battery: new HardwareBattery(50_000, 25_000, 800), Shutdowns: [new HardwareShutdown(Now, false, 30)]));
+        Assert.Equal("The battery holds 50% less than when new, and 1 shutdown happened on battery. Replace the battery.",
+            DeviceRepairLadder.EscalationReason(battery, 1, "Windows", Settings));
+    }
+
+    [Fact]
+    public void AWornBatteryAloneOrAHealthyDiskIsNotEscalated()
+    {
+        var facts = new HardwareFacts(
+            Battery: new HardwareBattery(50_000, 25_000, 800),
+            Shutdowns: [new HardwareShutdown(Now, true, null)],
+            Disks: [new HardwareDisk("SSD", "NVMe", "Healthy", "OK", 0, 40, 0, 0, 900)],
+            FatalErrors: [new HardwareFatalError(Now, "BOOT", [new HardwareErrorSection("firmware-crashlog", "fatal", null, null)])]);
+
+        Assert.Null(DeviceRepairLadder.EscalationReason(DeviceInvestigationWriterTests.Report(hardware: facts), 1, "Windows", Settings));
+    }
+
+    [Fact]
+    public void WithNoStepLeftOrNoRepairsForThePlatformAPersonIsTold()
+    {
+        var report = DeviceInvestigationWriterTests.Report();
+
+        Assert.Equal(
+            "It is still crashing after every repair Kintsugi can make: it installed the driver and firmware updates Windows Update offered, "
+            + "repaired Windows' system files (DISM and SFC) and scanned the disk, and reinstalled Windows over itself, keeping apps and files. "
+            + "It needs repair or replacement.",
+            DeviceRepairLadder.EscalationReason(report, 0, "Windows", Settings));
+        Assert.Contains("no automatic repairs for macOS devices", DeviceRepairLadder.EscalationReason(report, 0, "macOS", Settings));
+        Assert.Null(DeviceRepairLadder.EscalationReason(report, 3, "Windows", Settings));
+    }
 }
 
 public class DeviceInvestigationSettingsTests
@@ -218,9 +354,10 @@ public class RunDeviceInvestigationsCommandHandlerTests
         _investigations.Object, _hosts.Object, _events.Object, _collections.Object, _recorder.Object, _sender.Object,
         _ai.Object, _client.Object, _chat.Object, _unitOfWork.Object).Handle(new RunDeviceInvestigationsCommand(), CancellationToken.None);
 
-    private DeviceInvestigation Waiting(LogCollection? collection, DateTimeOffset? opened = null)
+    /// <param name="rung">0 by default: the ladder used up, so a Windows device's report is escalated and alerted.</param>
+    private DeviceInvestigation Waiting(LogCollection? collection, DateTimeOffset? opened = null, int rung = 0)
     {
-        var investigation = DeviceInvestigation.Open(_host.Id, "4 unexpected shutdowns", 0, collection?.Id, opened ?? DateTimeOffset.UtcNow.AddHours(-2));
+        var investigation = DeviceInvestigation.Open(_host.Id, "4 unexpected shutdowns", 0, collection?.Id, opened ?? DateTimeOffset.UtcNow.AddHours(-2), rung);
         if (collection is not null)
         {
             _collections.Setup(r => r.GetByIdAsync(collection.Id, It.IsAny<CancellationToken>())).ReturnsAsync(collection);
@@ -288,7 +425,7 @@ public class RunDeviceInvestigationsCommandHandlerTests
     }
 
     [Fact]
-    public async Task FixesSwitchedOffAreNotAskedForButTheHardwareIsStillChecked()
+    public async Task WithTheFirstStepsFixesSwitchedOffTheFirstInvestigationAsksForTheSystemRepair()
     {
         _settings = DeviceInvestigationSettings.Create(true, Webhook, null, scheduleMemoryTest: false, installDeviceUpdates: false);
 
@@ -296,11 +433,12 @@ public class RunDeviceInvestigationsCommandHandlerTests
 
         var collection = Assert.Single(_requested);
         Assert.True(collection.HardwareCheck);
-        Assert.Empty(collection.ActionList);
+        Assert.Equal([LogCollection.SystemRepairAction], collection.ActionList);
+        Assert.Equal(2, Assert.Single(_added).Rung);
     }
 
     [Fact]
-    public async Task AnAdministratorsWaitingRequestIsUsedRatherThanASecondOne()
+    public async Task AStepWaitsForAnAdministratorsRequestRatherThanBeSpentWithoutItsFix()
     {
         var theirs = LogCollection.Request(_host.Id, "admin@example.com", 30, LogCollectionDetail.Everything, DateTimeOffset.UtcNow.AddMinutes(-5));
         _collections.Setup(r => r.GetOpenForHostAsync(_host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(theirs);
@@ -308,48 +446,107 @@ public class RunDeviceInvestigationsCommandHandlerTests
         await Run();
 
         Assert.Empty(_requested);
-        Assert.Equal(theirs.Id, Assert.Single(_added).LogCollectionId);
-    }
-
-    [Fact]
-    public async Task ADeviceIsNotInvestigatedAgainWithinAWeekUnlessItGetsWorse()
-    {
-        _investigations.Setup(r => r.GetLatestForHostAsync(_host.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DeviceInvestigation.Open(_host.Id, "why", 0, null, DateTimeOffset.UtcNow.AddDays(-2)));
-
-        await Run();
         Assert.Empty(_added);
-
-        Unstable(shutdowns: 4, fatal: 1);
-        await Run();
-        Assert.Single(_added);
     }
 
     [Fact]
-    public async Task EvenADeviceThatKeepsGettingWorseIsInvestigatedAtMostOnceADay()
+    public async Task AnAdministratorsWaitingRequestIsUsedWhenThereIsNoFixToAsk()
     {
-        _investigations.Setup(r => r.GetLatestForHostAsync(_host.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DeviceInvestigation.Open(_host.Id, "why", 0, null, DateTimeOffset.UtcNow.AddHours(-2)));
-        Unstable(shutdowns: 4, fatal: 3);
+        var mac = new Host("MAC-CEO-01", "C02XYZ", "macOS 15.6");
+        _hosts.Setup(h => h.GetByIdAsync(mac.Id, It.IsAny<CancellationToken>())).ReturnsAsync(mac);
+        _events.Setup(r => r.GetHealthEventsSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new HealthEventRecord(mac.Id, HostEventKind.HardwareErrorFatal, DateTimeOffset.UtcNow.AddHours(-1))]);
+        var theirs = LogCollection.Request(mac.Id, "admin@example.com", 30, LogCollectionDetail.Everything, DateTimeOffset.UtcNow.AddMinutes(-5));
+        _collections.Setup(r => r.GetOpenForHostAsync(mac.Id, It.IsAny<CancellationToken>())).ReturnsAsync(theirs);
 
         await Run();
+
+        Assert.Empty(_requested);
+        var investigation = Assert.Single(_added);
+        Assert.Equal((theirs.Id, 0), (investigation.LogCollectionId, investigation.Rung));
+    }
+
+    private void Latest(int rung, DateTimeOffset reported, string? escalated = null)
+    {
+        var latest = DeviceInvestigation.Open(_host.Id, "why", 0, null, reported.AddHours(-1), rung);
+        latest.Reported("cause", "report", false, reported, escalated);
+        _investigations.Setup(r => r.GetLatestForHostAsync(_host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(latest);
+    }
+
+    [Fact]
+    public async Task TheNextStepWaitsWhileTheLastOneTakesEffect()
+    {
+        Latest(rung: 1, DateTimeOffset.UtcNow.AddDays(-1));
+
+        await Run();
+
         Assert.Empty(_added);
-
-        _investigations.Setup(r => r.GetLatestForHostAsync(_host.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DeviceInvestigation.Open(_host.Id, "why", 0, null, DateTimeOffset.UtcNow.AddHours(-25)));
-        await Run();
-        Assert.Single(_added);
     }
 
     [Fact]
-    public async Task AWeekLaterAStillUnstableDeviceIsInvestigatedAgain()
+    public async Task ADeviceStillCrashingAfterAStepGetsTheNext()
     {
-        _investigations.Setup(r => r.GetLatestForHostAsync(_host.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DeviceInvestigation.Open(_host.Id, "why", 0, null, DateTimeOffset.UtcNow.AddDays(-8)));
+        Latest(rung: 1, DateTimeOffset.UtcNow.AddDays(-4));
+        Unstable(shutdowns: 3);
 
         await Run();
 
-        Assert.Single(_added);
+        Assert.Equal(2, Assert.Single(_added).Rung);
+        Assert.Equal([LogCollection.SystemRepairAction], Assert.Single(_requested).ActionList);
+        _recorder.Verify(r => r.LogsRequestedAsync(
+            _host.Id, DeviceInvestigation.Requester, It.Is<string>(s => s.Contains("system files repaired")), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AfterTheSystemRepairComesTheRepairInstall_AndAfterThatNoFixAtAll()
+    {
+        Latest(rung: 2, DateTimeOffset.UtcNow.AddDays(-4));
+        Unstable(shutdowns: 0, fatal: 1);
+        await Run();
+        Assert.Equal([LogCollection.RepairInstallAction], Assert.Single(_requested).ActionList);
+
+        _added.Clear();
+        _requested.Clear();
+        Latest(rung: 3, DateTimeOffset.UtcNow.AddDays(-8));
+        await Run();
+        Assert.Equal(0, Assert.Single(_added).Rung);
+        var collection = Assert.Single(_requested);
+        Assert.True(collection.HardwareCheck);
+        Assert.Empty(collection.ActionList);
+    }
+
+    [Fact]
+    public async Task AStepThatIsStillRepairingIsReportedButTellsNobody()
+    {
+        Unstable(0);
+        var investigation = Waiting(Collected(), rung: 1);
+
+        await Run();
+
+        Assert.NotNull(investigation.ReportedUtc);
+        Assert.False(investigation.Escalated);
+        Assert.False(investigation.AlertDue);
+        _chat.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AFailingDiskIsEscalatedAtTheFirstStep_WithTheWarranty()
+    {
+        Unstable(0);
+        _host.RecordWarranty("HP", DateTimeOffset.UtcNow.AddYears(1), DateTimeOffset.UtcNow);
+        _sender.Setup(s => s.Send(It.IsAny<GetDeviceReportQuery>(), It.IsAny<CancellationToken>())).ReturnsAsync(DeviceInvestigationWriterTests.Report(
+            hardware: new HardwareFacts(Disks: [new HardwareDisk("SSD", "NVMe", "Warning", "OK", 2, 40, 0, 0, 100)])));
+        var investigation = Waiting(Collected(), rung: 1);
+        string? sent = null;
+        _chat.Setup(c => c.PostAsync(Webhook, It.IsAny<string>(), It.IsAny<CancellationToken>())).Callback<string, string, CancellationToken>((_, t, _) => sent = t);
+
+        await Run();
+
+        Assert.True(investigation.Escalated);
+        Assert.StartsWith("The disk (SSD) is failing", investigation.EscalatedBecause);
+        Assert.NotNull(investigation.AlertedUtc);
+        Assert.Contains("Needs repair or replacement", sent);
+        Assert.Contains("under warranty until", sent);
     }
 
     [Fact]

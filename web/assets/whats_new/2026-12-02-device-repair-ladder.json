@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Device Investigation now works through repairs on an unstable Windows PC by itself, one at a time: driver and firmware updates, then a repair of Windows' system files and the disk, then Windows reinstalled over itself. Slack is told only when the hardware names a failing part or every repair has been tried, and the message gives the warranty date."
+    },
+    {
+      "kind": "new",
+      "text": "The device report's Automatic investigation section shows which repair step Kintsugi is on and what it tries next, or why the device needs repair or replacement."
+    }
+  ]
+}

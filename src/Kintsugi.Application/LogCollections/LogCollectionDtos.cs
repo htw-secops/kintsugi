@@ -36,20 +36,22 @@ public record LogCollectionSummary(
     string? FailureReason,
     int EntryCount,
     long SizeBytes,
-    DateTimeOffset? TruncatedBeforeUtc)
+    DateTimeOffset? TruncatedBeforeUtc,
+    string Actions = "")
 {
     public LogCollectionDto ToDto(DateTimeOffset now)
     {
-        var status = LogCollection.EffectiveStatus(Status, ExpiresUtc, ClaimedUtc, now);
+        var withFixes = Actions.Length > 0;
+        var status = LogCollection.EffectiveStatus(Status, ExpiresUtc, ClaimedUtc, now, withFixes);
         return new LogCollectionDto(
             Id, status.ToString(), RequestedUtc, RequestedBy, PeriodDays, Detail.ToString(), ExpiresUtc, ClaimedUtc, CompletedUtc,
-            LogCollection.EffectiveFailureReason(Status, FailureReason, ExpiresUtc, ClaimedUtc, now),
+            LogCollection.EffectiveFailureReason(Status, FailureReason, ExpiresUtc, ClaimedUtc, now, withFixes),
             EntryCount, SizeBytes, TruncatedBeforeUtc, (CompletedUtc ?? RequestedUtc) + LogCollection.Retention);
     }
 
     public static LogCollectionSummary From(LogCollection c) => new(
         c.Id, c.HostId, c.Status, c.RequestedUtc, c.RequestedBy, c.PeriodDays, c.Detail, c.ExpiresUtc, c.ClaimedUtc, c.CompletedUtc,
-        c.FailureReason, c.EntryCount, c.SizeBytes, c.TruncatedBeforeUtc);
+        c.FailureReason, c.EntryCount, c.SizeBytes, c.TruncatedBeforeUtc, c.Actions);
 }
 
 /// <summary>A collection's hardware facts, as <c>HardwareFacts</c> JSON, and the fixes that collection asked for.</summary>
