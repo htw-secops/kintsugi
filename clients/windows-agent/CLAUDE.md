@@ -744,8 +744,12 @@ updates" in `src/CLAUDE.md`.
 - **Checked before anything runs.** The offer (`/api/agent-packages/maker-bios`) must hold an `HP` package for this
   board, under `is_package_file_name`'s shape and at most 64 MB, carrying Kintsugi's signature over `canonical_text`
   against the pinned key. A version already installed, or a package tried before, is `skipped`. The download must be the
-  signed size and hash. Then PowerShell checks the SoftPaq and the flasher it unpacks (`-e -s -f <folder>`) are both
-  Authenticode-valid and signed `O=HP Inc.`
+  signed size and hash. Then PowerShell checks the SoftPaq is Authenticode-valid and signed `O=HP Inc.`, and unpacks it
+  (`-e -s -f <folder>`, confirmed on the HP test laptop). **The flasher it unpacks is not checked again, on purpose**:
+  HP does not sign `HpFirmwareUpdRec64.exe` itself. It is catalog-signed by "Microsoft Windows Hardware Compatibility
+  Publisher", so `Get-AuthenticodeSignature` says Valid only on a PC that already holds that catalog (the HP test laptop
+  does, from Windows Update's HP firmware), and a check for HP's name refused it there too. What vouches for it is the
+  HP-signed SoftPaq it came out of, unpacked into the agent's own folder, which only SYSTEM and Administrators can write.
 - **BitLocker for exactly one restart, and never a restart.** The script suspends BitLocker on the system drive with
   `-RebootCount 1` and runs `HpFirmwareUpdRec64.exe -s -b -r` (silent, BitLocker, no restart), switches compiled in
   here: nothing from the server or HP's catalog reaches the command line. Exit 0 or 3010 is staged: HP's flasher puts
@@ -757,9 +761,17 @@ updates" in `src/CLAUDE.md`.
   is never tried again (`maker-bios.json`'s `tried`). BitLocker is resumed if this agent suspended it and it is still
   off, since HP's `-b` may suspend it again for longer than one restart. The download folder is emptied as soon as the
   flasher returns.
-- **Not run on a real PC yet.** The HP test laptop is on HP's newest BIOS (01.05.04), so a real flash needs a newer
-  release or a rollback first. The SoftPaq's unpack switches and the flasher's exit codes are from HP's own catalog
-  and `.cva`, not from a run here.
+- **Run on the HP test laptop as SYSTEM (2 Dec 2026), the script exactly as shipped.** HP's SoftPaq for it (sp174391,
+  01.05.04) matched HP's catalog SHA-256, carried HP's signature, and unpacked with `-e -s -f` into
+  `HpFirmwareUpdRec64.exe` and the BIOS image. The flasher's log (`HpFirmwareUpdRec64.log` beside it) showed what it
+  does by itself: it checks AC power ("Silent Mode: System is on AC power"), reads whether a BIOS setup password is set
+  through HP's WMI, copies `firmware.bin` to the EFI partition's `\EFI\HP\DEVFW\`, sets HP's firmware-update flag,
+  takes no backup on a Sure Start machine, and **shows HP's own toast to the signed-in person to click and restart**,
+  beside Kintsugi's restart prompts. It returned 3010 and BitLocker's suspend count was 1. **It re-flashes the same
+  version** ("forcing EFI(Delay) flash") instead of returning the `.cva`'s 282, which is why the agent never runs it on a
+  BIOS that already is the package's version. The flasher's text file lists `-f`, `-p`, `-s`, `-b` and `-?` but not
+  `-r`; `-r` is in HP's own silent line (the `.cva`'s `SilentInstall`), and with it the flasher did not restart.
+  That run is HP's own same-version flash; a flash to a newer release has still not been seen.
 
 ## Device baselines (audit, plus an enforce pilot)
 

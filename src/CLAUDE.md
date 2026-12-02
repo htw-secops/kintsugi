@@ -1139,7 +1139,8 @@ HP's newest when Windows Update does not offer that release yet. File-based like
   (address, SHA-256, size; Lenovo the command line too), but their flash paths would be firmware code nobody has
   run on real hardware. Surface is not needed: its firmware comes through Windows Update, which step 1 installs.
 - **Signed with no person in between, after it checks out.** Unlike the Windows ISO, nobody approves a package: what
-  makes it trustworthy is HP's own catalog hash and, on the device, HP's Authenticode signature. The server downloads
+  makes it trustworthy is HP's own catalog hash and, on the device, HP's Authenticode signature on the SoftPaq (HP's
+  flasher inside it is not HP-signed; see `clients/windows-agent/CLAUDE.md`). The server downloads
   only from `MakerBiosRules.AllowedHosts` (https, at most three redirects, each to an allowed host, 64 MB cap), refuses
   bytes that do not hash to the SHA-256 in HP's catalog, and only then signs `MakerBiosRules.CanonicalText` (maker,
   board, version, hash), which the agent rebuilds byte for byte (`maker_bios::canonical_text`, a test on each side).
