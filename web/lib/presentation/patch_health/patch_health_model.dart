@@ -191,3 +191,106 @@ int autoResolvedToday(List<PatchFailure> failures, DateTime now) => failures.whe
           resolved.month == now.month &&
           resolved.day == now.day;
     }).length;
+
+/// How urgent a group of hosts failing for the same reason is.
+enum ProblemPriority { critical, high, medium }
+
+/// A share of the fleet at or above this makes a problem critical.
+const criticalFleetShare = 0.10;
+
+/// A share at or above this makes it high.
+const highFleetShare = 0.03;
+
+/// This many hosts newly failing in the last 24 hours makes a problem critical (high from a quarter
+/// of it): a small group that is growing fast is the one to look at before a big, old one.
+const criticalNewIn24Hours = 20;
+
+/// Every host failing for the same reason, which is what the "By problem" tab ranks.
+class ProblemGroup extends Equatable {
+  const ProblemGroup({
+    required this.key,
+    required this.kind,
+    required this.subject,
+    required this.cause,
+    required this.suggestedFix,
+    required this.items,
+    required this.hostCount,
+    required this.newIn24Hours,
+    required this.oldestSince,
+    required this.priority,
+  });
+
+  final String key;
+  final HealthKind kind;
+  final String subject;
+  final String cause;
+  final String suggestedFix;
+
+  /// One row per host, most-repeated first.
+  final List<HealthItem> items;
+
+  /// Distinct hosts: a host failing twice for the same reason counts once.
+  final int hostCount;
+
+  /// Hosts whose first failure was in the last 24 hours.
+  final int newIn24Hours;
+  final DateTime? oldestSince;
+  final ProblemPriority priority;
+
+  @override
+  List<Object?> get props => [key, kind, subject, cause, suggestedFix, items, hostCount, newIn24Hours, oldestSince, priority];
+}
+
+ProblemPriority problemPriority({required int hostCount, required int fleetSize, required int newIn24Hours}) {
+  final share = fleetSize == 0 ? 0.0 : hostCount / fleetSize;
+  if (share >= criticalFleetShare || newIn24Hours >= criticalNewIn24Hours) return ProblemPriority.critical;
+  if (share >= highFleetShare || newIn24Hours >= criticalNewIn24Hours ~/ 4) return ProblemPriority.high;
+  return ProblemPriority.medium;
+}
+
+/// Groups failing hosts by what is wrong — the same kind, subject and cause — and ranks the groups:
+/// priority first, then the most hosts, then the oldest. An offline host is not a failure, so it is
+/// left out. [fleetSize] is every host Kintsugi knows, which is what "a share of the fleet" means.
+List<ProblemGroup> buildProblemGroups(List<HealthItem> items, {required int fleetSize, required DateTime now}) {
+  final byKey = <String, List<HealthItem>>{};
+  for (final item in items.where((i) => i.kind != HealthKind.offline)) {
+    byKey.putIfAbsent('${item.kind.name}|${item.subject}|${item.cause}', () => []).add(item);
+  }
+
+  final groups = <ProblemGroup>[
+    for (final MapEntry(:key, value: rows) in byKey.entries)
+      () {
+        final hostCount = rows.map((r) => r.hostId).toSet().length;
+        final since = [for (final r in rows) if (r.since != null) r.since!];
+        final newIn24Hours = rows
+            .where((r) => r.since != null && now.difference(r.since!) < const Duration(hours: 24))
+            .map((r) => r.hostId)
+            .toSet()
+            .length;
+        return ProblemGroup(
+          key: key,
+          kind: rows.first.kind,
+          subject: rows.first.subject,
+          cause: rows.first.cause,
+          suggestedFix: rows.first.suggestedFix,
+          items: [...rows]..sort((a, b) => b.tries.compareTo(a.tries)),
+          hostCount: hostCount,
+          newIn24Hours: newIn24Hours,
+          oldestSince: since.isEmpty ? null : since.reduce((a, b) => a.isBefore(b) ? a : b),
+          priority: problemPriority(hostCount: hostCount, fleetSize: fleetSize, newIn24Hours: newIn24Hours),
+        );
+      }(),
+  ];
+
+  groups.sort((a, b) {
+    final byPriority = a.priority.index.compareTo(b.priority.index);
+    if (byPriority != 0) return byPriority;
+    final byHosts = b.hostCount.compareTo(a.hostCount);
+    if (byHosts != 0) return byHosts;
+    final aSince = a.oldestSince;
+    final bSince = b.oldestSince;
+    if (aSince == null || bSince == null) return 0;
+    return aSince.compareTo(bSince);
+  });
+  return groups;
+}
