@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/upgrade_path.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
@@ -44,8 +45,12 @@ class FakeUpgradePathRepository implements UpgradePathRepository {
     return promptResult;
   }
 
+  /// Thrown from [save] and [signScript] when set: the server's refusal, as `ApiClient` raises it.
+  ApiException? refusal;
+
   @override
   Future<UpgradePathResult> save(Map<String, dynamic> body) async {
+    if (refusal != null) throw refusal!;
     savedBody = body;
     return result(
       applicationName: body['applicationName'] as String? ?? '',
@@ -61,6 +66,7 @@ class FakeUpgradePathRepository implements UpgradePathRepository {
     required String scriptSha256,
     String? patchFailureId,
   }) async {
+    if (refusal != null) throw refusal!;
     signedApplication = applicationName;
     signedPlatform = platform;
     signedScriptSha256 = scriptSha256;
@@ -277,6 +283,47 @@ void main() {
         // the same lowercase hex ScriptContentHash.Of produces.
         expect(repository.signedScriptSha256, InstructionsPanelBloc.scriptSha256('#!/bin/bash'));
       },
+    );
+
+    // The server refuses a script cut off mid-statement (ScriptSyntaxCheck) with a 400 whose detail is
+    // the reason; that detail is what the reviewer needs, and the box still shows what the server holds,
+    // so Sign is not switched off the way a 409 switches it off.
+    const cutOff = "The script is cut off or malformed (the '{' opened on line 139 is never closed), so it "
+        'cannot be saved or signed.';
+
+    blocTest<InstructionsPanelBloc, InstructionsPanelState>(
+      'shows why the server refused to sign a script cut off mid-statement',
+      build: () {
+        repository.refusal = const ApiException(cutOff, statusCode: 400);
+        return blocFor(repository);
+      },
+      act: (bloc) async {
+        bloc.add(const PanelOpened());
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        bloc.add(const ScriptSignRequested());
+      },
+      wait: const Duration(milliseconds: 20),
+      verify: (bloc) {
+        expect(bloc.state.signMessage, 'Failed: $cutOff');
+        expect(bloc.state.signing, isFalse);
+        expect(bloc.state.justSigned, isFalse);
+        expect(bloc.state.inSyncWithServer, isTrue);
+      },
+    );
+
+    blocTest<InstructionsPanelBloc, InstructionsPanelState>(
+      'shows why the server refused to save a script cut off mid-statement',
+      build: () {
+        repository.refusal = const ApiException(cutOff, statusCode: 400);
+        return blocFor(repository);
+      },
+      act: (bloc) async {
+        bloc.add(const PanelOpened());
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        bloc.add(const ScriptSaveRequested('function Close-FirefoxProcess {\n    Write-O'));
+      },
+      wait: const Duration(milliseconds: 20),
+      verify: (bloc) => expect(bloc.state.saveMessage, 'Failed: $cutOff'),
     );
 
     test('hashes exactly the UTF-8 bytes, as the server does', () {

@@ -1289,12 +1289,21 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             ? await RunScriptAnalyzerAsync(script, cancellationToken)
             : await RunShellcheckAsync(script, cancellationToken);
 
-        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk)
+        // The analyzers fail open when they cannot run; this does not, and it is the same check signing
+        // applies, so a draft that passes here is never refused there for being cut off.
+        var incomplete = await ScriptSyntaxCheck.FindProblemAsync(script, language, cancellationToken);
+
+        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk && incomplete is null)
         {
             return (true, null);
         }
 
         var errorParts = new List<string>();
+
+        if (incomplete is not null)
+        {
+            errorParts.Add("Completeness check: " + incomplete);
+        }
 
         if (missingCliTokens.Count > 0)
         {

@@ -39,6 +39,19 @@ function calls and cannot tell a check runs before the install. Two limits to kn
 for the Script path only), and a repair that goes wrong keeps the original valid script with the finding in its
 notes rather than discarding it. `ScriptDownloadCheckReviewTests` holds the scripts that once slipped through.
 
+**A script that stops mid-statement cannot be signed, saved, adopted or blessed.** `ScriptSyntaxCheck` runs at
+each of those and on every AI draft (in `ValidateScriptAsync`, so the repair pass is told). For PowerShell it is an
+in-process scan for unclosed braces, brackets, parentheses, strings, here-strings and comments and a last statement
+ending on `|`, `,`, `=`, `&` or a backtick; for bash it is `bash -n`, failing closed when bash is missing. Five
+AI-drafted Windows scripts were signed on 2026-12-01 ending at `if ($null -eq $prop) {`, `Write-O` and the like
+(kintsugi-approvals #41, #47, #49, #51, #52). The drafts dated from 18 and 25 Nov, before the engine refused a reply
+stopped at its output limit and before PSScriptAnalyzer's run asked for `ParseError` (both 25 Nov), so they were
+stored as "passed validation", and signing checked only that the bytes were the ones shown. The analyzers still
+fail open when they cannot run; this check is the one that does not. Every adapter now reports its protocol's
+length stop as `HitOutputLimit` (Anthropic `max_tokens`, OpenAI `length` and `incomplete`/`max_output_tokens`,
+Gemini `MAX_TOKENS`, Ollama `length`), and the Claude Agent SDK's `stop_reason` and Goose's ACP `stopReason` are
+read the same way. `ScriptSyntaxCheckTests` runs the check over every server-written script and everything under
+`approved-scripts/`, because a false positive here blocks signing.
 
 Every anonymous route is now closed. `AiSettingsController`, `DeploymentsController` and
 `PatchesController` carry the attribute **on the class**, because nothing on them is an agent route
@@ -1821,6 +1834,38 @@ a reboot named enough packages to have every check-in refused and went stale. Th
 under 400 bytes itself (`os_update::summarise_packages`, "pkgA, pkgB and N more"). The Hosts screen shows a "Restart Needed" chip in the OS update column
 and the host page shows a card; nothing restarts the host.
 
+## The restart policy, and special treatment by department
+
+`RestartPolicySettings` (singleton, `restart_policy_settings`) holds the numbers the Windows agent's restart policy
+follows: the deadline in days (default 3), quiet hours (`22:00-05:00`, the device's own local time), the snooze choices
+(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours), the final warning (30 minutes), the countdown (5 minutes) and
+whether a call or presentation holds a restart back once. The values and their limits mirror the agent's
+`restart_policy.rs`; nothing is saved until an administrator does, and until then the agreed defaults apply
+(`RestartPolicySettings.Defaults()`, not stored). `GET` and `PUT /api/admin/settings/restart-policy` on
+`AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
+its department rules in one request. The agent can read none of it and write nothing.
+
+**A department can have a rule, and one hosts get the rest.** `RestartDepartmentRule` (`restart_department_rules`) names a
+department **exactly as the inventory spells it, compared ignoring case and surrounding spaces**, and gives it a
+`RestartTreatment`: `AdvanceNotice` (restarted like everyone, but told early and exactly when, so people who deploy software
+or run long jobs can plan around it; the rule may add a deadline of its own and says how many hours ahead the heads-up
+goes) or `Exempt` (no prompts and no restarts, for meeting-room devices and the like). A host in no rule, or with no
+department, gets the standard policy: reminders, then a final warning and a forced restart at the deadline. One rule per
+department (the validator refuses duplicates, ignoring case). `GET` also returns `KnownDepartments`, the departments the
+hosts are filed under, so a rule is chosen and not typed.
+
+**The policy reaches a host in its check-in answer, resolved on the server.** `CreateHostResult.RestartPolicy`
+(additive; null for an agent that does not use it, and for every host that is not Windows) is
+`RestartPolicyResolver.For(host.Department, settings, rules)`: the host's own deadline, the numbers, a `treatment`
+(`standard`, `advance-notice`, `exempt`) and `advanceNoticeHours`. **The department never leaves the server**:
+`ForAgent` still blanks it, and a test checks it is not in the serialised answer. `GET /api/patching-policy` could not carry
+this, because it is the same for every host and takes no serial number. Which hosts are prompted or restarted at all is
+still decided on each host by two switch files (see the Windows agent's notes); nothing here switches anything on.
+
+The agent's side (reading `restartPolicy`, the heads-up and the exact restart time in the reminders) and the admin screen
+are separate changes. The agent's Rust mirror of `HostRestartPolicyDto` is hand-kept, like the other agent shapes
+(`.claude/rules/hand-mirrored-dtos.md`).
+
 ## The Autonomy page: why patching is slow, and who started each patch
 
 `GET /api/admin/autonomy?period=7d|30d|month&month=yyyy-MM` (admin session, under `api/admin`, so outside
@@ -2184,6 +2229,15 @@ install or removal), `ClaimForcedPatchRunsCommandHandler` hands over nothing and
   rather than a new event kind. Add one if the timeline needs to filter on it.
 - **Autonomy's "In maintenance mode" cause is measured from these hosts** (`AutonomyCauseAnalyzer`), never an action:
   an administrator chose it.
+
+**A Windows agent reports each finished restart cycle.** `POST /api/restart-reports` (`RestartReportsController`,
+`[RequireAgentIdentity]`; `restart-reports` is in nginx's agent regex, so the route and the regex are one change) takes
+`ReportRestartCommand`: when the restart became necessary, when it was due, how it ended (`RestartMethod`: `Quiet`, `User`,
+`Shutdown`, `Forced`, by name) and what was used (snoozes, the busy extension, the call grace). It is stored as a
+`RestartReport` (`restart_reports`), one per host and `RequiredAtUtc`, so a retried report adds nothing (the answer is 204
+either way). History only: nothing reads it to decide anything, and no screen shows it yet. A removed host's reports go
+with it. The agent's `RestartReport` in `restart_policy.rs` is the same facts but not the same shape: times are epoch `i64`, the
+wire names are snake_case, `method` is an `Option`, and it carries no serial number. The mapping is by hand.
 
 ## Security agent health: what the server stores and expects
 

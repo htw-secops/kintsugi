@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Patch Health: a new By problem tab groups the failing hosts by what is wrong and ranks each group Critical, High or Medium by how many hosts it affects and how fast it is growing, so you can see what to fix first. Open a group to see its hosts and patch them together."
+    }
+  ]
+}
