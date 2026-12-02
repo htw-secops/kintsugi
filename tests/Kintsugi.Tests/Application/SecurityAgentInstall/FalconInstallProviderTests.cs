@@ -136,6 +136,26 @@ public class FalconInstallProviderTests
         Assert.DoesNotContain("client-id", ex.Message);
     }
 
+    /// A URL saved before the allowlist existed, or written straight into the database, never went through
+    /// `FalconSettings.Create`. The client secret and the installer both go where it points, so it is checked on use.
+    [Theory]
+    [InlineData("https://evil.example.com")]
+    [InlineData("https://api.crowdstrike.com.evil.example.com")]
+    [InlineData("https://www.crowdstrike.com")]
+    [InlineData("https://api.crowdstrike.com:8443")]
+    [InlineData("https://user:pw@api.crowdstrike.com")]
+    public async Task ABaseUrlThatIsNotCrowdStrikes_EvenWrittenBehindTheDomainRules_SendsNothing(string url)
+    {
+        var row = FalconSettings.Create(false, "client-id", Secret, null, null);
+        typeof(FalconSettings).GetProperty(nameof(FalconSettings.ApiBaseUrl))!.SetValue(row, url);
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
+
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).GetCustomerIdAsync(default));
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).FindInstallerAsync(Q("Windows"), default));
+
+        Assert.Empty(http.Requests);
+    }
+
     [Fact]
     public async Task NotSetUp_OrANonHttpsBaseUrl_SendsNothing()
     {
