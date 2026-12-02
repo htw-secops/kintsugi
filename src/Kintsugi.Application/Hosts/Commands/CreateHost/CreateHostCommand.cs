@@ -77,4 +77,4 @@ public record CreateHostCommand(
 /// resource shape reused by the hosts listing/detail endpoints, where a per-check-in suggestion
 /// wouldn't mean anything.
 /// </summary>
-public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedCheckInMinute);
+public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedCheckInMinute, Kintsugi.Application.RestartPolicy.HostRestartPolicyDto? RestartPolicy = null);
