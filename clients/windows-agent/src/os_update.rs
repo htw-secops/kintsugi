@@ -24,6 +24,16 @@ pub struct OsUpdateStatus {
     pub updates_found: Option<u32>,
 }
 
+impl OsUpdateStatus {
+    /// Whether any pending update may restart: one the search did not list as never restarting. A scheduled
+    /// cycle asks about the Windows update only then (`queue::PLAN_RESTARTING_UPDATES_ONLY`); the rest are the
+    /// silent pass's. A malformed `NORESTART=` line is dropped by the parse, so it counts as "may", the
+    /// direction that asks.
+    pub fn may_restart(&self) -> bool {
+        self.available && self.updates_found.map_or(true, |found| found as usize > self.no_restart.len())
+    }
+}
+
 /// `Host.OperatingSystemLatestVersion` is `varchar(64)` and its command validator enforces the same
 /// (see HostConfiguration / CreateHostCommandValidator) — a longer value is rejected outright, so
 /// the description below is truncated here rather than failing the whole check-in.
@@ -1040,6 +1050,20 @@ mod tests {
 
         assert_eq!(status.no_restart, vec![("0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a".to_string(), "212".to_string())]);
         assert!(install_without_restart(&["x');Remove-Item C:\\"]).is_err());
+    }
+
+    /// Only an update Windows says never restarts is left out of a scheduled cycle's question.
+    #[test]
+    fn may_restart_is_false_only_when_every_pending_update_never_restarts() {
+        let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
+        let only_definitions = format!("COUNT=1\nRESULT=2\nTITLE=Security Intelligence Update\nNORESTART={id} 212\n");
+        let with_cumulative = format!("COUNT=2\nRESULT=2\nTITLE=Cumulative Update\nTITLE=Security Intelligence Update\nNORESTART={id} 212\n");
+        let malformed = "COUNT=1\nRESULT=2\nTITLE=Security Intelligence Update\nNORESTART=not-an-id 1\n";
+
+        assert!(!parse_search_output(&only_definitions).may_restart());
+        assert!(parse_search_output(&with_cumulative).may_restart());
+        assert!(parse_search_output(malformed).may_restart(), "an id the parse refused counts as one that may restart");
+        assert!(!parse_search_output("COUNT=0\nRESULT=2\n").may_restart(), "nothing pending is nothing to ask about");
     }
 
     #[test]

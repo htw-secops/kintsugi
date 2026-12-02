@@ -149,6 +149,24 @@ public class AiUpgradePathResearchClientTests
         Assert.Contains("Missing closing", ex.Message);
     }
 
+    // The Firefox draft signed on 2026-12-01 (kintsugi-approvals #49) came back like this with no stop reason to
+    // give it away. PSScriptAnalyzer fails open where it cannot run, so this must not depend on it: the
+    // completeness check refuses it either way, and the repair pass is told why.
+    [Fact]
+    public async Task GenerateScriptAsync_ThePowerShellScriptSignedCutOff_FailsValidation_WithOrWithoutTheAnalyzer()
+    {
+        var cutOff = "# --appName --appId --update-version --update\n" + Kintsugi.Tests.Application.UpgradePaths.ScriptSyntaxCheckTests.FirefoxTail;
+        var handler = new QueueingHandler(_ => AnthropicTextResponse(cutOff), _ => AnthropicTextResponse(cutOff));
+        var request = new UpgradePathScriptGenerationRequest("Mozilla Firefox (x64 en-GB)", "Windows", new[] { "152.0" });
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() =>
+            CreateClient(handler).GenerateScriptAsync(AnthropicSettings, request, CancellationToken.None));
+
+        Assert.Contains("still failed validation", ex.Message);
+        Assert.Contains("the '{' opened on line 15 is never closed", ex.Message);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task GenerateScriptAsync_RecordsTheTokensItSpentAgainstTheApplication()
     {
@@ -782,6 +800,24 @@ public class AiUpgradePathResearchClientTests
         Assert.Contains("plain Linux server under PowerShell", prompt);
         Assert.Contains("no registry access", prompt);
         Assert.DoesNotContain("#!/bin/bash", prompt);
+    }
+
+    // A Windows-bucket script is also served to hosts where winget or Chocolatey matched the same
+    // application, and there --appId is the package id, not an uninstall key. A prompt that promised a
+    // key got scripts that failed on 25 PCs (VC++ 2005 x64, 2 Dec 2026).
+    [Fact]
+    public void BuildDefaultPrompt_ForWindows_SaysAppIdMayBeAPackageId_AndToFindTheEntryByDisplayName()
+    {
+        var client = CreateClient(new QueueingHandler());
+
+        var prompt = client.BuildDefaultPrompt(new UpgradePathScriptGenerationRequest("Firefox", PlatformBucket.Windows, Array.Empty<string>()));
+
+        Assert.Contains("`--appId` is usually the entry's key name", prompt);
+        Assert.Contains("`--appId` is that package's id", prompt);
+        Assert.Contains("`Microsoft.VCRedist.2005.x64`", prompt);
+        Assert.Contains("`DisplayName` is `--appName`, or becomes `--appName` once its own", prompt);
+        Assert.Contains("the lowest `DisplayVersion` among them", prompt);
+        Assert.Contains("finding the entry again the same", prompt);
     }
 
     [Fact]

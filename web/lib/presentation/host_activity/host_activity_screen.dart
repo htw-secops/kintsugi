@@ -348,8 +348,10 @@ class _Overview extends StatelessWidget {
                 children: [
                   Text('RESTART NEEDED', style: Theme.of(context).textTheme.titleMedium?.copyWith(color: palette.amber)),
                   const SizedBox(height: 8),
+                  // Names no platform: Linux and Windows both report this, and whether Windows restarts by
+                  // itself depends on its restart policy (clients/windows-agent/CLAUDE.md), which this page cannot see.
                   const Text('The updates are installed, but a restart is needed to finish them. '
-                      'Kintsugi does not restart a Linux host by itself yet: restart it when it suits.'),
+                      'Restart the host when it suits.'),
                   const SizedBox(height: 6),
                   HintText('Since ${_stamp.format(data.restartRequiredSinceUtc!.toLocal())}'
                       '${data.restartRequiredBecause == null ? '' : ' · because of ${data.restartRequiredBecause}'}'),
