@@ -29,24 +29,32 @@ public static class DeviceRepairLadder
     /// <param name="Done">What the step did, as a clause after "it".</param>
     public sealed record Step(int Rung, string Name, string Done);
 
+    /// <summary>The maker's newest BIOS, when Windows Update has not offered it yet: between Windows Update's own driver
+    /// and firmware updates and the system repair, because a BIOS fixes processor and PCIe errors often enough to try first.</summary>
+    public const int MakerBiosRung = 2;
+
     public static readonly IReadOnlyList<Step> Steps =
     [
         new(1, "Driver and firmware updates", "installed the driver and firmware updates Windows Update offered"),
-        new(2, "System repair", "repaired Windows' system files (DISM and SFC) and scanned the disk"),
-        new(3, "In-place repair install", "reinstalled Windows over itself, keeping apps and files"),
+        new(MakerBiosRung, "Maker BIOS update", "made sure the BIOS is the maker's newest"),
+        new(3, "System repair", "repaired Windows' system files (DISM and SFC) and scanned the disk"),
+        new(4, "In-place repair install", "reinstalled Windows over itself, keeping apps and files"),
     ];
 
     /// <summary>How long after a step was reported before crashes count against it: the time its fix needs to be in
-    /// effect. The first two finish at the person's next restart, which the restart policy's default deadline puts within
+    /// effect. The first three finish at the person's next restart, which the restart policy's default deadline puts within
     /// three days; a repair install first downloads a 7 GB ISO and runs setup for an hour or two.</summary>
-    public static TimeSpan Settle(int rung) => rung >= 3 ? TimeSpan.FromDays(7) : TimeSpan.FromDays(3);
+    public static TimeSpan Settle(int rung) => rung >= 4 ? TimeSpan.FromDays(7) : TimeSpan.FromDays(3);
 
-    /// <summary>The fixes one step asks a Windows agent for. Step 1 is whatever Settings > Device Investigation turns on.</summary>
-    public static IReadOnlyList<string> Actions(int rung, DeviceInvestigationSettings settings) => rung switch
+    /// <summary>The fixes one step asks a Windows agent for. Step 1 is whatever Settings > Device Investigation turns on;
+    /// the maker BIOS step only when its switch is on and <c>IMakerBiosPackages.PrepareAsync</c> has a package for the device
+    /// (<paramref name="makerBiosReady"/>), which only the investigation pass can find out.</summary>
+    public static IReadOnlyList<string> Actions(int rung, DeviceInvestigationSettings settings, bool makerBiosReady = false) => rung switch
     {
         1 => settings.Fixes,
-        2 => [LogCollection.SystemRepairAction],
-        3 => [LogCollection.RepairInstallAction],
+        MakerBiosRung => settings.InstallMakerBios && makerBiosReady ? [LogCollection.MakerBiosAction] : [],
+        3 => [LogCollection.SystemRepairAction],
+        4 => [LogCollection.RepairInstallAction],
         _ => [],
     };
 
@@ -84,16 +92,16 @@ public static class DeviceRepairLadder
         return latest.Rung == 0 ? (latest.Escalated ? Steps.Count + 1 : 1) : latest.Rung + 1;
     }
 
-    /// <summary>The step a device on this platform actually gets: a step with nothing to ask (device updates switched off)
-    /// is passed over, not spent, and 0 when none is left or the agent has no fixes.</summary>
-    public static int ForPlatform(int rung, bool windows, DeviceInvestigationSettings settings)
+    /// <summary>The step a device on this platform actually gets: a step with nothing to ask (device updates switched off, no
+    /// maker BIOS for it) is passed over, not spent, and 0 when none is left or the agent has no fixes.</summary>
+    public static int ForPlatform(int rung, bool windows, DeviceInvestigationSettings settings, bool makerBiosReady = false)
     {
         if (!windows)
         {
             return 0;
         }
 
-        while (rung <= Steps.Count && Actions(rung, settings).Count == 0)
+        while (rung <= Steps.Count && Actions(rung, settings, makerBiosReady).Count == 0)
         {
             rung++;
         }
@@ -119,7 +127,10 @@ public static class DeviceRepairLadder
             return null;
         }
 
-        var tried = Steps.Where(s => Actions(s.Rung, settings).Count > 0).Select(s => s.Done).ToList();
+        // The maker BIOS step is named only where it holds now: the switch is on and the BIOS is the maker's newest,
+        // whether Kintsugi installed it or it already was. A BIOS still behind is not claimed.
+        var biosCurrent = settings.InstallMakerBios && report.Hardware?.Bios.Verdict == "Current";
+        var tried = Steps.Where(s => Actions(s.Rung, settings, makerBiosReady: biosCurrent).Count > 0).Select(s => s.Done).ToList();
         return tried.Count == 0
             ? "Every automatic repair is switched off in Settings > Device Investigation, so a person needs to look at it."
             : $"It is still crashing after every repair Kintsugi can make: it {Join(tried)}. It needs repair or replacement.";

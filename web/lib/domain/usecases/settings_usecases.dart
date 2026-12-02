@@ -352,6 +352,7 @@ class UpdateDeviceInvestigationSettings {
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    required bool installMakerBios,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -360,6 +361,7 @@ class UpdateDeviceInvestigationSettings {
         clearSlackWebhook: clearSlackWebhook,
         scheduleMemoryTest: scheduleMemoryTest,
         installDeviceUpdates: installDeviceUpdates,
+        installMakerBios: installMakerBios,
       );
 }
 

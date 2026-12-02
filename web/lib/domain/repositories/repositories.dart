@@ -609,6 +609,7 @@ abstract interface class DeviceInvestigationSettingsRepository {
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    required bool installMakerBios,
   });
 
   /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.

@@ -50,12 +50,13 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
     private readonly IAiProviderSettingsResolver _ai;
     private readonly IDeviceInvestigationClient _client;
     private readonly IChatWebhookClient _chat;
+    private readonly IMakerBiosPackages _makerBios;
     private readonly IUnitOfWork _unitOfWork;
 
     public RunDeviceInvestigationsCommandHandler(
         IDeviceInvestigationRepository investigations, IHostRepository hosts, IHostEventRepository events,
         ILogCollectionRepository collections, IHostEventRecorder recorder, ISender sender, IAiProviderSettingsResolver ai,
-        IDeviceInvestigationClient client, IChatWebhookClient chat, IUnitOfWork unitOfWork)
+        IDeviceInvestigationClient client, IChatWebhookClient chat, IMakerBiosPackages makerBios, IUnitOfWork unitOfWork)
     {
         _investigations = investigations;
         _hosts = hosts;
@@ -66,6 +67,7 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
         _ai = ai;
         _client = client;
         _chat = chat;
+        _makerBios = makerBios;
         _unitOfWork = unitOfWork;
     }
 
@@ -132,12 +134,13 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
 
             // Only the Windows agent reads hardware facts and carries out fixes (hardware_check.rs).
             var windows = DevicePlatform.Of(host.OperatingSystem) == "Windows";
-            var rung = DeviceRepairLadder.ForPlatform(next, windows, settings);
+            var makerBios = await MakerBiosReadyAsync(host.Id, next, windows, settings, now, cancellationToken);
+            var rung = DeviceRepairLadder.ForPlatform(next, windows, settings, makerBios);
 
             // An administrator's request already waiting is the same log: use it rather than be refused for a second. It
             // carries no fix (the fixes are this investigation's, never a side effect of Collect logs), so a step that has
             // fixes waits for it to finish and asks with the next pass instead of being spent without them.
-            var fixes = DeviceRepairLadder.Actions(rung, settings);
+            var fixes = DeviceRepairLadder.Actions(rung, settings, makerBios);
             var open = await _collections.GetOpenForHostAsync(host.Id, cancellationToken);
             var collectionId = open is not null && open.IsActiveAt(now) ? open.Id : (Guid?)null;
             if (collectionId is not null && fixes.Count > 0)
@@ -168,10 +171,27 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
         return opened;
     }
 
+    /// <summary>Whether the maker BIOS step has a package for this device. Asked only when that step is the one the device
+    /// would get, since the answer may mean downloading tens of megabytes; read from the hardware the last investigation
+    /// found, which is what said the BIOS was behind.</summary>
+    private async Task<bool> MakerBiosReadyAsync(
+        Guid hostId, int next, bool windows, DeviceInvestigationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (!settings.InstallMakerBios || DeviceRepairLadder.ForPlatform(next, windows, settings, makerBiosReady: true) != DeviceRepairLadder.MakerBiosRung)
+        {
+            return false;
+        }
+
+        var machine = HardwareFacts.Read((await _collections.GetLatestHardwareForHostAsync(hostId, cancellationToken))?.HardwareJson)?.Machine;
+        return machine is not null
+            && (await _makerBios.PrepareAsync(machine.Manufacturer, machine.Board, machine.BiosVersion, now, cancellationToken)).Package is not null;
+    }
+
     private static string DescribeFixes(IReadOnlyList<string> fixes) => string.Join(" and ", fixes.Select(f => f switch
     {
         LogCollection.MemoryTestAction => "a memory test scheduled for the next restart",
         LogCollection.DeviceUpdatesAction => "the device updates Windows Update offers installed",
+        LogCollection.MakerBiosAction => "the maker's newest BIOS staged for the next restart",
         LogCollection.SystemRepairAction => "Windows' system files repaired and the disk scanned",
         LogCollection.RepairInstallAction => "an in-place repair install of Windows scheduled",
         _ => f,

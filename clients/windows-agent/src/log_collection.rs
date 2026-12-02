@@ -27,6 +27,7 @@ use time::OffsetDateTime;
 
 use crate::config::Config;
 use crate::hardware_check::{self, Hardware};
+use crate::identity::AgentIdentity;
 use crate::logging;
 use crate::os_update::{run_powershell_within, timed_out, UTF8_OUTPUT};
 
@@ -97,13 +98,15 @@ struct FailureRequest<'a> {
 }
 
 /// Checks for a pending request and, if there is one, reads and uploads the log. Never fails.
-pub fn collect_and_upload_if_requested(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
-    if let Err(err) = try_collect(client, config, serial_number) {
+///
+/// `identity` is only for the `maker-bios` action, which checks Kintsugi's signature on the package it downloads.
+pub fn collect_and_upload_if_requested(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str) {
+    if let Err(err) = try_collect(client, config, identity, serial_number) {
         logging::warn(&format!("log collection: {err:#}"));
     }
 }
 
-fn try_collect(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) -> Result<()> {
+fn try_collect(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str) -> Result<()> {
     let Some(request) = fetch_request(client, config, serial_number)? else {
         return Ok(());
     };
@@ -130,7 +133,8 @@ fn try_collect(client: &reqwest::blocking::Client, config: &Config, serial_numbe
     };
 
     // A log that could not be read returned above, so no action runs without its outcome being reported.
-    let hardware = hardware_pass.and_then(|pass| hardware_check::finish(pass, (TIME_BUDGET + WAIT_GRACE).saturating_sub(started.elapsed()), &actions));
+    let hardware = hardware_pass
+        .and_then(|pass| hardware_check::finish(pass, (TIME_BUDGET + WAIT_GRACE).saturating_sub(started.elapsed()), &actions, config, identity));
     let (body, kept, truncated_before) = build_payload(entries, hardware.as_ref(), MAX_ENTRIES, MAX_GZIP_BYTES)?;
     let sent = client
         .post(config.log_collection_results_url())

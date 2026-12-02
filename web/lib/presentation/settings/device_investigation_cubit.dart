@@ -74,6 +74,7 @@ class DeviceInvestigationCubit extends Cubit<DeviceInvestigationState> {
     required String? consoleBaseUrl,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    required bool installMakerBios,
     bool clearSlackWebhook = false,
   }) async {
     emit(state.copyWith(
@@ -89,6 +90,7 @@ class DeviceInvestigationCubit extends Cubit<DeviceInvestigationState> {
         clearSlackWebhook: clearSlackWebhook,
         scheduleMemoryTest: scheduleMemoryTest,
         installDeviceUpdates: installDeviceUpdates,
+        installMakerBios: installMakerBios,
       );
       emit(state.copyWith(settings: state.settings.copyWith(value: saved, saving: false, saved: true)));
     } on ApiException catch (error) {

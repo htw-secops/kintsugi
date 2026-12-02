@@ -34,28 +34,35 @@ public class DeviceInvestigationSettings : BaseEntity
     /// 30 Nov 2026: "kintsugi [should] try and fix it as much as possible").</summary>
     public bool InstallDeviceUpdates { get; private set; } = true;
 
+    /// <summary>Whether the repair ladder's second step installs an HP device's newest BIOS from Kintsugi's own signed copy of
+    /// HP's package, when Windows Update has not offered it yet: no maker tool on the device, and only a release at least 14
+    /// days old. **Off by default** (Shane, 2 Dec 2026): it flashes firmware with nobody approving the package.</summary>
+    public bool InstallMakerBios { get; private set; }
+
     private DeviceInvestigationSettings()
     {
     }
 
     /// <param name="slackWebhookUrl">Null or blank keeps the stored one; the page never receives it to send back.</param>
     public static DeviceInvestigationSettings Create(
-        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest = false, bool installDeviceUpdates = true)
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
+        bool installMakerBios = false)
     {
         var settings = new DeviceInvestigationSettings();
-        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates);
+        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, installMakerBios);
         return settings;
     }
 
     public void Update(
-        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook, bool scheduleMemoryTest = false, bool installDeviceUpdates = true)
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
+        bool installMakerBios = false)
     {
         if (clearSlackWebhook)
         {
             SlackWebhookUrl = null;
         }
 
-        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates);
+        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, installMakerBios);
         MarkUpdated();
     }
 
@@ -63,11 +70,12 @@ public class DeviceInvestigationSettings : BaseEntity
     public IReadOnlyList<string> Fixes =>
         [.. ScheduleMemoryTest ? [LogCollection.MemoryTestAction] : Array.Empty<string>(), .. InstallDeviceUpdates ? [LogCollection.DeviceUpdatesAction] : Array.Empty<string>()];
 
-    private void Apply(bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates)
+    private void Apply(bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates, bool installMakerBios)
     {
         Enabled = enabled;
         ScheduleMemoryTest = scheduleMemoryTest;
         InstallDeviceUpdates = installDeviceUpdates;
+        InstallMakerBios = installMakerBios;
         SlackWebhookUrl = HttpsUrl(slackWebhookUrl, "The Slack webhook") ?? SlackWebhookUrl;
         ConsoleBaseUrl = HttpsUrl(consoleBaseUrl, "This server's address")?.TrimEnd('/');
     }
