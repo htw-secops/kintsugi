@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +15,12 @@ use crate::retry_state::RetryList;
 pub fn now_epoch() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
+
+/// How long an open application's update is left to the silent pass, which patches it the hour it is shut,
+/// before a scheduled cycle asks about it — see [`ScheduleState::open_apps_waited_out`]. Three days: an
+/// application closed at some point in that time is never asked about, and one left open for all of it is
+/// asked about at the first cycle after. Kept identical in the other two agents.
+pub const OPEN_APP_GRACE_SECS: u64 = 3 * 24 * 60 * 60;
 
 fn retry_path(schedule_path: &Path) -> PathBuf {
     schedule_path.with_file_name("retry_state.json")
@@ -34,6 +41,10 @@ pub struct ScheduleState {
     /// nothing below — `register_completed` included — resets it or reads `delay_count` for it.
     #[serde(skip)]
     retries: RetryList,
+    /// When a scheduled cycle first found each application pending and open, by lower-cased name — see
+    /// [`Self::open_apps_waited_out`]. Absent from a file an older agent wrote, which reads as none waiting yet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    open_since: BTreeMap<String, u64>,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -54,6 +65,7 @@ impl ScheduleState {
             delay_count: 0,
             last_completed_epoch: None,
             retries: RetryList::load(&retry_path(path)),
+            open_since: BTreeMap::new(),
             path: path.to_path_buf(),
         };
         state.save();
@@ -102,6 +114,30 @@ impl ScheduleState {
     /// applications only on a cycle's first ask.
     pub fn has_been_delayed(&self) -> bool {
         self.delay_count > 0
+    }
+
+    /// Whether any of `open`, the applications a scheduled cycle's first ask would name, has been pending and
+    /// open for [`OPEN_APP_GRACE_SECS`]. `patch_cycle::run` asks nobody anything until one has, unless the OS
+    /// update needs asking about anyway.
+    ///
+    /// Remembers when each was first seen and forgets every other: one not in the list was patched, by the
+    /// silent pass or at the front of this cycle, so a later update to it waits afresh. A stamp later than
+    /// `now` was written while the clock was ahead, and is restarted rather than trusted, so the wait stays
+    /// bounded.
+    pub fn open_apps_waited_out(&mut self, open: &[String], now: u64) -> bool {
+        let since: BTreeMap<String, u64> = open
+            .iter()
+            .map(|name| {
+                let key = name.to_lowercase();
+                let first_seen = self.open_since.get(&key).copied().filter(|&at| at <= now).unwrap_or(now);
+                (key, first_seen)
+            })
+            .collect();
+        if since != self.open_since {
+            self.open_since = since;
+            self.save();
+        }
+        self.open_since.values().any(|&first_seen| now - first_seen >= OPEN_APP_GRACE_SECS)
     }
 
     pub fn can_delay(&self, policy: &PatchingPolicy) -> bool {
@@ -278,5 +314,42 @@ mod tests {
 
         assert_eq!(state.delays_remaining(&policy), 0);
         assert!(!state.can_delay(&policy), "the next tick has to reach the no-delays-left branch");
+    }
+
+    /// An open application waits out the grace before anybody is asked, and the wait survives the agent
+    /// restarting, because it is saved with the rest of the schedule.
+    #[test]
+    fn an_open_application_is_asked_about_only_once_it_has_waited_out_the_grace() {
+        let policy = policy();
+        let path = std::env::temp_dir().join(format!("kintsugi-schedule-grace-{}.json", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let mut state = ScheduleState::load_or_default(&path, &policy);
+        let slack = vec!["Slack".to_string()];
+        let day = 24 * 60 * 60;
+
+        assert!(!state.open_apps_waited_out(&slack, 1_000_000), "first seen open: not yet");
+        assert!(!state.open_apps_waited_out(&slack, 1_000_000 + 2 * day), "two days on: not yet");
+
+        let mut reloaded = ScheduleState::load_or_default(&path, &policy);
+        assert!(reloaded.open_apps_waited_out(&["slack".to_string()], 1_000_000 + 3 * day), "three days on, after a restart: ask");
+    }
+
+    /// An application that drops out of the list was patched, so its next update starts a fresh wait; and a
+    /// stamp from a clock that was running ahead is restarted, never trusted.
+    #[test]
+    fn a_patched_application_and_a_future_stamp_each_start_a_fresh_wait() {
+        let policy = policy();
+        let mut state = scratch_state("grace-reset", &policy);
+        let slack = vec!["Slack".to_string()];
+        let day = 24 * 60 * 60;
+
+        state.open_apps_waited_out(&slack, 1_000_000);
+        assert!(!state.open_apps_waited_out(&[], 1_000_000 + day), "patched in between, so forgotten");
+        assert!(!state.open_apps_waited_out(&slack, 1_000_000 + 4 * day), "a new update to it waits afresh");
+
+        state.open_apps_waited_out(&[], 9_000_000);
+        state.open_apps_waited_out(&slack, 9_000_000);
+        assert!(!state.open_apps_waited_out(&slack, 2_000_000), "a stamp ahead of the clock starts again from now");
+        assert!(state.open_apps_waited_out(&slack, 2_000_000 + 3 * day));
     }
 }

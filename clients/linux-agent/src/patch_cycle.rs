@@ -119,10 +119,20 @@ pub fn run(handler: &mut impl RequestHandler, policy: &PatchingPolicy, state: &m
     // period, and an application that failed while shut would be patched, and reported failed,
     // each time: the repetition `SilentAttempts` exists to stop. What closes later is the silent
     // pass's; what is shut here goes to the prompt, as every row did before.
-    let work = if state.has_been_delayed() { work } else { patch_shut_applications(handler, work, report, &|app| app.open, &mut |_| {}) };
+    let first_ask = !state.has_been_delayed();
+    let work = if first_ask { patch_shut_applications(handler, work, report, &|app| app.open, &mut |_| {}) } else { work };
 
-    if work.is_empty() {
-        logging::info("nothing left to patch that needs asking about at this check");
+    // An open application is left to the silent pass, which patches it the hour it is shut, until one has
+    // waited `schedule::OPEN_APP_GRACE_SECS`. Once anything is worth a question, it names every open one.
+    // Unlike the other two agents, any pending OS update is asked about: apt and dnf only say a reboot is
+    // needed after the install, so there is no telling the quiet ones apart beforehand.
+    let waited_out = first_ask && state.open_apps_waited_out(&work.app_names(), schedule::now_epoch());
+    if work.is_empty() || !(waited_out || work.os_update_available || !first_ask) {
+        if work.is_empty() {
+            logging::info("nothing left to patch that needs asking about at this check");
+        } else {
+            logging::info(&format!("not asking yet: {} open, and the silent pass patches each once it is shut", work.app_names().join(", ")));
+        }
         state.register_completed(policy);
         report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
         return;
@@ -280,7 +290,9 @@ pub fn run_now(handler: &mut impl RequestHandler, policy: &PatchingPolicy, state
         return;
     }
 
-    execute(handler, policy, state, work, report, Presentation::Interactive { warning: Duration::ZERO }, true);
+    // The one cycle that says how it went: somebody clicked for it and is waiting to hear.
+    let (succeeded, failed) = execute(handler, policy, state, work, report, Presentation::Interactive { warning: Duration::ZERO }, true);
+    dialogs::notify("Kintsugi Patching", &summary(succeeded, failed));
 }
 
 /// The root service's own cycle, for a host with nobody logged in to run the per-user half.
@@ -439,7 +451,7 @@ fn execute(
     // cycles; false for a forced run, which patches one named application and must not push the
     // real cycle an interval into the future — see `run_forced`.
     reschedule: bool,
-) {
+) -> (usize, usize) {
     if !presentation.warning().is_zero() {
         let warning = presentation.warning();
         let minutes = (warning.as_secs() + 59) / 60;
@@ -455,18 +467,24 @@ fn execute(
 
     let (succeeded, failed) = run_patches(handler, work, report, presentation, state.retries_mut());
 
-    let summary = if failed == 0 {
-        format!("Patching complete — {succeeded} item(s) updated.")
-    } else {
-        format!("Patching finished with issues — {succeeded} succeeded, {failed} failed. Check the logs.")
-    };
-    presentation.notify(&summary);
-    logging::info(&format!("patch cycle finished: {summary}"));
+    // No summary notification here: a failure is already reported to the server, where IT sees it,
+    // and "patching complete" tells nobody anything they need. Only `run_now` posts one.
+    logging::info(&format!("patch cycle finished: {}", summary(succeeded, failed)));
 
     if reschedule {
         state.register_completed(policy);
     }
     report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
+    (succeeded, failed)
+}
+
+/// The notification at the end of a "Patch Now".
+fn summary(succeeded: usize, failed: usize) -> String {
+    if failed == 0 {
+        format!("Patching complete — {succeeded} item(s) updated.")
+    } else {
+        format!("Patching finished with issues — {succeeded} succeeded, {failed} failed. Check the logs.")
+    }
 }
 
 /// What the confirm-or-delay dialog settled on.
