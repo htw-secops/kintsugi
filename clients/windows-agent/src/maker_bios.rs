@@ -7,9 +7,12 @@
 //! **What is checked before anything runs.** The offer comes from Kintsugi over this host's certificate
 //! (`MakerBiosController.cs`). The package must be for this PC's own board, carry Kintsugi's signature over
 //! `canonical_text` (maker, board, version, SHA-256) against the key pinned at enrolment, hash to that SHA-256, and be a
-//! version the PC does not have and has not tried. Then on the PC, the SoftPaq and the flasher it unpacks must both carry
-//! a valid Authenticode signature from HP Inc. Server-side, the package was taken only from HP's hosts and only if it hashed
-//! to the SHA-256 in HP's own catalog (`MakerBiosMirror`).
+//! version the PC does not have and has not tried. Then on the PC, the SoftPaq must carry a valid Authenticode signature
+//! from HP Inc. Server-side, the package was taken only from HP's hosts and only if it hashed to the SHA-256 in HP's own
+//! catalog (`MakerBiosMirror`). The flasher it unpacks is **not** checked again: HP does not sign `HpFirmwareUpdRec64.exe`
+//! itself (it is catalog-signed by Microsoft's hardware publisher, which Windows can verify only on a PC that already has
+//! that catalog), so what vouches for it is the HP-signed SoftPaq it came out of, unpacked into the agent's own folder,
+//! where only SYSTEM and Administrators can write. Found on the HP test laptop, 2 Dec 2026.
 //!
 //! **How.** In the hardware check, inline like `device-updates`, so the action's outcome is the flasher's own answer.
 //! Only on mains power with half a charge (the same rule as Windows Update's firmware), never on a server, never while a
@@ -135,7 +138,9 @@ fn installed_is(installed: &str, version: &str) -> bool {
 }
 
 /// HP's flasher's exit codes, from the SoftPaq's own `.cva` (`[ReturnCode]`), in words: `(outcome, detail)`. 0 and 3010
-/// (staged, a restart finishes it) never get here.
+/// (staged, a restart finishes it) never get here. The `.cva`'s 282 ("same version") is not what HP's flasher 3.1.26
+/// does: on the HP test laptop it logged "BIOS to be updated is the same version, so forcing EFI(Delay) flash" and
+/// returned 3010. So `installed_is`, before anything is downloaded, is what keeps a current BIOS from being re-flashed.
 fn flash_outcome(code: i64) -> (&'static str, String) {
     match code {
         282 => ("skipped", "HP's flasher says this BIOS is already installed (282).".into()),
@@ -213,6 +218,7 @@ fn stage(config: &Config, identity: &AgentIdentity, board: &str, installed_bios:
     crate::identity::verify_artifact_signature(identity, &canonical_text(&package.maker, &package.board, &package.version, &package.sha256), &package.signature)
         .context("refusing a BIOS package this server did not sign")
         .map_err(failed)?;
+    // HP's flasher re-flashes a BIOS that is already this version rather than refusing (see `flash_outcome`).
     if installed_is(installed_bios, &package.version) {
         return Err(refuse("skipped", format!("The BIOS is already {}.", package.version)));
     }
@@ -268,7 +274,8 @@ fn download(url: &str, identity: &AgentIdentity, path: &Path, size: u64) -> Resu
     Ok(())
 }
 
-/// Checks the SoftPaq and the flasher it unpacks are HP's, suspends BitLocker for one restart, and runs the flasher.
+/// Checks the SoftPaq is HP's, unpacks it, suspends BitLocker for one restart, and runs the flasher it unpacked (see the
+/// module docs for why the flasher's own signature is not checked).
 /// Exit 0: staged. Exit 1: the flasher refused (`CODE=`), BitLocker resumed. Exit 2: refused before flashing
 /// (`RESULT=`). Everything it is given is this agent's own: two paths it made, so nothing a server sends reaches the
 /// script's text.
@@ -294,7 +301,6 @@ try {{
         Where-Object {{ $_.Name -eq 'HpFirmwareUpdRec64.exe' -or $_.Name -eq 'HpFirmwareUpdRec.exe' }} |
         Sort-Object {{ $_.Name -ne 'HpFirmwareUpdRec64.exe' }} | Select-Object -First 1
     if (-not $flasher) {{ Write-Output "RESULT=HP's flasher was not in the SoftPaq (unpacking exited $($unpack.ExitCode))"; exit 2 }}
-    if (-not (Test-HpSigned $flasher.FullName)) {{ Write-Output "RESULT=HP's flasher is not signed by HP Inc."; exit 2 }}
     if (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue) {{
         $volume = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction SilentlyContinue
         if ($volume -and $volume.ProtectionStatus -eq 'On') {{
@@ -442,6 +448,9 @@ mod tests {
         assert!(script.contains(r"$package = 'C:\ProgramData\Kintsugi\kintsugi-agent\maker-bios\hp.exe'"));
         assert!(script.contains("@('-s', '-b', '-r')"));
         assert!(script.contains("-RebootCount 1"));
+        // Only the SoftPaq is checked for HP's signature: HP's flasher is catalog-signed by Microsoft, not by HP.
+        assert_eq!(script.matches("Test-HpSigned $").count(), 1);
+        assert!(script.contains("Test-HpSigned $package"));
         assert!(!script.contains("Restart-Computer") && !script.contains("shutdown"));
         assert!(flash_script(Path::new(r"C:\it's\hp.exe"), Path::new(r"C:\x")).is_err());
     }
