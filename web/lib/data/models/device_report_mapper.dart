@@ -141,6 +141,10 @@ DeviceInvestigation? deviceInvestigationOrNullFromJson(Object? raw) {
     stepCount: (raw['stepCount'] as num?)?.toInt() ?? 0,
     escalated: raw['escalated'] as bool? ?? false,
     escalatedBecause: raw['escalatedBecause'] as String?,
+    attempt: (raw['attempt'] as num?)?.toInt() ?? 1,
+    maxAttempts: (raw['maxAttempts'] as num?)?.toInt() ?? 0,
+    stepOutcome: raw['stepOutcome'] as String?,
+    stepDetail: raw['stepDetail'] as String?,
   );
 }
 

@@ -175,12 +175,20 @@ public class DeviceRepairLadderTests
     private static readonly Guid HostId = Guid.NewGuid();
     private static readonly DeviceInvestigationSettings Settings = DeviceInvestigationSettings.Create(true, null, null);
 
-    private static DeviceInvestigation Latest(int rung, DateTimeOffset reported, string? escalated = null)
+    private static DeviceInvestigation Latest(
+        int rung, DateTimeOffset reported, string? escalated = null, string? outcome = null, string? detail = null, int attempt = 1)
     {
-        var investigation = DeviceInvestigation.Open(HostId, "why", 0, null, reported.AddHours(-1), rung);
-        investigation.Reported("cause", "report", false, reported, escalated);
+        var investigation = DeviceInvestigation.Open(HostId, "why", 0, null, reported.AddHours(-1), rung, attempt);
+        investigation.Reported("cause", "report", false, reported, escalated, outcome, detail);
         return investigation;
     }
+
+    /// <summary>A report whose hardware check answered this investigation's request with these outcomes.</summary>
+    private static DeviceReportDto Answered(DateTimeOffset collected, IReadOnlyList<string> asked, params HardwareAction[] actions) =>
+        DeviceInvestigationWriterTests.Report(hardware: new HardwareFacts(Actions: actions)) with
+        {
+            Hardware = new DeviceReportHardwareDto(collected, new HardwareFacts(Actions: actions), new BiosCheckDto("Unknown", null, null, null, null), asked),
+        };
 
     private static HealthEventRecord Fatal(DateTimeOffset at) => new(HostId, HostEventKind.HardwareErrorFatal, at);
 
@@ -189,17 +197,17 @@ public class DeviceRepairLadderTests
     [Fact]
     public void ADeviceNeverInvestigatedStartsAtTheFirstStep_AndALadderTwoMonthsOldStartsAgain()
     {
-        Assert.Equal(1, DeviceRepairLadder.NextRung(null, [Fatal(Now)], Now));
-        Assert.Equal(1, DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-61)), [Fatal(Now)], Now));
+        Assert.Equal(new DeviceRepairLadder.Next(1, 1), DeviceRepairLadder.NextRung(null, [Fatal(Now)], Now));
+        Assert.Equal(1, DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-61)), [Fatal(Now)], Now)?.Rung);
     }
 
     [Fact]
     public void TheNextStepWaitsUntilTheLastOneHasHadTimeToWork()
     {
-        var latest = Latest(1, Now.AddDays(-2));
+        var latest = Latest(1, Now.AddDays(-2), outcome: "done");
 
         Assert.Null(DeviceRepairLadder.NextRung(latest, [Fatal(Now.AddHours(-1))], Now));
-        Assert.Equal(2, DeviceRepairLadder.NextRung(latest, [Fatal(Now.AddDays(1).AddHours(1))], Now.AddDays(1).AddHours(2)));
+        Assert.Equal(new DeviceRepairLadder.Next(2, 1), DeviceRepairLadder.NextRung(latest, [Fatal(Now.AddDays(1).AddHours(1))], Now.AddDays(1).AddHours(2)));
     }
 
     [Fact]
@@ -208,7 +216,7 @@ public class DeviceRepairLadderTests
         // The fatal error that opened step 1 keeps the device Unstable for 30 days; it must not count against step 1.
         var latest = Latest(1, Now.AddDays(-10));
         Assert.Null(DeviceRepairLadder.NextRung(latest, [Fatal(Now.AddDays(-11)), Shutdown(Now.AddHours(-3))], Now));
-        Assert.Equal(2, DeviceRepairLadder.NextRung(latest, [Shutdown(Now.AddHours(-3)), Shutdown(Now.AddHours(-2)), Shutdown(Now.AddHours(-1))], Now));
+        Assert.Equal(2, DeviceRepairLadder.NextRung(latest, [Shutdown(Now.AddHours(-3)), Shutdown(Now.AddHours(-2)), Shutdown(Now.AddHours(-1))], Now)?.Rung);
     }
 
     [Fact]
@@ -216,7 +224,58 @@ public class DeviceRepairLadderTests
     {
         Assert.Null(DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-5)), [Fatal(Now.AddHours(-1))], Now));
         var next = DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-8)), [Fatal(Now.AddHours(-1))], Now);
-        Assert.Equal(0, DeviceRepairLadder.ForPlatform(next!.Value, windows: true, Settings));
+        Assert.Equal(0, DeviceRepairLadder.ForPlatform(next!.Value.Rung, windows: true, Settings));
+    }
+
+    [Fact]
+    public void AStepThatDidNotRunIsAskedAgainWithNoWait_UpToThreeTimes_ThenTheLadderMovesOn()
+    {
+        // Roman's case: the system repair was deferred on battery. It must not count as tried.
+        var deferred = Latest(2, Now.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
+        Assert.False(deferred.StepRan);
+        Assert.Equal(new DeviceRepairLadder.Next(2, 2), DeviceRepairLadder.NextRung(deferred, [Fatal(Now.AddHours(-1))], Now));
+
+        var notReported = Latest(2, Now.AddDays(-1), outcome: "not reported", attempt: 2);
+        Assert.Equal(new DeviceRepairLadder.Next(2, 3), DeviceRepairLadder.NextRung(notReported, [Fatal(Now.AddHours(-1))], Now));
+
+        var third = Latest(2, Now.AddDays(-1), outcome: "deferred", attempt: 3);
+        Assert.Equal(new DeviceRepairLadder.Next(3, 1), DeviceRepairLadder.NextRung(third, [Fatal(Now.AddHours(-1))], Now));
+    }
+
+    [Fact]
+    public void AStepThatRanOrNeverCanCountsAsTried()
+    {
+        foreach (var outcome in new[] { "done", "failed", "skipped", null })
+        {
+            Assert.True(Latest(2, Now, outcome: outcome).StepRan, outcome ?? "from before outcomes were recorded");
+        }
+    }
+
+    [Fact]
+    public void TheStepsOutcomeIsTheAgentsOwnAnswerToThisRequest()
+    {
+        var investigation = DeviceInvestigation.Open(HostId, "why", 0, null, Now.AddHours(-2), rung: 1);
+        string[] asked = [LogCollection.MemoryTestAction, LogCollection.DeviceUpdatesAction];
+
+        Assert.Equal(("deferred", "This computer is running on battery."), DeviceRepairLadder.StepResult(Answered(Now, asked,
+            new HardwareAction("memory-test", "done", "scheduled"), new HardwareAction("device-updates", "deferred", "This computer is running on battery.")), investigation));
+        Assert.Equal(("done", "Installed it."), DeviceRepairLadder.StepResult(Answered(Now, asked,
+            new HardwareAction("memory-test", "skipped", "recent"), new HardwareAction("device-updates", "done", "Installed it.")), investigation));
+        Assert.Equal("not reported", DeviceRepairLadder.StepResult(Answered(Now, asked, new HardwareAction("memory-test", "done", null)), investigation).Outcome);
+        // An older collection's answer is not this step's.
+        Assert.Equal("not reported", DeviceRepairLadder.StepResult(Answered(Now.AddDays(-3), asked,
+            new HardwareAction("memory-test", "done", null), new HardwareAction("device-updates", "done", null)), investigation).Outcome);
+        // No hardware check came back at all.
+        Assert.Equal("not reported", DeviceRepairLadder.StepResult(DeviceInvestigationWriterTests.Report(), investigation).Outcome);
+        Assert.Equal((null, null), DeviceRepairLadder.StepResult(DeviceInvestigationWriterTests.Report(), DeviceInvestigation.Open(HostId, "why", 0, null, Now)));
+    }
+
+    [Fact]
+    public void TheLadderIsBackToTheFirstGapLongerThanItsMemory()
+    {
+        var ladder = DeviceRepairLadder.CurrentLadder([Latest(1, Now.AddDays(-200)), Latest(1, Now.AddDays(-40)), Latest(2, Now.AddDays(-30)), Latest(3, Now.AddDays(-1))]);
+
+        Assert.Equal([3, 2, 1], ladder.Select(i => i.Rung));
     }
 
     [Fact]
@@ -227,7 +286,7 @@ public class DeviceRepairLadderTests
 
         var weekOld = Latest(0, Now.AddDays(-8), escalated: "nothing left");
         Assert.Null(DeviceRepairLadder.NextRung(weekOld, [Fatal(Now.AddDays(-9))], Now));
-        Assert.Equal(0, DeviceRepairLadder.ForPlatform(DeviceRepairLadder.NextRung(weekOld, [Fatal(Now.AddHours(-1))], Now)!.Value, true, Settings));
+        Assert.Equal(0, DeviceRepairLadder.ForPlatform(DeviceRepairLadder.NextRung(weekOld, [Fatal(Now.AddHours(-1))], Now)!.Value.Rung, true, Settings));
     }
 
     [Fact]
@@ -243,6 +302,19 @@ public class DeviceRepairLadderTests
         Assert.Equal([LogCollection.SystemRepairAction], DeviceRepairLadder.Actions(2, noUpdates));
         Assert.Equal([LogCollection.RepairInstallAction], DeviceRepairLadder.Actions(3, noUpdates));
         Assert.Equal(0, DeviceRepairLadder.ForPlatform(1, windows: false, Settings));
+    }
+
+    [Fact]
+    public void TheSystemRepairAndTheReinstallEachHaveASwitch()
+    {
+        // Roman's case: with the updates off, steps 2 and 3 used to run anyway.
+        var onlyReinstall = DeviceInvestigationSettings.Create(true, null, null, installDeviceUpdates: false, repairSystemFiles: false);
+        Assert.Empty(DeviceRepairLadder.Actions(2, onlyReinstall));
+        Assert.Equal(3, DeviceRepairLadder.ForPlatform(1, windows: true, onlyReinstall));
+
+        var none = DeviceInvestigationSettings.Create(true, null, null, installDeviceUpdates: false, repairSystemFiles: false, reinstallWindows: false);
+        Assert.Equal(0, DeviceRepairLadder.ForPlatform(1, windows: true, none));
+        Assert.StartsWith("Every automatic repair is switched off", DeviceRepairLadder.EscalationReason(DeviceInvestigationWriterTests.Report(), 0, "Windows", none));
     }
 
     [Fact]
@@ -276,12 +348,21 @@ public class DeviceRepairLadderTests
     public void WithNoStepLeftOrNoRepairsForThePlatformAPersonIsTold()
     {
         var report = DeviceInvestigationWriterTests.Report();
+        IReadOnlyList<DeviceInvestigation> ladder =
+        [
+            Latest(3, Now.AddDays(-2), outcome: "done", detail: "It starts after this check-in."),
+            Latest(2, Now.AddDays(-9), outcome: "deferred", detail: "This computer is running on battery.", attempt: 3),
+            Latest(2, Now.AddDays(-12), outcome: "deferred", detail: "This computer is running on battery.", attempt: 2),
+            Latest(1, Now.AddDays(-20), outcome: "skipped", detail: "Windows Update offers no driver or firmware update for this device."),
+        ];
 
+        // Roman's case: a step that never ran is named as one that could not, never as a repair made.
         Assert.Equal(
-            "It is still crashing after every repair Kintsugi can make: it installed the driver and firmware updates Windows Update offered, "
-            + "repaired Windows' system files (DISM and SFC) and scanned the disk, and reinstalled Windows over itself, keeping apps and files. "
-            + "It needs repair or replacement.",
-            DeviceRepairLadder.EscalationReason(report, 0, "Windows", Settings));
+            "It is still crashing after every repair step Kintsugi has: driver and firmware updates (skipped: Windows Update offers no driver "
+            + "or firmware update for this device.); system repair (could not run: This computer is running on battery.); in-place repair "
+            + "install (done). It needs repair or replacement.",
+            DeviceRepairLadder.EscalationReason(report, 0, "Windows", Settings, ladder));
+        Assert.Contains("system repair (not reached)", DeviceRepairLadder.EscalationReason(report, 0, "Windows", Settings, [ladder[0]]));
         Assert.Contains("no automatic repairs for macOS devices", DeviceRepairLadder.EscalationReason(report, 0, "macOS", Settings));
         Assert.Null(DeviceRepairLadder.EscalationReason(report, 3, "Windows", Settings));
     }
@@ -328,6 +409,7 @@ public class RunDeviceInvestigationsCommandHandlerTests
     private readonly List<DeviceInvestigation> _added = [];
     private readonly List<LogCollection> _requested = [];
     private readonly List<DeviceInvestigation> _unfinished = [];
+    private readonly List<DeviceInvestigation> _history = [];
     private DeviceInvestigationSettings _settings = DeviceInvestigationSettings.Create(true, Webhook, "https://kintsugi.example.com");
 
     public RunDeviceInvestigationsCommandHandlerTests()
@@ -335,6 +417,7 @@ public class RunDeviceInvestigationsCommandHandlerTests
         _investigations.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _settings);
         _investigations.Setup(r => r.AddAsync(It.IsAny<DeviceInvestigation>(), It.IsAny<CancellationToken>())).Callback<DeviceInvestigation, CancellationToken>((i, _) => _added.Add(i));
         _investigations.Setup(r => r.GetUnfinishedAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => _unfinished);
+        _investigations.Setup(r => r.GetForHostSinceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => _history);
         _collections.Setup(r => r.AddAsync(It.IsAny<LogCollection>(), It.IsAny<CancellationToken>())).Callback<LogCollection, CancellationToken>((c, _) => _requested.Add(c));
         _hosts.Setup(h => h.GetByIdAsync(_host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(_host);
         _sender.Setup(s => s.Send(It.IsAny<GetDeviceReportQuery>(), It.IsAny<CancellationToken>())).ReturnsAsync(DeviceInvestigationWriterTests.Report());
@@ -466,11 +549,42 @@ public class RunDeviceInvestigationsCommandHandlerTests
         Assert.Equal((theirs.Id, 0), (investigation.LogCollectionId, investigation.Rung));
     }
 
-    private void Latest(int rung, DateTimeOffset reported, string? escalated = null)
+    private void Latest(int rung, DateTimeOffset reported, string? escalated = null, string? outcome = null, string? detail = null)
     {
         var latest = DeviceInvestigation.Open(_host.Id, "why", 0, null, reported.AddHours(-1), rung);
-        latest.Reported("cause", "report", false, reported, escalated);
+        latest.Reported("cause", "report", false, reported, escalated, outcome, detail);
         _investigations.Setup(r => r.GetLatestForHostAsync(_host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(latest);
+        _history.Add(latest);
+    }
+
+    [Fact]
+    public async Task ASystemRepairDeferredOnBatteryIsAskedForAgain_NotCountedAsTried()
+    {
+        Latest(rung: 2, DateTimeOffset.UtcNow.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
+        Unstable(shutdowns: 3);
+
+        await Run();
+
+        var again = Assert.Single(_added);
+        Assert.Equal((2, 2), (again.Rung, again.Attempt));
+        Assert.Equal([LogCollection.SystemRepairAction], Assert.Single(_requested).ActionList);
+    }
+
+    [Fact]
+    public async Task AUsedUpLaddersAlertSaysWhatEachStepCameTo()
+    {
+        Unstable(0);
+        Latest(rung: 2, DateTimeOffset.UtcNow.AddDays(-9), outcome: "deferred", detail: "This computer is running on battery.");
+        Latest(rung: 3, DateTimeOffset.UtcNow.AddDays(-2), outcome: "done");
+        var investigation = Waiting(Collected(), rung: 0);
+        string? sent = null;
+        _chat.Setup(c => c.PostAsync(Webhook, It.IsAny<string>(), It.IsAny<CancellationToken>())).Callback<string, string, CancellationToken>((_, t, _) => sent = t);
+
+        await Run();
+
+        Assert.True(investigation.Escalated);
+        Assert.Contains("system repair (could not run: This computer is running on battery.)", investigation.EscalatedBecause);
+        Assert.Contains("in-place repair install (done)", sent);
     }
 
     [Fact]

@@ -487,10 +487,22 @@ class _AutoInvestigation extends StatelessWidget {
           if (i.escalatedBecause != null) Text(i.escalatedBecause!),
         ] else if (i.step != null) ...[
           const SizedBox(height: 8),
-          Text('Repair step ${i.rung} of ${i.stepCount}: ${i.step}', style: const TextStyle(fontWeight: FontWeight.w600)),
-          HintText(i.nextStep == null
-              ? 'If it keeps crashing, Kintsugi asks a person to repair or replace it.'
-              : 'If it keeps crashing once this has had time to work, Kintsugi tries ${i.nextStep} next. Nobody is told until it runs out of repairs.'),
+          Text(
+            'Repair step ${i.rung} of ${i.stepCount}: ${i.step}${i.attempt > 1 ? ' (try ${i.attempt} of ${i.maxAttempts})' : ''}',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          if (reported && i.stepDidNotRun) ...[
+            Text(
+              'This step did not run${i.stepDetail == null ? '.' : ': ${i.stepDetail}'}',
+              style: TextStyle(color: palette.amber),
+            ),
+            HintText(i.attempt < i.maxAttempts
+                ? 'It is not counted as tried: if the PC keeps crashing, Kintsugi asks for it again.'
+                : 'That was the last try: if the PC keeps crashing, Kintsugi moves on and the alert says this step could not run.'),
+          ] else
+            HintText(i.nextStep == null
+                ? 'If it keeps crashing, Kintsugi asks a person to repair or replace it.'
+                : 'If it keeps crashing once this has had time to work, Kintsugi tries ${i.nextStep} next. Nobody is told until it runs out of repairs.'),
         ],
         if (cause.isNotEmpty) ...[
           const SizedBox(height: 10),

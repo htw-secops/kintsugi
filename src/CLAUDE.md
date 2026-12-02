@@ -1648,13 +1648,15 @@ HTW-XFQT24513K3's three Intel CrashLog records). So each investigation is now on
 recorded as `DeviceInvestigation.Rung`:
 
 1. **Driver and firmware updates**: whatever Settings turns on (`device-updates`, and `memory-test` if opted in).
-2. **System repair** (`system-repair`): DISM RestoreHealth, `sfc /scannow`, an online scan of the system volume, and a
-   volume the scan found errors on is marked dirty so Windows fixes it at the next restart.
-3. **In-place repair install** (`repair-install`): the agent's existing repair install (`repair_install.rs`, Kintsugi's
-   signed ISO, mains power, `/noreboot`, then the restart prompts), asked for now instead of after broken servicing.
+2. **System repair** (`system-repair`, switch `RepairSystemFiles`): DISM RestoreHealth, `sfc /scannow`, an online scan of
+   the system volume, and a volume the scan found errors on is marked dirty so Windows fixes it at the next restart.
+3. **In-place repair install** (`repair-install`, switch `ReinstallWindows`): the agent's existing repair install
+   (`repair_install.rs`, Kintsugi's signed ISO, mains power, `/noreboot`, then the restart prompts), asked for now instead
+   of after broken servicing.
 4. Nothing left: the investigation asks for no fix (`Rung` 0) and is **escalated**.
 
-Six things decide how it moves, each for a reason:
+Every step has its own switch on Settings > Device Investigation, all on by default (Roman's review of #204: steps 2
+and 3 used to run with no switch even when the updates were off). Seven things decide how it moves, each for a reason:
 
 - **The next step needs crashes after the last step had time to work** (`NextRung`). Health events count only after the
   last step's report plus `Settle`: 3 days for steps 1 and 2 (they finish at the person's next restart, which the
@@ -1668,7 +1670,9 @@ Six things decide how it moves, each for a reason:
   (`FailingPart`: a disk Windows rates Warning or Unhealthy, with uncorrected errors or 90% worn; a decoded memory error
   or a failed memory test; a battery 40% worn that a shutdown happened on) escalates at any step, because no software
   step fixes those. Processor and PCIe errors do not, because a BIOS or driver update fixes them often enough to try
-  first. Otherwise a Windows device escalates only at step 0, with the steps it went through named. The message opens
+  first. Otherwise a Windows device escalates only at step 0, naming what each step came to, read from the ladder's own
+  investigations (`CurrentLadder`, back to the first gap longer than `Memory`): "done", "skipped: …", "failed: …",
+  "could not run: …", "not reached" or "switched off". A step is never named as done unless the device said so. The message opens
   "Needs repair or replacement", gives `EscalatedBecause`, and ends with the warranty (`Host.WarrantyEndsUtc`, "claim it"
   while it lasts), since that decides between a claim and a purchase.
 - **macOS and Linux have no steps, so their devices escalate at once**, which is how every investigation behaved before
@@ -1676,6 +1680,13 @@ Six things decide how it moves, each for a reason:
 - **A step with nothing to ask is passed over, not spent** (`ForPlatform`): with both step-1 switches off, the first
   investigation asks for the system repair. An administrator's Collect logs already waiting is reused only when the step
   has no fix; otherwise the step waits, rather than being recorded as done without its fix.
+- **A step that did not run is not spent either** (Roman's review again: the system repair skipped on battery counted as
+  tried, and the alert said it had been made). `StepResult` reads the agent's answer to this investigation's own request
+  (an older collection's facts never count) into `StepOutcome` and `StepDetail`. `done`, `failed` and `skipped` ran or
+  never can (a server, nothing offered); `deferred` (the agent's word for a passing reason: on battery, power unknown, the
+  checks timing out) and "not reported" (no answer, or an agent older than 0.64.0) did not. A step that did not run is
+  asked again with no settle time, up to `MaxAttempts` (3) tries (`DeviceInvestigation.Attempt`), and only then does the
+  ladder move on, the alert saying that step could not run. A repair install already under way answers `done`.
 - **An escalated device still crashing is looked at again weekly** (`EscalationRepeat`) and escalated again, a reminder
   while it stays broken. A ladder older than 60 days (`Memory`) starts again at step 1: a device that stayed well for two
   months and crashes again is a new problem. The migration (`AddRepairLadder`) set every earlier investigation to step 1,
@@ -1684,9 +1695,11 @@ Six things decide how it moves, each for a reason:
   the agent uploads only after the fixes ran, and the system repair alone may take 75 minutes. Without it the pass read
   the log as failed and wrote a report with none of the outcomes.
 
-The device report shows the step and the next one, or the escalation (`DeviceInvestigationDto.Step`, `NextStep`,
-`Escalated`, `EscalatedBecause`). Not built: a BIOS the maker publishes before Windows Update offers it is still named,
-never installed; the step-2 and step-3 fixes have no switch of their own (turning investigation off stops them).
+The device report shows the step, the try and whether it ran, then the next step or the escalation
+(`DeviceInvestigationDto.Step`, `NextStep`, `Attempt`, `StepOutcome`, `StepDetail`, `Escalated`, `EscalatedBecause`).
+`AddRepairLadderSwitchesAndRetries` set both new switches on for a saved settings row and every earlier investigation to
+its first try. Not built here: a BIOS the maker publishes before Windows Update offers it (the maker BIOS mirror is its
+own piece, `feat/maker-bios-mirror`).
 
 ## Host inventory: department, location, model and the assigned person
 

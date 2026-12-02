@@ -268,6 +268,8 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
   }) async =>
       deviceInvestigationSettingsFromJson(
         await _api.putJson(_path, body: {
@@ -277,6 +279,8 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
           'clearSlackWebhook': clearSlackWebhook,
           'scheduleMemoryTest': scheduleMemoryTest,
           'installDeviceUpdates': installDeviceUpdates,
+          'repairSystemFiles': repairSystemFiles,
+          'reinstallWindows': reinstallWindows,
         }) as Map<String, dynamic>,
       );
 
