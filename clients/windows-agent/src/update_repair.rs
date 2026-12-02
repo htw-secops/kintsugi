@@ -20,7 +20,7 @@
 //! The ladder itself (`run_ladder`) is pure over the [`Steps`] it is given, so every case is tested without a machine.
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -533,7 +533,7 @@ fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool>
             .send()?
             .error_for_status()?,
     )?;
-    let files = parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?;
+    let files = in_install_order(parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?);
 
     // All are downloaded and checked before the first is installed: a bad second file must not leave a half-installed pair.
     let downloads = http_client(DOWNLOAD_STALL)?;
@@ -549,9 +549,34 @@ fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool>
         paths.push(path);
     }
 
+    install_all(&paths, install_msu)
+}
+
+/// The catalog hands the two files of a 24H2-and-later update back in no stable order (the same update id came back
+/// checkpoint first, then second, on consecutive requests). A checkpoint update has the lower KB number and must go in
+/// first, which is Microsoft's own order. The sort is stable, and a file with no KB in its name keeps its place after those with one.
+pub(crate) fn in_install_order(mut files: Vec<CatalogFile>) -> Vec<CatalogFile> {
+    files.sort_by_key(|file| kb_number(&file.url).unwrap_or(u64::MAX));
+    files
+}
+
+/// The number in the `kb5043080` of a package's file name.
+fn kb_number(url: &str) -> Option<u64> {
+    let name = url.rsplit('/').next()?.to_ascii_lowercase();
+    let digits = &name[name.find("kb")? + 2..];
+    digits.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Installs each package in turn; true when any asked for a restart. A later failure keeps an earlier restart: wusa has
+/// already installed that package, and `os_update::failure_needs_restart` looks for the marker in the failure.
+fn install_all(paths: &[PathBuf], mut install: impl FnMut(&Path) -> Result<bool>) -> Result<bool> {
     let mut restart = false;
-    for path in &paths {
-        restart |= install_msu(path)?;
+    for path in paths {
+        match install(path) {
+            Ok(wants_restart) => restart |= wants_restart,
+            Err(err) if restart => return Err(err.context(format!("an earlier package installed ({})", os_update::REBOOT_REQUIRED_MARKER))),
+            Err(err) => return Err(err),
+        }
     }
     Ok(restart)
 }
@@ -668,7 +693,8 @@ pub(crate) fn signature_is_microsofts(output: &str) -> bool {
 }
 
 /// Installs one package with `wusa`. 0 is done, 3010 is done and wants a restart, 2359302 (0x240006) is "already
-/// installed", which is what this ladder wants as well.
+/// installed", which is what this ladder wants as well, and so is 0x80240017 ("not applicable"): a checkpoint update
+/// that the installed cumulative update has already superseded answers that, on nearly every PC this ladder runs on.
 fn install_msu(path: &Path) -> Result<bool> {
     let script = format!(
         "{}$p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\wusa.exe') -ArgumentList '\"{}\"', '/quiet', '/norestart' -Wait -PassThru -WindowStyle Hidden\nWrite-Output (\"wusa exit code \" + $p.ExitCode)\nexit $p.ExitCode\n",
@@ -678,12 +704,20 @@ fn install_msu(path: &Path) -> Result<bool> {
     let output = os_update::run_powershell_within(&script, MSU_INSTALL_BUDGET)?;
     let code = output.status.code().unwrap_or(-1);
     logging::info(&format!("wusa installed {} (exit {code})", path.display()));
+    msu_result(code)
+}
+
+/// What a `wusa` exit code means: whether a restart is wanted, or why it failed.
+fn msu_result(code: i32) -> Result<bool> {
     match code {
-        0 | 2_359_302 => Ok(false),
+        0 | 2_359_302 | WUSA_NOT_APPLICABLE => Ok(false),
         3010 => Ok(true),
         other => anyhow::bail!("wusa exited with {other} (0x{:08X})", other as u32),
     }
 }
+
+/// 0x80240017, `WU_E_NOT_APPLICABLE`, as the exit code `wusa` gives (a signed 32-bit number).
+const WUSA_NOT_APPLICABLE: i32 = 0x8024_0017_u32 as i32;
 
 #[cfg(test)]
 mod tests {
@@ -1173,6 +1207,63 @@ mod tests {
 
         let mut steps = Scripted::new(vec![false, false, false], true, Some(false));
         let err = ladder(&mut steps).unwrap_err();
+        assert!(!os_update::failure_needs_restart(&err), "no restart was asked for, none is claimed");
+    }
+
+    fn file(name: &str) -> CatalogFile {
+        CatalogFile { url: format!("https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/{name}"), sha256: "x".into() }
+    }
+
+    const CHECKPOINT: &str = "windows11.0-kb5043080-x64_a1.msu";
+    const MAIN: &str = "windows11.0-kb5132061-x64_b2.msu";
+
+    #[test]
+    fn the_checkpoint_goes_first_whichever_order_the_catalog_answers_in() {
+        for names in [[CHECKPOINT, MAIN], [MAIN, CHECKPOINT]] {
+            let ordered = in_install_order(names.iter().map(|n| file(n)).collect());
+            assert_eq!(ordered, vec![file(CHECKPOINT), file(MAIN)], "from {names:?}");
+        }
+        assert_eq!(in_install_order(vec![file("odd.msu"), file(MAIN)]), vec![file(MAIN), file("odd.msu")], "no KB in the name goes last");
+    }
+
+    #[test]
+    fn wusa_not_applicable_is_success_for_that_file_and_other_codes_still_fail() {
+        assert_eq!(WUSA_NOT_APPLICABLE as u32, 2_149_842_967);
+        for ok in [0, 2_359_302, WUSA_NOT_APPLICABLE] {
+            assert!(!msu_result(ok).unwrap(), "{ok}");
+        }
+        assert!(msu_result(3010).unwrap());
+        assert!(msu_result(0x8024_0016_u32 as i32).is_err());
+        assert!(msu_result(1).is_err());
+    }
+
+    /// The HP: the checkpoint is not applicable, the main package installs, in either order the files came.
+    #[test]
+    fn a_checkpoint_that_is_not_applicable_does_not_stop_the_main_package() {
+        for code_of in [|name: &str| if name.contains("5043080") { WUSA_NOT_APPLICABLE } else { 3010 }] {
+            for names in [[CHECKPOINT, MAIN], [MAIN, CHECKPOINT]] {
+                let paths: Vec<PathBuf> = in_install_order(names.iter().map(|n| file(n)).collect())
+                    .iter()
+                    .map(|f| PathBuf::from(f.url.rsplit('/').next().unwrap()))
+                    .collect();
+                let mut seen = Vec::new();
+                let restart = install_all(&paths, |p| {
+                    seen.push(p.display().to_string());
+                    msu_result(code_of(&p.display().to_string()))
+                })
+                .unwrap();
+                assert!(restart, "the main package's 3010 is kept");
+                assert_eq!(seen, [CHECKPOINT, MAIN], "checkpoint first, then the main package");
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_from_the_first_package_survives_the_second_failing() {
+        let paths = [PathBuf::from("a.msu"), PathBuf::from("b.msu")];
+        let err = install_all(&paths, |p| if p.ends_with("a.msu") { Ok(true) } else { anyhow::bail!("wusa exited with 1") }).unwrap_err();
+        assert!(os_update::failure_needs_restart(&err), "{err:#}");
+        let err = install_all(&paths, |p| if p.ends_with("a.msu") { Ok(false) } else { anyhow::bail!("wusa exited with 1") }).unwrap_err();
         assert!(!os_update::failure_needs_restart(&err), "no restart was asked for, none is claimed");
     }
 
