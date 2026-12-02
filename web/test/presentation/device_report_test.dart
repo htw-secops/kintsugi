@@ -799,6 +799,28 @@ void main() {
         expect(find.text('Needs repair or replacement'), findsNothing);
       });
 
+      testWidgets('a step that did not run says so, and that it is asked again rather than counted', (tester) async {
+        repo.json = {
+          ...repo.json,
+          'autoInvestigation': _investigation(ladder: {
+            'rung': 2,
+            'step': 'System repair',
+            'nextStep': 'In-place repair install',
+            'stepCount': 3,
+            'attempt': 2,
+            'maxAttempts': 3,
+            'stepOutcome': 'deferred',
+            'stepDetail': 'This computer is running on battery.',
+          }),
+        };
+        await pump(tester);
+
+        expect(find.text('Repair step 2 of 3: System repair (try 2 of 3)'), findsOneWidget);
+        expect(find.text('This step did not run: This computer is running on battery.'), findsOneWidget);
+        expect(find.textContaining('Kintsugi asks for it again'), findsOneWidget);
+        expect(find.textContaining('tries In-place repair install next'), findsNothing);
+      });
+
       testWidgets('an escalated one says a person is needed and why', (tester) async {
         repo.json = {
           ...repo.json,

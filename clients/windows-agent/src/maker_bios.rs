@@ -22,6 +22,11 @@
 //! policy and prompts take it from there. Kintsugi never restarts the PC for it. A flasher that refuses resumes
 //! BitLocker at once, and its exit code is put into words (128 is a BIOS setup password, which Kintsugi does not hold).
 //!
+//! **Which word it answers** follows the ladder's rule (`DeviceRepairLadder.StepResult`): `deferred` for a reason that
+//! passes (Kintsugi or the download unreachable, a repair install under way), so the server asks again; `skipped` for
+//! what asking again would not change (nothing offered for this model, already that version, tried before); `failed`
+//! when HP's flasher or a check refused the package; `done` when it is staged, or already staged and waiting.
+//!
 //! **After the restart** (`tick`, after each check-in) the BIOS version says whether the flash took, and BitLocker is
 //! resumed if this agent suspended it and it is still off. A package that did not take is never tried again.
 
@@ -160,10 +165,10 @@ pub fn install(config: &Config, identity: &AgentIdentity, board: &str, installed
     tick();
     let mut state = State::load();
     if state.staged.as_ref().is_some_and(|s| boot_epoch() <= s.staged_at) {
-        return ("skipped", "A BIOS update is already staged and waiting for a restart.".into());
+        return ("done", "A BIOS update is already staged and waiting for a restart.".into());
     }
     if crate::repair_install::busy() || crate::repair_install::awaiting_restart() {
-        return ("skipped", "An in-place repair install of Windows is under way; the BIOS waits for it.".into());
+        return ("deferred", "An in-place repair install of Windows is under way; the BIOS waits for it.".into());
     }
     let folder = config::maker_bios_dir();
     let result = stage(config, identity, board, installed_bios, &state.tried, &folder);
@@ -203,12 +208,14 @@ fn refuse(outcome: &'static str, detail: impl Into<String>) -> Refusal {
 
 fn stage(config: &Config, identity: &AgentIdentity, board: &str, installed_bios: &str, tried: &[String], folder: &Path) -> std::result::Result<Flashed, Refusal> {
     let failed = |err: anyhow::Error| refuse("failed", format!("{err:#}"));
+    // Kintsugi or the network not answering passes: the step is asked for again rather than counted as tried.
+    let deferred = |err: anyhow::Error| refuse("deferred", format!("{err:#}"));
     let client = crate::identity::build_client(Duration::from_secs(30), Some(identity)).map_err(failed)?;
-    let response = client.get(config.maker_bios_url()).send().context("could not ask Kintsugi for BIOS packages").map_err(failed)?;
+    let response = client.get(config.maker_bios_url()).send().context("could not ask Kintsugi for BIOS packages").map_err(deferred)?;
     if !response.status().is_success() {
-        return Err(refuse("failed", format!("Kintsugi refused the BIOS package request (HTTP {}).", response.status())));
+        return Err(refuse("deferred", format!("Kintsugi refused the BIOS package request (HTTP {}).", response.status())));
     }
-    let offer: Offer = response.json().context("could not read Kintsugi's BIOS packages").map_err(failed)?;
+    let offer: Offer = response.json().context("could not read Kintsugi's BIOS packages").map_err(deferred)?;
     let Some(package) = choose(&offer.packages, board).cloned() else {
         return Err(refuse("skipped", format!("Kintsugi offers no BIOS package for this model (board {board}).")));
     };
@@ -229,9 +236,9 @@ fn stage(config: &Config, identity: &AgentIdentity, board: &str, installed_bios:
     let _ = fs::remove_dir_all(folder);
     fs::create_dir_all(folder).with_context(|| format!("could not create {}", folder.display())).map_err(failed)?;
     let file = folder.join(&package.file_name);
-    download(&config.maker_bios_file_url(&package.file_name), identity, &file, package.size_bytes).map_err(failed)?;
+    download(&config.maker_bios_file_url(&package.file_name), identity, &file, package.size_bytes).map_err(deferred)?;
     if sha256_of(&file).map_err(failed)? != package.sha256 {
-        return Err(refuse("failed", "The downloaded BIOS package does not match the SHA-256 Kintsugi signed."));
+        return Err(refuse("deferred", "The downloaded BIOS package does not match the SHA-256 Kintsugi signed; it is downloaded again."));
     }
 
     let output = match crate::os_update::run_powershell_within(&flash_script(&file, &folder.join("unpacked")).map_err(failed)?, FLASH_BUDGET) {

@@ -82,6 +82,14 @@ public class SignUpgradePathScriptCommandHandler : IRequestHandler<SignUpgradePa
                 "Reopen the row and review the current script.");
         }
 
+        // A script cut off mid-statement is not signed either. The hash above proves the reviewer saw these
+        // bytes, not that they are whole, and five truncated AI drafts were signed on 2026-12-01 because
+        // nothing else looked. See ScriptSyntaxCheck.
+        if (await ScriptSyntaxCheck.FindProblemAsync(existing.Script, ScriptLanguages.For(existing.Platform), cancellationToken) is { } incomplete)
+        {
+            throw new DomainException(incomplete);
+        }
+
         // A script that downloads something, runs it and never checks it is not signed here: once signed
         // it runs as root or SYSTEM on every host. Applied only where this server's human signs, to the
         // text just confirmed above; rows that are already signed are not re-checked, and adopting a

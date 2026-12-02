@@ -749,7 +749,7 @@ fn report_inventory(client: &reqwest::blocking::Client, config: &Config, serial_
 }
 
 impl RequestHandler for Agent {
-    fn plan(&mut self) -> Result<Plan> {
+    fn plan(&mut self, restarting_updates_only: bool) -> Result<Plan> {
         self.ensure_identity();
 
         // A software title's actionable install or uninstall is included — not a self-service one,
@@ -767,7 +767,9 @@ impl RequestHandler for Agent {
             })
             .collect();
 
-        let os_update_available = os_update::check().map(|status| status.available).unwrap_or_else(|err| {
+        // A scheduled cycle asks only about an update that may restart; see `queue::PLAN_RESTARTING_UPDATES_ONLY`.
+        let pending = |status: os_update::OsUpdateStatus| if restarting_updates_only { status.may_restart() } else { status.available };
+        let os_update_available = os_update::check().map(pending).unwrap_or_else(|err| {
             logging::warn(&format!("could not check for Windows updates: {err:#}"));
             false
         });

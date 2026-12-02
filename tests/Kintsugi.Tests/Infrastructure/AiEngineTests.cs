@@ -138,6 +138,42 @@ public class AiEngineAdapterTests
         Assert.Contains("thinking", ex.Message);
     }
 
+    // Each protocol's own word for "stopped at the ceiling", over the tail of a script cut off that way
+    // (htw-secops/kintsugi-approvals #49). Only Anthropic's was read, so on any other route the half script
+    // came back as the answer.
+    public static TheoryData<AiWireProtocol, string?, string> LengthStops => new()
+    {
+        {
+            AiWireProtocol.OpenAiChatCompletions, null,
+            """{"choices":[{"message":{"role":"assistant","content":"function Close-FirefoxProcess {\n    Write-O"},"finish_reason":"length"}]}"""
+        },
+        {
+            AiWireProtocol.OpenAiResponses, null,
+            """{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"function Close-FirefoxProcess {\n    Write-O"}]}]}"""
+        },
+        {
+            AiWireProtocol.Ollama, "http://ollama.local:11434",
+            """{"message":{"role":"assistant","content":"function Close-FirefoxProcess {\n    Write-O"},"done":true,"done_reason":"length"}"""
+        },
+        {
+            AiWireProtocol.Google, null,
+            """{"candidates":[{"content":{"role":"model","parts":[{"text":"function Close-FirefoxProcess {\n    Write-O"}]},"finishReason":"MAX_TOKENS"}]}"""
+        },
+    };
+
+    [Theory]
+    [MemberData(nameof(LengthStops))]
+    public async Task AReplyStoppedAtTheOutputLimit_IsRefused_OnEveryProtocol(AiWireProtocol protocol, string? baseUrl, string reply)
+    {
+        var handler = new RoutingHandler().On(_ => true, (_, _) =>
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply, Encoding.UTF8, "application/json") });
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => TestAiEngine.Over(handler).CompleteAsync(
+            new AiRoute(Connection(protocol, baseUrl), "model"), "write the script", 16384, CancellationToken.None));
+
+        Assert.Contains("output limit", ex.Message);
+    }
+
     [Fact]
     public async Task Anthropic_OnVertex_MovesTheModelIntoTheUrlAndTheVersionIntoTheBody()
     {

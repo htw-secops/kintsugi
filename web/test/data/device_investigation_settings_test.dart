@@ -48,7 +48,7 @@ void main() {
       clearSlackWebhook: false,
       scheduleMemoryTest: false,
       installDeviceUpdates: true,
-      installMakerBios: false,
+      reinstallWindows: false,
     );
     await repo.sendTestAlert();
 
@@ -66,6 +66,8 @@ void main() {
       'clearSlackWebhook': false,
       'scheduleMemoryTest': false,
       'installDeviceUpdates': true,
+      'repairSystemFiles': true,
+      'reinstallWindows': false,
       'installMakerBios': false,
     });
   });

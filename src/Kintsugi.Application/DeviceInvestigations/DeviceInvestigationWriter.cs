@@ -161,6 +161,10 @@ public static class DeviceInvestigationWriter
                 ("memory-test", "done") => "Scheduled Windows Memory Diagnostic for the next restart, and told the person.",
                 ("memory-test", "skipped") => $"Did not schedule a memory test{detail}.",
                 ("memory-test", _) => $"Could not schedule the memory test{detail}.",
+                ("device-updates", "deferred") => $"Held the device updates back for now{detail}; Kintsugi asks again if it keeps crashing.",
+                ("system-repair", "deferred") => $"Held the system repair back for now{detail}; Kintsugi asks again if it keeps crashing.",
+                ("maker-bios", "deferred") => $"Held the maker's BIOS back for now{detail}; Kintsugi asks again if it keeps crashing.",
+                (_, "deferred") => $"Held {action.Action} back for now{detail}; Kintsugi asks again if it keeps crashing.",
                 ("device-updates", "done") => $"Installed the device updates Windows Update offered{detail}; they take effect at the next restart.",
                 ("device-updates", "skipped") => $"Installed no device updates{detail}.",
                 ("device-updates", _) => $"Could not install the device updates{detail}.",
@@ -184,8 +188,8 @@ public static class DeviceInvestigationWriter
             {
                 LogCollection.MemoryTestAction => "A memory test was asked for, but the agent did not report doing it (it may be older than 0.41.0).",
                 LogCollection.DeviceUpdatesAction => "Device updates were asked for, but the agent did not report installing them (it may be older than 0.41.0).",
-                LogCollection.MakerBiosAction => "The maker's BIOS was asked for, but the agent did not report installing it (it may be older than 0.61.0).",
-                _ => $"The {asked} step was asked for, but the agent did not report doing it (it may be older than 0.60.0).",
+                LogCollection.MakerBiosAction => "The maker's BIOS was asked for, but the agent did not report installing it (it may be older than 0.65.0).",
+                _ => $"The {asked} step was asked for, but the agent did not report doing it (it may be older than 0.64.0).",
             });
         }
 

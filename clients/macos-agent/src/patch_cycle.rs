@@ -128,7 +128,16 @@ impl PendingWork {
 /// Includes a software title's actionable install and uninstall rows — not the self-service ones,
 /// which only the person at the keyboard asks for — so a forced run can find them; the two
 /// scheduled entry points drop them again with `without_actions`.
-fn plan(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, identity: &AgentIdentity) -> anyhow::Result<PendingWork> {
+///
+/// `restarting_updates_only` is the scheduled cycle's: the macOS update counts as pending only when one may
+/// restart (`os_update::OsUpdateStatus::may_restart`). As the Windows agent's `queue::PLAN_RESTARTING_UPDATES_ONLY`.
+fn plan(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    serial_number: &str,
+    identity: &AgentIdentity,
+    restarting_updates_only: bool,
+) -> anyhow::Result<PendingWork> {
     let apps = plan_applications(client, config, serial_number, identity)?;
 
     let os_update = os_update::check().unwrap_or_else(|err| {
@@ -138,7 +147,7 @@ fn plan(client: &reqwest::blocking::Client, config: &Config, serial_number: &str
 
     Ok(PendingWork {
         apps,
-        os_update_available: os_update.available,
+        os_update_available: if restarting_updates_only { os_update.may_restart } else { os_update.available },
         os_update_version: os_update.latest_version,
         os_update_labels: os_update.labels,
     })
@@ -185,7 +194,9 @@ pub fn run(
     identity: &AgentIdentity,
     report: &StatusReporter,
 ) {
-    let work = match plan(client, config, serial_number, identity) {
+    // Only a macOS update that may restart is asked about. One that never restarts is the daemon's to
+    // install without asking (Safari, while shut), or rides along with the next update that does restart.
+    let work = match plan(client, config, serial_number, identity, true) {
         Ok(work) => work,
         Err(err) => {
             // Deliberately no dialog and no state change here: the server being briefly
@@ -204,10 +215,18 @@ pub fn run(
     // period, and an application that failed while shut would be patched, and reported failed,
     // each time: the repetition `SilentAttempts` exists to stop. What closes later is the silent
     // pass's; what is shut here goes to the prompt, as every row did before.
-    let work = if state.has_been_delayed() { work } else { patch_shut_applications(client, config, serial_number, work, identity, report, &mut |_| {}) };
+    let first_ask = !state.has_been_delayed();
+    let work = if first_ask { patch_shut_applications(client, config, serial_number, work, identity, report, &mut |_| {}) } else { work };
 
-    if work.is_empty() {
-        logging::info("nothing left to patch that needs asking about at this check");
+    // An open application is left to the silent pass, which patches it the hour it is shut, until one has
+    // waited `schedule::OPEN_APP_GRACE_SECS`. Once anything is worth a question, it names every open one.
+    let waited_out = first_ask && state.open_apps_waited_out(&work.app_names(), schedule::now_epoch());
+    if work.is_empty() || !(waited_out || work.os_update_available || !first_ask) {
+        if work.is_empty() {
+            logging::info("nothing left to patch that needs asking about at this check");
+        } else {
+            logging::info(&format!("not asking yet: {} open, and the silent pass patches each once it is shut", work.app_names().join(", ")));
+        }
         state.register_completed(policy);
         report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
         return;
@@ -378,7 +397,7 @@ pub fn run_now(
 ) {
     logging::info("Patch Now triggered manually from the menu bar");
 
-    let work = match plan(client, config, serial_number, identity) {
+    let work = match plan(client, config, serial_number, identity, false) {
         Ok(work) => work,
         Err(err) => {
             logging::warn(&format!("could not check for pending patches: {err:#}"));
@@ -395,8 +414,12 @@ pub fn run_now(
         return;
     }
 
-    // The click came from the menu bar, so somebody is unambiguously at this Mac.
-    execute(client, config, serial_number, policy, state, work, identity, report, Duration::ZERO, true, true, false);
+    // The click came from the menu bar, so somebody is unambiguously at this Mac. The one cycle that says
+    // how it went: somebody clicked for it and is waiting to hear.
+    let (succeeded, failed) =
+        execute(client, config, serial_number, policy, state, work, identity, report, Duration::ZERO, true, true, false);
+    let (title, body) = summary(succeeded, failed);
+    dialogs::notify(&title, &body);
 }
 
 /// An administrator's "patch this now", collected from the server by the scheduler loop — see
@@ -433,7 +456,7 @@ pub fn run_forced(
 ) {
     logging::info(&format!("running a forced patch cycle for: {}", application_names.join(", ")));
 
-    let work = match plan(client, config, serial_number, identity) {
+    let work = match plan(client, config, serial_number, identity, false) {
         Ok(work) => work,
         Err(err) => {
             // Nothing is lost by giving up quietly here *except* the instruction itself: the server
@@ -495,7 +518,7 @@ fn execute(
     // A forced run that is only software titles: no notifications and no progress window — see
     // `run_forced`. The warning is already zero for one.
     silent: bool,
-) {
+) -> (usize, usize) {
     if !warning.is_zero() {
         let minutes = (warning.as_secs() + 59) / 60;
         let title = format!("Updates start in {minutes} minute{}", if minutes == 1 { "" } else { "s" });
@@ -514,19 +537,18 @@ fn execute(
 
     let (succeeded, failed) = run_patches(client, config, serial_number, work, identity, report, user_present, state.retries_mut(), silent);
 
-    if !silent {
-        let (title, body) = summary(succeeded, failed);
-        dialogs::notify(&title, &body);
-    }
+    // No summary notification here: a failure is already reported to the server, where IT sees it,
+    // and "updates installed" tells nobody anything they need. Only `run_now` posts one.
     logging::info(&format!("patch cycle finished: {succeeded} succeeded, {failed} failed"));
 
     if reschedule {
         state.register_completed(policy);
     }
     report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
+    (succeeded, failed)
 }
 
-/// The notification at the end of a cycle. A failure does not say "check the logs", which is
+/// The notification at the end of a "Patch Now". A failure does not say "check the logs", which is
 /// advice for an administrator shown to somebody who cannot act on it. As the Windows agent's.
 fn summary(succeeded: usize, failed: usize) -> (String, String) {
     let updates = |count: usize| format!("{count} update{}", if count == 1 { "" } else { "s" });

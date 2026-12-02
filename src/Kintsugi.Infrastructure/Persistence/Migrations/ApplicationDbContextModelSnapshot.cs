@@ -879,6 +879,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("AlertedUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("Attempt")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -914,6 +917,14 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<int>("Rung")
                         .HasColumnType("integer");
+
+                    b.Property<string>("StepDetail")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("StepOutcome")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -955,6 +966,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<bool>("InstallMakerBios")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ReinstallWindows")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("RepairSystemFiles")
                         .HasColumnType("boolean");
 
                     b.Property<bool>("ScheduleMemoryTest")

@@ -352,7 +352,9 @@ class UpdateDeviceInvestigationSettings {
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
-    required bool installMakerBios,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
+    bool installMakerBios = false,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -361,6 +363,8 @@ class UpdateDeviceInvestigationSettings {
         clearSlackWebhook: clearSlackWebhook,
         scheduleMemoryTest: scheduleMemoryTest,
         installDeviceUpdates: installDeviceUpdates,
+        repairSystemFiles: repairSystemFiles,
+        reinstallWindows: reinstallWindows,
         installMakerBios: installMakerBios,
       );
 }

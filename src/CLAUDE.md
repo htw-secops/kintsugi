@@ -39,6 +39,19 @@ function calls and cannot tell a check runs before the install. Two limits to kn
 for the Script path only), and a repair that goes wrong keeps the original valid script with the finding in its
 notes rather than discarding it. `ScriptDownloadCheckReviewTests` holds the scripts that once slipped through.
 
+**A script that stops mid-statement cannot be signed, saved, adopted or blessed.** `ScriptSyntaxCheck` runs at
+each of those and on every AI draft (in `ValidateScriptAsync`, so the repair pass is told). For PowerShell it is an
+in-process scan for unclosed braces, brackets, parentheses, strings, here-strings and comments and a last statement
+ending on `|`, `,`, `=`, `&` or a backtick; for bash it is `bash -n`, failing closed when bash is missing. Five
+AI-drafted Windows scripts were signed on 2026-12-01 ending at `if ($null -eq $prop) {`, `Write-O` and the like
+(kintsugi-approvals #41, #47, #49, #51, #52). The drafts dated from 18 and 25 Nov, before the engine refused a reply
+stopped at its output limit and before PSScriptAnalyzer's run asked for `ParseError` (both 25 Nov), so they were
+stored as "passed validation", and signing checked only that the bytes were the ones shown. The analyzers still
+fail open when they cannot run; this check is the one that does not. Every adapter now reports its protocol's
+length stop as `HitOutputLimit` (Anthropic `max_tokens`, OpenAI `length` and `incomplete`/`max_output_tokens`,
+Gemini `MAX_TOKENS`, Ollama `length`), and the Claude Agent SDK's `stop_reason` and Goose's ACP `stopReason` are
+read the same way. `ScriptSyntaxCheckTests` runs the check over every server-written script and everything under
+`approved-scripts/`, because a false positive here blocks signing.
 
 Every anonymous route is now closed. `AiSettingsController`, `DeploymentsController` and
 `PatchesController` carry the attribute **on the class**, because nothing on them is an agent route
@@ -1678,20 +1691,23 @@ HTW-XFQT24513K3's three Intel CrashLog records). So each investigation is now on
 recorded as `DeviceInvestigation.Rung`:
 
 1. **Driver and firmware updates**: whatever Settings turns on (`device-updates`, and `memory-test` if opted in).
-2. **Maker BIOS update** (`maker-bios`): an HP's newest BIOS from Kintsugi's signed copy of HP's package, when the last
-   hardware check found the BIOS behind and Windows Update has not offered it. Only with its switch on and a package
-   ready (see "Maker BIOS updates"); otherwise passed over.
-3. **System repair** (`system-repair`): DISM RestoreHealth, `sfc /scannow`, an online scan of the system volume, and a
-   volume the scan found errors on is marked dirty so Windows fixes it at the next restart.
-4. **In-place repair install** (`repair-install`): the agent's existing repair install (`repair_install.rs`, Kintsugi's
-   signed ISO, mains power, `/noreboot`, then the restart prompts), asked for now instead of after broken servicing.
+2. **Maker BIOS update** (`maker-bios`, switch `InstallMakerBios`, off by default): an HP's newest BIOS from Kintsugi's
+   signed copy of HP's package, when the last hardware check found the BIOS behind and Windows Update has not offered
+   it. Passed over when no package is ready for the device (see "Maker BIOS updates").
+3. **System repair** (`system-repair`, switch `RepairSystemFiles`): DISM RestoreHealth, `sfc /scannow`, an online scan of
+   the system volume, and a volume the scan found errors on is marked dirty so Windows fixes it at the next restart.
+4. **In-place repair install** (`repair-install`, switch `ReinstallWindows`): the agent's existing repair install
+   (`repair_install.rs`, Kintsugi's signed ISO, mains power, `/noreboot`, then the restart prompts), asked for now instead
+   of after broken servicing.
 5. Nothing left: the investigation asks for no fix (`Rung` 0) and is **escalated**.
 
 The maker BIOS step went in as step 2 after the ladder had shipped, so `AddMakerBiosStep` moved every stored step 2
-and 3 up by one: a device carries on from where it was. Its "tried" text in an escalation names the BIOS only where
-the report now finds it the maker's newest, so a BIOS still behind is never claimed.
+and 3 up by one: a device carries on from where it was. Its switch says whether the step is on (`Actions`); whether a
+package is ready for this device is the investigation pass's question (`MakerBiosReadyAsync`), and a step with none is
+passed over by `ForPlatform` rather than spent, so the alert names it "not reached" rather than "switched off".
 
-Six things decide how it moves, each for a reason:
+Every step has its own switch on Settings > Device Investigation, all on by default (Roman's review of #204: steps 2
+and 3 used to run with no switch even when the updates were off). Seven things decide how it moves, each for a reason:
 
 - **The next step needs crashes after the last step had time to work** (`NextRung`). Health events count only after the
   last step's report plus `Settle`: 3 days for steps 1 to 3 (they finish at the person's next restart, which the
@@ -1705,7 +1721,9 @@ Six things decide how it moves, each for a reason:
   (`FailingPart`: a disk Windows rates Warning or Unhealthy, with uncorrected errors or 90% worn; a decoded memory error
   or a failed memory test; a battery 40% worn that a shutdown happened on) escalates at any step, because no software
   step fixes those. Processor and PCIe errors do not, because a BIOS or driver update fixes them often enough to try
-  first. Otherwise a Windows device escalates only at step 0, with the steps it went through named. The message opens
+  first. Otherwise a Windows device escalates only at step 0, naming what each step came to, read from the ladder's own
+  investigations (`CurrentLadder`, back to the first gap longer than `Memory`): "done", "skipped: …", "failed: …",
+  "could not run: …", "not reached" or "switched off". A step is never named as done unless the device said so. The message opens
   "Needs repair or replacement", gives `EscalatedBecause`, and ends with the warranty (`Host.WarrantyEndsUtc`, "claim it"
   while it lasts), since that decides between a claim and a purchase.
 - **macOS and Linux have no steps, so their devices escalate at once**, which is how every investigation behaved before
@@ -1713,6 +1731,13 @@ Six things decide how it moves, each for a reason:
 - **A step with nothing to ask is passed over, not spent** (`ForPlatform`): with both step-1 switches off, the first
   investigation asks for the system repair. An administrator's Collect logs already waiting is reused only when the step
   has no fix; otherwise the step waits, rather than being recorded as done without its fix.
+- **A step that did not run is not spent either** (Roman's review again: the system repair skipped on battery counted as
+  tried, and the alert said it had been made). `StepResult` reads the agent's answer to this investigation's own request
+  (an older collection's facts never count) into `StepOutcome` and `StepDetail`. `done`, `failed` and `skipped` ran or
+  never can (a server, nothing offered); `deferred` (the agent's word for a passing reason: on battery, power unknown, the
+  checks timing out) and "not reported" (no answer, or an agent older than 0.64.0) did not. A step that did not run is
+  asked again with no settle time, up to `MaxAttempts` (3) tries (`DeviceInvestigation.Attempt`), and only then does the
+  ladder move on, the alert saying that step could not run. A repair install already under way answers `done`.
 - **An escalated device still crashing is looked at again weekly** (`EscalationRepeat`) and escalated again, a reminder
   while it stays broken. A ladder older than 60 days (`Memory`) starts again at step 1: a device that stayed well for two
   months and crashes again is a new problem. The migration (`AddRepairLadder`) set every earlier investigation to step 1,
@@ -1721,9 +1746,10 @@ Six things decide how it moves, each for a reason:
   the agent uploads only after the fixes ran, and the system repair alone may take 75 minutes. Without it the pass read
   the log as failed and wrote a report with none of the outcomes.
 
-The device report shows the step and the next one, or the escalation (`DeviceInvestigationDto.Step`, `NextStep`,
-`Escalated`, `EscalatedBecause`). Not built: a newer BIOS from Dell or Lenovo is still named, never installed (HP's is
-step 2); the system repair and the repair install have no switch of their own (turning investigation off stops them).
+The device report shows the step, the try and whether it ran, then the next step or the escalation
+(`DeviceInvestigationDto.Step`, `NextStep`, `Attempt`, `StepOutcome`, `StepDetail`, `Escalated`, `EscalatedBecause`).
+`AddRepairLadderSwitchesAndRetries` set both new switches on for a saved settings row and every earlier investigation to
+its first try. Not built here: a newer BIOS from Dell or Lenovo is still named, never installed (HP's is step 2).
 
 ## Host inventory: department, location, model and the assigned person
 

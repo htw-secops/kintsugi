@@ -149,6 +149,24 @@ public class AiUpgradePathResearchClientTests
         Assert.Contains("Missing closing", ex.Message);
     }
 
+    // The Firefox draft signed on 2026-12-01 (kintsugi-approvals #49) came back like this with no stop reason to
+    // give it away. PSScriptAnalyzer fails open where it cannot run, so this must not depend on it: the
+    // completeness check refuses it either way, and the repair pass is told why.
+    [Fact]
+    public async Task GenerateScriptAsync_ThePowerShellScriptSignedCutOff_FailsValidation_WithOrWithoutTheAnalyzer()
+    {
+        var cutOff = "# --appName --appId --update-version --update\n" + Kintsugi.Tests.Application.UpgradePaths.ScriptSyntaxCheckTests.FirefoxTail;
+        var handler = new QueueingHandler(_ => AnthropicTextResponse(cutOff), _ => AnthropicTextResponse(cutOff));
+        var request = new UpgradePathScriptGenerationRequest("Mozilla Firefox (x64 en-GB)", "Windows", new[] { "152.0" });
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() =>
+            CreateClient(handler).GenerateScriptAsync(AnthropicSettings, request, CancellationToken.None));
+
+        Assert.Contains("still failed validation", ex.Message);
+        Assert.Contains("the '{' opened on line 15 is never closed", ex.Message);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task GenerateScriptAsync_RecordsTheTokensItSpentAgainstTheApplication()
     {
