@@ -340,6 +340,18 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
                 )),
                 Err(err) => tried.push(format!("the standalone package installed and the install still failed ({})", short(&err))),
             },
+            // Too little room for the download is the host's state, not a repair that failed: like the battery, metered and
+            // disk check at the top, it is not NEEDS_REPAIR (no three-day give-up, no in-place repair install) and the text
+            // has no HRESULT. The second install and DISM already ran and are in the log; it is tried again next install.
+            Err(err) if err.chain().any(|cause| cause.is::<NotEnoughSpace>()) => {
+                let what = store.kb.as_deref().unwrap_or("the update");
+                let message = format!(
+                    "{REPAIR_BLOCKED}: the standalone package of {what} was not downloaded: {}. The install had failed with a damaged component store. It is tried again at the next install",
+                    err.root_cause()
+                );
+                logging::warn(&format!("{message} (after {})", tried.join(", then ")));
+                return Err(anyhow::anyhow!(message));
+            }
             Err(err) => tried.push(format!("the standalone package failed ({})", short(&err))),
         }
     } else {
@@ -571,13 +583,26 @@ fn check_length(length: Option<u64>, cap: u64) -> Result<()> {
     }
 }
 
+/// The disk is too small for the package. A type of its own so the ladder can tell it from a package that failed: the host
+/// is fine, it only needs room, and that is [`REPAIR_BLOCKED`] (no give-up, no in-place repair install), not `NEEDS_REPAIR`.
+#[derive(Debug)]
+struct NotEnoughSpace(String);
+
+impl std::fmt::Display for NotEnoughSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotEnoughSpace {}
+
 /// The download, then wusa's unpacking of it, then headroom. A length that is absent or a read that failed passes, the same
 /// direction as every other check here; the cap and the deadline are the backstop.
 fn check_free_space(length: Option<u64>, free: Option<u64>) -> Result<()> {
     if let (Some(length), Some(free)) = (length, free) {
         let needed = length.saturating_mul(UNPACK_FACTOR + 1).saturating_add(FREE_HEADROOM_BYTES);
         if free < needed {
-            anyhow::bail!("the package is {length} bytes and needs {needed} free on the system drive, which has {free}");
+            return Err(NotEnoughSpace(format!("the package is {length} bytes and needs {needed} free on the system drive, which has {free}")).into());
         }
     }
     Ok(())
@@ -872,7 +897,8 @@ mod tests {
     fn a_package_needs_room_to_download_unpack_and_leave_headroom() {
         const GB: u64 = 1 << 30;
         // The 4.73 GB package: about 14.2 GB for download plus unpack, plus 2 GB.
-        assert!(check_free_space(Some(4_730_812_571), Some(10 * GB)).is_err(), "the old 10 GB floor was not enough");
+        let short = check_free_space(Some(4_730_812_571), Some(10 * GB)).unwrap_err();
+        assert!(short.is::<NotEnoughSpace>(), "the old 10 GB floor was not enough, and it says so by type");
         assert!(check_free_space(Some(4_730_812_571), Some(17 * GB)).is_ok());
         assert!(check_free_space(None, Some(0)).is_ok());
         assert!(check_free_space(Some(GB), None).is_ok());
@@ -891,6 +917,34 @@ mod tests {
         let page = |n: usize| (0..n).map(file).collect::<String>();
         assert_eq!(parse_download(&page(MAX_CATALOG_FILES)).unwrap().len(), MAX_CATALOG_FILES);
         assert!(parse_download(&page(MAX_CATALOG_FILES + 1)).is_none());
+    }
+
+    /// A host with 10 to 16 GB free passes the 10 GB check, and then step 3 finds 3 x the package plus 2 GB does not fit. That is
+    /// the disk's state, not a repair that failed: REPAIR_BLOCKED, nothing remembered, no HRESULT in the text.
+    #[test]
+    fn too_little_room_for_the_package_is_blocked_not_needs_repair() {
+        let mut steps = Scripted::new(vec![false, false], false, None);
+        steps.msu_no_room = true;
+
+        let err = ladder(&mut steps).unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.starts_with(REPAIR_BLOCKED), "{text}");
+        assert!(text.contains("was not downloaded") && text.contains("needs 21 free"), "{text}");
+        assert!(!text.contains(NEEDS_REPAIR), "{text}");
+        assert!(!text.contains("0x800F081F") && !text.contains("0x800f081f"), "{text}");
+        assert!(!crate::repair_install::is_servicing_broken(&text), "{text}");
+        assert!(!steps.remembered, "no three-day give-up for a full disk");
+        assert_eq!(steps.calls, vec!["install", "dism", "msu"]);
+    }
+
+    /// A package that failed for any other reason is still NEEDS_REPAIR.
+    #[test]
+    fn a_package_that_failed_is_still_needs_repair() {
+        let mut steps = Scripted::new(vec![false, false], false, None);
+        let text = format!("{:#}", ladder(&mut steps).unwrap_err());
+        assert!(text.contains(NEEDS_REPAIR), "{text}");
+        assert!(steps.remembered);
     }
 
     /// DISM, a second install and a download of up to 8 GiB are not started on a low battery, a metered line or a full
@@ -960,6 +1014,8 @@ mod tests {
 
     /// Each call takes the next scripted answer; `None` is a failure.
     struct Scripted {
+        /// When set, `msu` fails for lack of disk space, as `check_free_space` does.
+        msu_no_room: bool,
         installs: Vec<bool>,
         dism_ok: bool,
         msu: Option<bool>,
@@ -974,7 +1030,7 @@ mod tests {
 
     impl Scripted {
         fn new(installs: Vec<bool>, dism_ok: bool, msu: Option<bool>) -> Scripted {
-            Scripted { installs, dism_ok, msu, calls: vec![], gave_up_ago: None, remembered: false, forgot: false, blocked: None }
+            Scripted { msu_no_room: false, installs, dism_ok, msu, calls: vec![], gave_up_ago: None, remembered: false, forgot: false, blocked: None }
         }
     }
 
@@ -989,6 +1045,9 @@ mod tests {
         }
         fn msu(&mut self, _: &StoreFailure) -> Result<bool> {
             self.calls.push("msu");
+            if self.msu_no_room {
+                return Err(anyhow::Error::from(NotEnoughSpace("the package is 4730812571 bytes and needs 21 free on the system drive, which has 12".into())).context("the download did not start"));
+            }
             self.msu.ok_or_else(|| anyhow!("no standalone package"))
         }
         fn recently_gave_up(&mut self, _: &StoreFailure) -> Option<String> {
