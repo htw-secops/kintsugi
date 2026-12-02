@@ -619,7 +619,7 @@ machine; each is logged and reported `done`, `skipped` or `failed`, and an unkno
 ignored. There is no WUA lock to take: everything here runs on the service thread, which is also the
 only thread that installs Windows updates.
 
-**Two more actions are the server's repair ladder (0.60.0, IP-1026)**, asked for one step at a time, each only after
+**Two more actions are the server's repair ladder (0.64.0, IP-1026)**, asked for one step at a time, each only after
 the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAUDE.md`):
 - `system-repair` runs `SYSTEM_REPAIR_SCRIPT`: DISM RestoreHealth, `sfc /scannow`, then `Repair-Volume -Scan` on the
   system drive, all from System32. DISM and SFC go through `Start-Process` for `os_update`'s reason (a budget that kills
@@ -630,10 +630,17 @@ the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAU
   It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
   fixes two hours (`CollectingTimeoutWithFixes`), and this budget plus the log read must stay under it. On the HP
   (2 Dec 2026) the script parsed cleanly and its scan answered `NoErrorsFound`; DISM and SFC were not run there.
-- `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (refused,
-  and reported `skipped`, while one is already wanted, running or staged). `tick` after the check-in does the rest
-  exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next investigation.
-- `maker-bios` (0.61.0) is the ladder's second step, an HP's newest BIOS. See "The maker's BIOS" below.
+- `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (one already
+  wanted, running or staged is reported `done` with the reason, since the step is under way). `tick` after the check-in
+  does the rest exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next
+  investigation.
+- `maker-bios` (0.65.0) is the ladder's second step, an HP's newest BIOS. See "The maker's BIOS" below.
+
+**`deferred` is the fourth outcome, and the server counts on it** (0.64.0, Roman's review of #204). An action held back
+for a reason that passes reports `deferred`, not `skipped`: device updates or the system repair on battery or with the
+power state unknown, and every action when the hardware checks did not finish. The server then does not count the step
+as tried and asks for it again (`DeviceRepairLadder.MaxAttempts`). `skipped` is kept for what retrying would not change:
+a server, nothing offered, a memory test that ran recently or left no result.
 
 **A WHEA fatal event is a CPER record, and nobody could read it before.** WHEA-Logger 1 carries only
 `RawData` (`Properties[1]`; the pass takes whichever property is a byte array, for event 18), which
@@ -731,7 +738,7 @@ and the same run as SYSTEM installed them. The service is SYSTEM, so the agent i
 **Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
 report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
 
-## The maker's BIOS (`maker_bios.rs`, 0.61.0)
+## The maker's BIOS (`maker_bios.rs`, 0.65.0)
 
 The repair ladder's second step (`maker-bios`): an HP's newest BIOS, for an unstable PC whose BIOS the server found
 behind when Windows Update offers no newer one. Decided by Shane on 2 Dec 2026: automatic once a release is 14 days old,
@@ -740,7 +747,9 @@ updates" in `src/CLAUDE.md`.
 
 - **Inline in the hardware check, like `device-updates`**, so the action's outcome is HP's flasher's own answer: the
   log collection carries the identity for it (`log_collection` → `hardware_check::finish`). Gated there first: never on a
-  server, mains power and half a charge (`power_allows_device_updates`), and a board and BIOS version the pass read.
+  server, mains power and half a charge (`power_allows_device_updates`), and a board and BIOS version the pass read. On
+  battery or with the power unknown it answers `deferred`, as does Kintsugi or the download not answering and a repair
+  install under way, so the server asks again; a package already staged answers `done`.
 - **Checked before anything runs.** The offer (`/api/agent-packages/maker-bios`) must hold an `HP` package for this
   board, under `is_package_file_name`'s shape and at most 64 MB, carrying Kintsugi's signature over `canonical_text`
   against the pinned key. A version already installed, or a package tried before, is `skipped`. The download must be the

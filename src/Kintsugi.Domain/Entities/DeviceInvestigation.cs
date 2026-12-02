@@ -22,6 +22,8 @@ public class DeviceInvestigation : BaseEntity
     public const int MaxReportLength = 8000;
     public const int MaxAlertErrorLength = 500;
     public const int MaxEscalatedBecauseLength = 1000;
+    public const int MaxStepOutcomeLength = 20;
+    public const int MaxStepDetailLength = 300;
 
     /// <summary>How many times a failed alert is sent again, one pass apart, before it is left on the page.</summary>
     public const int MaxAlertAttempts = 5;
@@ -36,6 +38,18 @@ public class DeviceInvestigation : BaseEntity
     /// <summary>The repair ladder's step this investigation asked the device for (<c>DeviceRepairLadder</c>), from 1; 0 when
     /// it asked for no fix: the ladder was used up, or the device's agent has none.</summary>
     public int Rung { get; private set; }
+
+    /// <summary>Which try at <see cref="Rung"/> this is, from 1: a step the device could not run is asked again
+    /// (<c>DeviceRepairLadder.MaxAttempts</c>) rather than counted as tried.</summary>
+    public int Attempt { get; private set; } = 1;
+
+    /// <summary>What the step came to on the device, worked out at report time from the agent's own answer: "done", "failed"
+    /// or "skipped" ran (or never can), "deferred" or "not reported" did not run. Null for no step, and for investigations
+    /// from before this was recorded, which count as run.</summary>
+    public string? StepOutcome { get; private set; }
+
+    /// <summary>The agent's words for <see cref="StepOutcome"/>, such as why it was deferred.</summary>
+    public string? StepDetail { get; private set; }
 
     /// <summary>Kintsugi can do nothing more and a person must: repair or replace the device. The only reports sent to Slack.</summary>
     public bool Escalated { get; private set; }
@@ -68,19 +82,26 @@ public class DeviceInvestigation : BaseEntity
     {
     }
 
-    public static DeviceInvestigation Open(Guid hostId, string why, int fatalErrors, Guid? logCollectionId, DateTimeOffset now, int rung = 0) => new()
+    public static DeviceInvestigation Open(
+        Guid hostId, string why, int fatalErrors, Guid? logCollectionId, DateTimeOffset now, int rung = 0, int attempt = 1) => new()
     {
         HostId = hostId,
         Why = Cut(why, MaxWhyLength),
         Rung = rung,
+        Attempt = Math.Max(1, attempt),
         FatalErrorsAtOpen = fatalErrors,
         LogCollectionId = logCollectionId,
         OpenedUtc = now,
     };
 
     /// <param name="escalatedBecause">Null while Kintsugi is still repairing it; otherwise why a person must step in.</param>
-    public void Reported(string likelyCause, string report, bool writtenByAi, DateTimeOffset now, string? escalatedBecause = null)
+    /// <param name="stepOutcome">What the step came to on the device (<see cref="StepOutcome"/>); null when it asked for none.</param>
+    public void Reported(
+        string likelyCause, string report, bool writtenByAi, DateTimeOffset now, string? escalatedBecause = null,
+        string? stepOutcome = null, string? stepDetail = null)
     {
+        StepOutcome = stepOutcome is null ? null : Cut(stepOutcome, MaxStepOutcomeLength);
+        StepDetail = stepDetail is null ? null : Cut(stepDetail, MaxStepDetailLength);
         Escalated = escalatedBecause is not null;
         EscalatedBecause = escalatedBecause is null ? null : Cut(escalatedBecause, MaxEscalatedBecauseLength);
         LikelyCause = Cut(likelyCause, MaxCauseLength);
@@ -107,6 +128,10 @@ public class DeviceInvestigation : BaseEntity
 
     /// <summary>Escalated, reported, not yet sent, and not given up on. A step of the ladder that is still repairing tells nobody.</summary>
     public bool AlertDue => Escalated && ReportedUtc is not null && AlertedUtc is null && AlertAttempts < MaxAlertAttempts;
+
+    /// <summary>Whether the step ran on the device, or never can there (a server, nothing to install). A step deferred (on battery)
+    /// or never reported did not, and is not counted as tried.</summary>
+    public bool StepRan => StepOutcome is null or "done" or "failed" or "skipped";
 
     private static string Cut(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
 }

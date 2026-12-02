@@ -134,13 +134,14 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
 
             // Only the Windows agent reads hardware facts and carries out fixes (hardware_check.rs).
             var windows = DevicePlatform.Of(host.OperatingSystem) == "Windows";
-            var makerBios = await MakerBiosReadyAsync(host.Id, next, windows, settings, now, cancellationToken);
-            var rung = DeviceRepairLadder.ForPlatform(next, windows, settings, makerBios);
+            var makerBios = await MakerBiosReadyAsync(host.Id, next.Rung, windows, settings, now, cancellationToken);
+            var rung = DeviceRepairLadder.ForPlatform(next.Rung, windows, settings, makerBios);
+            var attempt = rung == next.Rung ? next.Attempt : 1;
 
             // An administrator's request already waiting is the same log: use it rather than be refused for a second. It
             // carries no fix (the fixes are this investigation's, never a side effect of Collect logs), so a step that has
             // fixes waits for it to finish and asks with the next pass instead of being spent without them.
-            var fixes = DeviceRepairLadder.Actions(rung, settings, makerBios);
+            var fixes = DeviceRepairLadder.Actions(rung, settings);
             var open = await _collections.GetOpenForHostAsync(host.Id, cancellationToken);
             var collectionId = open is not null && open.IsActiveAt(now) ? open.Id : (Guid?)null;
             if (collectionId is not null && fixes.Count > 0)
@@ -163,7 +164,8 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
                 collectionId = collection.Id;
             }
 
-            await _investigations.AddAsync(DeviceInvestigation.Open(host.Id, assessment.Why, assessment.FatalErrors30d, collectionId, now, rung), cancellationToken);
+            await _investigations.AddAsync(
+                DeviceInvestigation.Open(host.Id, assessment.Why, assessment.FatalErrors30d, collectionId, now, rung, attempt), cancellationToken);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             opened++;
         }
@@ -177,7 +179,7 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
     private async Task<bool> MakerBiosReadyAsync(
         Guid hostId, int next, bool windows, DeviceInvestigationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        if (!settings.InstallMakerBios || DeviceRepairLadder.ForPlatform(next, windows, settings, makerBiosReady: true) != DeviceRepairLadder.MakerBiosRung)
+        if (DeviceRepairLadder.ForPlatform(next, windows, settings, makerBiosReady: true) != DeviceRepairLadder.MakerBiosRung)
         {
             return false;
         }
@@ -213,9 +215,20 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
         var report = await _sender.Send(new GetDeviceReportQuery(investigation.HostId, 30), cancellationToken);
         var host = await _hosts.GetByIdAsync(investigation.HostId, cancellationToken);
         var (finding, byAi) = await DescribeAsync(report, host?.Model, cancellationToken);
-        var escalated = DeviceRepairLadder.EscalationReason(report, investigation.Rung, DevicePlatform.Of(host?.OperatingSystem), settings);
-        investigation.Reported(finding.LikelyCause, finding.Report, byAi, now, escalated);
+        var (outcome, detail) = DeviceRepairLadder.StepResult(report, investigation);
+        var platform = DevicePlatform.Of(host?.OperatingSystem);
+
+        // Only a used-up Windows ladder needs its history: the alert names what each step came to.
+        IReadOnlyList<DeviceInvestigation> ladder = investigation.Rung == 0 && platform == "Windows"
+            ? DeviceRepairLadder.CurrentLadder(await _investigations.GetForHostSinceAsync(investigation.HostId, now - LadderHistory, cancellationToken))
+            : [];
+        var escalated = DeviceRepairLadder.EscalationReason(report, investigation.Rung, platform, settings, ladder);
+        investigation.Reported(finding.LikelyCause, finding.Report, byAi, now, escalated, outcome, detail);
     }
+
+    /// <summary>How far back a used-up ladder's steps are looked for. Each step can take weeks (settle times, retries, waiting
+    /// for the next crash), so this is generous; <see cref="DeviceRepairLadder.CurrentLadder"/> cuts it to the one ladder.</summary>
+    private static readonly TimeSpan LadderHistory = TimeSpan.FromDays(365);
 
     private async Task<(DeviceInvestigationFinding Finding, bool ByAi)> DescribeAsync(DeviceReportDto report, string? model, CancellationToken cancellationToken)
     {

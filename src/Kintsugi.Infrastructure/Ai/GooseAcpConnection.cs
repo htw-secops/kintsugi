@@ -176,6 +176,12 @@ internal sealed class GooseAcpConnection : IAsyncDisposable
                 ? stopReasonEl.GetString()
                 : null;
             _logger.LogInformation("Goose session {SessionId}: prompt turn ended ({StopReason}) at {ElapsedSeconds}s", sessionId, stopReason ?? "unknown", _stopwatch.Elapsed.TotalSeconds);
+
+            // ACP's stop reason for a turn cut off at the model's output ceiling; the text so far is not an answer.
+            if (stopReason == "max_tokens")
+            {
+                throw new ExternalServiceException("Goose stopped at the model's output limit before it finished its answer, so the reply is incomplete.");
+            }
         }
         finally
         {
