@@ -467,11 +467,11 @@ public class UpgradePathRepository : IUpgradePathRepository
 
     /// <summary>
     /// The upgrade path one installed application resolves to, or null if none has been researched
-    /// for it yet. Tries the host's own OS bucket first, then the bucket belonging to whichever
-    /// package manager owns this installation.
+    /// for it yet. Tries the bucket belonging to whichever package manager owns this installation
+    /// first, then the host's own OS bucket.
     /// </summary>
     /// <remarks>
-    /// The second lookup used to be a single shared <see cref="PlatformBucket.Generic"/> bucket,
+    /// The manager's lookup used to be a single shared <see cref="PlatformBucket.Generic"/> bucket,
     /// which only held Homebrew rows — so a Windows host with an application whose name happened to
     /// match a Homebrew formula would fall back onto a signed <c>#!/bin/bash</c> script and, since
     /// the signature is genuine, its agent would happily run it. Falling back to the *manager's*
@@ -489,12 +489,24 @@ public class UpgradePathRepository : IUpgradePathRepository
     {
         var name = applicationName.ToLowerInvariant();
 
+        // An installation a manager owns is patched through that manager, so its bucket comes first. The OS
+        // bucket's AI script is written against a registry key name, but the agent passes a managed
+        // installation's package id (Adobe.Acrobat.Reader.64-bit), so it failed "No uninstall registry key found"
+        // on every winget host: Acrobat 237 rows, VC++ 2005 199 (2 Dec 2026).
+        if (packageManagerName is not null
+            && byNameAndPlatform.TryGetValue((name, PlatformBucket.ForPackageManager(packageManagerName)), out var managed))
+        {
+            return managed;
+        }
+
         if (byNameAndPlatform.TryGetValue((name, PlatformBucket.From(operatingSystem)), out var path))
         {
             return path;
         }
 
-        return byNameAndPlatform.TryGetValue((name, PlatformBucket.ForPackageManager(packageManagerName ?? applicationName)), out path)
+        // No manager: a bucket named after the application itself, which finds a package manager's own
+        // self-update row.
+        return packageManagerName is null && byNameAndPlatform.TryGetValue((name, PlatformBucket.ForPackageManager(applicationName)), out path)
             ? path
             : null;
     }

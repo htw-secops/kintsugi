@@ -400,13 +400,16 @@ agents:
   the service thread and a hung Windows Update would stall the queue and every check-in behind it.
   macOS keeps labels whose `Title:` line has no `Action:` and does not name macOS, and of those
   only the ones that name an application in `/Applications` that is not open (Safari). A title
-  that names no application (Command Line Tools, XProtect) waits for the prompt: nothing shows
-  whether it is in use, and Command Line Tools replaced mid-build breaks the build. macOS does
+  that names no application (Command Line Tools, XProtect) is left for the next macOS update that
+  restarts, whose `-i -a` installs it too: nothing shows whether it is in use, and Command Line
+  Tools replaced mid-build breaks the build. macOS does
   that in the root daemon after the pre-fetch (`main::install_updates_without_restart`), since
   installing is root's. Each is tried once, through the same `SilentAttempts` as below but in its
   own `silent-os-attempts.json` (Windows keys it on update id and revision, since a Defender
   definitions update keeps its id; macOS on the label, which carries the version). Those failures
-  are logged, not reported; the due cycle installs the same updates and reports them. Linux has
+  are logged, not reported, and **not asked about either**: a scheduled cycle counts the OS update
+  as pending only when one may restart (see below), so a no-restart update that failed here is
+  installed, and reported, with the next update that does restart. Linux has
   no such pass: apt and dnf only say a reboot is needed after the install. It never calls
   `register_completed` (it patched what happened to be shut, not the host, and counting it would
   push the prompt for what *is* open a whole interval out), and on macOS is not held by
@@ -419,6 +422,29 @@ agents:
   prompt, `run` comes back every delay period, and a shut application whose patch fails would be
   retried and reported failed each time. Re-asks put shut applications in the prompt instead.
   `run_now` and `run_forced` are unchanged: somebody has already decided.
+
+**A scheduled cycle asks only when there is something the person at the desk has to put up with:
+a restart, or an application they have kept open for days.** The owner's rule (2026-12-02): update
+often, alert only when needed. Three things in `patch_cycle::run` carry it, in all three agents:
+
+- **The OS update counts only if one may restart.** Windows and macOS plan with
+  `restarting_updates_only` (`queue::PLAN_RESTARTING_UPDATES_ONLY` on Windows, the request's body;
+  a parameter of `plan` on macOS), so `os_update_available` means `OsUpdateStatus::may_restart`:
+  some pending update is not on the never-restarts list (`RebootBehavior` 0; a macOS label with no
+  `Action:` that does not name macOS). Anything unreadable counts as "may". "Patch Now" and a forced
+  run still plan with every update. Linux asks about any pending OS update, because apt and dnf
+  cannot say beforehand.
+- **An open application waits `schedule::OPEN_APP_GRACE_SECS` (three days) before it is asked
+  about.** Until then the silent pass patches it the hour it is shut, which on most desktops is long
+  before the wait runs out. `ScheduleState::open_apps_waited_out` keeps when each was first seen
+  pending and open (`open_since`, in `schedule.json`) and forgets the ones that drop out of the
+  list, so a later update waits afresh. It is a gate, not a filter: once one application has waited
+  it out, or the OS update needs asking about, the question names every open application, since the
+  interruption is happening anyway. Checked only on a cycle's first ask, like the shut-first pass.
+- **No summary notification after a cycle.** "Updates installed" told nobody anything they needed,
+  and a failure is already on Failed Updates, where somebody can act on it. `execute` returns the
+  counts and only `run_now` posts them, because somebody clicked and is waiting to hear. The
+  five-minute warning, the progress window and every restart notice are unchanged.
 
 **"Could not tell" is "open"** — `running_apps::partition`, identical in all three, and the rule the
 whole feature rests on. A process table that would not list, a Homebrew cask `brew info` would not

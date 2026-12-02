@@ -75,7 +75,9 @@ public record AiTokenUsage(long InputTokens, long OutputTokens)
 /// <param name="Assistant">The reply as a message to append to the conversation.</param>
 /// <param name="Usage">What the provider said the call used; null when it said nothing.</param>
 /// <param name="HitOutputLimit">The provider stopped because the output ceiling was reached, so the reply is
-/// cut off or empty. Only the Anthropic adapter reads the stop reason today; the others leave this false.</param>
+/// cut off or empty. Every adapter sets it from its protocol's own word for that: Anthropic's <c>max_tokens</c>,
+/// OpenAI's <c>length</c> and <c>incomplete</c>/<c>max_output_tokens</c>, Gemini's <c>MAX_TOKENS</c>, Ollama's
+/// <c>length</c>. <see cref="AiEngine"/> refuses the reply when it is set.</param>
 /// <param name="StopReason">The provider's own stop reason, for logs; null when it gave none.</param>
 public record AiChatResult(
     string Text, IReadOnlyList<AiToolCall> ToolCalls, AiChatMessage Assistant, AiTokenUsage? Usage = null,

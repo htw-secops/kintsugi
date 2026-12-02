@@ -166,6 +166,13 @@ public class ImportApprovedScriptsFromSourceCommandHandler
                     continue;
                 }
 
+                // Not blessed, for the reason AdoptApprovedScriptCommandHandler refuses one. See ScriptSyntaxCheck.
+                if (await ScriptSyntaxCheck.FindProblemAsync(entry.Script, entry.Metadata.Language, cancellationToken) is { } incomplete)
+                {
+                    rejected.Add($"{row.ApplicationName} on {row.Platform}: {incomplete} It was left unsigned.");
+                    continue;
+                }
+
                 // Signed with this server's own key, never with the approving server's: every agent
                 // pins one key at enrollment and it is its own server's. See
                 // UpgradePath.AdoptApprovedScript for the same point.

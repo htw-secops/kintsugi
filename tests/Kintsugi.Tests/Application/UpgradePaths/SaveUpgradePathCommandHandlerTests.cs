@@ -3,6 +3,7 @@ using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.UpgradePaths.Commands.SaveUpgradePath;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
+using Kintsugi.Domain.Exceptions;
 
 namespace Kintsugi.Tests.Application.UpgradePaths;
 
@@ -21,6 +22,19 @@ public class SaveUpgradePathCommandHandlerTests
 
     private static SaveUpgradePathCommand Command(UpgradeMethod method = UpgradeMethod.Script, string? script = "the-script", string? command = null) =>
         new("Firefox", "macOS", "128.0", method, null, command, null, null, null, script);
+
+    [Fact]
+    public async Task Handle_AScriptCutOffMidStatement_IsRefused_AndNothingIsSaved()
+    {
+        var command = new SaveUpgradePathCommand(
+            "Mozilla Firefox (x64 en-GB)", "Windows", null, UpgradeMethod.Script, null, null, null, null, null, ScriptSyntaxCheckTests.FirefoxTail);
+
+        var ex = await Assert.ThrowsAsync<DomainException>(() => CreateHandler().Handle(command, CancellationToken.None));
+
+        Assert.Contains("never closed", ex.Message);
+        _repository.Verify(r => r.AddAsync(It.IsAny<UpgradePath>(), It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
 
     [Fact]
     public async Task Handle_WhenNoRowExistsYet_CreatesOne()

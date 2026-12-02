@@ -147,9 +147,12 @@ public class GoogleAdapter : IAiProtocolAdapter
         var joined = string.Join("", text);
         // Thinking tokens are billed as output.
         var meta = response["usageMetadata"];
+        // MAX_TOKENS with parts is the answer begun and cut off, not only the empty case thrown above.
+        var finishReason = candidate?["finishReason"]?.GetValue<string>();
         return new AiChatResult(joined, toolCalls, new AiChatMessage(AiChatRole.Assistant, joined, toolCalls, ProviderContent: responseParts.DeepClone()),
             AiTokenUsage.Of(
                 AiTokenUsage.Count(meta?["promptTokenCount"]),
-                AiTokenUsage.Count(meta?["candidatesTokenCount"]) + AiTokenUsage.Count(meta?["thoughtsTokenCount"])));
+                AiTokenUsage.Count(meta?["candidatesTokenCount"]) + AiTokenUsage.Count(meta?["thoughtsTokenCount"])),
+            HitOutputLimit: finishReason == "MAX_TOKENS", StopReason: finishReason);
     }
 }

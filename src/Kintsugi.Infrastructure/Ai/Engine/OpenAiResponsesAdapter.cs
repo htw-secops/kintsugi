@@ -114,7 +114,13 @@ public class OpenAiResponsesAdapter : IAiProtocolAdapter
         }
 
         var joined = string.Join("\n", text);
+        // status "incomplete" with reason max_output_tokens. On a reasoning model the ceiling covers the
+        // reasoning too, so a long think can leave room for only the first part of a script.
+        var incompleteReason = response["status"]?.GetValue<string>() == "incomplete"
+            ? response["incomplete_details"]?["reason"]?.GetValue<string>() ?? "incomplete"
+            : null;
         return new AiChatResult(joined, toolCalls, new AiChatMessage(AiChatRole.Assistant, joined, toolCalls, ProviderContent: output.DeepClone()),
-            AiTokenUsage.Of(AiTokenUsage.Count(response["usage"]?["input_tokens"]), AiTokenUsage.Count(response["usage"]?["output_tokens"])));
+            AiTokenUsage.Of(AiTokenUsage.Count(response["usage"]?["input_tokens"]), AiTokenUsage.Count(response["usage"]?["output_tokens"])),
+            HitOutputLimit: incompleteReason == "max_output_tokens", StopReason: incompleteReason);
     }
 }
