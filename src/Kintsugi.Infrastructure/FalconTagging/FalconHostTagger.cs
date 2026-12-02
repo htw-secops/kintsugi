@@ -55,30 +55,21 @@ public class FalconHostTagger : IFalconHostTagger
                 using var request = new HttpRequestMessage(HttpMethod.Patch, new Uri(root, Path)) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 using var response = await _http.SendAsync(request, cancellationToken);
+
+                // A tag that is not on a device, or a device Falcon no longer has, is already removed: the batch is
+                // "not found", and holding the row for a retry would keep a deleted host's row for ever.
+                if (!add && response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    continue;
+                }
+
                 if (!response.IsSuccessStatusCode)
                 {
                     throw new ExternalServiceException(FalconApi.Describe(response.StatusCode, "Falcon refused the tag change: check the API client has the Hosts Write scope"));
                 }
 
                 using var doc = JsonDocument.Parse(await FalconApi.ReadBodyAsync(response, cancellationToken));
-                if (doc.RootElement.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0)
-                {
-                    var named = errors.EnumerateArray()
-                        .Select(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null)
-                        .Where(id => id is not null).Select(id => id!).ToHashSet();
-                    var changed = doc.RootElement.TryGetProperty("resources", out var resources) && resources.ValueKind == JsonValueKind.Array
-                        ? resources.EnumerateArray()
-                            .Where(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
-                                && !(r.TryGetProperty("updated", out var updated) && updated.ValueKind == JsonValueKind.False))
-                            .Select(r => r.GetProperty("id").GetString()!).ToHashSet()
-                        : [];
-                    if (named.Count == 0 && changed.Count == 0)
-                    {
-                        throw new ExternalServiceException($"Falcon reported {errors.GetArrayLength()} error(s) changing the tag and did not say for which devices.");
-                    }
-
-                    failed.UnionWith(batch.Where(id => named.Contains(id) || !changed.Contains(id)));
-                }
+                failed.UnionWith(FailedIn(doc.RootElement, batch, add));
             }
             catch (HttpRequestException ex)
             {
@@ -92,4 +83,67 @@ public class FalconHostTagger : IFalconHostTagger
 
         return failed;
     }
+
+    /// <summary>
+    /// Which devices of <paramref name="batch"/> Falcon did not change. UpdateDeviceTags answers <c>resources[]</c> with
+    /// <c>{device_id, updated, code, error}</c> per device, and <c>errors[]</c> for the call as a whole, so a device is
+    /// changed only when it is listed with <c>updated</c> not false and no error, even when <c>errors</c> is empty. An
+    /// entry with no device id says nothing about any device and is skipped, never failing the batch. When removing, a
+    /// 404 for a device is "already removed". An answer that lists nothing and reports no error is taken as done.
+    /// </summary>
+    internal static IEnumerable<string> FailedIn(JsonElement answer, IEnumerable<string> batch, bool add)
+    {
+        var changed = new HashSet<string>();
+        var refused = new HashSet<string>();
+        var anyEntry = false;
+
+        if (answer.TryGetProperty("resources", out var resources) && resources.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in resources.EnumerateArray())
+            {
+                anyEntry = true;
+                if (Text(entry, "device_id") is not { } id)
+                {
+                    continue;
+                }
+
+                var notFound = !add && Code(entry) == 404;
+                var failedEntry = (entry.TryGetProperty("updated", out var updated) && updated.ValueKind == JsonValueKind.False)
+                    || HasError(entry) || Code(entry) >= 400;
+                (failedEntry && !notFound ? refused : changed).Add(id);
+            }
+        }
+
+        if (answer.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var error in errors.EnumerateArray())
+            {
+                anyEntry = true;
+                if ((Text(error, "id") ?? Text(error, "device_id")) is { } id && !(!add && Code(error) == 404))
+                {
+                    refused.Add(id);
+                }
+            }
+        }
+
+        return anyEntry ? batch.Where(id => refused.Contains(id) || !changed.Contains(id) && !NotFoundOnRemove(answer, id, add)) : [];
+    }
+
+    // A device named only by a 404 error while removing is removed, whether or not it is also listed in resources.
+    private static bool NotFoundOnRemove(JsonElement answer, string id, bool add) =>
+        !add && answer.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array
+        && errors.EnumerateArray().Any(e => (Text(e, "id") ?? Text(e, "device_id")) == id && Code(e) == 404);
+
+    private static string? Text(JsonElement entry, string name) =>
+        entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString())
+            ? v.GetString() : null;
+
+    private static int? Code(JsonElement entry) =>
+        entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("code", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var code) ? code : null;
+
+    private static bool HasError(JsonElement entry) =>
+        entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("error", out var e)
+        && e.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+        && !(e.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(e.GetString()))
+        && !(e.ValueKind == JsonValueKind.Object && !e.EnumerateObject().Any());
 }
