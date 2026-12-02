@@ -619,7 +619,7 @@ machine; each is logged and reported `done`, `skipped` or `failed`, and an unkno
 ignored. There is no WUA lock to take: everything here runs on the service thread, which is also the
 only thread that installs Windows updates.
 
-**Two more actions are the server's repair ladder (0.60.0, IP-1026)**, asked for one step at a time, each only after
+**Two more actions are the server's repair ladder (0.64.0, IP-1026)**, asked for one step at a time, each only after
 the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAUDE.md`):
 - `system-repair` runs `SYSTEM_REPAIR_SCRIPT`: DISM RestoreHealth, `sfc /scannow`, then `Repair-Volume -Scan` on the
   system drive, all from System32. DISM and SFC go through `Start-Process` for `os_update`'s reason (a budget that kills

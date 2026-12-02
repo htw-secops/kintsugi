@@ -136,7 +136,7 @@ class _FormState extends State<_Form> {
                       'the person had to turn it back on. Updates, a BIOS update included, are only what Windows Update itself offers the PC, never '
                       "a maker's tool, and take effect at the next restart. Kintsugi never restarts the PC for "
                       'either. Needs Windows agent 0.41.0 or later. The later repairs (system files and disk, then the '
-                      'in-place reinstall, which needs a Windows ISO on the Clients screen) need 0.60.0.',
+                      'in-place reinstall, which needs a Windows ISO on the Clients screen) need 0.64.0.',
                     ),
                     const SizedBox(height: 16),
                     const SubHeadingTight('Slack'),

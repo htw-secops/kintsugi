@@ -276,6 +276,13 @@ pub struct PlannedApp {
     pub action: Option<String>,
 }
 
+/// The body of a scheduled cycle's [`RequestKind::Plan`]: count the Windows update as pending only when one
+/// may restart (`os_update::OsUpdateStatus::may_restart`). One that never restarts is the silent pass's, so
+/// it is nothing to ask anybody about. Any other body, an older tray's empty one included, counts every
+/// update, which is what "Patch Now" and an administrator's forced run want. The macOS `patch_cycle::plan`
+/// takes the same flag.
+pub const PLAN_RESTARTING_UPDATES_ONLY: &str = "restarting-updates-only";
+
 /// The answer to a [`RequestKind::Plan`] request — the Windows equivalent of what
 /// `patch_cycle::plan` computes inline on macOS.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -398,7 +405,8 @@ pub fn submit(queue_dir: &Path, kind: RequestKind, body: &str, timeout: Duration
 /// this host's identity); kept as a trait so `process_queue`'s dispatch and ordering logic can be
 /// tested without any of that.
 pub trait RequestHandler {
-    fn plan(&mut self) -> Result<Plan>;
+    /// `restarting_updates_only` is the request body being [`PLAN_RESTARTING_UPDATES_ONLY`].
+    fn plan(&mut self, restarting_updates_only: bool) -> Result<Plan>;
     /// Answers a [`RequestKind::ForcedPatchRuns`] — see `forced_patch_run::collect`, which is what
     /// the service's implementation calls.
     fn forced_patch_runs(&mut self) -> Result<Vec<ForcedPatchRun>>;
@@ -500,7 +508,7 @@ fn finish_request(request_path: &Path, result: &RequestResult) {
 
 fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler, restart: &mut RestartAuthorisation) -> RequestResult {
     match kind {
-        RequestKind::Plan => match handler.plan() {
+        RequestKind::Plan => match handler.plan(body == PLAN_RESTARTING_UPDATES_ONLY) {
             Ok(plan) => RequestResult {
                 success: true,
                 output: format!("{} application(s) pending, os_update_available={}", plan.apps.len(), plan.os_update_available),
@@ -612,7 +620,7 @@ mod tests {
     }
 
     impl RequestHandler for RecordingHandler {
-        fn plan(&mut self) -> Result<Plan> {
+        fn plan(&mut self, _restarting_updates_only: bool) -> Result<Plan> {
             self.plans_requested += 1;
             Ok(Plan {
                 apps: vec![PlannedApp { application_name: "Firefox".to_string(), latest_version: Some("154.0.1".to_string()), ..Default::default() }],

@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Sign Script and Save refuse a script that stops mid-statement, such as one cut off when the AI reached its length limit, and say what was left open. Adopting or blessing an approved script on Upgrade Scripts is refused the same way."
+    },
+    {
+      "kind": "fixed",
+      "text": "An AI draft that stops at the provider's length limit now fails as a draft on every AI provider, not only Anthropic, instead of being kept as a script to review."
+    }
+  ]
+}

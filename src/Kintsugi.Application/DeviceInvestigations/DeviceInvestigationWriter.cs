@@ -181,7 +181,7 @@ public static class DeviceInvestigationWriter
             {
                 LogCollection.MemoryTestAction => "A memory test was asked for, but the agent did not report doing it (it may be older than 0.41.0).",
                 LogCollection.DeviceUpdatesAction => "Device updates were asked for, but the agent did not report installing them (it may be older than 0.41.0).",
-                _ => $"The {asked} step was asked for, but the agent did not report doing it (it may be older than 0.60.0).",
+                _ => $"The {asked} step was asked for, but the agent did not report doing it (it may be older than 0.64.0).",
             });
         }
 
