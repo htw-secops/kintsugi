@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Device Investigation has a new switch, off by default: \"Install HP's newest BIOS when Windows Update has none yet\". When it is on, an HP PC that keeps crashing and has an older BIOS than HP's newest gets HP's BIOS package as the second repair step, from Kintsugi's own checked copy, with no HP tool installed. It is applied at the PC's next restart."
+    },
+    {
+      "kind": "improved",
+      "text": "The repair ladder on a device's report now has four steps: driver and firmware updates, the maker's BIOS, the system repair, then the in-place reinstall."
+    }
+  ]
+}

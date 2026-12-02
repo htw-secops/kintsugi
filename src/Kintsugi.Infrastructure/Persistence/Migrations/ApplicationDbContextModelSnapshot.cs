@@ -954,6 +954,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("InstallDeviceUpdates")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("InstallMakerBios")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("ScheduleMemoryTest")
                         .HasColumnType("boolean");
 

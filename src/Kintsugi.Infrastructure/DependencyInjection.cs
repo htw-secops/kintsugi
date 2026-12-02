@@ -188,6 +188,15 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(60);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Kintsugi");
         });
+        // Kintsugi's copies of HP's BIOS packages for the repair ladder's maker BIOS step. No timeout on the client (the
+        // mirror's DownloadDeadline bounds a download) and no automatic redirects: the mirror follows them itself, only to
+        // HP's hosts (MakerBiosRules.AllowedHosts).
+        services.AddHttpClient<IMakerBiosPackages, Kintsugi.Infrastructure.Firmware.MakerBiosMirror>(client =>
+            {
+                client.Timeout = Timeout.InfiniteTimeSpan;
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("Kintsugi");
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         // The Vanta sync. Its access token is held by a *singleton* alongside the typed client
         // rather than inside it, because Vanta permits one active token per application and revokes
         // the previous one whenever a new one is issued — two components each holding their own

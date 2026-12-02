@@ -404,7 +404,7 @@ impl Agent {
 
         // An administrator's request for this PC's event log, if one is waiting. Best-effort and
         // read-only: it never fails the check-in, and with nothing pending it is one cheap GET.
-        log_collection::collect_and_upload_if_requested(&self.client, &self.config, &self.serial_number);
+        log_collection::collect_and_upload_if_requested(&self.client, &self.config, self.identity.as_ref(), &self.serial_number);
         // The device baselines assigned to this host, read and reported, and set back only where an
         // enforce item and a compiled-in write list both allow it — including each signed-in person's
         // managed Outlook signature, written as that person (`outlook_signature`). Best-effort like the
@@ -450,6 +450,8 @@ impl Agent {
     /// download and setup run on a thread of their own, so this returns at once.
     pub fn tick_repair_install(&self) {
         crate::repair_install::tick(&self.config, self.identity.as_ref());
+        // After a restart: whether a maker BIOS the hardware check staged took, and BitLocker back on. No network.
+        crate::maker_bios::tick();
     }
 
     /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The

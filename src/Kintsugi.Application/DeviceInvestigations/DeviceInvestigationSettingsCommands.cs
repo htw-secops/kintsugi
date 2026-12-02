@@ -6,7 +6,8 @@ using Kintsugi.Domain.Entities;
 namespace Kintsugi.Application.DeviceInvestigations;
 
 /// <summary>The webhook is never returned: <see cref="HasSlackWebhook"/> stands in for it, as every secret in settings does.</summary>
-public record DeviceInvestigationSettingsDto(bool Enabled, bool HasSlackWebhook, string? ConsoleBaseUrl, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true);
+public record DeviceInvestigationSettingsDto(
+    bool Enabled, bool HasSlackWebhook, string? ConsoleBaseUrl, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true, bool InstallMakerBios = false);
 
 /// <param name="Status">"WaitingForLog" or "Reported".</param>
 /// <param name="Step">The repair ladder's step this investigation took (<see cref="DeviceRepairLadder.Steps"/>), or null when it took none.</param>
@@ -40,8 +41,10 @@ public record GetDeviceInvestigationSettingsQuery : IRequest<DeviceInvestigation
 
 /// <param name="SlackWebhookUrl">Blank keeps the stored one.</param>
 /// <param name="ScheduleMemoryTest">Absent from an older client's body, which then means off (the default).</param>
+/// <param name="InstallMakerBios">Absent from an older client's body, which then means off (the default).</param>
 public record UpdateDeviceInvestigationSettingsCommand(
-    bool Enabled, string? SlackWebhookUrl, string? ConsoleBaseUrl, bool ClearSlackWebhook, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true)
+    bool Enabled, string? SlackWebhookUrl, string? ConsoleBaseUrl, bool ClearSlackWebhook, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true,
+    bool InstallMakerBios = false)
     : IRequest<DeviceInvestigationSettingsDto>;
 
 /// <summary>Posts a test message to the stored webhook, so it is known to work before a device needs it.</summary>
@@ -72,13 +75,14 @@ public class DeviceInvestigationSettingsHandlers :
         if (settings is null)
         {
             settings = DeviceInvestigationSettings.Create(
-                request.Enabled, request.SlackWebhookUrl, request.ConsoleBaseUrl, request.ScheduleMemoryTest, request.InstallDeviceUpdates);
+                request.Enabled, request.SlackWebhookUrl, request.ConsoleBaseUrl, request.ScheduleMemoryTest, request.InstallDeviceUpdates, request.InstallMakerBios);
             await _repository.AddSettingsAsync(settings, cancellationToken);
         }
         else
         {
             settings.Update(
-                request.Enabled, request.SlackWebhookUrl, request.ConsoleBaseUrl, request.ClearSlackWebhook, request.ScheduleMemoryTest, request.InstallDeviceUpdates);
+                request.Enabled, request.SlackWebhookUrl, request.ConsoleBaseUrl, request.ClearSlackWebhook, request.ScheduleMemoryTest, request.InstallDeviceUpdates,
+                request.InstallMakerBios);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -100,5 +104,6 @@ public class DeviceInvestigationSettingsHandlers :
     }
 
     private static DeviceInvestigationSettingsDto ToDto(DeviceInvestigationSettings? s) =>
-        new(s?.Enabled ?? false, s?.SlackWebhookUrl is not null, s?.ConsoleBaseUrl, s?.ScheduleMemoryTest ?? false, s?.InstallDeviceUpdates ?? true);
+        new(s?.Enabled ?? false, s?.SlackWebhookUrl is not null, s?.ConsoleBaseUrl, s?.ScheduleMemoryTest ?? false, s?.InstallDeviceUpdates ?? true,
+            s?.InstallMakerBios ?? false);
 }

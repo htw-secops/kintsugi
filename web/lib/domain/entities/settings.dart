@@ -521,6 +521,7 @@ class DeviceInvestigationSettings extends Equatable {
     required this.consoleBaseUrl,
     this.scheduleMemoryTest = false,
     this.installDeviceUpdates = true,
+    this.installMakerBios = false,
   });
 
   final bool enabled;
@@ -535,8 +536,12 @@ class DeviceInvestigationSettings extends Equatable {
   /// Whether an investigation of a Windows PC installs the driver and firmware updates Windows Update offers it.
   final bool installDeviceUpdates;
 
+  /// Whether the repair ladder's second step installs an HP's newest BIOS from Kintsugi's signed copy of HP's package,
+  /// when Windows Update has not offered it yet. Off by default.
+  final bool installMakerBios;
+
   @override
-  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates];
+  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, installMakerBios];
 }
 
 /// Mirrors `PatchingPolicySettingsDto`.

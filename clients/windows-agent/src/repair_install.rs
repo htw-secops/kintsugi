@@ -483,7 +483,7 @@ fn download_resuming(client: &reqwest::blocking::Client, url: &str, path: &Path,
     Ok(())
 }
 
-fn sha256_of(path: &Path) -> Result<String> {
+pub(crate) fn sha256_of(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).with_context(|| format!("could not open {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 20];
@@ -509,12 +509,12 @@ fn remove_media() {
     }
 }
 
-fn now_epoch() -> u64 {
+pub(crate) fn now_epoch() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// When this boot started, in epoch seconds.
-fn boot_epoch() -> u64 {
+pub(crate) fn boot_epoch() -> u64 {
     // SAFETY: GetTickCount64 takes no arguments and cannot fail.
     let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
     now_epoch().saturating_sub(uptime_ms / 1000)

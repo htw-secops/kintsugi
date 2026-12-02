@@ -633,6 +633,7 @@ the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAU
 - `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (refused,
   and reported `skipped`, while one is already wanted, running or staged). `tick` after the check-in does the rest
   exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next investigation.
+- `maker-bios` (0.61.0) is the ladder's second step, an HP's newest BIOS. See "The maker's BIOS" below.
 
 **A WHEA fatal event is a CPER record, and nobody could read it before.** WHEA-Logger 1 carries only
 `RawData` (`Properties[1]`; the pass takes whichever property is a byte array, for event 18), which
@@ -675,7 +676,7 @@ restart policy already see. A driver that needs no restart takes effect at once,
 installs it by itself. The report's `deviceUpdates.lastInstalled` is the latest five driver and firmware
 installs from the update history, told apart by title ("<maker> <class> Driver Update (<version>)"),
 because a history entry carries no update type. The server compares the BIOS against the maker's catalog
-itself; a newer BIOS Windows Update does not offer is reported, never installed.
+itself; a newer BIOS Windows Update does not offer is installed only by `maker-bios`, below, and only on an HP.
 
 **The memory test is a one-shot boot entry.** `bcdedit /set {memdiag} passcount 1` (one pass, about 15
 minutes; a failure there is logged and the test runs Windows' default two) then
@@ -729,6 +730,36 @@ and the same run as SYSTEM installed them. The service is SYSTEM, so the agent i
 
 **Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
 report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
+
+## The maker's BIOS (`maker_bios.rs`, 0.61.0)
+
+The repair ladder's second step (`maker-bios`): an HP's newest BIOS, for an unstable PC whose BIOS the server found
+behind when Windows Update offers no newer one. Decided by Shane on 2 Dec 2026: automatic once a release is 14 days old,
+HP only, ladder devices only. The server's half (where the package comes from, why nobody approves it) is "Maker BIOS
+updates" in `src/CLAUDE.md`.
+
+- **Inline in the hardware check, like `device-updates`**, so the action's outcome is HP's flasher's own answer: the
+  log collection carries the identity for it (`log_collection` → `hardware_check::finish`). Gated there first: never on a
+  server, mains power and half a charge (`power_allows_device_updates`), and a board and BIOS version the pass read.
+- **Checked before anything runs.** The offer (`/api/agent-packages/maker-bios`) must hold an `HP` package for this
+  board, under `is_package_file_name`'s shape and at most 64 MB, carrying Kintsugi's signature over `canonical_text`
+  against the pinned key. A version already installed, or a package tried before, is `skipped`. The download must be the
+  signed size and hash. Then PowerShell checks the SoftPaq and the flasher it unpacks (`-e -s -f <folder>`) are both
+  Authenticode-valid and signed `O=HP Inc.`
+- **BitLocker for exactly one restart, and never a restart.** The script suspends BitLocker on the system drive with
+  `-RebootCount 1` and runs `HpFirmwareUpdRec64.exe -s -b -r` (silent, BitLocker, no restart), switches compiled in
+  here: nothing from the server or HP's catalog reaches the command line. Exit 0 or 3010 is staged: HP's flasher puts
+  the BIOS in the EFI system partition and the firmware flashes it at the next restart, which `awaiting_restart` reports
+  to `reboot_pending` and `restart_state` (the flasher sets neither registry key), so the restart policy and prompts take
+  it from there. Anything else resumes BitLocker at once and is put into words from the SoftPaq's own `.cva`:
+  128 a BIOS setup password (Kintsugi holds none), 1602 a BIOS too old for this package, 282 already installed.
+- **After the restart** (`tick`, after each check-in, no network) the BIOS version says whether it took; one that did not
+  is never tried again (`maker-bios.json`'s `tried`). BitLocker is resumed if this agent suspended it and it is still
+  off, since HP's `-b` may suspend it again for longer than one restart. The download folder is emptied as soon as the
+  flasher returns.
+- **Not run on a real PC yet.** The HP test laptop is on HP's newest BIOS (01.05.04), so a real flash needs a newer
+  release or a rollback first. The SoftPaq's unpack switches and the flasher's exit codes are from HP's own catalog
+  and `.cva`, not from a run here.
 
 ## Device baselines (audit, plus an enforce pilot)
 

@@ -48,6 +48,7 @@ void main() {
       clearSlackWebhook: false,
       scheduleMemoryTest: false,
       installDeviceUpdates: true,
+      installMakerBios: false,
     );
     await repo.sendTestAlert();
 
@@ -57,7 +58,7 @@ void main() {
       'PUT /api/admin/settings/device-investigation',
       'POST /api/admin/settings/device-investigation/test',
     ]);
-    // `UpdateDeviceInvestigationSettingsCommand`'s four fields, by their camel-case names.
+    // `UpdateDeviceInvestigationSettingsCommand`'s fields, by their camel-case names.
     expect(bodies[1], {
       'enabled': true,
       'slackWebhookUrl': 'https://hooks.slack.com/services/T/B/x',
@@ -65,6 +66,7 @@ void main() {
       'clearSlackWebhook': false,
       'scheduleMemoryTest': false,
       'installDeviceUpdates': true,
+      'installMakerBios': false,
     });
   });
 

@@ -45,6 +45,7 @@ class _FormState extends State<_Form> {
   bool _enabled = false;
   bool _scheduleMemoryTest = false;
   bool _installDeviceUpdates = true;
+  bool _installMakerBios = false;
 
   @override
   void dispose() {
@@ -61,6 +62,7 @@ class _FormState extends State<_Form> {
       _enabled = settings.enabled;
       _scheduleMemoryTest = settings.scheduleMemoryTest;
       _installDeviceUpdates = settings.installDeviceUpdates;
+      _installMakerBios = settings.installMakerBios;
     });
   }
 
@@ -74,6 +76,7 @@ class _FormState extends State<_Form> {
           consoleBaseUrl: _consoleBaseUrl.text.trim(),
           scheduleMemoryTest: _scheduleMemoryTest,
           installDeviceUpdates: _installDeviceUpdates,
+          installMakerBios: _installMakerBios,
           clearSlackWebhook: clearSlackWebhook,
         );
   }
@@ -137,6 +140,22 @@ class _FormState extends State<_Form> {
                       "a maker's tool, and take effect at the next restart. Kintsugi never restarts the PC for "
                       'either. Needs Windows agent 0.41.0 or later. The later repairs (system files and disk, then the '
                       'in-place reinstall, which needs a Windows ISO on the Clients screen) need 0.60.0.',
+                    ),
+                    const SizedBox(height: 8),
+                    KintsugiCheckbox(
+                      label: "Install HP's newest BIOS when Windows Update has none yet",
+                      value: _installMakerBios,
+                      onChanged: (value) {
+                        setState(() => _installMakerBios = value);
+                        _edited();
+                      },
+                    ),
+                    const HintText(
+                      "Off by default. When a PC is still crashing after Windows Update's own updates and its BIOS is behind "
+                      "HP's newest, Kintsugi downloads HP's BIOS package from HP, checks it against HP's catalog, and the PC "
+                      "installs it with HP's own flasher, staged for the next restart with BitLocker suspended for that one "
+                      'restart. No HP tool is installed. A release is used only once it is 14 days old. HP PCs only, and only '
+                      'a PC with no BIOS setup password. Needs Windows agent 0.61.0 or later.',
                     ),
                     const SizedBox(height: 16),
                     const SubHeadingTight('Slack'),

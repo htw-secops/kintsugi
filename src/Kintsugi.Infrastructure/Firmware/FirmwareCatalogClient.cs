@@ -20,8 +20,10 @@ namespace Kintsugi.Infrastructure.Firmware;
 /// system SKU, then that model's cab. Not <c>CatalogPC.cab</c>, which stopped being updated in June 2026. The cabs are
 /// unpacked with <c>bsdtar</c> (libarchive-tools in the runtime image).</item>
 /// </list>
-/// Read only, nothing is installed from here: installing goes through Windows Update on the device
-/// (<c>clients/windows-agent/src/hardware_check.rs</c>). Every answer, including "could not tell", is kept for a day.
+/// Nothing is installed from here. Windows Update installs what it offers on the device
+/// (<c>clients/windows-agent/src/hardware_check.rs</c>), and for HP <see cref="GetBiosPackageAsync"/> also names the
+/// SoftPaq that <c>MakerBiosMirror</c> mirrors for the repair ladder's maker BIOS step. Every answer, including "could not
+/// tell", is kept for a day.
 /// </summary>
 public class FirmwareCatalogClient : IFirmwareCatalog
 {
@@ -53,7 +55,7 @@ public class FirmwareCatalogClient : IFirmwareCatalog
         }
 
         var cacheKey = $"{maker}/{key}";
-        if (_cache.TryGet(cacheKey, out var cached))
+        if (_cache.TryGet<FirmwareRelease>(cacheKey, out var cached))
         {
             return cached;
         }
@@ -79,6 +81,36 @@ public class FirmwareCatalogClient : IFirmwareCatalog
         return release;
     }
 
+    public async Task<FirmwarePackage?> GetBiosPackageAsync(string? manufacturer, string? board, CancellationToken cancellationToken)
+    {
+        var key = board?.Trim().ToUpperInvariant();
+        if (Maker(manufacturer) != "HP" || key is null || !Board.IsMatch(key))
+        {
+            return null;
+        }
+
+        var cacheKey = $"HP-package/{key}";
+        if (_cache.TryGet<FirmwarePackage>(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        FirmwarePackage? package = null;
+        var ok = false;
+        try
+        {
+            package = await HpPackageAsync(key, cancellationToken);
+            ok = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not read HP's reference catalog for {Board}", key);
+        }
+
+        _cache.Set(cacheKey, package, ok ? Keep : KeepFailure);
+        return package;
+    }
+
     public static string? Maker(string? manufacturer)
     {
         var m = (manufacturer ?? string.Empty).Trim().ToUpperInvariant();
@@ -93,6 +125,27 @@ public class FirmwareCatalogClient : IFirmwareCatalog
         var xml = await GetTextAsync($"https://ftp.ext.hp.com/pub/pcbios/{board}/{board}.xml", cancellationToken);
         return xml is null ? null : FirmwareCatalogParsers.Hp(xml);
     }
+
+    /// <summary>HP's reference catalog for the board, the one HP Image Assistant reads, newest Windows release first: every
+    /// release's catalog lists the same BIOS SoftPaqs, and a board too new or too old for one has another. The address is
+    /// lower-case or HP answers 404, and a wrong guess can also come back 200 with an HTML page, so only a cab is read.</summary>
+    private async Task<FirmwarePackage?> HpPackageAsync(string board, CancellationToken cancellationToken)
+    {
+        var id = board.ToLowerInvariant();
+        foreach (var release in HpWindowsReleases)
+        {
+            var cab = await GetBytesAsync($"https://hpia.hpcloud.hp.com/ref/{id}/{id}_64_11.0.{release}.cab", cancellationToken);
+            if (cab is { Length: > 4 } && cab[0] == 'M' && cab[1] == 'S' && cab[2] == 'C' && cab[3] == 'F')
+            {
+                return FirmwareCatalogParsers.HpBiosPackage(FirmwareCatalogParsers.DecodeXml(await ExtractCabAsync(cab, cancellationToken)), board);
+            }
+        }
+
+        return null;
+    }
+
+    // shortcut: a fixed list of Windows 11 releases; add the next one when HP publishes catalogs for it.
+    private static readonly string[] HpWindowsReleases = ["26h2", "25h2", "24h2", "23h2"];
 
     private async Task<FirmwareRelease?> LenovoAsync(string mtm, CancellationToken cancellationToken)
     {
@@ -199,23 +252,23 @@ public class FirmwareCatalogClient : IFirmwareCatalog
 /// <summary>Singleton: the day-long answers, and Dell's index (4.5 MB of XML, the same for every Dell).</summary>
 public class FirmwareCatalogCache
 {
-    private readonly ConcurrentDictionary<string, (FirmwareRelease? Release, DateTimeOffset Until)> _answers = new();
+    private readonly ConcurrentDictionary<string, (object? Answer, DateTimeOffset Until)> _answers = new();
     private readonly SemaphoreSlim _dellLock = new(1, 1);
     private (string? Xml, DateTimeOffset Until) _dellIndex;
 
-    public bool TryGet(string key, out FirmwareRelease? release)
+    public bool TryGet<T>(string key, out T? answer) where T : class
     {
         if (_answers.TryGetValue(key, out var entry) && entry.Until > DateTimeOffset.UtcNow)
         {
-            release = entry.Release;
+            answer = entry.Answer as T;
             return true;
         }
 
-        release = null;
+        answer = null;
         return false;
     }
 
-    public void Set(string key, FirmwareRelease? release, TimeSpan keep) => _answers[key] = (release, DateTimeOffset.UtcNow + keep);
+    public void Set(string key, object? answer, TimeSpan keep) => _answers[key] = (answer, DateTimeOffset.UtcNow + keep);
 
     public async Task<string?> GetDellIndexAsync(Func<Task<string?>> load)
     {
@@ -248,6 +301,34 @@ public static class FirmwareCatalogParsers
             .OrderByDescending(r => r.Date)
             .FirstOrDefault();
         return newest.Ver is null ? null : new FirmwareRelease(newest.Ver.Trim(), newest.Date, "HP");
+    }
+
+    /// <summary>HP's reference catalog: the newest <c>UpdateInfo</c> in "BIOS - System Firmware", with the SoftPaq's address
+    /// (written without a scheme, <c>ftp.hp.com/pub/softpaq/…</c>), SHA-256 and size. An entry missing any of those, or whose
+    /// board, version or hash will not go into a file name, is not a package.</summary>
+    public static FirmwarePackage? HpBiosPackage(string xml, string board)
+    {
+        var newest = Parse(xml).Descendants("UpdateInfo")
+            .Where(u => string.Equals(u.Element("Category")?.Value.Trim(), "BIOS - System Firmware", StringComparison.OrdinalIgnoreCase))
+            .Select(u => new
+            {
+                Version = u.Element("Version")?.Value.Trim() ?? "",
+                Url = u.Element("Url")?.Value.Trim() ?? "",
+                Sha256 = u.Element("SHA256")?.Value.Trim().ToLowerInvariant() ?? "",
+                Size = long.TryParse(u.Element("Size")?.Value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? size : 0,
+                Released = Date(u.Element("DateReleased")?.Value),
+                Name = u.Element("Id")?.Value.Trim() ?? "",
+            })
+            .Where(p => p.Url.Length > 0 && p.Size > 0 && Kintsugi.Application.MakerBios.MakerBiosRules.IsWellFormed(board, p.Version, p.Sha256))
+            .OrderByDescending(p => VersionKey(p.Version))
+            .FirstOrDefault();
+        if (newest is null)
+        {
+            return null;
+        }
+
+        var url = newest.Url.Contains("://", StringComparison.Ordinal) ? newest.Url : "https://" + newest.Url;
+        return new FirmwarePackage("HP", board, newest.Version, newest.Released, url, newest.Sha256, newest.Size, newest.Name);
     }
 
     /// <summary>Lenovo's machine-type catalog: the location of the package whose category is "BIOS UEFI".</summary>
