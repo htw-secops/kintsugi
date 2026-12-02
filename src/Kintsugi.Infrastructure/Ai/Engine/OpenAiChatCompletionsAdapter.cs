@@ -71,8 +71,10 @@ public class OpenAiChatCompletionsAdapter : IAiProtocolAdapter
         }
 
         var text = ReadContent(message["content"]);
+        var finishReason = response["choices"]?[0]?["finish_reason"]?.GetValue<string>();
         return new AiChatResult(text, toolCalls, new AiChatMessage(AiChatRole.Assistant, text, toolCalls, ProviderContent: message.DeepClone()),
-            AiTokenUsage.Of(AiTokenUsage.Count(response["usage"]?["prompt_tokens"]), AiTokenUsage.Count(response["usage"]?["completion_tokens"])));
+            AiTokenUsage.Of(AiTokenUsage.Count(response["usage"]?["prompt_tokens"]), AiTokenUsage.Count(response["usage"]?["completion_tokens"])),
+            HitOutputLimit: finishReason == "length", StopReason: finishReason);
     }
 
     private static JsonNode ToWire(AiChatMessage message) => message.Role switch

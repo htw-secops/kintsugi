@@ -39,6 +39,19 @@ function calls and cannot tell a check runs before the install. Two limits to kn
 for the Script path only), and a repair that goes wrong keeps the original valid script with the finding in its
 notes rather than discarding it. `ScriptDownloadCheckReviewTests` holds the scripts that once slipped through.
 
+**A script that stops mid-statement cannot be signed, saved, adopted or blessed.** `ScriptSyntaxCheck` runs at
+each of those and on every AI draft (in `ValidateScriptAsync`, so the repair pass is told). For PowerShell it is an
+in-process scan for unclosed braces, brackets, parentheses, strings, here-strings and comments and a last statement
+ending on `|`, `,`, `=`, `&` or a backtick; for bash it is `bash -n`, failing closed when bash is missing. Five
+AI-drafted Windows scripts were signed on 2026-12-01 ending at `if ($null -eq $prop) {`, `Write-O` and the like
+(kintsugi-approvals #41, #47, #49, #51, #52). The drafts dated from 18 and 25 Nov, before the engine refused a reply
+stopped at its output limit and before PSScriptAnalyzer's run asked for `ParseError` (both 25 Nov), so they were
+stored as "passed validation", and signing checked only that the bytes were the ones shown. The analyzers still
+fail open when they cannot run; this check is the one that does not. Every adapter now reports its protocol's
+length stop as `HitOutputLimit` (Anthropic `max_tokens`, OpenAI `length` and `incomplete`/`max_output_tokens`,
+Gemini `MAX_TOKENS`, Ollama `length`), and the Claude Agent SDK's `stop_reason` and Goose's ACP `stopReason` are
+read the same way. `ScriptSyntaxCheckTests` runs the check over every server-written script and everything under
+`approved-scripts/`, because a false positive here blocks signing.
 
 Every anonymous route is now closed. `AiSettingsController`, `DeploymentsController` and
 `PatchesController` carry the attribute **on the class**, because nothing on them is an agent route

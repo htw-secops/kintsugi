@@ -62,6 +62,12 @@ public class AdoptApprovedScriptCommandHandler : IRequestHandler<AdoptApprovedSc
                 + $"'{path.Platform}' runs {targetLanguage}.");
         }
 
+        // Approved upstream is not proof of whole: another server's signer can miss a cut-off script as easily.
+        if (await ScriptSyntaxCheck.FindProblemAsync(approved.Script, targetLanguage, cancellationToken) is { } incomplete)
+        {
+            throw new DomainException(incomplete);
+        }
+
         // Signed with this server's key — see UpgradePath.AdoptApprovedScript, which also refuses if
         // the row already carries a signature.
         path.AdoptApprovedScript(
