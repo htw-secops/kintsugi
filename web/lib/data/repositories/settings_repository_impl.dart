@@ -3,6 +3,7 @@ import '../../core/platform/page_navigator.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/settings.dart';
 import '../../domain/repositories/repositories.dart';
+import '../models/restart_policy_mapper.dart';
 import '../models/settings_mapper.dart';
 
 /// The AI agent's settings, which are the one set that already had a REST surface of its own —
@@ -389,6 +390,22 @@ class PatchingPolicySettingsRepositoryImpl implements PatchingPolicySettingsRepo
   Future<PatchingPolicySettings> update(PatchingPolicySettings settings) async =>
       patchingPolicyFromJson(
         await _api.putJson('/api/admin/settings/patching-policy', body: patchingPolicyToJson(settings))
+            as Map<String, dynamic>,
+      );
+}
+
+class RestartPolicySettingsRepositoryImpl implements RestartPolicySettingsRepository {
+  const RestartPolicySettingsRepositoryImpl(this._api);
+
+  final ApiClient _api;
+
+  @override
+  Future<RestartPolicySettings> read() async =>
+      restartPolicyFromJson(await _api.getJson('/api/admin/settings/restart-policy') as Map<String, dynamic>);
+
+  @override
+  Future<RestartPolicySettings> update(RestartPolicySettings settings) async => restartPolicyFromJson(
+        await _api.putJson('/api/admin/settings/restart-policy', body: restartPolicyToJson(settings))
             as Map<String, dynamic>,
       );
 }
