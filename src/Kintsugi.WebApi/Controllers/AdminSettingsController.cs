@@ -23,6 +23,9 @@ using Kintsugi.Application.GitHub.Queries.GetGitHubSettings;
 using Kintsugi.Application.PatchingPolicy;
 using Kintsugi.Application.PatchingPolicy.Commands.UpdatePatchingPolicySettings;
 using Kintsugi.Application.PatchingPolicy.Queries.GetPatchingPolicySettings;
+using Kintsugi.Application.RestartPolicy;
+using Kintsugi.Application.RestartPolicy.Commands.UpdateRestartPolicySettings;
+using Kintsugi.Application.RestartPolicy.Queries.GetRestartPolicySettings;
 using Kintsugi.Application.Vanta;
 using Kintsugi.Application.Vanta.Commands.UpdateVantaSettings;
 using Kintsugi.Application.Vanta.Queries.GetVantaSettings;
@@ -316,6 +319,24 @@ public class AdminSettingsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<PatchingPolicySettingsDto>> UpdatePatchingPolicy(
         UpdatePatchingPolicySettingsCommand command, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(command, cancellationToken));
+
+    /// <summary>The restart policy for Windows hosts: the fleet's numbers, and the department rules that give some
+    /// departments (developers, IT) advance notice of the exact restart time, a deadline of their own, or no restarts.
+    /// <c>KnownDepartments</c> lists the departments the hosts are filed under, so a rule can be chosen and not typed.</summary>
+    [HttpGet("restart-policy")]
+    [ProducesResponseType(typeof(RestartPolicySettingsDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<RestartPolicySettingsDto>> GetRestartPolicy(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetRestartPolicySettingsQuery(), cancellationToken));
+
+    /// <summary>Saves the restart policy and replaces its department rules in one request. Like every write here it is
+    /// under <c>/api/admin</c>, outside nginx's agent regex: an agent reads its own resolved copy in the check-in response
+    /// and can write nothing.</summary>
+    [HttpPut("restart-policy")]
+    [ProducesResponseType(typeof(RestartPolicySettingsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<RestartPolicySettingsDto>> UpdateRestartPolicy(
+        UpdateRestartPolicySettingsCommand command, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(command, cancellationToken));
 
     /// <summary>The vulnerability-assessment configuration. The NVD API key is never returned —

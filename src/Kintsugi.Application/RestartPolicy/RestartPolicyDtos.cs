@@ -1,0 +1,54 @@
+using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
+
+namespace Kintsugi.Application.RestartPolicy;
+
+public record RestartDepartmentRuleDto(string Department, RestartTreatment Treatment, int? DeadlineDays, int AdvanceNoticeHours)
+{
+    public static RestartDepartmentRuleDto FromEntity(RestartDepartmentRule rule) =>
+        new(rule.Department, rule.Treatment, rule.DeadlineDays, rule.AdvanceNoticeHours);
+}
+
+/// <summary>What an administrator sees and edits: the policy, the department rules, and the departments in use so a rule can
+/// be chosen rather than typed.</summary>
+public record RestartPolicySettingsDto(
+    int DeadlineDays,
+    string QuietHours,
+    IReadOnlyList<string> SnoozeOptions,
+    int BusyExtensionHours,
+    int FinalWarningMinutes,
+    int CountdownMinutes,
+    bool DeferDuringCalls,
+    IReadOnlyList<RestartDepartmentRuleDto> DepartmentRules,
+    IReadOnlyList<string> KnownDepartments)
+{
+    public static RestartPolicySettingsDto From(
+        RestartPolicySettings settings, IEnumerable<RestartDepartmentRule> rules, IEnumerable<string> knownDepartments) =>
+        new(
+            settings.DeadlineDays,
+            settings.QuietHours,
+            settings.SnoozeOptionList,
+            settings.BusyExtensionHours,
+            settings.FinalWarningMinutes,
+            settings.CountdownMinutes,
+            settings.DeferDuringCalls,
+            rules.OrderBy(r => r.Department, StringComparer.OrdinalIgnoreCase).Select(RestartDepartmentRuleDto.FromEntity).ToList(),
+            knownDepartments.ToList());
+}
+
+/// <summary>
+/// The restart policy for one host, sent to its agent in the check-in response (<c>CreateHostResult.RestartPolicy</c>). The
+/// department is applied on the server and never leaves it: the agent is told what to do, not where the host is filed.
+/// </summary>
+/// <param name="Treatment"><c>standard</c>, <c>advance-notice</c> or <c>exempt</c>.</param>
+/// <param name="AdvanceNoticeHours">For <c>advance-notice</c>, how long before the restart the heads-up goes out; otherwise 0.</param>
+public record HostRestartPolicyDto(
+    int DeadlineDays,
+    string QuietHours,
+    IReadOnlyList<string> SnoozeOptions,
+    int BusyExtensionHours,
+    int FinalWarningMinutes,
+    int CountdownMinutes,
+    bool DeferDuringCalls,
+    string Treatment,
+    int AdvanceNoticeHours);
