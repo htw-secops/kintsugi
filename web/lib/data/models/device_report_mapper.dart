@@ -135,6 +135,12 @@ DeviceInvestigation? deviceInvestigationOrNullFromJson(Object? raw) {
     writtenByAi: raw['writtenByAi'] as bool? ?? false,
     alertedUtc: dateTimeFromJson(raw['alertedUtc']),
     alertError: raw['alertError'] as String?,
+    rung: (raw['rung'] as num?)?.toInt() ?? 0,
+    step: raw['step'] as String?,
+    nextStep: raw['nextStep'] as String?,
+    stepCount: (raw['stepCount'] as num?)?.toInt() ?? 0,
+    escalated: raw['escalated'] as bool? ?? false,
+    escalatedBecause: raw['escalatedBecause'] as String?,
   );
 }
 

@@ -619,6 +619,21 @@ machine; each is logged and reported `done`, `skipped` or `failed`, and an unkno
 ignored. There is no WUA lock to take: everything here runs on the service thread, which is also the
 only thread that installs Windows updates.
 
+**Two more actions are the server's repair ladder (0.60.0, IP-1026)**, asked for one step at a time, each only after
+the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAUDE.md`):
+- `system-repair` runs `SYSTEM_REPAIR_SCRIPT`: DISM RestoreHealth, `sfc /scannow`, then `Repair-Volume -Scan` on the
+  system drive, all from System32. DISM and SFC go through `Start-Process` for `os_update`'s reason (a budget that kills
+  PowerShell leaves them to finish, the safe direction for servicing). A scan that finds anything runs `fsutil dirty
+  set`, so Windows' own boot-time check fixes the volume at the next restart, never a fix on a volume in use. Mains
+  power only (no charge floor: it changes no firmware), never on a server, and killed at `SYSTEM_REPAIR_BUDGET` (75
+  minutes). `done` follows DISM's exit (0 or 3010); SFC's code is reported as it is, since Microsoft documents none.
+  It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
+  fixes two hours (`CollectingTimeoutWithFixes`), and this budget plus the log read must stay under it. On the HP
+  (2 Dec 2026) the script parsed cleanly and its scan answered `NoErrorsFound`; DISM and SFC were not run there.
+- `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (refused,
+  and reported `skipped`, while one is already wanted, running or staged). `tick` after the check-in does the rest
+  exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next investigation.
+
 **A WHEA fatal event is a CPER record, and nobody could read it before.** WHEA-Logger 1 carries only
 `RawData` (`Properties[1]`; the pass takes whichever property is a byte array, for event 18), which
 Event Viewer shows as hex, so "read the WHEA record" was a step neither a person nor the AI could do.

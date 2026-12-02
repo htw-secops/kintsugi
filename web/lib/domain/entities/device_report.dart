@@ -304,6 +304,12 @@ class DeviceInvestigation extends Equatable {
     required this.writtenByAi,
     required this.alertedUtc,
     required this.alertError,
+    this.rung = 0,
+    this.step,
+    this.nextStep,
+    this.stepCount = 0,
+    this.escalated = false,
+    this.escalatedBecause,
   });
 
   final String id;
@@ -323,8 +329,23 @@ class DeviceInvestigation extends Equatable {
   final DateTime? alertedUtc;
   final String? alertError;
 
+  /// The repair ladder's step this investigation took (1 to [stepCount]), 0 when it took none; [step] names it.
+  final int rung;
+  final String? step;
+
+  /// What Kintsugi tries next if the device keeps crashing; null when nothing is left.
+  final String? nextStep;
+  final int stepCount;
+
+  /// Kintsugi can do no more and a person must repair or replace the device: the only investigations sent to Slack.
+  final bool escalated;
+  final String? escalatedBecause;
+
   @override
-  List<Object?> get props => [id, openedUtc, why, status, reportedUtc, likelyCause, report, writtenByAi, alertedUtc, alertError];
+  List<Object?> get props => [
+        id, openedUtc, why, status, reportedUtc, likelyCause, report, writtenByAi, alertedUtc, alertError,
+        rung, step, nextStep, stepCount, escalated, escalatedBecause,
+      ];
 }
 
 /// One decoded fatal-error record: when, how Windows learned of it ("BOOT", "MCE", "PCIe" …) and what its sections

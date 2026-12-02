@@ -15,6 +15,7 @@ public class DeviceInvestigationConfiguration : IEntityTypeConfiguration<DeviceI
         builder.Property(i => i.LikelyCause).HasMaxLength(DeviceInvestigation.MaxCauseLength);
         builder.Property(i => i.Report).HasMaxLength(DeviceInvestigation.MaxReportLength);
         builder.Property(i => i.AlertError).HasMaxLength(DeviceInvestigation.MaxAlertErrorLength);
+        builder.Property(i => i.EscalatedBecause).HasMaxLength(DeviceInvestigation.MaxEscalatedBecauseLength);
         builder.Ignore(i => i.AlertDue);
 
         // The newest of one device (the report page and the cooldown) and the unfinished ones (each pass).

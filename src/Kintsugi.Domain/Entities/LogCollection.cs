@@ -26,6 +26,11 @@ public class LogCollection : BaseEntity
 {
     public static readonly TimeSpan RequestLifetime = TimeSpan.FromHours(24);
     public static readonly TimeSpan CollectingTimeout = TimeSpan.FromMinutes(30);
+
+    /// <summary>A pick-up that carries fixes answers only after they ran: the system repair's DISM and SFC can take well
+    /// over an hour (the Windows agent allows 75 minutes), so 30 minutes would fail a collection still at work.</summary>
+    public static readonly TimeSpan CollectingTimeoutWithFixes = TimeSpan.FromHours(2);
+
     public static readonly TimeSpan Retention = TimeSpan.FromDays(30);
 
     public const int MaxFailureReasonLength = 500;
@@ -39,6 +44,14 @@ public class LogCollection : BaseEntity
 
     /// <inheritdoc cref="MemoryTestAction"/>
     public const string DeviceUpdatesAction = "device-updates";
+
+    /// <summary>The repair ladder's second step (<c>DeviceRepairLadder</c>): DISM, SFC and an online disk scan. Fixed, like the others.</summary>
+    public const string SystemRepairAction = "system-repair";
+
+    /// <summary>The repair ladder's third step: Windows reinstalled over itself, through the agent's own repair install.</summary>
+    public const string RepairInstallAction = "repair-install";
+
+    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, SystemRepairAction, RepairInstallAction];
 
     /// <summary>Longest <see cref="HardwareJson"/> kept, matching the agent's own 32 KB cap with room for escaping.</summary>
     public const int MaxHardwareLength = 40_000;
@@ -78,7 +91,7 @@ public class LogCollection : BaseEntity
     /// Windows device; see <c>clients/windows-agent/src/hardware_check.rs</c>). An older agent ignores it.</summary>
     public bool HardwareCheck { get; private set; }
 
-    /// <summary>The fixes asked for, comma-separated (<see cref="MemoryTestAction"/>, <see cref="DeviceUpdatesAction"/>); empty for none.</summary>
+    /// <summary>The fixes asked for, comma-separated (the <c>…Action</c> names above); empty for none.</summary>
     public string Actions { get; private set; } = string.Empty;
 
     /// <summary>What the agent found when <see cref="HardwareCheck"/> was set: its <c>hardware</c> object, re-serialised by
@@ -117,7 +130,7 @@ public class LogCollection : BaseEntity
             PeriodDays = periodDays,
             Detail = detail,
             HardwareCheck = hardwareCheck,
-            Actions = string.Join(',', (actions ?? []).Where(a => a is MemoryTestAction or DeviceUpdatesAction).Distinct()),
+            Actions = string.Join(',', (actions ?? []).Where(KnownActions.Contains).Distinct()),
         };
     }
 
@@ -126,18 +139,21 @@ public class LogCollection : BaseEntity
 
     /// <summary>The status as it is at <paramref name="now"/>: a request nobody picked up in time, or a
     /// pick-up that never answered, is failed whatever the stored value says.</summary>
-    public LogCollectionStatus EffectiveStatusAt(DateTimeOffset now) => EffectiveStatus(Status, ExpiresUtc, ClaimedUtc, now);
+    public LogCollectionStatus EffectiveStatusAt(DateTimeOffset now) => EffectiveStatus(Status, ExpiresUtc, ClaimedUtc, now, Actions.Length > 0);
 
-    public static LogCollectionStatus EffectiveStatus(LogCollectionStatus status, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now) =>
+    /// <param name="withFixes">The collection asked for fixes, so its pick-up has <see cref="CollectingTimeoutWithFixes"/>.</param>
+    public static LogCollectionStatus EffectiveStatus(
+        LogCollectionStatus status, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now, bool withFixes = false) =>
         status switch
         {
             LogCollectionStatus.Requested when now >= expiresUtc => LogCollectionStatus.Failed,
-            LogCollectionStatus.Collecting when claimedUtc is { } c && now >= c + CollectingTimeout => LogCollectionStatus.Failed,
+            LogCollectionStatus.Collecting when claimedUtc is { } c && now >= c + (withFixes ? CollectingTimeoutWithFixes : CollectingTimeout) => LogCollectionStatus.Failed,
             _ => status,
         };
 
-    public static string? EffectiveFailureReason(LogCollectionStatus stored, string? reason, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now) =>
-        EffectiveStatus(stored, expiresUtc, claimedUtc, now) != LogCollectionStatus.Failed ? null
+    public static string? EffectiveFailureReason(
+        LogCollectionStatus stored, string? reason, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now, bool withFixes = false) =>
+        EffectiveStatus(stored, expiresUtc, claimedUtc, now, withFixes) != LogCollectionStatus.Failed ? null
         : reason ?? (stored == LogCollectionStatus.Requested
             ? "The device did not check in within 24 hours, so the request was dropped."
             : "The device picked the request up but never sent the log back.");

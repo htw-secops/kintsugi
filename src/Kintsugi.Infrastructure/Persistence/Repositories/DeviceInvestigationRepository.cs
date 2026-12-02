@@ -31,7 +31,7 @@ public class DeviceInvestigationRepository : IDeviceInvestigationRepository
     public async Task<IReadOnlyList<DeviceInvestigation>> GetUnfinishedAsync(DateTimeOffset alertSinceUtc, CancellationToken cancellationToken) =>
         await _context.DeviceInvestigations
             .Where(i => i.ReportedUtc == null
-                || (i.OpenedUtc >= alertSinceUtc && i.AlertedUtc == null && i.AlertAttempts < DeviceInvestigation.MaxAlertAttempts))
+                || (i.Escalated && i.OpenedUtc >= alertSinceUtc && i.AlertedUtc == null && i.AlertAttempts < DeviceInvestigation.MaxAlertAttempts))
             .OrderBy(i => i.OpenedUtc)
             .ToListAsync(cancellationToken);
 }
