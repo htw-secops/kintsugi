@@ -467,11 +467,11 @@ public class UpgradePathRepository : IUpgradePathRepository
 
     /// <summary>
     /// The upgrade path one installed application resolves to, or null if none has been researched
-    /// for it yet. Tries the host's own OS bucket first, then the bucket belonging to whichever
-    /// package manager owns this installation.
+    /// for it yet. Tries the bucket belonging to whichever package manager owns this installation
+    /// first, then the host's own OS bucket.
     /// </summary>
     /// <remarks>
-    /// The second lookup used to be a single shared <see cref="PlatformBucket.Generic"/> bucket,
+    /// The manager's lookup used to be a single shared <see cref="PlatformBucket.Generic"/> bucket,
     /// which only held Homebrew rows — so a Windows host with an application whose name happened to
     /// match a Homebrew formula would fall back onto a signed <c>#!/bin/bash</c> script and, since
     /// the signature is genuine, its agent would happily run it. Falling back to the *manager's*

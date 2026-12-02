@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Windows scripts the AI writes or repairs from now on also work on PCs where winget or Chocolatey recognises the application, instead of failing with \"Uninstall registry key not found\". Scripts already signed are unchanged until they are repaired and signed again."
+    }
+  ]
+}
