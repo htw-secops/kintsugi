@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::browser_updates::{self as core, due_updaters, evaluate, App, Install, Saved, Scan, Scope, UpdaterRun};
+use crate::browser_updates::{self as core, evaluate, App, Install, Saved, Scan, Scope, UpdaterRun};
 use crate::logging;
 
 /// An updater is stopped after this long.
