@@ -216,9 +216,16 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
         }
 
         var baseUrl = settings.ApiBaseUrl ?? FalconSettings.DefaultApiBaseUrl;
-        return Uri.TryCreate(baseUrl, UriKind.Absolute, out var root) && root.Scheme == Uri.UriSchemeHttps
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var root) || root.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new ExternalServiceException("The Falcon API base URL is not an absolute https:// URL, so nothing was sent.");
+        }
+
+        // Checked again here, not only when it is saved: this client secret and the installer this API names both go where
+        // the address points, and a value saved before the allowlist or written into the database would otherwise be used.
+        return FalconSettings.IsCrowdStrikeApi(root)
             ? root
-            : throw new ExternalServiceException("The Falcon API base URL is not an absolute https:// URL, so nothing was sent.");
+            : throw new ExternalServiceException("The Falcon API base URL is not one of CrowdStrike's API hosts, so nothing was sent.");
     }
 
     private async Task<string> TokenAsync(Uri root, CancellationToken cancellationToken)
