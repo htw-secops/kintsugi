@@ -64,8 +64,11 @@ const OS_UPDATE_TIMEOUT: Duration = crate::os_update::PROMPTED_INSTALL_WORST_CAS
 ///
 /// The macOS agent computes this itself; here it's a queue round trip, because the tray process
 /// holds no mutual-TLS identity and so cannot ask the server anything directly. See `queue`.
-fn plan() -> anyhow::Result<Plan> {
-    let result = queue::submit(&config::queue_dir(), RequestKind::Plan, "", PLAN_TIMEOUT)?;
+///
+/// `restarting_updates_only` is the scheduled cycle's: see `queue::PLAN_RESTARTING_UPDATES_ONLY`.
+fn plan(restarting_updates_only: bool) -> anyhow::Result<Plan> {
+    let body = if restarting_updates_only { queue::PLAN_RESTARTING_UPDATES_ONLY } else { "" };
+    let result = queue::submit(&config::queue_dir(), RequestKind::Plan, body, PLAN_TIMEOUT)?;
     if !result.success {
         anyhow::bail!("the agent service could not determine what needs patching: {}", result.output);
     }
@@ -81,7 +84,9 @@ fn plan() -> anyhow::Result<Plan> {
 /// to patch, or if the user chooses to delay — in every case, the next poll tick (or the next due
 /// time) picks it back up; none of these are treated as failures.
 pub fn run(policy: &PatchingPolicy, state: &mut ScheduleState, report: &StatusReporter) {
-    let work = match plan() {
+    // Only a Windows update that may restart is asked about. One that never restarts is the service's
+    // silent pass's; if that fails, the next update that does restart installs it with everything else.
+    let work = match plan(true) {
         Ok(work) => work,
         Err(err) => {
             // Deliberately no dialog and no state change here: the server being briefly unreachable
@@ -100,10 +105,18 @@ pub fn run(policy: &PatchingPolicy, state: &mut ScheduleState, report: &StatusRe
     // period, and an application that failed while shut would be patched, and reported failed,
     // each time: the repetition `SilentAttempts` exists to stop. What closes later is the silent
     // pass's; what is shut here goes to the prompt, as every row did before.
-    let work = if state.has_been_delayed() { work } else { patch_shut_applications(work, report) };
+    let first_ask = !state.has_been_delayed();
+    let work = if first_ask { patch_shut_applications(work, report) } else { work };
 
-    if work.is_empty() {
-        logging::info("nothing left to patch that needs asking about at this check");
+    // An open application is left to the silent pass, which patches it the hour it is shut, until one has
+    // waited `schedule::OPEN_APP_GRACE_SECS`. Once anything is worth a question, it names every open one.
+    let waited_out = first_ask && state.open_apps_waited_out(&work.app_names(), schedule::now_epoch());
+    if work.is_empty() || !(waited_out || work.os_update_available || !first_ask) {
+        if work.is_empty() {
+            logging::info("nothing left to patch that needs asking about at this check");
+        } else {
+            logging::info(&format!("not asking yet: {} open, and the silent pass patches each once it is shut", work.app_names().join(", ")));
+        }
         state.register_completed(policy);
         report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
         return;
@@ -159,7 +172,7 @@ fn patch_shut_applications(work: Plan, report: &StatusReporter) -> Plan {
 pub fn run_now(policy: &PatchingPolicy, state: &mut ScheduleState, report: &StatusReporter) {
     logging::info("Patch Now triggered manually from the notification area");
 
-    let work = match plan() {
+    let work = match plan(false) {
         Ok(work) => work,
         Err(err) => {
             logging::warn(&format!("could not check for pending patches: {err:#}"));
@@ -176,7 +189,10 @@ pub fn run_now(policy: &PatchingPolicy, state: &mut ScheduleState, report: &Stat
         return;
     }
 
-    execute(policy, state, work, report, Duration::ZERO, true, false, false);
+    // The one cycle that says how it went: somebody clicked for it and is waiting to hear.
+    let (succeeded, failed) = execute(policy, state, work, report, Duration::ZERO, true, false, false);
+    let (title, body) = summary(succeeded, failed);
+    dialogs::notify(&title, &body);
 }
 
 /// An administrator's "patch this now", collected from the server by the scheduler loop — see
@@ -205,7 +221,7 @@ pub fn run_now(policy: &PatchingPolicy, state: &mut ScheduleState, report: &Stat
 pub fn run_forced(policy: &PatchingPolicy, state: &mut ScheduleState, report: &StatusReporter, application_names: &[String]) {
     logging::info(&format!("running a forced patch cycle for: {}", application_names.join(", ")));
 
-    let work = match plan() {
+    let work = match plan(false) {
         Ok(work) => work,
         Err(err) => {
             // Nothing is lost by giving up quietly here *except* the instruction itself: the server
@@ -306,10 +322,10 @@ fn execute(
     // needs one*. Set only by a forced operating system run; a scheduled cycle's Windows update is
     // left to restart the way it always has.
     restart_after_os: bool,
-    // A forced run that is only software titles: no progress window and no summary notification —
-    // see `run_forced`. The warning is already zero for one.
+    // A forced run that is only software titles: no progress window — see `run_forced`. The warning
+    // is already zero for one.
     silent: bool,
-) {
+) -> (usize, usize) {
     if !warning.is_zero() {
         let minutes = (warning.as_secs() + 59) / 60;
         let title = format!("Updates start in {minutes} minute{}", if minutes == 1 { "" } else { "s" });
@@ -327,19 +343,18 @@ fn execute(
 
     let (succeeded, failed) = run_patches(work, report, restart_after_os, state.retries_mut(), silent);
 
-    let (title, body) = summary(succeeded, failed);
-    if !silent {
-        dialogs::notify(&title, &body);
-    }
+    // No summary notification here: a failure is already reported to the server, where IT sees it,
+    // and "updates installed" tells nobody anything they need. Only `run_now` posts one.
     logging::info(&format!("patch cycle finished: {succeeded} succeeded, {failed} failed"));
 
     if reschedule {
         state.register_completed(policy);
     }
     report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
+    (succeeded, failed)
 }
 
-/// The notification at the end of a cycle. A failure does not say "check the logs", which is
+/// The notification at the end of a "Patch Now". A failure does not say "check the logs", which is
 /// advice for an administrator shown to somebody who cannot act on it, and does not promise that IT
 /// already knows: a script that ran and failed is reported (`upgrade::report_patch_failure`), but a
 /// step that never ran is not.

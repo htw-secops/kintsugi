@@ -328,6 +328,28 @@ public class SignUpgradePathScriptCommandHandlerTests
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // What was signed on 2026-12-01: the reviewer was shown these bytes, the hash matched, and nothing asked
+    // whether the script was whole.
+    [Fact]
+    public async Task Handle_AScriptCutOffMidStatement_IsRefused_WithoutSigningAnything()
+    {
+        var existing = UpgradePath.Create(
+            "Mozilla Firefox (x64 en-GB)", "Windows", UpgradePathStatus.Found, null, UpgradeMethod.Script,
+            null, null, null, null, null, ScriptSyntaxCheckTests.FirefoxTail, "Mozilla Firefox");
+        _repository.Setup(r => r.GetAsync("Mozilla Firefox (x64 en-GB)", "Windows", It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+
+        var ex = await Assert.ThrowsAsync<DomainException>(() => CreateHandler().Handle(
+            new SignUpgradePathScriptCommand("Mozilla Firefox (x64 en-GB)", "Windows", ScriptContentHash.Of(ScriptSyntaxCheckTests.FirefoxTail)),
+            CancellationToken.None));
+
+        Assert.Contains("never closed", ex.Message);
+        Assert.Contains("cannot be saved or signed", ex.Message);
+        Assert.Null(existing.ScriptSignature);
+        _artifactSigningService.Verify(s => s.Sign(It.IsAny<string>()), Times.Never);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _approvalPublisher.Verify(p => p.PublishAsync(It.IsAny<ScriptApprovalSubmission>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task Handle_AcceptsTheReviewedHash_InUppercase()
     {
