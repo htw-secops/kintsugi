@@ -2,6 +2,7 @@ using FluentValidation;
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.DeviceReport;
 using Kintsugi.Application.Hosts;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -74,7 +75,9 @@ public class RunFalconTaggingCommandHandler : IRequestHandler<RunFalconTaggingCo
             .Where(a => a.Provider == FalconTag.Provider && a.Status == SecurityAgentStatus.Ok && !string.IsNullOrWhiteSpace(a.DeviceId))
             .GroupBy(a => a.HostId)
             .ToDictionary(g => g.Key, g => g.First().DeviceId!);
-        var fleet = deviceIds.Keys.Count(live.ContainsKey);
+        // The cap is a share of the devices that can be tagged at all. Only a Windows host has a patch verdict, so the
+        // Macs and Linux hosts Falcon also knows would otherwise raise the limit and let more Windows PCs be tagged at once.
+        var fleet = deviceIds.Keys.Count(id => live.TryGetValue(id, out var host) && DevicePlatform.Of(host.OperatingSystem) == "Windows");
 
         var rows = (await _repository.GetAllAsync(cancellationToken)).ToDictionary(r => r.HostId);
         foreach (var host in live.Values)
@@ -144,7 +147,7 @@ public class RunFalconTaggingCommandHandler : IRequestHandler<RunFalconTaggingCo
 
         if (toAdd.Count > policy.AddLimit(fleet))
         {
-            problem = $"Refused to tag {toAdd.Count} devices: that is more than {policy.MaxPercent}% of the {fleet} devices Falcon knows (limit {policy.AddLimit(fleet)}). Nothing was tagged. Check the patch baselines, then raise the limit or wait.";
+            problem = $"Refused to tag {toAdd.Count} devices: that is more than {policy.MaxPercent}% of the {fleet} Windows devices Falcon knows (limit {policy.AddLimit(fleet)}). Nothing was tagged. Check the patch baselines, then raise the limit or wait.";
             toAdd.Clear();
         }
 

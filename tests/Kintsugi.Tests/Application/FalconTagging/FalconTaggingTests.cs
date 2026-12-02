@@ -65,9 +65,9 @@ public class FalconTaggingTests
     private const string Behind = "26200.9000";
     private const string Current = "26200.9974";
 
-    private Host AddHost(string versionId, string? aid = Aid, string name = "pc")
+    private Host AddHost(string versionId, string? aid = Aid, string name = "pc", string os = "Windows 11")
     {
-        var host = new Host(name, "S-" + _hosts.Count, "Windows 11", operatingSystemVersionId: versionId);
+        var host = new Host(name, "S-" + _hosts.Count, os, operatingSystemVersionId: versionId);
         host.RecordHeartbeat(HostStatus.Online);
         _hosts.Add(host);
         if (aid is not null)
@@ -209,6 +209,26 @@ public class FalconTaggingTests
         Assert.Contains("Refused to tag 2 devices", result.Problem);
         Assert.Equal(result.Problem, _repo.Policy!.LastProblem);
         Assert.All(_repo.Rows, r => Assert.Null(r.TaggedDeviceId));
+    }
+
+    [Fact]
+    public async Task TheLimitCountsOnlyWindowsDevices_SinceNothingElseCanBeTagged()
+    {
+        // 20 Macs and 2 Windows PCs in Falcon. Counted over all 22 devices the limit is 2 and both PCs would be tagged;
+        // counted over the 2 Windows PCs it is 1, so tagging both is refused.
+        for (var i = 0; i < 20; i++)
+        {
+            AddHost(Current, aid: $"mac{i}", name: $"mac{i}", os: "macOS 15");
+        }
+
+        Row(AddHost(Behind, aid: "aid-a", name: "a"), behindDays: 9);
+        Row(AddHost(Behind, aid: "aid-b", name: "b"), behindDays: 9);
+
+        var result = await Run();
+
+        Assert.Empty(_tagger.Calls);
+        Assert.Contains("Refused to tag 2 devices", result.Problem);
+        Assert.Contains("2 Windows devices", result.Problem);
     }
 
     [Fact]
