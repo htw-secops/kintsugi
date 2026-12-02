@@ -594,6 +594,7 @@ mod tests {
 
     #[test]
     fn the_install_running_mark_is_set_until_the_install_ends_and_cleared_even_by_a_panic() {
+        let _guard = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!crate::os_update::install_running());
         let result = std::panic::catch_unwind(|| {
             let _mark = crate::os_update::InstallRunning::start();

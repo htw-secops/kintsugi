@@ -470,6 +470,10 @@ pub fn install_running() -> bool {
     INSTALL_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Tests that read or set the global mark take this, or one test's mark shows up in another's assertion.
+#[cfg(test)]
+pub(crate) static MARK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Marks `install` as running until it is dropped, on every way out, a panic included.
 pub(crate) struct InstallRunning;
 
@@ -719,7 +723,18 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
         anyhow::bail!("{WUSA_RUNNING}");
     }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
-    run_install(&install_script(Some(ids)), Some(SILENT_INSTALL_BUDGET))
+    install_marked(&install_script(Some(ids)), SILENT_INSTALL_BUDGET, run_install)
+}
+
+/// Runs one install with [`install_running`] true, so `repair_install::tick` does not start setup.exe under the hourly
+/// silent pass (`install` marks its own, and the two never nest: a nested drop would clear the other's mark).
+fn install_marked(
+    script: &str,
+    budget: std::time::Duration,
+    run: impl FnOnce(&str, Option<std::time::Duration>) -> Result<InstallOutcome>,
+) -> Result<InstallOutcome> {
+    let _running = InstallRunning::start();
+    run(script, Some(budget))
 }
 
 /// Installs the driver and firmware updates Windows Update offers this device, by update id
@@ -916,6 +931,27 @@ pub fn report_failed(
 
 #[cfg(test)]
 mod tests {
+    /// The hourly silent pass (`install_without_restart`) is an install too: `repair_install::tick` asks `install_running`
+    /// before it starts setup.exe, and without the mark it started one under this pass.
+    #[test]
+    fn the_silent_pass_install_is_marked_running_while_it_runs_and_not_after() {
+        let _guard = MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!install_running());
+
+        let result = install_marked("script", std::time::Duration::from_secs(1), |script, budget| {
+            assert_eq!(script, "script");
+            assert_eq!(budget, Some(std::time::Duration::from_secs(1)));
+            assert!(install_running(), "setup.exe could start now");
+            Ok(InstallOutcome { reboot_required: false })
+        });
+
+        assert!(result.is_ok());
+        assert!(!install_running());
+        let failed = install_marked("script", std::time::Duration::from_secs(1), |_, _| anyhow::bail!("exit 1"));
+        assert!(failed.is_err());
+        assert!(!install_running(), "a failed install clears the mark too");
+    }
+
     /// The deadline is enforced by killing the child, not by ceasing to wait for it. `ping -n` against
     /// localhost is a command every Windows has that runs for about a second per count.
     #[test]
