@@ -521,7 +521,9 @@ pub fn run_retry(
     report: &StatusReporter,
     application_names: &[String],
 ) {
-    let work = match plan(client, config, serial_number, identity) {
+    // The full plan, not the scheduled cycle's restarting-updates-only one: a retry names applications, and one whose update
+    // needs no restart would otherwise look gone and be forgotten.
+    let work = match plan(client, config, serial_number, identity, false) {
         Ok(work) => work,
         Err(err) => {
             // The entries are still there; wait before asking again (see `RetryList::defer`).

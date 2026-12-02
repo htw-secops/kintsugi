@@ -303,7 +303,9 @@ pub fn run_forced(policy: &PatchingPolicy, state: &mut ScheduleState, report: &S
 ///
 /// Kept identical in the other two agents.
 pub fn run_retry(policy: &PatchingPolicy, state: &mut ScheduleState, report: &StatusReporter, application_names: &[String]) {
-    let work = match plan() {
+    // The full plan, not the scheduled cycle's restarting-updates-only one: a retry names applications, and one whose update
+    // needs no restart would otherwise look gone and be forgotten.
+    let work = match plan(false) {
         Ok(work) => work,
         Err(err) => {
             // The entries are still there; wait before asking again (see `RetryList::defer`).

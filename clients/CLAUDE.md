@@ -269,7 +269,7 @@ scheduled cycle tries it afresh. `run_patches` writes it (a success clears the e
 scheduler starts a retry through `run_retry` when the scheduled cycle is not itself due, which is
 the reason a retry asks nobody anything: the person already agreed to the patch, so it must not
 raise the confirm dialog again or spend `delay_count`. **A retry also shows nothing at all**, and that
-is the part that was wrong until 0.62.0 / 0.27.0 / 0.34.0 (Windows / Linux / macOS): retries used to
+is the part that was wrong until 0.67.0 / 0.30.0 / 0.37.0 (Windows / Linux / macOS): retries used to
 go through `run_forced`, whose five-minute "Updates start soon" notice exists for an administrator's
 deliberate interruption, so one application that kept failing put it up three times a day (after 15
 minutes, an hour and four hours) for an application that was not even open. `run_retry` patches only
