@@ -43,6 +43,13 @@ class _PatchHealthScreenState extends State<PatchHealthScreen> {
   String _search = '';
   String? _expandedKey;
 
+  /// Whether the "By problem" tab is showing: failing hosts grouped by what is wrong, biggest first.
+  bool _byProblem = false;
+  String? _expandedGroup;
+
+  /// Every host Kintsugi knows, which is what a problem's share of the fleet is measured against.
+  int _fleetSize = 0;
+
   /// Hosts ticked for "Patch selected", by host id: a host failing twice is one machine, and patching
   /// it twice would be nonsense.
   final Set<String> _selected = {};
@@ -69,6 +76,7 @@ class _PatchHealthScreenState extends State<PatchHealthScreen> {
       if (!mounted) return;
       setState(() {
         _items = buildHealthItems(failures: failures, hosts: hosts);
+        _fleetSize = hosts.length;
         _autoResolved = autoResolvedToday(failures, DateTime.now());
       });
     } on ApiException catch (error) {
@@ -101,6 +109,19 @@ class _PatchHealthScreenState extends State<PatchHealthScreen> {
           '${skipped.isEmpty ? '' : ' Not sent to ${skipped.join(', ')}: not registered, or in maintenance mode.'}';
     });
   }
+
+  _Tabs _tabs(List<HealthItem> items) => _Tabs(
+        items: items,
+        kind: _kind,
+        byProblem: _byProblem,
+        problemCount: buildProblemGroups(items, fleetSize: _fleetSize, now: DateTime.now()).length,
+        onKind: (kind) => setState(() {
+          _kind = kind;
+          _byProblem = false;
+          _expandedKey = null;
+        }),
+        onByProblem: () => setState(() => _byProblem = true),
+      );
 
   List<HealthItem> get _visible {
     final needle = _search.trim().toLowerCase();
@@ -143,18 +164,27 @@ class _PatchHealthScreenState extends State<PatchHealthScreen> {
         if (items == null)
           EmptyPanel(_loading ? 'Loading…' : 'Could not load Patch Health.')
         else ...[
-          _Tiles(items: items, autoResolved: _autoResolved, selected: _kind, onSelect: (kind) => setState(() {
+          _Tiles(items: items, autoResolved: _autoResolved, selected: _byProblem ? null : _kind, onSelect: (kind) => setState(() {
                 _kind = kind;
+                _byProblem = false;
                 _expandedKey = null;
               })),
           const SizedBox(height: 16),
           if (items.isEmpty)
             const EmptyPanel('No host is failing to patch, and none is offline with updates waiting.')
+          else if (_byProblem)
+            _ProblemView(
+              tabs: _tabs(items),
+              groups: buildProblemGroups(items, fleetSize: _fleetSize, now: DateTime.now()),
+              fleetSize: _fleetSize,
+              expandedKey: _expandedGroup,
+              onToggle: (key) => setState(() => _expandedGroup = _expandedGroup == key ? null : key),
+              onPatch: _patch,
+            )
           else
             _Table(
+              tabs: _tabs(items),
               items: _visible,
-              allItems: items,
-              kind: _kind,
               search: _search,
               expandedKey: _expandedKey,
               patchable: _patchable,
@@ -165,10 +195,6 @@ class _PatchHealthScreenState extends State<PatchHealthScreen> {
                 if (on) _selected.addAll(_patchable.map((i) => i.hostId));
               }),
               onPatch: _patch,
-              onKind: (kind) => setState(() {
-                _kind = kind;
-                _expandedKey = null;
-              }),
               onSearch: (value) => setState(() => _search = value),
               onToggle: (key) => setState(() => _expandedKey = _expandedKey == key ? null : key),
             ),
@@ -258,9 +284,8 @@ class _Tiles extends StatelessWidget {
 
 class _Table extends StatelessWidget {
   const _Table({
+    required this.tabs,
     required this.items,
-    required this.allItems,
-    required this.kind,
     required this.search,
     required this.expandedKey,
     required this.patchable,
@@ -268,14 +293,12 @@ class _Table extends StatelessWidget {
     required this.onSelect,
     required this.onSelectAll,
     required this.onPatch,
-    required this.onKind,
     required this.onSearch,
     required this.onToggle,
   });
 
+  final Widget tabs;
   final List<HealthItem> items;
-  final List<HealthItem> allItems;
-  final HealthKind? kind;
   final String search;
   final String? expandedKey;
   final List<HealthItem> patchable;
@@ -283,28 +306,14 @@ class _Table extends StatelessWidget {
   final void Function(String hostId, bool on) onSelect;
   final void Function(bool on) onSelectAll;
   final void Function(List<HealthItem> targets) onPatch;
-  final void Function(HealthKind? kind) onKind;
   final void Function(String value) onSearch;
   final void Function(String key) onToggle;
-
-  int _count(HealthKind? k) => k == null ? allItems.length : allItems.where((i) => i.kind == k).length;
 
   @override
   Widget build(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final k in <HealthKind?>[null, ...HealthKind.values])
-                _TabButton(
-                  label: '${_kindLabel(k)} (${_count(k)})',
-                  selected: kind == k,
-                  onTap: () => onKind(k),
-                ),
-            ],
-          ),
+          tabs,
           const SizedBox(height: 12),
           // Choosing which hosts to patch, rather than a single "patch everything" button: the person
           // pressing it decides, and a host that is failing for a reason a restart will not fix can
@@ -420,6 +429,219 @@ class _Table extends StatelessWidget {
             ),
         ],
       );
+}
+
+class _Tabs extends StatelessWidget {
+  const _Tabs({
+    required this.items,
+    required this.kind,
+    required this.byProblem,
+    required this.problemCount,
+    required this.onKind,
+    required this.onByProblem,
+  });
+
+  final List<HealthItem> items;
+  final HealthKind? kind;
+  final bool byProblem;
+  final int problemCount;
+  final void Function(HealthKind? kind) onKind;
+  final VoidCallback onByProblem;
+
+  int _count(HealthKind? k) => k == null ? items.length : items.where((i) => i.kind == k).length;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final k in <HealthKind?>[null, ...HealthKind.values])
+            _TabButton(
+              label: '${_kindLabel(k)} (${_count(k)})',
+              selected: !byProblem && kind == k,
+              onTap: () => onKind(k),
+            ),
+          _TabButton(label: 'By problem ($problemCount)', selected: byProblem, onTap: onByProblem),
+        ],
+      );
+}
+
+class _ProblemView extends StatelessWidget {
+  const _ProblemView({
+    required this.tabs,
+    required this.groups,
+    required this.fleetSize,
+    required this.expandedKey,
+    required this.onToggle,
+    required this.onPatch,
+  });
+
+  final Widget tabs;
+  final List<ProblemGroup> groups;
+  final int fleetSize;
+  final String? expandedKey;
+  final void Function(String key) onToggle;
+  final void Function(List<HealthItem> targets) onPatch;
+
+  static String _priorityLabel(ProblemPriority p) => switch (p) {
+        ProblemPriority.critical => 'Critical',
+        ProblemPriority.high => 'High',
+        ProblemPriority.medium => 'Medium',
+      };
+
+  static String _age(DateTime? since) {
+    if (since == null) return '';
+    final days = DateTime.now().difference(since).inDays;
+    return days < 1 ? 'Today' : '$days day${days == 1 ? '' : 's'}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final fixNow = groups.where((g) => g.priority != ProblemPriority.medium).length;
+    final biggest = groups.isEmpty ? 0 : groups.map((g) => g.hostCount).reduce((a, b) => a > b ? a : b);
+    final newToday = groups.fold<int>(0, (sum, g) => sum + g.newIn24Hours);
+    final stats = <(String, int, bool)>[
+      ('Problems to fix now', fixNow, fixNow > 0),
+      ('Problems in all', groups.length, false),
+      ('Hosts in the biggest group', biggest, false),
+      ('New in 24 hours', newToday, newToday > 0),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        tabs,
+        const SizedBox(height: 12),
+        const HintText(
+          'Failing hosts grouped by what is wrong, biggest first. Critical is a tenth of the fleet or '
+          'more, or $criticalNewIn24Hours or more newly failing in a day; High is 3% of the fleet or more. '
+          'Offline hosts are not listed: they are not failing.',
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            for (final (label, count, hot) in stats)
+              SizedBox(
+                width: 250,
+                child: KintsugiPanel(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('$count', style: AppTheme.label(color: hot ? palette.red : palette.action, size: 28)),
+                        const SizedBox(height: 4),
+                        Text(label.toUpperCase(), style: AppTheme.label(color: palette.muted, size: 9.9)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        KintsugiTable(
+          minWidth: 900,
+          columns: const [
+            TableColumnSpec(label: 'Priority', width: FixedColumnWidth(110)),
+            TableColumnSpec(label: 'Problem', width: FlexColumnWidth(2.5)),
+            TableColumnSpec(label: 'Hosts affected', width: FlexColumnWidth(1.2)),
+            TableColumnSpec(label: 'Oldest', width: FixedColumnWidth(110)),
+            TableColumnSpec(label: 'New in 24 hours', width: FixedColumnWidth(120)),
+            TableColumnSpec(label: 'Actions', width: FixedColumnWidth(120)),
+          ],
+          rows: [
+            for (final group in groups)
+              KintsugiTableRow(
+                key: ValueKey(group.key),
+                cells: [
+                  StatusChip(
+                    _priorityLabel(group.priority),
+                    statusKey: group.priority == ProblemPriority.medium ? 'update-available' : 'patch-failed',
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(group.cause),
+                      HintText('${group.subject} · ${group.suggestedFix}'),
+                    ],
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('${group.hostCount}${fleetSize == 0 ? '' : ' of $fleetSize'}'),
+                      const SizedBox(height: 4),
+                      LinearProgressIndicator(
+                        value: fleetSize == 0 ? 0 : (group.hostCount / fleetSize).clamp(0.0, 1.0),
+                        minHeight: 6,
+                      ),
+                    ],
+                  ),
+                  Text(_age(group.oldestSince)),
+                  Text(group.newIn24Hours == 0 ? '0' : '+${group.newIn24Hours}'),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconActionButton(
+                        icon: expandedKey == group.key ? Icons.expand_less : Icons.expand_more,
+                        tooltip: 'Show the hosts',
+                        onPressed: () => onToggle(group.key),
+                      ),
+                    ],
+                  ),
+                ],
+                expanded: expandedKey == group.key ? _GroupHosts(group: group, onPatch: onPatch) : null,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _GroupHosts extends StatelessWidget {
+  const _GroupHosts({required this.group, required this.onPatch});
+
+  final ProblemGroup group;
+  final void Function(List<HealthItem> targets) onPatch;
+
+  @override
+  Widget build(BuildContext context) {
+    // One row per host, as the Patch now dialog expects.
+    final seen = <String>{};
+    final patchable = [for (final i in group.items) if (i.canPatchNow && seen.add(i.hostId)) i];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SubHeadingTight('Hosts in this group, most tries first'),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 16,
+            runSpacing: 4,
+            children: [
+              for (final item in group.items)
+                LinkText(
+                  label: item.tries == 0 ? item.hostname : '${item.hostname} · ${item.tries} tries',
+                  onTap: () => context.go(Routes.hostActivity(item.hostId)),
+                ),
+            ],
+          ),
+          if (patchable.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            PrimaryButton(label: 'Patch ${patchable.length} now', onPressed: () => onPatch(patchable)),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _TabButton extends StatelessWidget {

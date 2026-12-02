@@ -365,6 +365,48 @@ public class UpgradePathRepositoryTests
     }
 
     [Fact]
+    public async Task GetStatusesAsync_PrefersThePackageManagersEntry_OverTheOsScript_ForAnApplicationThatManagerOwns()
+    {
+        // Acrobat on 2 Dec 2026: winget owns the install, so the agent passes winget's package id as --appId,
+        // but the Windows AI script reads --appId as a registry key and failed on 237 hosts.
+        await using var context = CreateContext();
+        var host = new Host("pc-1", "SERIAL-PC", "Windows 11 Pro");
+        context.Hosts.Add(host);
+        AddManagedApplication(context, host.Id, "Adobe Acrobat (64-bit)", "1.0.0", PackageManagerCatalog.Winget);
+        context.UpgradePaths.Add(UpgradePath.Create(
+            "Adobe Acrobat (64-bit)", PlatformBucket.Windows, UpgradePathStatus.Found, "2.0.0", UpgradeMethod.Script,
+            null, null, null, null, null, "# windows ai script"));
+        context.UpgradePaths.Add(UpgradePath.Create(
+            "Adobe Acrobat (64-bit)", PlatformBucket.ForPackageManager(PackageManagerCatalog.Winget), UpgradePathStatus.Found, "3.0.0", UpgradeMethod.Script,
+            null, null, null, null, null, "# winget script"));
+        await context.SaveChangesAsync();
+        var repository = new UpgradePathRepository(context);
+
+        var result = await repository.GetStatusesAsync("SERIAL-PC", CancellationToken.None);
+
+        var acrobat = Assert.Single(result, r => r.ApplicationName == "Adobe Acrobat (64-bit)");
+        Assert.Equal("3.0.0", acrobat.LatestVersion);
+    }
+
+    [Fact]
+    public async Task GetStatusesAsync_StillServesTheOsScript_ToAnApplicationNoPackageManagerOwns()
+    {
+        await using var context = CreateContext();
+        var host = new Host("pc-1", "SERIAL-PC", "Windows 11 Pro");
+        context.Hosts.Add(host);
+        context.InstalledApplications.Add(new InstalledApplication(host.Id, "Vendor Tool", "1.0.0"));
+        context.UpgradePaths.Add(UpgradePath.Create(
+            "Vendor Tool", PlatformBucket.Windows, UpgradePathStatus.Found, "2.0.0", UpgradeMethod.Script,
+            null, null, null, null, null, "# windows ai script"));
+        await context.SaveChangesAsync();
+        var repository = new UpgradePathRepository(context);
+
+        var result = await repository.GetStatusesAsync("SERIAL-PC", CancellationToken.None);
+
+        Assert.Equal("2.0.0", Assert.Single(result, r => r.ApplicationName == "Vendor Tool").LatestVersion);
+    }
+
+    [Fact]
     public async Task GetStatusesAsync_NeverHandsAWindowsHost_APackageManagerRowThatManagerDoesNotManage()
     {
         // The regression the per-manager bucket exists to prevent: a Windows host with an

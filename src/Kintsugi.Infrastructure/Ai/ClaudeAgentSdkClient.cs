@@ -249,6 +249,12 @@ public class ClaudeAgentSdkClient : IClaudeAgentSdkClient
             return (null, Explain(detail));
         }
 
+        // A "success" whose last turn hit the output ceiling is a cut-off answer, the same as AiEngine refuses.
+        if (envelope.StopReason == "max_tokens")
+        {
+            return (null, "The Claude Agent SDK stopped at its output limit before it finished its answer, so the reply is incomplete.");
+        }
+
         return (envelope.Result, null);
     }
 
@@ -408,5 +414,9 @@ public class ClaudeAgentSdkClient : IClaudeAgentSdkClient
 
         [JsonPropertyName("subtype")]
         public string? Subtype { get; set; }
+
+        /// <summary>The API's stop reason for the last turn (2.1.x reports it; older CLIs leave it out).</summary>
+        [JsonPropertyName("stop_reason")]
+        public string? StopReason { get; set; }
     }
 }

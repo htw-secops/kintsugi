@@ -245,4 +245,36 @@ public class PatchFailureSelfHealTests
     [InlineData("bad\nid", false)]
     public void IsUsableIdentifier_MirrorsWhatTheAgentsAccept(string? identifier, bool usable) =>
         Assert.Equal(usable, InstallationRules.IsUsableIdentifier(identifier));
+
+    private const string Old2008 = "Microsoft Visual C++ 2008 Redistributable - x64 9.0.30729.17";
+    private const string New2008 = "Microsoft Visual C++ 2008 Redistributable - x64 9.0.30729.6161";
+
+    /// Production, December 2026: the 6161 build is its own MSI product, so the SP1 entry keeps its registry
+    /// key as its id and 9.0.30729 as its version beside it, and its researched script failed every cycle.
+    [Theory]
+    [InlineData("9.0.30729.6161", PatchFailureResolution.FalsePositiveAutoResolved)]
+    [InlineData("9.0.30729.4148", PatchFailureResolution.Outstanding)]
+    public async Task AnOlderBuildNamedBesideALaterOne_ClosesOnlyWhenTheLaterOneIsCurrent(string laterVersion, PatchFailureResolution expected)
+    {
+        var winget = Winget();
+        var failure = PatchFailure.Open(_hostId, Old2008, "Windows", "9.0.30729", "9.0.30729.6161", "still at version", Now.AddDays(-1));
+
+        var resolution = await Reconcile(failure,
+            winget,
+            Under(winget, Old2008, "9.0.30729", "{8220EEFE-38CD-377E-8595-13398D740ACE}"),
+            Under(winget, New2008, laterVersion, "Microsoft.VCRedist.2008.x64"));
+
+        Assert.Equal(expected, resolution);
+    }
+
+    [Theory]
+    [InlineData(Old2008, New2008, true)]
+    [InlineData("Microsoft .NET Runtime 6.0.36", "Microsoft .NET Runtime 8.0.11", false)]
+    [InlineData("Python 3.11.4 (64-bit)", "Python 3.12.1 (64-bit)", false)]
+    [InlineData("Java 8 Update 381", "Java 8 Update 391", false)]
+    [InlineData("Foo 1.2.3", "Bar 1.2.4", false)]
+    [InlineData("Foo 1.2.3", "Foo 1.2.3.4", false)]
+    [InlineData("Foo 1.2.3", "Foo 1.2.x", false)]
+    public void IsLaterBuildOfSameName_OnlyTheLastComponentMayDiffer(string name, string other, bool expected) =>
+        Assert.Equal(expected, InstallationRules.IsLaterBuildOfSameName(name, other));
 }
