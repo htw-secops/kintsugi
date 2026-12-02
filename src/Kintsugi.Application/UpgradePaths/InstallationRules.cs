@@ -35,16 +35,48 @@ public static class InstallationRules
     /// stays, and the agent reported "still at 14.28" every cycle. Same manager, same catalog id and a
     /// different name is what marks it; the other row must be a version the agent itself vouches for
     /// (no pending-update verdict, not per-user only, which reports the lowest of whoever is signed in).
+    /// <para>
+    /// The other mark is a name that differs only in the build at its end (<see cref="IsLaterBuildOfSameName"/>).
+    /// Each Visual C++ 2008 SP1 build is its own MSI product with its own uninstall entry, so
+    /// "... x64 9.0.30729.6161" installs beside "... x64 9.0.30729.17", which keeps its registry key as its id
+    /// and its version for good: 680 PCs read as behind and 188 failed every cycle, though 661 had 6161.
+    /// </para>
     /// </remarks>
     public static bool IsSuperseded(
         Installation row, IEnumerable<Installation> sameHost, string? target, string? alternativeTarget = null) =>
-        row.ParentApplicationId is not null
-        && IsUsableIdentifier(row.Identifier)
-        && sameHost.Any(other =>
+        sameHost.Any(other =>
             other.ParentApplicationId == row.ParentApplicationId
-            && string.Equals(other.Identifier, row.Identifier, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(other.Name, row.Name, StringComparison.OrdinalIgnoreCase)
+            && ((row.ParentApplicationId is not null
+                    && IsUsableIdentifier(row.Identifier)
+                    && string.Equals(other.Identifier, row.Identifier, StringComparison.OrdinalIgnoreCase))
+                || IsLaterBuildOfSameName(row.Name, other.Name))
             && other.UpdateAvailable != true
             && !other.PerUserOnly
             && (VersionComparer.IsAtLeast(other.Version, target) || VersionComparer.IsAtLeast(other.Version, alternativeTarget)));
+
+    /// <summary>
+    /// Whether two names are the same up to a trailing dotted version, and those versions differ only in their
+    /// last component: "... x64 9.0.30729.17" and "... x64 9.0.30729.6161". Requiring the rest to match keeps
+    /// side-by-side lines apart, since "Runtime 6.0.36" beside "Runtime 8.0.11" are two applications, not two builds.
+    /// Which of the two is newer is left to the caller's version check.
+    /// </summary>
+    public static bool IsLaterBuildOfSameName(string name, string other)
+    {
+        var a = name.Trim();
+        var b = other.Trim();
+        var cutA = a.LastIndexOf(' ');
+        var cutB = b.LastIndexOf(' ');
+        if (cutA <= 0 || cutB <= 0 || !string.Equals(a[..cutA], b[..cutB], StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var partsA = a[(cutA + 1)..].Split('.');
+        var partsB = b[(cutB + 1)..].Split('.');
+        return partsA.Length >= 2
+            && partsA.Length == partsB.Length
+            && partsA.Concat(partsB).All(part => part.Length > 0 && part.All(char.IsAsciiDigit))
+            && partsA[..^1].SequenceEqual(partsB[..^1]);
+    }
 }
