@@ -310,6 +310,10 @@ class DeviceInvestigation extends Equatable {
     this.stepCount = 0,
     this.escalated = false,
     this.escalatedBecause,
+    this.attempt = 1,
+    this.maxAttempts = 0,
+    this.stepOutcome,
+    this.stepDetail,
   });
 
   final String id;
@@ -341,10 +345,22 @@ class DeviceInvestigation extends Equatable {
   final bool escalated;
   final String? escalatedBecause;
 
+  /// Which try at [step] this is; a step the PC could not run is asked again, up to [maxAttempts] times.
+  final int attempt;
+  final int maxAttempts;
+
+  /// What the step came to on the PC, in the agent's words: "done", "failed" and "skipped" ran (or never can there),
+  /// "deferred" and "not reported" did not. Null before the PC answered.
+  final String? stepOutcome;
+  final String? stepDetail;
+
+  /// The step did not run, so it is not counted as tried.
+  bool get stepDidNotRun => stepOutcome == 'deferred' || stepOutcome == 'not reported';
+
   @override
   List<Object?> get props => [
         id, openedUtc, why, status, reportedUtc, likelyCause, report, writtenByAi, alertedUtc, alertError,
-        rung, step, nextStep, stepCount, escalated, escalatedBecause,
+        rung, step, nextStep, stepCount, escalated, escalatedBecause, attempt, maxAttempts, stepOutcome, stepDetail,
       ];
 }
 

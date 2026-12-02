@@ -609,6 +609,8 @@ abstract interface class DeviceInvestigationSettingsRepository {
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
   });
 
   /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.

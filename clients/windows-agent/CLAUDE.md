@@ -630,9 +630,16 @@ the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAU
   It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
   fixes two hours (`CollectingTimeoutWithFixes`), and this budget plus the log read must stay under it. On the HP
   (2 Dec 2026) the script parsed cleanly and its scan answered `NoErrorsFound`; DISM and SFC were not run there.
-- `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (refused,
-  and reported `skipped`, while one is already wanted, running or staged). `tick` after the check-in does the rest
-  exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next investigation.
+- `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (one already
+  wanted, running or staged is reported `done` with the reason, since the step is under way). `tick` after the check-in
+  does the rest exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next
+  investigation.
+
+**`deferred` is the fourth outcome, and the server counts on it** (0.64.0, Roman's review of #204). An action held back
+for a reason that passes reports `deferred`, not `skipped`: device updates or the system repair on battery or with the
+power state unknown, and every action when the hardware checks did not finish. The server then does not count the step
+as tried and asks for it again (`DeviceRepairLadder.MaxAttempts`). `skipped` is kept for what retrying would not change:
+a server, nothing offered, a memory test that ran recently or left no result.
 
 **A WHEA fatal event is a CPER record, and nobody could read it before.** WHEA-Logger 1 carries only
 `RawData` (`Properties[1]`; the pass takes whichever property is a byte array, for event 18), which

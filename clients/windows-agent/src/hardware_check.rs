@@ -259,7 +259,8 @@ pub struct InstalledUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action: String,
-    /// `done`, `skipped` or `failed`.
+    /// `done`, `skipped` (retrying would not change it), `deferred` (held back for a reason that passes; asked again) or
+    /// `failed`.
     pub outcome: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -307,8 +308,9 @@ pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, action
     let mut hardware = match pass {
         Some(pass) => run(pass, actions, &Host),
         None => Hardware {
+            // Nothing ran, and the next check may finish: deferred, so the server asks for the step again.
             actions: requested(actions)
-                .map(|action| skipped(action, "The hardware checks did not finish, so nothing was changed."))
+                .map(|action| deferred(action, "The hardware checks did not finish, so nothing was changed."))
                 .collect(),
             ..Hardware::default()
         },
@@ -645,6 +647,12 @@ fn skipped(action: &str, detail: &str) -> ActionResult {
     result(action, "skipped", detail)
 }
 
+/// Held back for a reason that passes, such as running on battery: the server does not count the step as tried and asks
+/// for it again (`DeviceRepairLadder.MaxAttempts`), where `skipped` is for what retrying would not change.
+fn deferred(action: &str, detail: &str) -> ActionResult {
+    result(action, "deferred", detail)
+}
+
 /// Runs the actions against the pass and fills in what depends on them: the memory test's state and
 /// whether a device update is waiting for a restart.
 fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware {
@@ -726,7 +734,7 @@ fn device_updates(pass: &Pass, machine: &dyn Machinery) -> (ActionResult, bool) 
         return (skipped(DEVICE_UPDATES, "Windows Update offers no driver or firmware update for this device."), false);
     }
     if let Err(reason) = power_allows_device_updates(machine.power()) {
-        return (skipped(DEVICE_UPDATES, &reason), false);
+        return (deferred(DEVICE_UPDATES, &reason), false);
     }
     let ids: Vec<&str> = updates.offered.iter().map(|offer| offer.update_id.as_str()).collect();
     let titles = updates.offered.iter().map(|offer| offer.title.as_str()).collect::<Vec<_>>().join(", ");
@@ -747,8 +755,8 @@ fn system_repair(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
     }
     match machine.power() {
         Some((true, _)) => {}
-        Some((false, _)) => return skipped(SYSTEM_REPAIR, "This computer is running on battery."),
-        None => return skipped(SYSTEM_REPAIR, "Windows could not say whether this computer is on mains power."),
+        Some((false, _)) => return deferred(SYSTEM_REPAIR, "This computer is running on battery."),
+        None => return deferred(SYSTEM_REPAIR, "Windows could not say whether this computer is on mains power."),
     }
     match machine.repair_system() {
         Ok(stdout) => {
@@ -799,7 +807,8 @@ fn repair_install(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
             "done",
             "It starts after this check-in on mains power from Kintsugi's Windows ISO, takes an hour or two, and finishes at a restart.",
         ),
-        Err(why) => skipped(REPAIR_INSTALL, why),
+        // One already wanted, running or staged is the step under way, so it counts as done: asking again would add nothing.
+        Err(why) => result(REPAIR_INSTALL, "done", why),
     }
 }
 
@@ -1262,7 +1271,7 @@ mod tests {
         assert_eq!(hardware.actions[0].detail.as_deref(), Some("DISM finished; SFC finished; disk scan found no errors"));
 
         let on_battery = Fake { power: Some((false, Some(90))), ..Fake::default() };
-        assert_eq!(run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &on_battery).actions[0].outcome, "skipped");
+        assert_eq!(run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &on_battery).actions[0].outcome, "deferred", "asked again later");
         let server = Fake { server: true, ..Fake::default() };
         assert_eq!(run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &server).actions[0].outcome, "skipped");
         assert_eq!(*on_battery.repairs.borrow() + *server.repairs.borrow(), 0, "neither ran anything");
@@ -1281,7 +1290,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repair_install_is_asked_for_except_on_a_server_and_one_under_way_is_left_alone() {
+    fn a_repair_install_is_asked_for_except_on_a_server_and_one_under_way_counts_as_done() {
         let machine = Fake::default();
         let hardware = run(pass_with_updates(false), &actions(&[REPAIR_INSTALL]), &machine);
         assert_eq!(hardware.actions[0].outcome, "done");
@@ -1289,7 +1298,7 @@ mod tests {
 
         let busy = Fake { repair_install: Err("An in-place repair install is already running."), ..Fake::default() };
         let hardware = run(pass_with_updates(false), &actions(&[REPAIR_INSTALL]), &busy);
-        assert_eq!(hardware.actions[0].outcome, "skipped");
+        assert_eq!(hardware.actions[0].outcome, "done", "the step is under way");
         assert_eq!(hardware.actions[0].detail.as_deref(), Some("An in-place repair install is already running."));
 
         let server = Fake { server: true, ..Fake::default() };
@@ -1427,17 +1436,18 @@ mod tests {
 
     #[test]
     fn nothing_is_installed_on_a_server_with_nothing_offered_or_without_enough_power() {
-        let cases: [(Fake, bool, &str); 6] = [
-            (Fake { server: true, ..Fake::default() }, true, "Server"),
-            (Fake::default(), false, "offers no driver or firmware update"),
-            (Fake { power: Some((false, Some(95))), ..Fake::default() }, true, "on battery"),
-            (Fake { power: Some((true, Some(49))), ..Fake::default() }, true, "49%"),
-            (Fake { power: None, ..Fake::default() }, true, "mains power"),
-            (Fake { power: Some((false, None)), ..Fake::default() }, true, "on battery"),
+        // Power passes, so it defers (the server asks again); a server or nothing offered would not change, so it skips.
+        let cases: [(Fake, bool, &str, &str); 6] = [
+            (Fake { server: true, ..Fake::default() }, true, "Server", "skipped"),
+            (Fake::default(), false, "offers no driver or firmware update", "skipped"),
+            (Fake { power: Some((false, Some(95))), ..Fake::default() }, true, "on battery", "deferred"),
+            (Fake { power: Some((true, Some(49))), ..Fake::default() }, true, "49%", "deferred"),
+            (Fake { power: None, ..Fake::default() }, true, "mains power", "deferred"),
+            (Fake { power: Some((false, None)), ..Fake::default() }, true, "on battery", "deferred"),
         ];
-        for (machine, offered, why) in cases {
+        for (machine, offered, why, outcome) in cases {
             let hardware = run(pass_with_updates(offered), &actions(&[DEVICE_UPDATES]), &machine);
-            assert_eq!(hardware.actions[0].outcome, "skipped", "{why}");
+            assert_eq!(hardware.actions[0].outcome, outcome, "{why}");
             assert!(hardware.actions[0].detail.as_deref().unwrap().contains(why), "{why}: {:?}", hardware.actions[0].detail);
             assert!(machine.installed.borrow().is_empty(), "{why}");
         }
@@ -1480,13 +1490,13 @@ mod tests {
     }
 
     #[test]
-    fn checks_that_did_not_finish_skip_every_action() {
+    fn checks_that_did_not_finish_defer_every_action() {
         let (tx, rx) = mpsc::channel();
         tx.send(Err("the checks took longer than the time budget".to_string())).unwrap();
 
         let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"])).unwrap();
 
-        assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "skipped"), (DEVICE_UPDATES, "skipped")]);
+        assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "deferred"), (DEVICE_UPDATES, "deferred")]);
         assert_eq!(hardware.machine, None);
     }
 

@@ -521,6 +521,8 @@ class DeviceInvestigationSettings extends Equatable {
     required this.consoleBaseUrl,
     this.scheduleMemoryTest = false,
     this.installDeviceUpdates = true,
+    this.repairSystemFiles = true,
+    this.reinstallWindows = true,
   });
 
   final bool enabled;
@@ -535,8 +537,14 @@ class DeviceInvestigationSettings extends Equatable {
   /// Whether an investigation of a Windows PC installs the driver and firmware updates Windows Update offers it.
   final bool installDeviceUpdates;
 
+  /// The repair ladder's second step on a PC that kept crashing: DISM, SFC and a disk scan.
+  final bool repairSystemFiles;
+
+  /// The repair ladder's third step: Windows reinstalled over itself, keeping apps and files.
+  final bool reinstallWindows;
+
   @override
-  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates];
+  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows];
 }
 
 /// Mirrors `PatchingPolicySettingsDto`.
