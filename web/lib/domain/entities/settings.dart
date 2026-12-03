@@ -882,6 +882,7 @@ class RestartPolicySettings extends Equatable {
     required this.deferDuringCalls,
     this.departmentRules = const [],
     this.knownDepartments = const [],
+    this.rollout = RestartRollout.off,
   });
 
   /// `RestartPolicySettings.AllowedSnoozeOptions` on the server, in the words the agent reads.
@@ -902,6 +903,9 @@ class RestartPolicySettings extends Equatable {
   /// The departments the hosts are filed under, so a rule is chosen and not typed. Read-only: not sent back.
   final List<String> knownDepartments;
 
+  /// Whether the policy shows anything or restarts anything, for every Windows PC. Off until an administrator chooses.
+  final RestartRollout rollout;
+
   @override
   List<Object?> get props => [
         deadlineDays,
@@ -913,5 +917,6 @@ class RestartPolicySettings extends Equatable {
         deferDuringCalls,
         departmentRules,
         knownDepartments,
+        rollout,
       ];
 }

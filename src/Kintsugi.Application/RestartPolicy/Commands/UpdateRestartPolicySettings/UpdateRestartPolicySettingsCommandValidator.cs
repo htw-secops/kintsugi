@@ -18,6 +18,7 @@ public class UpdateRestartPolicySettingsCommandValidator : AbstractValidator<Upd
         RuleFor(x => x.DeferDuringCalls).Equal(true).WithMessage(RestartPolicySettings.DeferDuringCallsMessage);
         RuleFor(x => x.BusyExtensionHours).InclusiveBetween(1, RestartPolicySettings.MaxBusyExtensionHours);
         RuleFor(x => x.FinalWarningMinutes).InclusiveBetween(RestartPolicySettings.MinFinalWarningMinutes, RestartPolicySettings.MaxFinalWarningMinutes);
+        RuleFor(x => x.Rollout).IsInEnum();
         RuleFor(x => x.CountdownMinutes).InclusiveBetween(RestartPolicySettings.MinCountdownMinutes, RestartPolicySettings.MaxCountdownMinutes);
 
         RuleFor(x => x.DepartmentRules).Cascade(CascadeMode.Stop).NotNull().Must(r => r.Count <= MaxRules).WithMessage($"At most {MaxRules} department rules.");

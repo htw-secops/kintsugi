@@ -60,6 +60,25 @@ void main() {
     expect(read.knownDepartments, ['IT']);
   });
 
+  test('the mapper writes the rollout by name, and reads a missing or unknown one as off', () {
+    const enforcing = RestartPolicySettings(
+      deadlineDays: 3,
+      quietHours: '22:00-05:00',
+      snoozeOptions: ['1h'],
+      busyExtensionHours: 24,
+      finalWarningMinutes: 30,
+      countdownMinutes: 5,
+      deferDuringCalls: true,
+      rollout: RestartRollout.enforce,
+    );
+    final json = restartPolicyToJson(enforcing);
+    expect(json['rollout'], 'Enforce');
+    expect(restartPolicyFromJson(json).rollout, RestartRollout.enforce);
+    expect(restartPolicyFromJson({'rollout': 'Prompts'}).rollout, RestartRollout.prompts);
+    expect(restartPolicyFromJson(const {}).rollout, RestartRollout.off);
+    expect(restartPolicyFromJson({'rollout': 'EverywhereAtOnce'}).rollout, RestartRollout.off);
+  });
+
   test('the mapper reads an unknown treatment as advance notice and a missing deadline as null', () {
     final read = restartPolicyFromJson({
       'departmentRules': [

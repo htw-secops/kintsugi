@@ -1922,11 +1922,21 @@ hosts are filed under, so a rule is chosen and not typed.
 `RestartPolicyResolver.For(host.Department, settings, rules)`: the host's own deadline, the numbers, a `treatment`
 (`standard`, `advance-notice`, `exempt`) and `advanceNoticeHours`. **The department never leaves the server**:
 `ForAgent` still blanks it, and a test checks it is not in the serialised answer. `GET /api/patching-policy` could not carry
-this, because it is the same for every host and takes no serial number. Which hosts are prompted or restarted at all is
-still decided on each host by two switch files (see the Windows agent's notes); nothing here switches anything on.
+this, because it is the same for every host and takes no serial number.
 
-The agent's side (reading `restartPolicy`, the heads-up and the exact restart time in the reminders) and the admin screen
-are separate changes. The agent's Rust mirror of `HostRestartPolicyDto` is hand-kept, like the other agent shapes
+**Whether anything is shown or restarted at all is `RestartPolicySettings.Rollout`, for the whole fleet** (`Off`,
+`Prompts`, `Enforce`; Off until an administrator chooses, and the migration gives a saved row Off). It is sent in the same
+answer as `rollout` (`off`, `prompts`, `enforce`), and the Windows agent (0.70.0, `restart_config::Rollout`) turns its prompts
+on for `prompts` or `enforce` and lets the policy restart the host itself only for `enforce`. A host's own switch files
+(`restart-prompts-enabled`, `restart-enforcement-enabled`) still switch that one host on whatever the rollout says, which is
+how pilots ran before there was a rollout; the agent applies either. Two consequences: the kill switch is the rollout set
+back to Off, reaching each host at its next check-in (within an hour), and an exempt department is still exempt under
+`Enforce`, because the treatment is what leaves it alone. Kept apart from `Update` (`SetRollout`) because it is a different
+decision from the numbers. `UpdateRestartPolicySettingsCommand.Rollout` defaults to Off, so a client that does not send it
+switches the policy off rather than on. This is what lets Kintsugi restart PCs that installed updates once NinjaOne's
+patching (and its reboots) is turned off: the normal patch cycle installs and never restarts, and the deadline is the restart.
+
+The agent's Rust mirror of `HostRestartPolicyDto` is hand-kept, like the other agent shapes
 (`.claude/rules/hand-mirrored-dtos.md`).
 
 ## The Autonomy page: why patching is slow, and who started each patch

@@ -89,10 +89,27 @@ pub fn parse_request(body: &str) -> Option<(Command, bool)> {
 #[serde(tag = "view", rename_all = "snake_case")]
 pub enum PromptView {
     None,
-    /// The reminder, with the snooze choices the policy offers (`"1h"`, `"4h"`, `"tonight"`).
-    Notify { snoozes: Vec<String> },
-    FinalWarning { restart_at: i64, can_extend: bool },
+    /// The reminder, with the snooze choices the policy offers (`"1h"`, `"4h"`, `"tonight"`). For an advance-notice host
+    /// `restart_at` is when the restart will happen, and `heads_up` marks the one early notice.
+    Notify {
+        snoozes: Vec<String>,
+        #[serde(default)]
+        restart_at: Option<i64>,
+        #[serde(default)]
+        heads_up: bool,
+    },
+    FinalWarning {
+        restart_at: i64,
+        can_extend: bool,
+        /// The policy's "I'm busy" extension, for the button's label.
+        #[serde(default = "default_extension_hours")]
+        extension_hours: u32,
+    },
     Countdown { restart_at: i64 },
+}
+
+fn default_extension_hours() -> u32 {
+    24
 }
 
 /// What the service answers: what to show, and a sentence for the person about what their choice did.
@@ -118,10 +135,16 @@ pub struct Notice {
 /// The screen an engine decision calls for. The quiet and forced restarts are not screens at all.
 pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, now: i64) -> PromptView {
     match action {
-        Action::Notify => PromptView::Notify { snoozes: policy.snooze_options.iter().map(|s| s.as_str().to_string()).collect() },
-        Action::FinalWarning { restart_at } => {
-            PromptView::FinalWarning { restart_at: *restart_at, can_extend: !state.extension_used && now < policy.deadline(state) }
-        }
+        Action::Notify | Action::HeadsUp => PromptView::Notify {
+            snoozes: policy.snooze_options.iter().map(|s| s.as_str().to_string()).collect(),
+            restart_at: policy.shows_restart_time().then(|| policy.restart_time(state)),
+            heads_up: *action == Action::HeadsUp,
+        },
+        Action::FinalWarning { restart_at } => PromptView::FinalWarning {
+            restart_at: *restart_at,
+            can_extend: !state.extension_used && now < policy.deadline(state),
+            extension_hours: policy.busy_extension_hours,
+        },
         Action::Countdown { restart_at } => PromptView::Countdown { restart_at: *restart_at },
         Action::Nothing | Action::RestartQuietly | Action::ForceRestart => PromptView::None,
     }
@@ -137,8 +160,9 @@ pub fn minutes_phrase(minutes: i64) -> String {
 }
 
 /// The reminder. Restart now is first and filled, but the keyboard focus is on the first snooze: Return should postpone,
-/// not close somebody's work.
-pub fn notify_card(snoozes: &[Snooze]) -> Card {
+/// not close somebody's work. `restart_time` is the exact time, already in words, for a host that is told it
+/// ("Fri 5 Dec at 14:35"); `heads_up` is the one early notice, which leads with it.
+pub fn notify_card(snoozes: &[Snooze], restart_time: Option<&str>, heads_up: bool) -> Card {
     let mut buttons = vec![Button { label: "Restart now".to_string(), style: ButtonStyle::Primary }];
     buttons.extend(snoozes.iter().map(|choice| Button {
         label: match choice {
@@ -149,15 +173,27 @@ pub fn notify_card(snoozes: &[Snooze]) -> Card {
         .to_string(),
         style: ButtonStyle::Neutral,
     }));
+    let (title, body, note) = match restart_time {
+        Some(time) => (
+            if heads_up { format!("Heads-up: restart on {time}") } else { format!("Your computer will restart on {time}") },
+            format!("Security updates are installed, and this computer will restart on {time} to finish them, whether or not you restart it yourself. If you are deploying software or running a long job, plan around that time, or restart when it suits you before then."),
+            "You will be reminded as the time gets closer, and warned again shortly before.".to_string(),
+        ),
+        None => (
+            "Please restart your computer".to_string(),
+            "Security updates are installed, but they only protect this computer after a restart. Save your work, then restart, or choose a time that suits you.".to_string(),
+            "Restarting when you are away, overnight, is quietest. You will be reminded again.".to_string(),
+        ),
+    };
     Card {
         eyebrow: EYEBROW.to_string(),
-        title: "Please restart your computer".to_string(),
-        body: Some("Security updates are installed, but they only protect this computer after a restart. Save your work, then restart, or choose a time that suits you.".to_string()),
+        title,
+        body: Some(body),
         rows: Vec::new(),
         more: 0,
         callout: None,
         progress: None,
-        note: Some("Restarting when you are away, overnight, is quietest. You will be reminded again.".to_string()),
+        note: Some(note),
         footer_note: None,
         focused: if buttons.len() > 1 { 1 } else { 0 },
         buttons,
@@ -221,6 +257,39 @@ pub fn countdown_card(minutes_left: i64) -> Card {
         // Its one button restarts at once, so it is not the default either.
         focused: NO_FOCUS,
     }
+}
+
+/// "Fri 5 Dec at 14:35" for `epoch` (Unix seconds) shifted by `offset_seconds` from UTC. Pure, so the wording is tested.
+pub fn format_with_offset(epoch: i64, offset_seconds: i64) -> String {
+    let format = time::macros::format_description!("[weekday repr:short] [day padding:none] [month repr:short] at [hour]:[minute]");
+    time::OffsetDateTime::from_unix_timestamp(epoch + offset_seconds)
+        .ok()
+        .and_then(|moment| moment.format(&format).ok())
+        .unwrap_or_else(|| "the time shown by Windows".to_string())
+}
+
+/// How far the device's own clock is from UTC right now, read from Windows' local time and rounded to a quarter of an
+/// hour (the zones that exist), so a second of skew between the two reads cannot show. A change of clocks between now and
+/// a restart days away is not foreseen: the time is the device's, as it reads today.
+fn local_offset_seconds() -> i64 {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+    // SAFETY: an all-zero SYSTEMTIME is a valid value, and the call fills it in.
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut local) };
+    let naive = time::Date::from_calendar_date(i32::from(local.wYear), time::Month::try_from(local.wMonth as u8).unwrap_or(time::Month::January), local.wDay as u8)
+        .ok()
+        .and_then(|date| time::Time::from_hms(local.wHour as u8, local.wMinute as u8, local.wSecond as u8).ok().map(|clock| date.with_time(clock).assume_utc().unix_timestamp()));
+    match naive {
+        Some(naive) => ((naive - now_epoch() + 450).div_euclid(900)) * 900,
+        None => 0,
+    }
+}
+
+/// `epoch` as the device's own clock will read it: "Fri 5 Dec at 14:35".
+pub fn format_local(epoch: i64) -> String {
+    format_with_offset(epoch, local_offset_seconds())
 }
 
 /// `SHQueryUserNotificationState` values that mean the person is presenting or has something full-screen:
@@ -305,20 +374,22 @@ fn show(view: PromptView) -> anyhow::Result<()> {
     let branding = Branding::current();
     match view {
         PromptView::None => {}
-        PromptView::Notify { snoozes } => {
+        PromptView::Notify { snoozes, restart_at, heads_up } => {
             let snoozes: Vec<Snooze> = snoozes.iter().filter_map(|word| Snooze::parse(word)).collect();
-            logging::info("showing the restart reminder");
-            if let Some(command) = popup::run_modal(notify_card(&snoozes), REMINDER_TIMEOUT_SECS, &branding)?.and_then(|index| notify_choice(index, &snoozes)) {
+            logging::info(if heads_up { "showing the restart heads-up" } else { "showing the restart reminder" });
+            let time = restart_at.map(format_local);
+            let card = notify_card(&snoozes, time.as_deref(), heads_up);
+            if let Some(command) = popup::run_modal(card, REMINDER_TIMEOUT_SECS, &branding)?.and_then(|index| notify_choice(index, &snoozes)) {
                 act(command);
             }
         }
-        PromptView::FinalWarning { restart_at, can_extend } => {
+        PromptView::FinalWarning { restart_at, can_extend, extension_hours } => {
             let now = now_epoch();
             if restart_at <= now {
                 return Ok(());
             }
             logging::info("showing the final restart warning");
-            let card = final_warning_card(minutes_until(restart_at, now), can_extend, RestartPolicy::default().busy_extension_hours);
+            let card = final_warning_card(minutes_until(restart_at, now), can_extend, extension_hours);
             if let Some(index) = popup::run_modal(card, (restart_at - now) as u64, &branding)? {
                 act(final_warning_choice(index));
             }
@@ -429,7 +500,7 @@ mod tests {
     #[test]
     fn a_view_survives_the_json_it_crosses_the_queue_in() {
         let reply = Reply {
-            view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true },
+            view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true, extension_hours: 12 },
             message: Some("ok".to_string()),
             notice: Some(Notice { title: "t".to_string(), text: "x".to_string() }),
         };
@@ -450,7 +521,7 @@ mod tests {
         assert_eq!(view_for(&Action::Nothing, &policy, &state, now), PromptView::None);
         assert_eq!(view_for(&Action::RestartQuietly, &policy, &state, now), PromptView::None);
         assert_eq!(view_for(&Action::ForceRestart, &policy, &state, now), PromptView::None);
-        assert_eq!(view_for(&Action::Notify, &policy, &state, now), PromptView::Notify { snoozes: vec!["1h".into(), "4h".into(), "tonight".into()] });
+        assert_eq!(view_for(&Action::Notify, &policy, &state, now), PromptView::Notify { snoozes: vec!["1h".into(), "4h".into(), "tonight".into()], restart_at: None, heads_up: false });
         assert_eq!(view_for(&Action::Countdown { restart_at: 9 }, &policy, &state, now), PromptView::Countdown { restart_at: 9 });
     }
 
@@ -460,12 +531,12 @@ mod tests {
         let mut state = RestartState::new(1_000);
         let warning = Action::FinalWarning { restart_at: 500_000 };
 
-        assert_eq!(view_for(&warning, &policy, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: true });
+        assert_eq!(view_for(&warning, &policy, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: true, extension_hours: 24 });
         state.extension_used = true;
-        assert_eq!(view_for(&warning, &policy, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: false });
+        assert_eq!(view_for(&warning, &policy, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: false, extension_hours: 24 });
         let late = policy.deadline(&state) + 1;
         state.extension_used = false;
-        assert_eq!(view_for(&warning, &policy, &state, late), PromptView::FinalWarning { restart_at: 500_000, can_extend: false }, "too late once the deadline is past");
+        assert_eq!(view_for(&warning, &policy, &state, late), PromptView::FinalWarning { restart_at: 500_000, can_extend: false, extension_hours: 24 }, "too late once the deadline is past");
     }
 
     #[test]
@@ -483,7 +554,7 @@ mod tests {
     fn the_reminder_has_a_button_per_choice_and_focuses_a_postpone_not_the_restart() {
         let snoozes = [Snooze::OneHour, Snooze::FourHours, Snooze::Tonight];
 
-        let card = notify_card(&snoozes);
+        let card = notify_card(&snoozes, None, false);
 
         assert_eq!(card.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Restart now", "In 1 hour", "In 4 hours", "Tonight"]);
         assert_eq!(card.buttons[0].style, ButtonStyle::Primary);
@@ -491,7 +562,7 @@ mod tests {
         assert_eq!(notify_choice(0, &snoozes), Some(Command::RestartNow));
         assert_eq!(notify_choice(2, &snoozes), Some(Command::Snooze(Snooze::FourHours)));
         assert_eq!(notify_choice(4, &snoozes), None);
-        assert_eq!(notify_card(&[]).buttons.len(), 1, "no snoozes offered: only Restart now");
+        assert_eq!(notify_card(&[], None, false).buttons.len(), 1, "no snoozes offered: only Restart now");
     }
 
     /// Goal 6: the final warning says what will close. So does the countdown, which is the last thing seen.
@@ -562,8 +633,8 @@ mod tests {
 
     #[test]
     fn a_reminder_and_a_final_warning_are_held_while_presenting_and_shown_when_it_ends() {
-        let reminder = PromptView::Notify { snoozes: vec!["1h".into()] };
-        let warning = PromptView::FinalWarning { restart_at: 10_000, can_extend: true };
+        let reminder = PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false };
+        let warning = PromptView::FinalWarning { restart_at: 10_000, can_extend: true, extension_hours: 24 };
         let mut held = None;
 
         assert_eq!(next_to_show(&mut held, reminder.clone(), true, 100), None);
@@ -578,13 +649,64 @@ mod tests {
     #[test]
     fn the_countdown_is_never_held_and_a_stale_warning_is_dropped() {
         let countdown = PromptView::Countdown { restart_at: 5_000 };
-        let mut held = Some(PromptView::FinalWarning { restart_at: 1_000, can_extend: false });
+        let mut held = Some(PromptView::FinalWarning { restart_at: 1_000, can_extend: false, extension_hours: 24 });
 
         assert_eq!(next_to_show(&mut held, PromptView::None, true, 1_001), None, "the warning's time has passed");
         assert_eq!(next_to_show(&mut held, countdown.clone(), true, 4_000), Some(countdown));
 
         let mut held = Some(PromptView::Countdown { restart_at: 5_000 });
-        let softer = PromptView::Notify { snoozes: vec![] };
+        let softer = PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false };
         assert_eq!(next_to_show(&mut held, softer, true, 4_000), Some(PromptView::Countdown { restart_at: 5_000 }), "nothing replaces a countdown");
+    }
+
+    #[test]
+    fn a_reminder_for_a_host_that_is_told_the_time_leads_with_it_and_the_heads_up_says_so() {
+        let snoozes = [Snooze::OneHour];
+
+        let reminder = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false);
+        let heads_up = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true);
+
+        assert_eq!(reminder.title, "Your computer will restart on Fri 5 Dec at 02:00");
+        assert_eq!(heads_up.title, "Heads-up: restart on Fri 5 Dec at 02:00");
+        for card in [&reminder, &heads_up] {
+            assert!(card.body.as_ref().unwrap().contains("plan around that time"));
+            assert!(card.body.as_ref().unwrap().contains("Fri 5 Dec at 02:00"));
+            assert_eq!(card.buttons.len(), 2, "still Restart now and the snooze");
+        }
+        assert_eq!(notify_card(&snoozes, None, false).title, "Please restart your computer", "a standard host is not told a time");
+    }
+
+    #[test]
+    fn the_time_is_written_in_the_devices_own_clock_and_words() {
+        // 2026-12-05 02:00:00 UTC is a Saturday; a zone 10 hours ahead reads it as 12:00 the same day.
+        let epoch = 1_796_436_000;
+        assert_eq!(format_with_offset(epoch, 0), "Sat 5 Dec at 02:00");
+        assert_eq!(format_with_offset(epoch, 10 * 3600), "Sat 5 Dec at 12:00");
+        assert_eq!(format_with_offset(epoch, -5 * 3600), "Fri 4 Dec at 21:00");
+        assert_eq!(format_with_offset(epoch, 9 * 1800), "Sat 5 Dec at 06:30", "half-hour zones");
+    }
+
+    #[test]
+    fn an_advance_notice_host_is_told_the_restart_time_in_every_reminder_and_a_standard_one_is_not() {
+        let state = RestartState::new(1_000);
+        let standard = RestartPolicy::default();
+        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_days: 7, ..RestartPolicy::default() };
+
+        let told = view_for(&Action::HeadsUp, &notice, &state, 2_000);
+        let reminded = view_for(&Action::Notify, &notice, &state, 2_000);
+
+        // The restart is the deadline (7 days after it became necessary) and then the 5-minute countdown.
+        let expected = Some(1_000 + 7 * 86_400 + 5 * 60);
+        assert!(matches!(told, PromptView::Notify { restart_at, heads_up: true, .. } if restart_at == expected), "{told:?}");
+        assert!(matches!(reminded, PromptView::Notify { restart_at, heads_up: false, .. } if restart_at == expected), "{reminded:?}");
+        assert!(matches!(view_for(&Action::Notify, &standard, &state, 2_000), PromptView::Notify { restart_at: None, .. }));
+    }
+
+    #[test]
+    fn a_reply_from_an_older_service_without_the_new_fields_still_reads() {
+        let reply: Reply = serde_json::from_str(r#"{"view":{"view":"notify","snoozes":["1h"]}}"#).unwrap();
+        assert_eq!(reply.view, PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false });
+        let warning: Reply = serde_json::from_str(r#"{"view":{"view":"final_warning","restart_at":9,"can_extend":true}}"#).unwrap();
+        assert_eq!(warning.view, PromptView::FinalWarning { restart_at: 9, can_extend: true, extension_hours: 24 });
     }
 }
