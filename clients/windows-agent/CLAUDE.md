@@ -520,9 +520,9 @@ running is still not covered.
 
 `Agent::install_os_update_while_nobody_logged_on`, after the hourly check-in and the silent pass. The scheduled cycle
 is the tray's, so a PC nobody signed in to (a spare, a meeting-room PC, one sitting at the sign-in screen after a
-restart) installed Windows updates only when an administrator pressed Patch now. NinjaOne's patching was what covered
-those PCs, and on almost every PC in the fleet it had also turned Windows' own automatic updates off by policy
-(`NoAutoUpdate`), so without this nothing would. The rule is `unattended_os`, pure and pinned by tests:
+restart) installed Windows updates only when an administrator pressed Patch now. An RMM's patching (NinjaOne's, say)
+covers such PCs, and usually sets Windows' own automatic updates off by policy (`NoAutoUpdate`) to do it, so once that is
+turned off nothing would. The rule is `unattended_os`, pure and pinned by tests:
 
 - **Nothing waiting, or anybody logged on (locked and disconnected included), is the ordinary case and logs nothing.**
   "Waiting" is the check-in's own search (`Agent::os_update_waiting`), which already leaves feature upgrades out, so this
