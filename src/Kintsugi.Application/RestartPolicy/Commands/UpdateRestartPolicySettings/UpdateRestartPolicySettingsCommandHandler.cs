@@ -33,6 +33,8 @@ public class UpdateRestartPolicySettingsCommandHandler : IRequestHandler<UpdateR
                 request.DeadlineDays, request.QuietHours, request.SnoozeOptions, request.BusyExtensionHours, request.FinalWarningMinutes, request.CountdownMinutes, request.DeferDuringCalls);
         }
 
+        settings.SetRollout(request.Rollout);
+
         var rules = request.DepartmentRules
             .Select(r => RestartDepartmentRule.Create(r.Department, r.Treatment, r.DeadlineDays, r.AdvanceNoticeHours))
             .ToList();

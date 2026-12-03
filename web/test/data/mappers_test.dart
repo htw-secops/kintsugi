@@ -229,6 +229,28 @@ void main() {
     });
   });
 
+  test('the Windows target release is read and written as is, and absent is off', () {
+    expect(patchingPolicyFromJson({'windowsTargetRelease': '26H2'}).windowsTargetRelease, '26H2');
+    expect(patchingPolicyFromJson(const {}).windowsTargetRelease, isNull);
+    const policy = PatchingPolicySettings(
+      intervalValue: 7,
+      intervalUnit: PatchingTimeUnit.days,
+      delayValue: 1,
+      delayUnit: PatchingTimeUnit.days,
+      maxDelayCount: 3,
+      windowsTargetRelease: '26H2',
+    );
+    expect(patchingPolicyToJson(policy)['windowsTargetRelease'], '26H2');
+    // Sent even when null, so the command never mistakes an untouched field for one left out.
+    expect(patchingPolicyToJson(const PatchingPolicySettings(
+      intervalValue: 7,
+      intervalUnit: PatchingTimeUnit.days,
+      delayValue: 1,
+      delayUnit: PatchingTimeUnit.days,
+      maxDelayCount: 3,
+    )).containsKey('windowsTargetRelease'), isTrue);
+  });
+
   group('patchingPolicyToJson', () {
     PatchingPolicySettings policy({String? name, Uint8List? logo}) => PatchingPolicySettings(
           intervalValue: 12,
@@ -253,6 +275,7 @@ void main() {
         'maxDelayCount': 0,
         'organisationName': 'Example Corp IT',
         'organisationLogoPng': 'iVBORw0KGgo=',
+        'windowsTargetRelease': null,
       });
     });
 

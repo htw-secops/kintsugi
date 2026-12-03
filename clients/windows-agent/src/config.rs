@@ -235,6 +235,12 @@ impl Config {
         format!("{}/api/priority-updates", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// A finished restart cycle, told to the server — see `restart_watch::report_to_server` and
+    /// Kintsugi.WebApi/Controllers/RestartReportsController.cs.
+    pub fn restart_reports_url(&self) -> String {
+        format!("{}/api/restart-reports", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// An administrator's request for this PC's event log, claimed by the GET — see
     /// `log_collection::collect_and_upload_if_requested`.
     pub fn log_collection_requests_url(&self) -> String {
@@ -371,6 +377,17 @@ pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
 }
 
+/// When the last Windows feature upgrade failed — see `feature_update`. Written by the service only.
+pub fn feature_update_state_path() -> PathBuf {
+    program_data_root().join("feature-update.json")
+}
+
+/// When the service last failed to install the Windows update on a PC nobody was logged on to — see
+/// `service::Agent::install_os_update_while_nobody_logged_on`. Written by the service only.
+pub fn unattended_os_update_path() -> PathBuf {
+    program_data_root().join("unattended-os-update.json")
+}
+
 /// The in-place repair install's state (`repair_install::State`), written by the service only.
 pub fn repair_install_path() -> PathBuf {
     program_data_root().join("repair-install.json")
@@ -391,6 +408,12 @@ pub fn memory_test_state_path() -> PathBuf {
 /// the last report, written by the service only — see `restart_watch`.
 pub fn restart_policy_state_path() -> PathBuf {
     program_data_root().join("restart-policy.json")
+}
+
+/// The restart policy the server last sent this host in a check-in answer, kept so the minute-by-minute watch needs no
+/// network (`restart_config`). Written by the service only.
+pub fn restart_policy_config_path() -> PathBuf {
+    program_data_root().join("restart-policy-config.json")
 }
 
 /// Its presence switches the restart prompts on for this host (`restart_watch::prompts_enabled`). Not written by the agent:

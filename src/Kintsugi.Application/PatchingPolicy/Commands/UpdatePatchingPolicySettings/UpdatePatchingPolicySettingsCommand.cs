@@ -13,4 +13,7 @@ public record UpdatePatchingPolicySettingsCommand(
     // web/lib/data/models/settings_mapper.dart),
     // so the defaults only spare the tests and any caller that predates the branding.
     string? OrganisationName = null,
-    byte[]? OrganisationLogoPng = null) : IRequest<PatchingPolicySettingsDto>;
+    byte[]? OrganisationLogoPng = null,
+    // Null or blank turns Windows feature upgrades off, like the branding: the admin UI sends it on every save (the
+    // Appearance screen's write-back included), so leaving it out is the same as clearing it.
+    string? WindowsTargetRelease = null) : IRequest<PatchingPolicySettingsDto>;

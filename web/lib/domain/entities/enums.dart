@@ -524,6 +524,31 @@ enum SoftwareScriptState {
       };
 }
 
+/// Mirrors `RestartRollout`: how far the restart policy is switched on across the fleet. Crosses the wire as its **name**
+/// (`JsonStringEnumConverter`), like [RestartTreatment]. A PC with its own switch file is switched on whatever this says.
+enum RestartRollout {
+  /// Nothing shown and nothing restarted (the agent only logs what it would do).
+  off,
+
+  /// Reminders and warnings shown; a PC restarts only when somebody presses Restart now.
+  prompts,
+
+  /// Reminders and warnings, and the PC is restarted at the deadline, or quietly when idle in quiet hours.
+  enforce;
+
+  String get wireName => switch (this) {
+        RestartRollout.off => 'Off',
+        RestartRollout.prompts => 'Prompts',
+        RestartRollout.enforce => 'Enforce',
+      };
+
+  String get label => switch (this) {
+        RestartRollout.off => 'Off: nothing is shown or restarted',
+        RestartRollout.prompts => 'Reminders only: PCs restart when the person chooses',
+        RestartRollout.enforce => 'Reminders, then restart at the deadline',
+      };
+}
+
 /// Mirrors `RestartTreatment`: what a department's hosts get from the restart policy instead of the standard one. Crosses
 /// the wire as its **name** (`JsonStringEnumConverter`), in both directions, so [wireName] is what is sent and what the
 /// mapper matches.

@@ -1060,6 +1060,9 @@ silently re-maps every value.
 `presentation/settings/restart_policy_*`, reached from the Settings sub-menu. It edits the fleet-wide restart numbers and the per-department rules (`RestartDepartmentRule`): a department can be told the exact restart time in advance (**advance notice**), restarted by the standard policy, or left alone (**exempt**). The server resolves a host's policy from its department at check-in; the department never goes to the agent.
 
 - **`RestartTreatment` goes on the wire by name** (`wireName`, `AdvanceNotice`), because the C# enum has `JsonStringEnumConverter`. Do not send ordinals. `restart_policy_mapper.dart` reads an unknown name as advance notice, the gentler treatment.
+- **`RestartRollout` ("Switched on") goes on the wire by name too** (`Off`, `Prompts`, `Enforce`). The mapper reads a missing
+  or unknown one as `off`, so saving from an older or confused client can only switch fewer PCs on, never more. It is the
+  fleet's switch; a PC switched on by its own file stays on, which the page says.
 - **`knownDepartments` is read-only.** It is the departments the hosts are filed under, so a rule is picked from a list and not typed; the mapper does not send it back. Matching on the server is exact, ignoring case and spaces.
 - The form parses numbers leniently and lets the server validate, as the patching policy does: the limits live in one place.
 

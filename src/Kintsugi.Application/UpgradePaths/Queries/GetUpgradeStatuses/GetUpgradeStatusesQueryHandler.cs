@@ -1,5 +1,6 @@
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.PatchFailures;
 using Kintsugi.Application.SoftwareTitles;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -55,6 +56,7 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
     private readonly ISoftwareTitleRepository _softwareTitles;
     private readonly IScriptSecretRepository _secrets;
     private readonly IForcedPatchRunRepository _forcedRuns;
+    private readonly IPatchFailureRepository _failures;
 
     public GetUpgradeStatusesQueryHandler(
         IUpgradePathRepository repository,
@@ -62,7 +64,8 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         IInstalledApplicationRepository installedApplications,
         ISoftwareTitleRepository softwareTitles,
         IScriptSecretRepository secrets,
-        IForcedPatchRunRepository forcedRuns)
+        IForcedPatchRunRepository forcedRuns,
+        IPatchFailureRepository failures)
     {
         _repository = repository;
         _hosts = hosts;
@@ -70,6 +73,31 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         _softwareTitles = softwareTitles;
         _secrets = secrets;
         _forcedRuns = forcedRuns;
+        _failures = failures;
+    }
+
+    /// <summary>Drops upgrade rows that keep failing on this host (<see cref="PatchRetryBackoff"/>), unless an
+    /// administrator's Patch now names them. Action rows are never touched: they are not upgrades.</summary>
+    private async Task<IReadOnlyList<UpgradeStatusDto>> WithoutBackedOffRowsAsync(
+        Guid hostId, IReadOnlyList<UpgradeStatusDto> statuses, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var waiting = (await _failures.GetOutstandingForHostAsync(hostId, cancellationToken))
+            .Where(f => f.FailureCount >= PatchRetryBackoff.FreeAttempts)
+            .ToList();
+        if (waiting.Count == 0)
+        {
+            return statuses;
+        }
+
+        var pushed = (await _forcedRuns.GetUnexpiredForHostAsync(hostId, now, cancellationToken))
+            .Select(r => r.ApplicationName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return statuses.Where(s => s.Action is not null
+            || pushed.Contains(s.ApplicationName)
+            || !waiting.Any(f => string.Equals(f.ApplicationName, s.ApplicationName, StringComparison.OrdinalIgnoreCase)
+                && PatchRetryBackoff.IsWaiting(f, s.LatestVersion, now))).ToList();
     }
 
     public async Task<IReadOnlyList<UpgradeStatusDto>> Handle(GetUpgradeStatusesQuery request, CancellationToken cancellationToken)
@@ -83,6 +111,10 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         }
 
         var statuses = await _repository.GetStatusesAsync(request.SerialNumber, cancellationToken);
+        if (maintained is not null)
+        {
+            statuses = await WithoutBackedOffRowsAsync(maintained.Id, statuses, cancellationToken);
+        }
 
         var titles = await _softwareTitles.GetAllAsync(cancellationToken);
         if (titles.Count == 0)

@@ -15,7 +15,7 @@ public class WorkListActionRowTests
     private static readonly string WingetBucket = PlatformBucket.ForPackageManager("winget");
 
     private async Task<IReadOnlyList<UpgradeStatusDto>> WorkListAsync() =>
-        await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets, _bed.ForcedRuns)
+        await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets, _bed.ForcedRuns, _bed.Failures)
             .Handle(new GetUpgradeStatusesQuery("SERIAL-1"), CancellationToken.None);
 
     /// <summary>winget on the host, and its bucket's script signed with the action modes in it.</summary>
