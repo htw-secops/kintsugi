@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Hosts: removing a host now uninstalls the Kintsugi agent from that computer at its next check-in, as the Remove confirmation has always said. Until now the host only disappeared from the list and its agent kept running. Hosts removed before this update stay off the list and keep their agent."
+    }
+  ]
+}

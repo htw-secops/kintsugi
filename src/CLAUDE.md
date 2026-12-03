@@ -105,7 +105,14 @@ is reached from the import as well as the publish.
 **Removing a host is two-phase, and the soft-deleted row still owns its name.** The Hosts screen's
 delete is a *request*: `RequestHostRemoval` sets `DeletedAtUtc` (so the host vanishes from the list
 at once) and `RemovalRequested` (so the next check-in response tells the agent to uninstall itself).
-The row is hard-deleted only when the agent confirms via `POST /api/host-removed`. An agent that
+The row is hard-deleted only when the agent confirms via `POST /api/host-removed`.
+
+**The flag the agent acts on is `CreateHostResult.RemovalRequested`, at the top level of the check-in answer**, because
+that is where every agent's `RegisterHostResponse` reads it (`#[serde(default)]`, so a missing field reads false). For
+its first three months the server sent it only inside `host`, so no removal ever reached an agent: removed hosts went
+on checking in, patched and hidden, matched to their soft-deleted rows by serial. The `ClearUndeliveredRemovalRequests`
+migration cleared the requests that piled up meanwhile, rather than have the fix uninstall all of those machines at
+once; their rows stay soft-deleted. `CheckInAnswerShapeTests` pins where the flag lands. An agent that
 cannot authenticate never confirms — and cannot even *learn* it should uninstall, since both routes
 are inside nginx's client-certificate regex — so the row lingers forever, invisible but still
 holding `Hostname` and `SerialNumber` in unique indexes.

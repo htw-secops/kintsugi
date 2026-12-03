@@ -18,6 +18,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `AppearanceSettings` on the server and `AppearanceSettings.wallpaperProblem` in the client.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
+- **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of
+  `CreateHostResult`**, and both are `#[serde(default)]`, so a field the server moves or nests is read as
+  absent with no error. `removalRequested` sat only inside `host` from the first commit until 2026-12, and
+  no agent ever uninstalled itself; `CheckInAnswerShapeTests` now pins it.
 - **`RegisterHostRequest` is the exception to "all three", deliberately, and the asymmetry is the
   point.** `operatingSystemId` is sent only by Linux (it is os-release's `ID`, which no other
   platform has) and `operatingSystemVersionId` only by Linux and Windows (VERSION_ID, and the
