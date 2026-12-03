@@ -173,6 +173,9 @@ class AppearanceCubit extends Cubit<AppearanceState> {
           organisationLogoPng: organisation.logoPng,
           // Written back unchanged: the command reads a missing release as "no feature upgrades".
           windowsTargetRelease: policy.windowsTargetRelease,
+          // Written back unchanged too: the mapper always sends it, so a default here would hand Windows Update back to
+          // Windows on every PC.
+          manageWindowsUpdate: policy.manageWindowsUpdate,
         ));
         org = Organisation(name: updated.organisationName, logoPng: updated.organisationLogoPng);
       }

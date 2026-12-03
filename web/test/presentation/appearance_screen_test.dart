@@ -196,7 +196,7 @@ void main() {
   });
 
   testWidgets('a company logo and name preview, and save through the patching policy', (tester) async {
-    final policy = FakePolicyRepository(windowsTargetRelease: '26H2');
+    final policy = FakePolicyRepository(windowsTargetRelease: '26H2', manageWindowsUpdate: true);
     cubit = fakeAppearanceCubit(repository: repository, policy: policy);
     await pumpScreen(tester);
     final png = (await tester.runAsync(() => pngOf(const Color(0xFF001428), const Color(0xFF00AEEF))))!;
@@ -221,6 +221,8 @@ void main() {
     // upgrades off for the fleet.
     expect(policy.saves.single.intervalValue, 7);
     expect(policy.saves.single.windowsTargetRelease, '26H2');
+    // And whether Kintsugi manages Windows Update: a default false would hand it back to Windows on every PC.
+    expect(policy.saves.single.manageWindowsUpdate, isTrue);
     expect(cubit.state.organisation, Organisation(name: 'Example Corp', logoPng: png));
   });
 

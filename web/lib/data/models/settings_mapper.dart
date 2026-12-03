@@ -290,6 +290,7 @@ PatchingPolicySettings patchingPolicyFromJson(Map<String, dynamic> json) => Patc
         _ => null,
       },
       windowsTargetRelease: json['windowsTargetRelease'] as String?,
+      manageWindowsUpdate: json['manageWindowsUpdate'] as bool? ?? false,
     );
 
 /// Writes an `UpdatePatchingPolicySettingsCommand`.
@@ -310,6 +311,8 @@ Map<String, Object?> patchingPolicyToJson(PatchingPolicySettings settings) => {
       },
       // Sent on every save for the same reason: missing or null turns feature upgrades off.
       'windowsTargetRelease': settings.windowsTargetRelease,
+      // The command leaves this one as it is when missing, but it is sent anyway so the body stays the command's shape.
+      'manageWindowsUpdate': settings.manageWindowsUpdate,
     };
 
 PatchingTimeUnit timeUnitFromJson(Object? raw) =>

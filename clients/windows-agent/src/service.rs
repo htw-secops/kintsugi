@@ -1307,6 +1307,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
             // Whether or not the check-in succeeded, as on Linux: the pass fetches its own work
             // list, and a server that cannot be reached simply leaves it nothing to do.
             if !agent.was_removed() {
+                // Off the policy the check-in just refreshed, so a change on the server reaches the registry within the hour.
+                crate::windows_update_policy::tick();
                 // Before the silent pass, so what it fetches can be installed in the same hour. Download
                 // only, bounded to ten minutes, and skipped while a self-update waits for this service
                 // to restart, like the pass. See `update_download`.

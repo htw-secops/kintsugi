@@ -134,6 +134,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   and `PatchingPolicy`, `#[serde(default)]` in both for the cache's sake, then `feature_update::parse_release`). It is a
   string on both ends; the agent reads anything that is not `YYH1`/`YYH2` as no target, so a shape the server later allows
   turns upgrades off on an older agent rather than on. The admin UI mirrors it in `settings_mapper.dart`.
+- **`PatchingPolicySettingsDto.manageWindowsUpdate` is read by the Windows agent alone** (`policy.rs`'s `RawPolicy` and
+  `PatchingPolicy`, `#[serde(default)]` in both, so absent is off, then `windows_update_policy::tick`). A bool on every
+  end; the admin UI mirrors it in `settings_mapper.dart`, reading absent as false.
 - **`UpgradeStatusDto`'s software-title fields** (`action`, `selfService`, `actionSignature`,
   `secrets[{name, value, signature}]`, all at the end and defaulted) are mirrored in each agent's
   `UpgradeStatus` (`upgrade.rs`) as `#[serde(default)]`, with `package_manager` added on Windows and
