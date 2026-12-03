@@ -1390,6 +1390,11 @@ decide which failures get a draft, and each is there for a reason:
 The budget is checked before each path (`IAiBudgetService.EnsureWithinBudgetAsync`); at the limit the pass
 stops without marking anything, so drafting resumes where it left off when the limit lifts.
 
+**A row that keeps failing is offered once a day, not every cycle.** `PatchRetryBackoff` leaves an upgrade row off a host's
+work list once its outstanding failure has `FreeAttempts` (5) failures and the last one is under 24 hours old. It is a backoff,
+not a park, because the cause is often outside Kintsugi and clears on its own (a stale winget hash). A different latest
+version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back.
+
 **Nothing but a real execution failure belongs here.** An application with no signed patchable path,
 the macOS daemon's `runs_as_root` refusal, an unreachable server — those are configuration problems
 or have no script to fix, and a queue full of them hides the ones the AI can repair. The one
