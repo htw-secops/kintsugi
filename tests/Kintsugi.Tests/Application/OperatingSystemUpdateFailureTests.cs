@@ -33,6 +33,8 @@ public class OperatingSystemUpdateFailureTests
     // What the Windows agent prints since it reports each update's own code: the batch's "result
     // code 4" alone matches nothing, and the per-update line is what names the cause.
     [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0x80073712: 2026-11 Security Update (KB5132061) (26200.9974)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4", "Windows' update files are damaged")]
+    // The repair ladder's last word wins over the damaged-store codes that are also in the text.
+    [InlineData("Windows", "NEEDS_REPAIR: KB5132061, 0x800F081F still fails after a second install failed, then DISM ran. This host needs an in-place repair install of Windows: install result code 4, 0x800F081F: 2026-11 Cumulative Update (KB5132061)", "Kintsugi will reinstall Windows over itself")]
     [InlineData("Windows", "install result code 4, 0x800F0993: 2026-10 Cumulative Update (KB5127648)", "An earlier base update is missing")]
     [InlineData("Windows", "download result code 4, 0x80070306: 2026-10 Cumulative Update (KB5127648)", "An earlier base update is missing")]
     [InlineData("macOS", "softwareupdate: not authorized to install", "macOS would not authorise the install")]
@@ -96,6 +98,11 @@ public class OperatingSystemUpdateFailureTests
     [InlineData("download result code 4, 0x80070002: Defender platform update", "A downloaded update was missing or damaged", true)]
     [InlineData("cleared Windows Update's download cache, still failed: download result code 4, 0x80070002: B", "An update would not download", false)]
     [InlineData("install result code 4, 0x80070BC9: B", "A restart is needed first", false)]
+    // update_repair.rs's NEEDS_REPAIR is repair_install.rs's cue, so it is still Kintsugi's; once repair_install.rs puts
+    // where it stopped in front of it, that wins.
+    [InlineData("NEEDS_REPAIR: KB5132061, 0x800F081F still fails after a second install failed, then DISM ran. This host needs an in-place repair install of Windows: install result code 4, 0x800F081F: B", "Kintsugi will reinstall Windows over itself", true)]
+    [InlineData("an in-place repair install is scheduled and waiting: Kintsugi has no Windows ISO for en-US at build 26300 or newer yet (Clients screen, Windows repair media): NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Waiting for a Windows ISO", false)]
+    [InlineData("an in-place repair install failed and is not tried again with the same ISO: setup.exe exited 1: NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Windows could not repair itself", false)]
     [InlineData("install result code 4, 0x80070643: Update for Microsoft Office 2010 (KB2883019) 32-Bit Edition", "The installer reported a fatal error", false)]
     public void AWindowsFailureIsAPersonsOnlyOnceTheAgentHasNoRepairLeft(string details, string title, bool kintsugiRepairs)
     {
