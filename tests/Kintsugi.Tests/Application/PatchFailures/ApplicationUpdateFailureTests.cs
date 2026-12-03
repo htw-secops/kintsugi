@@ -83,6 +83,23 @@ public class ApplicationUpdateFailureTests
         Assert.Contains("no longer has the application", cause.Explanation);
     }
 
+    /// What one host's PDF Architect 9 run printed on 3 Dec 2026, on 27 hosts. The first code is why the
+    /// script tried to reinstall; the second is what stopped it, and the second is the one to name.
+    [Fact]
+    public void AReinstallStoppedByItsDownload_NamesTheDownloadCode_NotTheOneThatStartedIt()
+    {
+        var cause = ApplicationUpdateFailure.Explain(
+            "PDF Architect 9",
+            "exited with exit code: 1: not reinstalled: the installer cannot upgrade the installed PDF Architect 9 in place (0x8A150114), "
+            + "and winget could not download the new version (0x8A150011), so the installed one was kept\n"
+            + "winget upgrade exited with 0x8A150114");
+
+        Assert.Equal("The new version could not be downloaded", cause!.Title);
+        Assert.Contains("0x8A150011", cause.Explanation);
+        Assert.DoesNotContain("0x8A150114", cause.Title);
+        Assert.Contains("still installed", cause.Explanation);
+    }
+
     [Fact]
     public void ADocumentedCodeWithNoCertainRemedy_GetsTheDescriptionAndHowToLookItUp()
     {
