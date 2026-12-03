@@ -1938,7 +1938,7 @@ this, because it is the same for every host and takes no serial number.
 
 **Whether anything is shown or restarted at all is `RestartPolicySettings.Rollout`, for the whole fleet** (`Off`,
 `Prompts`, `Enforce`; Off until an administrator chooses, and the migration gives a saved row Off). It is sent in the same
-answer as `rollout` (`off`, `prompts`, `enforce`), and the Windows agent (0.70.0, `restart_config::Rollout`) turns its prompts
+answer as `rollout` (`off`, `prompts`, `enforce`), and the Windows agent (0.73.0, `restart_config::Rollout`) turns its prompts
 on for `prompts` or `enforce` and lets the policy restart the host itself only for `enforce`. A host's own switch files
 (`restart-prompts-enabled`, `restart-enforcement-enabled`) still switch that one host on whatever the rollout says, which is
 how pilots ran before there was a rollout; the agent applies either. Two consequences: the kill switch is the rollout set
