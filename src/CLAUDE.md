@@ -1483,6 +1483,18 @@ reached is stored only after the server accepted the report):
 - None of them records what application is in front. That needs a per-user process change in all three
   agents and a privacy note, and is not built.
 
+## The Windows feature release a fleet is upgraded to
+
+`PatchingPolicySettings.WindowsTargetRelease` (`"26H2"`, upper case, `YYH1`/`YYH2` only: `IsWindowsRelease`, checked by
+the entity and the validator) names the newest Windows feature release the Windows agent may install from Windows
+Update's own feature upgrade (`feature_update.rs`). **Null is off**, and a saved row has null after the migration, so
+nothing changes until an administrator types one on Settings > Patching Policy. It rides on `PatchingPolicySettingsDto`, so
+`GET /api/patching-policy` carries it to every agent at once; the macOS and Linux agents ignore the key. A target, not a
+rollout: raising it is what moves the fleet. `UpdatePatchingPolicySettingsCommand.WindowsTargetRelease` treats missing as
+clearing, like the branding, so **every writer of that command must send it**: the patching policy screen does, and the
+Appearance screen's write-back passes the stored value through (`appearance_cubit.dart`, pinned by
+`appearance_screen_test.dart`). Without it, saving a logo would turn feature upgrades off for the fleet.
+
 ## Windows updates downloaded ahead of the install
 
 The Windows agent fetches pending updates (feature upgrades excluded) before it installs them, so a slow or
