@@ -150,6 +150,8 @@ struct UnattendedOsInputs {
     is_server: bool,
     self_update_waiting: bool,
     has_identity: bool,
+    /// A feature upgrade is installing (`feature_update`); `os_update::install` would refuse, and that is no failure.
+    feature_upgrade_running: bool,
     last_failed: Option<u64>,
     now: u64,
 }
@@ -176,6 +178,9 @@ fn unattended_os(inputs: &UnattendedOsInputs) -> UnattendedOs {
     }
     if inputs.self_update_waiting {
         return UnattendedOs::Skip("a self-update is waiting for this service to restart");
+    }
+    if inputs.feature_upgrade_running {
+        return UnattendedOs::Skip("a Windows feature upgrade is installing");
     }
     if !inputs.has_identity {
         return UnattendedOs::Skip("this agent has no identity, so the result could not be reported");
@@ -355,6 +360,8 @@ pub struct Agent {
     os_update_waiting: Option<bool>,
     /// Whether the server says this host is in maintenance, from the last check-in that reached it. False until one does.
     in_maintenance: bool,
+    /// The feature upgrades the last check-in's search found offered, for `feature_update::tick`.
+    offered_upgrades: Vec<(String, String)>,
 }
 
 impl Agent {
@@ -382,6 +389,7 @@ impl Agent {
             no_restart_updates: None,
             os_update_waiting: None,
             in_maintenance: false,
+            offered_upgrades: Vec::new(),
         })
     }
 
@@ -446,6 +454,7 @@ impl Agent {
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
         self.os_update_waiting = os_update_status.as_ref().map(|status| status.available);
+        self.offered_upgrades = os_update_status.as_ref().map(|status| status.upgrades.clone()).unwrap_or_default();
         let windows_update = crate::update_diagnostics::read(os_update_status.as_ref().and_then(|status| status.scan));
 
         // Best-effort and read-only, like the update check above.
@@ -545,6 +554,8 @@ impl Agent {
         // Not while Windows setup runs for a repair install: the service restart would lose its result.
         if crate::repair_install::busy() {
             logging::info("not checking for a newer agent: an in-place repair install of Windows is running");
+        } else if crate::feature_update::running() {
+            logging::info("not checking for a newer agent: a Windows feature upgrade is installing");
         } else {
             self_update::check_and_apply(&self.client, &self.config, self.identity.as_ref(), env!("CARGO_PKG_VERSION"));
         }
@@ -561,6 +572,23 @@ impl Agent {
     /// download and setup run on a thread of their own, so this returns at once.
     pub fn tick_repair_install(&self) {
         crate::repair_install::tick(&self.config, self.identity.as_ref());
+    }
+
+    /// Starts a Windows feature upgrade, if the patching policy names a newer release than this PC's and nothing comes
+    /// first — see `feature_update`. It runs on a thread of its own, so this returns at once.
+    pub fn tick_feature_update(&self) {
+        let target = policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release);
+        crate::feature_update::tick(crate::feature_update::Context {
+            config: &self.config,
+            client: &self.client,
+            serial_number: &self.serial_number,
+            has_identity: self.identity.is_some(),
+            target: target.as_deref(),
+            in_maintenance: self.in_maintenance,
+            // Unknown (the search failed) counts as waiting: the ordinary updates go first, and an unread one may be there.
+            quality_update_waiting: self.os_update_waiting.unwrap_or(true),
+            offered: &self.offered_upgrades,
+        });
     }
 
     /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The
@@ -812,6 +840,7 @@ impl Agent {
             is_server: system_info::operating_system().is_ok_and(|os| os.contains("Server")),
             self_update_waiting: config::self_update_restart_marker_path().exists(),
             has_identity: self.identity.is_some(),
+            feature_upgrade_running: crate::feature_update::running(),
             last_failed: state.last_failed,
             now: now_epoch(),
         };
@@ -1274,6 +1303,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 // to restart, like the pass. See `update_download`.
                 if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
                     agent.tick_repair_install();
+                    agent.tick_feature_update();
                     agent.predownload_windows_updates();
                 }
                 agent.report_security_agents();
@@ -1448,6 +1478,7 @@ mod tests {
             is_server: false,
             self_update_waiting: false,
             has_identity: true,
+            feature_upgrade_running: false,
             last_failed: None,
             now: 1_000_000,
         }
@@ -1471,6 +1502,7 @@ mod tests {
             UnattendedOsInputs { is_server: true, ..empty_pc_with_an_update() },
             UnattendedOsInputs { self_update_waiting: true, ..empty_pc_with_an_update() },
             UnattendedOsInputs { has_identity: false, ..empty_pc_with_an_update() },
+            UnattendedOsInputs { feature_upgrade_running: true, ..empty_pc_with_an_update() },
         ] {
             assert!(matches!(unattended_os(&held), UnattendedOs::Skip(_)), "{held:?}");
         }

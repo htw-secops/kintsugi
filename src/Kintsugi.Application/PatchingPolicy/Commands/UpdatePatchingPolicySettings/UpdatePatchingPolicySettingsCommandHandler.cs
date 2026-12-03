@@ -30,6 +30,7 @@ public class UpdatePatchingPolicySettingsCommandHandler : IRequestHandler<Update
         }
 
         settings.UpdateBranding(request.OrganisationName, request.OrganisationLogoPng);
+        settings.SetWindowsTargetRelease(request.WindowsTargetRelease);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 

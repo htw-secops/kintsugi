@@ -20,5 +20,6 @@ public class PatchingPolicySettingsConfiguration : IEntityTypeConfiguration<Patc
         builder.Property(s => s.OrganisationName).HasMaxLength(PatchingPolicySettings.MaxOrganisationNameLength);
         // bytea. The domain caps it at MaxOrganisationLogoBytes, and there is only ever one row.
         builder.Property(s => s.OrganisationLogoPng);
+        builder.Property(s => s.WindowsTargetRelease).HasMaxLength(4);
     }
 }

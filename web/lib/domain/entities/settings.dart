@@ -557,6 +557,7 @@ class PatchingPolicySettings extends Equatable {
     required this.maxDelayCount,
     this.organisationName,
     this.organisationLogoPng,
+    this.windowsTargetRelease,
   });
 
   /// `PatchingPolicySettings.MaxOrganisationLogoBytes` on the server. Repeated here only so a logo
@@ -584,6 +585,10 @@ class PatchingPolicySettings extends Equatable {
   /// The PNG shown beside [organisationName] on those popups, decoded from the base64 the DTO
   /// carries. Null for none.
   final Uint8List? organisationLogoPng;
+
+  /// The newest Windows feature release (`26H2`) Kintsugi may upgrade a Windows PC to, or null for none: no feature
+  /// upgrades. `PatchingPolicySettings.WindowsTargetRelease` on the server.
+  final String? windowsTargetRelease;
 
   /// [logoProblem]'s answer for a file over [maxOrganisationLogoBytes], also said for one the
   /// picker refused before reading it.
@@ -616,6 +621,7 @@ class PatchingPolicySettings extends Equatable {
         maxDelayCount,
         organisationName,
         organisationLogoPng,
+        windowsTargetRelease,
       ];
 }
 

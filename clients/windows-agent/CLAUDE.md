@@ -539,6 +539,34 @@ turned off nothing would. The rule is `unattended_os`, pure and pinned by tests:
 
 The silent pass's no-restart installs and the tray's prompted cycle are unchanged; the tray never runs while this can.
 
+## Feature upgrades up to a target release (`feature_update.rs`)
+
+Settings > Patching Policy's "Windows feature release" (`windowsTargetRelease` on `GET /api/patching-policy`, kept in the
+policy cache with the rest) names the newest release, `26H2` say, Kintsugi may move a PC to. Blank is off, and it is blank
+until an administrator types one. Before this, nothing in Kintsugi installed a feature upgrade: the ordinary install skips
+the Upgrades category, because in one batch a feature upgrade took a security update down with it.
+
+- **Windows Update's own upgrade, found by the check-in's search.** `SEARCH_SCRIPT` lists each offered upgrade as
+  `UPGRADE=<id> <title>` (`OsUpdateStatus::upgrades`, never counted as available), so nothing searches a second time.
+  `choose` takes the newest release above the PC's own (`DisplayVersion`) and no newer than the target, the release read
+  from the title's `YYH1`/`YYH2` word. An upgrade Microsoft holds back from a model is not offered, so it is not taken.
+  Windows 10 22H2 to Windows 11 is the same rule, where Microsoft offers it to the hardware.
+- **Alone.** `os_update::install_feature_upgrade` is the ordinary install script with `$upgradeId` set (every other
+  install sets it `$null` and skips upgrades as before); it takes that one update only if it is still an upgrade, under
+  `install_marked` and a four-hour budget (`FEATURE_UPGRADE_BUDGET`). It runs on a thread of its own (`WORKER`), because it
+  is gigabytes and can take an hour or more. While it runs, `os_update::install` and the silent pass refuse, the
+  repair install and the self-update wait, and the unattended install skips without counting a failure.
+- **After the ordinary work** (`decide`, pure and tested): not while a Windows update is waiting (they go in first;
+  an unknown search counts as waiting), not while a restart is pending (one change per boot), not while another install of
+  Windows runs, never in maintenance mode or on Windows Server, and never without an identity. Then, because they cost a
+  PowerShell run, mains power and `update_repair::repair_blocked` (disk, battery, metered, the ladder's own rules).
+- **Finished by a restart it does not order.** Staged and reported as patched with a restart required
+  (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
+  A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+- **Not verified on a real PC yet**: that Windows Update's search offers the upgrade to a PC with automatic updates off by
+  policy, and how long staging takes. The pre-download pass (`update_download`) still leaves upgrades out, so the download
+  happens inside the install.
+
 ## What the user sees: a windowed program, drawn by hand
 
 **The binary is a windowed (GUI-subsystem) program, so Windows never opens a console for it.** It
