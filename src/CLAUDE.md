@@ -966,7 +966,9 @@ manager: `UpgradePathRepository`'s lookup falls back to it for *any* host, so a 
 application whose name matched a Homebrew formula would have been handed a signed `#!/bin/bash`
 script — and, the signature being genuine, its agent would have run it. The fallback is now to the
 bucket of whichever manager owns that installation, resolved from the installed application's
-parent. `SplitPackageManagerPlatformBucket` migrates the pre-existing `generic` rows in place rather
+parent. That manager's bucket is tried **first**: an installation a manager owns is passed the manager's package
+id as `--appId`, which an OS-bucket AI script reads as a registry key (winget Acrobat and VC++ 2005 failed
+this way on hundreds of hosts). `SplitPackageManagerPlatformBucket` migrates the pre-existing `generic` rows in place rather
 than deleting them, specifically to preserve their `ScriptSignature` (a human's review).
 
 Adding a package manager means one entry in `PackageManagerCatalog` plus a `*UpgradeScript` builder.
