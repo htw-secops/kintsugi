@@ -87,8 +87,13 @@ public class OperatingSystemUpdateFailureTests
     [Theory]
     [InlineData("tried to repair Windows' component store with DISM, which failed (powershell did not finish in time): the Windows Update install exited with exit code: 1: install result code 4, 0x800F081F: 2026-11 Security Update (KB5132061) (26200.9974)\r\nfailed 1 of 1 update(s)", "Windows' update files are damaged", true)]
     [InlineData("repaired with DISM, still failed: the Windows Update install exited with exit code: 1: install result code 4, 0x800F0831: 2026-11 Security Update (KB5132061) (26300.9974)", "Windows' update files are damaged", true)]
-    [InlineData("an in-place repair install is staged and waiting for a restart: repaired with DISM, still failed: install result code 4, 0x800F081F: B", "Windows' update files are damaged", true)]
-    [InlineData("an in-place repair install is scheduled and waiting: it starts Windows setup only on mains power: install result code 4, 0x800F081F: B", "Windows' update files are damaged", true)]
+    [InlineData("an in-place repair install is staged and waiting for a restart: repaired with DISM, still failed: install result code 4, 0x800F081F: B", "Windows is repaired at the next restart", true)]
+    [InlineData("an in-place repair install of Windows is waiting for a restart; Windows updates wait for it", "Windows is repaired at the next restart", true)]
+    [InlineData("an in-place repair install of Windows is running; Windows updates wait for it", "Kintsugi is reinstalling Windows over itself", true)]
+    [InlineData("Windows Update failed on broken servicing before and after a restart, so an in-place repair install is scheduled: tried to repair Windows' component store with DISM, which failed (powershell did not finish in time): the Windows Update install exited with exit code: 1: install result code 4, 0x800F081F: 2026-11 Security Update (KB5132061) (26200.9974)\r\nfailed 1 of 1 update(s)", "Kintsugi is reinstalling Windows over itself", true)]
+    [InlineData("an in-place repair install is scheduled and waiting: it starts Windows setup only on mains power: install result code 4, 0x800F081F: B", "Kintsugi is reinstalling Windows over itself", true)]
+    [InlineData("an in-place repair install is scheduled; preparing it failed and is retried hourly: could not ask Kintsugi for repair media: install result code 4, 0x800F081F: B", "Kintsugi is reinstalling Windows over itself", true)]
+    [InlineData("an unstable-device investigation asked for an in-place repair install: install result code 4, 0x800F081F: B", "Kintsugi is reinstalling Windows over itself", true)]
     [InlineData("an in-place repair install is scheduled and waiting: Kintsugi has no Windows ISO for en-US at build 26300 or newer yet (Clients screen, Windows repair media): repaired with DISM, still failed: install result code 4, 0x800F081F: B", "Waiting for a Windows ISO", false)]
     [InlineData("an in-place repair install is scheduled and waiting: it needs 31 GB free on the system drive and there are 12 GB: install result code 4, 0x800F081F: B", "Not enough disk space", false)]
     [InlineData("an in-place repair install was tried and did not take (Windows rolled it back); it is not tried again with the same ISO: install result code 4, 0x800F081F: B", "Windows could not repair itself", false)]
@@ -121,5 +126,17 @@ public class OperatingSystemUpdateFailureTests
         Assert.True(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(6)));
         Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(7)));
         Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Slack", details, first, first));
+    }
+
+    [Fact]
+    public void AScheduledRepairInstallHasFourWeeksFromTheFirstFailure()
+    {
+        // Production's own case: failing since 19 Nov, the repair install scheduled once there was an ISO on 2 Dec.
+        const string details = "Windows Update failed on broken servicing before and after a restart, so an in-place repair install is scheduled: install result code 4, 0x800F081F: 2026-11 Security Update (KB5132061)";
+        var first = new DateTimeOffset(2026, 11, 19, 0, 31, 0, TimeSpan.Zero);
+
+        Assert.True(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(14)));
+        Assert.True(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(27)));
+        Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(28)));
     }
 }

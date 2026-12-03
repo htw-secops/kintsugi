@@ -39,20 +39,32 @@ public static class OperatingSystemUpdateFailure
 
     /// <summary>A short cause, a sentence saying why it happens, and what to do.</summary>
     /// <param name="KintsugiRepairs">The agent has a repair of its own still to try, so nothing is asked of a person yet.
-    /// Failed Updates keeps such a row out of its outstanding queue for <see cref="RepairGrace"/> (Shane, 2 Dec 2026: a
+    /// Failed Updates keeps such a row out of its outstanding queue for <see cref="Grace"/> (Shane, 2 Dec 2026: a
     /// failure is listed only when there is nothing else to try).</param>
-    public sealed record Cause(string Title, string Explanation, string SuggestedFix, bool KintsugiRepairs = false);
+    public sealed record Cause(string Title, string Explanation, string SuggestedFix, bool KintsugiRepairs = false)
+    {
+        /// <summary>How long a row Kintsugi is repairing stays out of the outstanding queue, counted from its first failure.</summary>
+        public TimeSpan Grace { get; init; } = RepairGrace;
+    }
 
     /// <summary>
     /// How long a failure the agent is still repairing stays out of the outstanding queue, counted from its first failure.
-    /// Long enough for the Windows ladder's slowest path (DISM, a second boot, gigabytes of ISO, an hour of setup and the
-    /// restart prompt), short enough that a repair which stalled, such as a PC that is never restarted, still reaches a person.
+    /// Long enough for DISM and a second try; short enough that a repair which stalled still reaches a person.
     /// </summary>
     public static readonly TimeSpan RepairGrace = TimeSpan.FromDays(7);
 
+    /// <summary>
+    /// <see cref="RepairGrace"/> for a failure whose in-place repair install has been scheduled. The server cannot tell when
+    /// that was, only when the row first failed, and a PC can fail for weeks before the install is scheduled: one that
+    /// failed from 19 Nov 2026 had its repair install scheduled once Kintsugi had an ISO on 2 Dec, by when the week had long
+    /// gone (Shane, 3 Dec 2026). Four weeks also covers waiting for mains power, the ISO's download and the restart prompt.
+    /// A PC that is never restarted still reaches a person then.
+    /// </summary>
+    public static readonly TimeSpan RepairInstallGrace = TimeSpan.FromDays(28);
+
     /// <summary>Whether the agent is still repairing this failure by itself, so it is not yet a person's to look at.</summary>
     public static bool IsKintsugiRepairing(string applicationName, string details, DateTimeOffset firstFailedUtc, DateTimeOffset lastFailedUtc) =>
-        Explain(applicationName, details)?.KintsugiRepairs == true && lastFailedUtc - firstFailedUtc < RepairGrace;
+        Explain(applicationName, details) is { KintsugiRepairs: true } cause && lastFailedUtc - firstFailedUtc < cause.Grace;
 
     /// <summary>
     /// The cause of this failure, or null when <paramref name="applicationName"/> is an ordinary
@@ -133,6 +145,24 @@ public static class OperatingSystemUpdateFailure
                 "Windows' update store is damaged. Kintsugi ran DISM and then reinstalled Windows over itself from Microsoft's ISO, "
                 + "and neither fixed it.",
                 "Reset or reimage the PC: Kintsugi has nothing left to try. A newer Windows ISO on the Clients screen gets it one more repair install.")),
+        // Between those two ends the repair install is under way, and the failure text leads with its stage:
+        // repair_install.rs's notes while it is wanted, and os_update.rs's refusal to install while setup runs or waits for
+        // its restart. Before the NEEDS_REPAIR and damaged-store rows, whose codes the same text holds, so the longer grace
+        // applies. Waiting for disk space is the disk-space row's, above.
+        new(Windows, ["in-place repair install of windows is waiting for a restart", "in-place repair install is staged and waiting for a restart"],
+            new Cause("Windows is repaired at the next restart",
+                "Windows' update store was damaged, so Kintsugi has reinstalled Windows over itself from Microsoft's ISO, keeping apps "
+                + "and files. The restart finishes it, and Windows updates wait until then.",
+                "Nothing, while the PC's restart prompts ask for the restart. It is listed as outstanding only if nobody has restarted "
+                + "it within four weeks of the first failure: then restart the PC.",
+                KintsugiRepairs: true) { Grace = RepairInstallGrace }),
+        new(Windows, ["in-place repair install is scheduled", "in-place repair install of windows is running", "asked for an in-place repair install"],
+            new Cause("Kintsugi is reinstalling Windows over itself",
+                "Windows' update store is damaged and DISM did not fix it, so Kintsugi is reinstalling Windows over itself from "
+                + "Microsoft's ISO, keeping apps and files. It downloads the ISO and runs Windows setup only on mains power, then asks for a restart.",
+                "Nothing, while Kintsugi repairs it. It is listed as outstanding only if that has not finished within four weeks of "
+                + "the first failure: then plug the PC in, restart it, and read the output below for what the reinstall is waiting on.",
+                KintsugiRepairs: true) { Grace = RepairInstallGrace }),
         // The Windows agent's repair ladder (update_repair.rs) ends with this marker once a second install, DISM and the
         // update's standalone package have all failed. It names the KB and the code and goes before the damaged-store rows: the same
         // text also holds those codes, which would otherwise say to run the repair that was just run. The disk-space,
