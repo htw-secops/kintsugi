@@ -371,6 +371,12 @@ pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
 }
 
+/// When the service last failed to install the Windows update on a PC nobody was logged on to — see
+/// `service::Agent::install_os_update_while_nobody_logged_on`. Written by the service only.
+pub fn unattended_os_update_path() -> PathBuf {
+    program_data_root().join("unattended-os-update.json")
+}
+
 /// The in-place repair install's state (`repair_install::State`), written by the service only.
 pub fn repair_install_path() -> PathBuf {
     program_data_root().join("repair-install.json")
