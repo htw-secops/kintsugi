@@ -49,6 +49,7 @@ PatchFailure patchFailureFromJson(Map<String, dynamic> json) => PatchFailure(
       causeExplanation: json['causeExplanation'] as String?,
       suggestedFix: json['suggestedFix'] as String?,
       repairDraftedUtc: dateTimeFromJson(json['repairDraftedUtc']),
+      kintsugiRepairing: json['kintsugiRepairing'] as bool? ?? false,
     );
 
 /// Reads a `PatchFailureRepairDraftDto` (`GET /api/admin/patch-failures/{id}/repair-draft`).

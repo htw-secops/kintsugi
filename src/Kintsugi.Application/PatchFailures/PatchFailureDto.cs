@@ -80,4 +80,9 @@ public record PatchFailureDto(
 
     /// <summary>What to do about it. Null when there is no cause.</summary>
     public string? SuggestedFix => Cause?.SuggestedFix;
+
+    /// <summary>The agent is still repairing this operating-system update by itself, so Failed Updates leaves it out of the
+    /// outstanding queue; see <see cref="OperatingSystemUpdateFailure.IsKintsugiRepairing"/>. Mirrored in
+    /// <c>web/lib/data/models/patch_failure_mapper.dart</c>.</summary>
+    public bool KintsugiRepairing => OperatingSystemUpdateFailure.IsKintsugiRepairing(ApplicationName, Details, FirstFailedUtc, LastFailedUtc);
 }
