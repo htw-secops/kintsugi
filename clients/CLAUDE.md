@@ -266,9 +266,18 @@ a host from the admin UI's Installed Applications screen; the server's half is i
 `retry_state.rs` keeps `retry_state.json` beside `schedule.json`: per application, how many retries
 have been used and when the next is due — 15 minutes, then an hour, then four, then nothing until a
 scheduled cycle tries it afresh. `run_patches` writes it (a success clears the entry) and the
-scheduler starts a retry through `run_forced` when the scheduled cycle is not itself due, which is
+scheduler starts a retry through `run_retry` when the scheduled cycle is not itself due, which is
 the reason a retry asks nobody anything: the person already agreed to the patch, so it must not
-raise the confirm dialog again or spend `delay_count`. `ScheduleState` only *carries* the list, so it
+raise the confirm dialog again or spend `delay_count`. **A retry also shows nothing at all**, and that
+is the part that was wrong until 0.68.0 / 0.30.0 / 0.37.0 (Windows / Linux / macOS): retries used to
+go through `run_forced`, whose five-minute "Updates start soon" notice exists for an administrator's
+deliberate interruption, so one application that kept failing put it up three times a day (after 15
+minutes, an hour and four hours) for an application that was not even open. `run_retry` patches only
+what the service found shut (`running_apps::partition`, so "could not tell" is open), with no warning,
+no progress window and no summary, and drops an open application's entry (`RetryList::forget`) so the
+scheduled cycle asks about it in the ordinary way; waiting for it to close would ask the service what
+is pending every 15 minutes (a Windows Update search on Windows) for as long as it stayed open. The failure itself is not hidden: the service has already reported it (Failed Updates, Patch
+Health). Because it shows nothing it is not held for `prompt_can_be_seen`. `ScheduleState` only *carries* the list, so it
 travels into a cycle by ownership with everything else; `register_completed` does not touch it,
 which is what lets a failure outlive the cycle that hit it. Two details: a server that cannot be
 reached defers the entry without using up a retry (`RetryList::defer`), or a due entry would ask
