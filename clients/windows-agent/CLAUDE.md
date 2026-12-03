@@ -516,6 +516,29 @@ It does not retry a failure (`RetryList` is the tray's): it is on Failed Updates
 the next sign-in's scheduled cycle tries again. A host somebody is signed in to whose tray is not
 running is still not covered.
 
+## The Windows update with nobody logged on
+
+`Agent::install_os_update_while_nobody_logged_on`, after the hourly check-in and the silent pass. The scheduled cycle
+is the tray's, so a PC nobody signed in to (a spare, a meeting-room PC, one sitting at the sign-in screen after a
+restart) installed Windows updates only when an administrator pressed Patch now. NinjaOne's patching was what covered
+those PCs, and on almost every PC in the fleet it had also turned Windows' own automatic updates off by policy
+(`NoAutoUpdate`), so without this nothing would. The rule is `unattended_os`, pure and pinned by tests:
+
+- **Nothing waiting, or anybody logged on (locked and disconnected included), is the ordinary case and logs nothing.**
+  "Waiting" is the check-in's own search (`Agent::os_update_waiting`), which already leaves feature upgrades out, so this
+  never searches Windows Update a second time.
+- **Held for maintenance mode** (`host.inMaintenance` in the check-in answer, read as `CheckInHost`; absent is not in
+  maintenance), **on Windows Server** (nobody logged on is its normal state, and its restarts are its owner's), while a
+  self-update waits for the service to restart, and without an identity (the result could not be reported).
+- **A failure waits a day** (`UNATTENDED_OS_RETRY_SECS`, `unattended-os-update.json`): it is on Failed Updates already
+  (`install_os_updates` reports either outcome), and the repair ladder and the in-place repair install keep their own
+  clocks. A success clears it.
+- **A restart only if the PC is still empty after the install**, through `queue::restart_decision`, which gives nobody
+  logged on its own delay. Somebody who signed in during an install that can take an hour is not restarted under: the
+  restart policy asks them, as it asks anyone whose PC is waiting for a restart.
+
+The silent pass's no-restart installs and the tray's prompted cycle are unchanged; the tray never runs while this can.
+
 ## What the user sees: a windowed program, drawn by hand
 
 **The binary is a windowed (GUI-subsystem) program, so Windows never opens a console for it.** It
