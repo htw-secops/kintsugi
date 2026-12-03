@@ -612,8 +612,16 @@ from burying a live failure nobody had read; reaching it now means having opened
 `test/presentation/failed_updates_dismiss_test.dart` pins both halves — the panel has it and the
 collapsed row does not.
 
+**Repair Drafts (`/applications/repair-drafts`) is the same drafts, one per script.** Failed Updates
+has a row per host, so on 2 Dec 2026 one Acrobat draft covering 281 machines read as 281 things to
+approve when it was one signature of six. `repairDraftsByPath` keeps one outstanding failure per
+(application, platform) with a draft, most hosts first, and each gets that host's output and the same
+`RepairDraftPanel`, under Failed Updates' own `FailedUpdatesBloc` for the reload and the notice after
+a signature. There is deliberately no "sign all": each Sign is its own reviewed press, because
+signing is the only gate between AI-written text and every agent running it as root.
 
-## Software: the fourth screen under Applications
+
+## Software: the fifth screen under Applications
 
 `/applications/software`, last in the subnav because the subnav is alphabetical. It is the admin
 half of software titles; the server's half (why action rows ride the work list, why the package id
