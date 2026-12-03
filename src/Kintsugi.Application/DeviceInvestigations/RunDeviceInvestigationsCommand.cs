@@ -15,20 +15,14 @@ namespace Kintsugi.Application.DeviceInvestigations;
 /// log is in or will not come, and sends the alert. Returns how many investigations moved on.
 /// </summary>
 /// <remarks>
-/// A device gets one investigation per <see cref="Cooldown"/>, or a new one sooner if it logs a fatal hardware error
-/// it did not have before, but never two within <see cref="MinimumGap"/>: three shutdowns a week is the threshold, and
-/// re-alerting every pass while it stays there would bury the channel. A failed AI call falls back to the rules, and a failed alert is tried again next pass, up to
+/// Each investigation is one step of <see cref="DeviceRepairLadder"/>: the next opens only when the device is still
+/// crashing after the last step's fix has had time to work, and only an escalated one (a failing part, or nothing left
+/// to try) is sent to Slack. A failed AI call falls back to the rules, and a failed alert is tried again next pass, up to
 /// <see cref="DeviceInvestigation.MaxAlertAttempts"/> times; neither fails the pass. Anything else (the database) does,
 /// and the next pass picks up where it stopped, since every step is saved as it finishes.
 /// </remarks>
 public record RunDeviceInvestigationsCommand : IRequest<int>
 {
-    public static readonly TimeSpan Cooldown = TimeSpan.FromDays(7);
-
-    /// <summary>The least time between two investigations of one device, however much worse it gets: a device logging
-    /// a fatal error at every check-in would otherwise get a log request, an AI call and a Slack post every hour.</summary>
-    public static readonly TimeSpan MinimumGap = TimeSpan.FromHours(24);
-
     /// <summary>The request expires at 24 hours and a pick-up at 30 minutes (<see cref="LogCollection"/>), so by now
     /// the log has either come or failed; this only covers a row an administrator deleted or a clock that drifted.</summary>
     public static readonly TimeSpan LogWait = TimeSpan.FromHours(26);
@@ -96,7 +90,7 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
                     continue;
                 }
 
-                await ReportAsync(investigation, now, cancellationToken);
+                await ReportAsync(investigation, settings, now, cancellationToken);
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
                 moved++;
             }
@@ -113,8 +107,8 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
 
     private async Task<int> OpenAsync(DeviceInvestigationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var unstable = HostHealthAssessor.AssessAll(await _events.GetHealthEventsSinceAsync(now.AddDays(-30), cancellationToken), now)
-            .Where(a => a.Health == HostHealth.Unstable);
+        var events = await _events.GetHealthEventsSinceAsync(now.AddDays(-30), cancellationToken);
+        var unstable = HostHealthAssessor.AssessAll(events, now).Where(a => a.Health == HostHealth.Unstable);
 
         var opened = 0;
         foreach (var assessment in unstable)
@@ -125,9 +119,7 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
             }
 
             var latest = await _investigations.GetLatestForHostAsync(assessment.HostId, cancellationToken);
-            if (latest is not null
-                && (latest.OpenedUtc > now - RunDeviceInvestigationsCommand.MinimumGap
-                    || (latest.OpenedUtc > now - RunDeviceInvestigationsCommand.Cooldown && assessment.FatalErrors30d <= latest.FatalErrorsAtOpen)))
+            if (DeviceRepairLadder.NextRung(latest, events, now) is not { } next)
             {
                 continue;
             }
@@ -138,15 +130,24 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
                 continue;
             }
 
-            // An administrator's request already waiting is the same log: wait for it rather than be refused for a second.
+            // Only the Windows agent reads hardware facts and carries out fixes (hardware_check.rs).
+            var windows = DevicePlatform.Of(host.OperatingSystem) == "Windows";
+            var rung = DeviceRepairLadder.ForPlatform(next.Rung, windows, settings);
+            var attempt = rung == next.Rung ? next.Attempt : 1;
+
+            // An administrator's request already waiting is the same log: use it rather than be refused for a second. It
+            // carries no fix (the fixes are this investigation's, never a side effect of Collect logs), so a step that has
+            // fixes waits for it to finish and asks with the next pass instead of being spent without them.
+            var fixes = DeviceRepairLadder.Actions(rung, settings);
             var open = await _collections.GetOpenForHostAsync(host.Id, cancellationToken);
             var collectionId = open is not null && open.IsActiveAt(now) ? open.Id : (Guid?)null;
+            if (collectionId is not null && fixes.Count > 0)
+            {
+                continue;
+            }
+
             if (collectionId is null)
             {
-                // Only the Windows agent reads hardware facts and carries out fixes (hardware_check.rs). An administrator's
-                // request reused above asks for neither: the fixes are this investigation's, never a side effect of Collect logs.
-                var windows = DevicePlatform.Of(host.OperatingSystem) == "Windows";
-                var fixes = windows ? settings.Fixes : [];
                 var collection = LogCollection.Request(
                     host.Id, DeviceInvestigation.Requester, RunDeviceInvestigationsCommand.LogPeriodDays, LogCollectionDetail.WarningsAndErrors, now,
                     hardwareCheck: windows, actions: fixes);
@@ -160,7 +161,8 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
                 collectionId = collection.Id;
             }
 
-            await _investigations.AddAsync(DeviceInvestigation.Open(host.Id, assessment.Why, assessment.FatalErrors30d, collectionId, now), cancellationToken);
+            await _investigations.AddAsync(
+                DeviceInvestigation.Open(host.Id, assessment.Why, assessment.FatalErrors30d, collectionId, now, rung, attempt), cancellationToken);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             opened++;
         }
@@ -172,6 +174,8 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
     {
         LogCollection.MemoryTestAction => "a memory test scheduled for the next restart",
         LogCollection.DeviceUpdatesAction => "the device updates Windows Update offers installed",
+        LogCollection.SystemRepairAction => "Windows' system files repaired and the disk scanned",
+        LogCollection.RepairInstallAction => "an in-place repair install of Windows scheduled",
         _ => f,
     }));
 
@@ -186,13 +190,25 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
         return collection is null || collection.EffectiveStatusAt(now) is LogCollectionStatus.Completed or LogCollectionStatus.Failed;
     }
 
-    private async Task ReportAsync(DeviceInvestigation investigation, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task ReportAsync(DeviceInvestigation investigation, DeviceInvestigationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var report = await _sender.Send(new GetDeviceReportQuery(investigation.HostId, 30), cancellationToken);
         var host = await _hosts.GetByIdAsync(investigation.HostId, cancellationToken);
         var (finding, byAi) = await DescribeAsync(report, host?.Model, cancellationToken);
-        investigation.Reported(finding.LikelyCause, finding.Report, byAi, now);
+        var (outcome, detail) = DeviceRepairLadder.StepResult(report, investigation);
+        var platform = DevicePlatform.Of(host?.OperatingSystem);
+
+        // Only a used-up Windows ladder needs its history: the alert names what each step came to.
+        IReadOnlyList<DeviceInvestigation> ladder = investigation.Rung == 0 && platform == "Windows"
+            ? DeviceRepairLadder.CurrentLadder(await _investigations.GetForHostSinceAsync(investigation.HostId, now - LadderHistory, cancellationToken))
+            : [];
+        var escalated = DeviceRepairLadder.EscalationReason(report, investigation.Rung, platform, settings, ladder);
+        investigation.Reported(finding.LikelyCause, finding.Report, byAi, now, escalated, outcome, detail);
     }
+
+    /// <summary>How far back a used-up ladder's steps are looked for. Each step can take weeks (settle times, retries, waiting
+    /// for the next crash), so this is generous; <see cref="DeviceRepairLadder.CurrentLadder"/> cuts it to the one ladder.</summary>
+    private static readonly TimeSpan LadderHistory = TimeSpan.FromDays(365);
 
     private async Task<(DeviceInvestigationFinding Finding, bool ByAi)> DescribeAsync(DeviceReportDto report, string? model, CancellationToken cancellationToken)
     {
@@ -241,7 +257,8 @@ public class RunDeviceInvestigationsCommandHandler : IRequestHandler<RunDeviceIn
         var link = settings.ConsoleBaseUrl is null ? null : $"{settings.ConsoleBaseUrl}/autonomy/device/{investigation.HostId}";
         try
         {
-            await _chat.PostAsync(settings.SlackWebhookUrl!, DeviceInvestigationWriter.ChatText(host?.Hostname ?? "A removed device", investigation, link), cancellationToken);
+            var warranty = DeviceInvestigationWriter.Warranty(host?.WarrantyEndsUtc, host?.WarrantySource, now);
+            await _chat.PostAsync(settings.SlackWebhookUrl!, DeviceInvestigationWriter.ChatText(host?.Hostname ?? "A removed device", investigation, link, warranty), cancellationToken);
             investigation.Alerted(now);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

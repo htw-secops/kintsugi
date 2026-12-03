@@ -1553,10 +1553,8 @@ excerpts to the AI provider, which each deployment decides for itself.
 - **Open.** A device `HostHealthAssessor` calls Unstable gets a `DeviceInvestigation` and a 7-day, warnings-and-errors
   `LogCollection` requested as `DeviceInvestigation.Requester` ("Kintsugi (automatic)"), which is the name on its
   `LogsRequested` timeline event: nobody pressed anything, and the timeline says so. An administrator's request
-  already waiting is used instead of refused. Not again for 7 days (`Cooldown`) unless the device logs a fatal hardware
-  error it did not have at opening (`FatalErrorsAtOpen`), and even then never within 24 hours (`MinimumGap`): three
-  shutdowns a week is the threshold, re-alerting every pass while a device sits above it would bury the channel, and a
-  device logging a fatal error at every check-in would otherwise cost a log, an AI call and a post every hour. At most
+  already waiting is used instead of refused when this step has no fix to ask for; otherwise the step waits for it to
+  finish. When the next one opens is the repair ladder's decision (`DeviceRepairLadder.NextRung`, below). At most
   10 opened a pass, so a power cut across a site
   cannot spend the AI budget in one go. Unstable only, never Watch: one shutdown is a flat battery as often as a fault.
 - **Report**, once the log has come or failed (`LogCollection.EffectiveStatusAt`; 26 hours at most). The device report
@@ -1568,7 +1566,8 @@ excerpts to the AI provider, which each deployment decides for itself.
   the Agent SDK: they have tools, and log lines are untrusted text), a budget stop, a timeout or an answer in the wrong
   shape all give the same report from the rules alone (`FromRules`, the top non-"Unlikely" hypothesis), with the reason
   in it. `WrittenByAi` says which, on the page and in the message.
-- **Alert** to the Slack incoming webhook (`IChatWebhookClient`: `{"text": …}` only, because Google Chat takes the same
+- **Alert**, only for an escalated investigation (see the ladder), to the Slack incoming webhook (`IChatWebhookClient`:
+  `{"text": …}` only, because Google Chat takes the same
   body and refuses unknown fields; no redirects followed). A failure is kept in `AlertError` and tried again each pass,
   5 times at most, and only for investigations opened in the last 3 days: one left waiting while the feature was off is
   still written up when it comes back on, but nobody is told about a week-old device. With no webhook the report is
@@ -1602,12 +1601,13 @@ itself, through the request it already sends. `LogCollection.HardwareCheck` asks
 `DeviceInvestigationSettings.Fixes`. Only the automatic request carries either: an administrator's Collect logs never
 schedules anything, and one already waiting is reused without them.
 
-- **The fixes are two fixed words, never a command.** `memory-test` (Windows Memory Diagnostic at the next restart, the
+- **The fixes are fixed words, never a command.** `memory-test` (Windows Memory Diagnostic at the next restart, the
   person told through the tray) and `device-updates` (every driver and firmware update Windows Update itself offers the
-  device, a BIOS capsule included, applied at the next restart). Each is compiled into the agent and takes no
-  parameter, which is why the request is unsigned: a server can ask for one of these two things and nothing else.
-  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for either and never runs a maker's
-  tool. Settings > Device Investigation has a switch for each; the model has no `HasDefaultValue(true)` on purpose,
+  device, a BIOS capsule included, applied at the next restart), plus the ladder's `system-repair` and `repair-install`
+  (IP-1026, below). Each is compiled into the agent and takes no
+  parameter, which is why the request is unsigned: a server can ask for one of these four things and nothing else.
+  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for any of them and never runs a maker's
+  tool. Settings > Device Investigation has a switch for the first two; the model has no `HasDefaultValue(true)` on purpose,
   since EF would then leave a false out of an INSERT, so the migration sets each column's default by hand.
 - **The updates are on by default; the memory test is opt-in, and that was learned the hard way.** On the HP test
   laptop (ProBook 4 G1i, BIOS 01.05.04) Windows Memory Diagnostic left the machine **switched off** and logged **no
@@ -1641,6 +1641,67 @@ schedules anything, and one already waiting is reused without them.
   "Done automatically" in the report and "Already done automatically by Kintsugi" in the prompt, which tells the model
   never to suggest those steps again. The hardware facts go to the AI through `FailureText.ScrubForAi` like everything
   else; the serial is never among them.
+
+### The repair ladder: fix it by itself, tell a person only when it needs repair or replacement (IP-1026)
+
+Even with IP-1005 every investigation still went to Slack ending in steps for a person, and the owner wants Kintsugi to
+work through everything it can and alert only when a device needs repairing or replacing (Shane, 2 Dec 2026, after
+HTW-XFQT24513K3's three Intel CrashLog records). So each investigation is now one step of `DeviceRepairLadder` (pure),
+recorded as `DeviceInvestigation.Rung`:
+
+1. **Driver and firmware updates**: whatever Settings turns on (`device-updates`, and `memory-test` if opted in).
+2. **System repair** (`system-repair`, switch `RepairSystemFiles`): DISM RestoreHealth, `sfc /scannow`, an online scan of
+   the system volume, and a volume the scan found errors on is marked dirty so Windows fixes it at the next restart.
+3. **In-place repair install** (`repair-install`, switch `ReinstallWindows`): the agent's existing repair install
+   (`repair_install.rs`, Kintsugi's signed ISO, mains power, `/noreboot`, then the restart prompts), asked for now instead
+   of after broken servicing.
+4. Nothing left: the investigation asks for no fix (`Rung` 0) and is **escalated**.
+
+Every step has its own switch on Settings > Device Investigation, all on by default (Roman's review of #204: steps 2
+and 3 used to run with no switch even when the updates were off). Seven things decide how it moves, each for a reason:
+
+- **The next step needs crashes after the last step had time to work** (`NextRung`). Health events count only after the
+  last step's report plus `Settle`: 3 days for steps 1 and 2 (they finish at the person's next restart, which the
+  restart policy's default deadline puts within 3 days), 7 for the repair install (a 7 GB download and an hour or two of
+  setup first). The events after that point must make the device Unstable by `HostHealthAssessor`'s own rule. The
+  crashes that opened the step never count against it: a fatal hardware error keeps a device Unstable for 30 days, which
+  under the old 7-day cooldown re-investigated a device the first step had already fixed. This replaced `Cooldown`,
+  `MinimumGap` and the use of `FatalErrorsAtOpen`, which is now kept for the record only.
+- **Escalated means a person must act, and it is the only thing sent to Slack** (`DeviceInvestigation.AlertDue`, and
+  `GetUnfinishedAsync` filters on it). `EscalationReason` decides at report time: a failing part the hardware check names
+  (`FailingPart`: a disk Windows rates Warning or Unhealthy, with uncorrected errors or 90% worn; a decoded memory error
+  or a failed memory test; a battery 40% worn that a shutdown happened on) escalates at any step, because no software
+  step fixes those. Processor and PCIe errors do not, because a BIOS or driver update fixes them often enough to try
+  first. Otherwise a Windows device escalates only at step 0, naming what each step came to, read from the ladder's own
+  investigations (`CurrentLadder`, back to the first gap longer than `Memory`): "done", "skipped: …", "failed: …",
+  "could not run: …", "not reached" or "switched off". A step is never named as done unless the device said so. The message opens
+  "Needs repair or replacement", gives `EscalatedBecause`, and ends with the warranty (`Host.WarrantyEndsUtc`, "claim it"
+  while it lasts), since that decides between a claim and a purchase.
+- **macOS and Linux have no steps, so their devices escalate at once**, which is how every investigation behaved before
+  the ladder. Their agents get no fix words.
+- **A step with nothing to ask is passed over, not spent** (`ForPlatform`): with both step-1 switches off, the first
+  investigation asks for the system repair. An administrator's Collect logs already waiting is reused only when the step
+  has no fix; otherwise the step waits, rather than being recorded as done without its fix.
+- **A step that did not run is not spent either** (Roman's review again: the system repair skipped on battery counted as
+  tried, and the alert said it had been made). `StepResult` reads the agent's answer to this investigation's own request
+  (an older collection's facts never count) into `StepOutcome` and `StepDetail`. `done`, `failed` and `skipped` ran or
+  never can (a server, nothing offered); `deferred` (the agent's word for a passing reason: on battery, power unknown, the
+  checks timing out) and "not reported" (no answer, or an agent older than 0.64.0) did not. A step that did not run is
+  asked again with no settle time, up to `MaxAttempts` (3) tries (`DeviceInvestigation.Attempt`), and only then does the
+  ladder move on, the alert saying that step could not run. A repair install already under way answers `done`.
+- **An escalated device still crashing is looked at again weekly** (`EscalationRepeat`) and escalated again, a reminder
+  while it stays broken. A ladder older than 60 days (`Memory`) starts again at step 1: a device that stayed well for two
+  months and crashes again is a new problem. The migration (`AddRepairLadder`) set every earlier investigation to step 1,
+  since each had already asked for the device updates.
+- **A collection that carries fixes has two hours to answer, not 30 minutes** (`LogCollection.CollectingTimeoutWithFixes`):
+  the agent uploads only after the fixes ran, and the system repair alone may take 75 minutes. Without it the pass read
+  the log as failed and wrote a report with none of the outcomes.
+
+The device report shows the step, the try and whether it ran, then the next step or the escalation
+(`DeviceInvestigationDto.Step`, `NextStep`, `Attempt`, `StepOutcome`, `StepDetail`, `Escalated`, `EscalatedBecause`).
+`AddRepairLadderSwitchesAndRetries` set both new switches on for a saved settings row and every earlier investigation to
+its first try. Not built here: a BIOS the maker publishes before Windows Update offers it (the maker BIOS mirror is its
+own piece, `feat/maker-bios-mirror`).
 
 ## Host inventory: department, location, model and the assigned person
 
