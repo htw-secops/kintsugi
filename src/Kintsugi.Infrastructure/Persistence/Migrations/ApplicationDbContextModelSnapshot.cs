@@ -2642,6 +2642,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(11)
                         .HasColumnType("character varying(11)");
 
+                    b.Property<string>("Rollout")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<string>("SnoozeOptions")
                         .IsRequired()
                         .HasMaxLength(32)

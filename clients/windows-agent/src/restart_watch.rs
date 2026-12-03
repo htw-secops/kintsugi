@@ -1,9 +1,10 @@
 //! Runs the restart policy ([`crate::restart_policy`]) in the service, against the real machine. By default **a dry
 //! run**: it reads what is true, decides, logs what it would do, and does nothing else. A restart that is wrong costs
-//! somebody's open work, so what the policy *would* do is watched on real devices first. Two switches, both files an
-//! administrator creates in the state directory, turn on more: `restart-prompts-enabled` shows the prompts
-//! ([`prompts_enabled`], see `restart_prompt`), and `restart-enforcement-enabled` lets the policy restart the host
-//! itself ([`enforcement_enabled`]).
+//! somebody's open work, so what the policy *would* do is watched on real devices first. Two switches turn on more: the
+//! prompts ([`prompts_enabled`], see `restart_prompt`) and the policy restarting the host itself ([`enforcement_enabled`]).
+//! Each is on where the fleet's rollout says so (the admin UI's Restart Policy page, sent in the check-in answer and kept by
+//! `restart_config`) or where an administrator created its file in the state directory for this host alone
+//! (`restart-prompts-enabled`, `restart-enforcement-enabled`).
 //!
 //! **Enforcement.** With it on, a quiet restart (idle, quiet hours, no call) is ordered silently, and at the deadline a
 //! forced one, through [`os_update::restart`]: `shutdown.exe /r /t 60`, so Windows shows its own last minute. This is
@@ -14,7 +15,8 @@
 //! - **A restart is never ordered before the person has had a whole countdown.** A laptop that slept through the deadline
 //!   wakes to a fresh countdown, not an instant restart (`Saved::warned_since`).
 //! - **Both are re-checked right before the restart**: the switch still exists and Windows still says one is needed.
-//!   Deleting `restart-enforcement-enabled` is the kill switch.
+//!   The kill switch is the rollout set back to Off (reaching each host at its next check-in) and, on a host switched on
+//!   by hand, deleting `restart-enforcement-enabled`.
 //! - **Once per ten minutes**: an order is not repeated while Windows' own countdown runs.
 //! - A host whose tray is not running gets the same schedule as a plain Windows message ([`fallback_notice`]).
 //!
@@ -53,10 +55,12 @@ use crate::restart_policy::{Action, Decision, Inputs, Method, RestartPolicy, Res
 use crate::restart_prompt::{self, Command, PromptView, Reply};
 use crate::{config, logging, os_update, presence, restart_config};
 
-/// Whether the policy may restart this host itself: only where an administrator has created
-/// `restart-enforcement-enabled` in the state directory. Off everywhere else, so nothing restarts by surprise.
+/// Whether the policy may restart this host itself: where the fleet's rollout is `enforce` (set on the admin UI's Restart
+/// Policy page and saved from the check-in, see `restart_config`), or where an administrator has created
+/// `restart-enforcement-enabled` in the state directory to switch this one host on. Off everywhere else, so nothing restarts
+/// by surprise.
 pub fn enforcement_enabled() -> bool {
-    config::restart_enforcement_flag_path().exists()
+    config::restart_enforcement_flag_path().exists() || restart_config::current_rollout().enforces()
 }
 
 /// An order is not repeated within this long: Windows' own countdown is running, and a second `shutdown.exe` would
@@ -133,10 +137,11 @@ pub fn spawn_worker(shutdown: std::sync::Arc<AtomicBool>) {
     });
 }
 
-/// Whether the prompts are switched on: only where an administrator has created `restart-prompts-enabled` in the state
-/// directory, which a standard user cannot write. Off everywhere else, so a release changes nothing for the fleet.
+/// Whether the prompts are switched on: where the fleet's rollout is `prompts` or `enforce`, or where an administrator has
+/// created `restart-prompts-enabled` in the state directory (which a standard user cannot write) for this host alone. Off
+/// everywhere else, so a release changes nothing for the fleet until the server says so.
 pub fn prompts_enabled() -> bool {
-    config::restart_prompts_flag_path().exists()
+    config::restart_prompts_flag_path().exists() || restart_config::current_rollout().prompts()
 }
 
 /// Everything kept between ticks.
@@ -787,8 +792,8 @@ fn should_abort_restart(ordered_at: i64, now: i64, enforcing: bool) -> bool {
     ordered_at > 0 && now - ordered_at <= ABORT_WINDOW_SECS && !enforcing
 }
 
-/// The kill switch for a restart already ordered. Deleting `restart-enforcement-enabled` stops *new* restarts at the next
-/// tick, but a restart ordered a moment ago is Windows' own 60-second countdown and would still happen, so this runs every
+/// The kill switch for a restart already ordered. Switching enforcement off (deleting `restart-enforcement-enabled`, or a
+/// check-in bringing the rollout back to Off) stops *new* restarts at the next tick, but a restart ordered a moment ago is Windows' own 60-second countdown and would still happen, so this runs every
 /// second from the worker and aborts it (`shutdown /a`).
 fn watch_kill_switch() {
     let ordered_at = ORDERED_AT.load(Ordering::SeqCst);

@@ -29,6 +29,38 @@ pub struct ServerRestartPolicy {
     pub treatment: String,
     #[serde(default)]
     pub advance_notice_hours: u32,
+    /// How far the fleet has switched the policy on: `off`, `prompts` or `enforce` (`RestartPolicySettings.Rollout`). Absent
+    /// from a server that predates it, which leaves the switch files alone deciding, as before. See [`Rollout`].
+    #[serde(default)]
+    pub rollout: Option<String>,
+}
+
+/// The fleet's switch, which [`crate::restart_watch`] adds to this host's own switch files: the prompts are on where either
+/// says so, and so is enforcement. A word this agent does not know reads as [`Rollout::Off`], so a newer server can never
+/// make an older agent restart more than it was told to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rollout {
+    Off,
+    Prompts,
+    Enforce,
+}
+
+impl Rollout {
+    pub fn parse(word: Option<&str>) -> Rollout {
+        match word {
+            Some("prompts") => Rollout::Prompts,
+            Some("enforce") => Rollout::Enforce,
+            _ => Rollout::Off,
+        }
+    }
+
+    pub fn prompts(self) -> bool {
+        self != Rollout::Off
+    }
+
+    pub fn enforces(self) -> bool {
+        self == Rollout::Enforce
+    }
 }
 
 impl ServerRestartPolicy {
@@ -71,6 +103,13 @@ pub fn current_policy() -> RestartPolicy {
     load_from(&config::restart_policy_config_path()).map(|policy| policy.to_policy()).unwrap_or_default()
 }
 
+/// The fleet's switch as the server last sent it. Off when it has sent none or the file is unreadable: the switch files
+/// then decide alone. Read from the saved file on every call, so a change reaches the minute watch at the next check-in
+/// and the kill switch (the server's Off) is checked again right before a restart like the file is.
+pub fn current_rollout() -> Rollout {
+    load_from(&config::restart_policy_config_path()).map_or(Rollout::Off, |policy| Rollout::parse(policy.rollout.as_deref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,7 +125,27 @@ mod tests {
             defer_during_calls: true,
             treatment: "standard".to_string(),
             advance_notice_hours: 0,
+            rollout: None,
         }
+    }
+
+    #[test]
+    fn the_rollout_is_read_and_anything_unknown_or_missing_is_off() {
+        assert_eq!(Rollout::parse(Some("enforce")), Rollout::Enforce);
+        assert_eq!(Rollout::parse(Some("prompts")), Rollout::Prompts);
+        for word in [None, Some("off"), Some("Enforce"), Some("everywhere")] {
+            assert_eq!(Rollout::parse(word), Rollout::Off, "{word:?}");
+        }
+        assert!(Rollout::Enforce.prompts() && Rollout::Enforce.enforces());
+        assert!(Rollout::Prompts.prompts() && !Rollout::Prompts.enforces());
+        assert!(!Rollout::Off.prompts() && !Rollout::Off.enforces());
+
+        let sent: ServerRestartPolicy = serde_json::from_str(
+            r#"{"deadlineDays":3,"quietHours":"22:00-05:00","busyExtensionHours":24,"finalWarningMinutes":30,"countdownMinutes":5,"deferDuringCalls":true,"treatment":"standard","rollout":"enforce"}"#,
+        )
+        .unwrap();
+        assert_eq!(Rollout::parse(sent.rollout.as_deref()), Rollout::Enforce);
+        assert_eq!(standard().rollout, None, "a server that predates the rollout sends none");
     }
 
     #[test]
