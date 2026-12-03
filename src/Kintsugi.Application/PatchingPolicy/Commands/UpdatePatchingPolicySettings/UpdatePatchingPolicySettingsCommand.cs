@@ -16,4 +16,7 @@ public record UpdatePatchingPolicySettingsCommand(
     byte[]? OrganisationLogoPng = null,
     // Null or blank turns Windows feature upgrades off, like the branding: the admin UI sends it on every save (the
     // Appearance screen's write-back included), so leaving it out is the same as clearing it.
-    string? WindowsTargetRelease = null) : IRequest<PatchingPolicySettingsDto>;
+    string? WindowsTargetRelease = null,
+    // Null leaves it as it is, unlike the fields above: a writer that predates it (or forgets it) must not hand Windows
+    // Update back to Windows on every PC by saving a logo.
+    bool? ManageWindowsUpdate = null) : IRequest<PatchingPolicySettingsDto>;

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/platform/file_picker.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/core/widgets/form_bits.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/settings.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
@@ -112,6 +113,20 @@ void main() {
     await tester.tap(find.text(label));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('"Kintsugi manages Windows Update" is ticked and saved, and comes back ticked', (tester) async {
+    register();
+    await pumpScreen(tester);
+    final box = find.byKey(const Key('patching-policy-manage-windows-update'));
+    expect(tester.widget<KintsugiCheckbox>(box).value, isFalse);
+
+    await tester.tap(box);
+    await tester.pumpAndSettle();
+    await tapButton(tester, 'Save Policy');
+
+    expect(repository.lastUpdate?.manageWindowsUpdate, isTrue);
+    expect(tester.widget<KintsugiCheckbox>(box).value, isTrue);
+  });
 
   testWidgets('a picked PNG is previewed and saved with the name', (tester) async {
     register();

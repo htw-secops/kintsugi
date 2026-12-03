@@ -102,6 +102,26 @@ public class UpdatePatchingPolicySettingsCommandHandlerTests
         Assert.Null(existing.WindowsTargetRelease);
     }
 
+    [Fact]
+    public async Task Handle_SwitchesManageWindowsUpdate_AndAMissingValueLeavesItAsItWas()
+    {
+        var existing = PatchingPolicySettings.Create(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3);
+        _repository.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+
+        var result = await CreateHandler().Handle(
+            new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3, ManageWindowsUpdate: true), CancellationToken.None);
+        Assert.True(existing.ManageWindowsUpdate);
+        Assert.True(result.ManageWindowsUpdate);
+
+        // A writer that leaves it out (an older admin UI, the Appearance screen) must not hand Windows Update back to Windows.
+        await CreateHandler().Handle(new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3), CancellationToken.None);
+        Assert.True(existing.ManageWindowsUpdate);
+
+        await CreateHandler().Handle(
+            new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3, ManageWindowsUpdate: false), CancellationToken.None);
+        Assert.False(existing.ManageWindowsUpdate);
+    }
+
     [Theory]
     [InlineData("26H3")]
     [InlineData("2026H2")]

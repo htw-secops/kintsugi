@@ -48,6 +48,17 @@ if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
     Start-Sleep -Seconds 2
 }
 
+# Before the binary goes: it puts back the Windows Update policy values Kintsugi set, if it set any, so an uninstalled
+# agent never leaves Windows' own updates off with nothing managing them (src\windows_update_policy.rs). Best effort.
+if (Test-Path -LiteralPath $BinaryPath) {
+    Write-Host 'Putting back any Windows Update settings Kintsugi changed...'
+    try {
+        & $BinaryPath --release-windows-update
+    } catch {
+        Write-Host "Could not run it ($($_.Exception.Message)); carrying on."
+    }
+}
+
 Write-Host 'Removing the binary...'
 Remove-Item -LiteralPath $BinaryPath -Force -ErrorAction SilentlyContinue
 # Left behind by a self-update that hasn't been through a service restart yet - see

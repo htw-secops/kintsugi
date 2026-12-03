@@ -1507,6 +1507,19 @@ clearing, like the branding, so **every writer of that command must send it**: t
 Appearance screen's write-back passes the stored value through (`appearance_cubit.dart`, pinned by
 `appearance_screen_test.dart`). Without it, saving a logo would turn feature upgrades off for the fleet.
 
+## Kintsugi owning Windows Update's own policy
+
+`PatchingPolicySettings.ManageWindowsUpdate` (false after the migration, so nothing changes until an administrator ticks
+"Kintsugi manages Windows Update" on Settings > Patching Policy) tells the Windows agent to set `NoAutoUpdate` and
+`AUOptions` to 1 under Windows Update's `AU` policy key, the values an RMM sets when it patches the OS itself, so Windows
+installs and restarts nothing by itself and Kintsugi's patch cycle and restart policy are the only things that do. Off, the
+agent puts back only what it changed; see "Kintsugi owning Windows Update's policy" in `clients/windows-agent/CLAUDE.md`.
+It rides on `PatchingPolicySettingsDto` like the target release. **Unlike the target release and the branding,
+`UpdatePatchingPolicySettingsCommand.ManageWindowsUpdate` is `bool?` and null leaves it as it is**: a writer that left it out
+would otherwise hand Windows Update back to Windows on every PC. The admin UI sends it anyway, the Appearance screen's
+write-back passing the stored value through (pinned by `appearance_screen_test.dart`), because `patchingPolicyToJson`
+always writes the key and a default there would be a real `false`.
+
 ## Windows updates downloaded ahead of the install
 
 The Windows agent fetches pending updates (feature upgrades excluded) before it installs them, so a slow or

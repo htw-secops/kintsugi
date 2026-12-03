@@ -388,6 +388,12 @@ pub fn unattended_os_update_path() -> PathBuf {
     program_data_root().join("unattended-os-update.json")
 }
 
+/// Which Windows Update policy values Kintsugi set, and what was there before — see `windows_update_policy`. Written by
+/// the service only, and read on removal and uninstall to put them back.
+pub fn windows_update_policy_path() -> PathBuf {
+    program_data_root().join("windows-update-policy.json")
+}
+
 /// The in-place repair install's state (`repair_install::State`), written by the service only.
 pub fn repair_install_path() -> PathBuf {
     program_data_root().join("repair-install.json")
