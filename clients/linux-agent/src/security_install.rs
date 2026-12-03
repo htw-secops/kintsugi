@@ -10,8 +10,10 @@
 //! The server picks the package (`deb` or `rpm`). This agent then runs, as root and in this order:
 //! 1. the package manager: `apt-get install -y <file>` (`dpkg -i` only when there is no apt-get); `dnf`, `yum`,
 //!    `zypper --non-interactive install`, or `rpm -ivh` when none of those exists. **Signature checks are never
-//!    turned off**, but apt, dnf, yum and rpm check no signature on a *local file* by default, so before any of them runs,
-//!    [`LinuxPlatform::check_installer_signature`] checks it (`rpm -K`, `dpkg-sig --verify`) against a key already on the host.
+//!    turned off**, but apt, dnf, yum and rpm check no signature on a *local file* by default, so before any of them runs
+//!    the agent checks it itself: an rpm with `rpm -K` against CrowdStrike's own public keys, which this agent carries
+//!    ([`CROWDSTRIKE_KEYS`]) and loads into a throw-away rpm database, never the host's; a deb against the server's signature
+//!    over its SHA-256 ([`LinuxPlatform::check_server_signature`]), because CrowdStrike's own tooling imports a key for rpm only.
 //! 2. `/opt/CrowdStrike/falconctl -s -f --cid=<id> [--provisioning-token=<token>]`
 //! 3. `systemctl enable --now falcon-sensor` (or `service falcon-sensor start` when systemd is not there)
 //! 4. `falconctl -g --rfm-state`: reduced functionality mode means the kernel is not really supported.
@@ -40,7 +42,7 @@
 use std::cell::Cell;
 use std::ffi::CStr;
 use std::io::Read;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -77,10 +79,64 @@ fn rpm_signature_is_good(output: &str) -> bool {
     !["nokey", "not ok", "missing", "bad"].iter().any(|bad| lower.contains(bad)) && (lower.contains("signatures ok") || lower.trim_end().ends_with("gpg ok") || lower.trim_end().ends_with("pgp ok"))
 }
 
-/// `dpkg-sig --verify` prints `GOODSIG _gpgbuilder <key id>` for a good signature, and NOSIG, BADSIG or UNKNOWNSIG otherwise.
-fn deb_signature_is_good(output: &str) -> bool {
-    output.contains("GOODSIG") && !["NOSIG", "BADSIG", "UNKNOWNSIG", "EXPSIG", "REVKEYSIG"].iter().any(|bad| output.contains(bad))
+/// `rpm -K` against CrowdStrike's pinned keys only: they go into a new rpm database in a `0700` folder that is deleted
+/// afterwards. Needs `rpm`; a host without it refuses (it could not install an rpm anyway, but `dnf` and `yum` can).
+fn check_rpm_against_pinned_keys(installer: &Path) -> Result<(), String> {
+    let Some(rpm) = find_tool("rpm") else {
+        return Err("rpm is not installed, so the package's signature cannot be checked".to_string());
+    };
+    let base = config::security_install_dir();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let scratch = base.join(format!("{DOWNLOAD_PREFIX}keys-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    std::fs::DirBuilder::new().mode(0o700).create(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let result = rpm_check_in(&rpm, installer, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
 }
+
+fn rpm_check_in(rpm: &str, installer: &Path, scratch: &Path) -> Result<(), String> {
+    let dbpath = scratch.join("db");
+    std::fs::DirBuilder::new().mode(0o700).create(&dbpath).map_err(|e| format!("{}: {e}", dbpath.display()))?;
+    for (name, bytes) in CROWDSTRIKE_KEYS {
+        let file = scratch.join(name);
+        std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        let args = vec!["--dbpath".to_string(), dbpath.display().to_string(), "--import".to_string(), file.display().to_string()];
+        match run_within(rpm, &args, SHORT_STEP_TIMEOUT) {
+            Ended::Done { code: Some(0), .. } => {}
+            Ended::Done { text, .. } => return Err(format!("rpm could not load CrowdStrike's key {name} ({})", text.trim().replace('\n', "; "))),
+            Ended::TimedOut => return Err("rpm did not finish loading CrowdStrike's keys".to_string()),
+            Ended::NotStarted(why) => return Err(format!("rpm could not be started: {why}")),
+        }
+    }
+    let args = vec!["--dbpath".to_string(), dbpath.display().to_string(), "-K".to_string(), installer.display().to_string()];
+    match run_within(rpm, &args, SHORT_STEP_TIMEOUT) {
+        Ended::Done { code: Some(0), text } if rpm_signature_is_good(&text) => Ok(()),
+        Ended::Done { text, .. } => Err(format!("rpm did not report a good signature from CrowdStrike's keys ({})", text.trim().replace('\n', "; "))),
+        Ended::TimedOut => Err("rpm did not finish checking the signature".to_string()),
+        Ended::NotStarted(why) => Err(format!("rpm could not be started: {why}")),
+    }
+}
+
+/// A deb is accepted only with the server's signature over [`core::signed_text`], from the pinned artifact-signing key.
+fn deb_server_signature(identity: &crate::identity::AgentIdentity, job: &core::Job) -> Result<(), String> {
+    let Some(signature) = job.installer.signature.as_deref() else {
+        return Err("the server sent no signature for this package".to_string());
+    };
+    crate::identity::verify_artifact_signature(identity, &core::signed_text(job), signature).map_err(|e| format!("{e:#}"))
+}
+
+/// CrowdStrike's package-signing public keys, taken from CrowdStrike's own repositories (`falcon-installer`,
+/// `pkg/installer/gpgkey.go`, and `ansible_collection_falcon`, `roles/falcon_install/files/`). A list, not one key: they
+/// rotate about once a year, and a sensor older than 7.24 is signed with an older one. Each is pinned by SHA-256 in a test.
+/// Current (created 2025-03-25, sensor 7.24 and later): fingerprint 40B4B3B82AC91F10CC41DCB4F94CFD1230A0847E.
+/// Add the next key here when CrowdStrike publishes it, and keep the older ones for the sensors they signed.
+const CROWDSTRIKE_KEYS: &[(&str, &[u8])] = &[
+    ("falcon-sensor-2025.asc", include_bytes!("../keys/crowdstrike/falcon-sensor-2025.asc")),
+    ("falcon-sensor-2024.asc", include_bytes!("../keys/crowdstrike/falcon-sensor-2024.asc")),
+    ("falcon-sensor-2023.asc", include_bytes!("../keys/crowdstrike/falcon-sensor-2023.asc")),
+    ("falcon-sensor-2021.asc", include_bytes!("../keys/crowdstrike/falcon-sensor-2021.asc")),
+];
 /// What is kept of the installer's text: its end, where it says what went wrong.
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DOWNLOAD_PREFIX: &str = "security-install-";
@@ -405,24 +461,28 @@ impl core::Platform for LinuxPlatform<'_> {
     }
 
     /// apt, dnf, yum and rpm do not check the signature of a package given as a local file by default, so it is checked
-    /// here, before any of them sees it: `rpm -K` for an rpm and `dpkg-sig --verify` for a deb. Both only say "good" for a
-    /// key already on this host (CrowdStrike's public key has to be imported first: `rpm --import` or the keyring
-    /// `dpkg-sig` reads), so a host without it refuses rather than trusting the SHA-256 alone.
+    /// here, before any of them sees it. An rpm: `rpm -K` against [`CROWDSTRIKE_KEYS`], imported into a throw-away rpm
+    /// database (`--dbpath`), so the host's own keys neither help nor get changed, and an rpm signed by anybody else is
+    /// refused. A deb has no vendor signature to check (see [`Self::check_server_signature`]); its hash was already checked
+    /// by the core, and the server's signature over that hash is checked next.
     fn check_installer_signature(&self, installer: &Path) -> Result<(), String> {
-        let (tool, args, good): (&str, Vec<String>, fn(&str) -> bool) = match installer.extension().and_then(|e| e.to_str()) {
-            Some("rpm") => ("rpm", vec!["-K".into(), installer.display().to_string()], rpm_signature_is_good),
-            Some("deb") => ("dpkg-sig", vec!["--verify".into(), installer.display().to_string()], deb_signature_is_good),
-            _ => return Err("this is not a deb or rpm file".to_string()),
-        };
-        let Some(program) = find_tool(tool) else {
-            return Err(format!("{tool} is not installed, so the package's signature cannot be checked"));
-        };
-        match run_within(&program, &args, SHORT_STEP_TIMEOUT) {
-            Ended::Done { code: Some(0), text } if good(&text) => Ok(()),
-            Ended::Done { text, .. } => Err(format!("{tool} did not report a good signature from a key on this host ({})", text.trim().replace('\n', "; "))),
-            Ended::TimedOut => Err(format!("{tool} did not finish")),
-            Ended::NotStarted(why) => Err(format!("{tool} could not be started: {why}")),
+        match installer.extension().and_then(|e| e.to_str()) {
+            Some("rpm") => check_rpm_against_pinned_keys(installer),
+            Some("deb") => Ok(()),
+            _ => Err("this is not a deb or rpm file".to_string()),
         }
+    }
+
+    /// A deb: CrowdStrike's own tooling imports a signing key for rpm only, so their debs carry no signature we can check.
+    /// The server signs the SHA-256 it got from CrowdStrike's API with the artifact-signing key the agent pinned at
+    /// enrollment (the way scripts and agent packages are signed), and the agent checks that signature here. A database
+    /// edit or another server cannot produce it. An rpm is checked against CrowdStrike's keys instead, so this accepts.
+    fn check_server_signature(&self, job: &core::Job) -> Result<(), String> {
+        if job.installer.kind != core::InstallerKind::Deb {
+            return Ok(());
+        }
+        let identity = crate::identity::load(&config::identity_dir()).ok_or("this agent has no enrolled identity to check the signature against")?;
+        deb_server_signature(&identity, job)
     }
 
     fn run_installer(&self, installer: &Path, customer_id: &Secret, provisioning_token: Option<&Secret>, timeout: Duration) -> InstallRun {
@@ -622,10 +682,57 @@ mod tests {
         assert!(!rpm_signature_is_good("falcon.rpm: digests OK\n"));
         assert!(!rpm_signature_is_good("falcon.rpm: digests SIGNATURES NOT OK\n"));
         assert!(!rpm_signature_is_good("falcon.rpm: RSA sha256 (MISSING KEYS: NOKEY) digests signatures OK\n"));
-        assert!(deb_signature_is_good("GOODSIG _gpgbuilder 1234ABCD 1700000000\n"));
-        assert!(!deb_signature_is_good("NOSIG falcon.deb\n"));
-        assert!(!deb_signature_is_good("UNKNOWNSIG _gpgbuilder 1234ABCD\n"));
-        assert!(!deb_signature_is_good("GOODSIG _gpgbuilder 1\nBADSIG _gpgbuilder 2\n"));
+    }
+
+    #[test]
+    fn a_deb_needs_the_servers_signature_over_its_own_hash() {
+        use base64::Engine;
+        use p256::ecdsa::signature::Signer;
+        use p256::ecdsa::{Signature, SigningKey};
+        use p256::pkcs8::EncodePublicKey;
+        let key = SigningKey::from_bytes(&[0x21; 32].into()).unwrap();
+        let identity = crate::identity::AgentIdentity {
+            certificate_pem: String::new(),
+            private_key_pem: String::new(),
+            artifact_signing_public_key_pem: key.verifying_key().to_public_key_pem(Default::default()).unwrap(),
+        };
+        let mut job = core::Job {
+            id: "j".into(),
+            provider: "crowdstrike_falcon".into(),
+            version: "7.18.17106".into(),
+            installer: core::Installer { file_name: "x.deb".into(), sha256: "ab".repeat(32), size_bytes: 1, kind: InstallerKind::Deb, signature: None },
+        };
+        assert!(deb_server_signature(&identity, &job).is_err(), "no signature");
+        let sign = |text: &str| {
+            let signature: Signature = key.sign(text.as_bytes());
+            base64::engine::general_purpose::STANDARD.encode(signature.to_der().as_bytes())
+        };
+        job.installer.signature = Some(sign(&core::signed_text(&job)));
+        assert!(deb_server_signature(&identity, &job).is_ok());
+        job.installer.sha256 = "cd".repeat(32);
+        assert!(deb_server_signature(&identity, &job).is_err(), "a signature for another hash");
+        job.installer.sha256 = "ab".repeat(32);
+        job.version = "7.19.0".into();
+        assert!(deb_server_signature(&identity, &job).is_err(), "a signature for another version");
+    }
+
+    #[test]
+    fn the_pinned_crowdstrike_keys_are_the_ones_that_were_checked() {
+        // SHA-256 of each key file, taken after its fingerprint was read from CrowdStrike's own repositories. A changed file
+        // fails here until a person has looked at the new key's fingerprint.
+        use sha2::{Digest, Sha256};
+        let expected = [
+            ("falcon-sensor-2025.asc", "123dd43dbcba711d6c5c09041736a7fd85cc0ff59b28b59e3bdecb237ca67f24"),
+            ("falcon-sensor-2024.asc", "b812fcf24509b6b1e3e0979a1246ab44f7c9790fa7316dc92670ca0cd321ee7d"),
+            ("falcon-sensor-2023.asc", "68b95caafbd2f2c2fe0585c8401e8b83f5f6dbf63bdbb18958a266415cb21874"),
+            ("falcon-sensor-2021.asc", "ac29fa7d25f591c5c6fecb20874088868a43699e2dd39fb2fc48bf19e277aa70"),
+        ];
+        assert_eq!(CROWDSTRIKE_KEYS.len(), expected.len());
+        for ((name, bytes), (want_name, want_hash)) in CROWDSTRIKE_KEYS.iter().zip(expected) {
+            let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!((*name, hash.as_str()), (want_name, want_hash));
+            assert!(std::str::from_utf8(bytes).unwrap().starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+        }
     }
     use std::collections::BTreeMap;
 

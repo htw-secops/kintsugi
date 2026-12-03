@@ -117,6 +117,16 @@ pub struct Installer {
     pub sha256: String,
     pub size_bytes: u64,
     pub kind: InstallerKind,
+    /// The server's signature over [`signed_text`], made with the pinned artifact-signing key. Absent from an older server.
+    #[serde(default)]
+    pub signature: Option<String>,
+}
+
+/// What the server signs for an installer: the provider, version, kind and SHA-256, so the signature cannot be moved to
+/// another file or version. Mirrors `SecurityAgentInstallSigning.SignedText` on the server; a change on one side alone makes
+/// every device refuse every installer that needs it, and only the tests at both ends would say why.
+pub fn signed_text(job: &Job) -> String {
+    format!("kintsugi-security-installer:v1:{}:{}:{}:{}", job.provider, job.version, job.installer.kind.extension(), job.installer.sha256)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -480,6 +490,12 @@ pub trait Platform {
     /// listed; this says CrowdStrike made it, so a server pointed at another source cannot make the fleet run its file.
     /// `Err` carries a plain reason and nothing is run.
     fn check_installer_signature(&self, installer: &Path) -> Result<(), String>;
+    /// Whether the server's own signature over [`signed_text`] is good, for a platform that has no vendor signature to
+    /// check (Linux `.deb`: CrowdStrike's own tooling imports a key for rpm only). Windows and macOS check the vendor's
+    /// signature instead, so the default accepts. `Err` carries a plain reason and nothing is run.
+    fn check_server_signature(&self, _job: &Job) -> Result<(), String> {
+        Ok(())
+    }
     /// Runs the installer silently with both secrets as arguments, for at most `timeout`, and captures its text.
     fn run_installer(&self, installer: &Path, customer_id: &Secret, provisioning_token: Option<&Secret>, timeout: Duration) -> InstallRun;
     /// After a successful install: hand the "restart needed" to the restart policy.
@@ -694,6 +710,12 @@ pub fn run_cycle(platform: &dyn Platform, http: &dyn Http, serial: &str) -> Cycl
         Err(err) => return fail(Reason::DownloadFailed, &format!("the installer could not be read back: {err}")),
     }
 
+    // The server's signature over the hash, for a platform that needs it (see `check_server_signature`).
+    if let Err(err) = platform.check_server_signature(&job) {
+        drop(file);
+        return fail(Reason::SignatureInvalid, &format!("the server's signature on the installer was not accepted: {err}"));
+    }
+
     // The vendor's own signature, checked on the file that was hashed and is about to run, before anything runs it.
     if let Err(err) = platform.check_installer_signature(&file.0) {
         drop(file);
@@ -807,6 +829,7 @@ mod tests {
         restart_noted: RefCell<bool>,
         refreshed: RefCell<bool>,
         signature: Result<(), String>,
+        server_signature: Result<(), String>,
     }
 
     impl FakePlatform {
@@ -825,6 +848,7 @@ mod tests {
                 restart_noted: RefCell::new(false),
                 refreshed: RefCell::new(false),
                 signature: Ok(()),
+                server_signature: Ok(()),
             }
         }
     }
@@ -855,6 +879,9 @@ mod tests {
         }
         fn check_installer_signature(&self, _installer: &Path) -> Result<(), String> {
             self.signature.clone()
+        }
+        fn check_server_signature(&self, _job: &Job) -> Result<(), String> {
+            self.server_signature.clone()
         }
         fn run_installer(&self, _installer: &Path, customer_id: &Secret, token: Option<&Secret>, _timeout: Duration) -> InstallRun {
             *self.ran.borrow_mut() += 1;
@@ -974,6 +1001,28 @@ mod tests {
         let report = http.report_body();
         assert_eq!((report["status"].as_str(), report["reason"].as_str()), (Some("failed"), Some("signature_invalid")));
         assert!(!*platform.refreshed.borrow());
+    }
+
+    #[test]
+    fn a_file_the_server_did_not_sign_is_deleted_and_never_run() {
+        let (mut platform, http) = (FakePlatform::new(), FakeHttp::new());
+        platform.server_signature = Err("no signature".into());
+        assert_eq!(cycle(&platform, &http), Cycle::Failed(Reason::SignatureInvalid));
+        assert_eq!(*platform.ran.borrow(), 0);
+        assert!(platform.files.borrow().iter().all(|f| !f.exists()));
+        let report = http.report_body();
+        assert_eq!((report["status"].as_str(), report["reason"].as_str()), (Some("failed"), Some("signature_invalid")));
+    }
+
+    #[test]
+    fn the_signed_text_names_provider_version_kind_and_hash() {
+        let job = Job {
+            id: "j".into(),
+            provider: "crowdstrike_falcon".into(),
+            version: "7.18.17106".into(),
+            installer: Installer { file_name: "x.deb".into(), sha256: "ab".repeat(32), size_bytes: 1, kind: InstallerKind::Deb, signature: None },
+        };
+        assert_eq!(signed_text(&job), format!("kintsugi-security-installer:v1:crowdstrike_falcon:7.18.17106:deb:{}", "ab".repeat(32)));
     }
 
     #[test]

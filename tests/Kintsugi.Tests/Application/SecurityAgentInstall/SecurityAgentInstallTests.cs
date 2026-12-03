@@ -102,6 +102,7 @@ public class SecurityAgentInstallTests
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<ISecurityAgentRepository> _agentsRepo = new();
     private readonly Mock<IUnitOfWork> _uow = new();
+    private readonly Mock<IArtifactSigningService> _signing = new();
     private readonly List<HostSecurityAgent> _agents = [];
     private readonly Host _host = new("pc", "S1", "Windows 11");
     private string _provId = Falcon;
@@ -116,6 +117,8 @@ public class SecurityAgentInstallTests
             .Callback<HostSecurityAgent, CancellationToken>((a, _) => _agents.Add(a)).Returns(Task.CompletedTask);
         _agentsRepo.Setup(r => r.GetDeviceIdsForHostAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _repo.Policy = Policy();
+        // A stand-in signature that shows exactly which text was signed.
+        _signing.Setup(x => x.Sign(It.IsAny<string?>())).Returns((string? text) => "signed:" + text);
     }
 
     private static SecurityAgentInstallPolicy Policy(bool enabled = true, int perHour = 20, string provider = Falcon, string? token = Token) =>
@@ -150,7 +153,7 @@ public class SecurityAgentInstallTests
         new(platform, arch, "Windows 11", "10.0.22631", null, null, null, null);
 
     private Task<NextInstallDto> Next(string serial = "S1", InstallFacts? facts = null) =>
-        new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, Providers, _uow.Object, _clock)
+        new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, Providers, _uow.Object, _clock, _signing.Object)
             .Handle(new NextSecurityAgentInstallCommand(serial, facts ?? Facts()), CancellationToken.None);
 
     private Task<ClaimInstallDto> Claim(Guid job, string serial = "S1") =>
@@ -269,6 +272,18 @@ public class SecurityAgentInstallTests
         Assert.Equal(BytesSha, offer.Installer.Sha256);
         Assert.Equal(Bytes.Length, offer.Installer.SizeBytes);
         Assert.Single(_storage.Files);
+    }
+
+    [Fact]
+    public async Task OfferedInstaller_CarriesTheServersSignatureOverProviderVersionKindAndHash()
+    {
+        await Offered();
+
+        var offer = (await Next()).Job!;
+
+        // Byte for byte what each agent's signed_text() builds; the agents' tests pin the same string.
+        var text = $"kintsugi-security-installer:v1:{offer.Provider}:{offer.Version}:{offer.Installer.Kind}:{BytesSha}";
+        Assert.Equal("signed:" + text, offer.Installer.Signature);
     }
 
     [Fact]
@@ -609,7 +624,7 @@ public class SecurityAgentInstallTests
         SetAgent(SecurityAgentStatus.Missing, provider: "acme_edr");
         await ReportMissing("acme_edr");
 
-        var next = new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, providers, _uow.Object, _clock);
+        var next = new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, providers, _uow.Object, _clock, _signing.Object);
         await next.Handle(new NextSecurityAgentInstallCommand("S1", Facts()), default);
         await new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, providers, _storage, _uow.Object, _clock)
             .Handle(new RunSecurityAgentInstallMaintenanceCommand(), default);

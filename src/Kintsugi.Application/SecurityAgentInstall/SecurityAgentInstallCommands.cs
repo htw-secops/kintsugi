@@ -27,7 +27,20 @@ public record InstallerDto(
     [property: JsonPropertyName("file_name")] string FileName,
     [property: JsonPropertyName("sha256")] string Sha256,
     [property: JsonPropertyName("size_bytes")] long SizeBytes,
-    [property: JsonPropertyName("kind")] string Kind);
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("signature")] string? Signature);
+
+/// <summary>
+/// The text the server signs for an installer it offers, with the artifact-signing key the agents pinned at enrollment.
+/// A Linux .deb carries no vendor signature an agent can check (CrowdStrike's own tooling imports a key for rpm only), so the
+/// agent checks this one instead. Mirrors <c>signed_text</c> in each agent's <c>install_security_agent.rs</c>, byte for
+/// byte: the provider, version, kind and SHA-256 in it stop a signature being moved to another file or version.
+/// </summary>
+public static class SecurityAgentInstallSigning
+{
+    public static string SignedText(string provider, string version, string kind, string sha256) =>
+        $"kintsugi-security-installer:v1:{provider}:{version}:{kind}:{sha256}";
+}
 
 public record InstallJobDto(
     [property: JsonPropertyName("id")] Guid Id,
@@ -168,11 +181,14 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
     private readonly IEnumerable<ISecurityAgentInstallProvider> _providers;
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _time;
+    private readonly IArtifactSigningService _signing;
 
     public NextSecurityAgentInstallCommandHandler(
         IHostRepository hosts, ISecurityAgentRepository agents, ISecurityAgentInstallRepository repository,
-        IEnumerable<ISecurityAgentInstallProvider> providers, IUnitOfWork unitOfWork, TimeProvider time)
+        IEnumerable<ISecurityAgentInstallProvider> providers, IUnitOfWork unitOfWork, TimeProvider time,
+        IArtifactSigningService signing)
     {
+        _signing = signing;
         _hosts = hosts;
         _agents = agents;
         _repository = repository;
@@ -260,9 +276,14 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         // Offered only once the server holds a verified copy. A first request starts the download in the background.
-        return installer.Cached && installer.RejectedReason is null
-            ? new NextInstallDto(new InstallJobDto(job.Id, job.Provider, job.Version, new InstallerDto(installer.FileName, installer.Sha256, installer.SizeBytes, installer.Kind)))
-            : none;
+        if (!installer.Cached || installer.RejectedReason is not null)
+        {
+            return none;
+        }
+
+        var signature = _signing.Sign(SecurityAgentInstallSigning.SignedText(job.Provider, job.Version, installer.Kind, installer.Sha256));
+        return new NextInstallDto(new InstallJobDto(job.Id, job.Provider, job.Version,
+            new InstallerDto(installer.FileName, installer.Sha256, installer.SizeBytes, installer.Kind, signature)));
     }
 }
 
