@@ -1,0 +1,1276 @@
+//! The repair ladder for a Windows update that fails because Windows' component store is damaged
+//! (0x800F081F, 0x800F0831 and the other [`os_update::DAMAGED_STORE_CODES`]). `os_update::install` hands such a failure
+//! here; every other failure keeps the path it had.
+//!
+//! The steps, in order, stopping at the first that lets the install through:
+//!
+//! 1. **Retry once.** A store that was busy or half-way through something else often needs nothing more.
+//! 2. **`DISM /RestoreHealth`**, then install again. The repair `os_update` already made.
+//! 3. **The update's standalone `.msu` from the Microsoft Update Catalog**, installed with `wusa`, then install again.
+//!    The package carries the files a damaged store is missing, which is why it works where DISM cannot.
+//! 4. **Give up with `NEEDS_REPAIR`**: the failure names the KB and the code, and says an in-place repair install is
+//!    needed. It travels to the server as the failed Windows update, where `OperatingSystemUpdateFailure` explains it.
+//!
+//! **The catalog has no API.** Its search page and download dialog are read as text (`parse_search`, `parse_download`),
+//! and the formats were taken from the live pages. If Microsoft changes them step 3 fails, which is safe: the ladder
+//! goes on to step 4. Nothing that comes from the catalog is trusted on its word: a file is used only if its address is
+//! an https Microsoft download host, its SHA-256 matches the one the catalog gave for it, and Windows says its
+//! Authenticode signature is valid and Microsoft's. `wusa` then checks the package's own signature again.
+//!
+//! The ladder itself (`run_ladder`) is pure over the [`Steps`] it is given, so every case is tested without a machine.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+
+use crate::{config, logging, os_update};
+
+/// Leads the failure of an install whose repair was not started because the host is on a low battery, a metered line or a
+/// full disk. It carries no HRESULT and no `NEEDS_REPAIR`, so `repair_install::is_servicing_broken` ignores it.
+pub(crate) const REPAIR_BLOCKED: &str = "REPAIR_BLOCKED";
+
+/// What leads the failure that reaches the server when every step failed. `OperatingSystemUpdateFailure` matches on it.
+pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
+
+const CATALOG: &str = "https://www.catalog.update.microsoft.com";
+
+/// Pages are small; a package is not. The 2026-11 cumulative update for 24H2 and 25H2 x64 (KB5132061) is 4.73 GB, and this
+/// deadline covers the whole transfer (`copy_capped` checks it per chunk), so it allows that at about 1 MB/s.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90 * 60);
+/// reqwest's blocking `.timeout()` covers the wait for headers and then each `read()` afresh, so it cannot bound a transfer.
+/// Set to this, it ends a stalled read; the total is `DOWNLOAD_TIMEOUT`, enforced in `copy_capped`.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(5 * 60);
+/// Space wusa needs to unpack a package, as a multiple of its size, and what must stay free beyond that.
+const UNPACK_FACTOR: u64 = 2;
+const FREE_HEADROOM_BYTES: u64 = 2 << 30;
+const MSU_INSTALL_BUDGET: Duration = Duration::from_secs(45 * 60);
+const SIGNATURE_CHECK_BUDGET: Duration = Duration::from_secs(5 * 60);
+
+/// How long the ladder is not run again for the same update and error after it ended in `NEEDS_REPAIR`. On a host whose
+/// store never recovers, the extra installs, DISM and up to 2 x 8 GB of downloads would otherwise repeat every cycle.
+/// A different KB (a newer update may install fine) or a different code starts the ladder afresh.
+const GIVE_UP_FOR_SECS: u64 = 3 * 24 * 60 * 60;
+
+/// A 24H2 cumulative update lists two files (a checkpoint and the update); a catalog answer with more is refused.
+const MAX_CATALOG_FILES: usize = 2;
+/// Nothing the catalog hands out is this big. The copy stops here and the response's own `Content-Length` is refused
+/// above it, so a hostile or broken server cannot fill the system disk as SYSTEM before the hash is looked at. It was 4 GiB
+/// until a live catalog answer for KB5132061 (x64) listed a 4,730,812,571-byte package; a test keeps it above that.
+const MAX_PACKAGE_BYTES: u64 = 8 << 30;
+/// The catalog's search and download pages are a few hundred KB at most.
+const MAX_PAGE_BYTES: u64 = 4 << 20;
+
+/// The longest step 3 can take: two PowerShell checks (`blocked`, `package_install_running`) and two page requests, then for
+/// each file a download (its deadline plus one stalled read), a signature check and a `wusa` install. `os_update::PROMPTED_INSTALL_WORST_CASE` adds it to the rest of the ladder, so the tray and the
+/// self-update restart helper wait for it.
+pub(crate) const MSU_STEP_WORST_CASE: Duration = Duration::from_secs(
+    4 * PAGE_TIMEOUT.as_secs()
+        + MAX_CATALOG_FILES as u64 * (DOWNLOAD_TIMEOUT.as_secs() + DOWNLOAD_STALL.as_secs() + SIGNATURE_CHECK_BUDGET.as_secs() + MSU_INSTALL_BUDGET.as_secs()),
+);
+
+/// What a failed install says about a damaged component store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoreFailure {
+    /// The code as Windows prints it, "0x800F081F".
+    pub hresult: String,
+    /// The update that failed with it, "KB5132061", when the text names one.
+    pub kb: Option<String>,
+    /// That update's title as Windows Update printed it. Only the KB is read from it: the catalog words titles differently.
+    pub title: Option<String>,
+}
+
+/// The first update in `failure` that failed with a damaged-store code, or `None` when none did (the ladder is not used).
+/// `failure` is the install script's output (`install result code 4, 0x800F081F: <title>`) inside the error text.
+pub(crate) fn store_failure(failure: &str) -> Option<StoreFailure> {
+    for line in failure.lines() {
+        let lower = line.to_ascii_lowercase();
+        let Some((code, at)) = os_update::DAMAGED_STORE_CODES.iter().find_map(|code| lower.find(code).map(|at| (*code, at))) else {
+            continue;
+        };
+        let title = lower
+            .contains("result code")
+            .then(|| line[at + code.len()..].trim_start_matches(':').trim())
+            .filter(|title| !title.is_empty())
+            .map(str::to_string);
+        let kb = title.as_deref().and_then(kb_in).or_else(|| kb_in(failure));
+        return Some(StoreFailure { hresult: format!("0x{}", code[2..].to_ascii_uppercase()), kb, title });
+    }
+    None
+}
+
+/// The first "KB" followed by six to eight digits, upper case.
+fn kb_in(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    (0..bytes.len().saturating_sub(2)).find_map(|start| {
+        if !bytes[start..].starts_with(b"KB") && !bytes[start..].starts_with(b"kb") {
+            return None;
+        }
+        let digits = bytes[start + 2..].iter().take_while(|b| b.is_ascii_digit()).count();
+        ((6..=8).contains(&digits)).then(|| format!("KB{}", &text[start + 2..start + 2 + digits]))
+    })
+}
+
+/// Each row of the catalog's search page: the update's id and its title.
+/// A row looks like `<a id='GUID_link' ... onclick='goToDetails("GUID");' ...>\n  Title\n</a>`.
+pub(crate) fn parse_search(html: &str) -> Vec<(String, String)> {
+    html.split("onclick='goToDetails(\"")
+        .skip(1)
+        .filter_map(|chunk| {
+            let (id, rest) = chunk.split_once('"')?;
+            let title = rest.split_once('>')?.1.split_once("</a>")?.0;
+            (os_update::is_update_id(id)).then(|| (id.to_string(), title.split_whitespace().collect::<Vec<_>>().join(" ")))
+        })
+        .collect()
+}
+
+/// What the catalog's rows are matched against: this PC's own Windows build and architecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub build: u32,
+    /// How the catalog spells the architecture in a title: "x64-based", "arm64-based" or "x86-based".
+    pub arch: &'static str,
+}
+
+impl Target {
+    /// This PC. An error when the build cannot be read (better to give up than to pick a package for the wrong Windows) and
+    /// on Windows Server, whose build numbers are shared with a client release and whose package is a different product.
+    fn this_pc() -> Result<Target> {
+        use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+        let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ | KEY_WOW64_64KEY)
+            .context("could not read this PC's Windows build")?;
+        let installation_type: String = key.get_value("InstallationType").unwrap_or_default();
+        if is_server_installation(&installation_type) {
+            anyhow::bail!("this is Windows Server, and the catalog step only knows the client editions");
+        }
+        let build: String = key.get_value("CurrentBuildNumber").context("could not read this PC's Windows build")?;
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64-based"
+        } else if cfg!(target_arch = "x86") {
+            "x86-based"
+        } else {
+            "x64-based"
+        };
+        Ok(Target { build: build.trim().parse().context("could not read this PC's Windows build")?, arch })
+    }
+}
+
+/// `InstallationType` is "Client", "Server" or "Server Core".
+fn is_server_installation(installation_type: &str) -> bool {
+    installation_type.trim().to_ascii_lowercase().starts_with("server")
+}
+
+/// The feature release a Windows build is, as the catalog writes it in a title ("24H2", lower case here). Builds that
+/// share a servicing branch (26100 and 26200 get the same cumulative update, listed once for each) are told apart by it.
+fn feature_release(build: u32) -> Option<&'static str> {
+    match build {
+        26300 => Some("26h2"),
+        26200 => Some("25h2"),
+        26100 => Some("24h2"),
+        22631 => Some("23h2"),
+        22621 => Some("22h2"),
+        19045 => Some("22h2"),
+        _ => None,
+    }
+}
+
+/// The one update that is this failure's, by KB, product and architecture, and by Windows release when the KB is listed
+/// for more than one. Not by the failed update's title: Windows Update names an update "2026-11 Security Update (KB5132061)
+/// (26200.9974)" where the catalog says "2026-11 Cumulative Update for Windows 11, version 25H2 for x64-based Systems
+/// (KB5132061) (26200.9974)", so the two never agree. Checked against live catalog pages (see the tests): a KB is listed
+/// once per product and architecture, so "KB5044284" gives a server row, an arm64 row and a Windows 11 x64 row, and a 25H2-era KB
+/// gives a row for 24H2 and another for 25H2 as well. More than one match left, or none, is `None`: better to give up
+/// than to install somebody else's update.
+pub(crate) fn pick_update<'a>(rows: &'a [(String, String)], kb: &str, target: Target) -> Option<&'a str> {
+    // Lower case, commas gone ("Windows 11, version 25H2" and "Windows 11 Version 24H2" are one phrase), one space.
+    let normal = |text: &str| text.replace(',', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let product = if target.build >= 22000 { "windows 11" } else { "windows 10" };
+    let kb = kb.to_ascii_lowercase();
+    let mut matching: Vec<&(String, String)> = rows
+        .iter()
+        .filter(|(_, row)| {
+            let row = normal(row);
+            row.contains(&kb) && row.contains(product) && row.contains(target.arch) && !row.contains("server")
+        })
+        .collect();
+    if matching.len() > 1 {
+        let release = feature_release(target.build);
+        let build_marker = format!("({}.", target.build);
+        matching.retain(|(_, row)| {
+            let row = normal(row);
+            release.is_some_and(|release| row.contains(&format!("version {release}"))) || row.contains(&build_marker)
+        });
+    }
+    match matching.as_slice() {
+        [(id, _)] => Some(id.as_str()),
+        _ => None,
+    }
+}
+
+/// One file of the catalog's download dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogFile {
+    pub url: String,
+    /// Base64, as the catalog gives it.
+    pub sha256: String,
+}
+
+/// The files the download dialog offers, in its order (a checkpoint update comes before the update that needs it).
+/// A file with no SHA-256, or an address that is not [`trusted_url`], makes the whole answer unusable: `None`.
+pub(crate) fn parse_download(html: &str) -> Option<Vec<CatalogFile>> {
+    let value = |key: &str| html.lines().find_map(|line| line.trim().strip_prefix(key)?.trim_start_matches([' ', '=']).trim().strip_prefix('\'')?.split_once('\'').map(|(v, _)| v.to_string()));
+    let mut files = Vec::new();
+    for index in 0.. {
+        let Some(url) = value(&format!("downloadInformation[0].files[{index}].url")) else { break };
+        let sha256 = value(&format!("downloadInformation[0].files[{index}].sha256"))?;
+        if index >= MAX_CATALOG_FILES || !trusted_url(&url) || sha256.is_empty() {
+            return None;
+        }
+        files.push(CatalogFile { url, sha256 });
+    }
+    (!files.is_empty()).then_some(files)
+}
+
+/// An https `.msu` on a Microsoft download host, with nothing in it that could be read as anything else (no port, no
+/// credentials, no query).
+pub(crate) fn trusted_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let Some((host, path)) = rest.split_once('/') else { return false };
+    let host_ok = !host.is_empty()
+        && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        && (host.ends_with(".delivery.mp.microsoft.com") || host.ends_with(".windowsupdate.com"));
+    host_ok && path.ends_with(".msu") && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+}
+
+/// The body of the download dialog's request. Only a validated id goes into it.
+fn download_request_body(update_id: &str) -> String {
+    let json = format!(r#"[{{"size":0,"languages":"","uidInfo":"{update_id}","updateID":"{update_id}"}}]"#);
+    let encoded: String = json.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("updateIDs={encoded}")
+}
+
+/// What the ladder does at each step. Real ([`RealSteps`]) or scripted by a test.
+pub(crate) trait Steps {
+    /// One install of the pending updates, as `os_update` makes it.
+    fn install(&mut self) -> Result<os_update::InstallOutcome>;
+    /// `DISM /Online /Cleanup-Image /RestoreHealth`.
+    fn dism(&mut self) -> Result<()>;
+    /// Downloads, checks and installs the update's standalone package. True when Windows wants a restart to finish it.
+    fn msu(&mut self, failure: &StoreFailure) -> Result<bool>;
+    /// When the ladder last ended in `NEEDS_REPAIR` for this same update and code, if that was less than
+    /// [`GIVE_UP_FOR_SECS`] ago, in words ("2 hours ago").
+    fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String>;
+    /// Why repair work (a second install, DISM, a download of up to 8 GiB) must wait on this host right now: a low battery,
+    /// a metered connection or too little free disk. `None` when nothing stands in the way, or it could not be read.
+    fn blocked(&mut self) -> Option<String>;
+    /// The ladder ended in `NEEDS_REPAIR` for this update and code: remember it.
+    fn gave_up(&mut self, failure: &StoreFailure);
+    /// An install went through: forget any earlier give-up.
+    fn recovered(&mut self);
+}
+
+/// Runs the ladder for `first`, the failure of the install that started it. `Ok` carries what fixed it, `Err` is the
+/// `NEEDS_REPAIR` failure with the original one inside it.
+pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut dyn Steps) -> Result<(os_update::InstallOutcome, &'static str)> {
+    let mut tried: Vec<String> = Vec::new();
+    let label = store.kb.as_deref().map_or_else(|| store.hresult.clone(), |kb| format!("{kb}, {}", store.hresult));
+
+    if let Some(when) = steps.recently_gave_up(store) {
+        let message = format!(
+            "{NEEDS_REPAIR}: {label} still fails. The repair steps were not run again: they ended the same way {when}, and run again only after {} days or for another update. This host needs an in-place repair install of Windows",
+            GIVE_UP_FOR_SECS / 86_400
+        );
+        logging::warn(&message);
+        return Err(first.context(message));
+    }
+
+    // Not NEEDS_REPAIR and not remembered: that would send a laptop on battery to an in-place repair install, and keep it
+    // off the repair steps for three days over something an hour on the charger fixes.
+    if let Some(why) = steps.blocked() {
+        // A new error, not `first.context(..)`: `first` carries the HRESULT, and `repair_install::is_servicing_broken` matches
+        // it, so two blocked boots would make a laptop on low battery want an in-place repair install.
+        let what = store.kb.as_deref().unwrap_or("the update");
+        let message = format!(
+            "{REPAIR_BLOCKED}: the component store repair of {what} was not started: {why}. The install had failed with a damaged component store. It is tried again at the next install"
+        );
+        logging::warn(&format!("{message} ({})", short(&first)));
+        return Err(anyhow::anyhow!(message));
+    }
+
+    logging::warn(&format!("the Windows update install failed with a damaged component store ({label}); trying a second install"));
+    match steps.install() {
+        Ok(outcome) => {
+            steps.recovered();
+            return Ok((outcome, "a second install"));
+        }
+        Err(err) => tried.push(format!("a second install failed ({})", short(&err))),
+    }
+
+    logging::warn("still failing; repairing the component store with DISM and installing again");
+    match steps.dism() {
+        Ok(()) => match steps.install() {
+            Ok(outcome) => {
+                steps.recovered();
+                return Ok((outcome, "DISM /RestoreHealth"));
+            }
+            Err(err) => tried.push(format!("DISM ran and the install still failed ({})", short(&err))),
+        },
+        Err(err) => tried.push(format!("DISM did not finish ({})", short(&err))),
+    }
+
+    if store.kb.is_some() {
+        logging::warn("still failing; trying the update's standalone package from the Microsoft Update Catalog");
+        match steps.msu(store) {
+            Ok(msu_wants_restart) => match steps.install() {
+                Ok(mut outcome) => {
+                    outcome.reboot_required |= msu_wants_restart;
+                    steps.recovered();
+                    return Ok((outcome, "the standalone package from the Microsoft Update Catalog"));
+                }
+                // wusa may have installed it and asked for a restart (3010): that must still reach the caller, which
+                // looks for this marker in a failure (`os_update::failure_needs_restart`), or the restart is lost.
+                Err(err) if msu_wants_restart => tried.push(format!(
+                    "the standalone package installed ({}) and the install still failed ({})",
+                    os_update::REBOOT_REQUIRED_MARKER,
+                    short(&err)
+                )),
+                Err(err) => tried.push(format!("the standalone package installed and the install still failed ({})", short(&err))),
+            },
+            // Too little room for the download is the host's state, not a repair that failed: like the battery, metered and
+            // disk check at the top, it is not NEEDS_REPAIR (no three-day give-up, no in-place repair install) and the text
+            // has no HRESULT. The second install and DISM already ran and are in the log; it is tried again next install.
+            Err(err) if err.chain().any(|cause| cause.is::<NotEnoughSpace>()) => {
+                let what = store.kb.as_deref().unwrap_or("the update");
+                let message = format!(
+                    "{REPAIR_BLOCKED}: the standalone package of {what} was not downloaded: {}. The install had failed with a damaged component store. It is tried again at the next install",
+                    err.root_cause()
+                );
+                logging::warn(&format!("{message} (after {})", tried.join(", then ")));
+                return Err(anyhow::anyhow!(message));
+            }
+            Err(err) => tried.push(format!("the standalone package failed ({})", short(&err))),
+        }
+    } else {
+        tried.push("no KB number in the failure, so no standalone package to look for".to_string());
+    }
+
+    let message = format!(
+        "{NEEDS_REPAIR}: {label} still fails after {}. This host needs an in-place repair install of Windows",
+        tried.join(", then ")
+    );
+    logging::error(&message);
+    steps.gave_up(store);
+    Err(first.context(message))
+}
+
+/// The first line of an error, cut short: it goes into one sentence.
+fn short(err: &anyhow::Error) -> String {
+    let text = format!("{err:#}");
+    let line = text.lines().next().unwrap_or_default();
+    line.chars().take(160).collect()
+}
+
+/// The steps on a real host. Runs as SYSTEM in the service, like everything in `os_update`.
+pub(crate) struct RealSteps;
+
+impl Steps for RealSteps {
+    fn install(&mut self) -> Result<os_update::InstallOutcome> {
+        os_update::install_pending()
+    }
+
+    fn dism(&mut self) -> Result<()> {
+        os_update::run_repair(&os_update::RESTORE_HEALTH)
+    }
+
+    fn msu(&mut self, failure: &StoreFailure) -> Result<bool> {
+        let kb = failure.kb.as_deref().context("no KB number")?;
+        let target = Target::this_pc()?;
+        let dir = config::update_repair_dir();
+        // Whatever an earlier attempt left; never reused, so a file here was not checked by this run.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).context("could not create the folder for the package")?;
+        let result = fetch_check_and_install(kb, target, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String> {
+        GaveUp::load().filter(|saved| saved.matches(failure)).and_then(|saved| saved.ago(now_epoch()))
+    }
+
+    fn blocked(&mut self) -> Option<String> {
+        repair_blocked()
+    }
+
+    fn gave_up(&mut self, failure: &StoreFailure) {
+        GaveUp { kb: failure.kb.clone(), hresult: failure.hresult.clone(), at: now_epoch() }.save();
+    }
+
+    fn recovered(&mut self) {
+        clear_gave_up();
+    }
+}
+
+/// What the ladder remembers between check-ins, in `update-repair.json` beside the other state files, written by the
+/// service only: which update and which code it ended in `NEEDS_REPAIR` for, and when (epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct GaveUp {
+    kb: Option<String>,
+    hresult: String,
+    at: u64,
+}
+
+impl GaveUp {
+    fn matches(&self, failure: &StoreFailure) -> bool {
+        self.kb == failure.kb && self.hresult == failure.hresult
+    }
+
+    /// "5 hours ago" while still inside [`GIVE_UP_FOR_SECS`], else `None`. A stamp from the future (the clock was ahead
+    /// when it was written) counts as expired: trusting it would hold the ladder off until the clock caught up.
+    fn ago(&self, now: u64) -> Option<String> {
+        let age = now.checked_sub(self.at).filter(|age| *age < GIVE_UP_FOR_SECS)?;
+        Some(if age < 3600 { "less than an hour ago".to_string() } else if age < 86_400 { format!("{} hours ago", age / 3600) } else { format!("{} days ago", age / 86_400) })
+    }
+
+    fn load() -> Option<GaveUp> {
+        serde_json::from_str(&std::fs::read_to_string(config::update_repair_state_path()).ok()?).ok()
+    }
+
+    fn save(&self) {
+        let path = config::update_repair_state_path();
+        if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(&path, text).map_err(Into::into)) {
+            logging::warn(&format!("could not save {}: {err:#}", path.display()));
+        }
+    }
+}
+
+/// Forgets a give-up: an install went through, so the store is not as broken as it was.
+pub(crate) fn clear_gave_up() {
+    let path = config::update_repair_state_path();
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A line of PowerShell output is the answer when it contains `word`.
+fn printed(stdout: &str, word: &str) -> bool {
+    stdout.contains(word)
+}
+
+/// Words for [`repair_blocked`], as they appear in the failure text on the Failed Updates screen.
+fn blocked_words(reason: crate::update_download::Blocked) -> &'static str {
+    use crate::update_download::Blocked;
+    match reason {
+        Blocked::LowDisk => "there is too little free space on the system drive",
+        Blocked::LowBattery => "the PC is on a low battery",
+        Blocked::Metered => "the connection is metered",
+    }
+}
+
+/// `Fixed` and `Variable` are the two costed kinds, as in `update_download`. A failure to read it (no connection profile, no
+/// WinRT) leaves it unblocked, the same direction as every other check there.
+const METERED_SCRIPT: &str = r#"
+try {
+    $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
+    $connection = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+    if ($null -ne $connection) {
+        $cost = "$($connection.GetConnectionCost().NetworkCostType)"
+        if ($cost -eq 'Fixed' -or $cost -eq 'Variable') { 'metered' }
+    }
+} catch { }
+"#;
+
+/// The same free space, battery and metered rules the pre-download uses, because the repair downloads from Windows Update
+/// and Microsoft too, as SYSTEM, with nobody asked.
+fn repair_blocked() -> Option<String> {
+    use crate::update_download as download;
+    let reason = download::blocked_reason(download::free_bytes_on_system_drive(), download::battery()).or_else(|| {
+        let script = format!("{}{METERED_SCRIPT}", os_update::UTF8_OUTPUT);
+        let answered = os_update::run_powershell_within(&script, PAGE_TIMEOUT).map(|output| printed(&String::from_utf8_lossy(&output.stdout), "metered"));
+        answered.unwrap_or(false).then_some(download::Blocked::Metered)
+    })?;
+    Some(blocked_words(reason).to_string())
+}
+
+/// Whether a `wusa.exe` is running. A timeout kills the PowerShell that started one but not the wusa itself (it is started
+/// with `Start-Process`, like DISM, so it finishes what it began: stopping a servicing operation half way is the worse
+/// outcome), so the next install must not start while it works. A reading that fails counts as not running, as before.
+pub(crate) fn package_install_running() -> bool {
+    os_update::run_powershell_within("if (Get-Process -Name wusa -ErrorAction SilentlyContinue) { 'yes' }", PAGE_TIMEOUT)
+        .map(|output| printed(&String::from_utf8_lossy(&output.stdout), "yes"))
+        .unwrap_or(false)
+}
+
+/// No redirects: a catalog or download address that redirects is not one this module trusts, and `trusted_url` only
+/// ever looked at the first address.
+fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        // The catalog answers a bare client with a page for a browser it recognises.
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .build()
+        .context("could not build an HTTP client")
+}
+
+fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool> {
+    let pages = http_client(PAGE_TIMEOUT)?;
+    let search = read_page(pages.get(format!("{CATALOG}/Search.aspx?q={kb}")).send()?.error_for_status()?)?;
+    let id = pick_update(&parse_search(&search), kb, target).context("the catalog does not list one matching update")?.to_string();
+    let dialog = read_page(
+        pages
+            .post(format!("{CATALOG}/DownloadDialog.aspx"))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(download_request_body(&id))
+            .send()?
+            .error_for_status()?,
+    )?;
+    let files = in_install_order(parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?);
+
+    // All are downloaded and checked before the first is installed: a bad second file must not leave a half-installed pair.
+    let downloads = http_client(DOWNLOAD_STALL)?;
+    let mut paths = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let path = dir.join(format!("package-{index}.msu"));
+        download(&downloads, &file.url, &path, DOWNLOAD_TIMEOUT)?;
+        let actual = sha256_base64(&path)?;
+        if actual != file.sha256 {
+            anyhow::bail!("package {index} does not match the catalog's SHA-256");
+        }
+        check_signature(&path)?;
+        paths.push(path);
+    }
+
+    install_all(&paths, install_msu)
+}
+
+/// The catalog hands the two files of a 24H2-and-later update back in no stable order (the same update id came back
+/// checkpoint first, then second, on consecutive requests). A checkpoint update has the lower KB number and must go in
+/// first, which is Microsoft's own order. The sort is stable, and a file with no KB in its name keeps its place after those with one.
+pub(crate) fn in_install_order(mut files: Vec<CatalogFile>) -> Vec<CatalogFile> {
+    files.sort_by_key(|file| kb_number(&file.url).unwrap_or(u64::MAX));
+    files
+}
+
+/// The number in the `kb5043080` of a package's file name.
+fn kb_number(url: &str) -> Option<u64> {
+    let name = url.rsplit('/').next()?.to_ascii_lowercase();
+    let digits = &name[name.find("kb")? + 2..];
+    digits.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Installs each package in turn; true when any asked for a restart. A later failure keeps an earlier restart: wusa has
+/// already installed that package, and `os_update::failure_needs_restart` looks for the marker in the failure.
+fn install_all(paths: &[PathBuf], mut install: impl FnMut(&Path) -> Result<bool>) -> Result<bool> {
+    let mut restart = false;
+    for path in paths {
+        match install(path) {
+            Ok(wants_restart) => restart |= wants_restart,
+            Err(err) if restart => return Err(err.context(format!("an earlier package installed ({})", os_update::REBOOT_REQUIRED_MARKER))),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(restart)
+}
+
+/// A page's text, refused when it is longer than [`MAX_PAGE_BYTES`].
+fn read_page(response: reqwest::blocking::Response) -> Result<String> {
+    let mut bytes = Vec::new();
+    copy_capped(response, &mut bytes, MAX_PAGE_BYTES, Instant::now() + PAGE_TIMEOUT).context("the catalog's page could not be read")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn download(client: &reqwest::blocking::Client, url: &str, path: &Path, total: Duration) -> Result<()> {
+    let started = Instant::now();
+    let response = client.get(url).send().context("the download did not start")?.error_for_status()?;
+    check_length(response.content_length(), MAX_PACKAGE_BYTES)?;
+    // Free space is read after any earlier file was written, so two files are summed by what the first already took.
+    check_free_space(response.content_length(), crate::update_download::free_bytes_on_system_drive())?;
+    let mut file = std::fs::File::create(path).context("could not create the package file")?;
+    copy_capped(response, &mut file, MAX_PACKAGE_BYTES, started + total).context("the download did not finish")?;
+    file.flush()?;
+    Ok(())
+}
+
+/// Refuses a response that says it is longer than `cap`. An absent length passes: the copy's own cap is the backstop.
+fn check_length(length: Option<u64>, cap: u64) -> Result<()> {
+    match length {
+        Some(length) if length > cap => anyhow::bail!("the download says it is {length} bytes, over the {cap} limit"),
+        _ => Ok(()),
+    }
+}
+
+/// The disk is too small for the package. A type of its own so the ladder can tell it from a package that failed: the host
+/// is fine, it only needs room, and that is [`REPAIR_BLOCKED`] (no give-up, no in-place repair install), not `NEEDS_REPAIR`.
+#[derive(Debug)]
+struct NotEnoughSpace(String);
+
+impl std::fmt::Display for NotEnoughSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotEnoughSpace {}
+
+/// The download, then wusa's unpacking of it, then headroom. A length that is absent or a read that failed passes, the same
+/// direction as every other check here; the cap and the deadline are the backstop.
+fn check_free_space(length: Option<u64>, free: Option<u64>) -> Result<()> {
+    if let (Some(length), Some(free)) = (length, free) {
+        let needed = length.saturating_mul(UNPACK_FACTOR + 1).saturating_add(FREE_HEADROOM_BYTES);
+        if free < needed {
+            return Err(NotEnoughSpace(format!("the package is {length} bytes and needs {needed} free on the system drive, which has {free}")).into());
+        }
+    }
+    Ok(())
+}
+
+/// Copies at most `cap` bytes and fails if there is more, so nothing past the cap is ever written. Fails too once `deadline`
+/// has passed, checked after every chunk: the HTTP client's own timeout restarts on every read, so a slow server could
+/// otherwise keep a transfer going for hours.
+fn copy_capped(mut reader: impl Read, writer: &mut impl Write, cap: u64, deadline: Instant) -> Result<u64> {
+    let mut buffer = [0u8; 64 * 1024];
+    let mut copied: u64 = 0;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(copied);
+        }
+        copied += read as u64;
+        if copied > cap {
+            anyhow::bail!("more than {cap} bytes");
+        }
+        writer.write_all(&buffer[..read])?;
+        if Instant::now() > deadline {
+            anyhow::bail!("took longer than the time allowed, after {copied} bytes");
+        }
+    }
+}
+
+fn sha256_base64(path: &Path) -> Result<String> {
+    use base64::Engine;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(hasher.finalize()))
+}
+
+/// Windows' own verdict on the package's signature: valid, and Microsoft's. The path is the one this module made.
+fn check_signature(path: &Path) -> Result<()> {
+    let script = format!(
+        "{}$s = Get-AuthenticodeSignature -LiteralPath '{}'\nWrite-Output (\"status=\" + $s.Status)\nWrite-Output (\"signer=\" + $s.SignerCertificate.Subject)\n",
+        os_update::UTF8_OUTPUT,
+        path.display()
+    );
+    let output = os_update::run_powershell_within(&script, SIGNATURE_CHECK_BUDGET)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if signature_is_microsofts(&text) {
+        Ok(())
+    } else {
+        anyhow::bail!("the package's signature is not a valid Microsoft one ({})", text.trim().replace('\n', "; "))
+    }
+}
+
+/// `status=Valid` and a signer that names Microsoft Corporation as the organisation.
+pub(crate) fn signature_is_microsofts(output: &str) -> bool {
+    let line = |key: &str| output.lines().find_map(|l| l.trim().strip_prefix(key)).map(str::trim);
+    line("status=") == Some("Valid") && line("signer=").is_some_and(|subject| subject.split(',').any(|part| part.trim() == "O=Microsoft Corporation"))
+}
+
+/// Installs one package with `wusa`. 0 is done, 3010 is done and wants a restart, 2359302 (0x240006) is "already
+/// installed", which is what this ladder wants as well, and so is 0x80240017 ("not applicable"): a checkpoint update
+/// that the installed cumulative update has already superseded answers that, on nearly every PC this ladder runs on.
+fn install_msu(path: &Path) -> Result<bool> {
+    let script = format!(
+        "{}$p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\wusa.exe') -ArgumentList '\"{}\"', '/quiet', '/norestart' -Wait -PassThru -WindowStyle Hidden\nWrite-Output (\"wusa exit code \" + $p.ExitCode)\nexit $p.ExitCode\n",
+        os_update::UTF8_OUTPUT,
+        path.display()
+    );
+    let output = os_update::run_powershell_within(&script, MSU_INSTALL_BUDGET)?;
+    let code = output.status.code().unwrap_or(-1);
+    logging::info(&format!("wusa installed {} (exit {code})", path.display()));
+    msu_result(code)
+}
+
+/// What a `wusa` exit code means: whether a restart is wanted, or why it failed.
+fn msu_result(code: i32) -> Result<bool> {
+    match code {
+        0 | 2_359_302 | WUSA_NOT_APPLICABLE => Ok(false),
+        3010 => Ok(true),
+        other => anyhow::bail!("wusa exited with {other} (0x{:08X})", other as u32),
+    }
+}
+
+/// 0x80240017, `WU_E_NOT_APPLICABLE`, as the exit code `wusa` gives (a signed 32-bit number).
+const WUSA_NOT_APPLICABLE: i32 = 0x8024_0017_u32 as i32;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::anyhow;
+
+    const FAILURE: &str = "the Windows Update install exited with exit code: 1: install result code 4, 0x800F081F: 2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5132061)\ninstalled 1 update(s), result code 4\ninstall failed with result code 4";
+    const TITLE: &str = "2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5132061)";
+
+    fn store() -> StoreFailure {
+        store_failure(FAILURE).unwrap()
+    }
+
+    #[test]
+    fn a_damaged_store_failure_names_the_code_the_kb_and_the_title() {
+        assert_eq!(store(), StoreFailure { hresult: "0x800F081F".into(), kb: Some("KB5132061".into()), title: Some(TITLE.into()) });
+    }
+
+    #[test]
+    fn the_other_damaged_store_code_is_recognised_too() {
+        let text = "install result code 4, 0x800F0831: 2026-10 Security Update (KB5130001)";
+        assert_eq!(store_failure(text).unwrap().hresult, "0x800F0831");
+    }
+
+    #[test]
+    fn a_failure_with_no_damaged_store_code_does_not_use_the_ladder() {
+        assert_eq!(store_failure("install result code 4, 0x80070070: not enough space (KB5132061)"), None);
+        assert_eq!(store_failure("the Windows Update install exited with exit code: 1: 0x800706BE"), None);
+        assert_eq!(store_failure(""), None);
+    }
+
+    #[test]
+    fn the_kb_is_found_in_the_text_when_the_line_has_none() {
+        let text = "install result code 4, 0x800F081F: a cumulative update\nsee KB5132061";
+        assert_eq!(store_failure(text).unwrap().kb.as_deref(), Some("KB5132061"));
+    }
+
+    /// What the catalog's search page really looks like, shortened: two rows for two architectures.
+    const SEARCH: &str = r#"<a href="x" onclick='goToDetails(updateID)'>x</a>
+<a id='a62b9737-1fe8-4df1-94b4-8ec61855a8d0_link' href= "javascript:void(0);" onclick='goToDetails("a62b9737-1fe8-4df1-94b4-8ec61855a8d0");' class="c">
+    2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5132061)
+</a>
+<a id='e25b84b6-b296-4bca-a2f1-91e179dc4acc_link' href= "javascript:void(0);" onclick='goToDetails("e25b84b6-b296-4bca-a2f1-91e179dc4acc");' class="c">
+    2026-11 Cumulative Update for Windows 11 Version 24H2 for arm64-based Systems (KB5132061)
+</a>"#;
+
+    #[test]
+    fn the_search_page_gives_each_row_an_id_and_a_tidy_title() {
+        let rows = parse_search(SEARCH);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], ("a62b9737-1fe8-4df1-94b4-8ec61855a8d0".to_string(), TITLE.to_string()));
+    }
+
+    const X64_24H2: Target = Target { build: 26100, arch: "x64-based" };
+    const X64_25H2: Target = Target { build: 26200, arch: "x64-based" };
+
+    fn catalog_rows(titles: &[&str]) -> Vec<(String, String)> {
+        titles.iter().enumerate().map(|(i, title)| (format!("{i:08x}-0000-4000-8000-000000000000"), title.to_string())).collect()
+    }
+
+    /// Search results copied from the live Microsoft Update Catalog on 1 Dec 2026 (titles only): KB5044284 is listed for the
+    /// server, for Windows 11 on arm64 and for Windows 11 on x64, and a bare "only the x64 row" picked wrongly between two.
+    #[test]
+    fn a_kb_listed_for_server_and_arm64_picks_the_windows_11_x64_row() {
+        let rows = catalog_rows(&[
+            "2024-10 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5044284)",
+            "2024-10 Cumulative Update for Windows 11 Version 24H2 for arm64-based Systems (KB5044284)",
+            "2024-10 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5044284)",
+        ]);
+        assert_eq!(pick_update(&rows, "KB5044284", X64_24H2), Some(rows[2].0.as_str()));
+        assert_eq!(pick_update(&rows, "KB5044284", Target { arch: "arm64-based", ..X64_24H2 }), Some(rows[1].0.as_str()));
+    }
+
+    /// Live too: a 25H2-era KB is listed for 24H2 and for 25H2, each with its own build in the title, and the titles word
+    /// the release differently ("Version 24H2", "version 25H2" after a comma).
+    #[test]
+    fn a_kb_listed_for_two_releases_picks_the_one_this_pcs_build_belongs_to() {
+        let rows = catalog_rows(&[
+            "2025-10 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5066835) (26100.6899)",
+            "2025-10 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5066835) (26100.6899)",
+            "2025-10 Cumulative Update for Windows 11 Version 24H2 for arm64-based Systems (KB5066835) (26100.6899)",
+            "2025-10 Cumulative Update for Windows 11, version 25H2 for arm64-based Systems (KB5066835) (26200.6899)",
+            "2025-10 Cumulative Update for Windows 11, version 25H2 for x64-based Systems (KB5066835) (26200.6899)",
+        ]);
+        assert_eq!(pick_update(&rows, "KB5066835", X64_24H2), Some(rows[0].0.as_str()));
+        assert_eq!(pick_update(&rows, "KB5066835", X64_25H2), Some(rows[4].0.as_str()));
+        // A build this module has no release name for is told apart by the build in the title, or not at all.
+        assert_eq!(pick_update(&rows, "KB5066835", Target { build: 26200, ..X64_25H2 }), Some(rows[4].0.as_str()));
+        assert_eq!(pick_update(&rows, "KB5066835", Target { build: 26999, ..X64_25H2 }), None);
+    }
+
+    /// The failed update's own title is not used: Windows Update says "(KB…) (26200.9974)" and nothing else the catalog says.
+    #[test]
+    fn the_failed_updates_own_wording_does_not_matter() {
+        let rows = catalog_rows(&["2026-11 Cumulative Update for Windows 11, version 25H2 for x64-based Systems (KB5132061) (26200.9974)"]);
+        let failure = store_failure("install result code 4, 0x800F081F: 2026-11 Security Update (KB5132061) (26200.9974)").unwrap();
+        assert_eq!(pick_update(&rows, failure.kb.as_deref().unwrap(), X64_25H2), Some(rows[0].0.as_str()));
+    }
+
+    #[test]
+    fn nothing_is_picked_when_it_is_not_clear_which_row_is_meant() {
+        let rows = parse_search(SEARCH);
+        assert_eq!(pick_update(&rows, "KB9999999", X64_24H2), None, "another KB");
+        assert_eq!(pick_update(&rows, "KB5132061", Target { build: 19045, ..X64_24H2 }), None, "a Windows 10 PC has no Windows 11 row");
+        assert_eq!(pick_update(&rows, "KB5132061", Target { arch: "x86-based", ..X64_24H2 }), None);
+        let server_only = catalog_rows(&["2026-11 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5132061)"]);
+        assert_eq!(pick_update(&server_only, "KB5132061", X64_24H2), None, "never a server package for a client PC");
+        let twice = [rows[0].clone(), rows[0].clone()];
+        assert_eq!(pick_update(&twice, "KB5132061", X64_24H2), None);
+    }
+
+    #[test]
+    fn the_search_pages_row_is_picked_by_kb_product_and_architecture() {
+        let rows = parse_search(SEARCH);
+        assert_eq!(pick_update(&rows, "KB5132061", X64_24H2), Some("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
+    }
+
+    const URL0: &str = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_95.msu";
+    const URL1: &str = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/72f34af9-6ab3-4bb0-9dfe-103e56a305fb/public/windows11.0-kb5044284-x64_ab.msu";
+
+    fn dialog(url0: &str) -> String {
+        format!(
+            "downloadInformation[0].files[0] = new Object();\ndownloadInformation[0].files[0].url = '{url0}';\ndownloadInformation[0].files[0].digest = 'lTRJ';\ndownloadInformation[0].files[0].sha256 = 'gZYyYQ==';\ndownloadInformation[0].files[1].url = '{URL1}';\ndownloadInformation[0].files[1].sha256 = '5K6x';\n"
+        )
+    }
+
+    #[test]
+    fn the_download_dialog_gives_each_file_with_its_hash_in_order() {
+        let files = parse_download(&dialog(URL0)).unwrap();
+        assert_eq!(files, vec![CatalogFile { url: URL0.into(), sha256: "gZYyYQ==".into() }, CatalogFile { url: URL1.into(), sha256: "5K6x".into() }]);
+    }
+
+    #[test]
+    fn a_dialog_with_an_untrusted_address_or_no_hash_is_refused_whole() {
+        assert_eq!(parse_download(&dialog("https://evil.example.com/files/a.msu")), None);
+        assert_eq!(parse_download(&dialog("http://catalog.sf.dl.delivery.mp.microsoft.com/a.msu")), None);
+        assert_eq!(parse_download(&dialog(URL0).replace("files[1].sha256", "files[1].other")), None);
+        assert_eq!(parse_download("nothing here"), None);
+    }
+
+    #[test]
+    fn only_microsoft_download_hosts_and_plain_msu_paths_are_trusted() {
+        assert!(trusted_url(URL0));
+        assert!(trusted_url("https://download.windowsupdate.com/c/msdownload/update/software/secu/a.msu"));
+        for bad in [
+            "https://microsoft.com.evil.example/a.msu",
+            "https://delivery.mp.microsoft.com.evil.example/a.msu",
+            "https://user@catalog.sf.dl.delivery.mp.microsoft.com/a.msu",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com:8443/a.msu",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com/a.msu?x=1",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com/a.exe",
+            "https://catalog.sf.dl.delivery.mp.microsoft.com/a b.msu",
+        ] {
+            assert!(!trusted_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_download_request_carries_only_the_id_and_is_form_encoded() {
+        let body = download_request_body("a62b9737-1fe8-4df1-94b4-8ec61855a8d0");
+        assert!(body.starts_with("updateIDs=%5B%7B%22size%22%3A0"));
+        assert!(body.contains("a62b9737-1fe8-4df1-94b4-8ec61855a8d0"));
+        assert!(!body.contains(['{', '"', ' ']));
+    }
+
+    #[test]
+    fn a_signature_counts_only_when_valid_and_microsofts() {
+        assert!(signature_is_microsofts("status=Valid\nsigner=CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\n"));
+        assert!(!signature_is_microsofts("status=HashMismatch\nsigner=CN=Microsoft Corporation, O=Microsoft Corporation\n"));
+        assert!(!signature_is_microsofts("status=Valid\nsigner=CN=Evil, O=Not Microsoft Corporation\n"));
+        assert!(!signature_is_microsofts("status=NotSigned\nsigner=\n"));
+    }
+
+    #[test]
+    fn a_hash_is_base64_of_sha256() {
+        let path = std::env::temp_dir().join(format!("kintsugi-repair-hash-{}.bin", std::process::id()));
+        std::fs::write(&path, b"abc").unwrap();
+        let hash = sha256_base64(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(hash, "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+    }
+
+    #[test]
+    fn a_copy_stops_at_the_cap() {
+        let mut out = Vec::new();
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!(copy_capped(&b"abcd"[..], &mut out, 4, later).unwrap(), 4);
+        let mut out = Vec::new();
+        assert!(copy_capped(&b"abcde"[..], &mut out, 4, later).is_err());
+        assert!(out.len() <= 5, "nothing far past the cap is written");
+    }
+
+    /// A slow server that never stalls a read still ends at the total deadline, which `.timeout()` alone would not do.
+    #[test]
+    fn a_copy_past_its_deadline_fails_even_while_data_keeps_coming() {
+        struct Drip;
+        impl Read for Drip {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                buf[0] = 1;
+                Ok(1)
+            }
+        }
+        let mut out = Vec::new();
+        let err = copy_capped(Drip, &mut out, MAX_PACKAGE_BYTES, Instant::now() + Duration::from_millis(100)).unwrap_err();
+        assert!(format!("{err}").contains("longer than the time allowed"), "{err}");
+        assert!(!out.is_empty() && out.len() < 100, "it stopped soon after the deadline: {}", out.len());
+    }
+
+    #[test]
+    fn a_package_needs_room_to_download_unpack_and_leave_headroom() {
+        const GB: u64 = 1 << 30;
+        // The 4.73 GB package: about 14.2 GB for download plus unpack, plus 2 GB.
+        let short = check_free_space(Some(4_730_812_571), Some(10 * GB)).unwrap_err();
+        assert!(short.is::<NotEnoughSpace>(), "the old 10 GB floor was not enough, and it says so by type");
+        assert!(check_free_space(Some(4_730_812_571), Some(17 * GB)).is_ok());
+        assert!(check_free_space(None, Some(0)).is_ok());
+        assert!(check_free_space(Some(GB), None).is_ok());
+    }
+
+    #[test]
+    fn a_length_over_the_cap_is_refused_and_an_absent_one_is_not() {
+        assert!(check_length(Some(MAX_PACKAGE_BYTES + 1), MAX_PACKAGE_BYTES).is_err());
+        assert!(check_length(Some(MAX_PACKAGE_BYTES), MAX_PACKAGE_BYTES).is_ok());
+        assert!(check_length(None, MAX_PACKAGE_BYTES).is_ok());
+    }
+
+    #[test]
+    fn a_dialog_with_more_files_than_the_cap_is_refused() {
+        let file = |i: usize| format!("downloadInformation[0].files[{i}].url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/f{i}.msu';\ndownloadInformation[0].files[{i}].sha256 = 'AAAA';\n");
+        let page = |n: usize| (0..n).map(file).collect::<String>();
+        assert_eq!(parse_download(&page(MAX_CATALOG_FILES)).unwrap().len(), MAX_CATALOG_FILES);
+        assert!(parse_download(&page(MAX_CATALOG_FILES + 1)).is_none());
+    }
+
+    /// A host with 10 to 16 GB free passes the 10 GB check, and then step 3 finds 3 x the package plus 2 GB does not fit. That is
+    /// the disk's state, not a repair that failed: REPAIR_BLOCKED, nothing remembered, no HRESULT in the text.
+    #[test]
+    fn too_little_room_for_the_package_is_blocked_not_needs_repair() {
+        let mut steps = Scripted::new(vec![false, false], false, None);
+        steps.msu_no_room = true;
+
+        let err = ladder(&mut steps).unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.starts_with(REPAIR_BLOCKED), "{text}");
+        assert!(text.contains("was not downloaded") && text.contains("needs 21 free"), "{text}");
+        assert!(!text.contains(NEEDS_REPAIR), "{text}");
+        assert!(!text.contains("0x800F081F") && !text.contains("0x800f081f"), "{text}");
+        assert!(!crate::repair_install::is_servicing_broken(&text), "{text}");
+        assert!(!steps.remembered, "no three-day give-up for a full disk");
+        assert_eq!(steps.calls, vec!["install", "dism", "msu"]);
+    }
+
+    /// A package that failed for any other reason is still NEEDS_REPAIR.
+    #[test]
+    fn a_package_that_failed_is_still_needs_repair() {
+        let mut steps = Scripted::new(vec![false, false], false, None);
+        let text = format!("{:#}", ladder(&mut steps).unwrap_err());
+        assert!(text.contains(NEEDS_REPAIR), "{text}");
+        assert!(steps.remembered);
+    }
+
+    /// DISM, a second install and a download of up to 8 GiB are not started on a low battery, a metered line or a full
+    /// disk. Nothing is tried, nothing is remembered as given up (so it is not NEEDS_REPAIR and no in-place repair install is
+    /// scheduled on it), and the next install tries again.
+    #[test]
+    fn a_blocked_host_is_left_alone_and_is_not_marked_as_needing_repair() {
+        let mut steps = Scripted::new(vec![true], true, Some(false));
+        steps.blocked = Some("the PC is on a low battery".to_string());
+
+        let err = ladder(&mut steps).unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.contains("not started: the PC is on a low battery"), "{text}");
+        assert!(text.starts_with(REPAIR_BLOCKED), "{text}");
+        assert!(!text.contains(NEEDS_REPAIR), "{text}");
+        // The HRESULT is left out: `is_servicing_broken` would match it and ask for an in-place repair install.
+        assert!(!text.contains("0x800F081F") && !text.contains("0x800f081f"), "{text}");
+        assert!(!crate::repair_install::is_servicing_broken(&text), "{text}");
+        assert!(steps.calls.is_empty(), "nothing ran: {:?}", steps.calls);
+        assert!(!steps.remembered);
+    }
+
+    #[test]
+    fn each_reason_a_repair_waits_is_said_in_words() {
+        use crate::update_download::Blocked;
+        assert!(blocked_words(Blocked::LowDisk).contains("free"));
+        assert!(blocked_words(Blocked::LowBattery).contains("battery"));
+        assert!(blocked_words(Blocked::Metered).contains("metered"));
+    }
+
+    #[test]
+    fn the_metered_and_wusa_answers_are_read_from_what_powershell_printed() {
+        assert!(printed("metered\r\n", "metered"));
+        assert!(!printed("", "metered"));
+        assert!(!printed("Unrestricted", "metered"));
+        assert!(printed("yes", "yes") && !printed("no", "yes"));
+    }
+
+    /// The catalog step knows client Windows only: on a server the same build number belongs to another product (Server 2025
+    /// is build 26100, the same as Windows 11 24H2), and `pick_update` would take the client package.
+    #[test]
+    fn windows_server_is_not_a_target() {
+        assert!(is_server_installation("Server"));
+        assert!(is_server_installation("Server Core"));
+        assert!(is_server_installation(" server "));
+        assert!(!is_server_installation("Client"));
+        assert!(!is_server_installation(""));
+    }
+
+    /// A real catalog answer (30 Nov 2026) listed this package for KB5132061 on x64, and the old 4 GiB cap refused it.
+    #[test]
+    fn the_size_cap_allows_the_largest_package_seen() {
+        const LARGEST_SEEN: u64 = 4_730_812_571;
+        assert!(MAX_PACKAGE_BYTES > LARGEST_SEEN);
+        assert!(check_length(Some(LARGEST_SEEN), MAX_PACKAGE_BYTES).is_ok());
+        assert!(check_length(Some(MAX_PACKAGE_BYTES + 1), MAX_PACKAGE_BYTES).is_err());
+        // About 1 MB/s over the whole transfer.
+        assert!(DOWNLOAD_TIMEOUT.as_secs() >= LARGEST_SEEN / 1_000_000);
+    }
+
+    /// The whole of step 3 has to fit inside what the tray and the self-update helper wait for.
+    #[test]
+    fn the_ladder_fits_inside_what_callers_wait() {
+        assert!(os_update::PROMPTED_INSTALL_WORST_CASE > MSU_STEP_WORST_CASE + Duration::from_secs((4 * 60 + 45) * 60));
+    }
+
+    /// Each call takes the next scripted answer; `None` is a failure.
+    struct Scripted {
+        /// When set, `msu` fails for lack of disk space, as `check_free_space` does.
+        msu_no_room: bool,
+        installs: Vec<bool>,
+        dism_ok: bool,
+        msu: Option<bool>,
+        calls: Vec<&'static str>,
+        /// What `recently_gave_up` answers, and what `gave_up` and `recovered` did.
+        gave_up_ago: Option<String>,
+        remembered: bool,
+        forgot: bool,
+        /// What `blocked` answers: why repair work must wait, if it must.
+        blocked: Option<String>,
+    }
+
+    impl Scripted {
+        fn new(installs: Vec<bool>, dism_ok: bool, msu: Option<bool>) -> Scripted {
+            Scripted { msu_no_room: false, installs, dism_ok, msu, calls: vec![], gave_up_ago: None, remembered: false, forgot: false, blocked: None }
+        }
+    }
+
+    impl Steps for Scripted {
+        fn install(&mut self) -> Result<os_update::InstallOutcome> {
+            self.calls.push("install");
+            if self.installs.remove(0) { Ok(os_update::InstallOutcome { reboot_required: false }) } else { Err(anyhow!("0x800F081F again")) }
+        }
+        fn dism(&mut self) -> Result<()> {
+            self.calls.push("dism");
+            if self.dism_ok { Ok(()) } else { Err(anyhow!("DISM exit code 0x800F081F")) }
+        }
+        fn msu(&mut self, _: &StoreFailure) -> Result<bool> {
+            self.calls.push("msu");
+            if self.msu_no_room {
+                return Err(anyhow::Error::from(NotEnoughSpace("the package is 4730812571 bytes and needs 21 free on the system drive, which has 12".into())).context("the download did not start"));
+            }
+            self.msu.ok_or_else(|| anyhow!("no standalone package"))
+        }
+        fn recently_gave_up(&mut self, _: &StoreFailure) -> Option<String> {
+            self.gave_up_ago.clone()
+        }
+        fn blocked(&mut self) -> Option<String> {
+            self.blocked.clone()
+        }
+        fn gave_up(&mut self, _: &StoreFailure) {
+            self.remembered = true;
+        }
+        fn recovered(&mut self) {
+            self.forgot = true;
+        }
+    }
+
+    fn ladder(steps: &mut Scripted) -> Result<(os_update::InstallOutcome, &'static str)> {
+        run_ladder(anyhow!("{FAILURE}"), &store(), steps)
+    }
+
+    #[test]
+    fn a_failure_the_second_install_gets_through_is_fixed_at_step_one() {
+        let mut steps = Scripted::new(vec![true], true, Some(false));
+        let (_, fixed) = ladder(&mut steps).unwrap();
+        assert_eq!(fixed, "a second install");
+        assert_eq!(steps.calls, ["install"]);
+    }
+
+    #[test]
+    fn a_failure_that_needs_dism_is_fixed_at_step_two() {
+        let mut steps = Scripted::new(vec![false, true], true, Some(false));
+        let (_, fixed) = ladder(&mut steps).unwrap();
+        assert_eq!(fixed, "DISM /RestoreHealth");
+        assert_eq!(steps.calls, ["install", "dism", "install"]);
+    }
+
+    #[test]
+    fn a_failure_that_needs_the_package_is_fixed_at_step_three_and_keeps_its_restart() {
+        let mut steps = Scripted::new(vec![false, false, true], true, Some(true));
+        let (outcome, fixed) = ladder(&mut steps).unwrap();
+        assert!(fixed.contains("standalone package"));
+        assert!(outcome.reboot_required, "wusa asked for a restart");
+        assert_eq!(steps.calls, ["install", "dism", "install", "msu", "install"]);
+    }
+
+    #[test]
+    fn dism_failing_to_run_does_not_stop_the_package_step() {
+        let mut steps = Scripted::new(vec![false, true], false, Some(false));
+        let (_, fixed) = ladder(&mut steps).unwrap();
+        assert!(fixed.contains("standalone package"));
+        assert_eq!(steps.calls, ["install", "dism", "msu", "install"]);
+    }
+
+    #[test]
+    fn when_every_step_fails_the_host_needs_repair_with_the_kb_and_the_code() {
+        let mut steps = Scripted::new(vec![false, false], true, None);
+        let err = ladder(&mut steps).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.starts_with("NEEDS_REPAIR: KB5132061, 0x800F081F"), "{text}");
+        assert!(text.contains("in-place repair install"));
+        // The original failure is still in it, so the server's code markers still match.
+        assert!(text.contains("install result code 4, 0x800F081F"));
+    }
+
+    #[test]
+    fn with_no_kb_the_package_step_is_skipped_and_the_host_needs_repair() {
+        let mut steps = Scripted::new(vec![false, false], true, Some(false));
+        let no_kb = StoreFailure { kb: None, title: None, ..store() };
+        let err = run_ladder(anyhow!("x"), &no_kb, &mut steps).unwrap_err();
+        assert!(format!("{err:#}").starts_with("NEEDS_REPAIR: 0x800F081F"));
+        assert_eq!(steps.calls, ["install", "dism", "install"]);
+    }
+
+    #[test]
+    fn a_fix_is_remembered_as_a_recovery_and_a_give_up_is_remembered_too() {
+        let mut fixed = Scripted::new(vec![false, true], true, Some(false));
+        ladder(&mut fixed).unwrap();
+        assert!(fixed.forgot && !fixed.remembered);
+
+        let mut failed = Scripted::new(vec![false, false], true, None);
+        ladder(&mut failed).unwrap_err();
+        assert!(failed.remembered && !failed.forgot);
+    }
+
+    /// The same update failing the same way, after the ladder gave up on it a day ago, does not repeat DISM and the
+    /// downloads. The failure still says NEEDS_REPAIR, so the server's explanation and the in-place repair install keep their cue.
+    #[test]
+    fn a_recent_give_up_for_the_same_update_skips_the_ladder_but_still_says_needs_repair() {
+        let mut steps = Scripted::new(vec![], true, Some(true));
+        steps.gave_up_ago = Some("a day ago".to_string());
+        let err = ladder(&mut steps).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(steps.calls.is_empty(), "no install, no DISM, no download: {:?}", steps.calls);
+        assert!(text.starts_with("NEEDS_REPAIR: KB5132061, 0x800F081F"), "{text}");
+        assert!(text.contains("a day ago") && text.contains("3 days"), "{text}");
+        assert!(text.contains("install result code 4, 0x800F081F"), "the original failure is still in it");
+        assert!(!steps.remembered, "skipping must not move the clock forward, or the ladder would never run again");
+    }
+
+    #[test]
+    fn a_give_up_is_for_one_update_and_one_code_and_for_three_days() {
+        let saved = GaveUp { kb: Some("KB5132061".into()), hresult: "0x800F081F".into(), at: 1_000_000 };
+        assert!(saved.matches(&store()));
+        assert!(!saved.matches(&StoreFailure { kb: Some("KB5132062".into()), ..store() }), "a newer update starts afresh");
+        assert!(!saved.matches(&StoreFailure { hresult: "0x80073712".into(), ..store() }), "another code starts afresh");
+        assert_eq!(saved.ago(1_000_000 + 600).as_deref(), Some("less than an hour ago"));
+        assert_eq!(saved.ago(1_000_000 + 5 * 3600).as_deref(), Some("5 hours ago"));
+        assert_eq!(saved.ago(1_000_000 + 2 * 86_400 + 5).as_deref(), Some("2 days ago"));
+        assert_eq!(saved.ago(1_000_000 + GIVE_UP_FOR_SECS), None, "three days is over");
+        assert_eq!(saved.ago(999_000), None, "a stamp from a clock that was ahead counts as expired");
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<GaveUp>(&text).unwrap(), saved);
+    }
+
+    /// wusa said 3010 (installed, restart wanted), then the install failed again: the restart must not be lost with the
+    /// failure, which is how `os_update::failure_needs_restart` finds it.
+    #[test]
+    fn a_restart_wusa_asked_for_survives_a_failure_after_it() {
+        let mut steps = Scripted::new(vec![false, false, false], true, Some(true));
+        let err = ladder(&mut steps).unwrap_err();
+        assert!(os_update::failure_needs_restart(&err), "{err:#}");
+        assert!(format!("{err:#}").starts_with("NEEDS_REPAIR"));
+
+        let mut steps = Scripted::new(vec![false, false, false], true, Some(false));
+        let err = ladder(&mut steps).unwrap_err();
+        assert!(!os_update::failure_needs_restart(&err), "no restart was asked for, none is claimed");
+    }
+
+    fn file(name: &str) -> CatalogFile {
+        CatalogFile { url: format!("https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/{name}"), sha256: "x".into() }
+    }
+
+    const CHECKPOINT: &str = "windows11.0-kb5043080-x64_a1.msu";
+    const MAIN: &str = "windows11.0-kb5132061-x64_b2.msu";
+
+    #[test]
+    fn the_checkpoint_goes_first_whichever_order_the_catalog_answers_in() {
+        for names in [[CHECKPOINT, MAIN], [MAIN, CHECKPOINT]] {
+            let ordered = in_install_order(names.iter().map(|n| file(n)).collect());
+            assert_eq!(ordered, vec![file(CHECKPOINT), file(MAIN)], "from {names:?}");
+        }
+        assert_eq!(in_install_order(vec![file("odd.msu"), file(MAIN)]), vec![file(MAIN), file("odd.msu")], "no KB in the name goes last");
+    }
+
+    #[test]
+    fn wusa_not_applicable_is_success_for_that_file_and_other_codes_still_fail() {
+        assert_eq!(WUSA_NOT_APPLICABLE as u32, 2_149_842_967);
+        for ok in [0, 2_359_302, WUSA_NOT_APPLICABLE] {
+            assert!(!msu_result(ok).unwrap(), "{ok}");
+        }
+        assert!(msu_result(3010).unwrap());
+        assert!(msu_result(0x8024_0016_u32 as i32).is_err());
+        assert!(msu_result(1).is_err());
+    }
+
+    /// The HP: the checkpoint is not applicable, the main package installs, in either order the files came.
+    #[test]
+    fn a_checkpoint_that_is_not_applicable_does_not_stop_the_main_package() {
+        for code_of in [|name: &str| if name.contains("5043080") { WUSA_NOT_APPLICABLE } else { 3010 }] {
+            for names in [[CHECKPOINT, MAIN], [MAIN, CHECKPOINT]] {
+                let paths: Vec<PathBuf> = in_install_order(names.iter().map(|n| file(n)).collect())
+                    .iter()
+                    .map(|f| PathBuf::from(f.url.rsplit('/').next().unwrap()))
+                    .collect();
+                let mut seen = Vec::new();
+                let restart = install_all(&paths, |p| {
+                    seen.push(p.display().to_string());
+                    msu_result(code_of(&p.display().to_string()))
+                })
+                .unwrap();
+                assert!(restart, "the main package's 3010 is kept");
+                assert_eq!(seen, [CHECKPOINT, MAIN], "checkpoint first, then the main package");
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_from_the_first_package_survives_the_second_failing() {
+        let paths = [PathBuf::from("a.msu"), PathBuf::from("b.msu")];
+        let err = install_all(&paths, |p| if p.ends_with("a.msu") { Ok(true) } else { anyhow::bail!("wusa exited with 1") }).unwrap_err();
+        assert!(os_update::failure_needs_restart(&err), "{err:#}");
+        let err = install_all(&paths, |p| if p.ends_with("a.msu") { Ok(false) } else { anyhow::bail!("wusa exited with 1") }).unwrap_err();
+        assert!(!os_update::failure_needs_restart(&err), "no restart was asked for, none is claimed");
+    }
+
+    /// The ladder's installs are bounded at the 60 minutes the callers' worst case counts, and that is what is passed.
+    #[test]
+    fn the_ladders_installs_are_bounded_by_what_callers_wait_for() {
+        assert_eq!(os_update::LADDER_INSTALL_BUDGET, Duration::from_secs(60 * 60));
+        assert!(os_update::PROMPTED_INSTALL_WORST_CASE >= 4 * os_update::LADDER_INSTALL_BUDGET + Duration::from_secs(45 * 60) + MSU_STEP_WORST_CASE);
+    }
+}
