@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A Windows host that stays non-compliant for 7 days can be tagged in CrowdStrike Falcon, so IT can apply a stricter policy until it is patched. The tag is removed after the host has been compliant for 24 hours. It is off until an administrator turns it on."
+    }
+  ]
+}

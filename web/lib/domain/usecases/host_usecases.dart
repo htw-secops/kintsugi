@@ -1,5 +1,6 @@
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
+import '../entities/security_agent_install.dart';
 import '../repositories/repositories.dart';
 
 class GetHosts {
@@ -89,4 +90,13 @@ class GetHostKevFindings {
   final KevFindingRepository _repository;
 
   Future<HostKevFindings> call(String hostId) => _repository.forHost(hostId);
+}
+
+/// A device's security agent install attempts. A read, so the panel loads it on open.
+class GetHostSecurityAgentInstalls {
+  const GetHostSecurityAgentInstalls(this._repository);
+
+  final SecurityAgentInstallRepository _repository;
+
+  Future<List<SecurityAgentInstall>> call(String hostId) => _repository.forHost(hostId);
 }

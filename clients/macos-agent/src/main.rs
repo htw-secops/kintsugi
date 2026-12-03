@@ -32,7 +32,9 @@ mod remote_shell;
 mod running_apps;
 mod schedule;
 mod screen_capture;
+mod install_security_agent;
 mod security_agents;
+mod security_install;
 mod security_probe;
 mod self_removal;
 mod self_service;
@@ -167,6 +169,10 @@ enum Mode {
     /// `--diagnose-security-agents`: print what the security agent check finds on this Mac, read-only, and
     /// write no log file — see `security_agents::diagnose`.
     DiagnoseSecurityAgents,
+    /// `--diagnose-security-install`: print what installing a missing security agent would do on this Mac,
+    /// read-only, and send and write nothing — see `security_install::diagnose`.
+    DiagnoseSecurityInstall,
+
     /// `--diagnose-browsers [fixed_version]`: print the Chrome and Edge installs found, their on-disk and running versions,
     /// the updater that would run and the decision, read-only and with no log file — see `browser_service::diagnose`.
     DiagnoseBrowsers(Option<String>),
@@ -176,7 +182,7 @@ enum Mode {
 }
 
 const USAGE: &str =
-    "usage: kintsugi-agent [--agent | --remote-shell | --version | --diagnose-security-agents | --diagnose-browsers [FIXED_VERSION] | --preview-popups [--organisation NAME] [--logo FILE.png]]";
+    "usage: kintsugi-agent [--agent | --remote-shell | --version | --diagnose-security-agents | --diagnose-security-install | --diagnose-browsers [FIXED_VERSION] | --preview-popups [--organisation NAME] [--logo FILE.png]]";
 
 /// Reads the command line (without the program name) strictly: exactly one known flag, or none.
 ///
@@ -200,6 +206,7 @@ fn parse_mode(args: &[String]) -> std::result::Result<Mode, String> {
             "--remote-shell" => Ok(Mode::RemoteShell),
             "--version" => Ok(Mode::Version),
             "--diagnose-security-agents" => Ok(Mode::DiagnoseSecurityAgents),
+            "--diagnose-security-install" => Ok(Mode::DiagnoseSecurityInstall),
             other => Err(format!("unrecognised argument: {other}")),
         },
         _ => Err(format!("expected at most one argument, got {}: {}", args.len(), args.join(" "))),
@@ -220,6 +227,10 @@ fn main() -> Result<()> {
         // fixtures; see "Security agent health" in CLAUDE.md).
         Ok(Mode::DiagnoseSecurityAgents) => {
             println!("{}", security_agents::diagnose());
+            return Ok(());
+        }
+        Ok(Mode::DiagnoseSecurityInstall) => {
+            println!("{}", security_install::diagnose());
             return Ok(());
         }
         // Same rule: no log file, nothing started or closed.
@@ -259,7 +270,7 @@ fn main() -> Result<()> {
         Mode::RemoteShell => run_remote_shell(),
         Mode::Daemon => run_daemon(),
         Mode::PreviewPopups(args) => preview::run(&args),
-        Mode::Version | Mode::DiagnoseSecurityAgents | Mode::DiagnoseBrowsers(_) => unreachable!("answered before anything else ran"),
+        Mode::Version | Mode::DiagnoseSecurityAgents | Mode::DiagnoseSecurityInstall | Mode::DiagnoseBrowsers(_) => unreachable!("answered before anything else ran"),
     }
 }
 
@@ -493,6 +504,8 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
     // to send. Never fails the check-in — see `security_agents::run`.
     if agent_identity.is_some() {
         security_agents::run(&client, config, &serial_number);
+        // Off unless the switch file exists; does something only when Falcon is missing — see `security_install`.
+        security_install::run(&client, config, &serial_number);
     }
 
     // Same gates as the security agent report: the hourly firing or the boot one, never a request, and an identity (the
@@ -1741,6 +1754,7 @@ mod tests {
     fn version_is_its_own_mode() {
         assert_eq!(parse(&["--version"]), Ok(Mode::Version));
         assert_eq!(parse(&["--diagnose-security-agents"]), Ok(Mode::DiagnoseSecurityAgents));
+        assert_eq!(parse(&["--diagnose-security-install"]), Ok(Mode::DiagnoseSecurityInstall));
     }
 
     #[test]

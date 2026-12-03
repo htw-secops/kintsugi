@@ -2402,6 +2402,79 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   for the old address) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
 
+
+## Installing a missing security agent
+
+`SecurityAgentInstallPlanner` (called by the security agent report handler once the report is saved) creates a
+`SecurityAgentInstallJob` when the policy's provider is expected for the host's platform and the host's row says `Missing`.
+The agent then runs `next -> claim -> installer -> report` (`/api/security-agent-install/...`, in nginx's exact-match
+regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `install_security_agent.rs`. Load-bearing:
+
+- **Nothing is on by default.** `SecurityAgentInstallPolicy.InstallsEnabled` is the kill switch and is checked again at
+  `claim`, so a job queued before it was thrown cannot start. There are no rings: `MaxInstallsPerHour` (counted at `claim`
+  by `LastStartedUtc`) is what limits a mistake. A platform with no pinned version gets no installs. Servers, maintenance
+  and `ExcludeTerms` hosts are skipped (`SecurityAgentInstallPlanner.WhyNot`, pure).
+- **Never over an existing install.** Stopped, degraded and unknown give a flagged `PrechecksFailed` record
+  (`sensor_stopped|sensor_degraded|sensor_unknown`) and nothing else. Those records do not block a later job; a flagged
+  failure does, until `clear-flag`.
+- **Installers come only from the provider** (`ISecurityAgentInstallProvider`; Falcon: Sensor Download API). `next` only
+  offers a job once the server holds a copy whose SHA-256 and size matched the API's, saved under
+  `agent-packages/security-installers/<sha>.<kind>` (same volume as agent packages). The background service
+  (`SecurityAgentInstallBackgroundService`, every minute) downloads each installer once; a mismatch deletes the file,
+  marks the installer rejected, logs an **error** (the alert) and the waiting jobs fail as `hash_mismatch`. The agent
+  hashes the file again itself.
+- **The customer ID and provisioning token exist only in the `claim` answer** (`ClaimInstallDto.ToString` hides them).
+  The CCID is fetched from the API each time, never stored. Error text from an agent is scrubbed with the real CCID, the
+  token and a CCID-shaped pattern; if the CCID cannot be fetched to scrub with, the text is dropped.
+- **Retries:** `install_failed|download_failed|installer_timeout` go back to the queue after 1 h, then 4 h; three attempts
+  in all, then `Failed` + flagged. Any other reason is flagged at once. An install claimed and never reported is failed
+  after 60 minutes.
+- **Verified means two things:** the agent's own report says `ok` with a device id (after the install), and
+  `DeviceExistsAsync` (Hosts API) finds that id within 30 minutes; otherwise `verification_timeout`, flagged.
+- **Not confirmed against the live API:** the Sensor Download endpoints, the filter and the field names
+  (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
+  (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
+  `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.
+
+## Tagging a host in Falcon while it is behind on patches
+
+When a host stays `NON_COMPLIANT` (see `WindowsPatchCompliance`) for a set time, Kintsugi adds one tag,
+`FalconGroupingTags/kintsugi-noncompliant`, to its Falcon device, so IT can build a Falcon host group from it and
+attach a stricter prevention policy until the host is patched. **Off by default.** Whether to apply a stricter policy,
+which one, and what it changes for the user is IT's decision; the policy must be tested in Falcon before the tag is used.
+
+- **Where "since when" comes from.** Compliance is computed live and has no history, so `HostFalconTag` (one row per
+  host, `HostId` is not a foreign key on purpose) keeps `NonCompliantSinceUtc` / `CompliantSinceUtc` and the device id it
+  tagged. Only the two clear verdicts move a clock: `DUE`, `STALE` and no verdict change nothing. Only Windows has a
+  verdict today, so only Windows hosts are ever tagged.
+- **The run** (`RunFalconTaggingCommand`, hourly from `FalconTagBackgroundService`, 3 minutes after start) does nothing
+  and calls nothing while `FalconTagPolicy.Enabled` is false (the default, also when no row exists). The policy:
+  threshold 7 days, safety limit 10% (never less than 1 device, so a single test host can be tagged), compliant wait 24 hours.
+- **Adding.** A host non-compliant for the threshold gets the tag on its **current** Falcon device id only (the
+  `HostSecurityAgent` row for `crowdstrike_falcon` with status `Ok`), never an old id from `HostSecurityAgentDeviceId`.
+  A host with no good Falcon row is left alone.
+- **Removing.** The tag comes off once the host has been compliant for the compliant wait (so a device that flips does
+  not flap in and out of the group), when its device id changed (the old id is untagged, the new one tagged), or when
+  the host was deleted or decommissioned. Removing is never held back by the safety limit.
+- **Safety limit.** If more hosts qualify for adding than 10% of the devices Falcon knows (hosts with a good Falcon row),
+  the run tags none of them and records the problem in `FalconTagPolicy.LastProblem`; the service logs it as an error,
+  which is the alert. Because a host's clock starts when Kintsugi first sees it behind, turning the feature on does not
+  tag anything for the first 7 days; if the whole fleet is behind then, the limit stops it.
+- **Failures.** A Falcon error leaves every record as it was and the next run tries again (add and remove are
+  idempotent). Every tag change is a log line (`Falcon tag ... added|removed for host ...`).
+- **Turning it off** stops every Falcon call. Tags already set stay on the devices until IT removes them in Falcon (or
+  the feature is turned on again and the hosts become compliant).
+- **Falcon.** `FalconHostTagger` sends `PATCH /devices/entities/devices/tags/v1` (Falcon's UpdateDeviceTags; a POST is
+  refused, and the tests' fake refuses it too) with `action`, `device_ids` (batches of 500) and the one tag, nothing
+  else. The answer is read per device: `SetTagAsync` returns the ids Falcon reported an error for (named by an error's
+  `id`, or missing from `resources` when errors are present), and the handler marks only the others, so one device Falcon
+  no longer knows does not stop every other change. Errors that name no device fail the whole batch. A row whose old tag
+  could not be removed does not get the new id tagged until the removal works, or the old tag would be forgotten. The API
+  client needs **Hosts: Write** on top of the read scopes. **Hosts Write can also contain or hide hosts**, so prefer a separate
+  API client with only that scope for tagging, and keep the sync's client read-only (today the one Falcon client is used for
+  both). **Not confirmed against a live tenant.** `FalconApi` holds the token and error handling the install provider shares.
+- Admin routes: `GET` and `PUT /api/admin/falcon-tag-policy`. There is no settings screen yet.
+
 ### Applications in known-exploited findings (browsers)
 
 - A finding with a product (`SourceFinding.Product`, from Falcon's `app` facet) keeps the product, the version found and

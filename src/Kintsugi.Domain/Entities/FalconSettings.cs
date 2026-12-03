@@ -122,6 +122,23 @@ public class FalconSettings : BaseEntity
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="uri"/> is one of CrowdStrike's own API hosts: https, the default port, no credentials, and
+    /// <c>api.*.crowdstrike.com</c> or <c>.mil</c>. Checked when the address is saved and again every time the server uses it,
+    /// because a value saved before this rule existed, or written straight into the database, would otherwise still be used.
+    /// </summary>
+    public static bool IsCrowdStrikeApi(Uri uri)
+    {
+        if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return false;
+        }
+
+        var host = uri.IdnHost.ToLowerInvariant();
+        return host.StartsWith("api.", StringComparison.Ordinal)
+            && (host.EndsWith(".crowdstrike.com", StringComparison.Ordinal) || host.EndsWith(".crowdstrike.mil", StringComparison.Ordinal));
+    }
+
     private static string? NormalizeUrl(string? value)
     {
         var url = string.IsNullOrWhiteSpace(value) ? null : value.Trim().TrimEnd('/');
@@ -134,6 +151,13 @@ public class FalconSettings : BaseEntity
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo))
         {
             throw new DomainException("The API base URL must be an absolute https:// URL.");
+        }
+
+        // The agents run an installer this API names, as root or SYSTEM. An address that is not CrowdStrike's would let whoever
+        // runs it choose what the fleet installs, so only CrowdStrike's own API hosts are accepted.
+        if (!IsCrowdStrikeApi(uri))
+        {
+            throw new DomainException("The API base URL must be one of CrowdStrike's API hosts, such as https://api.crowdstrike.com.");
         }
 
         return url;

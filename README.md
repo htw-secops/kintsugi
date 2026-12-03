@@ -399,3 +399,38 @@ Findings are matched to devices by the CrowdStrike device ID the agent reports (
 then serial number, then hostname. A finding on an old device ID is shown as a stale duplicate and not counted. If
 Falcon is unreachable, patching carries on in the normal order. Another scanner can be added by implementing
 `IVulnerabilitySource`.
+
+## Installing a missing security agent (CrowdStrike Falcon first)
+
+When a device is expected to have a security agent and its agent reports it **missing**, Kintsugi can install it:
+the server fetches the installer from CrowdStrike's Sensor Download API, checks its SHA-256, keeps one copy, and the
+device's Kintsugi agent runs it silently, then re-checks. The install only counts once the device's own check says `ok`
+with a device ID **and** CrowdStrike's Hosts API lists that device ID (within 30 minutes). Nothing is installed until an
+administrator turns it on, and there are no rollout rings yet: every eligible device that is missing the sensor is
+installed, at most 20 per hour by default.
+
+To turn it on (someone with Falcon console access and an administrator):
+
+1. In Falcon, give the same API client that the findings sync uses one more **read-only** scope: Sensor Download Read
+   (and Hosts Read, already there). No write scope.
+2. Save the pinned sensor version per platform. Kintsugi never picks "latest" and never upgrades; upgrades stay with
+   Falcon's sensor update policy. `PUT /api/admin/security-agent-install-policy` with `provider`
+   (`crowdstrike_falcon`), `pinnedVersionWindows`, `pinnedVersionMacOs`, `pinnedVersionLinux`, `maxInstallsPerHour`,
+   optionally `provisioningToken` (write-only, never returned) and `excludeTerms` (default `meeting room,boardroom`),
+   and `installsEnabled: true`. **`installsEnabled: false` is the kill switch**: no new job starts at once.
+3. On each device, create the file `security-agent-install-enabled` in the agent's state folder. Until then the agent
+   never installs, whatever the server says. (Do this on a disposable test device first.)
+
+Rules: servers, devices under maintenance and devices whose department, location or hostname contains an excluded word
+are left alone. A sensor that is stopped, degraded or unknown is never installed over: the device page shows
+"Needs IT attention". A failed install is retried at most twice (after 1 h, then 4 h), then stops and is flagged. Nothing
+is ever uninstalled or repaired automatically. `POST /api/admin/security-agent-installs/{id}/clear-flag` says a person
+has looked, so the next report can queue a new job.
+
+The customer ID (CCID) is read from the API for each install, sent only inside the install `claim` answer, passed to
+the installer as an argument and wiped afterwards. It is never stored, logged, or put in a job. Every job (device,
+provider, version, outcome) is kept as the audit record and shown on the device page.
+
+macOS needs the system extension and Full Disk Access approved by an MDM profile first (`mdm_profile_missing`
+otherwise). Linux needs a supported distribution and kernel (`unsupported_distro`, `unsupported_kernel`). Another tool
+is added by implementing `ISecurityAgentInstallProvider`.

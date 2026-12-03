@@ -255,7 +255,7 @@ fn parse_version(text: &str) -> Option<String> {
 }
 
 /// `rfm-state=true.` means reduced functionality mode: the sensor is running but degraded.
-fn parse_rfm(text: &str) -> Option<bool> {
+pub(crate) fn parse_rfm(text: &str) -> Option<bool> {
     match value_of(text, "rfm-state")?.trim_matches(|c| c == '"' || c == '.' || c == ' ').to_lowercase().as_str() {
         "true" => Some(true),
         "false" => Some(false),

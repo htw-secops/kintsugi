@@ -1032,6 +1032,42 @@ exercised them. Providers defined on the server (`GET /api/security-agent-provid
 and may only be a service, registry key, path or process; see the README's "Adding a security agent provider".
 
 
+## Installing a missing security agent (CrowdStrike Falcon, switched off by default)
+
+`install_security_agent.rs` is the platform-neutral core (the same file in all three agents, check with `cmp`):
+wire types, strict parsing, the pre-check rules, `Secret`, `scrub` and the step order. `security_install.rs` is
+what Windows adds: facts, free disk, "in a call", the download folder and running the installer. After each
+hourly report the service runs one pass (`Agent::install_missing_security_agent`):
+
+- **Gate.** Only when this PC's own check says `crowdstrike_falcon` is `missing`, and **only when the file
+  `security-agent-install-enabled` exists in the state directory** (an administrator creates it, per device; nothing
+  installs without it). Stopped, degraded and unknown send no request at all: this never installs over an
+  existing install, repairs or uninstalls.
+- **Order.** `next` (job?) then pre-checks (Windows 10 build 14393 or later, 11, x64 only; free disk of the
+  system drive at least 3 x installer size + 500 MB; no other security provider reporting `ok`, the Defender ids are
+  ignored; nobody in a call or presenting, `restart_watch::user_is_busy`) then `claim` (`wait` means do nothing)
+  then download into a new file in the state directory, SHA-256 checked by the agent against the job's hash, then
+  `<file> /install /quiet /norestart CID=<id> [ProvToken=<token>]`, then `report`, then the hour cache of the
+  security agent check is dropped and that report is sent again. The file is deleted after every run.
+  Busy is not a failure: nothing is sent and it is tried next cycle. Any answer that is not exactly the documented
+  one runs nothing. Limits: installer 600 MB, `error` 1000 characters, installer 30 minutes.
+- **Secrets.** The customer id and token live in `Secret` (prints `[redacted]`, zeroed on drop). They reach the
+  installer as process arguments, which an administrator can see while it runs; the installer's own log is out of
+  our hands. Everything logged and the `error` sent go through `scrub`. The claim answer is not read with
+  `post_with_retry`, which logs bodies.
+- **Restart.** Exit 3010 reports `restart_required` and writes `restart-after-security-install`, which
+  `os_update::reboot_pending` and `restart_state` count until the next boot, so the restart policy takes it from there.
+- **Diagnose.** `kintsugi-agent.exe --diagnose-security-install` prints the facts, each pre-check and what it would
+  do. Offline, read-only.
+
+- **Signature.** After the SHA-256 and before anything runs, `check_installer_signature` asks `Get-AuthenticodeSignature`: status `Valid` and the certificate's common name exactly `CrowdStrike, Inc.`, else `failed` / `signature_invalid` and the file is deleted. The hash only says the file is the server's; this says CrowdStrike made it, so a server whose Falcon address was changed cannot make the fleet run its file. The server also accepts only `api.*.crowdstrike.com` / `.crowdstrike.mil` as the Falcon API address.
+
+**Not verified:** a real sensor installer has never been run (the arguments and exit codes are the vendor's
+documented ones); a real Falcon was not used; the unit tests use a fake platform and a fake network, and the Wine run
+cannot start a Windows installer or read the real registry and session state. The macOS floor and the arm64 rows in
+the shared support table are unchecked. The install runs on the service's loop, so a slow installer holds up the
+queue for up to 30 minutes.
+
 ## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
 
 `browser_updates.rs` is the **platform-neutral core and is the same file in all three agents** (std, serde, serde_json and

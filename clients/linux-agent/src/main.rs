@@ -32,7 +32,9 @@ mod schedule;
 mod screen_capture;
 mod self_removal;
 mod self_service;
+mod install_security_agent;
 mod security_agents;
+mod security_install;
 mod security_probe;
 mod self_update;
 mod status;
@@ -201,6 +203,12 @@ fn main() -> Result<()> {
     if args.iter().any(|arg| arg == "--diagnose-security-agents") {
         // No log file on purpose: nothing here may write to the host being looked at.
         println!("{}", security_agents::diagnose());
+        return Ok(());
+    }
+
+    // What installing a missing security agent would do on this host, offline and read-only.
+    if args.iter().any(|arg| arg == "--diagnose-security-install") {
+        println!("{}", security_install::diagnose());
         return Ok(());
     }
 
@@ -562,6 +570,8 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // only with an identity: the report is authenticated. Best-effort: never fails the check-in.
     if agent_identity.is_some() {
         security_agents::run(&client, config, &serial_number);
+        // Installs a missing Falcon when the server has a job and the switch file exists. See `security_install`.
+        security_install::run(&client, config, &serial_number);
     }
 
     // Chrome and Edge builds with an open known-exploited vulnerability: update the package, and ask for a relaunch when

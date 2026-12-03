@@ -193,4 +193,13 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `clients/windows-agent/src/browser_updates.rs`. The agent drops any other app, a bad version or a malformed CVE, so a
   new browser needs the agent first. The admin UI reads `product`, `installedVersion`, `fixedVersion` and `handling`
   (`os_update`, `browser`, `report_only`) from `HostKevFindingsDto` in `kev_findings_mapper.dart`.
-
+- **The security agent install exchange is mirrored by hand in all three agents.** `NextSecurityAgentInstallCommand`,
+  `ClaimSecurityAgentInstallCommand`, `GetSecurityAgentInstallerQuery`, `ReportSecurityAgentInstallCommand` and their
+  answers (`Kintsugi.Application/SecurityAgentInstall/SecurityAgentInstallCommands.cs`, `/api/security-agent-install/...`)
+  against `install_security_agent.rs`, which is **one file, byte-identical in the three agents** (`cmp` them). The
+  `serialNumber` key is camelCase, every other key snake_case. The reason words (`SecurityAgentInstallJob.AgentReasons`)
+  are a closed list on both sides: the server refuses a word it does not know, so a new reason needs the server first.
+  The admin UI reads `SecurityAgentInstallJobDto` (camelCase) in `security_install_mapper.dart`.
+  `installer.signature` is the server's signature over `SecurityAgentInstallSigning.SignedText` (provider, version, kind,
+  SHA-256), and each agent rebuilds that text in `install_security_agent::signed_text`: byte for byte, or every Linux deb is
+  refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.

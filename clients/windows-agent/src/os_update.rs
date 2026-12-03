@@ -428,8 +428,32 @@ pub(crate) const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish"
 /// of the day, and the dialog states a pending restart as a fact.
 pub fn reboot_pending() -> bool {
     let (servicing, windows_update) = reboot_pending_keys();
-    // Windows setup run with /noreboot sets neither key, so the repair install says so itself.
-    servicing == Some(true) || windows_update == Some(true) || crate::repair_install::awaiting_restart()
+    // Windows setup run with /noreboot sets neither key, so the repair install says so itself; so does an installer that said it needed one.
+    servicing == Some(true) || windows_update == Some(true) || crate::repair_install::awaiting_restart() || restart_after_install_pending()
+}
+
+/// An installer (the security agent install) that ended with "restart needed" does not always write Windows' keys, so
+/// the service leaves a marker, which counts as a pending restart until the host has restarted since it was written.
+pub fn note_restart_needed_by_installer() {
+    let path = crate::config::restart_after_install_marker_path();
+    if let Err(err) = std::fs::write(&path, b"restart needed after an install\n") {
+        crate::logging::warn(&format!("could not write {}: {err}", path.display()));
+    }
+}
+
+/// Whether the marker exists and is newer than the last boot. An older one is a leftover from before the restart,
+/// and is deleted.
+fn restart_after_install_pending() -> bool {
+    let path = crate::config::restart_after_install_marker_path();
+    let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return false };
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime = std::time::Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() });
+    let booted = std::time::SystemTime::now().checked_sub(uptime);
+    if booted.is_some_and(|boot| modified < boot) {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    true
 }
 
 /// `(Component Based Servicing, Windows Update)`: whether each of the two keys [`reboot_pending`] reads exists,
@@ -471,6 +495,9 @@ pub fn restart_state(install_said_so: bool) -> RestartState {
     // A staged repair install sets neither key (see `reboot_pending`); it is the reason only when nothing else is.
     if state.required != Some(true) && crate::repair_install::awaiting_restart() {
         return RestartState { required: Some(true), because: Some("an in-place repair install of Windows is waiting for a restart".to_string()) };
+    }
+    if state.required != Some(true) && restart_after_install_pending() {
+        return RestartState { required: Some(true), because: Some("A security agent install is waiting for a restart".to_string()) };
     }
     state
 }

@@ -23,6 +23,7 @@ use crate::self_update;
 use crate::system_info::{self, InstalledApp};
 use crate::priority_updates;
 use crate::security_agents;
+use crate::security_install;
 use crate::update_download;
 use crate::update_state;
 use crate::upgrade;
@@ -603,6 +604,14 @@ impl Agent {
     pub fn report_security_agents(&self) {
         if self.identity.is_some() {
             security_agents::run(&self.client, &self.config, &self.serial_number);
+        }
+    }
+
+    /// Installs a missing security agent when the server has a job for this PC and the switch file exists, once per
+    /// check-in cycle, right after the report above (it reads that check's result). See `security_install`.
+    pub fn install_missing_security_agent(&self) {
+        if self.identity.is_some() {
+            security_install::run(&self.client, &self.config, &self.serial_number);
         }
     }
 
@@ -1307,6 +1316,10 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     agent.predownload_windows_updates();
                 }
                 agent.report_security_agents();
+                if !shutdown.load(Ordering::SeqCst) {
+                    agent.install_missing_security_agent();
+                }
+
                 agent.update_browsers();
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
                 // After the silent pass, which may have installed the updates that need no restart already.

@@ -47,6 +47,9 @@ public class AgentPackageFileStorage : IAgentPackageStorage
     public Stream OpenRead(string platform, string fileName) =>
         File.OpenRead(Path.Combine(_rootDirectory, RequireBareName(platform, nameof(platform)), RequireBareName(fileName, nameof(fileName))));
 
+    public void Delete(string platform, string fileName) =>
+        File.Delete(Path.Combine(_rootDirectory, RequireBareName(platform, nameof(platform)), RequireBareName(fileName, nameof(fileName))));
+
     /// <summary>
     /// Refuses anything that is not a single path segment: separators, a rooted path, and the two
     /// dot entries. <c>Path.Combine</c> happily joins "../x" (and discards everything before a

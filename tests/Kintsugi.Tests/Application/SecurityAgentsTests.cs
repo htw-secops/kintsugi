@@ -37,7 +37,9 @@ public class SecurityAgentsTests
     }
 
     private Task<int> Report(params SecurityAgentInput[] inputs) =>
-        new ReportSecurityAgentsCommandHandler(_hosts.Object, _repo.Object, new Mock<IUnitOfWork>().Object)
+        new ReportSecurityAgentsCommandHandler(
+            _hosts.Object, _repo.Object, new Mock<IUnitOfWork>().Object,
+            new Kintsugi.Application.SecurityAgentInstall.SecurityAgentInstallPlanner(new Mock<ISecurityAgentInstallRepository>().Object, new Mock<ISecurityAgentExpectations>().Object))
             .Handle(new ReportSecurityAgentsCommand("S1", inputs), CancellationToken.None);
 
     private static SecurityAgentInput Input(string status = "ok", string? reason = null, string? deviceId = Aid, string provider = Falcon) =>

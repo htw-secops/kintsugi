@@ -716,6 +716,13 @@ fn call_in_progress(now: i64) -> bool {
     false
 }
 
+/// Whether somebody is in a call or presenting right now: the same two inputs the restart policy uses for "in a call".
+/// Used to hold back an install of a security agent.
+pub fn user_is_busy() -> bool {
+    let now = now_epoch();
+    call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now
+}
+
 /// The device's own clock, in minutes since local midnight.
 pub(crate) fn local_minute_of_day() -> u32 {
     use windows_sys::Win32::Foundation::SYSTEMTIME;

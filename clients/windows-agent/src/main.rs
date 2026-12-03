@@ -51,7 +51,9 @@ mod repair_install;
 mod running_apps;
 mod schedule;
 mod screen_capture;
+mod install_security_agent;
 mod security_agents;
+mod security_install;
 mod security_probe;
 mod secure_attention;
 mod self_removal;
@@ -146,6 +148,12 @@ fn main() -> Result<()> {
     if args.iter().any(|arg| arg == "--diagnose-security-agents") {
         // No log file on purpose: nothing here may write to the PC being looked at.
         println!("{}", security_agents::diagnose());
+        return Ok(());
+    }
+
+    // What installing a missing security agent would do on this PC, offline and read-only. See `security_install`.
+    if args.iter().any(|arg| arg == "--diagnose-security-install") {
+        println!("{}", security_install::diagnose());
         return Ok(());
     }
 
