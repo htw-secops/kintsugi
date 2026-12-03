@@ -33,6 +33,8 @@ public class OperatingSystemUpdateFailureTests
     // What the Windows agent prints since it reports each update's own code: the batch's "result
     // code 4" alone matches nothing, and the per-update line is what names the cause.
     [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0x80073712: 2026-11 Security Update (KB5132061) (26200.9974)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4", "Windows' update files are damaged")]
+    // The repair ladder's last word wins over the damaged-store codes that are also in the text.
+    [InlineData("Windows", "NEEDS_REPAIR: KB5132061, 0x800F081F still fails after a second install failed, then DISM ran. This host needs an in-place repair install of Windows: install result code 4, 0x800F081F: 2026-11 Cumulative Update (KB5132061)", "Kintsugi will reinstall Windows over itself")]
     [InlineData("Windows", "install result code 4, 0x800F0993: 2026-10 Cumulative Update (KB5127648)", "An earlier base update is missing")]
     [InlineData("Windows", "download result code 4, 0x80070306: 2026-10 Cumulative Update (KB5127648)", "An earlier base update is missing")]
     [InlineData("macOS", "softwareupdate: not authorized to install", "macOS would not authorise the install")]
@@ -78,5 +80,46 @@ public class OperatingSystemUpdateFailureTests
         Assert.Equal("Windows Update", dto.DisplayName);
         Assert.Equal("Not enough disk space", dto.CauseTitle);
         Assert.NotNull(dto.SuggestedFix);
+    }
+
+    // The texts the Windows agent reports, word for word from os_update.rs and repair_install.rs (and two seen in
+    // production on 2 Dec 2026), and whether a person is needed yet.
+    [Theory]
+    [InlineData("tried to repair Windows' component store with DISM, which failed (powershell did not finish in time): the Windows Update install exited with exit code: 1: install result code 4, 0x800F081F: 2026-11 Security Update (KB5132061) (26200.9974)\r\nfailed 1 of 1 update(s)", "Windows' update files are damaged", true)]
+    [InlineData("repaired with DISM, still failed: the Windows Update install exited with exit code: 1: install result code 4, 0x800F0831: 2026-11 Security Update (KB5132061) (26300.9974)", "Windows' update files are damaged", true)]
+    [InlineData("an in-place repair install is staged and waiting for a restart: repaired with DISM, still failed: install result code 4, 0x800F081F: B", "Windows' update files are damaged", true)]
+    [InlineData("an in-place repair install is scheduled and waiting: it starts Windows setup only on mains power: install result code 4, 0x800F081F: B", "Windows' update files are damaged", true)]
+    [InlineData("an in-place repair install is scheduled and waiting: Kintsugi has no Windows ISO for en-US at build 26300 or newer yet (Clients screen, Windows repair media): repaired with DISM, still failed: install result code 4, 0x800F081F: B", "Waiting for a Windows ISO", false)]
+    [InlineData("an in-place repair install is scheduled and waiting: it needs 31 GB free on the system drive and there are 12 GB: install result code 4, 0x800F081F: B", "Not enough disk space", false)]
+    [InlineData("an in-place repair install was tried and did not take (Windows rolled it back); it is not tried again with the same ISO: install result code 4, 0x800F081F: B", "Windows could not repair itself", false)]
+    [InlineData("an in-place repair install failed and is not tried again with the same ISO: setup.exe exited 1: install result code 4, 0x80073712: B", "Windows could not repair itself", false)]
+    [InlineData("install result code 4, 0x800706BE: Windows 11, version 26H2", "Windows Update's service stopped", true)]
+    [InlineData("restarted the Windows Update services, still failed: install result code 4, 0x800706BE: B", "Windows Update's service keeps stopping", false)]
+    [InlineData("download result code 4, 0x80070002: Defender platform update", "A downloaded update was missing or damaged", true)]
+    [InlineData("cleared Windows Update's download cache, still failed: download result code 4, 0x80070002: B", "An update would not download", false)]
+    [InlineData("install result code 4, 0x80070BC9: B", "A restart is needed first", false)]
+    // update_repair.rs's NEEDS_REPAIR is repair_install.rs's cue, so it is still Kintsugi's; once repair_install.rs puts
+    // where it stopped in front of it, that wins.
+    [InlineData("NEEDS_REPAIR: KB5132061, 0x800F081F still fails after a second install failed, then DISM ran. This host needs an in-place repair install of Windows: install result code 4, 0x800F081F: B", "Kintsugi will reinstall Windows over itself", true)]
+    [InlineData("an in-place repair install is scheduled and waiting: Kintsugi has no Windows ISO for en-US at build 26300 or newer yet (Clients screen, Windows repair media): NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Waiting for a Windows ISO", false)]
+    [InlineData("an in-place repair install failed and is not tried again with the same ISO: setup.exe exited 1: NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Windows could not repair itself", false)]
+    [InlineData("install result code 4, 0x80070643: Update for Microsoft Office 2010 (KB2883019) 32-Bit Edition", "The installer reported a fatal error", false)]
+    public void AWindowsFailureIsAPersonsOnlyOnceTheAgentHasNoRepairLeft(string details, string title, bool kintsugiRepairs)
+    {
+        var cause = OperatingSystemUpdateFailure.Explain("Windows", details);
+
+        Assert.Equal(title, cause!.Title);
+        Assert.Equal(kintsugiRepairs, cause.KintsugiRepairs);
+    }
+
+    [Fact]
+    public void ARepairThatHasNotWorkedWithinAWeekGoesBackToAPerson()
+    {
+        const string details = "repaired with DISM, still failed: install result code 4, 0x800F081F: 2026-11 Security Update (KB5132061)";
+        var first = new DateTimeOffset(2026, 12, 2, 0, 0, 0, TimeSpan.Zero);
+
+        Assert.True(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(6)));
+        Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(7)));
+        Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Slack", details, first, first));
     }
 }

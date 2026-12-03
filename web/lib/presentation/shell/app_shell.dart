@@ -239,6 +239,11 @@ class _Sidebar extends StatelessWidget {
                       selected: location == Routes.applicationsManaged,
                     ),
                     _SubNavLink(
+                      label: 'Repair Drafts',
+                      path: Routes.applicationsRepairDrafts,
+                      selected: location == Routes.applicationsRepairDrafts,
+                    ),
+                    _SubNavLink(
                       label: 'Software',
                       path: Routes.applicationsSoftware,
                       selected: location == Routes.applicationsSoftware,

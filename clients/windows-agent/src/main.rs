@@ -64,6 +64,7 @@ mod tray_menu;
 mod tray_popup;
 mod update_diagnostics;
 mod update_download;
+mod update_repair;
 mod update_state;
 mod upgrade;
 mod win32;

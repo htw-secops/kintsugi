@@ -38,7 +38,21 @@ public static class OperatingSystemUpdateFailure
     public static bool IsOperatingSystem(string applicationName) => DisplayName(applicationName) is not null;
 
     /// <summary>A short cause, a sentence saying why it happens, and what to do.</summary>
-    public sealed record Cause(string Title, string Explanation, string SuggestedFix);
+    /// <param name="KintsugiRepairs">The agent has a repair of its own still to try, so nothing is asked of a person yet.
+    /// Failed Updates keeps such a row out of its outstanding queue for <see cref="RepairGrace"/> (Shane, 2 Dec 2026: a
+    /// failure is listed only when there is nothing else to try).</param>
+    public sealed record Cause(string Title, string Explanation, string SuggestedFix, bool KintsugiRepairs = false);
+
+    /// <summary>
+    /// How long a failure the agent is still repairing stays out of the outstanding queue, counted from its first failure.
+    /// Long enough for the Windows ladder's slowest path (DISM, a second boot, gigabytes of ISO, an hour of setup and the
+    /// restart prompt), short enough that a repair which stalled, such as a PC that is never restarted, still reaches a person.
+    /// </summary>
+    public static readonly TimeSpan RepairGrace = TimeSpan.FromDays(7);
+
+    /// <summary>Whether the agent is still repairing this failure by itself, so it is not yet a person's to look at.</summary>
+    public static bool IsKintsugiRepairing(string applicationName, string details, DateTimeOffset firstFailedUtc, DateTimeOffset lastFailedUtc) =>
+        Explain(applicationName, details)?.KintsugiRepairs == true && lastFailedUtc - firstFailedUtc < RepairGrace;
 
     /// <summary>
     /// The cause of this failure, or null when <paramref name="applicationName"/> is an ordinary
@@ -80,11 +94,14 @@ public static class OperatingSystemUpdateFailure
     private static readonly Rule[] Rules =
     [
         // Windows
-        new(Windows, ["0x80070070", "not enough space", "not enough storage"],
+        // "GB free on the system drive" is repair_install.rs waiting for room to download its ISO and run setup.
+        new(Windows, ["0x80070070", "not enough space", "not enough storage", "gb free on the system drive"],
             new Cause("Not enough disk space",
                 "Windows needs free space on the system drive to download and install the update, and there was not enough.",
                 "Free up space on C: (temporary files, the Windows Update download cache), then patch again.")),
-        new(Windows, ["exit code: 3010", "0x80240fff", "restart is required", "restart required", "reboot required"],
+        // 0x80070bc9 is ERROR_FAIL_REBOOT_REQUIRED, which a restart clears and DISM does not (os_update.rs leaves it out of
+        // DAMAGED_STORE_CODES for that reason).
+        new(Windows, ["exit code: 3010", "0x80240fff", "0x80070bc9", "restart is required", "restart required", "reboot required"],
             new Cause("A restart is needed first",
                 "An earlier update is waiting for the host to restart before anything else can install.",
                 "Restart the host, then patch again. A forced restart with its 5-minute warning clears it.")),
@@ -100,10 +117,66 @@ public static class OperatingSystemUpdateFailure
             new Cause("An earlier base update is missing",
                 "Each monthly update is built on an earlier base update, and that base is missing or only half installed on this host.",
                 "Install the update's full package from the Microsoft Update Catalog, then restart. If next month's update fails the same way, reset Windows on the host.")),
-        new(Windows, ["0x80073712", "0x800f0831", "0x800f081f", "0x80070bc9"],
+        // The Windows agent repairs a damaged update store by itself: DISM (os_update.rs), then, once the same failure has
+        // survived a restart, an in-place repair install from Kintsugi's ISO (repair_install.rs). Each step puts where it
+        // stands at the start of the failure text. These two rows are where it stops and a person is needed; they go before
+        // the NEEDS_REPAIR and damaged-store rows, since the same text still holds that marker and those codes.
+        new(Windows, ["has no windows iso for"],
+            new Cause("Waiting for a Windows ISO",
+                "Windows' update store is damaged and DISM did not fix it, so Kintsugi wants to reinstall Windows over itself, "
+                + "keeping apps and files. It has no Windows ISO for this PC's build and language, or only one it already tried here.",
+                "Add Microsoft's ISO for the build and language named in the output below on the Clients screen, under Windows repair "
+                + "media. Kintsugi then repairs this PC, and every other one waiting for the same ISO, by itself. If that ISO is "
+                + "already there, the reinstall did not take on this PC: reset or reimage it.")),
+        new(Windows, ["in-place repair install failed and is not tried again", "in-place repair install was tried and did not take"],
+            new Cause("Windows could not repair itself",
+                "Windows' update store is damaged. Kintsugi ran DISM and then reinstalled Windows over itself from Microsoft's ISO, "
+                + "and neither fixed it.",
+                "Reset or reimage the PC: Kintsugi has nothing left to try. A newer Windows ISO on the Clients screen gets it one more repair install.")),
+        // The Windows agent's repair ladder (update_repair.rs) ends with this marker once a second install, DISM and the
+        // update's standalone package have all failed. It names the KB and the code and goes before the damaged-store rows: the same
+        // text also holds those codes, which would otherwise say to run the repair that was just run. The disk-space,
+        // restart and unreachable rules still come first, so a NEEDS_REPAIR text that also names one of those shows that cause.
+        // KintsugiRepairs: repair_install.rs takes a NEEDS_REPAIR failure as its cue to reinstall Windows over itself.
+        new(Windows, ["NEEDS_REPAIR"],
+            new Cause("Kintsugi will reinstall Windows over itself",
+                "Windows' update store is damaged beyond what the agent can fix. It tried a second install, DISM /RestoreHealth and "
+                + "the update's standalone package from the Microsoft Update Catalog, and the update still would not install.",
+                "Nothing to do by hand. If the update still fails after the next restart, Kintsugi reinstalls Windows over itself from its own copy of "
+                + "Microsoft's ISO, keeping files and apps, and asks for a restart. That needs an ISO for this Windows build and language on the "
+                + "Clients screen. The KB and error code are at the start of the output below.",
+                KintsugiRepairs: true)),
+        // 0x800f0922 (CBS_E_INSTALLERS_FAILED) is in the agent's DAMAGED_STORE_CODES too, so it gets the same repairs.
+        // 0x80070bc9 is not: it is in the restart row above.
+        new(Windows, ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"],
             new Cause("Windows' update files are damaged",
                 "Part of Windows' own update store is corrupt or missing, so the update cannot be applied.",
-                "Run the Windows repair (DISM and SFC) on the host, or reset the Windows Update components, then patch again.")),
+                "Nothing, while Kintsugi repairs it. It runs DISM, and if the update still fails after a restart it reinstalls Windows "
+                + "over itself from Microsoft's ISO, keeping apps and files, and asks for a restart. It is listed as outstanding only "
+                + "if that has not worked within a week: then restart the PC, since the reinstall waits for a second boot, and read "
+                + "the output below for where it stopped.",
+                KintsugiRepairs: true)),
+        // The agent's other two repairs run inside the same install, so a failure that went through one already says so
+        // ("…, still failed"). Without that the repair is still to come: the silent pass never repairs (the prompted install
+        // does), and an agent too old to repair gets one from its self-update.
+        new(Windows, ["restarted the windows update services, still failed"],
+            new Cause("Windows Update's service keeps stopping",
+                "The Windows Update service stopped part-way through the install. Kintsugi restarted it and installed again, and it stopped again.",
+                "Restart the PC. If it keeps happening, check endpoint protection or a policy for something stopping the Windows Update service.")),
+        new(Windows, ["0x800706be", "0x800706ba"],
+            new Cause("Windows Update's service stopped",
+                "The Windows Update service stopped part-way through the install.",
+                "Nothing, while Kintsugi repairs it: it restarts the Windows Update services and installs again.",
+                KintsugiRepairs: true)),
+        new(Windows, ["cleared windows update's download cache, still failed"],
+            new Cause("An update would not download",
+                "A downloaded update was missing or unusable. Kintsugi emptied Windows Update's download cache and tried again, and it failed again.",
+                "Check the PC's internet access and anything filtering downloads from Microsoft, then patch again.")),
+        new(Windows, ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"],
+            new Cause("A downloaded update was missing or damaged",
+                "Windows Update's copy of an update it downloaded is missing or unusable.",
+                "Nothing, while Kintsugi repairs it: it empties Windows Update's download cache and downloads the update again.",
+                KintsugiRepairs: true)),
         // Seen on a real host: a Microsoft Store app's update (myHP) failing with this code on and off
         // for days, then installing by itself on a later try.
         new(Windows, ["0x80073d02"],
