@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Applications > Repair Drafts lists every repair Kintsugi has drafted and nobody has signed, once per script rather than once per host, with the output that prompted it and the usual diff and Sign."
+    }
+  ]
+}

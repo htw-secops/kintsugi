@@ -194,6 +194,25 @@ pub fn note_failure(failure: &str) -> Option<String> {
     state.note
 }
 
+/// Asked for by an unstable-device investigation's repair ladder (`hardware_check`'s `repair-install`, the server's
+/// `DeviceRepairLadder` step 3): a repair install is wanted now, rather than after broken servicing in two boots.
+/// Everything after is as for any other: `tick` after the check-in finds media, waits for mains power, stages it, and
+/// the restart prompts finish it. Refused, with the reason, while one is already under way.
+pub fn request() -> std::result::Result<(), &'static str> {
+    let mut state = State::load();
+    match state.stage {
+        Stage::Idle => {
+            state.stage = Stage::Wanted;
+            state.note = Some("an unstable-device investigation asked for an in-place repair install".into());
+            state.save();
+            Ok(())
+        }
+        Stage::Wanted => Err("An in-place repair install is already scheduled."),
+        Stage::Running { .. } => Err("An in-place repair install is already running."),
+        Stage::Staged { .. } => Err("An in-place repair install is already waiting for a restart."),
+    }
+}
+
 /// Called by `os_update::install` after a successful install: the servicing is evidently not broken.
 pub fn note_success() {
     let mut state = State::load();
@@ -254,6 +273,11 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
             remove_media();
         }
         Stage::Wanted => {
+            // Not while an update install (the repair ladder's too) runs: two installs of Windows must not overlap.
+            // The stage stays Wanted, so the next tick tries again.
+            if !may_start(update_install_busy()) {
+                return;
+            }
             let Some(identity) = identity.cloned() else {
                 return;
             };
@@ -268,6 +292,16 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
             });
         }
     }
+}
+
+/// An update install is running (the ladder included), or a `wusa` an earlier timeout left behind still works.
+fn update_install_busy() -> bool {
+    crate::os_update::install_running() || crate::update_repair::package_install_running()
+}
+
+/// Whether a wanted repair install may start now.
+fn may_start(update_install_running: bool) -> bool {
+    !update_install_running
 }
 
 /// What one go at the repair install came to.
@@ -360,6 +394,11 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome>
 
     if !on_mains_power() {
         return Ok(Outcome::Waiting("it starts Windows setup only on mains power".into()));
+    }
+    // The ISO download above can take hours, and `tick` looked at the update install only before it. An install that began
+    // meanwhile (Wanted does not block them) must finish first: two installs of Windows must not overlap.
+    if update_install_busy() {
+        return Ok(Outcome::Waiting("a Windows update install is running; setup starts after it".into()));
     }
 
     let started = now_epoch();
@@ -566,6 +605,25 @@ mod tests {
     use super::*;
 
     /// Pinned on both ends: WindowsRepairMediaMirrorTests.TheSignedTextIsFixed holds the same text.
+    #[test]
+    fn a_repair_install_does_not_start_while_an_update_install_runs() {
+        assert!(!may_start(true));
+        assert!(may_start(false));
+    }
+
+    #[test]
+    fn the_install_running_mark_is_set_until_the_install_ends_and_cleared_even_by_a_panic() {
+        let _guard = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!crate::os_update::install_running());
+        let result = std::panic::catch_unwind(|| {
+            let _mark = crate::os_update::InstallRunning::start();
+            assert!(crate::os_update::install_running());
+            panic!("the install failed");
+        });
+        assert!(result.is_err());
+        assert!(!crate::os_update::install_running());
+    }
+
     #[test]
     fn the_signed_text_is_the_servers() {
         assert_eq!(canonical_text(&"a".repeat(64), 26300, "en-GB"), format!("kintsugi-windows-media-v1\n{}\n26300\nen-GB", "a".repeat(64)));

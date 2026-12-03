@@ -96,7 +96,9 @@ class FailedUpdateFilters extends Equatable {
   final String search;
   final String hostName;
 
-  /// One of `outstanding`, `falsePositive`, `settled`, `all`.
+  /// One of `outstanding`, `repairing`, `falsePositive`, `settled`, `all`. `outstanding` leaves out
+  /// what the agent is still repairing by itself: a row is a person's only once nothing else is left
+  /// to try (Shane, 2 Dec 2026), and `repairing` lists those.
   final String resolutionKey;
 
   /// One of `all`, `os` (a failed operating system update), `apps` (everything else). Lets somebody
@@ -132,7 +134,8 @@ class FailedUpdateFilters extends Equatable {
   }
 
   bool _matchesResolution(PatchFailure failure) => switch (resolutionKey) {
-        'outstanding' => failure.isOutstanding,
+        'outstanding' => failure.needsAPerson,
+        'repairing' => failure.isOutstanding && failure.kintsugiRepairing,
         'falsePositive' => failure.isFalsePositive,
         'settled' => !failure.isOutstanding,
         _ => true,
@@ -185,7 +188,10 @@ class FailedUpdatesState extends Equatable {
     return names;
   }
 
-  int get outstandingCount => failures.where((f) => f.isOutstanding).length;
+  int get outstandingCount => failures.where((f) => f.needsAPerson).length;
+
+  /// Outstanding rows the agent is still repairing by itself, which the default view leaves out.
+  int get repairingCount => failures.where((f) => f.isOutstanding && f.kintsugiRepairing).length;
 
   FailedUpdatesState copyWith({
     bool? loading,
@@ -375,6 +381,7 @@ const failedUpdateKindOptions = <String, String>{
 
 const failedUpdateResolutionOptions = <String, String>{
   'outstanding': 'Outstanding',
+  'repairing': 'Kintsugi is repairing',
   'falsePositive': 'False positive: auto-resolved',
   'settled': 'Settled',
   'all': 'All',

@@ -5,6 +5,7 @@ import '../../domain/entities/enums.dart';
 import '../../presentation/applications/applications_screen.dart';
 import '../../presentation/applications/failed_updates_screen.dart';
 import '../../presentation/applications/managed_elsewhere_screen.dart';
+import '../../presentation/applications/repair_drafts_screen.dart';
 import '../../presentation/applications/software_screen.dart';
 import '../../presentation/clients/clients_screen.dart';
 import '../../domain/entities/vulnerability.dart';
@@ -130,6 +131,9 @@ abstract final class Routes {
   static String applicationsFailedOn(String hostname) =>
       Uri(path: applicationsFailed, queryParameters: {'host': hostname}).toString();
   static const applicationsManaged = '/applications/managed';
+
+  /// Every repair drafted for a failing script and not yet signed, one per script.
+  static const applicationsRepairDrafts = '/applications/repair-drafts';
 
   /// Software titles: what to install, offer or remove, and on which hosts.
   static const applicationsSoftware = '/applications/software';
@@ -380,6 +384,10 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.applicationsManaged,
             builder: (_, _) => const ManagedElsewhereScreen(),
+          ),
+          GoRoute(
+            path: Routes.applicationsRepairDrafts,
+            builder: (_, _) => const RepairDraftsScreen(),
           ),
           GoRoute(
             path: Routes.applicationsSoftware,

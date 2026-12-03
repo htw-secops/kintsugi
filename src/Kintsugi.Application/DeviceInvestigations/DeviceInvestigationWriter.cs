@@ -161,19 +161,31 @@ public static class DeviceInvestigationWriter
                 ("memory-test", "done") => "Scheduled Windows Memory Diagnostic for the next restart, and told the person.",
                 ("memory-test", "skipped") => $"Did not schedule a memory test{detail}.",
                 ("memory-test", _) => $"Could not schedule the memory test{detail}.",
+                ("device-updates", "deferred") => $"Held the device updates back for now{detail}; Kintsugi asks again if it keeps crashing.",
+                ("system-repair", "deferred") => $"Held the system repair back for now{detail}; Kintsugi asks again if it keeps crashing.",
+                (_, "deferred") => $"Held {action.Action} back for now{detail}; Kintsugi asks again if it keeps crashing.",
                 ("device-updates", "done") => $"Installed the device updates Windows Update offered{detail}; they take effect at the next restart.",
                 ("device-updates", "skipped") => $"Installed no device updates{detail}.",
                 ("device-updates", _) => $"Could not install the device updates{detail}.",
+                ("system-repair", "done") => $"Repaired Windows' system files and scanned the disk{detail}.",
+                ("system-repair", "skipped") => $"Did not run the system repair{detail}.",
+                ("system-repair", _) => $"The system repair did not finish{detail}.",
+                ("repair-install", "done") => $"Scheduled an in-place repair install of Windows{detail}.",
+                ("repair-install", "skipped") => $"Did not schedule a repair install of Windows{detail}.",
+                ("repair-install", _) => $"Could not schedule a repair install of Windows{detail}.",
                 _ => $"{action.Action}: {action.Outcome}{detail}.",
             });
         }
 
-        // Asked for and not answered: an agent older than the fixes, or one that could not get to them.
+        // Asked for and not answered: an agent older than the fix, or one that could not get to it.
         foreach (var asked in hardware.Asked.Where(a => !(facts.Actions ?? []).Any(d => d.Action == a)))
         {
-            lines.Add(asked == LogCollection.MemoryTestAction
-                ? "A memory test was asked for, but the agent did not report doing it (it may be older than 0.41.0)."
-                : "Device updates were asked for, but the agent did not report installing them (it may be older than 0.41.0).");
+            lines.Add(asked switch
+            {
+                LogCollection.MemoryTestAction => "A memory test was asked for, but the agent did not report doing it (it may be older than 0.41.0).",
+                LogCollection.DeviceUpdatesAction => "Device updates were asked for, but the agent did not report installing them (it may be older than 0.41.0).",
+                _ => $"The {asked} step was asked for, but the agent did not report doing it (it may be older than 0.64.0).",
+            });
         }
 
         return lines;
@@ -280,15 +292,26 @@ public static class DeviceInvestigationWriter
     /// swapped for look-alikes, so nothing can add markup or a mention (<c>&lt;!channel&gt;</c>) in Slack or Google
     /// Chat. Those two also turn a bare address into a link, so every address in the cause and the report, which the
     /// AI or a log line may have written, is defanged (<see cref="Defang"/>). The host name is the agent's own report
-    /// and is left as it is.</summary>
-    public static string ChatText(string hostname, DeviceInvestigation investigation, string? reportLink)
+    /// and is left as it is. Only an escalated investigation is sent (<see cref="DeviceInvestigation.AlertDue"/>), so the
+    /// message opens with why a person is needed and ends with the warranty, which decides between a claim and a purchase.</summary>
+    public static string ChatText(string hostname, DeviceInvestigation investigation, string? reportLink, string? warranty = null)
     {
         var text = new StringBuilder();
-        text.AppendLine($"*Unstable device: {Plain(hostname)}*. Kintsugi investigated it.");
+        text.AppendLine($"*Needs repair or replacement: {Plain(hostname)}*. Kintsugi could not fix it by itself.");
+        if (investigation.EscalatedBecause is { } because)
+        {
+            text.AppendLine($"*Why:* {Defang(Plain(because))}");
+        }
+
         text.AppendLine($"*Likely cause:* {Defang(Plain(investigation.LikelyCause))}");
         text.AppendLine();
         text.AppendLine(Defang(Plain(investigation.Report)));
         text.AppendLine();
+        if (warranty is not null)
+        {
+            text.AppendLine($"*Warranty:* {Plain(warranty)}");
+        }
+
         if (reportLink is not null)
         {
             text.AppendLine($"<{reportLink}|Open the device report>");
@@ -299,6 +322,14 @@ public static class DeviceInvestigationWriter
             : "_From Kintsugi's fixed rules; the AI was not used._");
         return text.ToString();
     }
+
+    /// <summary>The device's warranty in one line, from the manufacturers' dates on the host (see "Warranty end dates").</summary>
+    public static string Warranty(DateTimeOffset? endsUtc, string? source, DateTimeOffset now) => endsUtc switch
+    {
+        null => "not known.",
+        { } ends when ends > now => $"under warranty until {ends:d MMM yyyy}{(source is null ? "" : $" ({source})")}: claim it.",
+        { } ends => $"ended {ends:d MMM yyyy}{(source is null ? "" : $" ({source})")}.",
+    };
 
     private static void AppendDone(StringBuilder text, IReadOnlyList<string>? done)
     {

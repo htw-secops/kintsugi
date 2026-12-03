@@ -14,9 +14,12 @@ public interface IDeviceInvestigationRepository
     /// <summary>The newest investigation of one device, tracked, or null.</summary>
     Task<DeviceInvestigation?> GetLatestForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
+    /// <summary>One device's investigations opened since <paramref name="sinceUtc"/>, untracked, for the repair ladder's history.</summary>
+    Task<IReadOnlyList<DeviceInvestigation>> GetForHostSinceAsync(Guid hostId, DateTimeOffset sinceUtc, CancellationToken cancellationToken);
+
     /// <summary>Investigations with something left to do, tracked: every one without a report (whatever its age, so one
-    /// left waiting while the feature was off is still written up), and those opened since <paramref name="alertSinceUtc"/>
-    /// whose alert is due.</summary>
+    /// left waiting while the feature was off is still written up), and the escalated ones opened since
+    /// <paramref name="alertSinceUtc"/> whose alert is due.</summary>
     Task<IReadOnlyList<DeviceInvestigation>> GetUnfinishedAsync(DateTimeOffset alertSinceUtc, CancellationToken cancellationToken);
 }
 
