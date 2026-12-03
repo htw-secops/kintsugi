@@ -194,6 +194,25 @@ pub fn note_failure(failure: &str) -> Option<String> {
     state.note
 }
 
+/// Asked for by an unstable-device investigation's repair ladder (`hardware_check`'s `repair-install`, the server's
+/// `DeviceRepairLadder` step 3): a repair install is wanted now, rather than after broken servicing in two boots.
+/// Everything after is as for any other: `tick` after the check-in finds media, waits for mains power, stages it, and
+/// the restart prompts finish it. Refused, with the reason, while one is already under way.
+pub fn request() -> std::result::Result<(), &'static str> {
+    let mut state = State::load();
+    match state.stage {
+        Stage::Idle => {
+            state.stage = Stage::Wanted;
+            state.note = Some("an unstable-device investigation asked for an in-place repair install".into());
+            state.save();
+            Ok(())
+        }
+        Stage::Wanted => Err("An in-place repair install is already scheduled."),
+        Stage::Running { .. } => Err("An in-place repair install is already running."),
+        Stage::Staged { .. } => Err("An in-place repair install is already waiting for a restart."),
+    }
+}
+
 /// Called by `os_update::install` after a successful install: the servicing is evidently not broken.
 pub fn note_success() {
     let mut state = State::load();

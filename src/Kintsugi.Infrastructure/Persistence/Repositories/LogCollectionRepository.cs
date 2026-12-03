@@ -37,7 +37,7 @@ public class LogCollectionRepository : ILogCollectionRepository
             .OrderByDescending(c => c.RequestedUtc)
             .Select(c => new LogCollectionSummary(
                 c.Id, c.HostId, c.Status, c.RequestedUtc, c.RequestedBy, c.PeriodDays, c.Detail, c.ExpiresUtc, c.ClaimedUtc, c.CompletedUtc,
-                c.FailureReason, c.EntryCount, c.SizeBytes, c.TruncatedBeforeUtc))
+                c.FailureReason, c.EntryCount, c.SizeBytes, c.TruncatedBeforeUtc, c.Actions))
             .FirstOrDefaultAsync(cancellationToken);
 
     public Task<LogCollection?> GetLatestCompletedForHostAsync(Guid hostId, CancellationToken cancellationToken) =>

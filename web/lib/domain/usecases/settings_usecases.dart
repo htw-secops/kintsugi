@@ -352,6 +352,8 @@ class UpdateDeviceInvestigationSettings {
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -360,6 +362,8 @@ class UpdateDeviceInvestigationSettings {
         clearSlackWebhook: clearSlackWebhook,
         scheduleMemoryTest: scheduleMemoryTest,
         installDeviceUpdates: installDeviceUpdates,
+        repairSystemFiles: repairSystemFiles,
+        reinstallWindows: reinstallWindows,
       );
 }
 
