@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "An update that has failed five times on a device is now tried once a day instead of every cycle. Patch now still tries it at once, and so does a newer version or a signed repair."}]}

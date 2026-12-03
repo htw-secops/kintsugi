@@ -63,6 +63,10 @@ pub struct PatchingPolicy {
     /// The logo as the server sent it: base64 PNG. Decoded only when a window is drawn.
     #[serde(default)]
     pub organisation_logo_png: Option<String>,
+    /// The newest Windows feature release Kintsugi may upgrade this PC to (`"26H2"`), or `None` for no feature upgrades —
+    /// see `feature_update`. Set at Settings > Patching Policy. `default` for the same reason as the two above.
+    #[serde(default)]
+    pub windows_target_release: Option<String>,
     /// When this copy was fetched (or last successfully refreshed) — not part of the API
     /// response; stamped locally so a stale cache can be told apart from a fresh fetch.
     fetched_epoch: u64,
@@ -96,6 +100,8 @@ struct RawPolicy {
     organisation_name: Option<String>,
     #[serde(default)]
     organisation_logo_png: Option<String>,
+    #[serde(default)]
+    windows_target_release: Option<String>,
 }
 
 fn now_epoch() -> u64 {
@@ -122,6 +128,7 @@ fn fetch(client: &reqwest::blocking::Client, config: &Config, cache_path: &Path)
         max_delay_count: raw.max_delay_count,
         organisation_name: raw.organisation_name,
         organisation_logo_png: raw.organisation_logo_png,
+        windows_target_release: raw.windows_target_release,
         fetched_epoch: now_epoch(),
     };
 
@@ -187,6 +194,7 @@ mod tests {
             max_delay_count: 3,
             organisation_name: None,
             organisation_logo_png: None,
+            windows_target_release: None,
             fetched_epoch: now_epoch().saturating_sub(seconds_ago),
         }
     }
@@ -284,6 +292,7 @@ impl PatchingPolicy {
             max_delay_count,
             organisation_name: None,
             organisation_logo_png: None,
+            windows_target_release: None,
             fetched_epoch: now_epoch(),
         }
     }

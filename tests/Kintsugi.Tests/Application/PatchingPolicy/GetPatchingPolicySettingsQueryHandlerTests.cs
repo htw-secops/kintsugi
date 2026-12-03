@@ -57,6 +57,20 @@ public class GetPatchingPolicySettingsQueryHandlerTests
     }
 
     [Fact]
+    public async Task Handle_SerialisesTheWindowsTargetReleaseAsTheWindowsAgentReadsIt()
+    {
+        var settings = PatchingPolicySettings.Create(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3);
+        settings.SetWindowsTargetRelease("26H2");
+        _repository.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(settings);
+
+        var result = await CreateHandler().Handle(new GetPatchingPolicySettingsQuery(), CancellationToken.None);
+        using var json = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+
+        Assert.Equal("26H2", json.RootElement.GetProperty("windowsTargetRelease").GetString());
+    }
+
+    [Fact]
     public async Task Handle_SerialisesAbsentBrandingAsNull()
     {
         _repository.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync((PatchingPolicySettings?)null);

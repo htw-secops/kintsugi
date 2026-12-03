@@ -16,6 +16,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   base64) are mirrored in `web/lib/data/repositories/appearance_repository_impl.dart` and
   `web/lib/domain/entities/appearance.dart`; the allowed values and the 1 MB / file-type rules are in
   `AppearanceSettings` on the server and `AppearanceSettings.wallpaperProblem` in the client.
+- **`HostRestartPolicyDto.rollout`** (`off`, `prompts`, `enforce`) is mirrored by the Windows agent's
+  `restart_config::ServerRestartPolicy.rollout` and read by `Rollout::parse`, where anything else is Off. The admin UI
+  reads the settings' `rollout` by name (`RestartRollout.wireName`). Only Windows hosts are sent a restart policy.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
 - **`RegisterHostRequest` is the exception to "all three", deliberately, and the asymmetry is the
@@ -123,6 +126,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   by the server and silently left off every popup. The same goes for the 1024-pixel width and
   height cap: `PatchingPolicySettings.MaxOrganisationLogoPixels`, `branding::MAX_LOGO_PIXELS_ACROSS`,
   and `maxOrganisationLogoPixels` in the admin UI's `settings.dart`.
+- **`PatchingPolicySettingsDto.windowsTargetRelease` is read by the Windows agent alone** (`policy.rs`'s `RawPolicy`
+  and `PatchingPolicy`, `#[serde(default)]` in both for the cache's sake, then `feature_update::parse_release`). It is a
+  string on both ends; the agent reads anything that is not `YYH1`/`YYH2` as no target, so a shape the server later allows
+  turns upgrades off on an older agent rather than on. The admin UI mirrors it in `settings_mapper.dart`.
 - **`UpgradeStatusDto`'s software-title fields** (`action`, `selfService`, `actionSignature`,
   `secrets[{name, value, signature}]`, all at the end and defaulted) are mirrored in each agent's
   `UpgradeStatus` (`upgrade.rs`) as `#[serde(default)]`, with `package_manager` added on Windows and

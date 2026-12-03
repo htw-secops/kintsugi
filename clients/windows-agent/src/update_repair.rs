@@ -490,7 +490,7 @@ try {
 
 /// The same free space, battery and metered rules the pre-download uses, because the repair downloads from Windows Update
 /// and Microsoft too, as SYSTEM, with nobody asked.
-fn repair_blocked() -> Option<String> {
+pub(crate) fn repair_blocked() -> Option<String> {
     use crate::update_download as download;
     let reason = download::blocked_reason(download::free_bytes_on_system_drive(), download::battery()).or_else(|| {
         let script = format!("{}{METERED_SCRIPT}", os_update::UTF8_OUTPUT);

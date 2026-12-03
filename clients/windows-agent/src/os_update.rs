@@ -22,6 +22,9 @@ pub struct OsUpdateStatus {
     /// Reported as scan facts by `update_state`; `None` when the output carried no such line.
     pub result_code: Option<i32>,
     pub updates_found: Option<u32>,
+    /// `(UpdateID, Title)` of each feature upgrade Windows Update offers this PC ("Windows 11, version 26H2"). Not counted
+    /// in `available`: only `feature_update` installs one, and only up to the release an administrator named.
+    pub upgrades: Vec<(String, String)>,
 }
 
 impl OsUpdateStatus {
@@ -61,14 +64,16 @@ $searcher = $session.CreateUpdateSearcher()
 # Type='Software' excludes driver updates, which are not what a patching policy is about and which
 # an unattended install has no business replacing.
 $result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
-# A feature upgrade ("Windows 11, version 26H2") is not installed by this agent (see the install script), so it is not
-# an update that is available: left in, a PC with only an upgrade pending would read as behind, with nothing to install.
+# A feature upgrade ("Windows 11, version 26H2") is not installed by the ordinary install (see the install script), so it
+# is not an update that is available: left in, a PC with only an upgrade pending would read as behind, with nothing to
+# install. It is listed as UPGRADE= instead, for feature_update, which installs one on its own up to a target release.
 # Matched on the category id, not its name, which is localised.
 $updates = @()
 foreach ($update in $result.Updates) {
     $isUpgrade = $false
     foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
     if (-not $isUpgrade) { $updates += $update }
+    else { Write-Output ("UPGRADE=" + $update.Identity.UpdateID + " " + $update.Title) }
 }
 Write-Output ("COUNT=" + $updates.Count)
 Write-Output ("RESULT=" + [int]$result.ResultCode)
@@ -130,13 +135,16 @@ function Test-SecurityCategory($update) {
 $ordered = @($result.Updates | Sort-Object { -not (Test-PriorityKb $_) }, { -not (Test-SecurityCategory $_) })
 foreach ($update in $ordered) {
     if ($null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID) { continue }
+    if ($null -ne $upgradeId -and $update.Identity.UpdateID -ne $upgradeId) { continue }
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
     # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
-    # update never meets; in one batch it took the security update down with it. Left for a separate
-    # job (not built yet). Matched on the category id, not its name, which is localised.
+    # update never meets; in one batch it took the security update down with it. So it is only ever
+    # installed alone, by feature_update, which names it as $upgradeId; every other install skips it.
+    # Matched on the category id, not its name, which is localised.
     $isUpgrade = $false
     foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
-    if ($isUpgrade) { Write-Output ("skipped feature upgrade: " + $update.Title); continue }
+    if ($isUpgrade -and $null -eq $upgradeId) { Write-Output ("skipped feature upgrade: " + $update.Title); continue }
+    if ($null -ne $upgradeId -and -not $isUpgrade) { continue }
     if (-not $update.EulaAccepted) { $update.AcceptEula() }
     $null = $toInstall.Add($update)
 }
@@ -196,15 +204,28 @@ fn install_script_for(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>) ->
     install_script_with_priority(only_ids, driver_ids, &crate::priority_updates::current())
 }
 
+/// [`INSTALL_SCRIPT`] limited to the one feature upgrade `id` names, which must still be offered and still be in the
+/// Upgrades category. Same quoting rule as [`install_script`]: `id` has been held to a GUID's characters.
+fn feature_upgrade_script(id: &str) -> String {
+    script_with(None, None, Some(id), &[])
+}
+
 /// `priority_kbs` only orders the batch (see [`INSTALL_SCRIPT`]); each entry is re-validated by
 /// `priority_updates::powershell_list` before it is quoted.
 fn install_script_with_priority(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>, priority_kbs: &[String]) -> String {
+    script_with(only_ids, driver_ids, None, priority_kbs)
+}
+
+/// [`INSTALL_SCRIPT`] with every variable it reads set ahead of it. `$upgradeId` is `$null` except for
+/// [`feature_upgrade_script`]: with it set, the script takes that one feature upgrade and nothing else.
+fn script_with(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>, upgrade_id: Option<&str>, priority_kbs: &[String]) -> String {
     let list = |ids: Option<&[&str]>| match ids {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
+    let upgrade = upgrade_id.map_or_else(|| "$null".to_string(), |id| format!("'{id}'"));
     format!(
-        "$onlyIds = {}\n$driverIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n$priorityKbs = {}\n{}{INSTALL_SCRIPT}",
+        "$onlyIds = {}\n$driverIds = {}\n$upgradeId = {upgrade}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n$priorityKbs = {}\n{}{INSTALL_SCRIPT}",
         list(only_ids),
         list(driver_ids),
         crate::priority_updates::powershell_list(priority_kbs),
@@ -339,8 +360,15 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .filter(|_| has_count)
         .map(|result_code| crate::update_diagnostics::Scan { result_code, updates_found: count });
 
+    let upgrades: Vec<(String, String)> = stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("UPGRADE=")?.split_once(' '))
+        .filter(|(id, title)| is_update_id(id) && !title.trim().is_empty())
+        .map(|(id, title)| (id.to_string(), title.trim().to_string()))
+        .collect();
+
     if count == 0 {
-        return OsUpdateStatus { scan, result_code, updates_found: reported, ..OsUpdateStatus::default() };
+        return OsUpdateStatus { scan, result_code, updates_found: reported, upgrades, ..OsUpdateStatus::default() };
     }
 
     // The first title is the most significant update in the search result. There's no single
@@ -365,7 +393,7 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(|(id, revision)| (id.to_string(), revision.to_string()))
         .collect();
 
-    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported }
+    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported, upgrades }
 }
 
 /// Trims `value` to at most `max_bytes`, never mid-character. A Windows update title routinely runs
@@ -497,6 +525,32 @@ pub struct InstallOutcome {
     pub reboot_required: bool,
 }
 
+const FEATURE_UPGRADE_RUNNING: &str = "a Windows feature upgrade is installing; Windows updates wait for it";
+
+/// How long a feature upgrade's download and install may take before it is killed. Gigabytes, and setup's own work after;
+/// Windows Update keeps what it downloaded, so a later go resumes rather than starting over.
+pub const FEATURE_UPGRADE_BUDGET: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// Downloads and installs the one feature upgrade `id` names (see `feature_update`), alone: never in a batch with the
+/// security updates it once took down with it. Never restarts: Windows finishes it at the next restart, which the restart
+/// policy orders. Refused while anything else is installing Windows, as the ordinary install is.
+pub fn install_feature_upgrade(id: &str) -> Result<InstallOutcome> {
+    if !is_update_id(id) {
+        anyhow::bail!("refusing to install '{id}': not a Windows Update id");
+    }
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        anyhow::bail!("{reason}");
+    }
+    if install_running() {
+        anyhow::bail!("a Windows update install is running; the feature upgrade waits for it");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
+    crate::logging::info(&format!("installing the Windows feature upgrade {id}"));
+    install_marked(&feature_upgrade_script(id), FEATURE_UPGRADE_BUDGET, run_install)
+}
+
 const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";
 
 /// Whether `install` is running, the repair ladder included. A caller that gave up waiting (the tray's timeout) does not stop it,
@@ -543,6 +597,9 @@ impl Drop for InstallRunning {
 pub fn install() -> Result<InstallOutcome> {
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
+    }
+    if crate::feature_update::running() {
+        anyhow::bail!("{FEATURE_UPGRADE_RUNNING}");
     }
     if crate::update_repair::package_install_running() {
         anyhow::bail!("{WUSA_RUNNING}");
@@ -755,6 +812,9 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     }
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
+    }
+    if crate::feature_update::running() {
+        anyhow::bail!("{FEATURE_UPGRADE_RUNNING}");
     }
     if crate::update_repair::package_install_running() {
         anyhow::bail!("{WUSA_RUNNING}");
@@ -1093,6 +1153,34 @@ mod tests {
         assert!(!parse_search_output("COUNT=0\nRESULT=2\n").may_restart(), "nothing pending is nothing to ask about");
     }
 
+    /// The feature upgrades the search lists, for `feature_update`: never counted as available, read whether or not
+    /// anything else is waiting, and an id that is not a GUID is dropped like the NORESTART ones.
+    #[test]
+    fn the_offered_feature_upgrades_are_read_apart_from_the_updates() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let only_upgrade = format!("UPGRADE={id} Windows 11, version 26H2\nCOUNT=0\nRESULT=2\n");
+        let status = parse_search_output(&only_upgrade);
+        assert!(!status.available);
+        assert_eq!(status.upgrades, vec![(id.to_string(), "Windows 11, version 26H2".to_string())]);
+
+        let with_update = format!("UPGRADE={id} Windows 11, version 26H2\nUPGRADE=not-a-guid Windows 11\nCOUNT=1\nRESULT=2\nTITLE=2026-11 Security Update (KB5132061)\n");
+        let status = parse_search_output(&with_update);
+        assert!(status.available);
+        assert_eq!(status.upgrades.len(), 1);
+    }
+
+    #[test]
+    fn the_feature_upgrade_script_takes_that_one_upgrade_and_every_other_install_skips_upgrades() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let script = feature_upgrade_script(id);
+        assert!(script.starts_with(&format!("$onlyIds = $null\n$driverIds = $null\n$upgradeId = '{id}'\n")), "{}", &script[..120]);
+        assert!(install_script(None).contains("\n$upgradeId = $null\n"));
+        assert!(driver_install_script(&[id]).contains("\n$upgradeId = $null\n"));
+        // Taken only if it is still an upgrade: an update id from any other category is left out.
+        assert!(script.contains("if ($null -ne $upgradeId -and -not $isUpgrade) { continue }"));
+        assert!(SEARCH_SCRIPT.contains("UPGRADE="));
+    }
+
     #[test]
     fn a_failed_install_reports_each_updates_error_code_and_not_the_script() {
         assert!(INSTALL_SCRIPT.contains("GetUpdateResult") && INSTALL_SCRIPT.contains("HResult"), "or the report names no cause");
@@ -1115,7 +1203,8 @@ mod tests {
     fn a_feature_upgrade_is_left_out_before_it_can_join_the_install() {
         let script = install_script(None);
         assert!(script.contains("$upgradesCategoryId = '3689bdc8-b205-4af4-8d4a-a63924c5e9d5'\n"));
-        let skip = script.find("if ($isUpgrade)").expect("the upgrade test");
+        let skip = script.find("if ($isUpgrade -and $null -eq $upgradeId)").expect("the upgrade test");
+        assert!(script.contains("$upgradeId = $null\n"), "the ordinary install names no upgrade, so it skips every one");
         let add = script.find("$toInstall.Add($update)").expect("the add");
         assert!(skip < add, "an upgrade would be added before it is skipped");
         assert!(script.contains("-eq $upgradesCategoryId"), "matched on the id, not the localised name");

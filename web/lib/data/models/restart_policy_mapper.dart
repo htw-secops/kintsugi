@@ -28,6 +28,14 @@ RestartPolicySettings restartPolicyFromJson(Map<String, dynamic> json) => Restar
           ),
       ],
       knownDepartments: stringListFromJson(json['knownDepartments']),
+      // A rollout this client does not know (a newer server) reads as off, so saving from here never restarts more PCs
+      // than the operator saw.
+      rollout: enumFromJson(
+        json['rollout'],
+        RestartRollout.values,
+        [for (final r in RestartRollout.values) r.wireName],
+        RestartRollout.off,
+      ),
     );
 
 /// Writes an `UpdateRestartPolicySettingsCommand`. `knownDepartments` is not sent: it is the server's list.
@@ -39,6 +47,7 @@ Map<String, Object?> restartPolicyToJson(RestartPolicySettings settings) => {
       'finalWarningMinutes': settings.finalWarningMinutes,
       'countdownMinutes': settings.countdownMinutes,
       'deferDuringCalls': settings.deferDuringCalls,
+      'rollout': settings.rollout.wireName,
       'departmentRules': [
         for (final rule in settings.departmentRules)
           {

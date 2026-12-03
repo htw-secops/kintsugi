@@ -44,6 +44,7 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
   final _delayValue = TextEditingController();
   final _maxDelayCount = TextEditingController();
   final _organisationName = TextEditingController();
+  final _windowsTargetRelease = TextEditingController();
 
   PatchingTimeUnit _intervalUnit = PatchingTimeUnit.days;
   PatchingTimeUnit _delayUnit = PatchingTimeUnit.days;
@@ -60,6 +61,7 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
     _delayValue.dispose();
     _maxDelayCount.dispose();
     _organisationName.dispose();
+    _windowsTargetRelease.dispose();
     super.dispose();
   }
 
@@ -73,6 +75,7 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
     _delayValue.text = settings.delayValue.toString();
     _maxDelayCount.text = settings.maxDelayCount.toString();
     _organisationName.text = settings.organisationName ?? '';
+    _windowsTargetRelease.text = settings.windowsTargetRelease ?? '';
     setState(() {
       _intervalUnit = settings.intervalUnit;
       _delayUnit = settings.delayUnit;
@@ -140,6 +143,8 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
           // Sent as typed: the server trims it and treats blank as none.
           organisationName: _organisationName.text,
           organisationLogoPng: _logo,
+          // Sent as typed, like the name: the server trims it, upper-cases it and treats blank as off.
+          windowsTargetRelease: _windowsTargetRelease.text,
         )));
   }
 
@@ -204,6 +209,27 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
                       keyboardType: TextInputType.number,
                       enabled: !state.saving,
                       errorText: state.errorFor('MaxDelayCount'),
+                      onChanged: (_) =>
+                          context.read<PatchingPolicyBloc>().add(const PatchingPolicyEdited()),
+                    ),
+                  ),
+                ),
+                LabelledField(
+                  label: 'Windows feature release',
+                  hints: const [
+                    HintText(
+                      'The newest Windows release PCs are upgraded to, for example 26H2, using Windows Update\'s own '
+                      'feature update. It installs in the background on mains power, and the restart policy finishes it. '
+                      'Leave blank to upgrade no PCs.',
+                    ),
+                  ],
+                  child: SizedBox(
+                    width: 128,
+                    child: KintsugiTextField(
+                      controller: _windowsTargetRelease,
+                      hintText: 'Off',
+                      enabled: !state.saving,
+                      errorText: state.errorFor('WindowsTargetRelease'),
                       onChanged: (_) =>
                           context.read<PatchingPolicyBloc>().add(const PatchingPolicyEdited()),
                     ),

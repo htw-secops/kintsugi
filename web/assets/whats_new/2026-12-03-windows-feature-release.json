@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Patching Policy: a new Windows feature release field, for example 26H2, upgrades Windows PCs on an older release to it through Windows Update's own feature update. It is blank, and so off, until you set it."
+    }
+  ]
+}

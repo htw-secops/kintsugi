@@ -63,6 +63,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
 
   final Set<String> _snoozes = {};
   final List<_RuleDraft> _rules = [];
+  RestartRollout _rollout = RestartRollout.off;
   List<String> _knownDepartments = const [];
 
   @override
@@ -94,6 +95,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
         ..clear()
         ..addAll(settings.snoozeOptions);
       _knownDepartments = settings.knownDepartments;
+      _rollout = settings.rollout;
       _rules
         ..clear()
         ..addAll([
@@ -143,6 +145,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
           finalWarningMinutes: int.tryParse(_finalWarning.text) ?? 30,
           countdownMinutes: int.tryParse(_countdown.text) ?? 5,
           deferDuringCalls: true,
+          rollout: _rollout,
           departmentRules: [
             for (final rule in _rules)
               RestartDepartmentRule(
@@ -186,11 +189,31 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
             if (state.error != null) AlertBox.error(state.error!),
             if (state.saved) const AlertBox.success('Restart policy saved.'),
             const AlertBox.info(
-              'This sets the numbers and who is treated differently. Whether a PC is shown prompts, or restarted at all, '
-              'is switched on for each PC separately, and Windows PCs pick up changes at their next check-in.',
+              'Windows PCs pick up changes at their next check-in, within an hour. A PC an administrator switched on by '
+              'hand (a file on the PC) stays switched on whatever is chosen here.',
             ),
             SettingsFormPanel(
               children: [
+                LabelledField(
+                  label: 'Switched on',
+                  hints: const [
+                    HintText('Whether PCs are reminded, and whether they are restarted at the deadline. Until this is on, '
+                        'a PC that has installed updates restarts only when its user restarts it.'),
+                  ],
+                  child: KintsugiDropdown<RestartRollout>(
+                    value: _rollout,
+                    items: RestartRollout.values,
+                    labelOf: (value) => value.label,
+                    onChanged: state.saving
+                        ? null
+                        : (value) {
+                            setState(() => _rollout = value);
+                            _edited();
+                          },
+                  ),
+                ),
+                if (state.errorFor('Rollout') != null)
+                  Text(state.errorFor('Rollout')!, style: TextStyle(color: context.palette.red)),
                 const SubHeadingTight('For everyone'),
                 LabelledField(
                   label: 'Deadline',

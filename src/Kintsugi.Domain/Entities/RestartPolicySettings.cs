@@ -1,4 +1,5 @@
 using Kintsugi.Domain.Common;
+using Kintsugi.Domain.Enums;
 using Kintsugi.Domain.Exceptions;
 
 namespace Kintsugi.Domain.Entities;
@@ -12,7 +13,8 @@ namespace Kintsugi.Domain.Entities;
 /// The values are the agent's (<c>restart_policy.rs</c>), written here once so an administrator changes them in one place.
 /// The limits are the server's and stricter than the agent's, because they protect people: a deadline of at least two days, a
 /// last countdown of at least five minutes, quiet hours that are a night of at most ten hours, at least one snooze option, and a
-/// call hold that cannot be turned off. The agent still accepts a wider range, so an older server's policy keeps working. Which hosts are prompted or restarted at all is still decided on each host by two switch files.
+/// call hold that cannot be turned off. The agent still accepts a wider range, so an older server's policy keeps working. Which hosts are
+/// prompted or restarted at all is <see cref="Rollout"/>, for the whole fleet; a host's own switch file still turns it on alone.
 /// </remarks>
 public class RestartPolicySettings : BaseEntity
 {
@@ -60,6 +62,10 @@ public class RestartPolicySettings : BaseEntity
     /// <summary>Whether a camera, microphone or presentation holds a restart back (once, at the deadline). Always true: a forced
     /// restart must not hit a live call, so an administrator cannot turn the hold off (the field stays for the wire shape).</summary>
     public bool DeferDuringCalls { get; private set; }
+
+    /// <summary>How far the policy is switched on across the fleet. <see cref="RestartRollout.Off"/> until an administrator
+    /// chooses otherwise, because turning it on starts restarting people's computers.</summary>
+    public RestartRollout Rollout { get; private set; }
 
     private RestartPolicySettings()
     {
@@ -121,6 +127,19 @@ public class RestartPolicySettings : BaseEntity
         FinalWarningMinutes = finalWarningMinutes;
         CountdownMinutes = countdownMinutes;
         DeferDuringCalls = deferDuringCalls;
+        MarkUpdated();
+    }
+
+    /// <summary>Kept apart from <see cref="Update"/> because it is a different decision: the numbers say how the policy
+    /// behaves, this says whether it acts at all.</summary>
+    public void SetRollout(RestartRollout rollout)
+    {
+        if (!Enum.IsDefined(rollout))
+        {
+            throw new DomainException("Choose how far the restart policy is switched on.");
+        }
+
+        Rollout = rollout;
         MarkUpdated();
     }
 

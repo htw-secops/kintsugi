@@ -296,7 +296,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
 
 /// An update install is running (the ladder included), or a `wusa` an earlier timeout left behind still works.
 fn update_install_busy() -> bool {
-    crate::os_update::install_running() || crate::update_repair::package_install_running()
+    crate::os_update::install_running() || crate::feature_update::running() || crate::update_repair::package_install_running()
 }
 
 /// Whether a wanted repair install may start now.
