@@ -53,6 +53,15 @@ public class PatchingPolicySettings : BaseEntity
     /// one decoder and never has to sniff what it was sent.</summary>
     public byte[]? OrganisationLogoPng { get; private set; }
 
+    /// <summary>The newest Windows feature release (<c>"26H2"</c>) the Windows agent may install, from Windows Update's own
+    /// feature upgrade, on a PC on an older one. Null is off: Kintsugi installs no feature upgrade, as before this existed.
+    /// Read by the Windows agent from <c>GET /api/patching-policy</c> as <c>windowsTargetRelease</c> (<c>feature_update.rs</c>).
+    /// A target, not a rollout: raising it is what moves the fleet to a new release, so it is never set by itself.</summary>
+    public string? WindowsTargetRelease { get; private set; }
+
+    /// <summary>The shape Microsoft names a feature release in: two digits of the year, then <c>H1</c> or <c>H2</c>.</summary>
+    public const string WindowsReleaseMessage = "The Windows release must look like 26H2: two digits of the year, then H1 or H2.";
+
     private PatchingPolicySettings()
     {
     }
@@ -101,6 +110,29 @@ public class PatchingPolicySettings : BaseEntity
         OrganisationName = name;
         OrganisationLogoPng = logo;
         MarkUpdated();
+    }
+
+    /// <summary>Sets <see cref="WindowsTargetRelease"/>. Blank clears it (feature upgrades off); anything else must be a
+    /// release in Microsoft's spelling, stored upper case.</summary>
+    public void SetWindowsTargetRelease(string? release)
+    {
+        var value = string.IsNullOrWhiteSpace(release) ? null : release.Trim().ToUpperInvariant();
+        if (value is not null && !IsWindowsRelease(value))
+        {
+            throw new DomainException(WindowsReleaseMessage);
+        }
+
+        WindowsTargetRelease = value;
+        MarkUpdated();
+    }
+
+    /// <summary>Whether <paramref name="release"/> is <c>YYH1</c> or <c>YYH2</c>, ignoring case and surrounding spaces. Public
+    /// so the validator can say so under the field.</summary>
+    public static bool IsWindowsRelease(string? release)
+    {
+        var value = release?.Trim();
+        return value is { Length: 4 } && char.IsAsciiDigit(value[0]) && char.IsAsciiDigit(value[1])
+            && (value[2] is 'H' or 'h') && (value[3] is '1' or '2');
     }
 
     /// <summary>True when <paramref name="bytes"/> starts with the PNG signature. Public so the

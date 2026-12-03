@@ -12,6 +12,7 @@ public class RestartPolicySettingsConfiguration : IEntityTypeConfiguration<Resta
         builder.HasKey(s => s.Id);
         builder.Property(s => s.QuietHours).HasMaxLength(11).IsRequired();
         builder.Property(s => s.SnoozeOptions).HasMaxLength(32).IsRequired();
+        builder.Property(s => s.Rollout).HasConversion<string>().HasMaxLength(16).IsRequired();
         // The read-only list built from SnoozeOptions is not a column.
         builder.Ignore(s => s.SnoozeOptionList);
     }

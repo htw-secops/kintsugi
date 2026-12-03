@@ -31,6 +31,28 @@ public class RestartPolicyResolverTests
         Assert.Equal(["1h", "4h", "tonight"], policy.SnoozeOptions);
     }
 
+    [Fact]
+    public void TheRolloutIsOffUntilChosen_AndReachesTheAgentAsItsLowerCaseWord()
+    {
+        Assert.Equal(RestartRollout.Off, Fleet.Rollout);
+        Assert.Equal("off", RestartPolicyResolver.For(null, Fleet, []).Rollout);
+
+        var enforcing = RestartPolicySettings.Defaults();
+        enforcing.SetRollout(RestartRollout.Enforce);
+        Assert.Equal("enforce", RestartPolicyResolver.For(null, enforcing, []).Rollout);
+        // An exempt department is told the fleet's rollout too: the treatment, not the rollout, is what keeps it alone.
+        var exempt = RestartPolicyResolver.For("Meeting Rooms", enforcing, Rules);
+        Assert.Equal(("exempt", "enforce"), (exempt.Treatment, exempt.Rollout));
+
+        var prompting = RestartPolicySettings.Defaults();
+        prompting.SetRollout(RestartRollout.Prompts);
+        Assert.Equal("prompts", RestartPolicyResolver.For(null, prompting, []).Rollout);
+    }
+
+    [Fact]
+    public void AnUnknownRolloutIsRefused() =>
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Defaults().SetRollout((RestartRollout)7));
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -164,6 +186,8 @@ public class RestartPolicyValidationTests
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["2h"] }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["1h", "1h"] }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = [] }).IsValid, "at least one snooze option is required");
+        Assert.False(_validator.Validate(Valid() with { Rollout = (RestartRollout)7 }).IsValid);
+        Assert.True(_validator.Validate(Valid() with { Rollout = RestartRollout.Enforce }).IsValid);
     }
 
     [Fact]
@@ -229,11 +253,12 @@ public class RestartPolicyHandlerTests
         _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
 
         var dto = await new UpdateRestartPolicySettingsCommandHandler(_repository.Object, _hosts.Object, _unit.Object).Handle(
-            new UpdateRestartPolicySettingsCommand(5, "23:00-04:00", ["1h"], 12, 45, 10, true, [new("Engineering", RestartTreatment.AdvanceNotice, 7, 48)]),
+            new UpdateRestartPolicySettingsCommand(5, "23:00-04:00", ["1h"], 12, 45, 10, true, [new("Engineering", RestartTreatment.AdvanceNotice, 7, 48)], RestartRollout.Prompts),
             CancellationToken.None);
 
         Assert.Equal(5, added!.DeadlineDays);
         Assert.Equal("1h", added.SnoozeOptions);
+        Assert.Equal((RestartRollout.Prompts, RestartRollout.Prompts), (added.Rollout, dto.Rollout));
         Assert.Equal("Engineering", Assert.Single(replaced!).Department);
         Assert.Equal(new RestartDepartmentRuleDto("Engineering", RestartTreatment.AdvanceNotice, 7, 48), Assert.Single(dto.DepartmentRules));
         _unit.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
@@ -243,6 +268,7 @@ public class RestartPolicyHandlerTests
     public async Task SavingAgainUpdatesTheSameSettings()
     {
         var existing = RestartPolicySettings.Defaults();
+        existing.SetRollout(RestartRollout.Enforce);
         _repository.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(existing);
         _repository.Setup(r => r.GetRulesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
@@ -251,6 +277,8 @@ public class RestartPolicyHandlerTests
             new UpdateRestartPolicySettingsCommand(10, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true, []), CancellationToken.None);
 
         Assert.Equal(10, existing.DeadlineDays);
+        // A request that names no rollout switches it off rather than leaving whatever was there.
+        Assert.Equal(RestartRollout.Off, existing.Rollout);
         _repository.Verify(r => r.AddSettingsAsync(It.IsAny<RestartPolicySettings>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

@@ -388,11 +388,22 @@ that cannot be read (anything but "not found": access denied, an I/O error) is u
 `restartRequired` is left out and the server keeps what it knew, because a `false` would clear a real pending restart
 and its "since" time. A `true` stands even if the other key could not be read. Nothing here restarts the host.
 
-## The restart policy, as a dry run
+## The restart policy, a dry run until it is switched on
 
 `restart_policy.rs` decides when to ask, warn and restart a host that is waiting for a restart (pure, no side effects),
-and `restart_watch.rs` runs it in the **service** once a minute against the real machine. **It only logs** (`DRY_RUN`):
-lines starting `restart policy (dry run):` in `agent.log` say what it would do, and nothing is shown or restarted. The
+and `restart_watch.rs` runs it in the **service** once a minute against the real machine. **Until it is switched on it only
+logs**: lines starting `restart policy (dry run):` in `agent.log` say what it would do, and nothing is shown or restarted.
+
+**Two switches, each on where the fleet's rollout says so or where this host's own file exists.** The rollout is the admin
+UI's Restart Policy page ("Switched on": Off, reminders only, or reminders and restart), sent in every check-in answer as
+`restartPolicy.rollout` and saved with the rest of the policy (`restart_config::current_rollout`, read from the saved file on
+every call). `prompts`/`enforce` turn the prompts on (`restart_watch::prompts_enabled`); only `enforce` lets the policy
+restart the host (`enforcement_enabled`). The files `restart-prompts-enabled` and `restart-enforcement-enabled` in the state
+directory still switch one host on alone, for a pilot, whatever the rollout says. An unknown word, or a server that sends
+none, is Off, so neither a newer server nor an older one can make this agent restart more than it was told. The scheduled
+patch cycle installs Windows updates and never restarts (`patch_cycle::execute`'s `restart_after_os` is false there), so
+with NinjaOne's patching off it is this policy's deadline that restarts a PC; without the rollout on, a PC that installed
+an update waits for its user. The
 engine lives in the service, not the tray, because the deadline is enforced with no tray running and only the service
 can restart the host. It reads: a restart needed (`os_update::reboot_pending`); idle, from each session's last input
 (`presence::idle_seconds`, `WTSINFOEX_LEVEL1.LastInputTime`; nobody logged on is idle, unreadable is busy); a call, from
@@ -400,8 +411,8 @@ each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\..
 (started, not stopped, and under 12 hours old, so a crashed program's leftover is not a call); device local time
 (`GetLocalTime`); and whether this is a Windows Server (excluded). A cycle ends only after the flag has been clear for
 two ticks, so one unreadable key cannot restart the deadline. State is `restart-policy.json`, written by the service.
-**The prompts are the tray's half, and off unless `restart-prompts-enabled` exists in the state directory** (an administrator
-creates it; a standard user cannot write there). The service answers these on the restart worker's own thread (`restart_watch::spawn_worker`, with the
+**The prompts are the tray's half, and off unless switched on as above** (a standard user cannot write the file, and the
+saved policy is written by the service). The service answers these on the restart worker's own thread (`restart_watch::spawn_worker`, with the
 minute tick), not `run_loop`, which a check-in or patch can hold for many minutes. Every 30 seconds the tray's poll
 thread (`restart_prompt::spawn_ui`; cards are shown by a second thread, so "presenting" keeps being reported while one
 is up, and the reminder and final warning are held while presenting) sends a `RequestKind::RestartPrompt` request, `"poll"` or `"poll presenting"` (whether the person has a full-screen app
@@ -417,8 +428,9 @@ is once per cycle and logged, and **Restart now goes through `queue::restart_dec
 locked or disconnected session on a shared machine defers it). `agent.exe --preview-popups` shows the three cards on
 any Windows PC.
 
-**The policy restarts the host itself only when `restart-enforcement-enabled` exists in the state directory** (a second
-switch, same rules as the first; deleting it is the kill switch, checked again right before every restart). A quiet
+**The policy restarts the host itself only when enforcement is switched on** (the rollout `enforce`, or
+`restart-enforcement-enabled`; the rollout back to Off or the file deleted is the kill switch, checked again right before
+every restart and every second during Windows' last minute). A quiet
 restart (idle, quiet hours, no call) and the forced restart at the deadline go through `os_update::restart`
 (`shutdown.exe /r /t 60`, so Windows shows its own last minute) on the policy's own authority, **not** through
 `queue::restart_decision`: that one only restarts within ten minutes of an install the service ran and defers for a
@@ -429,8 +441,26 @@ five minutes (`Saved::warned_since`) and not to an instant restart; an order is 
 Windows counts down; and the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
 host whose tray is not running gets the same reminder and warnings as a plain `msg.exe * /TIME:300` message from System32
 (Pro, Enterprise and Education only, no buttons; a toast would need the person's own session), at most one every five
-minutes. Still to do: the server's policy values (exclusion by Department and Location, the switches, the numbers) and
-the report to the server.
+minutes.
+
+**The numbers and the department's treatment come from the server** (`restart_config.rs`). Each check-in answer carries this
+host's resolved policy (`restartPolicy`, the server's `HostRestartPolicyDto`; the department is applied there and never
+sent), which the service saves in `restart-policy-config.json`; the minute-by-minute watch and the prompt answers read that
+file, so they need no network, and a server that sends none (an older one) leaves the agreed defaults. Every value is held
+to the server's own limits one by one and falls back alone, so an unreadable quiet-hours window cannot stop the rest of
+the policy applying. Three treatments: **standard**; **exempt** (no prompts, no restarts); and **advance-notice** for
+departments such as developers and IT, whose long-running work a surprise restart can undo: every reminder names the exact
+time of the restart in the device's own clock ("Fri 5 Dec at 02:00", the deadline and then the countdown), one **heads-up**
+goes out `advanceNoticeHours` before the deadline whether or not the reminders are snoozed, the department may have a
+deadline of its own, and **it is never restarted silently before that time**, so the announced time is the time. The
+warning, the countdown and the forced restart at the deadline are as for everyone.
+
+**A finished restart cycle is reported to the server** (`restart_watch::report_to_server`, called from the check-in beside the
+health report). When a cycle ends, `Saved::last_report` is kept and `report_sent` set false; the next check-in posts it to
+`POST /api/restart-reports` (required at, deadline, how it ended by the server's `RestartMethod` name, snoozes, extension
+and call grace, the times as RFC 3339 UTC) and sets `report_sent` once the server took it. A failed send is tried again at
+the next check-in, and the server keeps one report per cycle, so a repeat is harmless. A cycle with no recorded ending is
+dropped. Best-effort: it never fails the check-in. The server stores it as history and nothing acts on it.
 
 ## The in-place repair install (`repair_install.rs`)
 
@@ -485,6 +515,57 @@ again after the install. Nothing is collected while a self-update waits for the 
 It does not retry a failure (`RetryList` is the tray's): it is on Failed Updates like any other, and
 the next sign-in's scheduled cycle tries again. A host somebody is signed in to whose tray is not
 running is still not covered.
+
+## The Windows update with nobody logged on
+
+`Agent::install_os_update_while_nobody_logged_on`, after the hourly check-in and the silent pass. The scheduled cycle
+is the tray's, so a PC nobody signed in to (a spare, a meeting-room PC, one sitting at the sign-in screen after a
+restart) installed Windows updates only when an administrator pressed Patch now. An RMM's patching (NinjaOne's, say)
+covers such PCs, and usually sets Windows' own automatic updates off by policy (`NoAutoUpdate`) to do it, so once that is
+turned off nothing would. The rule is `unattended_os`, pure and pinned by tests:
+
+- **Nothing waiting, or anybody logged on (locked and disconnected included), is the ordinary case and logs nothing.**
+  "Waiting" is the check-in's own search (`Agent::os_update_waiting`), which already leaves feature upgrades out, so this
+  never searches Windows Update a second time.
+- **Held for maintenance mode** (`host.inMaintenance` in the check-in answer, read as `CheckInHost`; absent is not in
+  maintenance), **on Windows Server** (nobody logged on is its normal state, and its restarts are its owner's), while a
+  self-update waits for the service to restart, and without an identity (the result could not be reported).
+- **A failure waits a day** (`UNATTENDED_OS_RETRY_SECS`, `unattended-os-update.json`): it is on Failed Updates already
+  (`install_os_updates` reports either outcome), and the repair ladder and the in-place repair install keep their own
+  clocks. A success clears it.
+- **A restart only if the PC is still empty after the install**, through `queue::restart_decision`, which gives nobody
+  logged on its own delay. Somebody who signed in during an install that can take an hour is not restarted under: the
+  restart policy asks them, as it asks anyone whose PC is waiting for a restart.
+
+The silent pass's no-restart installs and the tray's prompted cycle are unchanged; the tray never runs while this can.
+
+## Feature upgrades up to a target release (`feature_update.rs`)
+
+Settings > Patching Policy's "Windows feature release" (`windowsTargetRelease` on `GET /api/patching-policy`, kept in the
+policy cache with the rest) names the newest release, `26H2` say, Kintsugi may move a PC to. Blank is off, and it is blank
+until an administrator types one. Before this, nothing in Kintsugi installed a feature upgrade: the ordinary install skips
+the Upgrades category, because in one batch a feature upgrade took a security update down with it.
+
+- **Windows Update's own upgrade, found by the check-in's search.** `SEARCH_SCRIPT` lists each offered upgrade as
+  `UPGRADE=<id> <title>` (`OsUpdateStatus::upgrades`, never counted as available), so nothing searches a second time.
+  `choose` takes the newest release above the PC's own (`DisplayVersion`) and no newer than the target, the release read
+  from the title's `YYH1`/`YYH2` word. An upgrade Microsoft holds back from a model is not offered, so it is not taken.
+  Windows 10 22H2 to Windows 11 is the same rule, where Microsoft offers it to the hardware.
+- **Alone.** `os_update::install_feature_upgrade` is the ordinary install script with `$upgradeId` set (every other
+  install sets it `$null` and skips upgrades as before); it takes that one update only if it is still an upgrade, under
+  `install_marked` and a four-hour budget (`FEATURE_UPGRADE_BUDGET`). It runs on a thread of its own (`WORKER`), because it
+  is gigabytes and can take an hour or more. While it runs, `os_update::install` and the silent pass refuse, the
+  repair install and the self-update wait, and the unattended install skips without counting a failure.
+- **After the ordinary work** (`decide`, pure and tested): not while a Windows update is waiting (they go in first;
+  an unknown search counts as waiting), not while a restart is pending (one change per boot), not while another install of
+  Windows runs, never in maintenance mode or on Windows Server, and never without an identity. Then, because they cost a
+  PowerShell run, mains power and `update_repair::repair_blocked` (disk, battery, metered, the ladder's own rules).
+- **Finished by a restart it does not order.** Staged and reported as patched with a restart required
+  (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
+  A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+- **Not verified on a real PC yet**: that Windows Update's search offers the upgrade to a PC with automatic updates off by
+  policy, and how long staging takes. The pre-download pass (`update_download`) still leaves upgrades out, so the download
+  happens inside the install.
 
 ## What the user sees: a windowed program, drawn by hand
 

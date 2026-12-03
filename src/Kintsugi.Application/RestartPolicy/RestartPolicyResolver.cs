@@ -13,6 +13,10 @@ public static class RestartPolicyResolver
     public const string AdvanceNotice = "advance-notice";
     public const string Exempt = "exempt";
 
+    public const string RolloutOff = "off";
+    public const string RolloutPrompts = "prompts";
+    public const string RolloutEnforce = "enforce";
+
     public static HostRestartPolicyDto For(string? department, RestartPolicySettings settings, IReadOnlyList<RestartDepartmentRule> rules)
     {
         var name = department?.Trim();
@@ -33,6 +37,12 @@ public static class RestartPolicyResolver
                 RestartTreatment.Exempt => Exempt,
                 _ => Standard,
             },
-            rule?.Treatment == RestartTreatment.AdvanceNotice ? rule.AdvanceNoticeHours : 0);
+            rule?.Treatment == RestartTreatment.AdvanceNotice ? rule.AdvanceNoticeHours : 0,
+            settings.Rollout switch
+            {
+                RestartRollout.Prompts => RolloutPrompts,
+                RestartRollout.Enforce => RolloutEnforce,
+                _ => RolloutOff,
+            });
     }
 }

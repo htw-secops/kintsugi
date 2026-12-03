@@ -18,6 +18,9 @@ public class UpdatePatchingPolicySettingsCommandValidator : AbstractValidator<Up
         RuleFor(x => x.OrganisationName)
             .Must(name => name is null || name.Trim().Length <= PatchingPolicySettings.MaxOrganisationNameLength)
             .WithMessage($"Organisation name cannot be longer than {PatchingPolicySettings.MaxOrganisationNameLength} characters.");
+        RuleFor(x => x.WindowsTargetRelease)
+            .Must(release => string.IsNullOrWhiteSpace(release) || PatchingPolicySettings.IsWindowsRelease(release))
+            .WithMessage(PatchingPolicySettings.WindowsReleaseMessage);
         RuleFor(x => x.OrganisationLogoPng)
             .Must(logo => logo is null || logo.Length <= PatchingPolicySettings.MaxOrganisationLogoBytes)
             .WithMessage($"Organisation logo cannot be larger than {PatchingPolicySettings.MaxOrganisationLogoBytes / 1024} KB.")
