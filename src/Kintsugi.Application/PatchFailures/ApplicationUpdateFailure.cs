@@ -28,12 +28,19 @@ public static class ApplicationUpdateFailure
     // 0x8A15008E) and could not install the new version: the host is now without it.
     private static readonly Regex RemovedAndNotReinstalled = new(@"was uninstalled so that the new version could be installed, and the install failed", RegexOptions.Compiled);
 
+    // The winget script's last line when it meant to remove an application and reinstall it (0x8A150114 or
+    // 0x8A15008E) but could not download the new version first, so nothing was removed. Two codes are in that
+    // output: the first is why it tried to reinstall, this one is what stopped it, and ExitCodeHints.Describe
+    // would name the first (PDF Architect 9 on 27 hosts showed 0x8A150114 while 0x8A150011 stopped every run).
+    private static readonly Regex ReinstallDownloadFailed = new(@"could not download the new version \((0x[0-9A-Fa-f]{8})\)", RegexOptions.Compiled);
+
     // What to do, only for the codes whose meaning leaves no doubt. Every other documented code still
     // gets Microsoft's description; a guessed remedy would be worse than none.
     private static readonly Dictionary<uint, string> FixFor = new()
     {
         [0x8A15008E] = "Nothing at first: the winget script removes the old version and installs the new one itself, once it has downloaded and checked the new installer. If this keeps failing, the output below says which step stopped.",
         [0x8A150114] = "Nothing at first: the winget script removes the old version and installs the new one itself, once it has downloaded and checked the new installer. If this keeps failing, the output below says which step stopped.",
+        [0x8A150011] = "Nothing on the host fixes this: the installer's hash in winget's package list does not match the vendor's file, so winget refuses it. It clears once winget's package list is corrected. Until then, a Required software title can install the application.",
         [0x8A150086] = "Check the host's network (proxy, SSL inspection), then patch again.",
         [0x8A150109] = "Restart the host to finish the installation.",
         [0x8A15002B] = "Nothing to do: the application is already current.",
@@ -53,6 +60,19 @@ public static class ApplicationUpdateFailure
                 "Removed to reinstall, and the new version did not install",
                 "winget could not upgrade this application in place, so the old version was removed to install the new one, and that install failed twice. This host no longer has the application.",
                 "Read the output below for why the install failed, fix that, then install the application again: a Required software title for it, or the vendor's installer.");
+        }
+
+        if (ReinstallDownloadFailed.Match(details) is { Success: true } download)
+        {
+            var hex = download.Groups[1].Value.ToUpperInvariant().Replace("0X", "0x");
+            var code = Convert.ToUInt32(hex[2..], 16);
+            var documented = WingetReturnCodes.All.GetValueOrDefault(code);
+            return new OperatingSystemUpdateFailure.Cause(
+                "The new version could not be downloaded",
+                $"winget cannot upgrade this application in place, so the script tried to reinstall it, but the new version could not be downloaded"
+                    + $"{(documented is null ? "" : $": {documented.Description}")} (winget code {hex}). Nothing was removed and the old version is still installed.",
+                FixFor.GetValueOrDefault(code)
+                    ?? $"Read the output below. Run `winget error {hex}` on the host for Microsoft's own description.");
         }
 
         if (OldVersionSourceMissing.IsMatch(details))

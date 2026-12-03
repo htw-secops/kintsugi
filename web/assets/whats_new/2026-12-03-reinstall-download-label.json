@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Failed Updates: when winget cannot download the new version of an application it was going to reinstall, the row now says the download failed and the old version was kept, with the real winget code. It used to show the code that only started the reinstall."
+    }
+  ]
+}
