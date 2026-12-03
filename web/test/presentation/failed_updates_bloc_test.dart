@@ -68,6 +68,7 @@ PatchFailure failure_({
   int failureCount = 1,
   PatchFailureResolution resolution = PatchFailureResolution.outstanding,
   bool hasScript = true,
+  bool kintsugiRepairing = false,
 }) =>
     PatchFailure(
       id: id,
@@ -88,6 +89,7 @@ PatchFailure failure_({
       scriptSigned: true,
       method: UpgradeMethod.script,
       canFix: platform != null && hasScript,
+      kintsugiRepairing: kintsugiRepairing,
     );
 
 /// What the fix panel hands back after a signature. `approvalDescription` is the sentence the panel
@@ -126,6 +128,26 @@ void main() {
         expect(bloc.state.visibleRows.map((f) => f.id), ['1']);
         expect(bloc.state.outstandingCount, 1);
       },
+    );
+
+    /// A row is a person's only once Kintsugi has nothing else to try (Shane, 2 Dec 2026): a Windows
+    /// Update the agent is still repairing waits under its own filter, and is counted apart.
+    blocTest<FailedUpdatesBloc, FailedUpdatesState>(
+      'leaves out what Kintsugi is still repairing, and lists it when asked',
+      build: () => blocFor(FakePatchFailureRepository([
+        failure_(id: '1'),
+        failure_(id: '2', applicationName: 'Windows', platform: 'Windows', kintsugiRepairing: true),
+      ])),
+      act: (bloc) async {
+        bloc.add(const FailedUpdatesRequested());
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(bloc.state.visibleRows.map((f) => f.id), ['1']);
+        expect(bloc.state.outstandingCount, 1);
+        expect(bloc.state.repairingCount, 1);
+        bloc.add(const FailedUpdatesFiltersChanged(FailedUpdateFilters(resolutionKey: 'repairing')));
+      },
+      wait: const Duration(milliseconds: 10),
+      verify: (bloc) => expect(bloc.state.visibleRows.map((f) => f.id), ['2']),
     );
 
     blocTest<FailedUpdatesBloc, FailedUpdatesState>(

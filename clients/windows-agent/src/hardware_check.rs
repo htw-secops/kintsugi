@@ -1,6 +1,6 @@
 //! The hardware half of an unstable-device investigation: what this PC is, what its fatal hardware
 //! errors were, whether it was on battery when it went down, how worn its battery and disks are, and
-//! whether Windows' memory test and Windows Update's driver and firmware updates have anything to say. Plus the two fixes
+//! whether Windows' memory test and Windows Update's driver and firmware updates have anything to say. Plus the fixes
 //! an investigation may ask for, each compiled in and taking no parameters.
 //!
 //! **Asked for by the server, on a log-collection request** (`hardwareCheck` and `actions`; see
@@ -12,8 +12,10 @@
 //! `update_state.rs` style); a part that fails leaves its field out and never fails the upload. It runs
 //! beside the log read, inside the same five-minute budget.
 //!
-//! **The two actions are the only things here that change the machine**, and each is gated, logged and
-//! reported in `hardware.actions` as `done`, `skipped` or `failed`:
+//! **The actions are the only things here that change the machine**, and each is gated, logged and
+//! reported in `hardware.actions` as `done`, `skipped` or `failed`. The server asks for them one step of its
+//! repair ladder at a time (`DeviceRepairLadder`: device updates, then the system repair, then the repair
+//! install), each only when the device kept crashing after the step before:
 //!
 //! - `memory-test` schedules Windows Memory Diagnostic for the next restart, the same one-shot boot entry
 //!   `mdsched.exe`'s "check at next restart" sets. Never on a server, and not when a test ran in the last
@@ -24,6 +26,13 @@
 //!   tool, never on a server, never on battery or below half charge, and never restarts: what needs one
 //!   (firmware always does) is finished at the person's next restart, which the restart-required reporting
 //!   already covers.
+//! - `system-repair` runs `DISM /Online /Cleanup-Image /RestoreHealth`, then `sfc /scannow`, then an online
+//!   scan of the system volume (`Repair-Volume -Scan`), all Microsoft's own tools from System32. A scan that
+//!   finds errors marks the volume dirty (`fsutil dirty set`), so Windows' own check fixes it at the next
+//!   restart rather than on a volume in use. Never on a server or on battery; up to [`SYSTEM_REPAIR_BUDGET`].
+//! - `repair-install` asks `repair_install` for an in-place repair install now ([`crate::repair_install::request`]),
+//!   which then runs exactly as one wanted for broken servicing: Kintsugi's signed ISO, mains power only,
+//!   `/noreboot`, and the restart prompts. Never on a server.
 //!
 //! An unknown action string is ignored: the request carries strings, not an enum, so an older agent skips
 //! a newer action instead of failing to read the request.
@@ -43,6 +52,8 @@ use crate::{config, logging};
 
 pub const MEMORY_TEST: &str = "memory-test";
 pub const DEVICE_UPDATES: &str = "device-updates";
+pub const SYSTEM_REPAIR: &str = "system-repair";
+pub const REPAIR_INSTALL: &str = "repair-install";
 
 /// The serialized `hardware` object is held under this, dropping the oldest fatal errors and shutdowns
 /// first. `LogPayload.Sanitise` on the server re-checks the same figure.
@@ -68,6 +79,40 @@ const MIN_DEVICE_UPDATE_CHARGE: u8 = 50;
 /// the check-in, so a hung Windows Update must not hold that for long; a BIOS capsule is tens of megabytes
 /// and a graphics driver can be hundreds.
 pub const DEVICE_UPDATES_INSTALL_BUDGET: Duration = Duration::from_secs(30 * 60);
+/// How long the system repair may run: DISM's RestoreHealth usually takes 15–30 minutes and SFC 10–20. It
+/// runs on the service thread like the device updates, so check-ins wait behind it, which is why it is the
+/// ladder's second step, asked for only after a device kept crashing. The server allows a collection that
+/// carries fixes two hours (`LogCollection.CollectingTimeoutWithFixes`), so keep this and the log read under it.
+pub const SYSTEM_REPAIR_BUDGET: Duration = Duration::from_secs(75 * 60);
+
+/// The system repair. DISM and SFC are started with `Start-Process` (ShellExecute, so they hold none of this
+/// PowerShell's handles) for the reason `os_update`'s DISM repair is: if the budget kills PowerShell they
+/// finish by themselves, the safe direction for a servicing operation. Prints `KEY=value` lines for
+/// [`system_repair_outcome`]; only fixed text is in it.
+const SYSTEM_REPAIR_SCRIPT: &str = r#"
+$ProgressPreference = 'SilentlyContinue'
+$sys = Join-Path $env:SystemRoot 'System32'
+function Invoke-Tool($exe, $arguments) {
+    try {
+        $p = Start-Process -FilePath (Join-Path $sys $exe) -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        return [string]$p.ExitCode
+    } catch {
+        return 'error ' + $_.Exception.Message
+    }
+}
+Write-Output ('DISM=' + (Invoke-Tool 'Dism.exe' @('/Online', '/Cleanup-Image', '/RestoreHealth')))
+Write-Output ('SFC=' + (Invoke-Tool 'sfc.exe' @('/scannow')))
+try {
+    $scan = Repair-Volume -DriveLetter $env:SystemDrive.TrimEnd(':') -Scan -ErrorAction Stop
+    Write-Output ('SCAN=' + $scan)
+    if ("$scan" -ne 'NoErrorsFound') {
+        $null = & (Join-Path $sys 'fsutil.exe') dirty set $env:SystemDrive
+        Write-Output ('DIRTY=' + $LASTEXITCODE)
+    }
+} catch {
+    Write-Output ('SCAN=error ' + $_.Exception.Message)
+}
+"#;
 
 /// What the tray shows when the memory test has been scheduled. It warns of the power-off because the HP
 /// ProBook 4 G1i switched itself off at the end of both tests, the agent's and `mdsched.exe`'s (see
@@ -214,7 +259,8 @@ pub struct InstalledUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action: String,
-    /// `done`, `skipped` or `failed`.
+    /// `done`, `skipped` (retrying would not change it), `deferred` (held back for a reason that passes; asked again) or
+    /// `failed`.
     pub outcome: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -262,8 +308,9 @@ pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, action
     let mut hardware = match pass {
         Some(pass) => run(pass, actions, &Host),
         None => Hardware {
+            // Nothing ran, and the next check may finish: deferred, so the server asks for the step again.
             actions: requested(actions)
-                .map(|action| skipped(action, "The hardware checks did not finish, so nothing was changed."))
+                .map(|action| deferred(action, "The hardware checks did not finish, so nothing was changed."))
                 .collect(),
             ..Hardware::default()
         },
@@ -571,13 +618,17 @@ trait Machinery {
     fn save_memory_test_state(&self, state: &MemoryTestState);
     fn schedule_memory_test(&self) -> anyhow::Result<()>;
     fn install_device_updates(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome>;
+    /// Runs [`SYSTEM_REPAIR_SCRIPT`] and returns what it printed.
+    fn repair_system(&self) -> anyhow::Result<String>;
+    /// [`crate::repair_install::request`].
+    fn request_repair_install(&self) -> Result<(), &'static str>;
 }
 
 /// The requested actions this agent knows, each once.
 fn requested(actions: &[String]) -> impl Iterator<Item = &'static str> + '_ {
     let mut seen = Vec::new();
     actions.iter().filter_map(move |action| {
-        let known = [MEMORY_TEST, DEVICE_UPDATES].into_iter().find(|known| *known == action.as_str());
+        let known = [MEMORY_TEST, DEVICE_UPDATES, SYSTEM_REPAIR, REPAIR_INSTALL].into_iter().find(|known| *known == action.as_str());
         if known.is_none() {
             logging::info(&format!("hardware check: ignoring an action this agent does not know: {}", cut(action, 60)));
         }
@@ -596,6 +647,12 @@ fn skipped(action: &str, detail: &str) -> ActionResult {
     result(action, "skipped", detail)
 }
 
+/// Held back for a reason that passes, such as running on battery: the server does not count the step as tried and asks
+/// for it again (`DeviceRepairLadder.MaxAttempts`), where `skipped` is for what retrying would not change.
+fn deferred(action: &str, detail: &str) -> ActionResult {
+    result(action, "deferred", detail)
+}
+
 /// Runs the actions against the pass and fills in what depends on them: the memory test's state and
 /// whether a device update is waiting for a restart.
 fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware {
@@ -604,6 +661,8 @@ fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware 
     for action in requested(actions) {
         results.push(match action {
             MEMORY_TEST => memory_test(&pass, machine),
+            SYSTEM_REPAIR => system_repair(&pass, machine),
+            REPAIR_INSTALL => repair_install(&pass, machine),
             _ => {
                 let (result, needs_restart) = device_updates(&pass, machine);
                 restart_needed |= needs_restart;
@@ -675,7 +734,7 @@ fn device_updates(pass: &Pass, machine: &dyn Machinery) -> (ActionResult, bool) 
         return (skipped(DEVICE_UPDATES, "Windows Update offers no driver or firmware update for this device."), false);
     }
     if let Err(reason) = power_allows_device_updates(machine.power()) {
-        return (skipped(DEVICE_UPDATES, &reason), false);
+        return (deferred(DEVICE_UPDATES, &reason), false);
     }
     let ids: Vec<&str> = updates.offered.iter().map(|offer| offer.update_id.as_str()).collect();
     let titles = updates.offered.iter().map(|offer| offer.title.as_str()).collect::<Vec<_>>().join(", ");
@@ -685,6 +744,71 @@ fn device_updates(pass: &Pass, machine: &dyn Machinery) -> (ActionResult, bool) 
         }
         Ok(_) => (result(DEVICE_UPDATES, "done", &format!("Installed {titles}.")), false),
         Err(err) => (result(DEVICE_UPDATES, "failed", &format!("Installing {titles} failed: {err:#}")), false),
+    }
+}
+
+/// DISM, SFC and the disk scan. Only on mains power: on a laptop that may be crashing already, an hour of
+/// disk and processor work on battery is the likeliest way to make it run flat part-way through.
+fn system_repair(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
+    if machine.is_server(pass) {
+        return skipped(SYSTEM_REPAIR, "This is a Windows Server: Kintsugi repairs no server's system files by itself.");
+    }
+    match machine.power() {
+        Some((true, _)) => {}
+        Some((false, _)) => return deferred(SYSTEM_REPAIR, "This computer is running on battery."),
+        None => return deferred(SYSTEM_REPAIR, "Windows could not say whether this computer is on mains power."),
+    }
+    match machine.repair_system() {
+        Ok(stdout) => {
+            let (outcome, detail) = system_repair_outcome(&stdout);
+            result(SYSTEM_REPAIR, outcome, &detail)
+        }
+        Err(err) => result(SYSTEM_REPAIR, "failed", &format!("Could not run the system repair: {err:#}")),
+    }
+}
+
+/// What the system repair's lines say, in words. `done` once DISM itself succeeded (0, or 3010 for "a
+/// restart finishes it"): it is the repair, and SFC and the scan read best after it. SFC's exit code is
+/// reported as it is, because Microsoft documents none of them.
+pub(crate) fn system_repair_outcome(stdout: &str) -> (&'static str, String) {
+    let value = |key: &str| stdout.lines().find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('=')).map(str::trim);
+    let dism = value("DISM").unwrap_or("did not run");
+    let sfc = value("SFC").unwrap_or("did not run");
+    let scan = match (value("SCAN"), value("DIRTY")) {
+        (Some("NoErrorsFound"), _) => "found no errors".to_string(),
+        (Some(found), Some("0")) => format!("found {found}, so Windows fixes the disk at the next restart"),
+        (Some(found), Some(code)) => format!("found {found}, and marking the disk for a check at the next restart failed ({code})"),
+        (Some(found), None) => found.to_string(),
+        (None, _) => "did not run".to_string(),
+    };
+    let detail = format!("DISM {}; SFC {}; disk scan {scan}", describe_code(dism), describe_code(sfc));
+    let outcome = if matches!(dism, "0" | "3010") { "done" } else { "failed" };
+    (outcome, detail)
+}
+
+fn describe_code(value: &str) -> String {
+    match value.parse::<i64>() {
+        Ok(0) => "finished".to_string(),
+        Ok(3010) => "finished (a restart completes it)".to_string(),
+        Ok(code) => format!("exit code {code}"),
+        Err(_) => value.to_string(),
+    }
+}
+
+/// Asks for an in-place repair install. Whether it can run (media, space, mains power) is `repair_install`'s
+/// to find out after this check-in, and its outcome reaches the server with the next investigation.
+fn repair_install(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
+    if machine.is_server(pass) {
+        return skipped(REPAIR_INSTALL, "This is a Windows Server: Kintsugi reinstalls no server's Windows by itself.");
+    }
+    match machine.request_repair_install() {
+        Ok(()) => result(
+            REPAIR_INSTALL,
+            "done",
+            "It starts after this check-in on mains power from Kintsugi's Windows ISO, takes an hour or two, and finishes at a restart.",
+        ),
+        // One already wanted, running or staged is the step under way, so it counts as done: asking again would add nothing.
+        Err(why) => result(REPAIR_INSTALL, "done", why),
     }
 }
 
@@ -824,6 +948,16 @@ impl Machinery for Host {
 
     fn install_device_updates(&self, ids: &[&str]) -> anyhow::Result<crate::os_update::InstallOutcome> {
         crate::os_update::install_device_updates(ids)
+    }
+
+    fn repair_system(&self) -> anyhow::Result<String> {
+        logging::info("hardware check: running the system repair (DISM, SFC, disk scan)");
+        let output = run_powershell_within(&format!("{UTF8_OUTPUT}{SYSTEM_REPAIR_SCRIPT}"), SYSTEM_REPAIR_BUDGET)?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn request_repair_install(&self) -> Result<(), &'static str> {
+        crate::repair_install::request()
     }
 }
 
@@ -1063,6 +1197,10 @@ mod tests {
         install_needs_restart: bool,
         scheduled: RefCell<u32>,
         installed: RefCell<Vec<String>>,
+        repair_output: &'static str,
+        repairs: RefCell<u32>,
+        repair_install: Result<(), &'static str>,
+        repair_installs: RefCell<u32>,
     }
 
     impl Default for Fake {
@@ -1076,6 +1214,10 @@ mod tests {
                 install_needs_restart: true,
                 scheduled: RefCell::new(0),
                 installed: RefCell::default(),
+                repair_output: "DISM=0\nSFC=0\nSCAN=NoErrorsFound\n",
+                repairs: RefCell::new(0),
+                repair_install: Ok(()),
+                repair_installs: RefCell::new(0),
             }
         }
     }
@@ -1110,6 +1252,58 @@ mod tests {
             self.installed.borrow_mut().extend(ids.iter().map(|id| id.to_string()));
             Ok(crate::os_update::InstallOutcome { reboot_required: self.install_needs_restart })
         }
+        fn repair_system(&self) -> anyhow::Result<String> {
+            *self.repairs.borrow_mut() += 1;
+            Ok(self.repair_output.to_string())
+        }
+        fn request_repair_install(&self) -> Result<(), &'static str> {
+            *self.repair_installs.borrow_mut() += 1;
+            self.repair_install
+        }
+    }
+
+    #[test]
+    fn the_system_repair_runs_on_mains_power_only_and_says_what_each_tool_did() {
+        let machine = Fake::default();
+        let hardware = run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &machine);
+        assert_eq!(hardware.actions[0].action, SYSTEM_REPAIR);
+        assert_eq!(hardware.actions[0].outcome, "done");
+        assert_eq!(hardware.actions[0].detail.as_deref(), Some("DISM finished; SFC finished; disk scan found no errors"));
+
+        let on_battery = Fake { power: Some((false, Some(90))), ..Fake::default() };
+        assert_eq!(run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &on_battery).actions[0].outcome, "deferred", "asked again later");
+        let server = Fake { server: true, ..Fake::default() };
+        assert_eq!(run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &server).actions[0].outcome, "skipped");
+        assert_eq!(*on_battery.repairs.borrow() + *server.repairs.borrow(), 0, "neither ran anything");
+    }
+
+    #[test]
+    fn the_system_repair_outcome_follows_dism_and_names_a_disk_left_for_the_restart() {
+        assert_eq!(
+            system_repair_outcome("DISM=3010\nSFC=1\nSCAN=SpotFixNeeded\nDIRTY=0\n"),
+            ("done", "DISM finished (a restart completes it); SFC exit code 1; disk scan found SpotFixNeeded, so Windows fixes the disk at the next restart".to_string())
+        );
+        let (outcome, detail) = system_repair_outcome("DISM=-2146498529\nSFC=0\nSCAN=error Access denied\n");
+        assert_eq!(outcome, "failed");
+        assert!(detail.starts_with("DISM exit code -2146498529; SFC finished; disk scan error Access denied"), "{detail}");
+        assert_eq!(system_repair_outcome("").0, "failed", "nothing printed is not a repair");
+    }
+
+    #[test]
+    fn a_repair_install_is_asked_for_except_on_a_server_and_one_under_way_counts_as_done() {
+        let machine = Fake::default();
+        let hardware = run(pass_with_updates(false), &actions(&[REPAIR_INSTALL]), &machine);
+        assert_eq!(hardware.actions[0].outcome, "done");
+        assert_eq!(*machine.repair_installs.borrow(), 1);
+
+        let busy = Fake { repair_install: Err("An in-place repair install is already running."), ..Fake::default() };
+        let hardware = run(pass_with_updates(false), &actions(&[REPAIR_INSTALL]), &busy);
+        assert_eq!(hardware.actions[0].outcome, "done", "the step is under way");
+        assert_eq!(hardware.actions[0].detail.as_deref(), Some("An in-place repair install is already running."));
+
+        let server = Fake { server: true, ..Fake::default() };
+        assert_eq!(run(pass_with_updates(false), &actions(&[REPAIR_INSTALL]), &server).actions[0].outcome, "skipped");
+        assert_eq!(*server.repair_installs.borrow(), 0);
     }
 
     fn pass_with_updates(offered: bool) -> Pass {
@@ -1242,17 +1436,18 @@ mod tests {
 
     #[test]
     fn nothing_is_installed_on_a_server_with_nothing_offered_or_without_enough_power() {
-        let cases: [(Fake, bool, &str); 6] = [
-            (Fake { server: true, ..Fake::default() }, true, "Server"),
-            (Fake::default(), false, "offers no driver or firmware update"),
-            (Fake { power: Some((false, Some(95))), ..Fake::default() }, true, "on battery"),
-            (Fake { power: Some((true, Some(49))), ..Fake::default() }, true, "49%"),
-            (Fake { power: None, ..Fake::default() }, true, "mains power"),
-            (Fake { power: Some((false, None)), ..Fake::default() }, true, "on battery"),
+        // Power passes, so it defers (the server asks again); a server or nothing offered would not change, so it skips.
+        let cases: [(Fake, bool, &str, &str); 6] = [
+            (Fake { server: true, ..Fake::default() }, true, "Server", "skipped"),
+            (Fake::default(), false, "offers no driver or firmware update", "skipped"),
+            (Fake { power: Some((false, Some(95))), ..Fake::default() }, true, "on battery", "deferred"),
+            (Fake { power: Some((true, Some(49))), ..Fake::default() }, true, "49%", "deferred"),
+            (Fake { power: None, ..Fake::default() }, true, "mains power", "deferred"),
+            (Fake { power: Some((false, None)), ..Fake::default() }, true, "on battery", "deferred"),
         ];
-        for (machine, offered, why) in cases {
+        for (machine, offered, why, outcome) in cases {
             let hardware = run(pass_with_updates(offered), &actions(&[DEVICE_UPDATES]), &machine);
-            assert_eq!(hardware.actions[0].outcome, "skipped", "{why}");
+            assert_eq!(hardware.actions[0].outcome, outcome, "{why}");
             assert!(hardware.actions[0].detail.as_deref().unwrap().contains(why), "{why}: {:?}", hardware.actions[0].detail);
             assert!(machine.installed.borrow().is_empty(), "{why}");
         }
@@ -1295,13 +1490,13 @@ mod tests {
     }
 
     #[test]
-    fn checks_that_did_not_finish_skip_every_action() {
+    fn checks_that_did_not_finish_defer_every_action() {
         let (tx, rx) = mpsc::channel();
         tx.send(Err("the checks took longer than the time budget".to_string())).unwrap();
 
         let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"])).unwrap();
 
-        assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "skipped"), (DEVICE_UPDATES, "skipped")]);
+        assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "deferred"), (DEVICE_UPDATES, "deferred")]);
         assert_eq!(hardware.machine, None);
     }
 

@@ -12,6 +12,7 @@ import 'package:kintsugi_web/domain/usecases/patch_failure_usecases.dart';
 import 'package:kintsugi_web/presentation/applications/failed_updates_screen.dart';
 import 'package:kintsugi_web/presentation/applications/instructions_panel_bloc.dart';
 import 'package:kintsugi_web/presentation/applications/repair_draft_cubit.dart';
+import 'package:kintsugi_web/presentation/applications/repair_drafts_screen.dart';
 import 'package:kintsugi_web/presentation/applications/widgets/repair_draft_panel.dart';
 
 const _current = r'Get-ItemProperty $key | Select -Expand Properties' '\nexit 0\n';
@@ -93,6 +94,28 @@ void main() {
 
   test('a package manager\'s row never offers a draft, whatever the server says', () {
     expect(patchFailureFromJson(_failureJson(draftedUtc: '2026-11-27T01:00:00Z', platform: 'pm:winget')).hasRepairDraft, isFalse);
+  });
+
+  test('Repair Drafts lists one draft per script, the one failing on most hosts first', () {
+    PatchFailure row(String id, String application, {String platform = 'Windows', bool drafted = true}) =>
+        patchFailureFromJson({
+          ..._failureJson(draftedUtc: drafted ? '2026-11-27T01:00:00Z' : null, platform: platform),
+          'id': id,
+          'applicationName': application,
+        });
+
+    final drafts = repairDraftsByPath([
+      row('z1', 'Zoom'),
+      row('a1', 'Acrobat'),
+      row('a2', 'Acrobat'),
+      row('m1', 'Acrobat', platform: 'macOS'),
+      row('c1', 'Chrome', drafted: false),
+    ]);
+
+    expect(
+      [for (final draft in drafts) '${draft.failure.applicationName} ${draft.failure.platform} ${draft.hosts}'],
+      ['Acrobat Windows 2', 'Acrobat macOS 1', 'Zoom Windows 1'],
+    );
   });
 
   test('the draft mapper reads both scripts and the notes', () {
@@ -206,6 +229,30 @@ void main() {
 
       expect(repository.signed, hasLength(1));
       expect(outcome?.clearedPatchFailures, 3);
+    });
+
+    testWidgets('Repair Drafts shows a script failing on two hosts once, and signs it from there', (tester) async {
+      wide(tester);
+      repository.failures.add(patchFailureFromJson({
+        ..._failureJson(draftedUtc: '2026-11-27T01:00:00Z'),
+        'id': 'f2',
+        'hostId': 'h2',
+        'hostname': 'host-2',
+      }));
+      await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: RepairDraftsScreen())));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 waiting'), findsOneWidget);
+      expect(find.byType(RepairDraftPanel), findsOneWidget);
+      expect(find.textContaining('Failing on 2 hosts'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('review-0')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign Repair'));
+      await tester.pumpAndSettle();
+
+      expect(repository.signed.single.failureId, 'f1');
+      expect(find.textContaining('Signed the repaired script for DBeaver'), findsOneWidget);
     });
   });
 }

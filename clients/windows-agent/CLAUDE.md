@@ -619,6 +619,28 @@ machine; each is logged and reported `done`, `skipped` or `failed`, and an unkno
 ignored. There is no WUA lock to take: everything here runs on the service thread, which is also the
 only thread that installs Windows updates.
 
+**Two more actions are the server's repair ladder (0.64.0, IP-1026)**, asked for one step at a time, each only after
+the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAUDE.md`):
+- `system-repair` runs `SYSTEM_REPAIR_SCRIPT`: DISM RestoreHealth, `sfc /scannow`, then `Repair-Volume -Scan` on the
+  system drive, all from System32. DISM and SFC go through `Start-Process` for `os_update`'s reason (a budget that kills
+  PowerShell leaves them to finish, the safe direction for servicing). A scan that finds anything runs `fsutil dirty
+  set`, so Windows' own boot-time check fixes the volume at the next restart, never a fix on a volume in use. Mains
+  power only (no charge floor: it changes no firmware), never on a server, and killed at `SYSTEM_REPAIR_BUDGET` (75
+  minutes). `done` follows DISM's exit (0 or 3010); SFC's code is reported as it is, since Microsoft documents none.
+  It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
+  fixes two hours (`CollectingTimeoutWithFixes`), and this budget plus the log read must stay under it. On the HP
+  (2 Dec 2026) the script parsed cleanly and its scan answered `NoErrorsFound`; DISM and SFC were not run there.
+- `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (one already
+  wanted, running or staged is reported `done` with the reason, since the step is under way). `tick` after the check-in
+  does the rest exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next
+  investigation.
+
+**`deferred` is the fourth outcome, and the server counts on it** (0.64.0, Roman's review of #204). An action held back
+for a reason that passes reports `deferred`, not `skipped`: device updates or the system repair on battery or with the
+power state unknown, and every action when the hardware checks did not finish. The server then does not count the step
+as tried and asks for it again (`DeviceRepairLadder.MaxAttempts`). `skipped` is kept for what retrying would not change:
+a server, nothing offered, a memory test that ran recently or left no result.
+
 **A WHEA fatal event is a CPER record, and nobody could read it before.** WHEA-Logger 1 carries only
 `RawData` (`Properties[1]`; the pass takes whichever property is a byte array, for event 18), which
 Event Viewer shows as hex, so "read the WHEA record" was a step neither a person nor the AI could do.
@@ -865,6 +887,48 @@ server checks against its copies, never an identity it takes on trust; absent, i
 the guard, judging against a fake profile) runs anywhere the agent builds. `outlook_signature::tests::real_windows`
 impersonates the test process's own user and round-trips the person's folder, hive and the guard; it is
 `cfg(windows)` and runs on CI's Windows runner (skip it under Wine).
+
+## The repair ladder for a damaged component store
+
+`update_repair.rs`. When `os_update::install` fails with one of `DAMAGED_STORE_CODES` (0x800F081F, 0x800F0831, 0x80073712,
+0x800F0922) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
+through: **1** a second install, **2** `DISM /RestoreHealth` and install again, **3** the update's standalone `.msu` from the
+Microsoft Update Catalog, installed with `wusa`, and install again (what is left pending), **4** fail with
+`NEEDS_REPAIR: <KB>, <code> still fails after ...`, the original failure inside it. Step 4 goes to the server as the failed
+Windows update, where `OperatingSystemUpdateFailure` has a row for the marker ("Needs an in-place repair install"). The step
+that fixed an install is logged ("was fixed by ..."); a fix is reported to the server as the ordinary success, with no field
+for the step. Any other failure keeps its old path (`repair_for`: the Windows Update services restart, or none).
+
+**The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
+`Search.aspx?q=<KB>` lists a row per product, architecture and Windows release, and **the row is picked by KB, product and
+architecture** (`pick_update`, against this PC's build and architecture read from the registry), never by the failed update's
+title: Windows Update names it "2026-11 Security Update (KB5132061) (26200.9974)" and the catalog "2026-11 Cumulative Update for
+Windows 11, version 25H2 for x64-based Systems (KB5132061) (26200.9974)", so they do not agree. Checked against live pages on
+1 Dec 2026: KB5044284 lists a server row, a Windows 11 arm64 row and a Windows 11 x64 row; KB5066835 lists Windows 11 24H2 and
+25H2, each for arm64 and x64, plus server. A "server" row is never taken for a client PC. When two rows are left, the PC's
+feature release (`feature_release`: 26100 is 24H2, 26200 25H2, 26300 26H2, with the catalog's two spellings of "version") or
+its build in the title's "(26200." tells them apart; more than one or none gives up rather than install somebody else's
+update. `DownloadDialog.aspx` takes the `updateIDs` JSON and answers with `downloadInformation[0].files[N].url` and `.sha256`
+(format re-checked live on 1 Dec 2026): a 24H2 cumulative update lists **two** files, a checkpoint update first, and both are
+installed in that order. If Microsoft changes either page, step 3 fails and the ladder goes on to step 4, which is safe.
+
+**Nothing from the catalog is trusted on its word.** A file is used only if its address is https on `*.delivery.mp.microsoft.com`
+or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 equals the catalog's, and
+`Get-AuthenticodeSignature` says Valid with `O=Microsoft Corporation`; every file is checked before the first is installed.
+It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
+update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check was run on a real Windows 11 PC (1 Dec 2026) against the 533 MB checkpoint package for KB5132061 x64 from the live catalog: its SHA-256 matched the catalog's, and `Get-AuthenticodeSignature` said `Valid` with the signer `CN=Microsoft Corporation, O=Microsoft Corporation`, which is what `signature_is_microsofts` accepts. The package is a WIM (it starts `MSWIM`), not a CAB. Step 3 was run on a real PC (2 Dec 2026, an HP on Windows 11 26H2): the catalog search, both downloads, both hashes and both signatures were right, and it found the two faults fixed below.
+
+**It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, `InstallationType` is `Server` or `Server Core`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.
+
+**Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 8 GiB (`Content-Length` refused above it, and the copy stopped at it; it was 4 GiB until a live answer for KB5132061 x64 listed a 4.73 GB file) and each download has a total deadline of 90 minutes, checked after every chunk in `copy_capped` (reqwest's blocking `.timeout()` restarts on every read, so it cannot bound a transfer; the client's own timeout is a 5-minute stall limit instead), and a catalog answer with more than two files is refused. A download also needs free space: its length times three (download plus wusa's unpacking) plus 2 GB, read when the file starts, so the second file counts what the first took. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (294 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 594 minutes, so a test pins that it stays above. **Each of the ladder's own installs is killed after `os_update::LADDER_INSTALL_BUDGET` (60 minutes)**, the figure that worst case counts; the first install, the one that failed, is `os_update::install`'s ordinary one and has no deadline of its own.
+
+**It does not repeat itself every cycle.** When the ladder ends in `NEEDS_REPAIR` it writes `update-repair.json` (the KB, the code, the time). For the next three days (`GIVE_UP_FOR_SECS`) the same KB with the same code skips the second install, DISM and the download, and fails at once with the same `NEEDS_REPAIR` text ("... ended the same way 5 hours ago ..."), so the server's explanation and the in-place repair install's cue (`repair_install::is_servicing_broken` looks for `NEEDS_REPAIR`) are unchanged. A different KB, a different code, or three days start it afresh; skipping never moves the clock forward; a stamp from a clock that was ahead counts as expired. Any install that goes through (the ladder's or `os_update::install`'s own) deletes the file.
+
+**The two files go in checkpoint first, and "not applicable" is success.** The catalog returns a 24H2-and-later update's two files in no stable order, so `in_install_order` sorts them by the KB number in the file name (the checkpoint is the lower one, Microsoft's own order). `wusa` answers a checkpoint that the installed cumulative update has superseded with 0x80240017 ("not applicable", exit 2149842967), on almost every PC this ladder runs on; `msu_result` counts it as done for that file, like 2359302 ("already installed"), and the main package goes on. Only the first install after it, which runs the real check, can fail the step.
+
+**A restart that wusa asked for is not lost with a later failure.** wusa's 3010 means installed, restart wanted. If the install after it then fails, the `NEEDS_REPAIR` text carries `os_update::REBOOT_REQUIRED_MARKER` (and so does a failure of the second `.msu` after the first one's 3010, through `install_all`), which `os_update::failure_needs_restart` reads, so a forced run still restarts the host; the registry's own pending-restart keys report it to the server either way.
+
+**Hand-over to the in-place repair install (`repair_install.rs`, #176).** `NEEDS_REPAIR` is the cue, and nothing here starts the repair install: `repair_install::note_failure` is told every failed install's text and schedules one only after the same servicing breakage in two different boots, which this ladder's repeated `NEEDS_REPAIR` (also while backed off) satisfies. While setup runs or is staged `os_update::install` returns before the ladder starts. The other way round, `repair_install::tick` does not start a wanted repair install while `os_update::install_running()` is true (the ladder included, and also after a caller such as the tray has given up waiting); the stage stays Wanted and the next tick tries again. After a repair install the next install that works clears the give-up.
 
 ## Security agent health (CrowdStrike Falcon first)
 

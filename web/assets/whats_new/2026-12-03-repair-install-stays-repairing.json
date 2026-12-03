@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Failed Updates: a Windows Update failure whose PC has an in-place repair install scheduled, running or waiting for a restart now stays under \"Kintsugi is repairing\" for four weeks from its first failure, rather than one, so a PC that failed for days before its repair install could start is no longer listed as outstanding while the reinstall is still on its way."
+    }
+  ]
+}

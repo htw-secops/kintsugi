@@ -76,7 +76,10 @@ class _FailedUpdatesView extends StatelessWidget {
           ],
         ),
         Text(
-          state.loading && state.failures.isEmpty ? 'Loading...' : '${state.outstandingCount} outstanding',
+          state.loading && state.failures.isEmpty
+              ? 'Loading...'
+              : '${state.outstandingCount} outstanding'
+                  '${state.repairingCount == 0 ? '' : ' · ${state.repairingCount} being repaired by Kintsugi'}',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: context.palette.muted),
         ),
         const SizedBox(height: 12),

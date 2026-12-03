@@ -28,10 +28,17 @@ public class DeviceInvestigationRepository : IDeviceInvestigationRepository
             .OrderByDescending(i => i.OpenedUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<DeviceInvestigation>> GetForHostSinceAsync(Guid hostId, DateTimeOffset sinceUtc, CancellationToken cancellationToken) =>
+        await _context.DeviceInvestigations
+            .AsNoTracking()
+            .Where(i => i.HostId == hostId && i.OpenedUtc >= sinceUtc)
+            .OrderByDescending(i => i.OpenedUtc)
+            .ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<DeviceInvestigation>> GetUnfinishedAsync(DateTimeOffset alertSinceUtc, CancellationToken cancellationToken) =>
         await _context.DeviceInvestigations
             .Where(i => i.ReportedUtc == null
-                || (i.OpenedUtc >= alertSinceUtc && i.AlertedUtc == null && i.AlertAttempts < DeviceInvestigation.MaxAlertAttempts))
+                || (i.Escalated && i.OpenedUtc >= alertSinceUtc && i.AlertedUtc == null && i.AlertAttempts < DeviceInvestigation.MaxAlertAttempts))
             .OrderBy(i => i.OpenedUtc)
             .ToListAsync(cancellationToken);
 }

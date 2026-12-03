@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Failed Updates: a Windows update that fails because the update store is damaged is now retried, repaired and installed from its standalone package before it is given up on. One that still fails shows Kintsugi will reinstall Windows over itself, with the KB and error code."
+    }
+  ]
+}

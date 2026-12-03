@@ -497,6 +497,36 @@ pub struct InstallOutcome {
     pub reboot_required: bool,
 }
 
+const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";
+
+/// Whether `install` is running, the repair ladder included. A caller that gave up waiting (the tray's timeout) does not stop it,
+/// so `repair_install::tick` asks this before it starts a repair install: two installs of Windows must not run at once.
+static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn install_running() -> bool {
+    INSTALL_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Tests that read or set the global mark take this, or one test's mark shows up in another's assertion.
+#[cfg(test)]
+pub(crate) static MARK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Marks `install` as running until it is dropped, on every way out, a panic included.
+pub(crate) struct InstallRunning;
+
+impl InstallRunning {
+    pub(crate) fn start() -> Self {
+        INSTALL_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for InstallRunning {
+    fn drop(&mut self) {
+        INSTALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Installs everything the search finds. Runs as SYSTEM, from the service — the one privileged step
 /// the tray process explicitly hands off (see `queue`).
 ///
@@ -514,6 +544,10 @@ pub fn install() -> Result<InstallOutcome> {
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
+    let _running = InstallRunning::start();
     match install_and_repair() {
         Ok(outcome) => {
             crate::repair_install::note_success();
@@ -529,10 +563,22 @@ pub fn install() -> Result<InstallOutcome> {
 fn install_and_repair() -> Result<InstallOutcome> {
     crate::logging::info("installing pending Windows updates");
     let failure = match run_install(&install_script(None), None) {
-        Ok(outcome) => return Ok(outcome),
+        Ok(outcome) => {
+            // An earlier give-up of the repair ladder is over: the store let an install through.
+            crate::update_repair::clear_gave_up();
+            return Ok(outcome);
+        }
         Err(failure) => failure,
     };
-    let Some(repair) = repair_for(&format!("{failure:#}")) else {
+    let text = format!("{failure:#}");
+    // A damaged component store has its own ladder: a second install, DISM, the update's standalone package, and then
+    // a clear NEEDS_REPAIR. See `update_repair`.
+    if let Some(store) = crate::update_repair::store_failure(&text) {
+        let (outcome, fixed_by) = crate::update_repair::run_ladder(failure, &store, &mut crate::update_repair::RealSteps)?;
+        crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
+        return Ok(outcome);
+    }
+    let Some(repair) = repair_for(&text) else {
         return Err(failure);
     };
     crate::logging::warn(&format!("the Windows update install failed; trying to {} and installing once more", repair.attempt));
@@ -545,7 +591,7 @@ fn install_and_repair() -> Result<InstallOutcome> {
 
 /// One repair [`install`] may make before its second try.
 #[derive(Debug, PartialEq, Eq)]
-struct Repair {
+pub(crate) struct Repair {
     /// What the failure text says was tried, as "tried to …" and "trying to …".
     attempt: &'static str,
     /// What it says when the repair ran and the install still failed, as "…, still failed".
@@ -564,7 +610,7 @@ struct Repair {
 /// operation; the next cycle then installs on the repaired store. Exit 3010 is success that wants a
 /// restart. Errors are caught and printed for the same reason [`INSTALL_SCRIPT`] never uses
 /// `Write-Error`.
-const RESTORE_HEALTH: Repair = Repair {
+pub(crate) const RESTORE_HEALTH: Repair = Repair {
     attempt: "repair Windows' component store with DISM",
     done: "repaired with DISM",
     script: r#"
@@ -590,12 +636,15 @@ exit 0
 /// The longest [`install`] can take, for everything that waits on it: the tray's `OS_UPDATE_TIMEOUT`
 /// (patch_cycle.rs), which otherwise gives up before the result and so never asks for a forced run's
 /// restart, and the self-update restart helper's `STOP_TIMEOUT` (self_update.rs), since the service
-/// drains its queue, this install included, before it stops. A cumulative update can take most of an
-/// hour, so 60 minutes per install, twice around [`RESTORE_HEALTH`]'s 45-minute budget, plus 15 for the
-/// check-in or queue request the install may wait behind: 60 + 45 + 60 + 15 = 180 minutes. Computed
-/// from the DISM budget, so the two move together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
-pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration =
-    std::time::Duration::from_secs(60 * 60 + RESTORE_HEALTH.budget.as_secs() + 60 * 60 + 15 * 60);
+/// drains its queue, this install included, before it stops. The worst case is the whole repair ladder
+/// (`update_repair`): the first install and three more (a second, one after DISM, one after the standalone
+/// package) at 60 minutes each, [`RESTORE_HEALTH`]'s 45-minute budget, the standalone package step's own
+/// worst case (`update_repair::MSU_STEP_WORST_CASE`), and 15 minutes for the check-in or queue request the
+/// install may wait behind: 240 + 45 + 294 + 15 = 594 minutes. Computed from the budgets, so they move
+/// together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
+pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration = std::time::Duration::from_secs(
+    4 * 60 * 60 + RESTORE_HEALTH.budget.as_secs() + crate::update_repair::MSU_STEP_WORST_CASE.as_secs() + 15 * 60,
+);
 
 /// Restarts the Windows Update service and the Windows Modules Installer, for an install whose
 /// service fell over mid-way. `Restart-Service` works through the service control manager and starts
@@ -664,14 +713,13 @@ const SERVICE_DIED_CODES: [&str; 2] = ["0x800706be", "0x800706ba"];
 const DOWNLOAD_CACHE_CODES: [&str; 5] = ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"];
 
 /// Which repair a failed install's text calls for, if any. The install script prints codes upper case
-/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged store wins when
-/// another code appears too, since nothing else repairs it, and a dead service wins over the download cache.
+/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged component store is not here: it has its
+/// own ladder (`update_repair`), which `install_and_repair` tries first with exactly the same codes, so nothing carrying
+/// one ever reaches this function. A dead service wins over the download cache.
 fn repair_for(failure: &str) -> Option<&'static Repair> {
     let failure = failure.to_ascii_lowercase();
     let names = |codes: &[&str]| codes.iter().any(|code| failure.contains(code));
-    if names(&DAMAGED_STORE_CODES) {
-        Some(&RESTORE_HEALTH)
-    } else if names(&SERVICE_DIED_CODES) {
+    if names(&SERVICE_DIED_CODES) {
         Some(&RESTART_SERVICES)
     } else if names(&DOWNLOAD_CACHE_CODES) {
         Some(&CLEAR_DOWNLOAD_CACHE)
@@ -680,7 +728,7 @@ fn repair_for(failure: &str) -> Option<&'static Repair> {
     }
 }
 
-fn run_repair(repair: &Repair) -> Result<()> {
+pub(crate) fn run_repair(repair: &Repair) -> Result<()> {
     let output = run_powershell_within(repair.script, repair.budget)?;
     let combined = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     crate::logging::info(&format!("tried to {} (exit {}): {}", repair.attempt, output.status, combined.trim()));
@@ -708,8 +756,22 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
-    run_install(&install_script(Some(ids)), Some(SILENT_INSTALL_BUDGET))
+    install_marked(&install_script(Some(ids)), SILENT_INSTALL_BUDGET, run_install)
+}
+
+/// Runs one install with [`install_running`] true, so `repair_install::tick` does not start setup.exe under the hourly
+/// silent pass (`install` marks its own, and the two never nest: a nested drop would clear the other's mark).
+fn install_marked(
+    script: &str,
+    budget: std::time::Duration,
+    run: impl FnOnce(&str, Option<std::time::Duration>) -> Result<InstallOutcome>,
+) -> Result<InstallOutcome> {
+    let _running = InstallRunning::start();
+    run(script, Some(budget))
 }
 
 /// Installs the driver and firmware updates Windows Update offers this device, by update id
@@ -728,7 +790,16 @@ pub fn install_device_updates(ids: &[&str]) -> Result<InstallOutcome> {
     run_install(&driver_install_script(ids), Some(crate::hardware_check::DEVICE_UPDATES_INSTALL_BUDGET))
 }
 
-fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
+/// How long one of the ladder's own installs may run before it is killed: the 60 minutes per install that
+/// [`PROMPTED_INSTALL_WORST_CASE`] allows for. Without it a hung install in the ladder held the service thread for good.
+pub(crate) const LADDER_INSTALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// One install of everything pending, no repair: the ladder's own installs (`update_repair`), each bounded.
+pub(crate) fn install_pending() -> Result<InstallOutcome> {
+    run_install(&install_script(None), Some(LADDER_INSTALL_BUDGET))
+}
+
+pub(crate) fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
     let output = match budget {
         Some(budget) => run_powershell_within(script, budget)?,
         None => run_powershell(script)?,
@@ -897,6 +968,27 @@ pub fn report_failed(
 
 #[cfg(test)]
 mod tests {
+    /// The hourly silent pass (`install_without_restart`) is an install too: `repair_install::tick` asks `install_running`
+    /// before it starts setup.exe, and without the mark it started one under this pass.
+    #[test]
+    fn the_silent_pass_install_is_marked_running_while_it_runs_and_not_after() {
+        let _guard = MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!install_running());
+
+        let result = install_marked("script", std::time::Duration::from_secs(1), |script, budget| {
+            assert_eq!(script, "script");
+            assert_eq!(budget, Some(std::time::Duration::from_secs(1)));
+            assert!(install_running(), "setup.exe could start now");
+            Ok(InstallOutcome { reboot_required: false })
+        });
+
+        assert!(result.is_ok());
+        assert!(!install_running());
+        let failed = install_marked("script", std::time::Duration::from_secs(1), |_, _| anyhow::bail!("exit 1"));
+        assert!(failed.is_err());
+        assert!(!install_running(), "a failed install clears the mark too");
+    }
+
     /// The deadline is enforced by killing the child, not by ceasing to wait for it. `ping -n` against
     /// localhost is a command every Windows has that runs for about a second per count.
     #[test]
@@ -1073,8 +1165,8 @@ mod tests {
         assert!(script.contains("Write-Output 'nothing to install'\n    exit 0"));
     }
 
-    /// What a batch of three with one failure prints must still reach `repair_for` and name its
-    /// cause, since that text is what the server's Failed Updates screen shows.
+    /// What a batch of three with one failure prints must still name its cause, since that text is what the server's Failed
+    /// Updates screen shows. The ladder takes it (a damaged-store code), so `repair_for` has nothing to say about it.
     #[test]
     fn the_failed_update_in_a_mixed_batch_is_named_with_its_hresult() {
         let output = "skipped feature upgrade: Windows 11, version 26H2\r\n\
@@ -1082,26 +1174,30 @@ mod tests {
             install result code 4, 0x800F081F: 2026-11 .NET Update (KB5130001)\r\n\
             install result code 2, 0x00000000: Security Intelligence Update (KB2267602)\r\n\
             failed 1 of 3 update(s)";
-        assert_eq!(repair_for(output), Some(&RESTORE_HEALTH));
+        assert_eq!(crate::update_repair::store_failure(output).unwrap().hresult, "0x800F081F");
+        assert_eq!(repair_for(output), None);
         assert!(output.contains("0x800F081F: 2026-11 .NET Update (KB5130001)"));
     }
 
     /// The two production failures this repair was written for, as the service reports them.
     #[test]
-    fn a_damaged_store_is_repaired_with_dism_and_a_dead_service_by_restarting_it() {
+    fn a_damaged_store_goes_to_the_ladder_and_a_dead_service_is_repaired_by_restarting_it() {
         let failure = |code: &str| {
             format!("the Windows Update install exited with exit code: 1: install result code 4, {code}: 2026-11 Security Update (KB5132061)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4")
         };
 
-        assert_eq!(repair_for(&failure("0x800F081F")), Some(&RESTORE_HEALTH));
         assert_eq!(repair_for(&failure("0x800706BE")), Some(&RESTART_SERVICES));
+        // `install_and_repair` asks the ladder first, so these never reach `repair_for`: every damaged-store code is the
+        // ladder's, and none is also a repair here (the RESTORE_HEALTH arm that once was could not be reached).
         for code in DAMAGED_STORE_CODES {
-            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTORE_HEALTH), "{code}");
+            assert!(crate::update_repair::store_failure(&failure(&code.to_ascii_uppercase())).is_some(), "{code}");
+            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), None, "{code}");
         }
         for code in SERVICE_DIED_CODES {
             assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTART_SERVICES), "{code}");
         }
-        assert_eq!(repair_for(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))), Some(&RESTORE_HEALTH));
+        // A damaged store beside a dead service: the ladder takes it before `repair_for` is asked.
+        assert!(crate::update_repair::store_failure(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))).is_some());
     }
 
     /// A fleet PC's failure on 29 Nov 2026, as the service reported it.
@@ -1113,7 +1209,7 @@ mod tests {
         for code in DOWNLOAD_CACHE_CODES {
             assert_eq!(repair_for(&format!("download result code 4, {}: Update", code.to_ascii_uppercase())), Some(&CLEAR_DOWNLOAD_CACHE), "{code}");
         }
-        assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800F081F: B")), Some(&RESTORE_HEALTH));
+        assert!(crate::update_repair::store_failure(&format!("{failure}\ninstall result code 4, 0x800F081F: B")).is_some(), "the ladder takes it first");
         assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800706BE: B")), Some(&RESTART_SERVICES));
     }
 
