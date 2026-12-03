@@ -1262,6 +1262,28 @@ fn spawn_forced_cycle(
     })
 }
 
+/// `spawn_forced_cycle` for a retry of a failed patch — see `patch_cycle::run_retry`, which is why
+/// it is not the same function: a retry shows nothing, and an administrator's forced run does.
+///
+/// Kept identical in the other two agents.
+fn spawn_retry_cycle(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    policy: &policy::PatchingPolicy,
+    mut state: ScheduleState,
+    serial_number: &str,
+    identity: &identity::AgentIdentity,
+    report: StatusReporterFn,
+    application_names: Vec<String>,
+) -> std::thread::JoinHandle<ScheduleState> {
+    let (client, config, policy) = (client.clone(), config.clone(), policy.clone());
+    let (serial_number, identity) = (serial_number.to_string(), identity.clone());
+    std::thread::spawn(move || {
+        patch_cycle::run_retry(&client, &config, &policy, &mut state, &serial_number, &identity, &report, &application_names);
+        state
+    })
+}
+
 /// Whether a due cycle may start now, which turns on whether its confirmation dialog would be
 /// seen — see `presence`. Logs the hold when it begins and again when it lifts, and nothing in
 /// between: `held_for` is the reason last logged, kept by the caller across ticks.
@@ -1539,19 +1561,20 @@ fn run_scheduler(
                         None => logging::warn("patch cycle due, but skipped: no enrolled agent identity yet"),
                     }
                 } else if let (Some(names), Some(identity)) = (
-                    state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).filter(|names| !names.is_empty() && prompt_can_be_seen(&mut held_for)),
+                    state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).filter(|names| !names.is_empty()),
                     &agent_identity,
                 ) {
                     // A failed patch whose backoff is over, while the scheduled cycle is not due. It
-                    // goes through `run_forced`: no confirm/delay dialog (the person already agreed to
-                    // this patch, so a retry must neither ask again nor spend the delay budget) and no
-                    // `register_completed` (the real cycle keeps its own time). See `retry_state`.
-                    // Held until the screen can be seen, as a due cycle is: this is the agent's own
-                    // decision, not an administrator's, and run_forced's "save your work" notice is
-                    // the only warning before the app is closed.
+                    // goes through `run_retry`: no confirm/delay dialog (the person already agreed to
+                    // this patch, so a retry must neither ask again nor spend the delay budget), no
+                    // `register_completed` (the real cycle keeps its own time) and nothing shown at
+                    // all: it patches only what is shut, so there is nothing to save, and the failure
+                    // is already on Failed Updates. See `retry_state` and `patch_cycle::run_retry`.
+                    // Not held for `prompt_can_be_seen`: it shows nothing, and a locked Mac is the
+                    // best time for it.
                     logging::info(&format!("retrying failed patch(es): {}", names.join(", ")));
                     let owned = state.take().expect("just checked that the state is here");
-                    in_flight = Some(spawn_forced_cycle(&client, &config, &current_policy, owned, &serial_number, identity, report, names));
+                    in_flight = Some(spawn_retry_cycle(&client, &config, &current_policy, owned, &serial_number, identity, report, names));
                 } else if silent_pass_epoch.is_some_and(|epoch| schedule::now_epoch() >= epoch) && shown_prefetch.is_none() {
                     // Last of the three, and only when the state is free. A due cycle patches
                     // everything shut before it prompts (`patch_shut_applications`), so it leaves
