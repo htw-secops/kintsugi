@@ -2,7 +2,7 @@
   "changes": [
     {
       "kind": "new",
-      "text": "Kintsugi can install CrowdStrike Falcon on a host where it is missing. It is off until an administrator turns it on, only installs software signed by CrowdStrike, and never installs over a sensor that is stopped or unhealthy."
+      "text": "Kintsugi can install CrowdStrike Falcon on a host where it is missing. It is off until an administrator turns it on, and it never installs over a sensor that is stopped or unhealthy. Windows, Mac and Linux rpm installers must be signed by CrowdStrike. Linux deb installers carry no CrowdStrike signature, so a host checks them against the checksum CrowdStrike published, signed by this Kintsugi server."
     },
     {
       "kind": "new",

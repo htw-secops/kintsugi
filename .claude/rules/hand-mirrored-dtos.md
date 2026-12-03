@@ -187,3 +187,6 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `serialNumber` key is camelCase, every other key snake_case. The reason words (`SecurityAgentInstallJob.AgentReasons`)
   are a closed list on both sides: the server refuses a word it does not know, so a new reason needs the server first.
   The admin UI reads `SecurityAgentInstallJobDto` (camelCase) in `security_install_mapper.dart`.
+  `installer.signature` is the server's signature over `SecurityAgentInstallSigning.SignedText` (provider, version, kind,
+  SHA-256), and each agent rebuilds that text in `install_security_agent::signed_text`: byte for byte, or every Linux deb is
+  refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.
