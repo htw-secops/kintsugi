@@ -19,6 +19,18 @@ public class UpdatePatchingPolicySettingsCommandValidatorTests
     }
 
     [Fact]
+    public void TheDiskCleanup_IsCheckedOnlyWhenSent_AndEachNumberLandsUnderItsOwnBox()
+    {
+        var command = new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3);
+        _validator.TestValidate(command with { WindowsDiskCleanup = new(true, 10, true, 15, true, true, 30) }).ShouldNotHaveAnyValidationErrors();
+
+        var result = _validator.TestValidate(command with { WindowsDiskCleanup = new(true, 0, true, 3, true, true, 4000) });
+        result.ShouldHaveValidationErrorFor("WindowsDiskCleanup.FreeSpaceGb");
+        result.ShouldHaveValidationErrorFor("WindowsDiskCleanup.ProfileDays");
+        result.ShouldHaveValidationErrorFor("WindowsDiskCleanup.DownloadsDays");
+    }
+
+    [Fact]
     public void IntervalValue_BelowOne_IsRejected()
     {
         var result = _validator.TestValidate(new UpdatePatchingPolicySettingsCommand(0, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3));

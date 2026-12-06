@@ -29,6 +29,90 @@ const _searchDelay = Duration(milliseconds: 400);
 Future<LogCollection?> showCollectLogsDialog(BuildContext context, DeviceReportHost host) =>
     showDialog<LogCollection>(context: context, builder: (_) => _CollectDialog(host: host));
 
+/// "Free up space now": asks a Windows agent to run its disk clean-up, with the settings on Patching Policy, at its next
+/// check-in. It rides a 7-day warnings-and-errors log collection, which is how a request reaches the agent. Pops with the new
+/// collection when the server accepted it. The dialog says what is deleted, because it deletes people's profiles.
+Future<LogCollection?> showFreeUpSpaceDialog(BuildContext context, DeviceReportHost host) =>
+    showDialog<LogCollection>(context: context, builder: (_) => _FreeUpSpaceDialog(host: host));
+
+class _FreeUpSpaceDialog extends StatefulWidget {
+  const _FreeUpSpaceDialog({required this.host});
+
+  final DeviceReportHost host;
+
+  @override
+  State<_FreeUpSpaceDialog> createState() => _FreeUpSpaceDialogState();
+}
+
+class _FreeUpSpaceDialogState extends State<_FreeUpSpaceDialog> {
+  bool _sending = false;
+  String? _error;
+
+  Future<void> _send() async {
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    try {
+      final created = await locator<RequestLogCollection>()(
+        widget.host.id,
+        periodDays: 7,
+        detail: LogDetail.warningsAndErrors,
+        freeUpSpace: true,
+      );
+      if (mounted) Navigator.of(context).pop(created);
+    } on ApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _error = error.message;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return AlertDialog(
+      backgroundColor: palette.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6), side: BorderSide(color: palette.border)),
+      title: Text('Free up space on ${widget.host.hostname}', style: Theme.of(context).textTheme.titleLarge),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const HintText(
+              'At its next check-in (about an hour) the agent cleans up the system drive once, with the settings on Settings > '
+              'Patching Policy, whether or not the automatic clean-up is switched on: Windows Update\'s cache, temporary files, '
+              'the recycle bin, crash dumps, old logs, Windows Installer packages no installed program uses, and leftover '
+              'Windows installation files.',
+            ),
+            const SizedBox(height: 12),
+            AlertBox.info(
+              'As those settings allow, it also deletes user profiles nobody has signed in to recently, with everything in '
+              'them, folders under C:\\Users that no profile owns, and old files in Downloads. Members of the PC\'s Administrators '
+              'group, built-in accounts, whoever is signed in and the newest profile are never deleted.',
+              child: Text('A deleted profile cannot be recovered.', style: TextStyle(color: palette.amber, fontWeight: FontWeight.w700)),
+            ),
+            const SizedBox(height: 12),
+            const HintText(
+              'It waits while Windows is installing or the device is in maintenance, and does nothing on Windows Server. What it '
+              'freed, and every profile and folder it deleted, goes on the device\'s Activity timeline. It also collects the last '
+              '7 days of warnings and errors, which is how the request reaches the device.',
+            ),
+            if (_error != null) AlertBox.error(_error!),
+          ]),
+        ),
+      ),
+      actions: [
+        SecondaryButton(label: 'Cancel', onPressed: _sending ? null : () => Navigator.of(context).pop()),
+        PrimaryButton(label: 'Free up space', busy: _sending, onPressed: _send),
+      ],
+    );
+  }
+}
+
 class _CollectDialog extends StatefulWidget {
   const _CollectDialog({required this.host});
 

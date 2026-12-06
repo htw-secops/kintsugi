@@ -1918,6 +1918,30 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
   Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
   rewritten each run.
 
+## Windows disk clean-up: switched on, tuned and asked for from the admin UI (IP-1061)
+
+`PatchingPolicySettings.WindowsDiskCleanup*` (switch, free-space threshold in GB, and the three deletions with their days)
+ride on `PatchingPolicySettingsDto.WindowsDiskCleanup` to the Windows agent, which runs the clean-up (`disk_cleanup.rs`,
+see `clients/windows-agent/CLAUDE.md`). **It deletes stale user profiles and orphaned `C:\Users` folders**, which is why
+the switch is off after the migration and Settings > Patching Policy and the What's new entry both say so in words.
+
+- **Limits live in the entity** (`SetWindowsDiskCleanup`, GB 1 to 500, days 7 to 3650), and the validator repeats them
+  under `WindowsDiskCleanup.FreeSpaceGb` and the other keys so an error lands under its box. Seven days is the floor so
+  nobody away for a week loses a profile.
+- **`UpdatePatchingPolicySettingsCommand.WindowsDiskCleanup` is nullable and null leaves it as it is**, like
+  `ManageWindowsUpdate` and for its reason. The admin UI always sends it, and the Appearance screen passes the stored one
+  through (`appearance_cubit.dart`).
+- **The column defaults are set by hand in `AddWindowsDiskCleanup`**: the model has no `HasDefaultValue`, so EF does not
+  leave a `false` out of an INSERT. Entity initialisers give a new row the same values.
+- **"Free up space now" is a log collection carrying the `disk-cleanup` action** (`RequestLogCollectionCommand.FreeUpSpace`,
+  `LogCollection.DiskCleanupAction`), so no new agent route and no nginx change. Windows hosts only (a 400 otherwise); the
+  timeline's `LogsRequested` detail says it deletes profiles; the 2-hour `CollectingTimeoutWithFixes` covers the agent's
+  60-minute budget; `DeviceInvestigationWriter.Automated` names its outcome.
+- **The agent reports what it removed as a `DiskCleanup` host event** through the health-events route.
+  `ReportHostHealthEventsCommandValidator` accepts the kind, and `HostEventRepository.ReportedKinds` dedups it, but
+  `HealthKinds` does not include it: a clean-up is not a sign the device is failing, so it stays out of
+  `HostHealthAssessor`, the device report and investigations, and shows only on the Activity timeline.
+
 ## A host that needs a restart
 
 `Host.RestartRequiredSinceUtc` and `RestartRequiredBecause` record that a host has installed updates

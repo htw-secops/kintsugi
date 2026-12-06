@@ -26,8 +26,13 @@ class DeviceReportRepositoryImpl implements DeviceReportRepository {
       logCollectionOrNullFromJson(await _api.getJson('${_host(hostId)}/logs'));
 
   @override
-  Future<LogCollection> requestLogs(String hostId, {required int periodDays, required LogDetail detail}) async {
-    final json = await _api.postJson('${_host(hostId)}/logs', body: {'periodDays': periodDays, 'detail': detail.wire});
+  Future<LogCollection> requestLogs(String hostId, {required int periodDays, required LogDetail detail, bool freeUpSpace = false}) async {
+    final json = await _api.postJson('${_host(hostId)}/logs', body: {
+      'periodDays': periodDays,
+      'detail': detail.wire,
+      // Sent only when asked for, so an ordinary Collect logs is the body it always was.
+      if (freeUpSpace) 'freeUpSpace': true,
+    });
     return logCollectionFromJson(json as Map<String, dynamic>);
   }
 

@@ -525,7 +525,7 @@ impl Agent {
 
         // An administrator's request for this PC's event log, if one is waiting. Best-effort and
         // read-only: it never fails the check-in, and with nothing pending it is one cheap GET.
-        log_collection::collect_and_upload_if_requested(&self.client, &self.config, &self.serial_number);
+        log_collection::collect_and_upload_if_requested(&self.client, &self.config, &self.serial_number, self.in_maintenance);
         // The device baselines assigned to this host, read and reported, and set back only where an
         // enforce item and a compiled-in write list both allow it — including each signed-in person's
         // managed Outlook signature, written as that person (`outlook_signature`). Best-effort like the
@@ -567,6 +567,18 @@ impl Agent {
         self.check_in_minute = checkin_schedule::apply(&self.schedule_path, self.check_in_minute, target_minute);
 
         Ok(())
+    }
+
+    /// Frees space on the system drive when the patching policy's clean-up is on and the drive is short of it, at most once a
+    /// day, and reports a run the server has not heard about. On this thread, for up to an hour: see `disk_cleanup`.
+    pub fn clean_up_disk_if_due(&self) {
+        crate::disk_cleanup::tick(&crate::disk_cleanup::Context {
+            client: &self.client,
+            config: &self.config,
+            serial_number: &self.serial_number,
+            has_identity: self.identity.is_some(),
+            in_maintenance: self.in_maintenance,
+        });
     }
 
     /// Moves an in-place repair install of Windows on, if one is wanted or under way — see `repair_install`. Its
@@ -1313,6 +1325,9 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 // only, bounded to ten minutes, and skipped while a self-update waits for this service
                 // to restart, like the pass. See `update_download`.
                 if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+                    // First: it empties Windows Update's download folder and must not run beside an install of Windows,
+                    // which the two ticks after it may start on threads of their own. See `disk_cleanup`.
+                    agent.clean_up_disk_if_due();
                     agent.tick_repair_install();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();

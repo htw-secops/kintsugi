@@ -1,5 +1,6 @@
 using Moq;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.PatchingPolicy;
 using Kintsugi.Application.PatchingPolicy.Commands.UpdatePatchingPolicySettings;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -121,6 +122,40 @@ public class UpdatePatchingPolicySettingsCommandHandlerTests
             new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3, ManageWindowsUpdate: false), CancellationToken.None);
         Assert.False(existing.ManageWindowsUpdate);
     }
+
+    [Fact]
+    public async Task Handle_SetsTheDiskCleanup_AndAMissingValueLeavesItAsItWas()
+    {
+        var existing = PatchingPolicySettings.Create(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3);
+        _repository.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+
+        // Before anybody saves it: off, with NinjaOne's numbers.
+        Assert.Equal(new WindowsDiskCleanupDto(false, 10, true, 15, true, true, 30), WindowsDiskCleanupDto.FromEntity(existing));
+
+        var wanted = new WindowsDiskCleanupDto(true, 20, false, 30, true, false, 60);
+        var result = await CreateHandler().Handle(
+            new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3, WindowsDiskCleanup: wanted), CancellationToken.None);
+        Assert.Equal(wanted, result.WindowsDiskCleanup);
+
+        // A writer that leaves it out (an older admin UI, the Appearance screen) must not switch the clean-up off, or reset
+        // what it may delete.
+        await CreateHandler().Handle(new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3), CancellationToken.None);
+        Assert.Equal(wanted, WindowsDiskCleanupDto.FromEntity(existing));
+    }
+
+    [Theory]
+    [InlineData(0, 15, 30)]
+    [InlineData(501, 15, 30)]
+    [InlineData(10, 6, 30)]
+    [InlineData(10, 15, 6)]
+    [InlineData(10, 3651, 30)]
+    public void TheDomainRefusesADiskCleanupOutsideItsLimits(int gb, int profileDays, int downloadsDays) =>
+        Assert.Throws<DomainException>(() => PatchingPolicySettings.Create(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3)
+            .SetWindowsDiskCleanup(true, gb, true, profileDays, true, true, downloadsDays));
+
+    [Fact]
+    public void TheDefaultPolicyCarriesTheCleanUpSwitchedOff() =>
+        Assert.Equal(new WindowsDiskCleanupDto(false, 10, true, 15, true, true, 30), Kintsugi.Application.PatchingPolicy.PatchingPolicySettingsDto.Default().WindowsDiskCleanup);
 
     [Theory]
     [InlineData("26H3")]

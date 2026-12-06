@@ -39,7 +39,8 @@ const MAX_DETAIL: usize = 300;
 pub struct HealthEvent {
     /// RFC 3339, UTC.
     pub occurred_utc: String,
-    /// "UnexpectedShutdown", "HardwareErrorFatal" or "HardwareErrorCorrected": the server's own names.
+    /// "UnexpectedShutdown", "HardwareErrorFatal" or "HardwareErrorCorrected": the server's own names. `disk_cleanup`
+    /// sends "DiskCleanup" through the same route.
     pub kind: &'static str,
     pub source: String,
     pub detail: Option<String>,
@@ -67,15 +68,21 @@ fn try_report(client: &reqwest::blocking::Client, config: &Config, serial_number
 
     let events = collect_since(since)?;
     if !events.is_empty() {
-        let request = ReportHealthEventsRequest { serial_number, events: &events };
-        let response = client.post(config.health_events_url()).json(&request).send().context("the report could not be sent")?;
-        if !response.status().is_success() {
-            anyhow::bail!("the server rejected the report (HTTP {})", response.status());
-        }
+        post_events(client, config, serial_number, &events)?;
         logging::info(&format!("reported {} device health event(s)", events.len()));
     }
 
     write_state(state, now)
+}
+
+/// One report to the server. Also how `disk_cleanup` puts its run on the host's timeline, as an event of its own kind.
+pub(crate) fn post_events(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, events: &[HealthEvent]) -> Result<()> {
+    let request = ReportHealthEventsRequest { serial_number, events };
+    let response = client.post(config.health_events_url()).json(&request).send().context("the report could not be sent")?;
+    if !response.status().is_success() {
+        anyhow::bail!("the server rejected the report (HTTP {})", response.status());
+    }
+    Ok(())
 }
 
 fn now_epoch() -> i64 {

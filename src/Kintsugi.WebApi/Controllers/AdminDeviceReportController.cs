@@ -43,7 +43,8 @@ public class AdminDeviceReportController : ControllerBase
     public async Task<ActionResult<DeviceReportDto>> Get(Guid hostId, [FromQuery] int days = 7, CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetDeviceReportQuery(hostId, days), cancellationToken));
 
-    public record RequestLogsBody(int PeriodDays, string Detail);
+    /// <param name="FreeUpSpace">Also run the Windows agent's disk clean-up ("Free up space now").</param>
+    public record RequestLogsBody(int PeriodDays, string Detail, bool FreeUpSpace = false);
 
     /// <summary>The newest collection for the device, without its content: what the page polls while it waits.</summary>
     [HttpGet("{hostId:guid}/logs")]
@@ -64,7 +65,7 @@ public class AdminDeviceReportController : ControllerBase
     public async Task<ActionResult<LogCollectionDto>> Request(Guid hostId, [FromBody] RequestLogsBody body, CancellationToken cancellationToken)
     {
         var created = await _sender.Send(
-            new RequestLogCollectionCommand(hostId, body.PeriodDays, body.Detail, AdminRemoteControlController.DescribeRequester(User)),
+            new RequestLogCollectionCommand(hostId, body.PeriodDays, body.Detail, AdminRemoteControlController.DescribeRequester(User), body.FreeUpSpace),
             cancellationToken);
         return CreatedAtAction(nameof(Latest), new { hostId }, created);
     }

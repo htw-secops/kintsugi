@@ -473,6 +473,28 @@ pub fn update_repair_dir() -> PathBuf {
     program_data_root().join("update-repair")
 }
 
+/// When the disk clean-up last ran and the report of it the server has not taken yet (`disk_cleanup::State`). Service only.
+pub fn disk_cleanup_state_path() -> PathBuf {
+    program_data_root().join("disk-cleanup.json")
+}
+
+/// The disk clean-up's script, written just before it runs and removed after: inside the state directory, so a standard user
+/// can read it but cannot replace it between the write and the run.
+pub fn disk_cleanup_script_path() -> PathBuf {
+    program_data_root().join("disk-cleanup.ps1")
+}
+
+/// Everything the last disk clean-up printed, replaced at each run.
+pub fn disk_cleanup_log_path() -> PathBuf {
+    program_data_root().join("disk-cleanup.log")
+}
+
+/// Written by `update_repair` when the component store repair waited for disk space (`REPAIR_BLOCKED`), and removed when an
+/// install goes through or the disk clean-up runs: one of the clean-up's two triggers. Service only.
+pub fn repair_short_of_space_marker_path() -> PathBuf {
+    program_data_root().join("repair-short-of-space")
+}
+
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")
 }

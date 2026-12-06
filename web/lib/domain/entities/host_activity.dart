@@ -25,14 +25,19 @@ enum HostEventKind {
   hostProfileChanged,
 
   /// An administrator pressed Reveal and saw the full name and email of the person a host is assigned to.
-  assignedPersonRevealed;
+  assignedPersonRevealed,
+
+  /// The Windows agent's disk clean-up ran, or was held back. The subject says what started it and the detail what it
+  /// removed, naming each user profile it deleted.
+  diskCleanup;
 
   /// The filter tab it falls under.
   HostEventGroup get group => switch (this) {
         HostEventKind.patchFailed => HostEventGroup.failures,
         HostEventKind.unexpectedShutdown ||
         HostEventKind.hardwareErrorFatal ||
-        HostEventKind.hardwareErrorCorrected =>
+        HostEventKind.hardwareErrorCorrected ||
+        HostEventKind.diskCleanup =>
           HostEventGroup.health,
         HostEventKind.applicationPatched || HostEventKind.operatingSystemPatched => HostEventGroup.patched,
         _ => HostEventGroup.adminActions,
@@ -103,6 +108,7 @@ class HostEvent extends Equatable {
       HostEventKind.logsFailed => 'The device could not send its logs',
       HostEventKind.hostProfileChanged => 'Profile changed',
       HostEventKind.assignedPersonRevealed => 'Assigned person revealed',
+      HostEventKind.diskCleanup => subject.isEmpty ? 'Disk clean-up' : subject,
     };
   }
 

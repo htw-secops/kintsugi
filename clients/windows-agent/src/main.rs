@@ -16,6 +16,7 @@ mod checkin_schedule;
 mod config;
 mod cper;
 mod dialogs;
+mod disk_cleanup;
 mod disk_encryption;
 mod feature_update;
 mod forced_patch_run;
@@ -156,6 +157,12 @@ fn main() -> Result<()> {
     if args.iter().any(|arg| arg == "--diagnose-security-install") {
         println!("{}", security_install::diagnose());
         return Ok(());
+    }
+
+    // What a disk clean-up would delete on this PC, with the cached policy's settings: deletes nothing. Run it elevated,
+    // or the profiles cannot all be read. See `disk_cleanup`.
+    if args.iter().any(|arg| arg == "--preview-disk-cleanup") {
+        return disk_cleanup::preview();
     }
 
     // What the browser update check finds on this PC and what it would do, read-only. An optional fixed version

@@ -235,6 +235,10 @@ public class ReportHostHealthEventsCommandValidatorTests
     [InlineData("Nonsense")]
     public void OnlyTheThreeHealthKindsAreAccepted(string kind) => Assert.False(Valid(Event(kind)));
 
+    /// <summary>The Windows agent's disk clean-up reports what it removed on this route too, so it needs no route of its own.</summary>
+    [Fact]
+    public void TheDiskCleanupIsAcceptedToo() => Assert.True(Valid(Event("DiskCleanup", source: "Low free space")));
+
     [Fact]
     public void AnEventCannotBeInTheFutureOrOlderThan35Days()
     {

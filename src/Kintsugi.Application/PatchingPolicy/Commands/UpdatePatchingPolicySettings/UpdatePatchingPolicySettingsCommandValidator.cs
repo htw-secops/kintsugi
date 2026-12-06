@@ -28,5 +28,19 @@ public class UpdatePatchingPolicySettingsCommandValidator : AbstractValidator<Up
             .WithMessage("Organisation logo must be a PNG image.")
             .Must(logo => logo is null || !PatchingPolicySettings.ExceedsLogoPixels(logo))
             .WithMessage($"Organisation logo cannot be wider or taller than {PatchingPolicySettings.MaxOrganisationLogoPixels} pixels.");
+
+        // PatchingPolicySettings.SetWindowsDiskCleanup's bounds, so each lands under its own box.
+        When(x => x.WindowsDiskCleanup is not null, () =>
+        {
+            RuleFor(x => x.WindowsDiskCleanup!.FreeSpaceGb)
+                .Must(PatchingPolicySettings.IsDiskCleanupFreeSpace)
+                .WithMessage(PatchingPolicySettings.DiskCleanupFreeSpaceMessage);
+            RuleFor(x => x.WindowsDiskCleanup!.ProfileDays)
+                .Must(PatchingPolicySettings.IsDiskCleanupDays)
+                .WithMessage(PatchingPolicySettings.DiskCleanupDaysMessage);
+            RuleFor(x => x.WindowsDiskCleanup!.DownloadsDays)
+                .Must(PatchingPolicySettings.IsDiskCleanupDays)
+                .WithMessage(PatchingPolicySettings.DiskCleanupDaysMessage);
+        });
     }
 }

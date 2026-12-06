@@ -36,6 +36,12 @@ public class UpdatePatchingPolicySettingsCommandHandler : IRequestHandler<Update
             settings.SetManageWindowsUpdate(manage);
         }
 
+        if (request.WindowsDiskCleanup is { } cleanup)
+        {
+            settings.SetWindowsDiskCleanup(cleanup.Enabled, cleanup.FreeSpaceGb, cleanup.DeleteProfiles, cleanup.ProfileDays,
+                cleanup.RemoveOrphanFolders, cleanup.DeleteOldDownloads, cleanup.DownloadsDays);
+        }
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return PatchingPolicySettingsDto.FromEntity(settings);

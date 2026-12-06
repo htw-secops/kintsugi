@@ -71,6 +71,10 @@ pub struct PatchingPolicy {
     /// Patching Policy. `default` (off) for the same reason as the fields above.
     #[serde(default)]
     pub manage_windows_update: bool,
+    /// The disk clean-up's switch and settings — see `disk_cleanup`. Set at Settings > Patching Policy. `default` (off, with
+    /// the clean-up's own defaults) for the same reason as the fields above.
+    #[serde(default)]
+    pub windows_disk_cleanup: DiskCleanupPolicy,
     /// When this copy was fetched (or last successfully refreshed) — not part of the API
     /// response; stamped locally so a stale cache can be told apart from a fresh fetch.
     fetched_epoch: u64,
@@ -108,6 +112,58 @@ struct RawPolicy {
     windows_target_release: Option<String>,
     #[serde(default)]
     manage_windows_update: bool,
+    /// An `Option` so that `null` reads as absent too: `#[serde(default)]` alone takes a missing key but fails the whole
+    /// policy on a `null`, which a C# record's null default would send.
+    #[serde(default)]
+    windows_disk_cleanup: Option<DiskCleanupPolicy>,
+}
+
+/// The server's `WindowsDiskCleanupDto`: whether the clean-up runs by itself (`enabled`, which gates the automatic triggers
+/// only), the free space below which it does, and what it may delete. Read by name, and every field defaulted, so a server
+/// older than any of it leaves the clean-up off with Kintsugi's defaults for a "Free up space now" an administrator
+/// presses. Also the shape kept in `policy.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiskCleanupPolicy {
+    pub enabled: bool,
+    pub free_space_gb: u32,
+    pub delete_profiles: bool,
+    pub profile_days: u32,
+    pub remove_orphan_folders: bool,
+    pub delete_old_downloads: bool,
+    pub downloads_days: u32,
+}
+
+impl Default for DiskCleanupPolicy {
+    /// `PatchingPolicySettings`' defaults on the server, which are the NinjaOne script's: 10 GB, profiles unused for 15 days,
+    /// downloads untouched for 30.
+    fn default() -> Self {
+        DiskCleanupPolicy {
+            enabled: false,
+            free_space_gb: 10,
+            delete_profiles: true,
+            profile_days: 15,
+            remove_orphan_folders: true,
+            delete_old_downloads: true,
+            downloads_days: 30,
+        }
+    }
+}
+
+impl DiskCleanupPolicy {
+    /// Each number held to the server's own limits (`PatchingPolicySettings.MinDiskCleanup...`), falling back to the default
+    /// alone when outside them, so one value the server should never have sent cannot make the clean-up delete a profile used
+    /// yesterday.
+    pub fn sanitised(&self) -> DiskCleanupPolicy {
+        let default = DiskCleanupPolicy::default();
+        let within = |value: u32, min: u32, max: u32, fallback: u32| if (min..=max).contains(&value) { value } else { fallback };
+        DiskCleanupPolicy {
+            free_space_gb: within(self.free_space_gb, 1, 500, default.free_space_gb),
+            profile_days: within(self.profile_days, 7, 3650, default.profile_days),
+            downloads_days: within(self.downloads_days, 7, 3650, default.downloads_days),
+            ..self.clone()
+        }
+    }
 }
 
 fn now_epoch() -> u64 {
@@ -136,6 +192,7 @@ fn fetch(client: &reqwest::blocking::Client, config: &Config, cache_path: &Path)
         organisation_logo_png: raw.organisation_logo_png,
         windows_target_release: raw.windows_target_release,
         manage_windows_update: raw.manage_windows_update,
+        windows_disk_cleanup: raw.windows_disk_cleanup.unwrap_or_default(),
         fetched_epoch: now_epoch(),
     };
 
@@ -203,6 +260,7 @@ mod tests {
             organisation_logo_png: None,
             windows_target_release: None,
             manage_windows_update: false,
+            windows_disk_cleanup: DiskCleanupPolicy::default(),
             fetched_epoch: now_epoch().saturating_sub(seconds_ago),
         }
     }
@@ -295,6 +353,27 @@ mod tests {
         assert!(on.manage_windows_update);
         assert!(!absent.manage_windows_update);
     }
+
+    /// Absent (a server older than the clean-up) is off with the defaults; a value outside the server's limits falls back alone.
+    #[test]
+    fn the_disk_clean_up_is_read_by_name_off_when_absent_and_held_to_its_limits() {
+        let base = r#""intervalValue":7,"intervalUnit":1,"delayValue":1,"delayUnit":1,"maxDelayCount":3"#;
+        let set: RawPolicy = serde_json::from_str(&format!(
+            r#"{{{base},"windowsDiskCleanup":{{"enabled":true,"freeSpaceGb":20,"deleteProfiles":false,"profileDays":3,"removeOrphanFolders":false,"deleteOldDownloads":true,"downloadsDays":60}}}}"#
+        ))
+        .unwrap();
+        let absent: RawPolicy = serde_json::from_str(&format!("{{{base}}}")).unwrap();
+        let null: RawPolicy = serde_json::from_str(&format!(r#"{{{base},"windowsDiskCleanup":null}}"#)).unwrap();
+
+        assert_eq!(absent.windows_disk_cleanup.unwrap_or_default(), DiskCleanupPolicy::default());
+        assert_eq!(null.windows_disk_cleanup, None, "null is absent, not a failed policy");
+        assert!(!DiskCleanupPolicy::default().enabled);
+        let cleanup = set.windows_disk_cleanup.unwrap().sanitised();
+        assert!(cleanup.enabled && !cleanup.delete_profiles && !cleanup.remove_orphan_folders);
+        assert_eq!((cleanup.free_space_gb, cleanup.downloads_days), (20, 60));
+        // Three days is under the server's seven-day floor: the default, never a profile used last week.
+        assert_eq!(cleanup.profile_days, 15);
+    }
 }
 
 #[cfg(test)]
@@ -313,6 +392,7 @@ impl PatchingPolicy {
             organisation_logo_png: None,
             windows_target_release: None,
             manage_windows_update: false,
+            windows_disk_cleanup: DiskCleanupPolicy::default(),
             fetched_epoch: now_epoch(),
         }
     }

@@ -29,12 +29,19 @@ class FakeAppearanceRepository implements AppearanceSettingsRepository {
 }
 
 class FakePolicyRepository implements PatchingPolicySettingsRepository {
-  FakePolicyRepository({this.name, this.logo, this.windowsTargetRelease, this.manageWindowsUpdate = false});
+  FakePolicyRepository({
+    this.name,
+    this.logo,
+    this.windowsTargetRelease,
+    this.manageWindowsUpdate = false,
+    this.windowsDiskCleanup = const WindowsDiskCleanup(),
+  });
 
   String? name;
   Uint8List? logo;
   String? windowsTargetRelease;
   bool manageWindowsUpdate;
+  WindowsDiskCleanup windowsDiskCleanup;
   final saves = <PatchingPolicySettings>[];
 
   @override
@@ -48,6 +55,7 @@ class FakePolicyRepository implements PatchingPolicySettingsRepository {
         organisationLogoPng: logo,
         windowsTargetRelease: windowsTargetRelease,
         manageWindowsUpdate: manageWindowsUpdate,
+        windowsDiskCleanup: windowsDiskCleanup,
       );
 
   @override

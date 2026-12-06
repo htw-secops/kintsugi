@@ -19,4 +19,7 @@ public record UpdatePatchingPolicySettingsCommand(
     string? WindowsTargetRelease = null,
     // Null leaves it as it is, unlike the fields above: a writer that predates it (or forgets it) must not hand Windows
     // Update back to Windows on every PC by saving a logo.
-    bool? ManageWindowsUpdate = null) : IRequest<PatchingPolicySettingsDto>;
+    bool? ManageWindowsUpdate = null,
+    // Null leaves the clean-up as it is, for the same reason: a writer that predates it must not switch a fleet's
+    // clean-up off, or reset what it may delete, by saving a logo.
+    WindowsDiskCleanupDto? WindowsDiskCleanup = null) : IRequest<PatchingPolicySettingsDto>;

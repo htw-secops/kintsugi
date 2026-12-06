@@ -108,9 +108,16 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  // The form is taller than the window since the disk clean-up section, so every tap scrolls its target into view first.
+  Future<void> tap(WidgetTester tester, Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.pump();
+    await tester.tap(target);
+  }
+
   // Button labels are drawn as written (HTW buttons are sentence case, never capitals).
   Future<void> tapButton(WidgetTester tester, String label) async {
-    await tester.tap(find.text(label));
+    await tap(tester, find.text(label));
     await tester.pumpAndSettle();
   }
 
@@ -120,12 +127,38 @@ void main() {
     final box = find.byKey(const Key('patching-policy-manage-windows-update'));
     expect(tester.widget<KintsugiCheckbox>(box).value, isFalse);
 
-    await tester.tap(box);
+    await tap(tester, box);
     await tester.pumpAndSettle();
     await tapButton(tester, 'Save Policy');
 
     expect(repository.lastUpdate?.manageWindowsUpdate, isTrue);
     expect(tester.widget<KintsugiCheckbox>(box).value, isTrue);
+  });
+
+  testWidgets('the disk clean-up is off at first, and its switch, boxes and numbers are saved', (tester) async {
+    register();
+    await pumpScreen(tester);
+    final enabled = find.byKey(const Key('patching-policy-disk-cleanup-enabled'));
+    expect(tester.widget<KintsugiCheckbox>(enabled).value, isFalse);
+    // The section says what it deletes, because it deletes people's profiles.
+    expect(find.textContaining('deletes user profiles nobody has signed in to recently'), findsOneWidget);
+
+    await tap(tester, enabled);
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const Key('patching-policy-disk-cleanup-orphans')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('patching-policy-disk-cleanup-gb')), '25');
+    await tester.enterText(find.byKey(const Key('patching-policy-disk-cleanup-profile-days')), '45');
+    await tester.enterText(find.byKey(const Key('patching-policy-disk-cleanup-downloads-days')), '');
+    await tester.pumpAndSettle();
+    await tapButton(tester, 'Save Policy');
+
+    expect(
+      repository.lastUpdate?.windowsDiskCleanup,
+      // A blank number falls back to the default, as the policy's other numbers do.
+      const WindowsDiskCleanup(enabled: true, freeSpaceGb: 25, profileDays: 45, removeOrphanFolders: false),
+    );
+    expect(tester.widget<KintsugiCheckbox>(enabled).value, isTrue);
   });
 
   testWidgets('a picked PNG is previewed and saved with the name', (tester) async {
@@ -197,11 +230,11 @@ void main() {
     TextField name() =>
         tester.widget<TextField>(find.widgetWithText(TextField, 'Shown on every popup, e.g. Example Corp IT'));
 
-    await tester.tap(find.text('Save Policy'));
+    await tap(tester, find.text('Save Policy'));
     await tester.pump();
 
     expect(name().enabled, isFalse);
-    await tester.tap(find.text('Replace'));
+    await tap(tester, find.text('Replace'));
     expect(picker.lastAccept, isNull, reason: 'the picker must not open mid-save');
 
     repository.inFlight!.complete();
@@ -223,9 +256,9 @@ void main() {
     picker.reading = Completer<Uint8List?>();
     repository.inFlight = Completer<void>();
 
-    await tester.tap(find.text('Replace'));
+    await tap(tester, find.text('Replace'));
     await tester.pump();
-    await tester.tap(find.text('Save Policy'));
+    await tap(tester, find.text('Save Policy'));
     await tester.pump();
 
     final picked = _png(48);

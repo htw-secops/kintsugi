@@ -2551,6 +2551,27 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("WindowsDiskCleanupDeleteOldDownloads")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("WindowsDiskCleanupDeleteProfiles")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("WindowsDiskCleanupDownloadsDays")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("WindowsDiskCleanupEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("WindowsDiskCleanupFreeSpaceGb")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("WindowsDiskCleanupProfileDays")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("WindowsDiskCleanupRemoveOrphanFolders")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("WindowsTargetRelease")
                         .HasMaxLength(4)
                         .HasColumnType("character varying(4)");

@@ -27,8 +27,8 @@ class RequestLogCollection {
 
   final DeviceReportRepository _repository;
 
-  Future<LogCollection> call(String hostId, {required int periodDays, required LogDetail detail}) =>
-      _repository.requestLogs(hostId, periodDays: periodDays, detail: detail);
+  Future<LogCollection> call(String hostId, {required int periodDays, required LogDetail detail, bool freeUpSpace = false}) =>
+      _repository.requestLogs(hostId, periodDays: periodDays, detail: detail, freeUpSpace: freeUpSpace);
 }
 
 /// Deletes a collected log now, or cancels a request nobody has picked up.

@@ -291,7 +291,23 @@ PatchingPolicySettings patchingPolicyFromJson(Map<String, dynamic> json) => Patc
       },
       windowsTargetRelease: json['windowsTargetRelease'] as String?,
       manageWindowsUpdate: json['manageWindowsUpdate'] as bool? ?? false,
+      windowsDiskCleanup: windowsDiskCleanupFromJson(json['windowsDiskCleanup']),
     );
+
+/// Reads `WindowsDiskCleanupDto`. Absent (an older server) is the defaults: off.
+WindowsDiskCleanup windowsDiskCleanupFromJson(Object? raw) {
+  if (raw is! Map<String, dynamic>) return const WindowsDiskCleanup();
+  const d = WindowsDiskCleanup();
+  return WindowsDiskCleanup(
+    enabled: raw['enabled'] as bool? ?? d.enabled,
+    freeSpaceGb: (raw['freeSpaceGb'] as num?)?.toInt() ?? d.freeSpaceGb,
+    deleteProfiles: raw['deleteProfiles'] as bool? ?? d.deleteProfiles,
+    profileDays: (raw['profileDays'] as num?)?.toInt() ?? d.profileDays,
+    removeOrphanFolders: raw['removeOrphanFolders'] as bool? ?? d.removeOrphanFolders,
+    deleteOldDownloads: raw['deleteOldDownloads'] as bool? ?? d.deleteOldDownloads,
+    downloadsDays: (raw['downloadsDays'] as num?)?.toInt() ?? d.downloadsDays,
+  );
+}
 
 /// Writes an `UpdatePatchingPolicySettingsCommand`.
 Map<String, Object?> patchingPolicyToJson(PatchingPolicySettings settings) => {
@@ -313,6 +329,16 @@ Map<String, Object?> patchingPolicyToJson(PatchingPolicySettings settings) => {
       'windowsTargetRelease': settings.windowsTargetRelease,
       // The command leaves this one as it is when missing, but it is sent anyway so the body stays the command's shape.
       'manageWindowsUpdate': settings.manageWindowsUpdate,
+      // Missing leaves the clean-up as it is on the server; sent whole anyway, like the switch above.
+      'windowsDiskCleanup': {
+        'enabled': settings.windowsDiskCleanup.enabled,
+        'freeSpaceGb': settings.windowsDiskCleanup.freeSpaceGb,
+        'deleteProfiles': settings.windowsDiskCleanup.deleteProfiles,
+        'profileDays': settings.windowsDiskCleanup.profileDays,
+        'removeOrphanFolders': settings.windowsDiskCleanup.removeOrphanFolders,
+        'deleteOldDownloads': settings.windowsDiskCleanup.deleteOldDownloads,
+        'downloadsDays': settings.windowsDiskCleanup.downloadsDays,
+      },
     };
 
 PatchingTimeUnit timeUnitFromJson(Object? raw) =>

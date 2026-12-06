@@ -33,6 +33,10 @@
 //! - `repair-install` asks `repair_install` for an in-place repair install now ([`crate::repair_install::request`]),
 //!   which then runs exactly as one wanted for broken servicing: Kintsugi's signed ISO, mains power only,
 //!   `/noreboot`, and the restart prompts. Never on a server.
+//! - `disk-cleanup` is not part of an investigation: it is an administrator's "Free up space now" on the host page, sent on
+//!   a log-collection request of its own. It runs `disk_cleanup`'s clean-up at once, which **deletes stale user profiles
+//!   and orphaned folders under `C:\Users`** among the rest, whatever the fleet's switch says. Never on a server, in
+//!   maintenance mode or while another change to Windows runs; see `disk_cleanup.rs`.
 //!
 //! An unknown action string is ignored: the request carries strings, not an enum, so an older agent skips
 //! a newer action instead of failing to read the request.
@@ -54,6 +58,7 @@ pub const MEMORY_TEST: &str = "memory-test";
 pub const DEVICE_UPDATES: &str = "device-updates";
 pub const SYSTEM_REPAIR: &str = "system-repair";
 pub const REPAIR_INSTALL: &str = "repair-install";
+pub const DISK_CLEANUP: &str = "disk-cleanup";
 
 /// The serialized `hardware` object is held under this, dropping the oldest fatal errors and shutdowns
 /// first. `LogPayload.Sanitise` on the server re-checks the same figure.
@@ -293,7 +298,7 @@ pub fn start(since: i64, budget: Duration) -> mpsc::Receiver<Result<Pass, String
 /// Waits at most `wait` for the pass, runs the requested `actions`, and returns the `hardware` object to
 /// upload, held under [`MAX_HARDWARE_BYTES`]. A pass that did not finish still reports the actions, each
 /// skipped, since nothing is changed on facts that were not read.
-pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, actions: &[String]) -> Option<Hardware> {
+pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, actions: &[String], in_maintenance: bool) -> Option<Hardware> {
     let pass = match pass.recv_timeout(wait) {
         Ok(Ok(pass)) => Some(pass),
         Ok(Err(reason)) => {
@@ -306,7 +311,7 @@ pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, action
         }
     };
     let mut hardware = match pass {
-        Some(pass) => run(pass, actions, &Host),
+        Some(pass) => run(pass, actions, &Host { in_maintenance }),
         None => Hardware {
             // Nothing ran, and the next check may finish: deferred, so the server asks for the step again.
             actions: requested(actions)
@@ -622,13 +627,15 @@ trait Machinery {
     fn repair_system(&self) -> anyhow::Result<String>;
     /// [`crate::repair_install::request`].
     fn request_repair_install(&self) -> Result<(), &'static str>;
+    /// [`crate::disk_cleanup::run_requested`]: the outcome word and its detail.
+    fn clean_up_disk(&self) -> (&'static str, String);
 }
 
 /// The requested actions this agent knows, each once.
 fn requested(actions: &[String]) -> impl Iterator<Item = &'static str> + '_ {
     let mut seen = Vec::new();
     actions.iter().filter_map(move |action| {
-        let known = [MEMORY_TEST, DEVICE_UPDATES, SYSTEM_REPAIR, REPAIR_INSTALL].into_iter().find(|known| *known == action.as_str());
+        let known = [MEMORY_TEST, DEVICE_UPDATES, SYSTEM_REPAIR, REPAIR_INSTALL, DISK_CLEANUP].into_iter().find(|known| *known == action.as_str());
         if known.is_none() {
             logging::info(&format!("hardware check: ignoring an action this agent does not know: {}", cut(action, 60)));
         }
@@ -663,6 +670,10 @@ fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware 
             MEMORY_TEST => memory_test(&pass, machine),
             SYSTEM_REPAIR => system_repair(&pass, machine),
             REPAIR_INSTALL => repair_install(&pass, machine),
+            DISK_CLEANUP => {
+                let (outcome, detail) = machine.clean_up_disk();
+                result(DISK_CLEANUP, outcome, &detail)
+            }
             _ => {
                 let (result, needs_restart) = device_updates(&pass, machine);
                 restart_needed |= needs_restart;
@@ -894,8 +905,10 @@ fn boot_epoch() -> i64 {
     now_epoch() - up as i64
 }
 
-/// The real machine.
-struct Host;
+/// The real machine. `in_maintenance` is the check-in answer's, which only the clean-up reads.
+struct Host {
+    in_maintenance: bool,
+}
 
 impl Machinery for Host {
     fn now(&self) -> i64 {
@@ -958,6 +971,10 @@ impl Machinery for Host {
 
     fn request_repair_install(&self) -> Result<(), &'static str> {
         crate::repair_install::request()
+    }
+
+    fn clean_up_disk(&self) -> (&'static str, String) {
+        crate::disk_cleanup::run_requested(self.in_maintenance)
     }
 }
 
@@ -1201,6 +1218,7 @@ mod tests {
         repairs: RefCell<u32>,
         repair_install: Result<(), &'static str>,
         repair_installs: RefCell<u32>,
+        cleanups: RefCell<u32>,
     }
 
     impl Default for Fake {
@@ -1218,6 +1236,7 @@ mod tests {
                 repairs: RefCell::new(0),
                 repair_install: Ok(()),
                 repair_installs: RefCell::new(0),
+                cleanups: RefCell::new(0),
             }
         }
     }
@@ -1260,6 +1279,21 @@ mod tests {
             *self.repair_installs.borrow_mut() += 1;
             self.repair_install
         }
+        fn clean_up_disk(&self) -> (&'static str, String) {
+            *self.cleanups.borrow_mut() += 1;
+            ("done", "Free space on the system drive went from 4.0 GB to 12.0 GB. Removed 1 stale user profile: alice.".to_string())
+        }
+    }
+
+    #[test]
+    fn a_free_up_space_request_runs_the_clean_up_once_and_reports_what_it_said() {
+        let machine = Fake::default();
+        let hardware = run(pass_with_updates(false), &actions(&[DISK_CLEANUP, DISK_CLEANUP]), &machine);
+        assert_eq!(*machine.cleanups.borrow(), 1);
+        assert_eq!(hardware.actions.len(), 1);
+        assert_eq!(hardware.actions[0].action, DISK_CLEANUP);
+        assert_eq!(hardware.actions[0].outcome, "done");
+        assert!(hardware.actions[0].detail.as_deref().unwrap().contains("alice"));
     }
 
     #[test]
@@ -1494,7 +1528,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Err("the checks took longer than the time budget".to_string())).unwrap();
 
-        let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"])).unwrap();
+        let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"]), false).unwrap();
 
         assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "deferred"), (DEVICE_UPDATES, "deferred")]);
         assert_eq!(hardware.machine, None);
@@ -1598,7 +1632,7 @@ mod real_windows {
     fn the_requested_actions_run_as_log_collection_runs_them() {
         let actions: Vec<String> = std::env::var("KINTSUGI_HARDWARE_ACTIONS").unwrap_or_default().split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect();
 
-        let hardware = finish(start(now_epoch() - 30 * DAY, Duration::from_secs(5 * 60)), Duration::from_secs(5 * 60 + 15), &actions).expect("the report fits its cap");
+        let hardware = finish(start(now_epoch() - 30 * DAY, Duration::from_secs(5 * 60)), Duration::from_secs(5 * 60 + 15), &actions, false).expect("the report fits its cap");
 
         println!("{}", serde_json::to_string_pretty(&hardware).unwrap());
     }

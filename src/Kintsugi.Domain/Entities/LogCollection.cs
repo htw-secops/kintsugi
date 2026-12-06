@@ -51,7 +51,12 @@ public class LogCollection : BaseEntity
     /// <summary>The repair ladder's third step: Windows reinstalled over itself, through the agent's own repair install.</summary>
     public const string RepairInstallAction = "repair-install";
 
-    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, SystemRepairAction, RepairInstallAction];
+    /// <summary>An administrator's "Free up space now" on one Windows device (<c>disk_cleanup.rs</c>): the agent's disk clean-up
+    /// with the fleet's settings, which **deletes stale user profiles and orphaned folders under <c>C:\Users</c>** unless those
+    /// settings say not to. Never asked for by an investigation; it rides a log collection so it needs no route of its own.</summary>
+    public const string DiskCleanupAction = "disk-cleanup";
+
+    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, SystemRepairAction, RepairInstallAction, DiskCleanupAction];
 
     /// <summary>Longest <see cref="HardwareJson"/> kept, matching the agent's own 32 KB cap with room for escaping.</summary>
     public const int MaxHardwareLength = 40_000;

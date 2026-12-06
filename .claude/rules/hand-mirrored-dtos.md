@@ -137,6 +137,13 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`PatchingPolicySettingsDto.manageWindowsUpdate` is read by the Windows agent alone** (`policy.rs`'s `RawPolicy` and
   `PatchingPolicy`, `#[serde(default)]` in both, so absent is off, then `windows_update_policy::tick`). A bool on every
   end; the admin UI mirrors it in `settings_mapper.dart`, reading absent as false.
+- **`PatchingPolicySettingsDto.windowsDiskCleanup` is read by the Windows agent alone** (`policy.rs`'s
+  `DiskCleanupPolicy`, an `Option` with `#[serde(default)]` for the cache's sake, so absent or null is off). Its seven keys
+  (`enabled`, `freeSpaceGb`, `deleteProfiles`, `profileDays`, `removeOrphanFolders`, `deleteOldDownloads`,
+  `downloadsDays`) are mirrored in `windowsDiskCleanupFromJson` and `patchingPolicyToJson` in `settings_mapper.dart`. The
+  agent re-checks the numbers against the server's limits before they reach the script. The log-collection action word
+  `disk-cleanup` is `LogCollection.DiskCleanupAction` against `hardware_check::DISK_CLEANUP`, and the host event kind
+  `DiskCleanup` is `HostEventKind.DiskCleanup` against `disk_cleanup::EVENT_KIND` and the admin UI's `_kindNames`.
 - **`UpgradeStatusDto`'s software-title fields** (`action`, `selfService`, `actionSignature`,
   `secrets[{name, value, signature}]`, all at the end and defaulted) are mirrored in each agent's
   `UpgradeStatus` (`upgrade.rs`) as `#[serde(default)]`, with `package_manager` added on Windows and
