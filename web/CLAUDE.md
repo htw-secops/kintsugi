@@ -380,6 +380,30 @@ middleware used to be. The OIDC provider is still configured at runtime from the
 (`DynamicOpenIdConnectOptionsConfigurator`), not at startup.
 
 
+## What's new
+
+**One JSON file per pull request in `assets/whats_new/`, read from the bundle, not the API.** Named
+`YYYY-MM-DD-<slug>.json` (the date it was written; lower case, digits and dashes), holding
+`{"changes": [{"kind": "new" | "improved" | "fixed", "text": "..."}]}`. The `pubspec.yaml` entry is
+the directory, and `WhatsNewRepositoryImpl` finds files through the asset manifest, so adding one
+edits nothing shared. There is no version in it: the server's is stamped at build time (root
+`CLAUDE.md`, Conventions), so an entry cannot know the number it ships under. The page groups by date.
+
+**Write what an administrator will notice, in the screens' own words**, one or two sentences per
+change, never which file changed: `new` for a page, a field or a button, `improved` for something that
+works or reads better, `fixed` for a bug. An agent change needs no entry (its notes are on the Clients
+screen), but one an administrator sees on a server screen can have one.
+
+**Seen is per browser, by entry id, not by date.** `WhatsNewCubit` keeps the ids under
+`flutter.kintsugi-whats-new-seen`. A PR written on Monday can merge after one written on Tuesday that a
+browser has already been shown, and a date cut-off would hide it. A browser with nothing stored is
+shown the latest day only, as the ATS shows a newcomer the current release. The popup is
+`WhatsNewPopup`, under the cubit `AppShell` provides; closing it however it closes, or opening the
+page, stores every id. The shell gets `GetWhatsNew` from the router, like `diagnostics`, so a test that
+pumps the shell alone gets no popup; one that pumps the real router registers a fake
+(`diagnostics_link_test.dart`). `test/data/whats_new_entries_test.dart` fails a misnamed or malformed
+file, which the app would otherwise skip or show as an empty page.
+
 ## The diagnostics panel: error and log output outlives the screen that produced it
 
 **A run's output is recorded into `core/diagnostics/diagnostics_log.dart` and drawn by the shell,
@@ -588,8 +612,16 @@ from burying a live failure nobody had read; reaching it now means having opened
 `test/presentation/failed_updates_dismiss_test.dart` pins both halves — the panel has it and the
 collapsed row does not.
 
+**Repair Drafts (`/applications/repair-drafts`) is the same drafts, one per script.** Failed Updates
+has a row per host, so on 2 Dec 2026 one Acrobat draft covering 281 machines read as 281 things to
+approve when it was one signature of six. `repairDraftsByPath` keeps one outstanding failure per
+(application, platform) with a draft, most hosts first, and each gets that host's output and the same
+`RepairDraftPanel`, under Failed Updates' own `FailedUpdatesBloc` for the reload and the notice after
+a signature. There is deliberately no "sign all": each Sign is its own reviewed press, because
+signing is the only gate between AI-written text and every agent running it as root.
 
-## Software: the fourth screen under Applications
+
+## Software: the fifth screen under Applications
 
 `/applications/software`, last in the subnav because the subnav is alphabetical. It is the admin
 half of software titles; the server's half (why action rows ride the work list, why the package id
@@ -1022,6 +1054,17 @@ silently re-maps every value.
 - **The Terminal tab on the host activity page is a panel with an "Open terminal" button, not an embedded terminal.** `RemoteControlBloc.close()` does not end the server session, only an explicit disconnect event does, so embedding would leave an orphaned root shell whenever the tab is left. The header Terminal and Connect buttons and the tab all go to the existing routes.
 - **The table has twelve columns, sized to fit a 1,600px page with no sideways scroll** (the approved mockup's, fewer than the old table): Select, Hostname, Serial, Model (OS beneath), Department, Location, Health, Updates, CVEs, Status, Last uptime, Actions. Each flexible column is a `_ColumnWidth(min, flex)`: never below what its cell needs on one line, and sharing the rest. Hostname and Serial never wrap (ellipsis). **Do not add a column back without taking a width from another**: the minimums add up to about 1,470 and `minWidth` is 1,500. OS update, IP address, agent version and failed-patch count are not columns; they are rows of the details panel (`HostOsUpdate` is the old OS Update cell, moved to its own file), and the IP address is also on the hover card. CVEs is one column: the badge is the count *not confirmed fixed* (`unpatchedCveCount`, the one that alerts) and the count confirmed already up to date is in its tooltip and the panel.
 - The activity timeline has two more event kinds, `HostProfileChanged` and `AssignedPersonRevealed`. New kinds are appended to the enum so the existing ordinals do not move.
+
+## Restart Policy (Settings)
+
+`presentation/settings/restart_policy_*`, reached from the Settings sub-menu. It edits the fleet-wide restart numbers and the per-department rules (`RestartDepartmentRule`): a department can be told the exact restart time in advance (**advance notice**), restarted by the standard policy, or left alone (**exempt**). The server resolves a host's policy from its department at check-in; the department never goes to the agent.
+
+- **`RestartTreatment` goes on the wire by name** (`wireName`, `AdvanceNotice`), because the C# enum has `JsonStringEnumConverter`. Do not send ordinals. `restart_policy_mapper.dart` reads an unknown name as advance notice, the gentler treatment.
+- **`RestartRollout` ("Switched on") goes on the wire by name too** (`Off`, `Prompts`, `Enforce`). The mapper reads a missing
+  or unknown one as `off`, so saving from an older or confused client can only switch fewer PCs on, never more. It is the
+  fleet's switch; a PC switched on by its own file stays on, which the page says.
+- **`knownDepartments` is read-only.** It is the departments the hosts are filed under, so a rule is picked from a list and not typed; the mapper does not send it back. Matching on the server is exact, ignoring case and spaces.
+- The form parses numbers leniently and lets the server validate, as the patching policy does: the limits live in one place.
 
 ## The asset register on the Hosts page, and its settings
 

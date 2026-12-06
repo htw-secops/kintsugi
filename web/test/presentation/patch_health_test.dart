@@ -262,6 +262,76 @@ void main() {
     });
   });
 
+  group('grouping by problem', () {
+    final now = DateTime.utc(2026, 12, 2, 12);
+
+    HealthItem item(String host, String cause, {HealthKind kind = HealthKind.osUpdate, int tries = 1, DateTime? since, String subject = 'Windows Update'}) =>
+        HealthItem(
+          key: '$host-$cause',
+          kind: kind,
+          hostId: host,
+          hostname: host,
+          operatingSystem: 'Windows 11',
+          subject: subject,
+          cause: cause,
+          explanation: 'e',
+          suggestedFix: 'f',
+          tries: tries,
+          since: since ?? now.subtract(const Duration(days: 10)),
+          details: null,
+        );
+
+    test('hosts failing for the same reason are one group, counted once per host', () {
+      final groups = buildProblemGroups([
+        item('a', 'Disk full', tries: 2),
+        item('b', 'Disk full', tries: 5),
+        item('c', 'Files damaged'),
+      ], fleetSize: 100, now: now);
+
+      expect(groups, hasLength(2));
+      expect(groups.first.cause, 'Disk full');
+      expect(groups.first.hostCount, 2);
+      expect(groups.first.items.first.hostId, 'b', reason: 'most tries first');
+    });
+
+    test('an application and the operating system with the same cause are different problems', () {
+      final groups = buildProblemGroups([
+        item('a', 'Not enough disk space'),
+        item('b', 'Not enough disk space', kind: HealthKind.application, subject: 'Slack'),
+      ], fleetSize: 100, now: now);
+
+      expect(groups, hasLength(2));
+    });
+
+    test('an offline host is not a failure and is left out', () {
+      final groups = buildProblemGroups([item('a', 'Offline or asleep', kind: HealthKind.offline)], fleetSize: 10, now: now);
+
+      expect(groups, isEmpty);
+    });
+
+    test('priority follows the share of the fleet and the new failures in a day', () {
+      expect(problemPriority(hostCount: 10, fleetSize: 100, newIn24Hours: 0), ProblemPriority.critical);
+      expect(problemPriority(hostCount: 9, fleetSize: 100, newIn24Hours: 0), ProblemPriority.high);
+      expect(problemPriority(hostCount: 3, fleetSize: 100, newIn24Hours: 0), ProblemPriority.high);
+      expect(problemPriority(hostCount: 2, fleetSize: 100, newIn24Hours: 0), ProblemPriority.medium);
+      expect(problemPriority(hostCount: 2, fleetSize: 100, newIn24Hours: 5), ProblemPriority.high);
+      expect(problemPriority(hostCount: 2, fleetSize: 100, newIn24Hours: 20), ProblemPriority.critical);
+      expect(problemPriority(hostCount: 1, fleetSize: 0, newIn24Hours: 0), ProblemPriority.medium, reason: 'no fleet, no share');
+    });
+
+    test('the groups are ranked by priority, then by hosts, then by age', () {
+      final groups = buildProblemGroups([
+        for (var i = 0; i < 12; i++) item('big$i', 'Big'),
+        item('s1', 'Small'),
+        item('n1', 'New', since: now.subtract(const Duration(hours: 2))),
+      ], fleetSize: 100, now: now);
+
+      expect(groups.map((g) => g.cause), ['Big', 'Small', 'New']);
+      expect(groups.last.newIn24Hours, 1);
+      expect(groups.first.oldestSince, now.subtract(const Duration(days: 10)));
+    });
+  });
+
   group('the screen', () {
     late _Applications applications;
 
@@ -364,6 +434,24 @@ void main() {
       expect(checkboxes, hasLength(4));
       expect(checkboxes[2].onChanged, isNull, reason: 'the Slack failure');
       expect(find.byTooltip('Patch now'), findsNWidgets(2));
+    });
+
+    testWidgets('the By problem tab groups the failing hosts, and a group opens to its hosts', (tester) async {
+      await pumpScreen(tester);
+
+      expect(find.text('BY PROBLEM (2)'), findsOneWidget);
+      await tester.tap(find.text('BY PROBLEM (2)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Not enough disk space'), findsOneWidget);
+      expect(find.text('CRITICAL'), findsWidgets, reason: 'one host in a fleet of three is a third of it');
+      expect(find.text('asleep-host'), findsNothing, reason: 'offline is not a failure');
+      expect(find.text('host-h1'), findsNothing, reason: 'hosts show only when the group is opened');
+
+      await tester.tap(find.byTooltip('Show the hosts').first);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('host-'), findsWidgets);
+      expect(find.widgetWithText(PrimaryButton, 'Patch 1 now'), findsOneWidget);
     });
   });
 }

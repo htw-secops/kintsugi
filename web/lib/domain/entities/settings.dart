@@ -521,6 +521,8 @@ class DeviceInvestigationSettings extends Equatable {
     required this.consoleBaseUrl,
     this.scheduleMemoryTest = false,
     this.installDeviceUpdates = true,
+    this.repairSystemFiles = true,
+    this.reinstallWindows = true,
   });
 
   final bool enabled;
@@ -535,8 +537,14 @@ class DeviceInvestigationSettings extends Equatable {
   /// Whether an investigation of a Windows PC installs the driver and firmware updates Windows Update offers it.
   final bool installDeviceUpdates;
 
+  /// The repair ladder's second step on a PC that kept crashing: DISM, SFC and a disk scan.
+  final bool repairSystemFiles;
+
+  /// The repair ladder's third step: Windows reinstalled over itself, keeping apps and files.
+  final bool reinstallWindows;
+
   @override
-  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates];
+  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows];
 }
 
 /// Mirrors `PatchingPolicySettingsDto`.
@@ -549,6 +557,7 @@ class PatchingPolicySettings extends Equatable {
     required this.maxDelayCount,
     this.organisationName,
     this.organisationLogoPng,
+    this.windowsTargetRelease,
   });
 
   /// `PatchingPolicySettings.MaxOrganisationLogoBytes` on the server. Repeated here only so a logo
@@ -576,6 +585,10 @@ class PatchingPolicySettings extends Equatable {
   /// The PNG shown beside [organisationName] on those popups, decoded from the base64 the DTO
   /// carries. Null for none.
   final Uint8List? organisationLogoPng;
+
+  /// The newest Windows feature release (`26H2`) Kintsugi may upgrade a Windows PC to, or null for none: no feature
+  /// upgrades. `PatchingPolicySettings.WindowsTargetRelease` on the server.
+  final String? windowsTargetRelease;
 
   /// [logoProblem]'s answer for a file over [maxOrganisationLogoBytes], also said for one the
   /// picker refused before reading it.
@@ -608,6 +621,7 @@ class PatchingPolicySettings extends Equatable {
         maxDelayCount,
         organisationName,
         organisationLogoPng,
+        windowsTargetRelease,
       ];
 }
 
@@ -836,4 +850,79 @@ class ClaudeAgentSdkStatus extends Equatable {
 
   @override
   List<Object?> get props => [isAvailable, version, error];
+}
+
+/// One department's special treatment by the restart policy — `RestartDepartmentRuleDto`.
+class RestartDepartmentRule extends Equatable {
+  const RestartDepartmentRule({
+    required this.department,
+    required this.treatment,
+    this.deadlineDays,
+    this.advanceNoticeHours = RestartPolicySettings.defaultAdvanceNoticeHours,
+  });
+
+  /// As the inventory (Snipe-IT) spells it. The server matches exactly, ignoring case and spaces.
+  final String department;
+  final RestartTreatment treatment;
+
+  /// A deadline of their own in days, in place of the fleet's. Null keeps the fleet's.
+  final int? deadlineDays;
+
+  /// For [RestartTreatment.advanceNotice]: how many hours before the restart the heads-up goes out.
+  final int advanceNoticeHours;
+
+  @override
+  List<Object?> get props => [department, treatment, deadlineDays, advanceNoticeHours];
+}
+
+/// The restart policy for Windows hosts — `RestartPolicySettingsDto`: the fleet's numbers, and the departments that are
+/// treated differently.
+class RestartPolicySettings extends Equatable {
+  const RestartPolicySettings({
+    required this.deadlineDays,
+    required this.quietHours,
+    required this.snoozeOptions,
+    required this.busyExtensionHours,
+    required this.finalWarningMinutes,
+    required this.countdownMinutes,
+    required this.deferDuringCalls,
+    this.departmentRules = const [],
+    this.knownDepartments = const [],
+    this.rollout = RestartRollout.off,
+  });
+
+  /// `RestartPolicySettings.AllowedSnoozeOptions` on the server, in the words the agent reads.
+  static const allowedSnoozeOptions = ['1h', '4h', 'tonight'];
+
+  /// `RestartDepartmentRule.DefaultAdvanceNoticeHours`.
+  static const defaultAdvanceNoticeHours = 24;
+
+  final int deadlineDays;
+  final String quietHours;
+  final List<String> snoozeOptions;
+  final int busyExtensionHours;
+  final int finalWarningMinutes;
+  final int countdownMinutes;
+  final bool deferDuringCalls;
+  final List<RestartDepartmentRule> departmentRules;
+
+  /// The departments the hosts are filed under, so a rule is chosen and not typed. Read-only: not sent back.
+  final List<String> knownDepartments;
+
+  /// Whether the policy shows anything or restarts anything, for every Windows PC. Off until an administrator chooses.
+  final RestartRollout rollout;
+
+  @override
+  List<Object?> get props => [
+        deadlineDays,
+        quietHours,
+        snoozeOptions,
+        busyExtensionHours,
+        finalWarningMinutes,
+        countdownMinutes,
+        deferDuringCalls,
+        departmentRules,
+        knownDepartments,
+        rollout,
+      ];
 }

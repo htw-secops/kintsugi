@@ -43,6 +43,19 @@ public class LogCollectionEntityTests
     }
 
     [Fact]
+    public void APickUpCarryingFixes_HasTwoHours_BecauseTheSystemRepairRunsBeforeTheUpload()
+    {
+        var c = LogCollection.Request(Guid.NewGuid(), DeviceInvestigation.Requester, 7, LogCollectionDetail.WarningsAndErrors, Now,
+            hardwareCheck: true, actions: [LogCollection.SystemRepairAction, "reflash-everything"]);
+        c.MarkClaimed(Now.AddHours(1));
+
+        Assert.Equal([LogCollection.SystemRepairAction], c.ActionList);
+        Assert.Equal(LogCollectionStatus.Collecting, c.EffectiveStatusAt(Now.AddHours(2).AddMinutes(30)));
+        Assert.Equal(LogCollectionStatus.Failed, c.EffectiveStatusAt(Now.AddHours(3).AddMinutes(1)));
+        Assert.Equal("Collecting", LogCollectionSummary.From(c).ToDto(Now.AddHours(2).AddMinutes(30)).Status);
+    }
+
+    [Fact]
     public void OnlyAPickedUpRequestCanBeCompleted_AndAnExpiredOneCannotBePickedUp()
     {
         var c = New();

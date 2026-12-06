@@ -5,6 +5,7 @@ import '../../data/repositories/ai_usage_repository_impl.dart';
 import '../../data/repositories/appearance_repository_impl.dart';
 import '../../data/repositories/application_repository_impl.dart';
 import '../../data/repositories/kev_finding_repository_impl.dart';
+import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
@@ -15,6 +16,7 @@ import '../../data/repositories/host_activity_repository_impl.dart';
 import '../../data/repositories/patch_failure_repository_impl.dart';
 import '../../data/repositories/remote_control_repository_impl.dart';
 import '../../data/repositories/server_info_repository_impl.dart';
+import '../../data/repositories/whats_new_repository_impl.dart';
 import '../../data/repositories/session_repository_impl.dart';
 import '../../data/repositories/settings_repository_impl.dart';
 import '../../data/repositories/software_repository_impl.dart';
@@ -36,6 +38,7 @@ import '../../domain/usecases/host_activity_usecases.dart';
 import '../../domain/usecases/patch_failure_usecases.dart';
 import '../../domain/usecases/remote_control_usecases.dart';
 import '../../domain/usecases/server_info_usecases.dart';
+import '../../domain/usecases/whats_new_usecases.dart';
 import '../../domain/usecases/session_usecases.dart';
 import '../../domain/usecases/settings_usecases.dart';
 import '../../domain/usecases/software_usecases.dart';
@@ -104,8 +107,10 @@ Future<void> configureDependencies() async {
   locator
     ..registerSingleton<SessionRepository>(SessionRepositoryImpl(api, locator<PageNavigator>()))
     ..registerSingleton<ServerInfoRepository>(ServerInfoRepositoryImpl(api))
+    ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
     ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
+    ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
     ..registerSingleton<ApplicationRepository>(ApplicationRepositoryImpl(api))
     ..registerSingleton<PatchFailureRepository>(PatchFailureRepositoryImpl(api))
@@ -129,6 +134,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<AuthenticationSettingsRepository>(AuthenticationSettingsRepositoryImpl(api))
     ..registerSingleton<GitHubSettingsRepository>(GitHubSettingsRepositoryImpl(api, locator<PageNavigator>()))
     ..registerSingleton<PatchingPolicySettingsRepository>(PatchingPolicySettingsRepositoryImpl(api))
+    ..registerSingleton<RestartPolicySettingsRepository>(RestartPolicySettingsRepositoryImpl(api))
     ..registerSingleton<VantaSettingsRepository>(VantaSettingsRepositoryImpl(api))
     ..registerSingleton<DeviceInvestigationSettingsRepository>(DeviceInvestigationSettingsRepositoryImpl(api))
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
@@ -163,6 +169,7 @@ void _registerUseCases() {
   final administrators = locator<AdministratorsRepository>();
   final gitHub = locator<GitHubSettingsRepository>();
   final policy = locator<PatchingPolicySettingsRepository>();
+  final restartPolicy = locator<RestartPolicySettingsRepository>();
   final vanta = locator<VantaSettingsRepository>();
   final deviceInvestigation = locator<DeviceInvestigationSettingsRepository>();
   final signatureSource = locator<OutlookSignatureSourceRepository>();
@@ -178,9 +185,11 @@ void _registerUseCases() {
     ..registerSingleton(SignIn(session))
     ..registerSingleton(SignOut(session))
     ..registerSingleton(GetServerVersion(server))
+    ..registerSingleton(GetWhatsNew(locator<WhatsNewRepository>()))
     ..registerSingleton(GetHosts(hosts))
     ..registerSingleton(RequestHostRemoval(hosts))
     ..registerSingleton(GetHostKevFindings(locator<KevFindingRepository>()))
+    ..registerSingleton(GetHostSecurityAgentInstalls(locator<SecurityAgentInstallRepository>()))
     ..registerSingleton(RevealAssignedPerson(hosts))
     ..registerSingleton(ClearAssignedPerson(hosts))
     ..registerSingleton(SetHostMaintenance(hosts))
@@ -276,6 +285,8 @@ void _registerUseCases() {
     ..registerSingleton(DisconnectGitHubApp(gitHub))
     ..registerSingleton(GetPatchingPolicySettings(policy))
     ..registerSingleton(UpdatePatchingPolicySettings(policy))
+    ..registerSingleton(GetRestartPolicySettings(restartPolicy))
+    ..registerSingleton(UpdateRestartPolicySettings(restartPolicy))
     ..registerSingleton(GetVantaSettings(vanta))
     ..registerSingleton(UpdateVantaSettings(vanta))
     ..registerSingleton(GetVantaSyncStatus(vanta))

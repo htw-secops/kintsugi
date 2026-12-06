@@ -22,6 +22,7 @@ import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
+import '../entities/security_agent_install.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
 import '../entities/patch_failure.dart';
@@ -32,6 +33,7 @@ import '../entities/software_title.dart';
 import '../entities/upgrade_path.dart';
 import '../entities/upgrade_script.dart';
 import '../entities/vulnerability.dart';
+import '../entities/whats_new.dart';
 import '../entities/windows_repair_media.dart';
 
 abstract interface class SessionRepository {
@@ -53,6 +55,11 @@ abstract interface class ServerInfoRepository {
   /// browser-driven route, which is why it is not a field on [Session]: that bootstrap call is
   /// anonymous, and a build version should wait until the caller has signed in.
   Future<String> version();
+}
+
+abstract interface class WhatsNewRepository {
+  /// Every What's new entry this build ships, newest first. From the bundle, not the API.
+  Future<List<WhatsNewUpdate>> updates();
 }
 
 abstract interface class HostRepository {
@@ -603,6 +610,8 @@ abstract interface class DeviceInvestigationSettingsRepository {
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
   });
 
   /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.
@@ -713,7 +722,18 @@ abstract interface class PatchingPolicySettingsRepository {
   Future<PatchingPolicySettings> update(PatchingPolicySettings settings);
 }
 
+abstract interface class RestartPolicySettingsRepository {
+  Future<RestartPolicySettings> read();
+
+  Future<RestartPolicySettings> update(RestartPolicySettings settings);
+}
+
 /// Known-exploited findings from CrowdStrike, for one device's page.
 abstract interface class KevFindingRepository {
   Future<HostKevFindings> forHost(String hostId);
+}
+
+/// The security agent install attempts for one device's page, as the admin API lists them.
+abstract interface class SecurityAgentInstallRepository {
+  Future<List<SecurityAgentInstall>> forHost(String hostId);
 }

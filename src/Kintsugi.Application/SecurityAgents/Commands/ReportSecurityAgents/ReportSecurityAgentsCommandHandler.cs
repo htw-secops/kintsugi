@@ -1,6 +1,7 @@
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.SecurityAgentInstall;
 using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.SecurityAgents.Commands.ReportSecurityAgents;
@@ -10,9 +11,12 @@ public class ReportSecurityAgentsCommandHandler : IRequestHandler<ReportSecurity
     private readonly IHostRepository _hosts;
     private readonly ISecurityAgentRepository _agents;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly SecurityAgentInstallPlanner _installPlanner;
 
-    public ReportSecurityAgentsCommandHandler(IHostRepository hosts, ISecurityAgentRepository agents, IUnitOfWork unitOfWork)
+    public ReportSecurityAgentsCommandHandler(
+        IHostRepository hosts, ISecurityAgentRepository agents, IUnitOfWork unitOfWork, SecurityAgentInstallPlanner installPlanner)
     {
+        _installPlanner = installPlanner;
         _hosts = hosts;
         _agents = agents;
         _unitOfWork = unitOfWork;
@@ -69,6 +73,10 @@ public class ReportSecurityAgentsCommandHandler : IRequestHandler<ReportSecurity
             _agents.Remove(gone);
         }
 
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        // A host whose expected agent is missing gets an install job (when installs are switched on). Planned from the saved rows.
+        await _installPlanner.PlanAsync(host, await _agents.GetForHostAsync(host.Id, cancellationToken), now, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return request.Agents.Count;
     }

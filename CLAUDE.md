@@ -112,7 +112,7 @@ Both halves of this are invisible from the C# you are editing, and each has ship
 
 **Agent authentication is two layers, and adding a route needs both.** nginx requires a client
 certificate signed by the fleet CA on an *exact-match*, case-insensitive regex —
-`~* ^/api/(host|applications|patching-policy|upgrade-paths|patch-results|os-patch-results|patch-failures|forced-patch-runs|host-health-events|update-downloads|security-agents|security-agent-providers|priority-updates|browser-updates|log-collection-requests|log-collection-results|log-collection-failures|host-removed|baseline|baseline-people|baseline-results)/?$`
+`~* ^/api/(host|applications|patching-policy|upgrade-paths|patch-results|os-patch-results|patch-failures|forced-patch-runs|restart-reports|host-health-events|update-downloads|security-agents|security-agent-providers|security-agent-install/(next|claim|installer|report)|priority-updates|browser-updates|log-collection-requests|log-collection-results|log-collection-failures|host-removed|baseline|baseline-people|baseline-results)/?$`
 — and forwards the verified Subject CN as `X-Agent-Cert-Cn` and `$ssl_client_verify` as
 `X-Agent-Cert-Verified`. `[RequireAgentIdentity]` then requires `Verified == SUCCESS` and compares
 that CN against the `serialNumber` the request body claims (via `IAgentScopedRequest`), so a valid
@@ -221,3 +221,11 @@ nothing bumped it: thirteen server commits shipped under 1.2.1 and a change alre
 production was hunted through Docker images because the number had not moved. Each agent's own
 `Cargo.toml` version is a different thing and is still bumped by hand, because that bump is what
 tells CI to release it (see Commands).
+
+**Every PR that changes `src/` or `web/lib/` adds a What's new entry** (IP-1022, as the ATS does): a
+new file `web/assets/whats_new/YYYY-MM-DD-<slug>.json` saying, in an administrator's words, what
+they will notice. The sidebar's version opens the page, and the first load after a deploy pops up
+what that browser has not seen. A file per PR, never one shared list, for the reason above: two open
+PRs must not edit the same line. CI's `whats-new` job (`.github/scripts/check-whats-new.sh`) fails a
+PR without one; the format and the wording rules are in `web/CLAUDE.md`, "What's new". The repo is
+public, so an entry names no host, person or address.

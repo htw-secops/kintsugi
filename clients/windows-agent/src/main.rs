@@ -17,6 +17,7 @@ mod config;
 mod cper;
 mod dialogs;
 mod disk_encryption;
+mod feature_update;
 mod forced_patch_run;
 mod google_mdm;
 mod hardware_check;
@@ -36,6 +37,7 @@ mod popup;
 mod preview;
 mod pty;
 mod queue;
+mod restart_config;
 mod restart_policy;
 mod restart_prompt;
 mod restart_watch;
@@ -49,7 +51,9 @@ mod repair_install;
 mod running_apps;
 mod schedule;
 mod screen_capture;
+mod install_security_agent;
 mod security_agents;
+mod security_install;
 mod security_probe;
 mod secure_attention;
 mod self_removal;
@@ -64,6 +68,7 @@ mod tray_menu;
 mod tray_popup;
 mod update_diagnostics;
 mod update_download;
+mod update_repair;
 mod update_state;
 mod upgrade;
 mod win32;
@@ -143,6 +148,12 @@ fn main() -> Result<()> {
     if args.iter().any(|arg| arg == "--diagnose-security-agents") {
         // No log file on purpose: nothing here may write to the PC being looked at.
         println!("{}", security_agents::diagnose());
+        return Ok(());
+    }
+
+    // What installing a missing security agent would do on this PC, offline and read-only. See `security_install`.
+    if args.iter().any(|arg| arg == "--diagnose-security-install") {
+        println!("{}", security_install::diagnose());
         return Ok(());
     }
 
@@ -587,6 +598,23 @@ fn spawn_forced_cycle(
     })
 }
 
+/// `spawn_forced_cycle` for a retry of a failed patch — see `patch_cycle::run_retry`, which is why
+/// it is not the same function: a retry shows nothing, and an administrator's forced run does.
+///
+/// Kept identical in the other two agents.
+fn spawn_retry_cycle(
+    policy: &policy::PatchingPolicy,
+    mut state: ScheduleState,
+    report: StatusReporterFn,
+    application_names: Vec<String>,
+) -> std::thread::JoinHandle<ScheduleState> {
+    let policy = policy.clone();
+    std::thread::spawn(move || {
+        patch_cycle::run_retry(&policy, &mut state, &report, &application_names);
+        state
+    })
+}
+
 /// Whether a due cycle may start now, which turns on whether its confirmation dialog would be
 /// seen — see `presence`. Logs the hold when it begins and again when it lifts, and nothing in
 /// between: `held_for` is the reason last logged, kept by the caller across ticks.
@@ -746,17 +774,18 @@ fn run_scheduler(
                 } else if state.as_ref().is_some_and(|current| current.is_due()) && prompt_can_be_seen(&mut held_for) {
                     let owned = state.take().expect("just checked that the state is here");
                     in_flight = Some(spawn_cycle(patch_cycle::run, &current_policy, owned, report));
-                } else if let Some(names) = state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).filter(|names| !names.is_empty() && prompt_can_be_seen(&mut held_for)) {
+                } else if let Some(names) = state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).filter(|names| !names.is_empty()) {
                     // A failed patch whose backoff is over, while the scheduled cycle is not due. It
-                    // goes through `run_forced`: no confirm/delay dialog (the person already agreed to
-                    // this patch, so a retry must neither ask again nor spend the delay budget) and no
-                    // `register_completed` (the real cycle keeps its own time). See `retry_state`.
-                    // Held until the screen can be seen, as a due cycle is: this is the agent's own
-                    // decision, not an administrator's, and run_forced's "save your work" notice is
-                    // the only warning before the app is closed.
+                    // goes through `run_retry`: no confirm/delay dialog (the person already agreed to
+                    // this patch, so a retry must neither ask again nor spend the delay budget), no
+                    // `register_completed` (the real cycle keeps its own time) and nothing shown at
+                    // all: it patches only what is shut, so there is nothing to save, and the failure
+                    // is already on Failed Updates. See `retry_state` and `patch_cycle::run_retry`.
+                    // Not held for `prompt_can_be_seen`: it shows nothing, and a locked screen is the best
+                    // time for it.
                     logging::info(&format!("retrying failed patch(es): {}", names.join(", ")));
                     let owned = state.take().expect("just checked that the state is here");
-                    in_flight = Some(spawn_forced_cycle(&current_policy, owned, report, names));
+                    in_flight = Some(spawn_retry_cycle(&current_policy, owned, report, names));
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {

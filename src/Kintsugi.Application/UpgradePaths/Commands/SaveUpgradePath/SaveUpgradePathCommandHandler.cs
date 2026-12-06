@@ -2,6 +2,7 @@ using MediatR;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
+using Kintsugi.Domain.Exceptions;
 
 namespace Kintsugi.Application.UpgradePaths.Commands.SaveUpgradePath;
 
@@ -21,6 +22,13 @@ public class SaveUpgradePathCommandHandler : IRequestHandler<SaveUpgradePathComm
 
     public async Task<UpgradePathResultDto> Handle(SaveUpgradePathCommand request, CancellationToken cancellationToken)
     {
+        // Refused before anything changes, so the editor keeps the text to finish. See ScriptSyntaxCheck.
+        if (!string.IsNullOrWhiteSpace(request.Script)
+            && await ScriptSyntaxCheck.FindProblemAsync(request.Script, ScriptLanguages.For(request.Platform), cancellationToken) is { } incomplete)
+        {
+            throw new DomainException(incomplete);
+        }
+
         var existing = await _upgradePathRepository.GetAsync(request.ApplicationName, request.Platform, cancellationToken);
 
         // The AI response schema (and so the pasted-in JSON) has no "status" field — derive it

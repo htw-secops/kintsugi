@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::browser_updates::{self as core, due_updaters, evaluate, App, Install, Saved, Scan, Scope, UpdaterRun};
+use crate::browser_updates::{self as core, evaluate, App, Install, Saved, Scan, Scope, UpdaterRun};
 use crate::logging;
 
 /// An updater is stopped after this long.
@@ -407,7 +407,8 @@ impl Host for SystemHost {
 }
 
 /// Owned by root and writable by nobody who is not root. Group write counts when the group is gid 0 (`wheel`): Microsoft
-/// AutoUpdate ships as `root:wheel 775`, and the only members of that group are administrators, who are root already.
+/// AutoUpdate ships as `root:wheel 775`, and wheel's only member is root (administrators are in `admin`, gid 80, which is
+/// refused below); adding anyone to wheel, or making it their primary group, takes root already.
 /// Any other group with write, and any "other" write, is somebody who could swap what root runs.
 fn only_root_can_write(uid: u32, gid: u32, mode: u32) -> bool {
     uid == 0 && mode & 0o002 == 0 && (mode & 0o020 == 0 || gid == 0)

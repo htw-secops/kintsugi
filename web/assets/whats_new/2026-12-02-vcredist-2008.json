@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Microsoft Visual C++ 2008 Redistributable - x64 9.0.30729.17 stops failing, and reading as behind, on PCs that already have 9.0.30729.6161 beside it. Its failures close when each PC next checks in."
+    }
+  ]
+}

@@ -5,9 +5,11 @@ import '../../domain/entities/enums.dart';
 import '../../presentation/applications/applications_screen.dart';
 import '../../presentation/applications/failed_updates_screen.dart';
 import '../../presentation/applications/managed_elsewhere_screen.dart';
+import '../../presentation/applications/repair_drafts_screen.dart';
 import '../../presentation/applications/software_screen.dart';
 import '../../presentation/clients/clients_screen.dart';
 import '../../domain/entities/vulnerability.dart';
+import '../../domain/usecases/whats_new_usecases.dart';
 import '../../presentation/hosts/hosts_filters.dart';
 import '../../presentation/hosts/hosts_screen.dart';
 import '../../presentation/autonomy/autonomy_screen.dart';
@@ -36,6 +38,7 @@ import '../../presentation/settings/device_investigation_screen.dart';
 import '../../presentation/settings/github_screen.dart';
 import '../../presentation/settings/outlook_signatures_screen.dart';
 import '../../presentation/settings/patching_policy_screen.dart';
+import '../../presentation/settings/restart_policy_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
@@ -44,6 +47,7 @@ import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
 import '../../presentation/vulnerabilities/exposed_applications_screen.dart';
+import '../../presentation/whats_new/whats_new_screen.dart';
 import '../di/locator.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../platform/full_screen.dart';
@@ -128,6 +132,9 @@ abstract final class Routes {
       Uri(path: applicationsFailed, queryParameters: {'host': hostname}).toString();
   static const applicationsManaged = '/applications/managed';
 
+  /// Every repair drafted for a failing script and not yet signed, one per script.
+  static const applicationsRepairDrafts = '/applications/repair-drafts';
+
   /// Software titles: what to install, offer or remove, and on which hosts.
   static const applicationsSoftware = '/applications/software';
   static const clients = '/clients';
@@ -144,6 +151,7 @@ abstract final class Routes {
 
   static const upgradeScripts = '/upgrade-scripts';
   static const diagnostics = '/diagnostics';
+  static const whatsNew = '/whats-new';
   static const settingsAdministrators = '/settings/administrators';
   static const settingsAiAgent = '/settings/ai-agent';
   static const settingsAiUsage = '/settings/ai-usage';
@@ -155,6 +163,7 @@ abstract final class Routes {
   static const settingsGitHub = '/settings/github';
   static const settingsOutlookSignatures = '/settings/outlook-signatures';
   static const settingsPatchingPolicy = '/settings/patching-policy';
+  static const settingsRestartPolicy = '/settings/restart-policy';
   static const settingsVanta = '/settings/vanta';
   static const settingsVulnerabilities = '/settings/vulnerabilities';
   static const settingsWarranty = '/settings/warranty';
@@ -300,6 +309,8 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           // reason. The ShellRoute keeps this element across navigations, which is what makes the
           // panel survive them.
           diagnostics: locator<DiagnosticsLog>(),
+          // Passed in for the same reason: a test pumping the shell gets no What's new popup.
+          whatsNew: locator<GetWhatsNew>(),
           child: child,
         ),
         routes: [
@@ -375,10 +386,15 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             builder: (_, _) => const ManagedElsewhereScreen(),
           ),
           GoRoute(
+            path: Routes.applicationsRepairDrafts,
+            builder: (_, _) => const RepairDraftsScreen(),
+          ),
+          GoRoute(
             path: Routes.applicationsSoftware,
             builder: (_, _) => const SoftwareScreen(),
           ),
           GoRoute(path: Routes.diagnostics, builder: (_, _) => const DiagnosticsScreen()),
+          GoRoute(path: Routes.whatsNew, builder: (_, _) => const WhatsNewScreen()),
           GoRoute(path: Routes.clients, builder: (_, _) => const ClientsScreen()),
           GoRoute(path: Routes.upgradeScripts, builder: (_, _) => const UpgradeScriptsScreen()),
           GoRoute(
@@ -410,6 +426,10 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.settingsPatchingPolicy,
             builder: (_, _) => const PatchingPolicySettingsScreen(),
+          ),
+          GoRoute(
+            path: Routes.settingsRestartPolicy,
+            builder: (_, _) => const RestartPolicySettingsScreen(),
           ),
           GoRoute(path: Routes.settingsVanta, builder: (_, _) => const VantaSettingsScreen()),
           GoRoute(

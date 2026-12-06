@@ -716,6 +716,34 @@ Replace the agent id in the output, keep the rest, and also save `sudo launchctl
 and `sudo falconctl stats`. Then fix the candidates and the synthetic fixtures to match, and drop the `UNCONFIRMED`
 comments for what was seen. Also run it on a Mac without Falcon: it must say missing.
 
+## Installing a missing security agent (CrowdStrike Falcon, switched off by default)
+
+`install_security_agent.rs` is the platform-neutral core (the same file in all three agents, check with `cmp`).
+`security_install.rs` is the macOS half: facts (`sw_vers`, `uname -m` and `hw.optional.arm64`), free disk of the
+volume holding the state directory (`statvfs`), the MDM check, the download folder and running the installer. The
+root daemon runs one pass after the security agent report (same gate: hourly or boot firing, never a request).
+
+- **Switch.** Only when the PR 7 check says `crowdstrike_falcon` is `missing` **and** the file
+  `security-agent-install-enabled` exists in `/Library/Application Support/kintsugi-agent/` (an administrator creates
+  it, per Mac; default off). Stopped, degraded and unknown send nothing.
+- **MDM check (before `claim`).** `profiles -P -o stdout-xml` is read as text (`parse_mdm_profiles`, never executed).
+  Both a system extension approval and a Full Disk Access (`SystemPolicyAllFiles`) entry for a bundle id starting
+  `com.crowdstrike.falcon` must be there, else `prechecks_failed` / `mdm_profile_missing`. The core has no hook for
+  this, so `MacHttp::post` does it when the core is about to send `claim` and stops the core. Unreadable profiles:
+  nothing sent, nothing installed.
+- **Install.** Download to a new 0600 file in `security-install/` (0700, root-owned, checked), SHA-256 checked by the
+  core, then `/usr/sbin/installer -pkg <file> -target /`, then `falconctl license <CID> [<token>]` (the only place the
+  secrets are an argument), then `falconctl stats` (exit 0 = installed). Output goes through the core's scrub. The file
+  is deleted after the run. "In a call" has no detection here, so `busy` is always false. No restart is ever requested.
+- **Diagnose.** `sudo kintsugi-agent --diagnose-security-install`: offline, read-only.
+
+**NOT verified:** this code has never been compiled (the crate needs macOS; objc2), never run on a Mac, never seen a
+real MDM profile or a real Falcon. The profile payload shapes, the `profiles` output and `falconctl license/stats`
+are from memory. Only the pure parts (core, profile parsing, argument building, support rule) were tested, in a
+scratch crate on Linux (26 tests).
+- **Signature.** After the SHA-256 and before `installer` runs, `pkgutil --check-signature` must exit 0 with a `Status: signed...` line and the first certificate exactly `Developer ID Installer: CrowdStrike, Inc. (X9E956P446)`, else `failed` / `signature_invalid`. The server also accepts only CrowdStrike's own API hosts. Not compiled or run on a Mac; the `pkgutil` output shape is from memory (the pure parser is tested).
+
+
 ## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
 
 `browser_updates.rs` is the platform-neutral core and is **byte for byte the Windows agent's file** (do not edit it here;

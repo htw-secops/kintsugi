@@ -19,6 +19,9 @@ using Kintsugi.Infrastructure.OutlookSignatures;
 using Kintsugi.Infrastructure.Vanta;
 using Kintsugi.Infrastructure.Vulnerabilities;
 using Kintsugi.Infrastructure.VulnerabilitySources;
+using Kintsugi.Infrastructure.FalconTagging;
+using Kintsugi.Infrastructure.SecurityAgentInstall;
+using Kintsugi.Application.SecurityAgentInstall;
 
 namespace Kintsugi.Infrastructure;
 
@@ -53,6 +56,18 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
         services.AddScoped<IVulnerabilitySource>(sp => sp.GetRequiredService<FalconVulnerabilitySource>());
+        // Installing a missing security agent. Another tool is one more AddScoped<ISecurityAgentInstallProvider, ...> line.
+        services.AddScoped<ISecurityAgentInstallRepository, SecurityAgentInstallRepository>();
+        services.AddScoped<SecurityAgentInstallPlanner>();
+        services.AddHttpClient<FalconSecurityAgentInstallProvider>(client => client.Timeout = TimeSpan.FromMinutes(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        services.AddScoped<ISecurityAgentInstallProvider>(sp => sp.GetRequiredService<FalconSecurityAgentInstallProvider>());
+        // Tagging a host in Falcon while it is behind on patches (off until an administrator turns it on).
+        services.AddScoped<IFalconTagRepository, FalconTagRepository>();
+        services.AddHttpClient<IFalconHostTagger, FalconHostTagger>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
         services.AddScoped<ILogCollectionRepository, LogCollectionRepository>();
         services.AddScoped<IDeviceInvestigationRepository, DeviceInvestigationRepository>();
         services.AddScoped<IKpiSnapshotRepository, KpiSnapshotRepository>();
@@ -63,6 +78,8 @@ public static class DependencyInjection
         services.AddScoped<IAiAgentSettingsRepository, AiAgentSettingsRepository>();
         services.AddScoped<IUpgradePathRepository, UpgradePathRepository>();
         services.AddScoped<IPatchingPolicySettingsRepository, PatchingPolicySettingsRepository>();
+        services.AddScoped<IRestartPolicyRepository, RestartPolicyRepository>();
+        services.AddScoped<IRestartReportRepository, RestartReportRepository>();
         services.AddScoped<IAgentPackageRepository, AgentPackageRepository>();
         services.AddScoped<IApprovedScriptRepository, ApprovedScriptRepository>();
         services.AddScoped<IManagedApplicationRepository, ManagedApplicationRepository>();

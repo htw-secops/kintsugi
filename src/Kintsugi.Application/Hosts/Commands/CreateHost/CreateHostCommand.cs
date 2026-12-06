@@ -76,5 +76,14 @@ public record CreateHostCommand(
 /// checkin_schedule::apply). Deliberately not folded into <see cref="HostDto"/>: that's a durable
 /// resource shape reused by the hosts listing/detail endpoints, where a per-check-in suggestion
 /// wouldn't mean anything.
+///
+/// <see cref="RemovalRequested"/> repeats <c>Host.RemovalRequested</c> at the top level because that is where every
+/// agent reads it (RegisterHostResponse in clients/*-agent, <c>#[serde(default)]</c>, so a missing field is false and
+/// the agent carries on). Until 2026-12 it was only inside <c>host</c>, so no agent ever uninstalled itself: see the
+/// ClearUndeliveredRemovalRequests migration, which cleared the requests that piled up meanwhile.
+/// CheckInAnswerShapeTests pins where it lands.
 /// </summary>
-public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedCheckInMinute);
+public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedCheckInMinute, Kintsugi.Application.RestartPolicy.HostRestartPolicyDto? RestartPolicy = null)
+{
+    public bool RemovalRequested => Host.RemovalRequested;
+}

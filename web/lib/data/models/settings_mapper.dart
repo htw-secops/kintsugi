@@ -199,6 +199,8 @@ DeviceInvestigationSettings deviceInvestigationSettingsFromJson(Map<String, dyna
       // A server older than the fixes sends neither, and has none: read each as what it will default to.
       scheduleMemoryTest: json['scheduleMemoryTest'] as bool? ?? false,
       installDeviceUpdates: json['installDeviceUpdates'] as bool? ?? true,
+      repairSystemFiles: json['repairSystemFiles'] as bool? ?? true,
+      reinstallWindows: json['reinstallWindows'] as bool? ?? true,
     );
 
 /// Reads a `VantaSyncStatusDto`.
@@ -287,6 +289,7 @@ PatchingPolicySettings patchingPolicyFromJson(Map<String, dynamic> json) => Patc
         final String encoded => base64Decode(encoded),
         _ => null,
       },
+      windowsTargetRelease: json['windowsTargetRelease'] as String?,
     );
 
 /// Writes an `UpdatePatchingPolicySettingsCommand`.
@@ -305,6 +308,8 @@ Map<String, Object?> patchingPolicyToJson(PatchingPolicySettings settings) => {
         final Uint8List bytes => base64Encode(bytes),
         null => null,
       },
+      // Sent on every save for the same reason: missing or null turns feature upgrades off.
+      'windowsTargetRelease': settings.windowsTargetRelease,
     };
 
 PatchingTimeUnit timeUnitFromJson(Object? raw) =>

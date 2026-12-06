@@ -23,6 +23,11 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
     public DbSet<HostKevFinding> HostKevFindings => Set<HostKevFinding>();
     public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();
+    public DbSet<SecurityAgentInstallPolicy> SecurityAgentInstallPolicies => Set<SecurityAgentInstallPolicy>();
+    public DbSet<SecurityAgentInstaller> SecurityAgentInstallers => Set<SecurityAgentInstaller>();
+    public DbSet<SecurityAgentInstallJob> SecurityAgentInstallJobs => Set<SecurityAgentInstallJob>();
+    public DbSet<FalconTagPolicy> FalconTagPolicies => Set<FalconTagPolicy>();
+    public DbSet<HostFalconTag> HostFalconTags => Set<HostFalconTag>();
     public DbSet<HostFact> HostFacts => Set<HostFact>();
     public DbSet<OutlookSignatureSourceSettings> OutlookSignatureSourceSettings => Set<OutlookSignatureSourceSettings>();
     public DbSet<PersonSignature> PersonSignatures => Set<PersonSignature>();
@@ -46,6 +51,9 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<Kintsugi.Infrastructure.Ai.AiCatalogCacheEntry> AiCatalogCache => Set<Kintsugi.Infrastructure.Ai.AiCatalogCacheEntry>();
     public DbSet<UpgradePath> UpgradePaths => Set<UpgradePath>();
     public DbSet<PatchingPolicySettings> PatchingPolicySettings => Set<PatchingPolicySettings>();
+    public DbSet<RestartPolicySettings> RestartPolicySettings => Set<RestartPolicySettings>();
+    public DbSet<RestartDepartmentRule> RestartDepartmentRules => Set<RestartDepartmentRule>();
+    public DbSet<RestartReport> RestartReports => Set<RestartReport>();
     public DbSet<AgentPackage> AgentPackages => Set<AgentPackage>();
     public DbSet<AuthenticationSettings> AuthenticationSettings => Set<AuthenticationSettings>();
     public DbSet<AuditSettings> AuditSettings => Set<AuditSettings>();

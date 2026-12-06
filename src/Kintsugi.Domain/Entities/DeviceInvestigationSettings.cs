@@ -34,28 +34,39 @@ public class DeviceInvestigationSettings : BaseEntity
     /// 30 Nov 2026: "kintsugi [should] try and fix it as much as possible").</summary>
     public bool InstallDeviceUpdates { get; private set; } = true;
 
+    /// <summary>Whether the repair ladder's second step runs on a Windows device that kept crashing: DISM, SFC and a disk
+    /// scan. On by default, like the updates, because Shane wants Kintsugi to try every repair it can (2 Dec 2026); off,
+    /// the ladder passes over it.</summary>
+    public bool RepairSystemFiles { get; private set; } = true;
+
+    /// <summary>Whether the repair ladder's third step runs: Windows reinstalled over itself from Kintsugi's ISO, keeping
+    /// apps and files, finished at a restart. On by default for the same reason; off, the ladder passes over it.</summary>
+    public bool ReinstallWindows { get; private set; } = true;
+
     private DeviceInvestigationSettings()
     {
     }
 
     /// <param name="slackWebhookUrl">Null or blank keeps the stored one; the page never receives it to send back.</param>
     public static DeviceInvestigationSettings Create(
-        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest = false, bool installDeviceUpdates = true)
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
+        bool repairSystemFiles = true, bool reinstallWindows = true)
     {
         var settings = new DeviceInvestigationSettings();
-        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates);
+        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows);
         return settings;
     }
 
     public void Update(
-        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook, bool scheduleMemoryTest = false, bool installDeviceUpdates = true)
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
+        bool repairSystemFiles = true, bool reinstallWindows = true)
     {
         if (clearSlackWebhook)
         {
             SlackWebhookUrl = null;
         }
 
-        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates);
+        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows);
         MarkUpdated();
     }
 
@@ -63,11 +74,14 @@ public class DeviceInvestigationSettings : BaseEntity
     public IReadOnlyList<string> Fixes =>
         [.. ScheduleMemoryTest ? [LogCollection.MemoryTestAction] : Array.Empty<string>(), .. InstallDeviceUpdates ? [LogCollection.DeviceUpdatesAction] : Array.Empty<string>()];
 
-    private void Apply(bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates)
+    private void Apply(
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates, bool repairSystemFiles, bool reinstallWindows)
     {
         Enabled = enabled;
         ScheduleMemoryTest = scheduleMemoryTest;
         InstallDeviceUpdates = installDeviceUpdates;
+        RepairSystemFiles = repairSystemFiles;
+        ReinstallWindows = reinstallWindows;
         SlackWebhookUrl = HttpsUrl(slackWebhookUrl, "The Slack webhook") ?? SlackWebhookUrl;
         ConsoleBaseUrl = HttpsUrl(consoleBaseUrl, "This server's address")?.TrimEnd('/');
     }

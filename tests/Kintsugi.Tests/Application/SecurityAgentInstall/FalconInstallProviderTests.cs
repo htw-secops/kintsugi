@@ -1,0 +1,182 @@
+using System.Net;
+using System.Text;
+using Kintsugi.Application.Common.Exceptions;
+using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Entities;
+using Kintsugi.Infrastructure.SecurityAgentInstall;
+
+namespace Kintsugi.Tests.Application.SecurityAgentInstall;
+
+public class FalconInstallProviderTests
+{
+    private const string Sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string Secret = "s3cret-value-xyz";
+
+    private sealed class Settings : IFalconSettingsRepository
+    {
+        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", Secret, null, null);
+        public Task<FalconSettings?> GetAsync(CancellationToken ct) => Task.FromResult(Row);
+        public Task AddAsync(FalconSettings settings, CancellationToken ct) { Row = settings; return Task.CompletedTask; }
+    }
+
+    private sealed class FakeHttp(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<string> Requests { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add($"{request.Method} {request.RequestUri!.PathAndQuery}");
+            return Task.FromResult(respond(request));
+        }
+    }
+
+    private static HttpResponseMessage Json(string body, HttpStatusCode code = HttpStatusCode.OK) =>
+        new(code) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage Route(HttpRequestMessage r, string body) =>
+        r.RequestUri!.AbsolutePath == "/oauth2/token" ? Json("{\"access_token\":\"tok\"}") : Json(body);
+
+    private static FalconSecurityAgentInstallProvider Provider(FakeHttp http, Settings? settings = null) =>
+        new(new HttpClient(http), settings ?? new Settings());
+
+    private static string Installer(string file, string os, string osVersion, string type, string sha = Sha, long size = 1000) =>
+        $"{{\"name\":\"{file}\",\"os\":\"{os}\",\"os_version\":\"{osVersion}\",\"file_type\":\"{type}\",\"sha256\":\"{sha}\",\"file_size\":{size},\"platform\":\"x\",\"version\":\"7.18.17106\"}}";
+
+    private static InstallerQuery Q(string platform, string arch = "x64", string? distro = null, string? ver = null, string? fmt = null) =>
+        new(platform, arch, distro, ver, fmt, "7.18.17106");
+
+    [Fact]
+    public async Task Windows_PicksTheExe_AndOnlyEverUsesGet_AndTheTokenPost()
+    {
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[" + Installer("setup.msi", "Windows", "", "msi") + "," + Installer("CSFalconSetup.exe", "Windows", "", "exe") + "]}"));
+
+        var offer = await Provider(http).FindInstallerAsync(Q("Windows"), default);
+
+        Assert.Equal("CSFalconSetup.exe", offer!.FileName);
+        Assert.Equal("exe", offer.Kind);
+        Assert.Equal(Sha, offer.Sha256);
+        Assert.All(http.Requests, r => Assert.True(r.StartsWith("GET ") || r == "POST /oauth2/token"));
+        Assert.Contains(http.Requests, r => r.Contains("/sensors/combined/installers/v2?") && r.Contains("platform%3A%27windows%27"));
+    }
+
+    [Fact]
+    public async Task AVersionTheVendorDoesNotHave_IsAnError_NotASilentNull()
+    {
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
+
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).FindInstallerAsync(Q("Windows"), default));
+    }
+
+    [Fact]
+    public async Task Linux_PicksThePackageForTheDistroVersionAndArchitecture()
+    {
+        var body = "{\"resources\":[" +
+            Installer("u18.deb", "Ubuntu", "18/20/22", "deb", new string('1', 64)) + "," +
+            Installer("u22arm.deb", "Ubuntu", "22 - arm64", "deb", new string('2', 64)) + "," +
+            Installer("r9.rpm", "RHEL/CentOS/Oracle", "9", "rpm", new string('3', 64)) + "]}";
+        var http = new FakeHttp(r => Route(r, body));
+
+        var ubuntu = await Provider(http).FindInstallerAsync(Q("Linux", "x64", "ubuntu", "22.04", "deb"), default);
+        var arm = await Provider(http).FindInstallerAsync(Q("Linux", "arm64", "ubuntu", "22.04", "deb"), default);
+        var rhel = await Provider(http).FindInstallerAsync(Q("Linux", "x64", "rocky", "9.3", "rpm"), default);
+
+        Assert.Equal("u18.deb", ubuntu!.FileName);
+        Assert.Equal("u22arm.deb", arm!.FileName);
+        Assert.Equal("r9.rpm", rhel!.FileName);
+    }
+
+    [Theory]
+    [InlineData("pop", "22.04", "deb")] // not a supported distribution: reported, never guessed at
+    [InlineData("ubuntu", "14.04", "deb")]
+    [InlineData("ubuntu", "22.04", "rpm")]
+    public async Task Linux_ADistroOrVersionFalconDoesNotList_GivesNoInstaller(string distro, string version, string format)
+    {
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[" + Installer("u22.deb", "Ubuntu", "18/20/22", "deb") + "]}"));
+
+        Assert.Null(await Provider(http).FindInstallerAsync(Q("Linux", "x64", distro, version, format), default));
+    }
+
+    [Fact]
+    public async Task AnInstallerWithABadHashOrAnAbsurdSize_IsSkipped()
+    {
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[" + Installer("a.exe", "Windows", "", "exe", "nothex") + "," + Installer("b.exe", "Windows", "", "exe", Sha, 5_000_000_000) + "]}"));
+
+        Assert.Null(await Provider(http).FindInstallerAsync(Q("Windows"), default));
+    }
+
+    [Fact]
+    public async Task TheCustomerId_IsReadFromTheApi()
+    {
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[\"0123456789ABCDEF0123456789ABCDEF-AB\"]}"));
+
+        Assert.Equal("0123456789ABCDEF0123456789ABCDEF-AB", await Provider(http).GetCustomerIdAsync(default));
+        Assert.Contains("GET /sensors/queries/installers/ccid/v1", http.Requests);
+    }
+
+    [Fact]
+    public async Task DeviceExists_IsTrueWhenFalconListsIt_AndFalseWhenNot()
+    {
+        var yes = new FakeHttp(r => Route(r, "{\"resources\":[{\"device_id\":\"abc\"}]}"));
+        var no = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
+        var missing = new FakeHttp(r => r.RequestUri!.AbsolutePath == "/oauth2/token" ? Json("{\"access_token\":\"tok\"}") : Json("{}", HttpStatusCode.NotFound));
+
+        Assert.True(await Provider(yes).DeviceExistsAsync("abc", default));
+        Assert.False(await Provider(no).DeviceExistsAsync("abc", default));
+        Assert.False(await Provider(missing).DeviceExistsAsync("abc", default));
+        Assert.False(await Provider(yes).DeviceExistsAsync("abc&filter=*", default)); // never put an odd id into a URL
+    }
+
+    [Fact]
+    public async Task AFailure_NeverPutsTheSecretInTheMessage()
+    {
+        var http = new FakeHttp(_ => Json($"{{\"error\":\"bad {Secret}\"}}", HttpStatusCode.Unauthorized));
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
+
+        Assert.DoesNotContain(Secret, ex.Message);
+        Assert.DoesNotContain("client-id", ex.Message);
+    }
+
+    /// A URL saved before the allowlist existed, or written straight into the database, never went through
+    /// `FalconSettings.Create`. The client secret and the installer both go where it points, so it is checked on use.
+    [Theory]
+    [InlineData("https://evil.example.com")]
+    [InlineData("https://api.crowdstrike.com.evil.example.com")]
+    [InlineData("https://www.crowdstrike.com")]
+    [InlineData("https://api.crowdstrike.com:8443")]
+    [InlineData("https://user:pw@api.crowdstrike.com")]
+    public async Task ABaseUrlThatIsNotCrowdStrikes_EvenWrittenBehindTheDomainRules_SendsNothing(string url)
+    {
+        var row = FalconSettings.Create(false, "client-id", Secret, null, null);
+        typeof(FalconSettings).GetProperty(nameof(FalconSettings.ApiBaseUrl))!.SetValue(row, url);
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
+
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).GetCustomerIdAsync(default));
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).FindInstallerAsync(Q("Windows"), default));
+
+        Assert.Empty(http.Requests);
+    }
+
+    [Fact]
+    public async Task NotSetUp_OrANonHttpsBaseUrl_SendsNothing()
+    {
+        var http = new FakeHttp(r => Route(r, "{}"));
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = null }).GetCustomerIdAsync(default));
+        Assert.Empty(http.Requests);
+    }
+
+    [Fact]
+    public async Task Download_StreamsTheBytes_AndRefusesAnythingOverTheLimit()
+    {
+        var bytes = new byte[2048];
+        var ok = new FakeHttp(r => r.RequestUri!.AbsolutePath == "/oauth2/token" ? Json("{\"access_token\":\"tok\"}") : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+        await using (var stream = await Provider(ok).OpenInstallerAsync(Sha, default))
+        {
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            Assert.Equal(bytes.Length, ms.Length);
+        }
+
+        Assert.Contains($"GET /sensors/entities/download-installer/v2?id={Sha}", ok.Requests);
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(ok).OpenInstallerAsync("not-a-hash", default));
+    }
+}

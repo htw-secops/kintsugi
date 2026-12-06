@@ -352,6 +352,8 @@ class UpdateDeviceInvestigationSettings {
     required bool clearSlackWebhook,
     required bool scheduleMemoryTest,
     required bool installDeviceUpdates,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -360,6 +362,8 @@ class UpdateDeviceInvestigationSettings {
         clearSlackWebhook: clearSlackWebhook,
         scheduleMemoryTest: scheduleMemoryTest,
         installDeviceUpdates: installDeviceUpdates,
+        repairSystemFiles: repairSystemFiles,
+        reinstallWindows: reinstallWindows,
       );
 }
 
@@ -409,4 +413,20 @@ class ManageAiRouting {
           required bool clearApiKey,
           required String? baseUrl}) =>
       _repository.updateWebSearch(backend: backend, apiKey: apiKey, clearApiKey: clearApiKey, baseUrl: baseUrl);
+}
+
+class GetRestartPolicySettings {
+  const GetRestartPolicySettings(this._repository);
+
+  final RestartPolicySettingsRepository _repository;
+
+  Future<RestartPolicySettings> call() => _repository.read();
+}
+
+class UpdateRestartPolicySettings {
+  const UpdateRestartPolicySettings(this._repository);
+
+  final RestartPolicySettingsRepository _repository;
+
+  Future<RestartPolicySettings> call(RestartPolicySettings settings) => _repository.update(settings);
 }

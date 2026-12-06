@@ -435,7 +435,7 @@ pub fn os_release_identity() -> (Option<String>, Option<String>) {
 
 /// Pulls one key out of an os-release file. The format is shell-ish: `KEY=value`, with the value
 /// optionally quoted, one per line, comments allowed.
-fn parse_os_release_key(contents: &str, key: &str) -> Option<String> {
+pub(crate) fn parse_os_release_key(contents: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     contents.lines().find_map(|line| {
         let value = line.trim().strip_prefix(&prefix)?;
