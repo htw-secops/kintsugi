@@ -9,7 +9,7 @@ public class UpdateRestartPolicySettingsCommandValidator : AbstractValidator<Upd
 
     public UpdateRestartPolicySettingsCommandValidator()
     {
-        RuleFor(x => x.DeadlineDays).InclusiveBetween(RestartPolicySettings.MinDeadlineDays, RestartPolicySettings.MaxDeadlineDays);
+        RuleFor(x => x.DeadlineHours).InclusiveBetween(RestartPolicySettings.MinDeadlineHours, RestartPolicySettings.MaxDeadlineHours);
         RuleFor(x => x.QuietHours).Must(RestartPolicySettings.IsValidQuietHours).WithMessage(RestartPolicySettings.QuietHoursMessage);
         // Stop at the null: Must would otherwise throw on it and answer 500 where this should be a 400.
         RuleFor(x => x.SnoozeOptions).Cascade(CascadeMode.Stop).NotNull()
@@ -26,7 +26,7 @@ public class UpdateRestartPolicySettingsCommandValidator : AbstractValidator<Upd
         {
             rule.RuleFor(r => r.Department).NotEmpty().MaximumLength(RestartDepartmentRule.MaxDepartmentLength);
             rule.RuleFor(r => r.Treatment).IsInEnum();
-            rule.RuleFor(r => r.DeadlineDays).InclusiveBetween(RestartPolicySettings.MinDeadlineDays, RestartPolicySettings.MaxDeadlineDays).When(r => r.DeadlineDays is not null);
+            rule.RuleFor(r => r.DeadlineHours).InclusiveBetween(RestartPolicySettings.MinDeadlineHours, RestartPolicySettings.MaxDeadlineHours).When(r => r.DeadlineHours is not null);
             rule.RuleFor(r => r.AdvanceNoticeHours).InclusiveBetween(RestartDepartmentRule.MinAdvanceNoticeHours, RestartDepartmentRule.MaxAdvanceNoticeHours);
         });
         // One rule per department, compared as hosts are: ignoring case and surrounding spaces.

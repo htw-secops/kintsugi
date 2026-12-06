@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Settings > Restart Policy: the deadline, and a department's own deadline, are now in hours rather than days, so a PC can be given a working day, for example 8 hours, with the reminder every hour until then. Your saved deadline is kept: 3 days now reads 72 hours. Windows PCs need agent 0.78.0 for a deadline under a day; older ones round it up to a whole day."
+    }
+  ]
+}

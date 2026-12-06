@@ -690,7 +690,7 @@ mod tests {
     fn an_advance_notice_host_is_told_the_restart_time_in_every_reminder_and_a_standard_one_is_not() {
         let state = RestartState::new(1_000);
         let standard = RestartPolicy::default();
-        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_days: 7, ..RestartPolicy::default() };
+        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_hours: 7 * 24, ..RestartPolicy::default() };
 
         let told = view_for(&Action::HeadsUp, &notice, &state, 2_000);
         let reminded = view_for(&Action::Notify, &notice, &state, 2_000);
