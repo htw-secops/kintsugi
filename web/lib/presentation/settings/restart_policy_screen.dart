@@ -248,7 +248,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
                 ),
                 LabelledField(
                   label: 'I\'m busy extension (hours)',
-                  hints: const [HintText('One extension per update, asked for from the final warning.')],
+                  hints: const [HintText('One extension per update, asked for from the final warning. 0 offers none, so the restart happens at the deadline.')],
                   child: _number(_busyHours, state, 'BusyExtensionHours'),
                 ),
                 LabelledField(

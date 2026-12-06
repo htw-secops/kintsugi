@@ -419,7 +419,7 @@ is up, and the reminder and final warning are held while presenting) sends a `Re
 or is presenting, `SHQueryUserNotificationState`, which only their own session can read; the service counts it as a call
 for three minutes), and gets a JSON `restart_prompt::Reply` back: nothing, the reminder (Restart now, In 1 hour, In 4
 hours, Tonight), the final warning (30 minutes, says WSL, Docker and virtual machines will close, with "I'm busy: 24
-hours" while the one extension is unused) or the countdown (five minutes, Restart now only; closing it brings it straight
+hours" while the one extension is unused, and never when the policy's extension is 0) or the countdown (five minutes, Restart now only; closing it brings it straight
 back, and it does not tick live). The service leaves the screen in `restart-policy.json` (`Saved::view`): a reminder is
 collected once, the final warning at most every five minutes, the countdown every time. A choice is another
 `RestartPrompt` request (`restart-now`, `snooze-1h`, `snooze-4h`, `snooze-tonight`, `busy`) and **is a prompt, never an

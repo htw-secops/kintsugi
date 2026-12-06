@@ -54,7 +54,8 @@ public class RestartPolicySettings : BaseEntity
     /// <summary>Comma-separated from <see cref="AllowedSnoozeOptions"/>: what the reminder offers besides "Restart now".</summary>
     public string SnoozeOptions { get; private set; } = default!;
 
-    /// <summary>How long the once-per-cycle "I'm busy" extension postpones the deadline.</summary>
+    /// <summary>How long the once-per-cycle "I'm busy" extension postpones the deadline. 0 offers none, so the restart happens at
+    /// the deadline: an RMM's "8 hours, then you restart". An agent older than Windows 0.78.0 refuses 0 and uses its own 24.</summary>
     public int BusyExtensionHours { get; private set; }
 
     public int FinalWarningMinutes { get; private set; }
@@ -107,9 +108,9 @@ public class RestartPolicySettings : BaseEntity
             throw new DomainException(DeferDuringCallsMessage);
         }
 
-        if (busyExtensionHours is < 1 or > MaxBusyExtensionHours)
+        if (busyExtensionHours is < 0 or > MaxBusyExtensionHours)
         {
-            throw new DomainException($"The busy extension must be between 1 and {MaxBusyExtensionHours} hours.");
+            throw new DomainException($"The busy extension must be between 0 (none) and {MaxBusyExtensionHours} hours.");
         }
 
         if (finalWarningMinutes is < MinFinalWarningMinutes or > MaxFinalWarningMinutes)

@@ -16,7 +16,7 @@
 //!    countdown of `countdown_minutes` that cannot be dismissed, then the restart.
 //! 4. **Never during a call or presentation** (`defer_during_calls`): when the deadline arrives in one, the
 //!    deadline moves once by `call_grace_minutes`; after that the schedule runs regardless.
-//! 5. **One "I'm busy" extension** of `busy_extension_hours` per cycle, refused once used or once the
+//! 5. **One "I'm busy" extension** of `busy_extension_hours` per cycle (none when it is 0), refused once used or once the
 //!    countdown has started. A snooze never moves the deadline; it is cut short of the final warning.
 //! 6. **No tray** means the same schedule through a standard Windows notification ([`Surface`]); the
 //!    deadline is enforced all the same.
@@ -294,6 +294,8 @@ pub struct Decision {
 /// Why a request for an "I'm busy" extension was turned down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionRefused {
+    /// The policy gives none (`busy_extension_hours` is 0): the restart happens at the deadline.
+    NotOffered,
     AlreadyUsed,
     /// The countdown has started, or the cycle is over.
     TooLate,
@@ -429,6 +431,9 @@ impl RestartPolicy {
     /// "I'm busy": moves the deadline by `busy_extension_hours`, once per cycle and only before the countdown.
     /// Returns the new deadline. The caller logs it.
     pub fn request_busy_extension(&self, state: &mut RestartState, now: i64) -> Result<i64, ExtensionRefused> {
+        if self.busy_extension_hours == 0 {
+            return Err(ExtensionRefused::NotOffered);
+        }
         if state.extension_used {
             return Err(ExtensionRefused::AlreadyUsed);
         }
@@ -665,6 +670,11 @@ mod tests {
         let mut finished = RestartState::new(REQUIRED_AT);
         finished.outcome = Some(Method::User);
         assert_eq!(p.request_busy_extension(&mut finished, due - HOUR), Err(ExtensionRefused::TooLate));
+
+        let none = RestartPolicy { busy_extension_hours: 0, ..policy() };
+        let mut state = RestartState::new(REQUIRED_AT);
+        assert_eq!(none.request_busy_extension(&mut state, due - HOUR), Err(ExtensionRefused::NotOffered));
+        assert_eq!((none.deadline(&state), state.extension_used), (due, false), "the deadline stays put");
     }
 
     /// No tray: the same schedule on a standard notification, and the deadline is still enforced.

@@ -192,7 +192,7 @@ public class RestartPolicyValidationTests
         Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, 0, 24))).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeadlineHours = -1 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeadlineHours = 1441 }).IsValid);
-        Assert.False(_validator.Validate(Valid() with { BusyExtensionHours = 0 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { BusyExtensionHours = -1 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { FinalWarningMinutes = 4 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 31 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["2h"] }).IsValid);
@@ -201,6 +201,8 @@ public class RestartPolicyValidationTests
         Assert.False(_validator.Validate(Valid() with { Rollout = (RestartRollout)7 }).IsValid);
         Assert.True(_validator.Validate(Valid() with { Rollout = RestartRollout.Enforce }).IsValid);
         Assert.True(_validator.Validate(Valid() with { DeadlineHours = 8 }).IsValid, "an RMM's 8 hours");
+        Assert.True(_validator.Validate(Valid() with { BusyExtensionHours = 0 }).IsValid, "no extension: the restart happens at the deadline");
+        Assert.Equal(0, RestartPolicySettings.Create(8, "22:00-05:00", ["1h"], 0, 30, 5, true).BusyExtensionHours);
     }
 
     [Fact]

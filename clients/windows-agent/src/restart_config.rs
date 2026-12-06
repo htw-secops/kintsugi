@@ -82,7 +82,7 @@ impl ServerRestartPolicy {
                 .unwrap_or_else(|| in_range(self.deadline_days, 1, 60, defaults.deadline_hours / 24) * 24),
             quiet_hours: QuietHours::parse(&self.quiet_hours).unwrap_or(defaults.quiet_hours),
             snooze_options: self.snooze_options.iter().filter_map(|word| Snooze::parse(word)).collect(),
-            busy_extension_hours: in_range(self.busy_extension_hours, 1, 168, defaults.busy_extension_hours),
+            busy_extension_hours: in_range(self.busy_extension_hours, 0, 168, defaults.busy_extension_hours),
             final_warning_minutes: in_range(self.final_warning_minutes, 5, 240, defaults.final_warning_minutes),
             countdown_minutes: in_range(self.countdown_minutes, 1, 30, defaults.countdown_minutes),
             defer_during_calls: self.defer_during_calls,
@@ -214,6 +214,9 @@ mod tests {
 
         let days_only = ServerRestartPolicy { deadline_days: 2, deadline_hours: None, ..standard() };
         assert_eq!(days_only.to_policy().deadline_hours, 48);
+
+        let no_extension = ServerRestartPolicy { busy_extension_hours: 0, ..standard() };
+        assert_eq!(no_extension.to_policy().busy_extension_hours, 0, "0 is none, not out of range");
 
         for out_of_range in [0, 60 * 24 + 1] {
             let policy = ServerRestartPolicy { deadline_days: 2, deadline_hours: Some(out_of_range), ..standard() };

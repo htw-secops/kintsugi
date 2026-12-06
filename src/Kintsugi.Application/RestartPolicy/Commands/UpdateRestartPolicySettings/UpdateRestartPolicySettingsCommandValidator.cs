@@ -16,7 +16,7 @@ public class UpdateRestartPolicySettingsCommandValidator : AbstractValidator<Upd
             .Must(options => options.Count > 0 && options.All(RestartPolicySettings.AllowedSnoozeOptions.Contains) && options.Distinct().Count() == options.Count)
             .WithMessage(RestartPolicySettings.SnoozeOptionsMessage);
         RuleFor(x => x.DeferDuringCalls).Equal(true).WithMessage(RestartPolicySettings.DeferDuringCallsMessage);
-        RuleFor(x => x.BusyExtensionHours).InclusiveBetween(1, RestartPolicySettings.MaxBusyExtensionHours);
+        RuleFor(x => x.BusyExtensionHours).InclusiveBetween(0, RestartPolicySettings.MaxBusyExtensionHours);
         RuleFor(x => x.FinalWarningMinutes).InclusiveBetween(RestartPolicySettings.MinFinalWarningMinutes, RestartPolicySettings.MaxFinalWarningMinutes);
         RuleFor(x => x.Rollout).IsInEnum();
         RuleFor(x => x.CountdownMinutes).InclusiveBetween(RestartPolicySettings.MinCountdownMinutes, RestartPolicySettings.MaxCountdownMinutes);

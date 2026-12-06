@@ -1939,7 +1939,7 @@ and the host page shows a card; nothing restarts the host.
 `RestartPolicySettings` (singleton, `restart_policy_settings`) holds the numbers the Windows agent's restart policy
 follows: the deadline in hours (default 72, 1 to 1440; it was days, at least two, until an RMM's 8 hours had to be
 matched), quiet hours (`22:00-05:00`, the device's own local time), the snooze choices
-(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours), the final warning (30 minutes), the countdown (5 minutes) and
+(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours; 0 offers none, so the restart happens at the deadline), the final warning (30 minutes), the countdown (5 minutes) and
 whether a call or presentation holds a restart back once. The values and their limits mirror the agent's
 `restart_policy.rs`; nothing is saved until an administrator does, and until then the agreed defaults apply
 (`RestartPolicySettings.Defaults()`, not stored). `GET` and `PUT /api/admin/settings/restart-policy` on

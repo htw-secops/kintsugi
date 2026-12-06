@@ -142,7 +142,7 @@ pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, n
         },
         Action::FinalWarning { restart_at } => PromptView::FinalWarning {
             restart_at: *restart_at,
-            can_extend: !state.extension_used && now < policy.deadline(state),
+            can_extend: policy.busy_extension_hours > 0 && !state.extension_used && now < policy.deadline(state),
             extension_hours: policy.busy_extension_hours,
         },
         Action::Countdown { restart_at } => PromptView::Countdown { restart_at: *restart_at },
@@ -537,6 +537,8 @@ mod tests {
         let late = policy.deadline(&state) + 1;
         state.extension_used = false;
         assert_eq!(view_for(&warning, &policy, &state, late), PromptView::FinalWarning { restart_at: 500_000, can_extend: false, extension_hours: 24 }, "too late once the deadline is past");
+        let none = RestartPolicy { busy_extension_hours: 0, ..RestartPolicy::default() };
+        assert_eq!(view_for(&warning, &none, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: false, extension_hours: 0 }, "a policy with no extension offers no button");
     }
 
     #[test]
