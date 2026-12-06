@@ -1,6 +1,7 @@
 mod checkin_schedule;
 mod config;
 mod dialogs;
+mod disk_encryption;
 mod forced_patch_run;
 mod health;
 mod identity;
@@ -17,6 +18,10 @@ mod pty;
 mod queue;
 mod retry_state;
 mod backend;
+mod browser_probe;
+mod browser_prompt;
+#[allow(dead_code)] // the Windows-only parts of the shared core (UPDATER_ARGS, ...) are unused here
+mod browser_updates;
 mod remote_control;
 mod remote_ipc;
 mod remote_protocol;
@@ -27,6 +32,10 @@ mod schedule;
 mod screen_capture;
 mod self_removal;
 mod self_service;
+mod install_security_agent;
+mod security_agents;
+mod security_install;
+mod security_probe;
 mod self_update;
 mod status;
 mod system_info;
@@ -125,6 +134,12 @@ struct RegisterHostRequest {
     /// Omitted when nobody is, which the server reads as "keep the last one".
     #[serde(rename = "loggedInUser", skip_serializing_if = "Option::is_none")]
     logged_in_user: Option<String>,
+    /// Whether `/` sits on a LUKS device: `"on"`, `"off"` or `"unknown"` — mirrors
+    /// `CreateHostCommand.DiskEncryption`. Always sent by this build; it is `Option` only so the
+    /// request can be built without it, the way an older agent's arrives, which the server reads as
+    /// "keep the last answer". See `disk_encryption::state`.
+    #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
+    disk_encryption: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -183,6 +198,27 @@ fn main() -> Result<()> {
     std::panic::set_hook(Box::new(|info| logging::error(&format!("panic: {info}"))));
 
     let args: Vec<String> = std::env::args().collect();
+
+    // What the security agent check finds on this host, read-only, for capturing test fixtures. See `security_agents`.
+    if args.iter().any(|arg| arg == "--diagnose-security-agents") {
+        // No log file on purpose: nothing here may write to the host being looked at.
+        println!("{}", security_agents::diagnose());
+        return Ok(());
+    }
+
+    // What installing a missing security agent would do on this host, offline and read-only.
+    if args.iter().any(|arg| arg == "--diagnose-security-install") {
+        println!("{}", security_install::diagnose());
+        return Ok(());
+    }
+
+    // What the browser update check finds on this host and what it would do, read-only. An optional fixed version
+    // (`--diagnose-browsers 999.0.0.0`) shows the decision for it. No log file on purpose. See `browser_updates`.
+    if let Some(at) = args.iter().position(|arg| arg == "--diagnose-browsers") {
+        let fixed = args.get(at + 1).map(String::as_str).filter(|arg| !arg.starts_with("--"));
+        println!("{}", browser_probe::diagnose(fixed));
+        return Ok(());
+    }
 
     if args.iter().any(|arg| arg == "--agent") {
         return run_ui_agent();
@@ -451,8 +487,10 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         .inspect_err(|err| logging::warn(&format!("could not check for OS updates: {err}")))
         .ok();
 
+    let disk_encryption = disk_encryption::state();
+
     logging::info(&format!(
-        "registering host: hostname={hostname} serial_number={serial_number} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?}"
+        "registering host: hostname={hostname} serial_number={serial_number} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} disk_encryption={disk_encryption}"
     ));
 
     // Every request below needs to authenticate as this host — see nginx/default.conf, which
@@ -495,6 +533,7 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         restart_required: restart.as_ref().map(|r| r.required),
         restart_because: restart.and_then(|r| r.because),
         logged_in_user: (!logged_in.is_empty()).then(|| logged_in.join(", ")),
+        disk_encryption: Some(disk_encryption.to_string()),
     };
     let host_response: RegisterHostResponse = post_with_retry(&client, &config.register_host_url(), &host_request)
         .context("failed to register host")?;
@@ -526,6 +565,21 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // An administrator's on-demand request for this host's log, if one is pending. Best-effort and
     // read-only (journalctl only), time-boxed, and never fails the check-in.
     log_collection::collect_and_upload_if_requested(&client, config, &serial_number);
+
+    // Which security agents (CrowdStrike Falcon, ...) this host has, at most once an hour. Root half only, and
+    // only with an identity: the report is authenticated. Best-effort: never fails the check-in.
+    if agent_identity.is_some() {
+        security_agents::run(&client, config, &serial_number);
+        // Installs a missing Falcon when the server has a job and the switch file exists. See `security_install`.
+        security_install::run(&client, config, &serial_number);
+    }
+
+    // Chrome and Edge builds with an open known-exploited vulnerability: update the package, and ask for a relaunch when
+    // the update is on disk but the old browser is still running. Root half only, with an identity, best-effort: never
+    // fails the check-in. See `browser_updates`.
+    if agent_identity.is_some() {
+        browser_probe::run(&client, config, &serial_number);
+    }
 
     patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref());
 
@@ -840,6 +894,10 @@ impl RequestHandler for ServiceHandler<'_> {
     /// invocation, exactly as `run_daemon` does — see `check_in`'s own requirement. Builds its own
     /// client rather than reusing `self.client`, because a check-in may *enroll* (the identity this
     /// handler was given could be one the server has since refused) and the client has to follow.
+    fn browser_prompt(&mut self, body: &str) -> Result<String> {
+        Ok(browser_probe::answer(body))
+    }
+
     fn check_in(&mut self) -> Result<String> {
         check_in(self.config, CheckInTrigger::Requested)?;
         Ok(format!("checked in as {} (agent {})", self.serial_number, env!("CARGO_PKG_VERSION")))
@@ -975,6 +1033,9 @@ fn run_ui_agent() -> Result<()> {
     // leaves the host reporting as unreachable rather than offering a session that would show a
     // black screen.
     std::thread::spawn(remote_session::run);
+
+    // The browser relaunch notice's two threads: they poll the root service while `browser-relaunch-enabled` exists.
+    browser_prompt::spawn_ui();
 
     // The wait for a first policy happens on the scheduler's thread, not here, so the icon appears
     // immediately — see `wait_for_policy` for what used to happen instead.
@@ -1179,6 +1240,25 @@ fn spawn_forced_cycle(
     })
 }
 
+/// `spawn_forced_cycle` for a retry of a failed patch — see `patch_cycle::run_retry`, which is why
+/// it is not the same function: a retry shows nothing, and an administrator's forced run does.
+///
+/// Kept identical in the other two agents.
+fn spawn_retry_cycle(
+    queue_dir: &std::path::Path,
+    policy: &policy::PatchingPolicy,
+    mut state: ScheduleState,
+    report: StatusReporterFn,
+    application_names: Vec<String>,
+) -> std::thread::JoinHandle<ScheduleState> {
+    let mut handler = QueueClient { queue_dir: queue_dir.to_path_buf() };
+    let policy = policy.clone();
+    std::thread::spawn(move || {
+        patch_cycle::run_retry(&mut handler, &policy, &mut state, &report, &application_names);
+        state
+    })
+}
+
 /// Whether a due cycle may start now, which turns on whether its confirmation dialog would be
 /// seen — see `presence`. Logs the hold when it begins and again when it lifts, and nothing in
 /// between: `held_for` is the reason last logged, kept by the caller across ticks.
@@ -1359,17 +1439,18 @@ fn run_scheduler(
                 } else if state.as_ref().is_some_and(|current| current.is_due()) && prompt_can_be_seen(&mut held_for) {
                     let owned = state.take().expect("just checked that the state is here");
                     in_flight = Some(spawn_cycle(patch_cycle::run, &queue_dir, &current_policy, owned, report));
-                } else if let Some(names) = state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).filter(|names| !names.is_empty() && prompt_can_be_seen(&mut held_for)) {
+                } else if let Some(names) = state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).filter(|names| !names.is_empty()) {
                     // A failed patch whose backoff is over, while the scheduled cycle is not due. It
-                    // goes through `run_forced`: no confirm/delay dialog (the person already agreed to
-                    // this patch, so a retry must neither ask again nor spend the delay budget) and no
-                    // `register_completed` (the real cycle keeps its own time). See `retry_state`.
-                    // Held until the screen can be seen, as a due cycle is: this is the agent's own
-                    // decision, not an administrator's, and run_forced's "save your work" notice is
-                    // the only warning before the app is closed.
+                    // goes through `run_retry`: no confirm/delay dialog (the person already agreed to
+                    // this patch, so a retry must neither ask again nor spend the delay budget), no
+                    // `register_completed` (the real cycle keeps its own time) and nothing shown at
+                    // all: it patches only what is shut, so there is nothing to save, and the failure
+                    // is already on Failed Updates. See `retry_state` and `patch_cycle::run_retry`.
+                    // Not held for `prompt_can_be_seen`: it shows nothing, and a locked screen is the
+                    // best time for it.
                     logging::info(&format!("retrying failed patch(es): {}", names.join(", ")));
                     let owned = state.take().expect("just checked that the state is here");
-                    in_flight = Some(spawn_forced_cycle(&queue_dir, &current_policy, owned, report, names));
+                    in_flight = Some(spawn_retry_cycle(&queue_dir, &current_policy, owned, report, names));
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1531,5 +1612,32 @@ mod tests {
         let total: u64 = (0..).map_while(retry_delay).map(|delay| delay.as_secs()).sum();
 
         assert!(total < 3600, "the check-in retries total {total}s, which is not inside the hour");
+    }
+
+    /// `diskEncryption` goes out under the server's name, and is left off only by a request built
+    /// without it (an older agent), which the server reads as "keep the last answer".
+    #[test]
+    fn the_disk_encryption_state_is_sent_under_the_servers_field_name() {
+        let request = |disk_encryption: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_id: None,
+            operating_system_version_id: None,
+            restart_required: None,
+            restart_because: None,
+            logged_in_user: None,
+            disk_encryption: disk_encryption.map(str::to_string),
+        };
+        let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
+
+        assert_eq!(json(Some("on"))["diskEncryption"], serde_json::json!("on"));
+        assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
+        assert!(json(None).get("diskEncryption").is_none());
     }
 }

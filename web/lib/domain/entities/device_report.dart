@@ -304,6 +304,16 @@ class DeviceInvestigation extends Equatable {
     required this.writtenByAi,
     required this.alertedUtc,
     required this.alertError,
+    this.rung = 0,
+    this.step,
+    this.nextStep,
+    this.stepCount = 0,
+    this.escalated = false,
+    this.escalatedBecause,
+    this.attempt = 1,
+    this.maxAttempts = 0,
+    this.stepOutcome,
+    this.stepDetail,
   });
 
   final String id;
@@ -323,8 +333,144 @@ class DeviceInvestigation extends Equatable {
   final DateTime? alertedUtc;
   final String? alertError;
 
+  /// The repair ladder's step this investigation took (1 to [stepCount]), 0 when it took none; [step] names it.
+  final int rung;
+  final String? step;
+
+  /// What Kintsugi tries next if the device keeps crashing; null when nothing is left.
+  final String? nextStep;
+  final int stepCount;
+
+  /// Kintsugi can do no more and a person must repair or replace the device: the only investigations sent to Slack.
+  final bool escalated;
+  final String? escalatedBecause;
+
+  /// Which try at [step] this is; a step the PC could not run is asked again, up to [maxAttempts] times.
+  final int attempt;
+  final int maxAttempts;
+
+  /// What the step came to on the PC, in the agent's words: "done", "failed" and "skipped" ran (or never can there),
+  /// "deferred" and "not reported" did not. Null before the PC answered.
+  final String? stepOutcome;
+  final String? stepDetail;
+
+  /// The step did not run, so it is not counted as tried.
+  bool get stepDidNotRun => stepOutcome == 'deferred' || stepOutcome == 'not reported';
+
   @override
-  List<Object?> get props => [id, openedUtc, why, status, reportedUtc, likelyCause, report, writtenByAi, alertedUtc, alertError];
+  List<Object?> get props => [
+        id, openedUtc, why, status, reportedUtc, likelyCause, report, writtenByAi, alertedUtc, alertError,
+        rung, step, nextStep, stepCount, escalated, escalatedBecause, attempt, maxAttempts, stepOutcome, stepDetail,
+      ];
+}
+
+/// One decoded fatal-error record: when, how Windows learned of it ("BOOT", "MCE", "PCIe" …) and what its sections
+/// name ("firmware-crashlog", "memory", "processor", "pcie", "other").
+class HardwareFatalRecord extends Equatable {
+  const HardwareFatalRecord({required this.occurredUtc, required this.notify, required this.kinds, required this.parts});
+
+  final DateTime? occurredUtc;
+  final String? notify;
+  final List<String> kinds;
+
+  /// The part each section names, when it names one (a memory module, a PCIe device).
+  final List<String> parts;
+
+  @override
+  List<Object?> get props => [occurredUtc, notify, kinds, parts];
+}
+
+/// The power source at one unexpected shutdown: [onAc] false is on battery, null is unknown.
+class HardwareShutdownPower extends Equatable {
+  const HardwareShutdownPower({required this.occurredUtc, required this.onAc, required this.chargePercent});
+
+  final DateTime? occurredUtc;
+  final bool? onAc;
+  final double? chargePercent;
+
+  @override
+  List<Object?> get props => [occurredUtc, onAc, chargePercent];
+}
+
+class HardwareDisk extends Equatable {
+  const HardwareDisk({required this.name, required this.health, required this.wearPercent, required this.readErrorsUncorrected});
+
+  final String? name;
+  final String? health;
+  final double? wearPercent;
+  final int? readErrorsUncorrected;
+
+  @override
+  List<Object?> get props => [name, health, wearPercent, readErrorsUncorrected];
+}
+
+/// What came of one fix: [action] "memory-test" or "device-updates", [outcome] "done", "skipped" or "failed".
+class HardwareFixOutcome extends Equatable {
+  const HardwareFixOutcome({required this.action, required this.outcome, required this.detail});
+
+  final String action;
+  final String outcome;
+  final String? detail;
+
+  @override
+  List<Object?> get props => [action, outcome, detail];
+}
+
+/// The last hardware check a Windows agent ran for an automatic investigation, and the BIOS against the maker's
+/// newest. Mirrors `DeviceReportHardwareDto` and `HardwareFacts` (`Kintsugi.Application/LogCollections/`).
+class DeviceHardwareCheck extends Equatable {
+  const DeviceHardwareCheck({
+    required this.collectedUtc,
+    required this.manufacturer,
+    required this.model,
+    required this.biosVersion,
+    required this.biosVerdict,
+    required this.latestBios,
+    required this.latestBiosSource,
+    required this.fatalRecords,
+    required this.shutdowns,
+    required this.batteryWearPercent,
+    required this.batteryCycles,
+    required this.disks,
+    required this.memoryTestScheduledUtc,
+    required this.memoryTestLastRunUtc,
+    required this.memoryTestPassed,
+    required this.offeredUpdates,
+    required this.fixes,
+    required this.asked,
+  });
+
+  final DateTime collectedUtc;
+  final String? manufacturer;
+  final String? model;
+  final String? biosVersion;
+
+  /// "Current", "Behind" or "Unknown".
+  final String biosVerdict;
+  final String? latestBios;
+  final String? latestBiosSource;
+  final List<HardwareFatalRecord> fatalRecords;
+  final List<HardwareShutdownPower> shutdowns;
+  final int? batteryWearPercent;
+  final int? batteryCycles;
+  final List<HardwareDisk> disks;
+  final DateTime? memoryTestScheduledUtc;
+  final DateTime? memoryTestLastRunUtc;
+  final bool? memoryTestPassed;
+
+  /// Titles of the driver and firmware updates Windows Update offered the device.
+  final List<String> offeredUpdates;
+  final List<HardwareFixOutcome> fixes;
+
+  /// The fixes the investigation asked for, whether or not the agent reported them.
+  final List<String> asked;
+
+  @override
+  List<Object?> get props => [
+        collectedUtc, manufacturer, model, biosVersion, biosVerdict, latestBios, latestBiosSource, fatalRecords, shutdowns,
+        batteryWearPercent, batteryCycles, disks, memoryTestScheduledUtc, memoryTestLastRunUtc, memoryTestPassed,
+        offeredUpdates, fixes, asked,
+      ];
 }
 
 /// Everything the device report page shows. Mirrors `DeviceReportDto`.
@@ -341,6 +487,7 @@ class DeviceReport extends Equatable {
     required this.logs,
     this.lastCompletedLogs,
     this.autoInvestigation,
+    this.hardware,
   });
 
   final DeviceReportHost host;
@@ -363,11 +510,14 @@ class DeviceReport extends Equatable {
   /// The latest automatic investigation, or null when Kintsugi has not opened one for this device.
   final DeviceInvestigation? autoInvestigation;
 
+  /// The last hardware check, or null when no Windows agent has run one for this device.
+  final DeviceHardwareCheck? hardware;
+
   List<DeviceReportEvent> get shutdowns => events.where((e) => e.isShutdown).toList(growable: false);
 
   @override
   List<Object?> get props => [
         host, days, health, events, kintsugiActions, shutdownsNearKintsugi, hypotheses, installRuns, logs, lastCompletedLogs,
-        autoInvestigation,
+        autoInvestigation, hardware,
       ];
 }

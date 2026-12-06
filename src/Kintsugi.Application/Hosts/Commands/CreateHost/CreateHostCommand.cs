@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Domain.Entities;
@@ -30,10 +31,22 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // keeps the last name it heard, which is what makes a host findable by its owner on the Hosts
 // screen. No length rule, for RestartBecause's reason: the entity cuts it to the column instead.
 //
+// WindowsUpdateState: what the Windows agent can see about servicing beyond the build and revision
+// above — whether a restart is pending, the last Windows Update scan and its result, and the Windows
+// Update policy (WSUS, deferral, pause). It is a JSON object kept as the agent sent it, because this
+// step only stores it so it can be seen arriving; nothing judges it yet. Null means "not reported"
+// and keeps what the server has. See clients/windows-agent/src/update_state.rs.
+//
 // TrayRunning: whether the person signed in at the console has a tray app running (IP-994). Only the
 // Windows agent sends it (clients/windows-agent/src/presence.rs, console_tray_running), and only when it
 // can tell; null from it, from the macOS and Linux agents and from an older Windows agent leaves the last
 // answer in place — see Host.RecordTrayRunning. False makes the host Pending (HostStanding).
+//
+// DiskEncryption: the system volume's encryption, "on", "off", "suspended" or "unknown" (IP-1011). All three agents
+// send it (BitLocker, FileVault, LUKS — each agent's disk_encryption.rs); null from an older agent keeps the last
+// answer, and any other word is ignored — see Host.RecordDiskEncryption. A string, not an enum, so a word a newer
+// agent adds cannot fail an older server's check-in.
+//
 // WindowsUpdate: why a Windows host is or is not getting updates (the Windows Update policy and the last update
 // scan), read-only, from the Windows agent only (clients/windows-agent/src/update_diagnostics.rs). Null from every
 // other agent and from an older Windows one changes nothing - see Host.RecordWindowsUpdate.
@@ -51,7 +64,9 @@ public record CreateHostCommand(
     bool? RestartRequired = null,
     string? RestartBecause = null,
     string? LoggedInUser = null,
+    JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null,
+    string? DiskEncryption = null,
     WindowsUpdateReport? WindowsUpdate = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
 
 /// <summary>
@@ -61,5 +76,14 @@ public record CreateHostCommand(
 /// checkin_schedule::apply). Deliberately not folded into <see cref="HostDto"/>: that's a durable
 /// resource shape reused by the hosts listing/detail endpoints, where a per-check-in suggestion
 /// wouldn't mean anything.
+///
+/// <see cref="RemovalRequested"/> repeats <c>Host.RemovalRequested</c> at the top level because that is where every
+/// agent reads it (RegisterHostResponse in clients/*-agent, <c>#[serde(default)]</c>, so a missing field is false and
+/// the agent carries on). Until 2026-12 it was only inside <c>host</c>, so no agent ever uninstalled itself: see the
+/// ClearUndeliveredRemovalRequests migration, which cleared the requests that piled up meanwhile.
+/// CheckInAnswerShapeTests pins where it lands.
 /// </summary>
-public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedCheckInMinute);
+public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedCheckInMinute, Kintsugi.Application.RestartPolicy.HostRestartPolicyDto? RestartPolicy = null)
+{
+    public bool RemovalRequested => Host.RemovalRequested;
+}

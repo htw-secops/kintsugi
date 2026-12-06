@@ -43,6 +43,10 @@ class _FormState extends State<_Form> {
   final _webhook = TextEditingController();
   final _consoleBaseUrl = TextEditingController();
   bool _enabled = false;
+  bool _scheduleMemoryTest = false;
+  bool _installDeviceUpdates = true;
+  bool _repairSystemFiles = true;
+  bool _reinstallWindows = true;
 
   @override
   void dispose() {
@@ -55,7 +59,13 @@ class _FormState extends State<_Form> {
     _consoleBaseUrl.text = settings.consoleBaseUrl ?? _pageOrigin();
     // Never echo the webhook back, even one just saved: it is a credential the page was never given.
     _webhook.clear();
-    setState(() => _enabled = settings.enabled);
+    setState(() {
+      _enabled = settings.enabled;
+      _scheduleMemoryTest = settings.scheduleMemoryTest;
+      _installDeviceUpdates = settings.installDeviceUpdates;
+      _repairSystemFiles = settings.repairSystemFiles;
+      _reinstallWindows = settings.reinstallWindows;
+    });
   }
 
   void _edited() => context.read<DeviceInvestigationCubit>().edited();
@@ -66,6 +76,10 @@ class _FormState extends State<_Form> {
           enabled: _enabled,
           slackWebhookUrl: clearSlackWebhook || webhook.isEmpty ? null : webhook,
           consoleBaseUrl: _consoleBaseUrl.text.trim(),
+          scheduleMemoryTest: _scheduleMemoryTest,
+          installDeviceUpdates: _installDeviceUpdates,
+          repairSystemFiles: _repairSystemFiles,
+          reinstallWindows: _reinstallWindows,
           clearSlackWebhook: clearSlackWebhook,
         );
   }
@@ -85,7 +99,9 @@ class _FormState extends State<_Form> {
           return PageScaffold(
             title: 'Device Investigation',
             subtitle: 'When a device turns Unstable (three or more unexpected shutdowns in 7 days, or a fatal '
-                'hardware error in 30), Kintsugi investigates it by itself and posts what it found to Slack.',
+                'hardware error in 30), Kintsugi investigates it and works through its repairs one at a time: on a Windows PC '
+                'the driver and firmware updates, then a repair of Windows\' system files and the disk, then Windows reinstalled '
+                'over itself. Slack is told only when the hardware names a failing part or every repair has been tried.',
             children: [
               if (state.settings.error != null) AlertBox.error(state.settings.error!),
               if (state.settings.saved) const AlertBox.success('Device investigation settings saved.'),
@@ -101,6 +117,55 @@ class _FormState extends State<_Form> {
                         setState(() => _enabled = value);
                         _edited();
                       },
+                    ),
+                    const SizedBox(height: 16),
+                    const SubHeadingTight('Fixes on Windows PCs'),
+                    KintsugiCheckbox(
+                      label: 'Schedule a memory test for the next restart',
+                      value: _scheduleMemoryTest,
+                      onChanged: (value) {
+                        setState(() => _scheduleMemoryTest = value);
+                        _edited();
+                      },
+                    ),
+                    KintsugiCheckbox(
+                      label: 'Install the driver and firmware updates Windows Update offers',
+                      value: _installDeviceUpdates,
+                      onChanged: (value) {
+                        setState(() => _installDeviceUpdates = value);
+                        _edited();
+                      },
+                    ),
+                    const HintText(
+                      'The agent tells the person before a memory test (about 15 minutes, at their next restart). '
+                      'Off by default: on an HP ProBook the test switched the PC off and recorded no result, so '
+                      'the person had to turn it back on. Updates, a BIOS update included, are only what Windows Update itself offers the PC, never '
+                      "a maker's tool, and take effect at the next restart. Kintsugi never restarts the PC for "
+                      'either. Needs Windows agent 0.41.0 or later.',
+                    ),
+                    const SizedBox(height: 12),
+                    const SubHeadingTight('Repairs if it keeps crashing'),
+                    KintsugiCheckbox(
+                      label: "Repair Windows' system files and scan the disk",
+                      value: _repairSystemFiles,
+                      onChanged: (value) {
+                        setState(() => _repairSystemFiles = value);
+                        _edited();
+                      },
+                    ),
+                    KintsugiCheckbox(
+                      label: 'Reinstall Windows over itself, keeping apps and files',
+                      value: _reinstallWindows,
+                      onChanged: (value) {
+                        setState(() => _reinstallWindows = value);
+                        _edited();
+                      },
+                    ),
+                    const HintText(
+                      'Tried in order, one per investigation, each only when the PC is still crashing after the one before had '
+                      'time to work. The system repair runs DISM and SFC on mains power, up to 75 minutes. The reinstall needs a '
+                      'Windows ISO on the Clients screen, takes an hour or two and ends with the usual restart prompt. A repair '
+                      'switched off is passed over. Never on a Windows Server. Needs Windows agent 0.64.0 or later.',
                     ),
                     const SizedBox(height: 16),
                     const SubHeadingTight('Slack'),
@@ -168,6 +233,13 @@ class _FormState extends State<_Form> {
                       "device's agent for the last 7 days of operating-system warnings and errors, without "
                       "anyone asking. The log arrives at the device's next hourly check-in, and the request "
                       "is on the device's timeline as \"Kintsugi (automatic)\".",
+                    ),
+                    SizedBox(height: 12),
+                    HintText(
+                      'On a Windows PC the agent also checks the hardware itself: it decodes the fatal-error '
+                      'records, reads whether each shutdown was on battery or the charger, the battery and disk '
+                      "health, and compares the BIOS with the maker's newest (HP, Lenovo, Dell). Then it carries "
+                      'out the fixes switched on here.',
                     ),
                     SizedBox(height: 12),
                     HintText(

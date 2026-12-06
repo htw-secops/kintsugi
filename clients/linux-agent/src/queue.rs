@@ -80,6 +80,12 @@ pub enum RequestKind {
     /// already have — the per-user process is theirs to kill, which hands the schedule back to the
     /// root service — but it is worth knowing before this kind is given a body or a second reader.
     ForcedPatchRuns,
+    /// The browser relaunch notice's conversation (`browser_prompt`): the per-user agent says `poll`, or what the person
+    /// chose (`relaunch-now`, `snooze-1h`, ...), and the answer is a JSON `browser_updates::BrowserReply` in the result's
+    /// `output`. **A prompt, never an instruction**: the body names no browser and no path, and the service honours it
+    /// only while a relaunch is actually pending (`browser_probe::answer`). Does nothing unless `browser-relaunch-enabled`
+    /// exists in the state directory.
+    BrowserPrompt,
 }
 
 impl RequestKind {
@@ -93,11 +99,12 @@ impl RequestKind {
             RequestKind::OsUpdate => "os-update.request",
             RequestKind::CheckIn => "check-in.request",
             RequestKind::ForcedPatchRuns => "forced-patch-runs.request",
+            RequestKind::BrowserPrompt => "browser-prompt.request",
         }
     }
 
     fn from_file_name(file_name: &str) -> Option<Self> {
-        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::ForcedPatchRuns] {
+        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::ForcedPatchRuns, RequestKind::BrowserPrompt] {
             if file_name.ends_with(kind.extension()) {
                 return Some(kind);
             }
@@ -420,6 +427,10 @@ pub trait RequestHandler {
     fn install_os_updates(&mut self) -> Result<()>;
     /// Answers a [`RequestKind::CheckIn`]. Returns the message the per-user process shows.
     fn check_in(&mut self) -> Result<String>;
+    /// Answers a [`RequestKind::BrowserPrompt`] with the JSON reply. Nothing by default: only the root service has a cycle.
+    fn browser_prompt(&mut self, _body: &str) -> Result<String> {
+        Ok(String::new())
+    }
 }
 
 /// The service's half of the handoff: processes every pending request found, oldest first, so a
@@ -569,6 +580,10 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler)
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
         },
         RequestKind::CheckIn => match handler.check_in() {
+            Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
+            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+        },
+        RequestKind::BrowserPrompt => match handler.browser_prompt(body) {
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
         },
@@ -757,7 +772,7 @@ mod tests {
 
     #[test]
     fn request_kind_round_trips_through_its_file_name() {
-        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn] {
+        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::ForcedPatchRuns, RequestKind::BrowserPrompt] {
             let name = format!("1756512000-42-0.{}", kind.extension());
             assert_eq!(RequestKind::from_file_name(&name), Some(kind));
         }

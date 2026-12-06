@@ -16,10 +16,16 @@ use crate::logging;
 use crate::os_update;
 use crate::policy;
 use crate::queue::{self, Plan, PlannedApp, RequestHandler};
+use crate::restart_watch;
 use crate::running_apps;
 use crate::self_removal;
 use crate::self_update;
 use crate::system_info::{self, InstalledApp};
+use crate::priority_updates;
+use crate::security_agents;
+use crate::security_install;
+use crate::update_download;
+use crate::update_state;
 use crate::upgrade;
 use crate::{checkin_schedule, GET_ATTEMPTS, GET_ATTEMPT_TIMEOUT, GET_RETRY_DELAY, MAX_ATTEMPTS, INITIAL_BACKOFF};
 
@@ -112,6 +118,80 @@ fn unattended_run(requested: &[ForcedPatchRun], patchable: &[String]) -> Unatten
 /// Writes the last known tray state to `config::tray_status_path` for NinjaOne's daily script, which
 /// keeps the `kintsugiAgent` field true (see `install.ps1`) and cannot ask the server. `None` writes
 /// nothing, so the file keeps the last answer, as the server does. Best-effort: a failure is logged.
+/// How long the unattended Windows install waits after one that failed — see
+/// `Agent::install_os_update_while_nobody_logged_on`.
+const UNATTENDED_OS_RETRY_SECS: u64 = 24 * 60 * 60;
+
+/// What the unattended Windows install keeps between hours: only when it last failed.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct UnattendedOsState {
+    #[serde(default)]
+    last_failed: Option<u64>,
+}
+
+impl UnattendedOsState {
+    /// Missing or unreadable is "never failed": the worst that does is one more attempt.
+    fn load(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    fn save(&self, path: &std::path::Path) {
+        if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(path, text).map_err(Into::into)) {
+            logging::warn(&format!("could not save when the unattended Windows update last failed: {err:#}"));
+        }
+    }
+}
+
+/// Everything [`unattended_os`] decides on, read by the caller.
+#[derive(Debug, Clone)]
+struct UnattendedOsInputs {
+    waiting: bool,
+    nobody_logged_on: bool,
+    in_maintenance: bool,
+    is_server: bool,
+    self_update_waiting: bool,
+    has_identity: bool,
+    /// A feature upgrade is installing (`feature_update`); `os_update::install` would refuse, and that is no failure.
+    feature_upgrade_running: bool,
+    last_failed: Option<u64>,
+    now: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UnattendedOs {
+    Install,
+    /// Left alone for this reason, which is logged.
+    Skip(&'static str),
+    /// The ordinary case (nothing waiting, or somebody logged on, whose tray has it): nothing to log every hour.
+    Quiet,
+}
+
+/// The unattended install's whole rule, pure so it is pinned by tests.
+fn unattended_os(inputs: &UnattendedOsInputs) -> UnattendedOs {
+    if !inputs.waiting || !inputs.nobody_logged_on {
+        return UnattendedOs::Quiet;
+    }
+    if inputs.in_maintenance {
+        return UnattendedOs::Skip("this host is in maintenance mode");
+    }
+    if inputs.is_server {
+        return UnattendedOs::Skip("this is a Windows Server, whose restarts are its owner's to schedule");
+    }
+    if inputs.self_update_waiting {
+        return UnattendedOs::Skip("a self-update is waiting for this service to restart");
+    }
+    if inputs.feature_upgrade_running {
+        return UnattendedOs::Skip("a Windows feature upgrade is installing");
+    }
+    if !inputs.has_identity {
+        return UnattendedOs::Skip("this agent has no identity, so the result could not be reported");
+    }
+    if inputs.last_failed.is_some_and(|failed| inputs.now < failed.saturating_add(UNATTENDED_OS_RETRY_SECS)) {
+        return UnattendedOs::Skip("it failed less than a day ago, and the failure is on Failed Updates");
+    }
+    UnattendedOs::Install
+}
+
 fn record_tray_state(tray_running: Option<bool>) {
     let Some(running) = tray_running else {
         return;
@@ -169,6 +249,10 @@ struct RegisterHostRequest {
     /// one". See `presence::logged_on_users`.
     #[serde(rename = "loggedInUser", skip_serializing_if = "Option::is_none")]
     logged_in_user: Option<String>,
+    /// Build, update revision, last scan and Windows Update policy — see `update_state`. Additive:
+    /// an older server ignores it, and it is omitted when the read failed.
+    #[serde(rename = "windowsUpdateState", skip_serializing_if = "Option::is_none")]
+    windows_update_state: Option<update_state::UpdateState>,
     /// Whether the person signed in at the console has a tray running — mirrors
     /// `CreateHostCommand.TrayRunning` (IP-994). Omitted when there is nothing to say (nobody signed
     /// in, a sign-in too new, or the processes could not be read), which the server reads as "keep the
@@ -181,6 +265,21 @@ struct RegisterHostRequest {
     /// older server ignores the unknown field. See `update_diagnostics`.
     #[serde(rename = "windowsUpdate")]
     windows_update: crate::update_diagnostics::WindowsUpdateReport,
+    /// Whether this host is waiting for a restart to finish installing updates — mirrors
+    /// `CreateHostCommand.RestartRequired` / `RestartBecause`, which the Linux agent already sends. Sent on
+    /// every check-in so the server also learns when the host has restarted (an explicit `false`).
+    /// Read live from the registry, see `os_update::restart_state`; `None` when the keys cannot be read.
+    #[serde(rename = "restartRequired", skip_serializing_if = "Option::is_none")]
+    restart_required: Option<bool>,
+    #[serde(rename = "restartBecause", skip_serializing_if = "Option::is_none")]
+    restart_because: Option<String>,
+    /// BitLocker's state on `%SystemDrive%`: `"on"`, `"off"`, `"suspended"` or `"unknown"` — mirrors
+    /// `CreateHostCommand.DiskEncryption`. Always sent by this build, unlike `trayRunning`: a check
+    /// that could not tell says `"unknown"`. It is `Option` only so the request can be built without
+    /// it, the way an older agent's arrives, which the server reads as "keep the last answer". See
+    /// `disk_encryption::state`.
+    #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
+    disk_encryption: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -198,6 +297,23 @@ struct RegisterHostResponse {
     /// it. See `self_removal::run`.
     #[serde(default)]
     removal_requested: bool,
+    /// This host's restart policy, resolved by the server from its department (`CreateHostResult.RestartPolicy`). Absent from a
+    /// server that predates it, which leaves the agreed defaults. See `restart_config`.
+    #[serde(default)]
+    restart_policy: Option<crate::restart_config::ServerRestartPolicy>,
+    #[serde(default)]
+    host: Option<CheckInHost>,
+}
+
+/// The part of `CreateHostResult.Host` (the server's `HostDto`) this agent reads. Absent or unreadable is "not in
+/// maintenance", which is what every older server meant: it never held this agent's own Windows Update installs.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckInHost {
+    /// An administrator's hold on patching this host (`Host.IsInMaintenance`). The server already gives a host in
+    /// maintenance an empty work list and no forced runs; this is how the service's own Windows installs hold too.
+    #[serde(default)]
+    in_maintenance: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -240,6 +356,13 @@ pub struct Agent {
     /// that follows it — so the pass does not search Windows Update a second time each hour. Taken by
     /// the pass, and `None` when the search failed.
     no_restart_updates: Option<Vec<(String, String)>>,
+    /// Whether the last check-in's own search found a Windows update waiting, for the unattended install after it. Taken
+    /// like `no_restart_updates`, and `None` when the search failed.
+    os_update_waiting: Option<bool>,
+    /// Whether the server says this host is in maintenance, from the last check-in that reached it. False until one does.
+    in_maintenance: bool,
+    /// The feature upgrades the last check-in's search found offered, for `feature_update::tick`.
+    offered_upgrades: Vec<(String, String)>,
 }
 
 impl Agent {
@@ -256,7 +379,19 @@ impl Agent {
         let identity = identity::load_or_enroll(&config, &serial_number);
         let client = identity::build_client(Duration::from_secs(15), identity.as_ref()).context("failed to build HTTP client")?;
 
-        Ok(Self { config, client, identity, serial_number, schedule_path, check_in_minute, removed: false, no_restart_updates: None })
+        Ok(Self {
+            config,
+            client,
+            identity,
+            serial_number,
+            schedule_path,
+            check_in_minute,
+            removed: false,
+            no_restart_updates: None,
+            os_update_waiting: None,
+            in_maintenance: false,
+            offered_upgrades: Vec::new(),
+        })
     }
 
     pub fn serial_number(&self) -> &str {
@@ -319,17 +454,25 @@ impl Agent {
             .inspect_err(|err| logging::warn(&format!("could not check for Windows updates: {err}")))
             .ok();
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
+        self.os_update_waiting = os_update_status.as_ref().map(|status| status.available);
+        self.offered_upgrades = os_update_status.as_ref().map(|status| status.upgrades.clone()).unwrap_or_default();
         let windows_update = crate::update_diagnostics::read(os_update_status.as_ref().and_then(|status| status.scan));
 
+        // Best-effort and read-only, like the update check above.
+        let windows_update_state = update_state::collect(os_update_status.as_ref())
+            .inspect_err(|err| logging::warn(&format!("could not read the Windows servicing state: {err:#}")))
+            .ok();
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
         let tray_running = crate::presence::console_tray_running();
         record_tray_state(tray_running);
+        let disk_encryption = crate::disk_encryption::state();
 
         logging::info(&format!(
-            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} tray_running={tray_running:?}",
+            "registering host: hostname={hostname} serial_number={} operating_system={operating_system:?} ip_address={ip_address:?} os_update_status={os_update_status:?} tray_running={tray_running:?} disk_encryption={disk_encryption}",
             self.serial_number
         ));
 
+        let restart = os_update::restart_state(false);
         let host_request = RegisterHostRequest {
             hostname,
             serial_number: self.serial_number.clone(),
@@ -341,11 +484,20 @@ impl Agent {
             agent_version: env!("CARGO_PKG_VERSION"),
             operating_system_version_id: system_info::operating_system_build(),
             logged_in_user: crate::presence::logged_on_users(),
+            windows_update_state,
             tray_running,
             windows_update,
+            restart_required: restart.required,
+            restart_because: restart.because,
+            disk_encryption: Some(disk_encryption.to_string()),
         };
         let host_response: RegisterHostResponse =
             post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
+
+        if let Some(policy) = &host_response.restart_policy {
+            crate::restart_config::store(policy);
+        }
+        self.in_maintenance = host_response.host.as_ref().is_some_and(|host| host.in_maintenance);
 
         if host_response.removal_requested {
             logging::info("the server has marked this host for removal — uninstalling instead of continuing this check-in");
@@ -367,6 +519,9 @@ impl Agent {
         // What this PC's own event log says about it shutting down by itself or logging hardware errors.
         // Best-effort and read-only: it never fails the check-in.
         health::report_new_events(&self.client, &self.config, &self.serial_number);
+
+        // How the last restart cycle ended, if the server has not been told. Best-effort, like the line above.
+        restart_watch::report_to_server(&self.client, &self.config, &self.serial_number);
 
         // An administrator's request for this PC's event log, if one is waiting. Best-effort and
         // read-only: it never fails the check-in, and with nothing pending it is one cheap GET.
@@ -397,7 +552,14 @@ impl Agent {
         // Last, and only after everything above has already succeeded: check whether a newer build
         // of this agent itself has been published, and install it in place if so — see
         // `self_update`. There's no policy/schedule governing the agent's own updates.
-        self_update::check_and_apply(&self.client, &self.config, self.identity.as_ref(), env!("CARGO_PKG_VERSION"));
+        // Not while Windows setup runs for a repair install: the service restart would lose its result.
+        if crate::repair_install::busy() {
+            logging::info("not checking for a newer agent: an in-place repair install of Windows is running");
+        } else if crate::feature_update::running() {
+            logging::info("not checking for a newer agent: a Windows feature upgrade is installing");
+        } else {
+            self_update::check_and_apply(&self.client, &self.config, self.identity.as_ref(), env!("CARGO_PKG_VERSION"));
+        }
 
         // Applied last, matching the macOS ordering, so a minute change never lands halfway through
         // a check-in.
@@ -405,6 +567,60 @@ impl Agent {
         self.check_in_minute = checkin_schedule::apply(&self.schedule_path, self.check_in_minute, target_minute);
 
         Ok(())
+    }
+
+    /// Moves an in-place repair install of Windows on, if one is wanted or under way — see `repair_install`. Its
+    /// download and setup run on a thread of their own, so this returns at once.
+    pub fn tick_repair_install(&self) {
+        crate::repair_install::tick(&self.config, self.identity.as_ref());
+    }
+
+    /// Starts a Windows feature upgrade, if the patching policy names a newer release than this PC's and nothing comes
+    /// first — see `feature_update`. It runs on a thread of its own, so this returns at once.
+    pub fn tick_feature_update(&self) {
+        let target = policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release);
+        crate::feature_update::tick(crate::feature_update::Context {
+            config: &self.config,
+            client: &self.client,
+            serial_number: &self.serial_number,
+            has_identity: self.identity.is_some(),
+            target: target.as_deref(),
+            in_maintenance: self.in_maintenance,
+            // Unknown (the search failed) counts as waiting: the ordinary updates go first, and an unread one may be there.
+            quality_update_waiting: self.os_update_waiting.unwrap_or(true),
+            offered: &self.offered_upgrades,
+        });
+    }
+
+    /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The
+    /// download goes ahead without an identity (it needs no server); the report needs one. See `update_download`.
+    pub fn predownload_windows_updates(&self) {
+        let report_to = self.identity.is_some().then(|| (&self.client, &self.config, self.serial_number.as_str()));
+        update_download::run(report_to);
+    }
+
+    /// Looks for the security agents and tells the server, at most once an hour. Needs an identity for the report;
+    /// without one there is nothing to send, so it is skipped. See `security_agents`.
+    pub fn report_security_agents(&self) {
+        if self.identity.is_some() {
+            security_agents::run(&self.client, &self.config, &self.serial_number);
+        }
+    }
+
+    /// Installs a missing security agent when the server has a job for this PC and the switch file exists, once per
+    /// check-in cycle, right after the report above (it reads that check's result). See `security_install`.
+    pub fn install_missing_security_agent(&self) {
+        if self.identity.is_some() {
+            security_install::run(&self.client, &self.config, &self.serial_number);
+        }
+    }
+
+    /// Asks the server which browsers have a known-exploited vulnerability open here and starts their own updaters; at
+    /// most once an hour like the check. Needs an identity. See `browser_updates`.
+    pub fn update_browsers(&self) {
+        if self.identity.is_some() {
+            crate::browser_probe::run(&self.client, &self.config, &self.serial_number);
+        }
     }
 
     /// The hourly check-in's silent pass: patches every pending application nobody has open, with
@@ -579,6 +795,12 @@ impl Agent {
         // Reports either outcome to the server itself.
         let outcome = match RequestHandler::install_os_updates(self) {
             Ok(outcome) => outcome,
+            // One update failed and another installed and asked for a restart: the failure is already reported, and
+            // the restart is still due.
+            Err(err) if os_update::failure_needs_restart(&err) => {
+                logging::error(&format!("some Windows updates failed for a forced run, and one that installed needs a restart: {err:#}"));
+                os_update::InstallOutcome { reboot_required: true }
+            }
             Err(err) => {
                 logging::error(&format!("could not install Windows updates for a forced run: {err:#}"));
                 return;
@@ -596,6 +818,90 @@ impl Agent {
                 }
             }
             queue::RestartDecision::Defer(reason) => logging::info(&format!("not restarting after the forced run's Windows update: {reason}")),
+        }
+    }
+
+    /// The scheduled Windows update on a PC nobody is logged on to, installed by the service itself, after the hourly
+    /// check-in. The scheduled cycle is the tray's, and a tray runs only in somebody's session, so before this a PC that
+    /// nobody signed in to (a spare, a meeting-room PC, one left at the sign-in screen) installed Windows updates only when
+    /// an administrator pressed Patch now. NinjaOne's patching covered those; this is what covers them without it.
+    ///
+    /// - **Only with nobody logged on at all** (`nobody_logged_on`, the forced run's rule): a locked or disconnected
+    ///   session is somebody's, and their tray runs the scheduled cycle and asks them.
+    /// - **Held by maintenance mode**, which the server sends in the check-in answer; and **never on Windows Server**,
+    ///   where nobody logged on is the normal state and a restart is its owner's decision.
+    /// - **A failure waits a day** ([`UNATTENDED_OS_RETRY_SECS`]): it is on Failed Updates already, and a PC nobody uses
+    ///   would otherwise download and fail the same update every hour.
+    /// - **A restart only if the PC is still empty after the install** (it can take an hour), through
+    ///   `queue::restart_decision`'s delay for nobody logged on. Somebody who signed in meanwhile is not restarted under:
+    ///   the restart policy asks them, as it asks anyone whose PC is waiting for a restart.
+    ///
+    /// The check-in's own search says whether anything is waiting, so this searches Windows Update no second time.
+    pub fn install_os_update_while_nobody_logged_on(&mut self, keep_going: &dyn Fn() -> bool) {
+        let waiting = self.os_update_waiting.take().unwrap_or(false);
+        let path = config::unattended_os_update_path();
+        let mut state = UnattendedOsState::load(&path);
+        let inputs = UnattendedOsInputs {
+            waiting,
+            // Read only when it matters: an update is waiting.
+            nobody_logged_on: waiting && nobody_logged_on(&crate::presence::logged_on_sessions()),
+            in_maintenance: self.in_maintenance,
+            is_server: system_info::operating_system().is_ok_and(|os| os.contains("Server")),
+            self_update_waiting: config::self_update_restart_marker_path().exists(),
+            has_identity: self.identity.is_some(),
+            feature_upgrade_running: crate::feature_update::running(),
+            last_failed: state.last_failed,
+            now: now_epoch(),
+        };
+        match unattended_os(&inputs) {
+            UnattendedOs::Quiet => return,
+            UnattendedOs::Skip(reason) => {
+                logging::info(&format!("a Windows update is waiting and nobody is logged on, but the service leaves it: {reason}"));
+                return;
+            }
+            UnattendedOs::Install => {}
+        }
+        if !keep_going() {
+            return;
+        }
+        logging::info("nobody is logged on and a Windows update is waiting, so the service installs it now");
+        // Reports either outcome to the server itself.
+        let outcome = match RequestHandler::install_os_updates(self) {
+            Ok(outcome) => {
+                state.last_failed = None;
+                outcome
+            }
+            // One update failed and another installed and asked for a restart: wait a day for the failed one, restart for the other.
+            Err(err) if os_update::failure_needs_restart(&err) => {
+                logging::error(&format!("some Windows updates failed with nobody logged on, and one that installed needs a restart: {err:#}"));
+                state.last_failed = Some(now_epoch());
+                os_update::InstallOutcome { reboot_required: true }
+            }
+            Err(err) => {
+                logging::error(&format!("could not install Windows updates with nobody logged on; trying again in a day: {err:#}"));
+                state.last_failed = Some(now_epoch());
+                state.save(&path);
+                return;
+            }
+        };
+        state.save(&path);
+        if !outcome.reboot_required {
+            logging::info("Windows updates installed with nobody logged on; Windows needs no restart");
+            return;
+        }
+        let sessions = crate::presence::logged_on_sessions();
+        if !nobody_logged_on(&sessions) {
+            logging::info("Windows updates installed, but somebody signed in during the install, so the restart is left to the restart policy");
+            return;
+        }
+        match queue::restart_decision(true, &sessions) {
+            queue::RestartDecision::RestartIn(delay) => {
+                logging::info(&format!("restarting in {delay}s to finish the Windows update installed with nobody logged on"));
+                if let Err(err) = os_update::restart(delay) {
+                    logging::error(&format!("could not restart after the Windows update installed with nobody logged on: {err:#}"));
+                }
+            }
+            queue::RestartDecision::Defer(reason) => logging::info(&format!("not restarting after the unattended Windows update: {reason}")),
         }
     }
 
@@ -673,7 +979,7 @@ fn report_inventory(client: &reqwest::blocking::Client, config: &Config, serial_
 }
 
 impl RequestHandler for Agent {
-    fn plan(&mut self) -> Result<Plan> {
+    fn plan(&mut self, restarting_updates_only: bool) -> Result<Plan> {
         self.ensure_identity();
 
         // A software title's actionable install or uninstall is included — not a self-service one,
@@ -691,7 +997,9 @@ impl RequestHandler for Agent {
             })
             .collect();
 
-        let os_update_available = os_update::check().map(|status| status.available).unwrap_or_else(|err| {
+        // A scheduled cycle asks only about an update that may restart; see `queue::PLAN_RESTARTING_UPDATES_ONLY`.
+        let pending = |status: os_update::OsUpdateStatus| if restarting_updates_only { status.may_restart() } else { status.available };
+        let os_update_available = os_update::check().map(pending).unwrap_or_else(|err| {
             logging::warn(&format!("could not check for Windows updates: {err:#}"));
             false
         });
@@ -782,6 +1090,8 @@ impl RequestHandler for Agent {
     }
 
     fn install_os_updates(&mut self) -> Result<os_update::InstallOutcome> {
+        // Once for this install; fail open to the normal order. See `priority_updates`.
+        priority_updates::refresh(&self.client, &self.config);
         let outcome = match os_update::install() {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -794,7 +1104,7 @@ impl RequestHandler for Agent {
         };
         // Reported from here, not from the tray process, for the same reason the patch result above
         // is: this is the side holding the identity every agent-only route requires.
-        os_update::report_patched(&self.client, &self.config, &self.serial_number);
+        os_update::report_patched(&self.client, &self.config, &self.serial_number, outcome.reboot_required);
         Ok(outcome)
     }
 
@@ -981,6 +1291,9 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     let mut failures: usize = 0;
     // A minute after starting, as the tray's poller sleeps first.
     let mut next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
+    // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
+    // above cannot hold up a person's "I'm busy".
+    restart_watch::spawn_worker(shutdown.clone());
 
     while !shutdown.load(Ordering::SeqCst) {
         if now_epoch() >= next_check_in_at {
@@ -994,7 +1307,23 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
             // Whether or not the check-in succeeded, as on Linux: the pass fetches its own work
             // list, and a server that cannot be reached simply leaves it nothing to do.
             if !agent.was_removed() {
+                // Before the silent pass, so what it fetches can be installed in the same hour. Download
+                // only, bounded to ten minutes, and skipped while a self-update waits for this service
+                // to restart, like the pass. See `update_download`.
+                if !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+                    agent.tick_repair_install();
+                    agent.tick_feature_update();
+                    agent.predownload_windows_updates();
+                }
+                agent.report_security_agents();
+                if !shutdown.load(Ordering::SeqCst) {
+                    agent.install_missing_security_agent();
+                }
+
+                agent.update_browsers();
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
+                // After the silent pass, which may have installed the updates that need no restart already.
+                agent.install_os_update_while_nobody_logged_on(&|| !shutdown.load(Ordering::SeqCst));
             }
 
             next_check_in_at = now_epoch()
@@ -1028,6 +1357,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         // `self_removal` has just deleted is a no-op, so nothing is lost by checking once, here.
         if agent.was_removed() {
             logging::info("this host has been removed; the service is stopping");
+            restart_watch::stop();
             return;
         }
 
@@ -1074,8 +1404,12 @@ mod tests {
             agent_version: "0.0.0",
             operating_system_version_id: None,
             logged_in_user: None,
+            windows_update_state: None,
             tray_running,
             windows_update: Default::default(),
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1083,6 +1417,139 @@ mod tests {
         assert_eq!(json(Some(true))["trayRunning"], serde_json::json!(true));
         assert!(json(None).get("trayRunning").is_none());
         assert_eq!((tray_status_text(true), tray_status_text(false)), ("running", "missing"));
+    }
+
+    /// The restart state rides on every check-in under the Linux agent's own field names, and is left off
+    /// only when it is not known (an older agent, a test), which the server reads as "change nothing".
+    #[test]
+    fn the_restart_state_is_sent_under_the_servers_field_names() {
+        let request = |restart_required, restart_because: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            windows_update: Default::default(),
+            restart_required,
+            restart_because: restart_because.map(str::to_string),
+            disk_encryption: None,
+        };
+
+        let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
+        assert_eq!(needed["restartRequired"], serde_json::json!(true));
+        assert_eq!(needed["restartBecause"], serde_json::json!("Windows Update is waiting for a restart"));
+
+        let restarted = serde_json::to_value(request(Some(false), None)).unwrap();
+        assert_eq!(restarted["restartRequired"], serde_json::json!(false), "an explicit false is how the server learns of the restart");
+        assert!(restarted.get("restartBecause").is_none());
+
+        let unknown = serde_json::to_value(request(None, None)).unwrap();
+        assert!(unknown.get("restartRequired").is_none());
+    }
+
+    /// `diskEncryption` goes out under the server's name, and is left off only by a request built
+    /// without it (an older agent), which the server reads as "keep the last answer".
+    #[test]
+    fn the_disk_encryption_state_is_sent_under_the_servers_field_name() {
+        let request = |disk_encryption: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            windows_update: Default::default(),
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: disk_encryption.map(str::to_string),
+        };
+        let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
+
+        assert_eq!(json(Some("suspended"))["diskEncryption"], serde_json::json!("suspended"));
+        assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
+        assert!(json(None).get("diskEncryption").is_none());
+    }
+
+    fn empty_pc_with_an_update() -> UnattendedOsInputs {
+        UnattendedOsInputs {
+            waiting: true,
+            nobody_logged_on: true,
+            in_maintenance: false,
+            is_server: false,
+            self_update_waiting: false,
+            has_identity: true,
+            feature_upgrade_running: false,
+            last_failed: None,
+            now: 1_000_000,
+        }
+    }
+
+    #[test]
+    fn a_waiting_update_on_a_pc_nobody_is_logged_on_to_is_installed() {
+        assert_eq!(unattended_os(&empty_pc_with_an_update()), UnattendedOs::Install);
+    }
+
+    #[test]
+    fn nothing_waiting_or_somebody_logged_on_is_left_quietly() {
+        assert_eq!(unattended_os(&UnattendedOsInputs { waiting: false, ..empty_pc_with_an_update() }), UnattendedOs::Quiet);
+        assert_eq!(unattended_os(&UnattendedOsInputs { nobody_logged_on: false, ..empty_pc_with_an_update() }), UnattendedOs::Quiet);
+    }
+
+    #[test]
+    fn maintenance_a_server_a_pending_self_update_and_no_identity_each_hold_it() {
+        for held in [
+            UnattendedOsInputs { in_maintenance: true, ..empty_pc_with_an_update() },
+            UnattendedOsInputs { is_server: true, ..empty_pc_with_an_update() },
+            UnattendedOsInputs { self_update_waiting: true, ..empty_pc_with_an_update() },
+            UnattendedOsInputs { has_identity: false, ..empty_pc_with_an_update() },
+            UnattendedOsInputs { feature_upgrade_running: true, ..empty_pc_with_an_update() },
+        ] {
+            assert!(matches!(unattended_os(&held), UnattendedOs::Skip(_)), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_failure_waits_a_day_and_then_it_is_tried_again() {
+        let now = empty_pc_with_an_update().now;
+        let failed = |ago: u64| UnattendedOsInputs { last_failed: Some(now - ago), ..empty_pc_with_an_update() };
+        assert!(matches!(unattended_os(&failed(3600)), UnattendedOs::Skip(_)));
+        assert!(matches!(unattended_os(&failed(UNATTENDED_OS_RETRY_SECS - 1)), UnattendedOs::Skip(_)));
+        assert_eq!(unattended_os(&failed(UNATTENDED_OS_RETRY_SECS)), UnattendedOs::Install);
+    }
+
+    #[test]
+    fn the_unattended_state_round_trips_and_an_unreadable_file_is_a_clean_start() {
+        let dir = std::env::temp_dir().join(format!("kintsugi-unattended-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unattended-os-update.json");
+        UnattendedOsState { last_failed: Some(42) }.save(&path);
+        assert_eq!(UnattendedOsState::load(&path), UnattendedOsState { last_failed: Some(42) });
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(UnattendedOsState::load(&path), UnattendedOsState::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maintenance_is_read_from_the_host_in_the_check_in_answer_and_absent_is_not_in_maintenance() {
+        let held: RegisterHostResponse = serde_json::from_str(r#"{"host":{"id":"x","inMaintenance":true},"wasCreated":false}"#).unwrap();
+        assert!(held.host.is_some_and(|host| host.in_maintenance));
+        let older: RegisterHostResponse = serde_json::from_str(r#"{"host":{"id":"x"},"wasCreated":false}"#).unwrap();
+        assert!(!older.host.unwrap().in_maintenance);
+        let bare: RegisterHostResponse = serde_json::from_str(r#"{"wasCreated":true}"#).unwrap();
+        assert!(bare.host.is_none());
     }
 
     #[test]

@@ -16,8 +16,15 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   base64) are mirrored in `web/lib/data/repositories/appearance_repository_impl.dart` and
   `web/lib/domain/entities/appearance.dart`; the allowed values and the 1 MB / file-type rules are in
   `AppearanceSettings` on the server and `AppearanceSettings.wallpaperProblem` in the client.
+- **`HostRestartPolicyDto.rollout`** (`off`, `prompts`, `enforce`) is mirrored by the Windows agent's
+  `restart_config::ServerRestartPolicy.rollout` and read by `Rollout::parse`, where anything else is Off. The admin UI
+  reads the settings' `rollout` by name (`RestartRollout.wireName`). Only Windows hosts are sent a restart policy.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
+- **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of
+  `CreateHostResult`**, and both are `#[serde(default)]`, so a field the server moves or nests is read as
+  absent with no error. `removalRequested` sat only inside `host` from the first commit until 2026-12, and
+  no agent ever uninstalled itself; `CheckInAnswerShapeTests` now pins it.
 - **`RegisterHostRequest` is the exception to "all three", deliberately, and the asymmetry is the
   point.** `operatingSystemId` is sent only by Linux (it is os-release's `ID`, which no other
   platform has) and `operatingSystemVersionId` only by Linux and Windows (VERSION_ID, and the
@@ -32,6 +39,23 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against a fully patched machine. `trayRunning` (IP-994) is Windows-only for the same reason:
   null is "cannot tell", which `Host.RecordTrayRunning` keeps the last answer through and the admin
   UI's `HostSummary.trayRunning` shows as unknown, never as a missing tray.
+- **The asset register's two wire shapes are mirrored by hand against the register's documented contract**
+  (IP-1011), snake_case and pinned per property with `JsonPropertyName`: `AssetRegisterResponse` (what the pull
+  reads; `snipe_url` lands in `AssetUrl`) and `IntegrationHostHealthResponse` (what host health answers). Nothing
+  cross-checks them with the register. The admin UI mirrors `HostAssetDto` in `hostAssetFromJson` and
+  `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
+  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`) are what put a field error under its box.
+- **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
+  `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
+  clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
+  so a fifth word a later agent sends is ignored by an older server's `Host.RecordDiskEncryption`
+  rather than failing the parse of the whole check-in.
+- **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
+  `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
+  JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
+  longer one ignored rather than refused). Nothing judges it yet, and the build and revision are deliberately not in
+  it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
+  struct changes what a later reader of the JSON finds; nothing cross-checks the two.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
   coupling as well as a shape one.** Only the Linux agent sends it (macOS and Windows have no
   equivalent inventory), and it is `Option`/nullable on both ends so that null means "this agent
@@ -82,6 +106,19 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `HostPersonResolution.MaxWindowsUserLength` (256) and `PersonSignature.MaxEmailLength` (254) bound
   what the people route accepts. An agent that sends longer is refused with a 400, not truncated, so
   keep the agent's own caps below them.
+- **The log-collection request's `hardwareCheck` and `actions`, and the upload's `hardware` object, are
+  Windows-only too** (the unstable-device investigation). Only `clients/windows-agent/src/log_collection.rs`
+  reads the request fields (both optional: `hardwareCheck` an `Option<bool>`, `actions` strings, never an
+  enum, so an action a newer server adds is skipped rather than failing the parse), and only
+  `hardware_check.rs` writes `hardware`; the macOS and Linux agents never see either. The words inside are
+  a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
+  (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
+  informational`), action `outcome` (`done|skipped|deferred|failed`; `deferred` is not counted as tried by `DeviceRepairLadder.StepResult`) and the action names `memory-test`,
+  `device-updates`, `system-repair` and `repair-install` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/
+  `SYSTEM_REPAIR`/`REPAIR_INSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
+  `DeviceInvestigationWriter.Automated`). The size coupling: the agent holds
+  `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
+  one, so raise the server's figure first.
 - **`PatchingPolicySettingsDto`'s `organisationName` and `organisationLogoPng` are read by the
   Windows and macOS agents** (each one's `RawPolicy` and `branding.rs`), for their end-user popups.
   The Linux agent's `RawPolicy` ignores unknown keys, so it is untouched until it brands its own
@@ -93,6 +130,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   by the server and silently left off every popup. The same goes for the 1024-pixel width and
   height cap: `PatchingPolicySettings.MaxOrganisationLogoPixels`, `branding::MAX_LOGO_PIXELS_ACROSS`,
   and `maxOrganisationLogoPixels` in the admin UI's `settings.dart`.
+- **`PatchingPolicySettingsDto.windowsTargetRelease` is read by the Windows agent alone** (`policy.rs`'s `RawPolicy`
+  and `PatchingPolicy`, `#[serde(default)]` in both for the cache's sake, then `feature_update::parse_release`). It is a
+  string on both ends; the agent reads anything that is not `YYH1`/`YYH2` as no target, so a shape the server later allows
+  turns upgrades off on an older agent rather than on. The admin UI mirrors it in `settings_mapper.dart`.
 - **`UpgradeStatusDto`'s software-title fields** (`action`, `selfService`, `actionSignature`,
   `secrets[{name, value, signature}]`, all at the end and defaulted) are mirrored in each agent's
   `UpgradeStatus` (`upgrade.rs`) as `#[serde(default)]`, with `package_manager` added on Windows and
@@ -123,3 +164,42 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   (`/applications?status=update-available&host=…`), so it is coupled to `UpgradePathStatusKey` and
   to `app_router.dart` reading those query parameters. Change either and every synced record links
   to an unfiltered page — a 200 that looks fine, which is why nothing would report it.
+- **The device-investigation hardware check is Windows-only and crosses three places.** The server
+  sends `LogCollectionRequestDto.HardwareCheck` and `Actions` (`"memory-test"`, `"device-updates"`,
+  `"system-repair"`, `"repair-install"`, strings so an agent skips one it does not know); the Windows agent's `hardware_check.rs` answers
+  with the upload's `hardware` object, which `HardwareFacts` (`Kintsugi.Application/LogCollections/`)
+  mirrors field by field; and the admin UI reads it back from `DeviceReportHardwareDto` in
+  `deviceHardwareCheckOrNullFromJson` (`web/lib/data/models/device_report_mapper.dart`, pinned by
+  `test/data/device_hardware_mapper_test.dart`). A field renamed on the agent is silently dropped by
+  `HardwareFacts.Sanitise`, which keeps only the names it knows, so the page goes quiet rather than
+  wrong. The macOS and Linux agents ignore both request fields.
+- **The security agent report is mirrored in all three agents, in snake_case, and the words are a contract.**
+  `ReportSecurityAgentsCommand` (`Kintsugi.Application/SecurityAgents/`) against each agent's
+  `security_agents.rs` `Entry` (one file, identical in the three crates): `security_agents[]` of `provider`,
+  `status` (`ok|stopped|missing|degraded|unknown`), `status_reason` (`access_denied|timeout|not_found|parse_error|
+  unsupported_platform`), `version`, `device_id`, `cloud_connected` (null is unknown), `checked_at`, optional
+  `detail`. The validator refuses a word it does not know, so a new status or reason needs the server first.
+  The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
+  The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
+  in `host_mapper.dart`.
+- **The priority update list is mirrored by hand with the Windows agent.** `PriorityUpdatesDto`
+  (`Kintsugi.Application/VulnerabilitySources/Queries/KevQueries.cs`, `GET /api/priority-updates`: `{"kbs":["KB5132061"]}`)
+  against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200
+  entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The admin UI reads
+  `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`, `falconSynced`) in `kev_findings_mapper.dart`.
+- **The browser update plan is mirrored by hand with the Windows agent**, in snake_case. `BrowserUpdatesDto`
+  (`Kintsugi.Application/VulnerabilitySources/Queries/GetBrowserUpdatesQuery.cs`, `POST /api/browser-updates`):
+  `browsers[]` of `app` (`chrome` or `edge`), `fixed_version` (2 to 4 numeric parts) and `cves` against
+  `clients/windows-agent/src/browser_updates.rs`. The agent drops any other app, a bad version or a malformed CVE, so a
+  new browser needs the agent first. The admin UI reads `product`, `installedVersion`, `fixedVersion` and `handling`
+  (`os_update`, `browser`, `report_only`) from `HostKevFindingsDto` in `kev_findings_mapper.dart`.
+- **The security agent install exchange is mirrored by hand in all three agents.** `NextSecurityAgentInstallCommand`,
+  `ClaimSecurityAgentInstallCommand`, `GetSecurityAgentInstallerQuery`, `ReportSecurityAgentInstallCommand` and their
+  answers (`Kintsugi.Application/SecurityAgentInstall/SecurityAgentInstallCommands.cs`, `/api/security-agent-install/...`)
+  against `install_security_agent.rs`, which is **one file, byte-identical in the three agents** (`cmp` them). The
+  `serialNumber` key is camelCase, every other key snake_case. The reason words (`SecurityAgentInstallJob.AgentReasons`)
+  are a closed list on both sides: the server refuses a word it does not know, so a new reason needs the server first.
+  The admin UI reads `SecurityAgentInstallJobDto` (camelCase) in `security_install_mapper.dart`.
+  `installer.signature` is the server's signature over `SecurityAgentInstallSigning.SignedText` (provider, version, kind,
+  SHA-256), and each agent rebuilds that text in `install_security_agent::signed_text`: byte for byte, or every Linux deb is
+  refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.

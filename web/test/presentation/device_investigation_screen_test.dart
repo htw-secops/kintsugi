@@ -27,18 +27,30 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
     required String? slackWebhookUrl,
     required String? consoleBaseUrl,
     required bool clearSlackWebhook,
+    required bool scheduleMemoryTest,
+    required bool installDeviceUpdates,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
   }) async {
     saves.add({
       'enabled': enabled,
       'slackWebhookUrl': slackWebhookUrl,
       'consoleBaseUrl': consoleBaseUrl,
       'clearSlackWebhook': clearSlackWebhook,
+      if (scheduleMemoryTest) 'scheduleMemoryTest': true,
+      if (!installDeviceUpdates) 'installDeviceUpdates': false,
+      if (!repairSystemFiles) 'repairSystemFiles': false,
+      if (!reinstallWindows) 'reinstallWindows': false,
     });
     if (saveError != null) throw saveError!;
     return stored = DeviceInvestigationSettings(
       enabled: enabled,
       hasSlackWebhook: !clearSlackWebhook && (slackWebhookUrl != null || stored.hasSlackWebhook),
       consoleBaseUrl: consoleBaseUrl,
+      scheduleMemoryTest: scheduleMemoryTest,
+      installDeviceUpdates: installDeviceUpdates,
+      repairSystemFiles: repairSystemFiles,
+      reinstallWindows: reinstallWindows,
     );
   }
 
@@ -60,7 +72,7 @@ void main() {
       ..registerSingleton(GetDeviceInvestigationSettings(repo))
       ..registerSingleton(UpdateDeviceInvestigationSettings(repo))
       ..registerSingleton(SendDeviceInvestigationTestAlert(repo));
-    tester.view.physicalSize = const Size(1400, 1600);
+    tester.view.physicalSize = const Size(1400, 2000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -96,6 +108,34 @@ void main() {
     expect(field(tester, 0).controller!.text, isEmpty, reason: 'the webhook is never kept in the form');
     expect(field(tester, 0).decoration!.hintText, 'Saved — leave blank to keep the saved one');
     expect(tester.widget<SecondaryButton>(sendTest).onPressed, isNotNull);
+  });
+
+  testWidgets('updates are on by default, and the memory test is off until switched on', (tester) async {
+    await pump(tester, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: false, consoleBaseUrl: null));
+
+    expect(find.textContaining('the test switched the PC off'), findsOneWidget, reason: 'says why it is off');
+    await tester.tap(find.text('Schedule a memory test for the next restart'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(repo.saves.single['scheduleMemoryTest'], isTrue);
+    expect(repo.saves.single.containsKey('installDeviceUpdates'), isFalse, reason: 'still on');
+    expect(repo.stored.scheduleMemoryTest, isTrue);
+    expect(find.textContaining('never restarts the PC'), findsOneWidget);
+  });
+
+  testWidgets('the system repair and the reinstall each have their own switch, on until switched off', (tester) async {
+    await pump(tester, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: false, consoleBaseUrl: null, installDeviceUpdates: false));
+
+    await tester.tap(find.text('Reinstall Windows over itself, keeping apps and files'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(repo.saves.single['installDeviceUpdates'], isFalse);
+    expect(repo.saves.single.containsKey('repairSystemFiles'), isFalse, reason: 'still on');
+    expect(repo.saves.single['reinstallWindows'], isFalse);
+    expect(repo.stored.reinstallWindows, isFalse);
+    expect(find.textContaining('A repair switched off is passed over'), findsOneWidget);
   });
 
   testWidgets("a refused save shows the server's reason", (tester) async {

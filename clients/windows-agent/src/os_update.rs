@@ -18,6 +18,23 @@ pub struct OsUpdateStatus {
     /// What the search itself said (result code, how many it found), for the diagnostics report. Not set when the
     /// output has no `RESULT=` line.
     pub scan: Option<crate::update_diagnostics::Scan>,
+    /// `ISearchResult.ResultCode` of the search (2 = succeeded), and how many updates it found.
+    /// Reported as scan facts by `update_state`; `None` when the output carried no such line.
+    pub result_code: Option<i32>,
+    pub updates_found: Option<u32>,
+    /// `(UpdateID, Title)` of each feature upgrade Windows Update offers this PC ("Windows 11, version 26H2"). Not counted
+    /// in `available`: only `feature_update` installs one, and only up to the release an administrator named.
+    pub upgrades: Vec<(String, String)>,
+}
+
+impl OsUpdateStatus {
+    /// Whether any pending update may restart: one the search did not list as never restarting. A scheduled
+    /// cycle asks about the Windows update only then (`queue::PLAN_RESTARTING_UPDATES_ONLY`); the rest are the
+    /// silent pass's. A malformed `NORESTART=` line is dropped by the parse, so it counts as "may", the
+    /// direction that asks.
+    pub fn may_restart(&self) -> bool {
+        self.available && self.updates_found.map_or(true, |found| found as usize > self.no_restart.len())
+    }
 }
 
 /// `Host.OperatingSystemLatestVersion` is `varchar(64)` and its command validator enforces the same
@@ -47,9 +64,19 @@ $searcher = $session.CreateUpdateSearcher()
 # Type='Software' excludes driver updates, which are not what a patching policy is about and which
 # an unattended install has no business replacing.
 $result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
-$updates = @($result.Updates)
-Write-Output ("RESULT=" + [int]$result.ResultCode)
+# A feature upgrade ("Windows 11, version 26H2") is not installed by the ordinary install (see the install script), so it
+# is not an update that is available: left in, a PC with only an upgrade pending would read as behind, with nothing to
+# install. It is listed as UPGRADE= instead, for feature_update, which installs one on its own up to a target release.
+# Matched on the category id, not its name, which is localised.
+$updates = @()
+foreach ($update in $result.Updates) {
+    $isUpgrade = $false
+    foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
+    if (-not $isUpgrade) { $updates += $update }
+    else { Write-Output ("UPGRADE=" + $update.Identity.UpdateID + " " + $update.Title) }
+}
 Write-Output ("COUNT=" + $updates.Count)
+Write-Output ("RESULT=" + [int]$result.ResultCode)
 foreach ($update in $updates) {
     Write-Output ("TITLE=" + $update.Title)
     # RebootBehavior 0 is "never reboots"; 1 always does and 2 may.
@@ -59,13 +86,19 @@ foreach ($update in $updates) {
 }
 "#;
 
-/// The install half. Downloads and installs everything the same search finds — deliberately a fixed
+/// The install half. Downloads and installs everything the same search finds, except feature upgrades
+/// (see [`UPGRADES_CATEGORY_ID`]), one download per update so a failure leaves the others alone — deliberately a fixed
 /// script, so the queue request that triggers it (see `queue`) carries no instructions of its own
 /// and can never be used to install something else. Its one variable, `$onlyIds`, is set by
 /// [`install_script`] from what the service called, never from a request: `$null` installs
 /// everything, and a list of update ids installs only those, and of those only the ones Windows
 /// still says never restart (`RebootBehavior` 0; 1 always restarts and 2 may, so both are left out,
 /// as is an update that does not say).
+///
+/// `$driverIds`, set by [`driver_install_script`] alone, turns the same script into the driver and
+/// firmware install `hardware_check`'s `device-updates` asks for: it searches drivers instead of software,
+/// and takes only the updates it names, of any `DriverClass` and whatever their restart behaviour (a
+/// firmware capsule always needs one, which Windows applies at the person's next restart).
 ///
 /// A failure is reported as one line per update with Windows' own error code, because the batch's
 /// result code alone (4, "failed") names no cause and the server's `OperatingSystemUpdateFailure`
@@ -74,21 +107,44 @@ foreach ($update in $updates) {
 /// message, so a report used to be this script's own source with no cause left in it.
 const INSTALL_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+# ResultCode 2 = Succeeded, 3 = SucceededWithErrors (some updates applied, others didn't). Anything
+# else counts toward $failed, which decides the exit code at the end.
+$failed = 0
 function Write-UpdateResults($phase, $updates, $results) {
     for ($i = 0; $i -lt $updates.Count; $i++) {
         $r = $results.GetUpdateResult($i)
         Write-Output ("{0} result code {1}, 0x{2:X8}: {3}" -f $phase, $r.ResultCode, $r.HResult, $updates.Item($i).Title)
+        if ($r.ResultCode -ne 2 -and $r.ResultCode -ne 3) { $script:failed++ }
     }
 }
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
-$result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
+$criteria = "IsInstalled=0 and Type='Software' and IsHidden=0"
+if ($null -ne $driverIds) { $criteria = "IsInstalled=0 and Type='Driver' and IsHidden=0" }
+$result = $searcher.Search($criteria)
 
 # EULA acceptance has to happen before the download, and only for updates that ask for one — this
 # runs unattended, so an unaccepted EULA would otherwise stall the whole install silently.
 $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
-foreach ($update in $result.Updates) {
+# Order only: priority KBs first, then security updates, then the rest. The filters below decide what is
+# installed; this sort never adds an update to the batch.
+function Test-SecurityCategory($update) {
+    foreach ($category in $update.Categories) { if ($category.CategoryID -eq $securityCategoryId) { return $true } }
+    return $false
+}
+$ordered = @($result.Updates | Sort-Object { -not (Test-PriorityKb $_) }, { -not (Test-SecurityCategory $_) })
+foreach ($update in $ordered) {
+    if ($null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID) { continue }
+    if ($null -ne $upgradeId -and $update.Identity.UpdateID -ne $upgradeId) { continue }
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
+    # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
+    # update never meets; in one batch it took the security update down with it. So it is only ever
+    # installed alone, by feature_update, which names it as $upgradeId; every other install skips it.
+    # Matched on the category id, not its name, which is localised.
+    $isUpgrade = $false
+    foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
+    if ($isUpgrade -and $null -eq $upgradeId) { Write-Output ("skipped feature upgrade: " + $update.Title); continue }
+    if ($null -ne $upgradeId -and -not $isUpgrade) { continue }
     if (-not $update.EulaAccepted) { $update.AcceptEula() }
     $null = $toInstall.Add($update)
 }
@@ -97,41 +153,95 @@ if ($toInstall.Count -eq 0) {
     exit 0
 }
 
-$downloader = $session.CreateUpdateDownloader()
-$downloader.Updates = $toInstall
-$downloadResult = $downloader.Download()
-# ResultCode 2 = Succeeded, 3 = SucceededWithErrors (some updates applied, others didn't).
-if ($downloadResult.ResultCode -ne 2 -and $downloadResult.ResultCode -ne 3) {
-    Write-UpdateResults 'download' $toInstall $downloadResult
-    Write-Output ("download failed with result code " + $downloadResult.ResultCode)
-    exit 1
+# One download per update, so one that cannot be fetched is reported and left out instead of
+# cancelling the rest. A download that throws is reported the same way.
+$ready = New-Object -ComObject Microsoft.Update.UpdateColl
+foreach ($update in $toInstall) {
+    $one = New-Object -ComObject Microsoft.Update.UpdateColl
+    $null = $one.Add($update)
+    try {
+        $downloader = $session.CreateUpdateDownloader()
+        $downloader.Updates = $one
+        $downloadResult = $downloader.Download()
+        if ($downloadResult.ResultCode -eq 2 -or $downloadResult.ResultCode -eq 3) { $null = $ready.Add($update) }
+        else { Write-UpdateResults 'download' $one $downloadResult }
+    } catch {
+        $script:failed++
+        Write-Output ("download result code 0, 0x{0:X8}: {1}" -f $_.Exception.HResult, $update.Title)
+    }
 }
 
-$installer = $session.CreateUpdateInstaller()
-$installer.Updates = $toInstall
-$installResult = $installer.Install()
-Write-UpdateResults 'install' $toInstall $installResult
-Write-Output ("installed " + $toInstall.Count + " update(s), result code " + $installResult.ResultCode)
-if ($installResult.RebootRequired) { Write-Output 'a reboot is required to finish' }
-if ($installResult.ResultCode -ne 2 -and $installResult.ResultCode -ne 3) {
-    Write-Output ("install failed with result code " + $installResult.ResultCode)
-    exit 1
+if ($ready.Count -gt 0) {
+    $installer = $session.CreateUpdateInstaller()
+    $installer.Updates = $ready
+    $installResult = $installer.Install()
+    Write-UpdateResults 'install' $ready $installResult
+    if ($installResult.RebootRequired) { Write-Output 'a reboot is required to finish' }
 }
+Write-Output ("failed " + $failed + " of " + $toInstall.Count + " update(s)")
+if ($failed -gt 0) { exit 1 }
 exit 0
 "#;
+
+/// [`SEARCH_SCRIPT`] with `$upgradesCategoryId` set ahead of it, as [`install_script`] does.
+fn search_script() -> String {
+    format!("$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n{SEARCH_SCRIPT}")
+}
 
 /// [`INSTALL_SCRIPT`] with `$onlyIds` set ahead of it. The ids are quoted into the script, which is
 /// safe only because [`is_update_id`] has already held each to a GUID's characters.
 fn install_script(only_ids: Option<&[&str]>) -> String {
-    let only_ids = match only_ids {
+    install_script_for(only_ids, None)
+}
+
+/// [`INSTALL_SCRIPT`] limited to the driver and firmware updates `ids` names. Same quoting rule as
+/// [`install_script`].
+fn driver_install_script(ids: &[&str]) -> String {
+    install_script_for(None, Some(ids))
+}
+
+fn install_script_for(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>) -> String {
+    install_script_with_priority(only_ids, driver_ids, &crate::priority_updates::current())
+}
+
+/// [`INSTALL_SCRIPT`] limited to the one feature upgrade `id` names, which must still be offered and still be in the
+/// Upgrades category. Same quoting rule as [`install_script`]: `id` has been held to a GUID's characters.
+fn feature_upgrade_script(id: &str) -> String {
+    script_with(None, None, Some(id), &[])
+}
+
+/// `priority_kbs` only orders the batch (see [`INSTALL_SCRIPT`]); each entry is re-validated by
+/// `priority_updates::powershell_list` before it is quoted.
+fn install_script_with_priority(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>, priority_kbs: &[String]) -> String {
+    script_with(only_ids, driver_ids, None, priority_kbs)
+}
+
+/// [`INSTALL_SCRIPT`] with every variable it reads set ahead of it. `$upgradeId` is `$null` except for
+/// [`feature_upgrade_script`]: with it set, the script takes that one feature upgrade and nothing else.
+fn script_with(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>, upgrade_id: Option<&str>, priority_kbs: &[String]) -> String {
+    let list = |ids: Option<&[&str]>| match ids {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
-    format!("$onlyIds = {only_ids}\n{INSTALL_SCRIPT}")
+    let upgrade = upgrade_id.map_or_else(|| "$null".to_string(), |id| format!("'{id}'"));
+    format!(
+        "$onlyIds = {}\n$driverIds = {}\n$upgradeId = {upgrade}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n$priorityKbs = {}\n{}{INSTALL_SCRIPT}",
+        list(only_ids),
+        list(driver_ids),
+        crate::priority_updates::powershell_list(priority_kbs),
+        crate::priority_updates::POWERSHELL_TEST
+    )
 }
 
+/// Windows Update's "Upgrades" category (feature upgrades such as "Windows 11, version 26H2"). A
+/// fixed Microsoft id, so it is quoted into the script by [`install_script`], like `$onlyIds`.
+pub(crate) const UPGRADES_CATEGORY_ID: &str = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5";
+
+/// Windows Update's "Security Updates" category, which is ordered ahead of the rest.
+pub(crate) const SECURITY_CATEGORY_ID: &str = "0fa1201d-4330-4fa8-8ae9-b877473b6441";
+
 /// A Windows Update `UpdateID`: a GUID, so hex digits and dashes only.
-fn is_update_id(id: &str) -> bool {
+pub(crate) fn is_update_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
@@ -218,7 +328,7 @@ pub(crate) fn timed_out(error: &anyhow::Error) -> bool {
 /// process too (`softwareupdate -l` needs no elevation there), but on Windows the tray process asks
 /// the service instead, via a `Plan` request — see `queue` for why that split exists at all.
 pub fn check() -> Result<OsUpdateStatus> {
-    let output = run_powershell(SEARCH_SCRIPT)?;
+    let output = run_powershell(&search_script())?;
 
     if !output.status.success() {
         anyhow::bail!(
@@ -240,23 +350,25 @@ pub fn check() -> Result<OsUpdateStatus> {
 /// sample output rather than only via a real (Windows-only) subprocess call — the same split the
 /// macOS agent makes around `softwareupdate -l`.
 fn parse_search_output(stdout: &str) -> OsUpdateStatus {
-    let count = stdout
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("COUNT="))
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .unwrap_or(0);
+    let number = |key: &str| stdout.lines().find_map(|line| line.trim().strip_prefix(key)).map(str::trim);
+    let reported = number("COUNT=").and_then(|value| value.parse::<u32>().ok());
+    let result_code = number("RESULT=").and_then(|value| value.parse::<i32>().ok());
+    let count = reported.unwrap_or(0) as usize;
 
-    let result_code = stdout
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("RESULT="))
-        .and_then(|value| value.trim().parse::<i32>().ok());
     let has_count = stdout.lines().any(|line| line.trim().starts_with("COUNT="));
     let scan = result_code
         .filter(|_| has_count)
         .map(|result_code| crate::update_diagnostics::Scan { result_code, updates_found: count });
 
+    let upgrades: Vec<(String, String)> = stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("UPGRADE=")?.split_once(' '))
+        .filter(|(id, title)| is_update_id(id) && !title.trim().is_empty())
+        .map(|(id, title)| (id.to_string(), title.trim().to_string()))
+        .collect();
+
     if count == 0 {
-        return OsUpdateStatus { scan, ..OsUpdateStatus::default() };
+        return OsUpdateStatus { scan, result_code, updates_found: reported, upgrades, ..OsUpdateStatus::default() };
     }
 
     // The first title is the most significant update in the search result. There's no single
@@ -281,14 +393,14 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(|(id, revision)| (id.to_string(), revision.to_string()))
         .collect();
 
-    OsUpdateStatus { available: true, latest_version, no_restart, scan }
+    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported, upgrades }
 }
 
 /// Trims `value` to at most `max_bytes`, never mid-character. A Windows update title routinely runs
 /// well past the column's 64 characters ("2026-08 Cumulative Update for Windows 11 Version 24H2 for
 /// x64-based Systems (KB5012345)"), and a plain byte slice could land inside a multi-byte character
 /// and panic.
-fn truncate_to_char_boundary(value: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_to_char_boundary(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value.to_string();
     }
@@ -303,7 +415,7 @@ fn truncate_to_char_boundary(value: &str, max_bytes: usize) -> String {
 /// What the install script prints when Windows says the updates it just installed need a restart to
 /// finish — `$installResult.RebootRequired`. [`install`] reads it back from the output, so the text
 /// here and the line in [`INSTALL_SCRIPT`] have to agree; a test checks they do.
-const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish";
+pub(crate) const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish";
 
 /// Whether Windows is waiting for a restart right now, from the two places it records that:
 /// Component Based Servicing (OS updates and features) and Windows Update itself. Read live rather
@@ -315,14 +427,94 @@ const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish";
 /// updaters queue file replacements there all the time, so it is non-empty on most machines most
 /// of the day, and the dialog states a pending restart as a fact.
 pub fn reboot_pending() -> bool {
+    let (servicing, windows_update) = reboot_pending_keys();
+    // Windows setup run with /noreboot sets neither key, so the repair install says so itself; so does an installer that said it needed one.
+    servicing == Some(true) || windows_update == Some(true) || crate::repair_install::awaiting_restart() || restart_after_install_pending()
+}
+
+/// An installer (the security agent install) that ended with "restart needed" does not always write Windows' keys, so
+/// the service leaves a marker, which counts as a pending restart until the host has restarted since it was written.
+pub fn note_restart_needed_by_installer() {
+    let path = crate::config::restart_after_install_marker_path();
+    if let Err(err) = std::fs::write(&path, b"restart needed after an install\n") {
+        crate::logging::warn(&format!("could not write {}: {err}", path.display()));
+    }
+}
+
+/// Whether the marker exists and is newer than the last boot. An older one is a leftover from before the restart,
+/// and is deleted.
+fn restart_after_install_pending() -> bool {
+    let path = crate::config::restart_after_install_marker_path();
+    let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return false };
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime = std::time::Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() });
+    let booted = std::time::SystemTime::now().checked_sub(uptime);
+    if booted.is_some_and(|boot| modified < boot) {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    true
+}
+
+/// `(Component Based Servicing, Windows Update)`: whether each of the two keys [`reboot_pending`] reads exists,
+/// kept apart so the reason sent to the server can say which. `None` is a key that could not be read for any
+/// reason but "it is not there" (access denied, an I/O error): unknown, not "no restart".
+fn reboot_pending_keys() -> (Option<bool>, Option<bool>) {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     use winreg::RegKey;
 
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let key_exists = |path: &str| hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY).is_ok();
+    let key_exists = |path: &str| match hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) {
+        Ok(_) => Some(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    };
 
-    key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
-        || key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+    (
+        key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"),
+        key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"),
+    )
+}
+
+/// Whether this host needs a restart, and why: what the server shows beside "Restart Needed"
+/// (`Host.RestartRequired*`). `required` is `None` when the registry could not be read and nothing else
+/// says yes: the report then leaves the field out, and the server keeps what it knew, where a `false`
+/// would have cleared a real pending restart.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RestartState {
+    pub required: Option<bool>,
+    pub because: Option<String>,
+}
+
+/// `install_said_so` is the install's own answer (`InstallOutcome::reboot_required`), passed only right
+/// after an install, when Windows has said so but may not have written its registry keys yet. The first
+/// reason that applies wins; they all mean the same thing to the person reading it.
+pub fn restart_state(install_said_so: bool) -> RestartState {
+    let (servicing, windows_update) = reboot_pending_keys();
+    let state = restart_state_from(install_said_so, servicing, windows_update);
+    // A staged repair install sets neither key (see `reboot_pending`); it is the reason only when nothing else is.
+    if state.required != Some(true) && crate::repair_install::awaiting_restart() {
+        return RestartState { required: Some(true), because: Some("an in-place repair install of Windows is waiting for a restart".to_string()) };
+    }
+    if state.required != Some(true) && restart_after_install_pending() {
+        return RestartState { required: Some(true), because: Some("A security agent install is waiting for a restart".to_string()) };
+    }
+    state
+}
+
+fn restart_state_from(install_said_so: bool, servicing: Option<bool>, windows_update: Option<bool>) -> RestartState {
+    let yes = |because: &str| RestartState { required: Some(true), because: Some(because.to_string()) };
+    if install_said_so {
+        yes("Windows updates were installed")
+    } else if windows_update == Some(true) {
+        yes("Windows Update is waiting for a restart")
+    } else if servicing == Some(true) {
+        yes("Windows servicing is waiting for a restart")
+    } else if servicing == Some(false) && windows_update == Some(false) {
+        RestartState { required: Some(false), because: None }
+    } else {
+        RestartState { required: None, because: None }
+    }
 }
 
 /// What the install did, beyond "it worked".
@@ -331,6 +523,62 @@ pub struct InstallOutcome {
     /// Whether Windows said a restart is needed to finish. Most updates do not — a Defender
     /// definitions update never does — which is why a forced run restarts only when this is true.
     pub reboot_required: bool,
+}
+
+const FEATURE_UPGRADE_RUNNING: &str = "a Windows feature upgrade is installing; Windows updates wait for it";
+
+/// How long a feature upgrade's download and install may take before it is killed. Gigabytes, and setup's own work after;
+/// Windows Update keeps what it downloaded, so a later go resumes rather than starting over.
+pub const FEATURE_UPGRADE_BUDGET: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// Downloads and installs the one feature upgrade `id` names (see `feature_update`), alone: never in a batch with the
+/// security updates it once took down with it. Never restarts: Windows finishes it at the next restart, which the restart
+/// policy orders. Refused while anything else is installing Windows, as the ordinary install is.
+pub fn install_feature_upgrade(id: &str) -> Result<InstallOutcome> {
+    if !is_update_id(id) {
+        anyhow::bail!("refusing to install '{id}': not a Windows Update id");
+    }
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        anyhow::bail!("{reason}");
+    }
+    if install_running() {
+        anyhow::bail!("a Windows update install is running; the feature upgrade waits for it");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
+    crate::logging::info(&format!("installing the Windows feature upgrade {id}"));
+    install_marked(&feature_upgrade_script(id), FEATURE_UPGRADE_BUDGET, run_install)
+}
+
+const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";
+
+/// Whether `install` is running, the repair ladder included. A caller that gave up waiting (the tray's timeout) does not stop it,
+/// so `repair_install::tick` asks this before it starts a repair install: two installs of Windows must not run at once.
+static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn install_running() -> bool {
+    INSTALL_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Tests that read or set the global mark take this, or one test's mark shows up in another's assertion.
+#[cfg(test)]
+pub(crate) static MARK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Marks `install` as running until it is dropped, on every way out, a panic included.
+pub(crate) struct InstallRunning;
+
+impl InstallRunning {
+    pub(crate) fn start() -> Self {
+        INSTALL_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for InstallRunning {
+    fn drop(&mut self) {
+        INSTALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Installs everything the search finds. Runs as SYSTEM, from the service — the one privileged step
@@ -343,13 +591,51 @@ pub struct InstallOutcome {
 /// leads the reported text ("repaired with DISM, still failed: …"), so the screen tells a repair that
 /// did not help from a failure nobody tried to fix, and the codes after it still match the server's
 /// explanation.
+///
+/// Nothing is installed while an in-place repair install is running or waiting for its restart, and every result is
+/// told to `repair_install`, which schedules one when the same breakage survives a restart.
 pub fn install() -> Result<InstallOutcome> {
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        anyhow::bail!("{reason}");
+    }
+    if crate::feature_update::running() {
+        anyhow::bail!("{FEATURE_UPGRADE_RUNNING}");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
+    let _running = InstallRunning::start();
+    match install_and_repair() {
+        Ok(outcome) => {
+            crate::repair_install::note_success();
+            Ok(outcome)
+        }
+        Err(failure) => Err(match crate::repair_install::note_failure(&format!("{failure:#}")) {
+            Some(note) => failure.context(note),
+            None => failure,
+        }),
+    }
+}
+
+fn install_and_repair() -> Result<InstallOutcome> {
     crate::logging::info("installing pending Windows updates");
-    let failure = match run_install(None, None) {
-        Ok(outcome) => return Ok(outcome),
+    let failure = match run_install(&install_script(None), None) {
+        Ok(outcome) => {
+            // An earlier give-up of the repair ladder is over: the store let an install through.
+            crate::update_repair::clear_gave_up();
+            return Ok(outcome);
+        }
         Err(failure) => failure,
     };
-    let Some(repair) = repair_for(&format!("{failure:#}")) else {
+    let text = format!("{failure:#}");
+    // A damaged component store has its own ladder: a second install, DISM, the update's standalone package, and then
+    // a clear NEEDS_REPAIR. See `update_repair`.
+    if let Some(store) = crate::update_repair::store_failure(&text) {
+        let (outcome, fixed_by) = crate::update_repair::run_ladder(failure, &store, &mut crate::update_repair::RealSteps)?;
+        crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
+        return Ok(outcome);
+    }
+    let Some(repair) = repair_for(&text) else {
         return Err(failure);
     };
     crate::logging::warn(&format!("the Windows update install failed; trying to {} and installing once more", repair.attempt));
@@ -357,12 +643,12 @@ pub fn install() -> Result<InstallOutcome> {
         // No second install: it would fail on the same unrepaired store or service.
         return Err(failure.context(format!("tried to {}, which failed ({err:#})", repair.attempt)));
     }
-    run_install(None, None).map_err(|retry| retry.context(format!("{}, still failed", repair.done)))
+    run_install(&install_script(None), None).map_err(|retry| retry.context(format!("{}, still failed", repair.done)))
 }
 
 /// One repair [`install`] may make before its second try.
 #[derive(Debug, PartialEq, Eq)]
-struct Repair {
+pub(crate) struct Repair {
     /// What the failure text says was tried, as "tried to …" and "trying to …".
     attempt: &'static str,
     /// What it says when the repair ran and the install still failed, as "…, still failed".
@@ -381,7 +667,7 @@ struct Repair {
 /// operation; the next cycle then installs on the repaired store. Exit 3010 is success that wants a
 /// restart. Errors are caught and printed for the same reason [`INSTALL_SCRIPT`] never uses
 /// `Write-Error`.
-const RESTORE_HEALTH: Repair = Repair {
+pub(crate) const RESTORE_HEALTH: Repair = Repair {
     attempt: "repair Windows' component store with DISM",
     done: "repaired with DISM",
     script: r#"
@@ -407,12 +693,15 @@ exit 0
 /// The longest [`install`] can take, for everything that waits on it: the tray's `OS_UPDATE_TIMEOUT`
 /// (patch_cycle.rs), which otherwise gives up before the result and so never asks for a forced run's
 /// restart, and the self-update restart helper's `STOP_TIMEOUT` (self_update.rs), since the service
-/// drains its queue, this install included, before it stops. A cumulative update can take most of an
-/// hour, so 60 minutes per install, twice around [`RESTORE_HEALTH`]'s 45-minute budget, plus 15 for the
-/// check-in or queue request the install may wait behind: 60 + 45 + 60 + 15 = 180 minutes. Computed
-/// from the DISM budget, so the two move together. [`RESTART_SERVICES`]' 5 minutes fits inside it.
-pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration =
-    std::time::Duration::from_secs(60 * 60 + RESTORE_HEALTH.budget.as_secs() + 60 * 60 + 15 * 60);
+/// drains its queue, this install included, before it stops. The worst case is the whole repair ladder
+/// (`update_repair`): the first install and three more (a second, one after DISM, one after the standalone
+/// package) at 60 minutes each, [`RESTORE_HEALTH`]'s 45-minute budget, the standalone package step's own
+/// worst case (`update_repair::MSU_STEP_WORST_CASE`), and 15 minutes for the check-in or queue request the
+/// install may wait behind: 240 + 45 + 294 + 15 = 594 minutes. Computed from the budgets, so they move
+/// together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
+pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration = std::time::Duration::from_secs(
+    4 * 60 * 60 + RESTORE_HEALTH.budget.as_secs() + crate::update_repair::MSU_STEP_WORST_CASE.as_secs() + 15 * 60,
+);
 
 /// Restarts the Windows Update service and the Windows Modules Installer, for an install whose
 /// service fell over mid-way. `Restart-Service` works through the service control manager and starts
@@ -433,33 +722,70 @@ exit 0
     budget: std::time::Duration::from_secs(5 * 60),
 };
 
+/// Empties Windows Update's download cache, `SoftwareDistribution\Download`, for a download that failed on a missing
+/// or corrupt cached file: Windows fetches each update again on the next install. Only that folder: the rest of
+/// SoftwareDistribution (DataStore holds the update history), catroot2 and the registry are left alone, which a test
+/// holds. Shane allowed this one exception to "never reset SoftwareDistribution" on 1 Dec 2026, after a
+/// fleet PC's Defender platform update failed to download with 0x80070002. BITS and Windows Update are
+/// stopped first so nothing holds a file open, and started again whatever happened, so a failed delete never
+/// leaves them stopped.
+const CLEAR_DOWNLOAD_CACHE: Repair = Repair {
+    attempt: "clear Windows Update's download cache",
+    done: "cleared Windows Update's download cache",
+    script: r#"
+$download = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
+$failed = $null
+try {
+    Stop-Service -Name wuauserv, bits -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $download) {
+        Get-ChildItem -LiteralPath $download -Force -ErrorAction Stop | Remove-Item -Recurse -Force -ErrorAction Stop
+    }
+} catch {
+    $failed = $_.Exception.Message
+}
+Start-Service -Name bits, wuauserv -ErrorAction SilentlyContinue
+if ($failed) {
+    Write-Output $failed
+    exit 1
+}
+exit 0
+"#,
+    budget: std::time::Duration::from_secs(5 * 60),
+};
+
 /// The codes that send a failure to [`RESTORE_HEALTH`]: the markers `OperatingSystemUpdateFailure.cs`
 /// (src/Kintsugi.Application/PatchFailures/) explains as "Windows' update files are damaged", lower
 /// case as there, plus 0x800f0922 (CBS_E_INSTALLERS_FAILED, servicing failing part-way), which the
 /// server does not classify yet. Its 0x80070bc9 is left out on purpose: that is ERROR_FAIL_REBOOT_REQUIRED,
 /// which a restart clears and DISM does not, and each DISM run holds the service for up to its budget.
-const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
+pub(crate) const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
 const SERVICE_DIED_CODES: [&str; 2] = ["0x800706be", "0x800706ba"];
 
+/// The codes that send a failure to [`CLEAR_DOWNLOAD_CACHE`]: a cached file missing (ERROR_FILE_NOT_FOUND,
+/// ERROR_PATH_NOT_FOUND) or unusable (WU_E_DM_NOTDOWNLOADED, WU_E_UH_NEEDANOTHERDOWNLOAD, and CRYPT_E_NOT_FOUND when
+/// a downloaded file's signature cannot be found).
+const DOWNLOAD_CACHE_CODES: [&str; 5] = ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"];
+
 /// Which repair a failed install's text calls for, if any. The install script prints codes upper case
-/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged store wins when
-/// both appear, since restarting a service does nothing for it.
+/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged component store is not here: it has its
+/// own ladder (`update_repair`), which `install_and_repair` tries first with exactly the same codes, so nothing carrying
+/// one ever reaches this function. A dead service wins over the download cache.
 fn repair_for(failure: &str) -> Option<&'static Repair> {
     let failure = failure.to_ascii_lowercase();
     let names = |codes: &[&str]| codes.iter().any(|code| failure.contains(code));
-    if names(&DAMAGED_STORE_CODES) {
-        Some(&RESTORE_HEALTH)
-    } else if names(&SERVICE_DIED_CODES) {
+    if names(&SERVICE_DIED_CODES) {
         Some(&RESTART_SERVICES)
+    } else if names(&DOWNLOAD_CACHE_CODES) {
+        Some(&CLEAR_DOWNLOAD_CACHE)
     } else {
         None
     }
 }
 
-fn run_repair(repair: &Repair) -> Result<()> {
+pub(crate) fn run_repair(repair: &Repair) -> Result<()> {
     let output = run_powershell_within(repair.script, repair.budget)?;
     let combined = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     crate::logging::info(&format!("tried to {} (exit {}): {}", repair.attempt, output.status, combined.trim()));
@@ -484,15 +810,59 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     if let Some(id) = ids.iter().find(|id| !is_update_id(id)) {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
     }
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        anyhow::bail!("{reason}");
+    }
+    if crate::feature_update::running() {
+        anyhow::bail!("{FEATURE_UPGRADE_RUNNING}");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
-    run_install(Some(ids), Some(SILENT_INSTALL_BUDGET))
+    install_marked(&install_script(Some(ids)), SILENT_INSTALL_BUDGET, run_install)
 }
 
-fn run_install(only_ids: Option<&[&str]>, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
-    let script = install_script(only_ids);
+/// Runs one install with [`install_running`] true, so `repair_install::tick` does not start setup.exe under the hourly
+/// silent pass (`install` marks its own, and the two never nest: a nested drop would clear the other's mark).
+fn install_marked(
+    script: &str,
+    budget: std::time::Duration,
+    run: impl FnOnce(&str, Option<std::time::Duration>) -> Result<InstallOutcome>,
+) -> Result<InstallOutcome> {
+    let _running = InstallRunning::start();
+    run(script, Some(budget))
+}
+
+/// Installs the driver and firmware updates Windows Update offers this device, by update id
+/// (`hardware_check`'s `device-updates`). Only a driver update Windows Update still offers and whose id
+/// is listed is taken, so a forged or stale id installs nothing. Never restarts: what needs one (a
+/// firmware capsule always does, and Windows suspends BitLocker for it) is finished at the next restart.
+/// No repair, like [`install_without_restart`]: it runs on the service thread under its own budget.
+pub fn install_device_updates(ids: &[&str]) -> Result<InstallOutcome> {
+    if ids.is_empty() {
+        anyhow::bail!("no driver or firmware update to install");
+    }
+    if let Some(id) = ids.iter().find(|id| !is_update_id(id)) {
+        anyhow::bail!("refusing to install '{id}': not a Windows Update id");
+    }
+    crate::logging::info(&format!("installing {} driver or firmware update(s) from Windows Update: {}", ids.len(), ids.join(", ")));
+    run_install(&driver_install_script(ids), Some(crate::hardware_check::DEVICE_UPDATES_INSTALL_BUDGET))
+}
+
+/// How long one of the ladder's own installs may run before it is killed: the 60 minutes per install that
+/// [`PROMPTED_INSTALL_WORST_CASE`] allows for. Without it a hung install in the ladder held the service thread for good.
+pub(crate) const LADDER_INSTALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// One install of everything pending, no repair: the ladder's own installs (`update_repair`), each bounded.
+pub(crate) fn install_pending() -> Result<InstallOutcome> {
+    run_install(&install_script(None), Some(LADDER_INSTALL_BUDGET))
+}
+
+pub(crate) fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
     let output = match budget {
-        Some(budget) => run_powershell_within(&script, budget)?,
-        None => run_powershell(&script)?,
+        Some(budget) => run_powershell_within(script, budget)?,
+        None => run_powershell(script)?,
     };
     let combined = format!(
         "{}{}",
@@ -513,10 +883,24 @@ fn run_install(only_ids: Option<&[&str]>, budget: Option<std::time::Duration>) -
     Ok(InstallOutcome { reboot_required: combined.contains(REBOOT_REQUIRED_MARKER) })
 }
 
+/// Whether a failed install still left a restart to make: one update in the batch failed and another installed and asked
+/// for a restart. The failure text carries the script's whole output, which has [`REBOOT_REQUIRED_MARKER`] in that case.
+/// The failure is still reported as a failure; this only keeps the restart from being lost with it.
+pub fn failure_needs_restart(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains(REBOOT_REQUIRED_MARKER)
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportOsPatchResultRequest<'a> {
     serial_number: &'a str,
+    /// Mirrors `ReportOperatingSystemPatchedCommand.RestartRequired` / `RestartBecause`. A plain `false`
+    /// is what clears a restart the server was told about before, so it is sent only when both registry
+    /// keys were read and absent; unreadable is left out and the server changes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_because: Option<&'a str>,
 }
 
 /// Tells the server this host's pending Windows updates were just successfully installed, so its
@@ -524,8 +908,13 @@ struct ReportOsPatchResultRequest<'a> {
 /// check-in to re-derive them from a fresh search. Best-effort, the same as
 /// `upgrade::report_patch_result`: the update already succeeded locally by the time this is called,
 /// so a failure here is only logged, never treated as undoing the install.
-pub fn report_patched(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
-    let request = ReportOsPatchResultRequest { serial_number };
+///
+/// Also says whether the host now needs a restart (`restartRequired`), from the install's own answer and
+/// the registry: until it restarts the updates are not all in effect, so "installed" must not be read as
+/// "patched". The agent only reports it; nothing here restarts the host.
+pub fn report_patched(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, install_said_restart: bool) {
+    let state = restart_state(install_said_restart);
+    let request = ReportOsPatchResultRequest { serial_number, restart_required: state.required, restart_because: state.because.as_deref() };
 
     match client.post(config.os_patch_result_url()).json(&request).send() {
         Ok(response) if response.status().is_success() => {
@@ -605,6 +994,17 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
     Ok(())
 }
 
+/// Aborts a restart that is counting down (`shutdown /a`). A fixed command with no input, from System32 by full path.
+pub fn abort_restart() -> Result<()> {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let shutdown = std::path::Path::new(&system_root).join("System32").join("shutdown.exe");
+    let output = Command::new(&shutdown).arg("/a").output().with_context(|| format!("could not run {}", shutdown.display()))?;
+    if !output.status.success() {
+        anyhow::bail!("shutdown /a exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
 /// Files a failed Windows update install on the Failed Updates screen, under
 /// [`OS_FAILURE_APPLICATION_NAME`], with the install's captured output.
 ///
@@ -628,6 +1028,27 @@ pub fn report_failed(
 
 #[cfg(test)]
 mod tests {
+    /// The hourly silent pass (`install_without_restart`) is an install too: `repair_install::tick` asks `install_running`
+    /// before it starts setup.exe, and without the mark it started one under this pass.
+    #[test]
+    fn the_silent_pass_install_is_marked_running_while_it_runs_and_not_after() {
+        let _guard = MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!install_running());
+
+        let result = install_marked("script", std::time::Duration::from_secs(1), |script, budget| {
+            assert_eq!(script, "script");
+            assert_eq!(budget, Some(std::time::Duration::from_secs(1)));
+            assert!(install_running(), "setup.exe could start now");
+            Ok(InstallOutcome { reboot_required: false })
+        });
+
+        assert!(result.is_ok());
+        assert!(!install_running());
+        let failed = install_marked("script", std::time::Duration::from_secs(1), |_, _| anyhow::bail!("exit 1"));
+        assert!(failed.is_err());
+        assert!(!install_running(), "a failed install clears the mark too");
+    }
+
     /// The deadline is enforced by killing the child, not by ceasing to wait for it. `ping -n` against
     /// localhost is a command every Windows has that runs for about a second per count.
     #[test]
@@ -669,6 +1090,41 @@ mod tests {
         let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
         assert!(install_script(Some(&[id, id])).starts_with(&format!("$onlyIds = @('{id}','{id}')\n")));
         assert!(INSTALL_SCRIPT.contains("$null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)"));
+        assert!(install_script(Some(&[id])).contains("\n$driverIds = $null\n"), "an ordinary install never searches drivers");
+    }
+
+    /// Priority KBs only reorder the batch: they are sorted first and never select an update.
+    #[test]
+    fn the_install_orders_priority_kbs_first_and_never_selects_by_them() {
+        let kbs = vec!["KB5132061".to_string()];
+        let script = install_script_with_priority(None, None, &kbs);
+        assert!(script.contains("\n$priorityKbs = @('KB5132061')\n"));
+        assert!(script.contains("Sort-Object { -not (Test-PriorityKb $_) }, { -not (Test-SecurityCategory $_) }"));
+        // The sort comes before the filters, and the filters (not the priority list) decide what is added.
+        assert!(script.find("$ordered = ").unwrap() < script.find("$toInstall.Add($update)").unwrap());
+        assert!(script.contains("foreach ($update in $ordered)"));
+        assert_eq!(script.matches("$priorityKbs").count(), 2, "only the assignment and the sort helper read it");
+        assert!(install_script_with_priority(None, None, &[]).contains("\n$priorityKbs = @()\n"));
+        let evil = vec!["KB1'; Remove-Item C:\\ #".to_string()];
+        assert!(!install_script_with_priority(None, None, &evil).contains("Remove-Item"));
+    }
+
+    /// The device-update install searches drivers and takes only the ids it was given, which are the ones
+    /// the same search offered a minute before: whatever their class, but never anything else.
+    #[test]
+    fn the_device_update_install_takes_only_the_listed_drivers() {
+        let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
+        let script = driver_install_script(&[id]);
+
+        assert!(script.starts_with(&format!("$onlyIds = $null\n$driverIds = @('{id}')\n")));
+        assert!(INSTALL_SCRIPT.contains("if ($null -ne $driverIds) { $criteria = \"IsInstalled=0 and Type='Driver' and IsHidden=0\" }"));
+        assert!(INSTALL_SCRIPT.contains("$null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID"));
+        let filter = INSTALL_SCRIPT.find("$driverIds -notcontains").unwrap();
+        let add = INSTALL_SCRIPT.find("$toInstall.Add($update)").unwrap();
+        assert!(filter < add);
+        assert!(!script.contains("Restart-Computer") && !script.contains("shutdown"), "a device-update install never restarts");
+        assert!(install_device_updates(&["x');Remove-Item C:\\"]).is_err());
+        assert!(install_device_updates(&[]).is_err());
     }
 
     /// The ids end up quoted inside a script that runs as SYSTEM, so only GUID-shaped ones and
@@ -683,28 +1139,167 @@ mod tests {
         assert!(install_without_restart(&["x');Remove-Item C:\\"]).is_err());
     }
 
+    /// Only an update Windows says never restarts is left out of a scheduled cycle's question.
+    #[test]
+    fn may_restart_is_false_only_when_every_pending_update_never_restarts() {
+        let id = "0b6d3f9a-4c1e-4e2b-9a57-2f0c8d1e6b3a";
+        let only_definitions = format!("COUNT=1\nRESULT=2\nTITLE=Security Intelligence Update\nNORESTART={id} 212\n");
+        let with_cumulative = format!("COUNT=2\nRESULT=2\nTITLE=Cumulative Update\nTITLE=Security Intelligence Update\nNORESTART={id} 212\n");
+        let malformed = "COUNT=1\nRESULT=2\nTITLE=Security Intelligence Update\nNORESTART=not-an-id 1\n";
+
+        assert!(!parse_search_output(&only_definitions).may_restart());
+        assert!(parse_search_output(&with_cumulative).may_restart());
+        assert!(parse_search_output(malformed).may_restart(), "an id the parse refused counts as one that may restart");
+        assert!(!parse_search_output("COUNT=0\nRESULT=2\n").may_restart(), "nothing pending is nothing to ask about");
+    }
+
+    /// The feature upgrades the search lists, for `feature_update`: never counted as available, read whether or not
+    /// anything else is waiting, and an id that is not a GUID is dropped like the NORESTART ones.
+    #[test]
+    fn the_offered_feature_upgrades_are_read_apart_from_the_updates() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let only_upgrade = format!("UPGRADE={id} Windows 11, version 26H2\nCOUNT=0\nRESULT=2\n");
+        let status = parse_search_output(&only_upgrade);
+        assert!(!status.available);
+        assert_eq!(status.upgrades, vec![(id.to_string(), "Windows 11, version 26H2".to_string())]);
+
+        let with_update = format!("UPGRADE={id} Windows 11, version 26H2\nUPGRADE=not-a-guid Windows 11\nCOUNT=1\nRESULT=2\nTITLE=2026-11 Security Update (KB5132061)\n");
+        let status = parse_search_output(&with_update);
+        assert!(status.available);
+        assert_eq!(status.upgrades.len(), 1);
+    }
+
+    #[test]
+    fn the_feature_upgrade_script_takes_that_one_upgrade_and_every_other_install_skips_upgrades() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let script = feature_upgrade_script(id);
+        assert!(script.starts_with(&format!("$onlyIds = $null\n$driverIds = $null\n$upgradeId = '{id}'\n")), "{}", &script[..120]);
+        assert!(install_script(None).contains("\n$upgradeId = $null\n"));
+        assert!(driver_install_script(&[id]).contains("\n$upgradeId = $null\n"));
+        // Taken only if it is still an upgrade: an update id from any other category is left out.
+        assert!(script.contains("if ($null -ne $upgradeId -and -not $isUpgrade) { continue }"));
+        assert!(SEARCH_SCRIPT.contains("UPGRADE="));
+    }
+
     #[test]
     fn a_failed_install_reports_each_updates_error_code_and_not_the_script() {
         assert!(INSTALL_SCRIPT.contains("GetUpdateResult") && INSTALL_SCRIPT.contains("HResult"), "or the report names no cause");
         assert!(!INSTALL_SCRIPT.contains("Write-Error"), "it prints the whole script into the report");
     }
 
+    /// The install always asks Windows Update to download each update, never skipping on "already
+    /// downloaded": `Download()` returns at once for one on disk and fetches it again if Windows cleared
+    /// its cache, so a pre-download (see `update_download`) can never leave the install without files.
+    #[test]
+    fn the_install_downloads_each_update_so_a_cleared_cache_is_refetched() {
+        assert!(INSTALL_SCRIPT.contains("$downloader.Download()"));
+        assert!(!INSTALL_SCRIPT.contains("IsDownloaded"), "skipping on IsDownloaded would trust a cache Windows may have cleared");
+    }
+
+    /// A feature upgrade pending beside a security update must not be installed by this run: the
+    /// category test sits before the update joins `$toInstall`, and the id is the one Microsoft gives
+    /// the "Upgrades" category. The PowerShell itself needs a real device (see the PR's test notes).
+    #[test]
+    fn a_feature_upgrade_is_left_out_before_it_can_join_the_install() {
+        let script = install_script(None);
+        assert!(script.contains("$upgradesCategoryId = '3689bdc8-b205-4af4-8d4a-a63924c5e9d5'\n"));
+        let skip = script.find("if ($isUpgrade -and $null -eq $upgradeId)").expect("the upgrade test");
+        assert!(script.contains("$upgradeId = $null\n"), "the ordinary install names no upgrade, so it skips every one");
+        let add = script.find("$toInstall.Add($update)").expect("the add");
+        assert!(skip < add, "an upgrade would be added before it is skipped");
+        assert!(script.contains("-eq $upgradesCategoryId"), "matched on the id, not the localised name");
+    }
+
+    /// A feature upgrade alone must not read as an available update: the search leaves it out by the same category id.
+    #[test]
+    fn the_search_leaves_out_a_feature_upgrade_by_category_id() {
+        let script = search_script();
+        assert!(script.starts_with("$upgradesCategoryId = '3689bdc8-b205-4af4-8d4a-a63924c5e9d5'\n"));
+        let skip = script.find("-eq $upgradesCategoryId").expect("the category test");
+        let count = script.find("COUNT=").expect("the count");
+        assert!(skip < count, "the count would include the upgrade");
+        assert!(script.contains("NORESTART="), "the no-restart list is still written");
+    }
+
+    /// One update failed and another installed and wants a restart: the failure is reported, and the restart is not lost.
+    #[test]
+    fn a_failure_that_also_needs_a_restart_says_so() {
+        let both = anyhow::anyhow!("the Windows Update install exited with exit code: 1: install result code 2, 0x00000000: A\r\ninstall result code 4, 0x80070005: B\r\na reboot is required to finish\r\nfailed 1 of 2 update(s)");
+        let only_failed = anyhow::anyhow!("the Windows Update install exited with exit code: 1: install result code 4, 0x80070005: B\r\nfailed 1 of 1 update(s)");
+        assert!(failure_needs_restart(&both));
+        assert!(!failure_needs_restart(&only_failed));
+    }
+
+    /// One failed download used to `exit 1` before anything installed, which is how a failed 26H2
+    /// download left the November security update uninstalled.
+    #[test]
+    fn a_failed_download_leaves_the_other_updates_to_install() {
+        let script = install_script(None);
+        let download = script.find("$downloader.Download()").expect("the download");
+        let install = script.find("$installer.Install()").expect("the install");
+        assert!(download < install);
+        assert!(!script[download..install].contains("exit 1"), "a failed download must not end the run");
+        assert!(script.contains("$installer.Updates = $ready"), "only what downloaded is installed");
+        assert!(script.contains("catch {"), "a download that throws is reported, not fatal");
+    }
+
+    /// The run fails only at the end, once every update was tried, and each update's result is one
+    /// line with its HRESULT for the report. A host with nothing pending exits 0 and reports nothing.
+    #[test]
+    fn the_run_fails_once_after_every_update_was_tried() {
+        let script = install_script(None);
+        assert_eq!(script.matches("exit 1").count(), 1);
+        assert!(script.ends_with("if ($failed -gt 0) { exit 1 }\nexit 0\n"));
+        assert!(script.contains("-f $phase, $r.ResultCode, $r.HResult"));
+        assert!(script.contains("Write-Output 'nothing to install'\n    exit 0"));
+    }
+
+    /// What a batch of three with one failure prints must still name its cause, since that text is what the server's Failed
+    /// Updates screen shows. The ladder takes it (a damaged-store code), so `repair_for` has nothing to say about it.
+    #[test]
+    fn the_failed_update_in_a_mixed_batch_is_named_with_its_hresult() {
+        let output = "skipped feature upgrade: Windows 11, version 26H2\r\n\
+            install result code 2, 0x00000000: 2026-11 Security Update (KB5132061)\r\n\
+            install result code 4, 0x800F081F: 2026-11 .NET Update (KB5130001)\r\n\
+            install result code 2, 0x00000000: Security Intelligence Update (KB2267602)\r\n\
+            failed 1 of 3 update(s)";
+        assert_eq!(crate::update_repair::store_failure(output).unwrap().hresult, "0x800F081F");
+        assert_eq!(repair_for(output), None);
+        assert!(output.contains("0x800F081F: 2026-11 .NET Update (KB5130001)"));
+    }
+
     /// The two production failures this repair was written for, as the service reports them.
     #[test]
-    fn a_damaged_store_is_repaired_with_dism_and_a_dead_service_by_restarting_it() {
+    fn a_damaged_store_goes_to_the_ladder_and_a_dead_service_is_repaired_by_restarting_it() {
         let failure = |code: &str| {
             format!("the Windows Update install exited with exit code: 1: install result code 4, {code}: 2026-11 Security Update (KB5132061)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4")
         };
 
-        assert_eq!(repair_for(&failure("0x800F081F")), Some(&RESTORE_HEALTH));
         assert_eq!(repair_for(&failure("0x800706BE")), Some(&RESTART_SERVICES));
+        // `install_and_repair` asks the ladder first, so these never reach `repair_for`: every damaged-store code is the
+        // ladder's, and none is also a repair here (the RESTORE_HEALTH arm that once was could not be reached).
         for code in DAMAGED_STORE_CODES {
-            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTORE_HEALTH), "{code}");
+            assert!(crate::update_repair::store_failure(&failure(&code.to_ascii_uppercase())).is_some(), "{code}");
+            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), None, "{code}");
         }
         for code in SERVICE_DIED_CODES {
             assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTART_SERVICES), "{code}");
         }
-        assert_eq!(repair_for(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))), Some(&RESTORE_HEALTH));
+        // A damaged store beside a dead service: the ladder takes it before `repair_for` is asked.
+        assert!(crate::update_repair::store_failure(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))).is_some());
+    }
+
+    /// A fleet PC's failure on 29 Nov 2026, as the service reported it.
+    #[test]
+    fn a_download_that_lost_its_cached_file_clears_the_download_cache() {
+        let failure = "the Windows Update install exited with exit code: 1: download result code 4, 0x80070002: Update for Windows Security platform - KB5007651 (Version 10.0.29680.1000) - Current Channel (Broad)\r\ndownload failed with result code 4";
+
+        assert_eq!(repair_for(failure), Some(&CLEAR_DOWNLOAD_CACHE));
+        for code in DOWNLOAD_CACHE_CODES {
+            assert_eq!(repair_for(&format!("download result code 4, {}: Update", code.to_ascii_uppercase())), Some(&CLEAR_DOWNLOAD_CACHE), "{code}");
+        }
+        assert!(crate::update_repair::store_failure(&format!("{failure}\ninstall result code 4, 0x800F081F: B")).is_some(), "the ladder takes it first");
+        assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800706BE: B")), Some(&RESTART_SERVICES));
     }
 
     #[test]
@@ -716,7 +1311,8 @@ mod tests {
     }
 
     /// Resetting SoftwareDistribution or catroot2, or editing the registry, is what the usual
-    /// "reset Windows Update" scripts do and what this agent never does unattended.
+    /// "reset Windows Update" scripts do and what this agent never does unattended. The one exception,
+    /// [`CLEAR_DOWNLOAD_CACHE`], is held to its own folder below.
     #[test]
     fn a_repair_only_runs_dism_or_restarts_services() {
         for repair in [&RESTORE_HEALTH, &RESTART_SERVICES] {
@@ -726,6 +1322,15 @@ mod tests {
             }
         }
         assert!(RESTORE_HEALTH.script.contains("'/Online', '/Cleanup-Image', '/RestoreHealth'"));
+
+        let clear = CLEAR_DOWNLOAD_CACHE.script.to_ascii_lowercase();
+        for forbidden in ["catroot", "datastore", "rename-item", "hklm", "registry", "reg.exe", "-itemproperty"] {
+            assert!(!clear.contains(forbidden), "the download cache repair mentions {forbidden}");
+        }
+        assert_eq!(clear.matches("softwaredistribution").count(), 1, "one path, and it is the download folder");
+        assert!(clear.contains(r"join-path $env:systemroot 'softwaredistribution\download'"));
+        assert_eq!(clear.matches("remove-item").count(), 1);
+        assert!(clear.contains("get-childitem -literalpath $download") && clear.contains("test-path -literalpath $download"));
         assert!(!RESTORE_HEALTH.script.contains("-NoNewWindow") && !RESTORE_HEALTH.script.contains("-Redirect"), "DISM would hold the output pipe past the deadline");
     }
 
@@ -734,6 +1339,45 @@ mod tests {
     #[test]
     fn a_failed_install_is_filed_under_the_name_the_server_closes_on_success() {
         assert_eq!(OS_FAILURE_APPLICATION_NAME, "Windows");
+    }
+
+    /// Which reason the server is shown: the install's own answer first (the registry keys may not be written
+    /// yet), then Windows Update's key, then servicing's; none at all is `None`, which is what sends `false`.
+    #[test]
+    fn the_restart_state_names_the_first_thing_that_needs_one_and_is_false_only_when_both_keys_read_absent() {
+        let state = |said, servicing, update| restart_state_from(said, servicing, update);
+        let yes = |why: &str| RestartState { required: Some(true), because: Some(why.to_string()) };
+        let no = RestartState { required: Some(false), because: None };
+        let unknown = RestartState { required: None, because: None };
+        let (t, f, u) = (Some(true), Some(false), None);
+
+        assert_eq!(state(false, f, f), no);
+        assert_eq!(state(true, f, f), yes("Windows updates were installed"));
+        assert_eq!(state(true, t, t), yes("Windows updates were installed"));
+        assert_eq!(state(false, f, t), yes("Windows Update is waiting for a restart"));
+        assert_eq!(state(false, t, f), yes("Windows servicing is waiting for a restart"));
+        assert_eq!(state(false, t, t), yes("Windows Update is waiting for a restart"));
+        // A key that cannot be read is not "no restart": nothing is said, so the server keeps what it knew.
+        assert_eq!(state(false, u, u), unknown);
+        assert_eq!(state(false, f, u), unknown);
+        assert_eq!(state(false, u, f), unknown);
+        // A yes stands even when the other key could not be read.
+        assert_eq!(state(false, u, t), yes("Windows Update is waiting for a restart"));
+        assert_eq!(state(true, u, u), yes("Windows updates were installed"));
+    }
+
+    /// The JSON `ReportOperatingSystemPatchedCommand` reads: camelCase. `restartRequired: false` is what clears a
+    /// restart reported earlier, so it is present for a known answer and left out for an unknown one.
+    #[test]
+    fn the_patched_report_carries_the_restart_state_in_the_servers_field_names() {
+        let needed = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: Some(true), restart_because: Some("why") }).unwrap();
+        assert_eq!(needed, serde_json::json!({ "serialNumber": "S1", "restartRequired": true, "restartBecause": "why" }));
+
+        let done = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: Some(false), restart_because: None }).unwrap();
+        assert_eq!(done, serde_json::json!({ "serialNumber": "S1", "restartRequired": false }));
+
+        let unknown = serde_json::to_value(ReportOsPatchResultRequest { serial_number: "S1", restart_required: None, restart_because: None }).unwrap();
+        assert_eq!(unknown, serde_json::json!({ "serialNumber": "S1" }));
     }
 
     #[test]
@@ -764,10 +1408,25 @@ mod tests {
 
     #[test]
     fn parse_search_output_no_updates_available() {
-        let status = parse_search_output("COUNT=0\n");
+        let status = parse_search_output("COUNT=0\nRESULT=2\n");
 
-        assert_eq!(status, OsUpdateStatus::default());
+        assert_eq!(
+            status,
+            OsUpdateStatus {
+                result_code: Some(2),
+                updates_found: Some(0),
+                scan: Some(crate::update_diagnostics::Scan { result_code: 2, updates_found: 0 }),
+                ..OsUpdateStatus::default()
+            }
+        );
         assert!(!status.available);
+    }
+
+    #[test]
+    fn parse_search_output_reports_the_result_code_and_count_with_updates() {
+        let status = parse_search_output("COUNT=2\nRESULT=2\nTITLE=Cumulative Update\n");
+
+        assert_eq!((status.result_code, status.updates_found), (Some(2), Some(2)));
     }
 
     #[test]

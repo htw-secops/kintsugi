@@ -15,7 +15,11 @@ public class DeviceInvestigationConfiguration : IEntityTypeConfiguration<DeviceI
         builder.Property(i => i.LikelyCause).HasMaxLength(DeviceInvestigation.MaxCauseLength);
         builder.Property(i => i.Report).HasMaxLength(DeviceInvestigation.MaxReportLength);
         builder.Property(i => i.AlertError).HasMaxLength(DeviceInvestigation.MaxAlertErrorLength);
+        builder.Property(i => i.EscalatedBecause).HasMaxLength(DeviceInvestigation.MaxEscalatedBecauseLength);
+        builder.Property(i => i.StepOutcome).HasMaxLength(DeviceInvestigation.MaxStepOutcomeLength);
+        builder.Property(i => i.StepDetail).HasMaxLength(DeviceInvestigation.MaxStepDetailLength);
         builder.Ignore(i => i.AlertDue);
+        builder.Ignore(i => i.StepRan);
 
         // The newest of one device (the report page and the cooldown) and the unfinished ones (each pass).
         builder.HasIndex(i => new { i.HostId, i.OpenedUtc });
@@ -37,5 +41,7 @@ public class DeviceInvestigationSettingsConfiguration : IEntityTypeConfiguration
         builder.HasKey(s => s.Id);
         builder.Property(s => s.SlackWebhookUrl).HasMaxLength(2048);
         builder.Property(s => s.ConsoleBaseUrl).HasMaxLength(2048);
+        // No HasDefaultValue(true) here: EF would then leave a false out of the INSERT and the database would store true.
+        // The migration gives the row an administrator already saved InstallDeviceUpdates true instead (AddInvestigationHardwareCheck).
     }
 }

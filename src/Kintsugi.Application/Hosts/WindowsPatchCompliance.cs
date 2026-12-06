@@ -18,7 +18,9 @@ namespace Kintsugi.Application.Hosts;
 /// <para>
 /// A host below the minimum whose last update scan found 0 updates is <see cref="DetectionMismatch"/>: the baseline says an
 /// update is due and Windows says there is nothing to install, so something hides it (a WSUS server, a deferral, a pause, a
-/// broken scan). It sits after the restart check, because a host that installed the update and waits to restart also finds
+/// broken scan). Only a scan made on or after the baseline's release and within <see cref="StaleDays"/> counts: the server
+/// keeps the last good scan, and a 0 from before the update existed (nothing was due then) or from weeks ago says nothing
+/// about it. It sits after the restart check, because a host that installed the update and waits to restart also finds
 /// nothing, and it counts against health exactly when the verdict it replaces would have.
 /// </para>
 /// <para>
@@ -37,7 +39,8 @@ namespace Kintsugi.Application.Hosts;
 /// <para>
 /// <see cref="PatchVerdict.CountsAgainstHealth"/> is what the Hosts list's health colour reads, so this change did not move
 /// any host between colours: the states that were Pending before still are, and a restart-pending host is only held against
-/// once it is past its grace, like a non-compliant one. The 26100 Home/Pro rule is new and does not count (yet).
+/// once it is past its grace, like a non-compliant one. The 26100 Home/Pro rule counts, as the older-build rule does: a
+/// host that is no longer serviced is behind, and an amber host that turned green on a date would hide it.
 /// </para>
 /// </remarks>
 public static class WindowsPatchCompliance
@@ -53,9 +56,9 @@ public static class WindowsPatchCompliance
 
     public const int StaleDays = 7;
 
-    /// <summary>How long after Microsoft's release a baseline still counts as the latest. A month, plus a few days'
-    /// slack for the next Patch Tuesday to be entered.</summary>
-    public const int BaselineCurrentDays = 35;
+    /// <summary>How long after Microsoft's release a baseline still counts as the latest. Patch Tuesdays are 28 to 35 days
+    /// apart, plus a week for the next one to be entered by a migration.</summary>
+    public const int BaselineCurrentDays = 42;
 
     /// <summary>When Windows 11 24H2 (build 26100) stopped being serviced for the Home and Pro editions, which get 24
     /// months. Enterprise and Education are serviced for 36 and stay supported.</summary>
@@ -63,6 +66,8 @@ public static class WindowsPatchCompliance
 
     /// <param name="updatesFound">How many updates the agent's last search found (<c>Host.WuScanUpdatesFound</c>); null when it
     /// has not reported one. Zero on a host below the baseline is <see cref="DetectionMismatch"/>.</param>
+    /// <param name="scanAtUtc">When that scan ran (<c>Host.WuScanAtUtc</c>). A scan older than the baseline's release, or than
+    /// <see cref="StaleDays"/>, or of unknown time, is not used for <see cref="DetectionMismatch"/>.</param>
     /// <param name="restartRequired">Whether the host says it is waiting for a restart (<c>Host.RestartRequiredSinceUtc</c>).</param>
     public static PatchVerdict? Of(
         string? operatingSystem,
@@ -71,7 +76,8 @@ public static class WindowsPatchCompliance
         IReadOnlyList<WindowsPatchBaseline> baselines,
         DateTimeOffset now,
         bool restartRequired = false,
-        int? updatesFound = null)
+        int? updatesFound = null,
+        DateTimeOffset? scanAtUtc = null)
     {
         if (PlatformBucket.From(operatingSystem) != PlatformBucket.Windows)
         {
@@ -92,14 +98,13 @@ public static class WindowsPatchCompliance
         var reached = $"{build}.{ubr}";
         if (build == "26100" && now >= Windows11_24H2HomeProEndUtc && IsHomeOrPro(operatingSystem!))
         {
-            return new PatchVerdict(UnsupportedOs, $"Windows 11 24H2 Home and Pro is no longer serviced ({reached})");
+            return new PatchVerdict(UnsupportedOs, $"Windows 11 24H2 Home and Pro is no longer serviced ({reached})", CountsAgainstHealth: true);
         }
 
         var baseline = baselines.FirstOrDefault(b => b.Build == build);
         if (baseline is null)
         {
-            var oldest = baselines.Select(b => int.TryParse(b.Build, out var n) ? n : int.MaxValue).DefaultIfEmpty(0).Min();
-            return int.TryParse(build, out var number) && number < oldest && !operatingSystem!.Contains("Server", StringComparison.OrdinalIgnoreCase)
+            return IsNoLongerServiced(operatingSystem, operatingSystemVersionId, baselines)
                 ? new PatchVerdict(UnsupportedOs, $"Windows {reached} is a build that is no longer serviced", CountsAgainstHealth: true)
                 : new PatchVerdict(Unknown, $"No patch baseline for Windows build {build}");
         }
@@ -119,7 +124,7 @@ public static class WindowsPatchCompliance
         }
 
         // After the restart check: a host that installed the update and waits to restart also finds nothing to install.
-        if (updatesFound == 0)
+        if (updatesFound == 0 && scanAtUtc is { } scanAt && scanAt >= baseline.EffectiveFromUtc && now - scanAt < TimeSpan.FromDays(StaleDays))
         {
             return new PatchVerdict(DetectionMismatch, $"{behind}, but the last update scan found 0 updates", CountsAgainstHealth: pastGrace);
         }
@@ -127,6 +132,25 @@ public static class WindowsPatchCompliance
         return pastGrace
             ? new PatchVerdict(NonCompliant, behind, CountsAgainstHealth: true)
             : new PatchVerdict(Due, behind);
+    }
+
+    /// <summary>
+    /// Whether this is a Windows <em>client</em> build older than every baseline row — one Microsoft no longer services,
+    /// and no update will bring up to date. Windows Server is exempt: its builds are older and still serviced. Judged
+    /// without the stale check, since an old build stays old however long ago it last checked in. The asset register's
+    /// <c>old_build</c> (<c>IntegrationHostHealth</c>) reads this.
+    /// </summary>
+    public static bool IsNoLongerServiced(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines)
+    {
+        if (PlatformBucket.From(operatingSystem) != PlatformBucket.Windows
+            || !TryParse(operatingSystemVersionId, out var build, out _)
+            || baselines.Any(b => b.Build == build))
+        {
+            return false;
+        }
+
+        var oldest = baselines.Select(b => int.TryParse(b.Build, out var n) ? n : int.MaxValue).DefaultIfEmpty(0).Min();
+        return int.TryParse(build, out var number) && number < oldest && !operatingSystem!.Contains("Server", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Home or Pro as a word of the OS name ("Windows 11 Pro 24H2 (26100)"), so Enterprise and Education, which

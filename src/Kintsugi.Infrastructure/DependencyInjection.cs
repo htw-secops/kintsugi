@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.ScriptApproval;
 using Kintsugi.Infrastructure.AgentPackages;
@@ -13,9 +14,14 @@ using Kintsugi.Infrastructure.Security;
 using Kintsugi.Infrastructure.Storage;
 using Kintsugi.Infrastructure.Ai.Engine;
 using Kintsugi.Infrastructure.GitHubApp;
+using Kintsugi.Infrastructure.AssetRegister;
 using Kintsugi.Infrastructure.OutlookSignatures;
 using Kintsugi.Infrastructure.Vanta;
 using Kintsugi.Infrastructure.Vulnerabilities;
+using Kintsugi.Infrastructure.VulnerabilitySources;
+using Kintsugi.Infrastructure.FalconTagging;
+using Kintsugi.Infrastructure.SecurityAgentInstall;
+using Kintsugi.Application.SecurityAgentInstall;
 
 namespace Kintsugi.Infrastructure;
 
@@ -38,6 +44,30 @@ public static class DependencyInjection
         services.AddScoped<IForcedPatchRunRepository, ForcedPatchRunRepository>();
         services.AddScoped<IBaselineRepository, BaselineRepository>();
         services.AddScoped<IHostEventRepository, HostEventRepository>();
+        services.AddScoped<IHostUpdateDownloadRepository, HostUpdateDownloadRepository>();
+        services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();
+        services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
+        // Known-exploited findings from vulnerability sources (CrowdStrike Falcon first). A second source is one more
+        // AddScoped<IVulnerabilitySource, ...> line; the sync and the queue read the interface only.
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddScoped<IKevFindingRepository, KevFindingRepository>();
+        services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
+        services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        services.AddScoped<IVulnerabilitySource>(sp => sp.GetRequiredService<FalconVulnerabilitySource>());
+        // Installing a missing security agent. Another tool is one more AddScoped<ISecurityAgentInstallProvider, ...> line.
+        services.AddScoped<ISecurityAgentInstallRepository, SecurityAgentInstallRepository>();
+        services.AddScoped<SecurityAgentInstallPlanner>();
+        services.AddHttpClient<FalconSecurityAgentInstallProvider>(client => client.Timeout = TimeSpan.FromMinutes(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        services.AddScoped<ISecurityAgentInstallProvider>(sp => sp.GetRequiredService<FalconSecurityAgentInstallProvider>());
+        // Tagging a host in Falcon while it is behind on patches (off until an administrator turns it on).
+        services.AddScoped<IFalconTagRepository, FalconTagRepository>();
+        services.AddHttpClient<IFalconHostTagger, FalconHostTagger>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
         services.AddScoped<ILogCollectionRepository, LogCollectionRepository>();
         services.AddScoped<IDeviceInvestigationRepository, DeviceInvestigationRepository>();
         services.AddScoped<IKpiSnapshotRepository, KpiSnapshotRepository>();
@@ -48,6 +78,8 @@ public static class DependencyInjection
         services.AddScoped<IAiAgentSettingsRepository, AiAgentSettingsRepository>();
         services.AddScoped<IUpgradePathRepository, UpgradePathRepository>();
         services.AddScoped<IPatchingPolicySettingsRepository, PatchingPolicySettingsRepository>();
+        services.AddScoped<IRestartPolicyRepository, RestartPolicyRepository>();
+        services.AddScoped<IRestartReportRepository, RestartReportRepository>();
         services.AddScoped<IAgentPackageRepository, AgentPackageRepository>();
         services.AddScoped<IApprovedScriptRepository, ApprovedScriptRepository>();
         services.AddScoped<IManagedApplicationRepository, ManagedApplicationRepository>();
@@ -85,6 +117,24 @@ public static class DependencyInjection
         services.AddHttpClient<IOutlookSignatureSourceClient, OutlookSignatureSourceClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
+        // The asset register (IP-1011): settings, the per-serial records, and the hourly pull's client, held to the
+        // same rules as the signature source's (no redirects, redacted headers) — see IdTokenJsonFetch.
+        services.AddScoped<IAssetRegisterSettingsRepository, AssetRegisterSettingsRepository>();
+        services.AddScoped<IAssetRecordRepository, AssetRecordRepository>();
+        services.AddHttpClient<IAssetRegisterClient, AssetRegisterClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        // Warranty lookups from the manufacturers (see WarrantySettings). Header values are redacted from the
+        // client logs because the token requests carry the client secret.
+        services.AddScoped<IWarrantySettingsRepository, WarrantySettingsRepository>();
+        services.AddHttpClient<IHpWarrantyClient, Kintsugi.Infrastructure.Warranties.HpWarrantyClient>().RedactLoggedHeaders(_ => true);
+        services.AddHttpClient<ISurfaceWarrantyClient, Kintsugi.Infrastructure.Warranties.SurfaceWarrantyClient>(
+                client => client.Timeout = TimeSpan.FromMinutes(2))
+            .RedactLoggedHeaders(_ => true);
+        services.AddHttpClient<ISnipeItWarrantyClient, Kintsugi.Infrastructure.Warranties.SnipeItWarrantyClient>(
+                client => client.Timeout = TimeSpan.FromMinutes(2))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
         services.AddScoped<IVulnerabilitySettingsProvider, VulnerabilitySettingsProvider>();
         services.AddScoped<IVulnerabilityRepository, VulnerabilityRepository>();
         services.AddScoped<IInstalledPackageRepository, InstalledPackageRepository>();
@@ -97,6 +147,12 @@ public static class DependencyInjection
         // so the client's own timeout is sized for that download; the release lookup has its own 30 seconds.
         services.AddHttpClient<IAppInstallerMirror, Kintsugi.Infrastructure.AppInstaller.AppInstallerMirror>(
             client => client.Timeout = TimeSpan.FromMinutes(30));
+        // Kintsugi's copies of the Windows 11 ISO for in-place repair installs. No timeout on the client (the mirror's
+        // DownloadDeadline bounds a 7 GB download instead) and no automatic redirects: the mirror follows them itself,
+        // only to Microsoft's ISO hosts (WindowsRepairMediaRules.AllowedHosts).
+        services.AddHttpClient<IWindowsRepairMedia, Kintsugi.Infrastructure.WindowsRepairMedia.WindowsRepairMediaMirror>(
+                client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         // Where the winget script can still fetch an MSI winget no longer lists (see RetiredWingetInstallerLookup).
         // Every call it makes has its own 30 seconds; this only bounds a lookup's worst case.
         services.AddHttpClient<IRetiredWingetInstallerLookup, Kintsugi.Infrastructure.AppInstaller.RetiredWingetInstallerLookup>(
@@ -139,6 +195,14 @@ public static class DependencyInjection
         // No redirects: a webhook that redirects is not one, and following it would send the message somewhere else.
         services.AddHttpClient<IChatWebhookClient, Kintsugi.Infrastructure.Notifications.ChatWebhookClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        // The makers' BIOS catalogs, read by the device report. The cache is a singleton so a day's answers survive the
+        // typed client, which is transient.
+        services.AddSingleton<Kintsugi.Infrastructure.Firmware.FirmwareCatalogCache>();
+        services.AddHttpClient<IFirmwareCatalog, Kintsugi.Infrastructure.Firmware.FirmwareCatalogClient>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(60);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Kintsugi");
+        });
         // The Vanta sync. Its access token is held by a *singleton* alongside the typed client
         // rather than inside it, because Vanta permits one active token per application and revokes
         // the previous one whenever a new one is issued — two components each holding their own

@@ -23,7 +23,8 @@ use crate::branding::Branding;
 use crate::chat_window::ChatWindow;
 use crate::self_service::Offer;
 use crate::tray_popup::{self, InstallState, Panel};
-use crate::{dialogs, logging, progress_window, session_banner};
+use crate::restart_policy::Snooze;
+use crate::{dialogs, logging, popup, progress_window, restart_prompt, session_banner};
 
 const EXAMPLE_APPS: [&str; 3] = ["Google Chrome", "Zoom Workplace", "7-Zip"];
 const EXAMPLE_REQUESTER: &str = "someone@example.com";
@@ -66,6 +67,15 @@ pub fn run(args: &[String]) -> Result<()> {
 
     logging::info("preview: the final notice, once every postpone is used");
     dialogs::final_notice(5, &apps, DIALOG_TIMEOUT_SECONDS)?;
+
+    logging::info("preview: the restart reminder, the final warning and the countdown");
+    let snoozes = [Snooze::OneHour, Snooze::FourHours, Snooze::Tonight];
+    popup::run_modal(restart_prompt::notify_card(&snoozes, None, false), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    logging::info("preview: the same reminder for a developer or IT host, which is told the exact time");
+    popup::run_modal(restart_prompt::notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    popup::run_modal(restart_prompt::notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    popup::run_modal(restart_prompt::final_warning_card(30, true, 24), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    popup::run_modal(restart_prompt::countdown_card(5), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
 
     logging::info("preview: the progress window");
     let steps = [

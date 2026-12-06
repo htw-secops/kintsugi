@@ -17,4 +17,7 @@ public interface IAgentPackageStorage
     /// <summary>Opens a previously saved file for reading — the caller is responsible for
     /// disposing the returned stream.</summary>
     Stream OpenRead(string platform, string fileName);
+
+    /// <summary>Removes a saved file; no error when it is not there.</summary>
+    void Delete(string platform, string fileName);
 }

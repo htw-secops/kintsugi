@@ -3,12 +3,15 @@ import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/network/api_exception.dart';
+import '../../core/platform/page_navigator.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/buttons.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/host.dart';
+import '../../domain/entities/kev_findings.dart';
+import '../../domain/entities/security_agent_install.dart';
 import '../../domain/usecases/host_usecases.dart';
 import 'host_os_update.dart';
 import 'hosts_format.dart';
@@ -223,6 +226,7 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
               children: [
                 _Fact(label: 'Hostname', value: host.hostname, copy: true, copyKey: const Key('details-copy-hostname')),
                 _Fact(label: 'Serial', value: host.serialNumber, copy: true, copyKey: const Key('details-copy-serial')),
+                if (hostWarrantyText(host) case final warranty?) _Fact(label: 'Warranty', value: warranty),
                 _Fact(label: 'Department', value: host.department),
                 _Fact(label: 'Location', value: host.location),
                 _Fact(
@@ -248,6 +252,8 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 // What the table has no column for any more. The OS update state is the old column's
                 // own chip, latest-version text and restart tag.
                 _Fact(label: 'OS update', child: HostOsUpdate(host: host)),
+                // Only when the agent said, as with the tray app: null is an agent too old to report it.
+                if (host.diskEncryption != null) _Fact(label: 'Disk encryption', child: _DiskEncryption(host.diskEncryption!)),
                 _Fact(label: 'IP address', value: host.ipAddress, mono: true),
                 _Fact(label: 'Agent version', value: host.agentVersion),
                 // Only when the agent said: an unknown here is a Mac, a Linux host or an older Windows agent,
@@ -265,6 +271,14 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 _Fact(label: 'CVEs up to date', value: '${host.patchedCveCount}'),
               ],
             ),
+            if (host.asset != null) ...[
+              const SizedBox(height: 12),
+              _AssetSection(
+                asset: host.asset!,
+                // The holder is the host's assigned person: shown short, or as revealed below, never fetched here.
+                holder: _cleared ? null : (revealed?.name ?? host.assignedShortName),
+              ),
+            ],
             const SizedBox(height: 12),
             _Section(
               title: 'Maintenance mode',
@@ -300,6 +314,9 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
               ],
             ),
             const SizedBox(height: 12),
+            _KevSection(hostId: host.id),
+            const SizedBox(height: 12),
+            _SecurityInstallSection(hostId: host.id),
             _Section(
               title: 'Assigned person',
               badge: const StatusChip('Admins only', statusKey: 'update-available'),
@@ -436,6 +453,131 @@ class _ActionsMenu extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The system volume's encryption. Off is red and Suspended amber, the panel's problem and warning colours,
+/// because either means a lost device's disk can be read; a value a newer agent sends is shown as it came.
+class _DiskEncryption extends StatelessWidget {
+  const _DiskEncryption(this.state);
+
+  final String state;
+
+  @override
+  Widget build(BuildContext context) {
+    final (chip, hint) = switch (state) {
+      'on' => (const StatusChip('On', statusKey: 'up-to-date'), null),
+      'off' => (const StatusChip('Off', statusKey: 'patch-failed'), 'The system volume is not encrypted.'),
+      'suspended' => (const StatusChip('Suspended', statusKey: 'update-available'), 'Encrypted, but protection is suspended.'),
+      'unknown' => (const StatusChip('Unknown', statusKey: 'unknown'), 'The agent could not tell.'),
+      final other => (StatusChip(other, statusKey: 'unknown'), null),
+    };
+    return Row(
+      key: const Key('details-disk-encryption'),
+      children: [
+        chip,
+        if (hint != null) ...[const SizedBox(width: 8), Flexible(child: HintText(hint))],
+      ],
+    );
+  }
+}
+
+/// What the asset register says about this host. Its checks come first and are drawn **exactly as the
+/// register sent them**: the client never works one out, so a rule lives in one place, the register.
+/// Links open in a new tab through [PageNavigator], like every other link out of this app.
+class _AssetSection extends StatelessWidget {
+  const _AssetSection({required this.asset, required this.holder});
+
+  final HostAsset asset;
+
+  /// The host's assigned person as the panel already shows it (short name, or revealed under Assigned
+  /// person). The register writes its holder there, so there is no second personal-data path here.
+  final String? holder;
+
+  static final _day = DateFormat('d MMM yyyy');
+
+  static String? _date(DateTime? day) => day == null ? null : _day.format(day);
+
+  static void _open(String url) => locator<PageNavigator>().openInNewTab(url);
+
+  /// "Claim · Waiting for approval · since 28 Nov 2026": status only, nothing here acts on it.
+  static String _workflowLine(AssetWorkflow flow) => [
+        flow.kind[0].toUpperCase() + flow.kind.substring(1),
+        flow.state,
+        if (flow.since != null) 'since ${_date(flow.since)}',
+      ].nonNulls.join(' · ');
+
+  @override
+  Widget build(BuildContext context) {
+    final status = [asset.status, if (asset.statusSince != null) 'since ${_date(asset.statusSince)}'].nonNulls.join(' · ');
+    final received = asset.receivedAtUtc;
+
+    return _Section(
+      title: 'Asset',
+      children: [
+        for (final check in asset.checks)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                Tooltip(
+                  message: check.label,
+                  child: StatusChip(check.tag, key: Key('asset-check-${check.key}'), statusKey: 'update-available'),
+                ),
+                const SizedBox(width: 8),
+                Flexible(child: HintText(check.label)),
+              ],
+            ),
+          ),
+        _Fact(label: 'Asset tag', value: asset.assetTag, copy: true, copyKey: const Key('details-copy-asset-tag')),
+        _Fact(label: 'Status', value: status.isEmpty ? null : status),
+        _Fact(label: 'Holder', value: holder),
+        _Fact(label: 'Site', value: asset.site),
+        _Fact(label: 'Office', value: asset.office),
+        _Fact(label: 'Office leader', value: asset.officeLeaderShortName),
+        _Fact(label: 'Device type', value: asset.deviceType),
+        _Fact(label: 'Refresh due', value: _date(asset.refreshDue)),
+        _Fact(label: 'Warranty end', value: _date(asset.warrantyEnd)),
+        if (asset.workflows.isNotEmpty)
+          _Fact(
+            label: 'Open requests',
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final flow in asset.workflows)
+                    flow.url == null
+                        ? Text(_workflowLine(flow))
+                        : LinkText(label: _workflowLine(flow), onTap: () => _open(flow.url!)),
+                ],
+              ),
+            ),
+          ),
+        if (asset.assetUrl != null || asset.registerUrl != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 6,
+              children: [
+                if (asset.assetUrl != null)
+                  LinkText(key: const Key('asset-record-link'), label: 'Asset record', onTap: () => _open(asset.assetUrl!)),
+                if (asset.registerUrl != null)
+                  LinkText(key: const Key('asset-register-link'), label: 'Asset register', onTap: () => _open(asset.registerUrl!)),
+              ],
+            ),
+          ),
+        if (received != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: HintText(
+              'Kintsugi last received this from the asset register at '
+              '${DateFormat('d MMM yyyy, HH:mm').format(received.toLocal())}.',
+            ),
+          ),
+      ],
     );
   }
 }
@@ -604,6 +746,211 @@ class _MaintenanceDialogState extends State<_MaintenanceDialog> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// The device's open known-exploited vulnerabilities as CrowdStrike reports them, the KB that fixes each, and whether
+/// Kintsugi and CrowdStrike disagree (FALCON_MISMATCH). A read-only look: it loads when the panel opens and changes
+/// nothing. Shows nothing when the app has no such source wired in, and says so quietly when the load fails.
+class _KevSection extends StatefulWidget {
+  const _KevSection({required this.hostId});
+
+  final String hostId;
+
+  @override
+  State<_KevSection> createState() => _KevSectionState();
+}
+
+class _KevSectionState extends State<_KevSection> {
+  Future<HostKevFindings>? _load;
+
+  @override
+  void initState() {
+    super.initState();
+    if (locator.isRegistered<GetHostKevFindings>()) {
+      _load = locator<GetHostKevFindings>()(widget.hostId);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final load = _load;
+    if (load == null) return const SizedBox.shrink();
+    final palette = Theme.of(context).extension<KintsugiPalette>()!;
+    return FutureBuilder<HostKevFindings>(
+      future: load,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const _Section(
+            title: 'Known-exploited vulnerabilities',
+            children: [HintText('Could not load the CrowdStrike findings for this device.')],
+          );
+        }
+        final data = snapshot.data;
+        if (data == null) {
+          return const _Section(title: 'Known-exploited vulnerabilities', children: [HintText('Loading…')]);
+        }
+        return _Section(
+          title: 'Known-exploited vulnerabilities',
+          badge: data.falconMismatch
+              ? const StatusChip('FALCON_MISMATCH', statusKey: 'patch-failed')
+              : (data.open.isEmpty ? null : StatusChip('${data.open.length} open', statusKey: 'update-available')),
+          children: [
+            if (data.open.isEmpty)
+              HintText(data.falconSynced
+                  ? 'CrowdStrike reports no open known-exploited vulnerabilities for this device.'
+                  : 'Nothing is known yet: CrowdStrike is not set up, or its last sync did not work (Settings > Vulnerabilities).'),
+            for (final finding in data.open)
+              _Fact(
+                label: finding.cve,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _kevHeadline(finding),
+                      style: TextStyle(color: finding.mismatch ? palette.red : null),
+                    ),
+                    if (finding.kb == null && finding.product != null) HintText(_kevHandling(finding)),
+                    if (finding.mismatch)
+                      HintText(
+                        'Kintsugi says this device is COMPLIANT, but CrowdStrike still has this open more than '
+                        '${data.graceHours} hours later. Either an update was missed or CrowdStrike has a stale record.',
+                      ),
+                    // The raw wording stays even when a version was read from it: the read can be wrong, and the reader should see what it came from.
+                    if (finding.kb == null && finding.remediation != null) HintText(finding.remediation!),
+                  ],
+                ),
+              ),
+            if (data.staleDuplicates.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: HintText(
+                  '${data.staleDuplicates.length} more on an old CrowdStrike record of this device (it was reinstalled). '
+                  'Not counted against it.',
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// One line for a finding: the fixing KB for an operating system finding, otherwise the product, the version found and
+/// the version that fixes it.
+String _kevHeadline(KevFinding finding) {
+  if (finding.kb != null) return 'Fixed by ${finding.kb}';
+  final product = finding.product;
+  if (product == null) return 'No Windows update named';
+  final found = finding.installedVersion == null ? '' : ' ${finding.installedVersion}';
+  final fix = finding.fixedVersion == null ? 'no fixed version named' : 'fixed in ${finding.fixedVersion}';
+  return '$product$found, $fix';
+}
+
+/// What Kintsugi does about it, so nobody wonders whether an application finding is being worked on.
+String _kevHandling(KevFinding finding) => switch (finding.handling) {
+      'browser' => 'Kintsugi updates this browser with its own updater and asks the person to relaunch it '
+          '(tabs are restored).',
+      _ => 'Reported only: Kintsugi takes no action on this application.',
+    };
+
+const _installHeadlines = {
+  'queued': 'Waiting to install',
+  'prechecks_failed': 'Not installed: this device did not pass the checks',
+  'installing': 'Installing',
+  'installed': 'Installed, waiting for CrowdStrike to confirm',
+  'verified': 'Installed and confirmed',
+  'failed': 'Install failed',
+};
+
+const _installReasons = {
+  'unsupported_os': 'This operating system is not supported.',
+  'unsupported_architecture': 'This processor type is not supported.',
+  'unsupported_distro': 'This Linux version is not supported.',
+  'unsupported_kernel': 'This Linux kernel is not supported.',
+  'low_disk': 'Not enough free disk space.',
+  'conflicting_agent': 'Another security agent is already installed.',
+  'mdm_profile_missing': 'The required management profile is missing.',
+  'hash_mismatch': 'The downloaded installer did not match its checksum.',
+  'signature_invalid': 'The installer was not signed by CrowdStrike.',
+  'download_failed': 'The installer could not be downloaded.',
+  'install_failed': 'The installer failed.',
+  'installer_timeout': 'The installer took too long.',
+  'verification_timeout': 'CrowdStrike did not confirm the install in time.',
+  'sensor_stopped': 'The CrowdStrike sensor is stopped.',
+  'sensor_degraded': 'The CrowdStrike sensor is running but not healthy.',
+  'sensor_unknown': 'The CrowdStrike sensor state is unknown.',
+};
+
+/// The device's security agent install attempts, newest first. A read-only look that loads when the panel opens.
+/// Shows nothing when there are none, when the load fails, or when the app has no such source wired in.
+class _SecurityInstallSection extends StatefulWidget {
+  const _SecurityInstallSection({required this.hostId});
+
+  final String hostId;
+
+  @override
+  State<_SecurityInstallSection> createState() => _SecurityInstallSectionState();
+}
+
+class _SecurityInstallSectionState extends State<_SecurityInstallSection> {
+  Future<List<SecurityAgentInstall>>? _load;
+
+  @override
+  void initState() {
+    super.initState();
+    if (locator.isRegistered<GetHostSecurityAgentInstalls>()) {
+      _load = locator<GetHostSecurityAgentInstalls>()(widget.hostId);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final load = _load;
+    if (load == null) return const SizedBox.shrink();
+    final palette = Theme.of(context).extension<KintsugiPalette>()!;
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+    return FutureBuilder<List<SecurityAgentInstall>>(
+      future: load,
+      builder: (context, snapshot) {
+        final data = snapshot.data;
+        if (data == null || data.isEmpty) return const SizedBox.shrink();
+        final rows = [...data]..sort((a, b) => (b.createdAtUtc ?? epoch).compareTo(a.createdAtUtc ?? epoch));
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _Section(
+            title: 'Security agent install',
+            children: [
+              for (final job in rows)
+                _Fact(
+                  label: '${job.provider} ${job.version}',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _installHeadlines[job.status] ?? job.status,
+                        style: TextStyle(
+                          color: job.status == 'failed' || job.status == 'prechecks_failed' ? palette.red : null,
+                        ),
+                      ),
+                      if (job.reason != null) HintText(_installReasons[job.reason] ?? job.reason!),
+                      HintText('Attempts: ${job.attempts}'),
+                      if (job.flaggedForIt) const StatusChip('Needs IT attention', statusKey: 'patch-failed'),
+                      if (job.error != null)
+                        Text(
+                          job.error!,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

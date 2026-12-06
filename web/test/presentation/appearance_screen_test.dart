@@ -196,7 +196,7 @@ void main() {
   });
 
   testWidgets('a company logo and name preview, and save through the patching policy', (tester) async {
-    final policy = FakePolicyRepository();
+    final policy = FakePolicyRepository(windowsTargetRelease: '26H2');
     cubit = fakeAppearanceCubit(repository: repository, policy: policy);
     await pumpScreen(tester);
     final png = (await tester.runAsync(() => pngOf(const Color(0xFF001428), const Color(0xFF00AEEF))))!;
@@ -217,8 +217,10 @@ void main() {
 
     expect(policy.saves.single.organisationName, 'Example Corp');
     expect(policy.saves.single.organisationLogoPng, png);
-    // The policy itself goes back unchanged.
+    // The policy itself goes back unchanged, the Windows target release included: a missing one would turn feature
+    // upgrades off for the fleet.
     expect(policy.saves.single.intervalValue, 7);
+    expect(policy.saves.single.windowsTargetRelease, '26H2');
     expect(cubit.state.organisation, Organisation(name: 'Example Corp', logoPng: png));
   });
 

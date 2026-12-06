@@ -39,6 +39,19 @@ function calls and cannot tell a check runs before the install. Two limits to kn
 for the Script path only), and a repair that goes wrong keeps the original valid script with the finding in its
 notes rather than discarding it. `ScriptDownloadCheckReviewTests` holds the scripts that once slipped through.
 
+**A script that stops mid-statement cannot be signed, saved, adopted or blessed.** `ScriptSyntaxCheck` runs at
+each of those and on every AI draft (in `ValidateScriptAsync`, so the repair pass is told). For PowerShell it is an
+in-process scan for unclosed braces, brackets, parentheses, strings, here-strings and comments and a last statement
+ending on `|`, `,`, `=`, `&` or a backtick; for bash it is `bash -n`, failing closed when bash is missing. Five
+AI-drafted Windows scripts were signed on 2026-12-01 ending at `if ($null -eq $prop) {`, `Write-O` and the like
+(kintsugi-approvals #41, #47, #49, #51, #52). The drafts dated from 18 and 25 Nov, before the engine refused a reply
+stopped at its output limit and before PSScriptAnalyzer's run asked for `ParseError` (both 25 Nov), so they were
+stored as "passed validation", and signing checked only that the bytes were the ones shown. The analyzers still
+fail open when they cannot run; this check is the one that does not. Every adapter now reports its protocol's
+length stop as `HitOutputLimit` (Anthropic `max_tokens`, OpenAI `length` and `incomplete`/`max_output_tokens`,
+Gemini `MAX_TOKENS`, Ollama `length`), and the Claude Agent SDK's `stop_reason` and Goose's ACP `stopReason` are
+read the same way. `ScriptSyntaxCheckTests` runs the check over every server-written script and everything under
+`approved-scripts/`, because a false positive here blocks signing.
 
 Every anonymous route is now closed. `AiSettingsController`, `DeploymentsController` and
 `PatchesController` carry the attribute **on the class**, because nothing on them is an agent route
@@ -92,7 +105,14 @@ is reached from the import as well as the publish.
 **Removing a host is two-phase, and the soft-deleted row still owns its name.** The Hosts screen's
 delete is a *request*: `RequestHostRemoval` sets `DeletedAtUtc` (so the host vanishes from the list
 at once) and `RemovalRequested` (so the next check-in response tells the agent to uninstall itself).
-The row is hard-deleted only when the agent confirms via `POST /api/host-removed`. An agent that
+The row is hard-deleted only when the agent confirms via `POST /api/host-removed`.
+
+**The flag the agent acts on is `CreateHostResult.RemovalRequested`, at the top level of the check-in answer**, because
+that is where every agent's `RegisterHostResponse` reads it (`#[serde(default)]`, so a missing field reads false). For
+its first three months the server sent it only inside `host`, so no removal ever reached an agent: removed hosts went
+on checking in, patched and hidden, matched to their soft-deleted rows by serial. The `ClearUndeliveredRemovalRequests`
+migration cleared the requests that piled up meanwhile, rather than have the fix uninstall all of those machines at
+once; their rows stay soft-deleted. `CheckInAnswerShapeTests` pins where the flag lands. An agent that
 cannot authenticate never confirms — and cannot even *learn* it should uninstall, since both routes
 are inside nginx's client-certificate regex — so the row lingers forever, invisible but still
 holding `Hostname` and `SerialNumber` in unique indexes.
@@ -953,7 +973,9 @@ manager: `UpgradePathRepository`'s lookup falls back to it for *any* host, so a 
 application whose name matched a Homebrew formula would have been handed a signed `#!/bin/bash`
 script — and, the signature being genuine, its agent would have run it. The fallback is now to the
 bucket of whichever manager owns that installation, resolved from the installed application's
-parent. `SplitPackageManagerPlatformBucket` migrates the pre-existing `generic` rows in place rather
+parent. That manager's bucket is tried **first**: an installation a manager owns is passed the manager's package
+id as `--appId`, which an OS-bucket AI script reads as a registry key (winget Acrobat and VC++ 2005 failed
+this way on hundreds of hosts). `SplitPackageManagerPlatformBucket` migrates the pre-existing `generic` rows in place rather
 than deleting them, specifically to preserve their `ScriptSignature` (a human's review).
 
 Adding a package manager means one entry in `PackageManagerCatalog` plus a `*UpgradeScript` builder.
@@ -1101,6 +1123,29 @@ would leave a bucket running two revisions with nothing to say which was reviewe
 longer matches anything is a stale page and answers NotFound rather than acting on whatever
 replaced it.
 
+
+## Windows repair media: Microsoft's ISO, mirrored
+
+`WindowsRepairMediaMirror` keeps a copy of the Windows 11 ISO per language under `<AgentPackages:Directory>/windows-media/`,
+for the Windows agent's in-place repair install (see `clients/windows-agent/CLAUDE.md`). It is file-based like
+`AppInstallerMirror`, so there is no table: `media.json` lists what is on offer, and `job.json` holds the one download
+queued, running or last failed.
+
+- **The administrator's request is the approval, and it is signed then.** An administrator pastes Microsoft's 24-hour
+  ISO link and the SHA-256 Microsoft lists for it on the Clients screen (`POST /api/admin/windows-media`). The server
+  signs `WindowsRepairMediaRules.CanonicalText` (hash, build, language) at once, with the script-signing key. A
+  background service downloads the ISO, and it is offered only if it hashes to that value. The agent rebuilds the text
+  byte for byte (`repair_install::canonical_text`), and both sides' tests pin one vector.
+- **Only Microsoft's ISO hosts are fetched.** The link comes from an administrator, but a server that fetched any
+  address could be pointed at its own metadata service. So `WindowsRepairMediaRules.AllowedHosts` applies over https,
+  the typed client follows no redirects itself, and the mirror follows at most three, each to an allowed host.
+- **One medium per language.** A new one replaces the old only after it has downloaded and checked out. An ISO is about
+  7 GB, which is why the GKE data volume had to grow past 10Gi. A volume too small fails the job with the numbers.
+- **The agent route is a third kind.** It is not in nginx's agent regex, because there is no serial number to compare a
+  CN against, and it is not anonymous like App Installer's copy, because 7 GB to anyone is an egress bill. Its own
+  `location ^~ /api/agent-packages/windows-media` requires a fleet certificate and streams without spooling. The
+  controller checks nginx's verdict again (`RequireAgentIdentityAttribute.NginxVerifiedACertificate`) and serves the
+  ISO with range requests, so a broken download resumes.
 
 ## Forcing a patch run out of cycle
 
@@ -1262,7 +1307,9 @@ the agent will never run again closes as `NoLongerApplicable`: the application i
 have listed it (for a package manager, only when that manager's row has packages under it, so one failed `winget list`
 cannot close every winget failure; and only once the failure is more than 7 days old, `AbsenceGracePeriod`, because an
 upgrade that removed the old version and then failed leaves the app absent too, and that host must stay visible), or it is still there with no id the agent will pass as `--appId` (a per-user MSI,
-an `ARP\...` id winget could not match). The work list stops serving such an id at all, so the agent skips the row
+an `ARP\...` id winget could not match), or its own package manager reports `UpdateAvailable == false` (a winget
+package that shares its name with another, like Node.js 24 against Node.js Current: see
+`.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Action and operating-system failures are never
 closed by an absence. The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
@@ -1349,6 +1396,11 @@ decide which failures get a draft, and each is there for a reason:
 
 The budget is checked before each path (`IAiBudgetService.EnsureWithinBudgetAsync`); at the limit the pass
 stops without marking anything, so drafting resumes where it left off when the limit lifts.
+
+**A row that keeps failing is offered once a day, not every cycle.** `PatchRetryBackoff` leaves an upgrade row off a host's
+work list once its outstanding failure has `FreeAttempts` (5) failures and the last one is under 24 hours old. It is a backoff,
+not a park, because the cause is often outside Kintsugi and clears on its own (a stale winget hash). A different latest
+version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back.
 
 **Nothing but a real execution failure belongs here.** An application with no signed patchable path,
 the macOS daemon's `runs_as_root` refusal, an unreachable server — those are configuration problems
@@ -1443,6 +1495,37 @@ reached is stored only after the server accepted the report):
 - None of them records what application is in front. That needs a per-user process change in all three
   agents and a privacy note, and is not built.
 
+## The Windows feature release a fleet is upgraded to
+
+`PatchingPolicySettings.WindowsTargetRelease` (`"26H2"`, upper case, `YYH1`/`YYH2` only: `IsWindowsRelease`, checked by
+the entity and the validator) names the newest Windows feature release the Windows agent may install from Windows
+Update's own feature upgrade (`feature_update.rs`). **Null is off**, and a saved row has null after the migration, so
+nothing changes until an administrator types one on Settings > Patching Policy. It rides on `PatchingPolicySettingsDto`, so
+`GET /api/patching-policy` carries it to every agent at once; the macOS and Linux agents ignore the key. A target, not a
+rollout: raising it is what moves the fleet. `UpdatePatchingPolicySettingsCommand.WindowsTargetRelease` treats missing as
+clearing, like the branding, so **every writer of that command must send it**: the patching policy screen does, and the
+Appearance screen's write-back passes the stored value through (`appearance_cubit.dart`, pinned by
+`appearance_screen_test.dart`). Without it, saving a logo would turn feature upgrades off for the fleet.
+
+## Windows updates downloaded ahead of the install
+
+The Windows agent fetches pending updates (feature upgrades excluded) before it installs them, so a slow or
+failed download is found on an ordinary hour; see `update_download.rs` in `clients/windows-agent/`. It reports
+where each update stands to `POST /api/update-downloads` (`ReportUpdateDownloadsCommand`, in nginx's agent
+regex, `[RequireAgentIdentity]`), and `host_update_downloads` holds one row per (host, update id).
+
+- **The report is the whole current list, not a change.** `ReportUpdateDownloadsCommandHandler` updates the
+  rows it knows and deletes the ones missing from the list: an update that is gone was installed or
+  superseded. An empty list is how a host says nothing is pending. `LastChangedUtc` moves only when the
+  state or its detail does, so an update stuck in Downloading shows its age.
+- **The states and their detail are a closed list**, checked by the validator: `NOT_STARTED`, `DOWNLOADING`,
+  `READY`, `FAILED` (detail is the error code, `0x80240022`) and `BLOCKED` (detail is `metered`,
+  `low_disk` or `low_battery`). Any other state or detail is a 400, so an agent cannot put free text on a
+  screen. The agent's Rust mirror of `UpdateDownloadInput` and these words is hand-kept, like the other
+  agent DTOs (`.claude/rules/hand-mirrored-dtos.md`). Windows only; the other two agents never send it.
+- **Additive.** An older agent never sends the report and a host that has not reported has no rows, so nothing
+  reads an absence as a problem. Nothing in the admin UI shows these rows yet.
+
 ## The device report and log collection: one device, what happened and why
 
 Opened from a device in Autonomy > Device health (`/autonomy/device/:hostId`), behind `[RequireAdminSession]` at
@@ -1494,10 +1577,8 @@ excerpts to the AI provider, which each deployment decides for itself.
 - **Open.** A device `HostHealthAssessor` calls Unstable gets a `DeviceInvestigation` and a 7-day, warnings-and-errors
   `LogCollection` requested as `DeviceInvestigation.Requester` ("Kintsugi (automatic)"), which is the name on its
   `LogsRequested` timeline event: nobody pressed anything, and the timeline says so. An administrator's request
-  already waiting is used instead of refused. Not again for 7 days (`Cooldown`) unless the device logs a fatal hardware
-  error it did not have at opening (`FatalErrorsAtOpen`), and even then never within 24 hours (`MinimumGap`): three
-  shutdowns a week is the threshold, re-alerting every pass while a device sits above it would bury the channel, and a
-  device logging a fatal error at every check-in would otherwise cost a log, an AI call and a post every hour. At most
+  already waiting is used instead of refused when this step has no fix to ask for; otherwise the step waits for it to
+  finish. When the next one opens is the repair ladder's decision (`DeviceRepairLadder.NextRung`, below). At most
   10 opened a pass, so a power cut across a site
   cannot spend the AI budget in one go. Unstable only, never Watch: one shutdown is a flat battery as often as a fault.
 - **Report**, once the log has come or failed (`LogCollection.EffectiveStatusAt`; 26 hours at most). The device report
@@ -1509,7 +1590,8 @@ excerpts to the AI provider, which each deployment decides for itself.
   the Agent SDK: they have tools, and log lines are untrusted text), a budget stop, a timeout or an answer in the wrong
   shape all give the same report from the rules alone (`FromRules`, the top non-"Unlikely" hypothesis), with the reason
   in it. `WrittenByAi` says which, on the page and in the message.
-- **Alert** to the Slack incoming webhook (`IChatWebhookClient`: `{"text": …}` only, because Google Chat takes the same
+- **Alert**, only for an escalated investigation (see the ladder), to the Slack incoming webhook (`IChatWebhookClient`:
+  `{"text": …}` only, because Google Chat takes the same
   body and refuses unknown fields; no redirects followed). A failure is kept in `AlertError` and tried again each pass,
   5 times at most, and only for investigations opened in the last 3 days: one left waiting while the feature was off is
   still written up when it comes back on, but nobody is told about a week-old device. With no webhook the report is
@@ -1534,6 +1616,117 @@ checked again where it is used. `ConsoleBaseUrl` is the admin UI's address for t
 investigation (`DeviceReportDto.AutoInvestigation`), so the page shows what was found and whether Slack took it.
 Investigations go with their host (cascade) and are otherwise kept; they are one small row per device per week at most.
 
+### The investigation checks the hardware and fixes what it can (IP-1005)
+
+The first alerts ended with five steps for a person: read the WHEA record, run diagnostics and a memory test, update
+the BIOS, ask whether it was on battery, check the disk. On a **Windows** device the investigation now does them
+itself, through the request it already sends. `LogCollection.HardwareCheck` asks the agent (Windows agent 0.41.0,
+`hardware_check.rs`) to read the machine as well as the log, and `LogCollection.Actions` names the fixes, from
+`DeviceInvestigationSettings.Fixes`. Only the automatic request carries either: an administrator's Collect logs never
+schedules anything, and one already waiting is reused without them.
+
+- **The fixes are fixed words, never a command.** `memory-test` (Windows Memory Diagnostic at the next restart, the
+  person told through the tray) and `device-updates` (every driver and firmware update Windows Update itself offers the
+  device, a BIOS capsule included, applied at the next restart), plus the ladder's `system-repair` and `repair-install`
+  (IP-1026, below). Each is compiled into the agent and takes no
+  parameter, which is why the request is unsigned: a server can ask for one of these four things and nothing else.
+  `LogCollection.Request` drops any other word. Kintsugi never restarts the device for any of them and never runs a maker's
+  tool. Settings > Device Investigation has a switch for the first two; the model has no `HasDefaultValue(true)` on purpose,
+  since EF would then leave a false out of an INSERT, so the migration sets each column's default by hand.
+- **The updates are on by default; the memory test is opt-in, and that was learned the hard way.** On the HP test
+  laptop (ProBook 4 G1i, BIOS 01.05.04) Windows Memory Diagnostic left the machine **switched off** and logged **no
+  result**, twice on 30 Nov–1 Dec 2026: once scheduled by the agent and once by Microsoft's own `mdsched.exe`, so it is
+  the model, not the agent. Overnight that meant twelve hours off until someone pressed the power button; on a person's
+  laptop it looks like the machine died. Keep `ScheduleMemoryTest` off by default until a model is known to come back,
+  and turn it on to try Dell or Lenovo. The agent half (no second test after one that left no result; the notice
+  warning the PC may switch off) is in `clients/windows-agent/CLAUDE.md`.
+- **What comes back is facts, kept like the log.** The upload's optional `hardware` object is rebuilt by
+  `HardwareFacts.Sanitise` from the fields this server knows, every text and list cut, and stored as
+  `LogCollection.HardwareJson` (40,000 characters at most); an older agent sends none. The device report reads the
+  newest completed collection that has any (`GetLatestHardwareForHostAsync`), so an administrator's later Collect logs
+  does not hide it, and returns it as `DeviceReportDto.Hardware`.
+- **The fatal-error record is decoded on the device, because nobody else can read it.** WHEA-Logger event 1 carries
+  only a binary CPER record. On Intel's recent laptops (the HP test laptop, Core Ultra) it is a BOOT notification whose
+  every section is a Firmware Error Record Reference to Intel CrashLog: the firmware recording that the session before
+  ended in a hang or hard power-off, not a memory or processor error. `DeviceReportAnalyzer` says exactly that
+  ("The device hung or lost power, and the firmware logged a crash") instead of "processor or memory", and names the
+  part when a section is a real memory, processor or PCIe error.
+- **"Was it on battery?" is answered, not asked.** Kernel-Power 105 records `AcOnline` at every power-source change, so
+  the agent reports the source at each shutdown, plus the battery's wear and cycles. With those facts the analyzer drops
+  "Kintsugi does not read battery or power state" and its "Ask whether…" step.
+- **The BIOS is compared with the maker's own catalog** (`IFirmwareCatalog`, `FirmwareCatalogClient`): HP's per-board
+  XML, Lenovo's per-machine-type catalog and its "BIOS UEFI" package, Dell's `CatalogIndexPC.cab` and the model's cab
+  (unpacked by `bsdtar`, so the runtime image installs `libarchive-tools`; not `CatalogPC.cab`, which stopped updating
+  in June 2026). Read only. `BiosCurrency.Judge` finds the catalog's version inside the reported one (`X72 Ver.
+  01.05.04` against `01.05.04`, `N3QET53W (1.53 )` against `1.53`) and otherwise compares dotted numbers. A failed or
+  unknown lookup is "Unknown", never "Current"; answers are kept a day, failures an hour.
+- **The report and the AI are told what was already done.** `DeviceInvestigationWriter.Automated` lists the checks and
+  each fix's outcome (and a fix asked for that the agent never reported, which is an agent older than 0.41.0), as
+  "Done automatically" in the report and "Already done automatically by Kintsugi" in the prompt, which tells the model
+  never to suggest those steps again. The hardware facts go to the AI through `FailureText.ScrubForAi` like everything
+  else; the serial is never among them.
+
+### The repair ladder: fix it by itself, tell a person only when it needs repair or replacement (IP-1026)
+
+Even with IP-1005 every investigation still went to Slack ending in steps for a person, and the owner wants Kintsugi to
+work through everything it can and alert only when a device needs repairing or replacing (Shane, 2 Dec 2026, after
+HTW-XFQT24513K3's three Intel CrashLog records). So each investigation is now one step of `DeviceRepairLadder` (pure),
+recorded as `DeviceInvestigation.Rung`:
+
+1. **Driver and firmware updates**: whatever Settings turns on (`device-updates`, and `memory-test` if opted in).
+2. **System repair** (`system-repair`, switch `RepairSystemFiles`): DISM RestoreHealth, `sfc /scannow`, an online scan of
+   the system volume, and a volume the scan found errors on is marked dirty so Windows fixes it at the next restart.
+3. **In-place repair install** (`repair-install`, switch `ReinstallWindows`): the agent's existing repair install
+   (`repair_install.rs`, Kintsugi's signed ISO, mains power, `/noreboot`, then the restart prompts), asked for now instead
+   of after broken servicing.
+4. Nothing left: the investigation asks for no fix (`Rung` 0) and is **escalated**.
+
+Every step has its own switch on Settings > Device Investigation, all on by default (Roman's review of #204: steps 2
+and 3 used to run with no switch even when the updates were off). Seven things decide how it moves, each for a reason:
+
+- **The next step needs crashes after the last step had time to work** (`NextRung`). Health events count only after the
+  last step's report plus `Settle`: 3 days for steps 1 and 2 (they finish at the person's next restart, which the
+  restart policy's default deadline puts within 3 days), 7 for the repair install (a 7 GB download and an hour or two of
+  setup first). The events after that point must make the device Unstable by `HostHealthAssessor`'s own rule. The
+  crashes that opened the step never count against it: a fatal hardware error keeps a device Unstable for 30 days, which
+  under the old 7-day cooldown re-investigated a device the first step had already fixed. This replaced `Cooldown`,
+  `MinimumGap` and the use of `FatalErrorsAtOpen`, which is now kept for the record only.
+- **Escalated means a person must act, and it is the only thing sent to Slack** (`DeviceInvestigation.AlertDue`, and
+  `GetUnfinishedAsync` filters on it). `EscalationReason` decides at report time: a failing part the hardware check names
+  (`FailingPart`: a disk Windows rates Warning or Unhealthy, with uncorrected errors or 90% worn; a decoded memory error
+  or a failed memory test; a battery 40% worn that a shutdown happened on) escalates at any step, because no software
+  step fixes those. Processor and PCIe errors do not, because a BIOS or driver update fixes them often enough to try
+  first. Otherwise a Windows device escalates only at step 0, naming what each step came to, read from the ladder's own
+  investigations (`CurrentLadder`, back to the first gap longer than `Memory`): "done", "skipped: …", "failed: …",
+  "could not run: …", "not reached" or "switched off". A step is never named as done unless the device said so. The message opens
+  "Needs repair or replacement", gives `EscalatedBecause`, and ends with the warranty (`Host.WarrantyEndsUtc`, "claim it"
+  while it lasts), since that decides between a claim and a purchase.
+- **macOS and Linux have no steps, so their devices escalate at once**, which is how every investigation behaved before
+  the ladder. Their agents get no fix words.
+- **A step with nothing to ask is passed over, not spent** (`ForPlatform`): with both step-1 switches off, the first
+  investigation asks for the system repair. An administrator's Collect logs already waiting is reused only when the step
+  has no fix; otherwise the step waits, rather than being recorded as done without its fix.
+- **A step that did not run is not spent either** (Roman's review again: the system repair skipped on battery counted as
+  tried, and the alert said it had been made). `StepResult` reads the agent's answer to this investigation's own request
+  (an older collection's facts never count) into `StepOutcome` and `StepDetail`. `done`, `failed` and `skipped` ran or
+  never can (a server, nothing offered); `deferred` (the agent's word for a passing reason: on battery, power unknown, the
+  checks timing out) and "not reported" (no answer, or an agent older than 0.64.0) did not. A step that did not run is
+  asked again with no settle time, up to `MaxAttempts` (3) tries (`DeviceInvestigation.Attempt`), and only then does the
+  ladder move on, the alert saying that step could not run. A repair install already under way answers `done`.
+- **An escalated device still crashing is looked at again weekly** (`EscalationRepeat`) and escalated again, a reminder
+  while it stays broken. A ladder older than 60 days (`Memory`) starts again at step 1: a device that stayed well for two
+  months and crashes again is a new problem. The migration (`AddRepairLadder`) set every earlier investigation to step 1,
+  since each had already asked for the device updates.
+- **A collection that carries fixes has two hours to answer, not 30 minutes** (`LogCollection.CollectingTimeoutWithFixes`):
+  the agent uploads only after the fixes ran, and the system repair alone may take 75 minutes. Without it the pass read
+  the log as failed and wrote a report with none of the outcomes.
+
+The device report shows the step, the try and whether it ran, then the next step or the escalation
+(`DeviceInvestigationDto.Step`, `NextStep`, `Attempt`, `StepOutcome`, `StepDetail`, `Escalated`, `EscalatedBecause`).
+`AddRepairLadderSwitchesAndRetries` set both new switches on for a saved settings row and every earlier investigation to
+its first try. Not built here: a BIOS the maker publishes before Windows Update offers it (the maker BIOS mirror is its
+own piece, `feat/maker-bios-mirror`).
+
 ## Host inventory: department, location, model and the assigned person
 
 `Host` has six optional fields no agent ever sets: `Organization`, `Department`, `Location`, `Model`,
@@ -1548,6 +1741,8 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   Snipe-IT export an empty "Checked Out To" is a device checked back in, and keeping the previous person would be
   wrong data about a real person. `PUT /api/hosts/profile` with `clearAssignedPerson: true` removes them outright
   (the details panel's "Remove name and email"), which is the only way to delete them short of removing the host.
+- **For a host the asset register lists, Location and the person come from the register** (IP-1011), and the import
+  leaves those three alone there: see "The asset register" below.
 - **The check-in answer carries none of this.** `CreateHostResult` wraps `HostDto`, so
   `CreateHostCommandHandler.ForAgent` blanks the six inventory fields before the agent sees them: the agent has no
   use for them and the short name is a person's name.
@@ -1625,17 +1820,110 @@ report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_statu
 snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
 verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
 not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
-for "no restart needed" and for an agent that does not report it (the Windows agent does not yet), because the server keeps no
-difference. **It is not callable by a script**: it needs an administrator's session, and there is deliberately no machine-to-machine
-token (see the Autonomy page). Giving Horizon its own credential is a separate decision about a new secret, not something to add here.
+for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **It is not callable by a
+script**: it needs an administrator's session. If Horizon is ever to pull it unattended, the way in is an integration route (below:
+`/api/integration/v1/`, `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named on
+Settings > Asset Register), not a new kind of credential; that is a decision about who may read the fleet, not something to add here.
+
+## The asset register: pulled in, and host health read back (IP-1011)
+
+An asset register (an inventory system that knows who holds each device, where it sits, and its asset record) and
+this server read each other, keyed by serial number, upper-cased and trimmed on both sides. Neither holds the
+other's credentials: each presents a Google-signed ID token minted for its own Workload Identity service account,
+the pattern the Outlook signature source set. Everything here is configured on Settings > Asset Register
+(`AssetRegisterSettings`, one row, nothing secret) and is inert until that is saved.
+
+**The pull** (`PullAssetRegisterCommandHandler`, hourly from `AssetRegisterPullBackgroundService`, or "Pull now"):
+
+- The token's audience is the register URL, byte for byte (`AssetRegisterSettings.TokenAudience`), for the reason
+  the signature source gives: a free audience setting would let an administrator mint a token for any other service
+  that trusts Google ID tokens. So the register must expect exactly the URL saved here.
+- The fetch is `IdTokenJsonFetch`, shared with the signature source: https only, no redirects, header values
+  redacted from logging, a 64 MiB body cap with its own deadline, and no error that carries the token or the body.
+- **Only a full, healthy answer changes anything.** `disabled`, a 401, any other error and a *short* answer (fewer
+  than half the records held, `MinimumShare`) record why and keep every record. This is the opposite of the
+  signature source, where `disabled` is a kill switch that removes every copy: there, no copy means "leave the PC
+  alone"; here, no record would mean "nobody holds this device", which is a wrong statement about a real person.
+  A real halving of the fleet is rare enough to deserve someone looking; nothing overrides the short-pull check.
+- A device with no serial is skipped, a serial listed twice keeps its last entry, and every link that is not an
+  absolute https URL is dropped before it is stored (`AssetRecord.Link`), because the admin UI opens them.
+
+**What a record holds, and what it deliberately does not.** `AssetRecord` keeps asset tag, status and since, site,
+office, device type, refresh and warranty dates, the asset-system and register links, and the register's open
+`checks` and `workflows` (status only, as JSON text). It keeps **no person**: the holder goes straight into the
+matching host's assigned person, behind the existing recorded Reveal, and the office leader is kept only as a short
+name. `checks` are shown as the register sent them and never recomputed here — the register works each one out
+once, and two systems deciding "wrong holder" separately would disagree.
+
+**The register wins for the hosts it lists.** On each kept pull, a listed host's `Location` becomes the office (the
+site when there is no office) and its assigned person becomes the holder, each change a `HostProfileChanged` event by
+"Asset register" naming fields, never values. A `null` holder is a fact in the register ("nobody holds it") and
+clears the person; a `null` office and site are an absent fact and leave the location alone.
+`ImportHostProfilesCommandHandler` leaves those three fields alone on listed hosts, so a Snipe-IT CSV cannot fight the
+hourly pull. A manual edit on the host page is not blocked; the next pull overwrites it.
+
+**The Hosts list and host page** read the records through `HostDto.Asset` (`HostAssetDto`), joined by serial in
+memory: one extra read per list. The list filters on site, device type and status in the browser.
+
+**Host health** (`GET /api/integration/v1/host-health`, `GetIntegrationHostHealthQuery`): every host, removal-requested
+ones included, as `agent_state` (`active`; `inactive`, silent for `InactiveAfterDays`; `removed`), `os_update_state`
+(the worst of `old_build`, `failing`, `reboot`, `pending`, else `ok` — see `IntegrationHostHealth.Of`), the restart
+time, the last logged-in user, the disk encryption the agent reported, and a deep link to `/hosts?search=<serial>`.
+Less than the Hosts list on purpose: no inventory, no person, no applications. The names are snake_case, pinned per
+property, because they are the register's documented contract and nothing cross-checks the two.
+
+**Who may call it is the one new kind of caller on this server, and it is fenced three ways.**
+
+1. `[RequireIntegrationCaller]` checks the bearer token itself (`GoogleIdTokenVerifier`: Google's keys via the OIDC
+   discovery document, issuer exactly `https://accounts.google.com`, the saved audience, RS256, a current lifetime),
+   then `email_verified`, then the caller list. An empty audience or list refuses everyone, and every refusal is the
+   same bare 401. It is **not an authentication scheme**: nothing turns the token into `HttpContext.User`, so it is
+   worth nothing to `[RequireAdminSession]` or `[RequireAgentIdentity]`. `IntegrationCallerRouteTests` sends a good
+   token to admin, script, software, remote-control and agent routes and expects each to refuse it.
+2. nginx gives the route its own `=` location (GET only, `Cookie` dropped, agent headers cleared) and answers every
+   other path under `/api/integration`, in any case, with 404. A new integration route needs both its attribute and
+   its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
+3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
+
+Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
+address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
+That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").
+
+## Warranty end dates, from the manufacturers (IP-1012)
+
+`Host.WarrantyEndsUtc`, `WarrantySource` and `WarrantyCheckedUtc` are filled by `LookUpWarrantiesCommandHandler`,
+run every six hours by `WarrantyLookupBackgroundService` and within a minute of saving Settings > Warranty. They
+feed the Hosts details panel and the Autonomy device-health advice (claim, or replace). Four things to know:
+
+- **The manufacturers, never NinjaOne.** Ninja's API has these dates, but Kintsugi is meant to replace Ninja. The
+  free routes are dead: PSWarranty's Surface endpoint answers "This web app is stopped" (the reason earlier attempts
+  failed) and HP's public check is behind a CAPTCHA. Both supported routes need the vendor to approve access, so
+  every credential is a setting (`WarrantySettings`) and the shapes in `HpWarrantyClient` and
+  `SurfaceWarrantyClient` are from open-source code and Microsoft's sample, not yet a live call.
+- **Microsoft is a bulk CSV, HP is one job per serial.** The Surface API Management Service exports every
+  Intune-enrolled Surface (first scan up to five business days after enrolment, then fortnightly), so it is matched
+  against every host each run, and a Surface not in Intune is not in it. Its columns are undocumented and found by
+  header name. HP is asked about everything Microsoft did not claim and that is not a Mac, because no agent reports
+  the manufacturer: HP's own "not found" tells a Dell or a VM apart. One job per serial, capped at
+  `HpLookupsPerRun`, until a live response shows how a batched job's results name their serial.
+- **Only a definite answer is recorded.** A failed call leaves `WarrantyCheckedUtc` alone so the host is asked again
+  next run; "not found" records the check with no date; HP forgetting a serial it once dated keeps the date. Answers
+  are re-asked after 30 days, since a care pack bought later extends a warranty.
+- **Snipe-IT fills what no manufacturer dated, and never overrides one.** Its `warranty_expires` is
+  `purchase_date + warranty_months` (computed, not stored), read for every host each run by `SnipeItWarrantyClient`,
+  which pages the whole asset list and fails on a short read rather than returning a partial register. Until Intune
+  is ready, the Surfaces' dates reach Snipe from NinjaOne through gwtools' `scripts/backfill-snipe-warranty-from-ninja.py`
+  (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
+  Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
+  rewritten each run.
 
 ## A host that needs a restart
 
 `Host.RestartRequiredSinceUtc` and `RestartRequiredBecause` record that a host has installed updates
-that are not all in effect until it restarts. Only the Linux agent reports it today
+that are not all in effect until it restarts. The Linux and Windows agents report it
 (`CreateHostCommand.RestartRequired` / `RestartBecause`, on every check-in, and the same two fields on
 `ReportOperatingSystemPatchedCommand`). `Host.RecordRestartState` is the one place the rules live:
-**null means "not reported" and changes nothing**, so macOS, Windows and an older Linux agent never clear a
+**null means "not reported" and changes nothing**, so macOS and an older Linux or Windows agent never clear a
 restart a host reported; an explicit true starts the clock once and keeps the first time (so "since" is
 when it was first needed, not the last check-in); an explicit false clears both, which is how the server
 learns somebody restarted the host. `RestartRequiredBecause` is cut to 500 characters, the column width,
@@ -1644,6 +1932,48 @@ longer: they used to, and since the field rides on the check-in, a Linux host th
 a reboot named enough packages to have every check-in refused and went stale. The Linux agent also keeps it
 under 400 bytes itself (`os_update::summarise_packages`, "pkgA, pkgB and N more"). The Hosts screen shows a "Restart Needed" chip in the OS update column
 and the host page shows a card; nothing restarts the host.
+
+## The restart policy, and special treatment by department
+
+`RestartPolicySettings` (singleton, `restart_policy_settings`) holds the numbers the Windows agent's restart policy
+follows: the deadline in days (default 3), quiet hours (`22:00-05:00`, the device's own local time), the snooze choices
+(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours), the final warning (30 minutes), the countdown (5 minutes) and
+whether a call or presentation holds a restart back once. The values and their limits mirror the agent's
+`restart_policy.rs`; nothing is saved until an administrator does, and until then the agreed defaults apply
+(`RestartPolicySettings.Defaults()`, not stored). `GET` and `PUT /api/admin/settings/restart-policy` on
+`AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
+its department rules in one request. The agent can read none of it and write nothing.
+
+**A department can have a rule, and one hosts get the rest.** `RestartDepartmentRule` (`restart_department_rules`) names a
+department **exactly as the inventory spells it, compared ignoring case and surrounding spaces**, and gives it a
+`RestartTreatment`: `AdvanceNotice` (restarted like everyone, but told early and exactly when, so people who deploy software
+or run long jobs can plan around it; the rule may add a deadline of its own and says how many hours ahead the heads-up
+goes) or `Exempt` (no prompts and no restarts, for meeting-room devices and the like). A host in no rule, or with no
+department, gets the standard policy: reminders, then a final warning and a forced restart at the deadline. One rule per
+department (the validator refuses duplicates, ignoring case). `GET` also returns `KnownDepartments`, the departments the
+hosts are filed under, so a rule is chosen and not typed.
+
+**The policy reaches a host in its check-in answer, resolved on the server.** `CreateHostResult.RestartPolicy`
+(additive; null for an agent that does not use it, and for every host that is not Windows) is
+`RestartPolicyResolver.For(host.Department, settings, rules)`: the host's own deadline, the numbers, a `treatment`
+(`standard`, `advance-notice`, `exempt`) and `advanceNoticeHours`. **The department never leaves the server**:
+`ForAgent` still blanks it, and a test checks it is not in the serialised answer. `GET /api/patching-policy` could not carry
+this, because it is the same for every host and takes no serial number.
+
+**Whether anything is shown or restarted at all is `RestartPolicySettings.Rollout`, for the whole fleet** (`Off`,
+`Prompts`, `Enforce`; Off until an administrator chooses, and the migration gives a saved row Off). It is sent in the same
+answer as `rollout` (`off`, `prompts`, `enforce`), and the Windows agent (0.73.0, `restart_config::Rollout`) turns its prompts
+on for `prompts` or `enforce` and lets the policy restart the host itself only for `enforce`. A host's own switch files
+(`restart-prompts-enabled`, `restart-enforcement-enabled`) still switch that one host on whatever the rollout says, which is
+how pilots ran before there was a rollout; the agent applies either. Two consequences: the kill switch is the rollout set
+back to Off, reaching each host at its next check-in (within an hour), and an exempt department is still exempt under
+`Enforce`, because the treatment is what leaves it alone. Kept apart from `Update` (`SetRollout`) because it is a different
+decision from the numbers. `UpdateRestartPolicySettingsCommand.Rollout` defaults to Off, so a client that does not send it
+switches the policy off rather than on. This is what lets Kintsugi restart PCs that installed updates once NinjaOne's
+patching (and its reboots) is turned off: the normal patch cycle installs and never restarts, and the deadline is the restart.
+
+The agent's Rust mirror of `HostRestartPolicyDto` is hand-kept, like the other agent shapes
+(`.claude/rules/hand-mirrored-dtos.md`).
 
 ## The Autonomy page: why patching is slow, and who started each patch
 
@@ -1786,6 +2116,19 @@ change *what* is installed or removed, swap the package, or turn an install into
 was accepted on IP-880 rather than closed, because the action-text format is the contract the agents
 (IP-881) build and verify against; covering the mode or the hosts would mean a `kintsugi-action-v2`
 text, changed on the server and in all three agents together.
+
+**Installing on one host from its page (IP-1006).** The host page's "Install software" is
+`InstallSoftwareTitleOnHostCommand`: a forced run for that host alone, by the title's name. Run now cannot
+do it, because it acts on every pending host and refuses Self-service. Agents leave Self-service rows out of
+forced runs, so the work list, not the agents, makes it act. While a forced run for the title's name and
+platform has not expired, `GetUpgradeStatusesQueryHandler` serves that host the row with `selfService: false`, even when the
+title is not assigned there. That is the gap above, used on purpose by the server, so no agent release was
+needed. It keys on *unexpired*, not *uncollected*, because the agent claims its forced runs before it
+fetches the work list. A push therefore behaves as Required on that host for up to 24 hours
+(`ForcedPatchRun.DefaultLifetime`): a failure retries hourly, and an uninstall inside that window is put
+back. `SoftwareTitle.WhyNotInstallableOn` is the one rule both ends ask (never Prohibited, the host's OS,
+the manager present), so a push the server accepts is always one it then serves. The timeline records it
+as an ordinary Patch now request.
 
 **Why App Store is excluded.** `mas install` needs the app's numeric App Store trackId, and what the
 macOS agent reports (and so what a title would hold) is the bundle id. `RecognizedPackageManager.SupportsActions`
@@ -1995,3 +2338,174 @@ install or removal), `ClaimForcedPatchRunsCommandHandler` hands over nothing and
   rather than a new event kind. Add one if the timeline needs to filter on it.
 - **Autonomy's "In maintenance mode" cause is measured from these hosts** (`AutonomyCauseAnalyzer`), never an action:
   an administrator chose it.
+
+**A Windows agent reports each finished restart cycle.** `POST /api/restart-reports` (`RestartReportsController`,
+`[RequireAgentIdentity]`; `restart-reports` is in nginx's agent regex, so the route and the regex are one change) takes
+`ReportRestartCommand`: when the restart became necessary, when it was due, how it ended (`RestartMethod`: `Quiet`, `User`,
+`Shutdown`, `Forced`, by name) and what was used (snoozes, the busy extension, the call grace). It is stored as a
+`RestartReport` (`restart_reports`), one per host and `RequiredAtUtc`, so a retried report adds nothing (the answer is 204
+either way). History only: nothing reads it to decide anything, and no screen shows it yet. A removed host's reports go
+with it. The agent's `RestartReport` in `restart_policy.rs` is the same facts but not the same shape: times are epoch `i64`, the
+wire names are snake_case, `method` is an `Option`, and it carries no serial number. The mapping is by hand.
+
+## Security agent health: what the server stores and expects
+
+The agent reports which security agents (CrowdStrike Falcon first) it found on the host, to its own route
+`POST /api/security-agents` (agent route: in nginx's exact-match regex, `[RequireAgentIdentity]`). The body is
+`security_agents: [{provider, status, status_reason, version, device_id, cloud_connected, checked_at, detail?}]`
+in snake_case, one entry per provider. It is the whole current list: a provider left out is dropped from
+`host_security_agents`. Adding a provider changes no column, payload or screen, because `provider` is a plain id.
+
+- **Expected providers are server configuration**, `SecurityAgents:Expected:<Windows|macOS|Linux>` (a list of
+  provider ids), read by `SecurityAgentExpectations`. Default: `crowdstrike_falcon` on all three. An empty list
+  switches the check off for that platform. There are no device groups yet, so it is per platform only.
+- **`SecurityAgentCoverage.Of`** gives the host one word, the worst expected provider: MISSING, STOPPED, DEGRADED,
+  UNKNOWN, OK. An expected provider that never reported is **UNKNOWN, not MISSING**: an older agent says nothing,
+  and nothing is not "not installed". The same rule on the agent side: access denied is `unknown`, never `missing`.
+  It does not change a host's Health colour.
+- **Device id history** (`host_security_agent_device_ids`): every id a provider reported for a host, with first
+  and last seen. "Device ID changed" is derived: more than one id for one (host, provider). It does not clear
+  itself, because nothing records that the old record in the vendor's tool was cleaned up.
+- **The validator refuses anything shaped like a Falcon customer id** (32 hex, a dash, 2 hex) in the device id,
+  the version and the detail. The agent never reads one; this is the second lock.
+- **Providers defined in configuration** (`SecurityAgents:Providers`: `{ Id, Checks: [{ Kind, Value }] }`) reach the
+  agents on `GET /api/security-agent-providers` (agent certificate, like the patching policy). `Kind` is `service`,
+  `registry`, `path` or `process`: read-only checks only. `SecurityAgentExpectations.Definitions` drops a whole
+  definition that has any other key (a `Command`, a `Run`) or kind, and the agent's own parser (`deny_unknown_fields`)
+  refuses it again, so a configuration mistake or a hostile edit cannot make an agent run anything.
+- **Hook for PR 8:** `cloud_connected` is what the host says. The vendor's own "last seen" can later confirm it
+  server-side. Nothing compares them yet.
+- Agentless tools (a cloud workload scanner, for example) have nothing on the device to check. A future
+  server-side provider type could ask the vendor's API for coverage instead. Not built.
+
+## Known-exploited findings from CrowdStrike (KEV priority)
+
+- `IVulnerabilitySource` (`Kintsugi.Application/Common/Interfaces/`) is the seam: a source returns open known-exploited
+  findings (`SourceFinding`) and nothing else. `FalconVulnerabilitySource` (Infrastructure) is the first: one OAuth token,
+  then the combined Spotlight vulnerabilities endpoint with an `after` token, never one call per host. It is read-only
+  (needs only "Vulnerabilities: Read" and "Hosts: Read"). A second source is one more `IVulnerabilitySource`
+  registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
+- The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
+  delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
+- **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
+  have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
+- `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
+  `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
+  duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the
+  device. With no current id (the Windows agent sends none when its Falcon check times out or is denied) the id may be the
+  host's own, so the finding is Open; calling it stale would take an open KEV off the priority list and clear its grace
+  clock. No match is **unmatched**: kept, never acted on.
+- The KB comes from the source's free-text remediation with one strict pattern (`KB` + 6 to 8 digits). The raw text is
+  kept. No KB (an application, no fix yet) means no priority change and never a mismatch. Only OS KBs count in this PR.
+- **Priority only reorders.** `GET /api/priority-updates` (agent certificate, in nginx's exact-match regex, the same
+  answer for every host) lists the KBs; the Windows agent puts them first in the download pass and the install order. It
+  never adds an update and never skips the approval rings.
+- **Fail open.** A source that is down, slow, rate-limited or answers with junk throws `ExternalServiceException`; the
+  sync keeps the findings it already holds, records the error on the settings row, logs a warning, and tries again next
+  hour. The agent does the same with its own fetch. Patching never waits on either. While the last sync failed, no
+  finding is shown as a mismatch (what is held may be out of date), and `HostKevFindingsDto.FalconSynced` is false, which
+  is also false when Falcon is not set up, so the page says nothing is known rather than that CrowdStrike reports none.
+- **FALCON_MISMATCH** is derived, not stored: a finding in state Open with a KB, on a host the sync has seen COMPLIANT
+  (`WindowsPatchCompliance`) for at least `FalconSettings.GraceHours` (default 48). `CompliantSinceUtc` is set by the sync
+  when it first sees the host COMPLIANT with the finding open and cleared when it is not. CrowdStrike can take hours to
+  close a finding after a reboot, so a short grace period floods the list with false alarms.
+- Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
+  blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
+  for the old address) and never returned, logged or put into an error message. There is no settings screen in
+  the admin UI yet; set it through the API.
+
+
+## Installing a missing security agent
+
+`SecurityAgentInstallPlanner` (called by the security agent report handler once the report is saved) creates a
+`SecurityAgentInstallJob` when the policy's provider is expected for the host's platform and the host's row says `Missing`.
+The agent then runs `next -> claim -> installer -> report` (`/api/security-agent-install/...`, in nginx's exact-match
+regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `install_security_agent.rs`. Load-bearing:
+
+- **Nothing is on by default.** `SecurityAgentInstallPolicy.InstallsEnabled` is the kill switch and is checked again at
+  `claim`, so a job queued before it was thrown cannot start. There are no rings: `MaxInstallsPerHour` (counted at `claim`
+  by `LastStartedUtc`) is what limits a mistake. A platform with no pinned version gets no installs. Servers, maintenance
+  and `ExcludeTerms` hosts are skipped (`SecurityAgentInstallPlanner.WhyNot`, pure).
+- **Never over an existing install.** Stopped, degraded and unknown give a flagged `PrechecksFailed` record
+  (`sensor_stopped|sensor_degraded|sensor_unknown`) and nothing else. Those records do not block a later job; a flagged
+  failure does, until `clear-flag`.
+- **Installers come only from the provider** (`ISecurityAgentInstallProvider`; Falcon: Sensor Download API). `next` only
+  offers a job once the server holds a copy whose SHA-256 and size matched the API's, saved under
+  `agent-packages/security-installers/<sha>.<kind>` (same volume as agent packages). The background service
+  (`SecurityAgentInstallBackgroundService`, every minute) downloads each installer once; a mismatch deletes the file,
+  marks the installer rejected, logs an **error** (the alert) and the waiting jobs fail as `hash_mismatch`. The agent
+  hashes the file again itself.
+- **The customer ID and provisioning token exist only in the `claim` answer** (`ClaimInstallDto.ToString` hides them).
+  The CCID is fetched from the API each time, never stored. Error text from an agent is scrubbed with the real CCID, the
+  token and a CCID-shaped pattern; if the CCID cannot be fetched to scrub with, the text is dropped.
+- **Retries:** `install_failed|download_failed|installer_timeout` go back to the queue after 1 h, then 4 h; three attempts
+  in all, then `Failed` + flagged. Any other reason is flagged at once. An install claimed and never reported is failed
+  after 60 minutes.
+- **Verified means two things:** the agent's own report says `ok` with a device id (after the install), and
+  `DeviceExistsAsync` (Hosts API) finds that id within 30 minutes; otherwise `verification_timeout`, flagged.
+- **Not confirmed against the live API:** the Sensor Download endpoints, the filter and the field names
+  (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
+  (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
+  `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.
+
+## Tagging a host in Falcon while it is behind on patches
+
+When a host stays `NON_COMPLIANT` (see `WindowsPatchCompliance`) for a set time, Kintsugi adds one tag,
+`FalconGroupingTags/kintsugi-noncompliant`, to its Falcon device, so IT can build a Falcon host group from it and
+attach a stricter prevention policy until the host is patched. **Off by default.** Whether to apply a stricter policy,
+which one, and what it changes for the user is IT's decision; the policy must be tested in Falcon before the tag is used.
+
+- **Where "since when" comes from.** Compliance is computed live and has no history, so `HostFalconTag` (one row per
+  host, `HostId` is not a foreign key on purpose) keeps `NonCompliantSinceUtc` / `CompliantSinceUtc` and the device id it
+  tagged. Only the two clear verdicts move a clock: `DUE`, `STALE` and no verdict change nothing. Only Windows has a
+  verdict today, so only Windows hosts are ever tagged.
+- **The run** (`RunFalconTaggingCommand`, hourly from `FalconTagBackgroundService`, 3 minutes after start) does nothing
+  and calls nothing while `FalconTagPolicy.Enabled` is false (the default, also when no row exists). The policy:
+  threshold 7 days, safety limit 10% (never less than 1 device, so a single test host can be tagged), compliant wait 24 hours.
+- **Adding.** A host non-compliant for the threshold gets the tag on its **current** Falcon device id only (the
+  `HostSecurityAgent` row for `crowdstrike_falcon` with status `Ok`), never an old id from `HostSecurityAgentDeviceId`.
+  A host with no good Falcon row is left alone.
+- **Removing.** The tag comes off once the host has been compliant for the compliant wait (so a device that flips does
+  not flap in and out of the group), when its device id changed (the old id is untagged, the new one tagged), or when
+  the host was deleted or decommissioned. Removing is never held back by the safety limit.
+- **Safety limit.** If more hosts qualify for adding than 10% of the devices Falcon knows (hosts with a good Falcon row),
+  the run tags none of them and records the problem in `FalconTagPolicy.LastProblem`; the service logs it as an error,
+  which is the alert. Because a host's clock starts when Kintsugi first sees it behind, turning the feature on does not
+  tag anything for the first 7 days; if the whole fleet is behind then, the limit stops it.
+- **Failures.** A Falcon error leaves every record as it was and the next run tries again (add and remove are
+  idempotent). Every tag change is a log line (`Falcon tag ... added|removed for host ...`).
+- **Turning it off** stops every Falcon call. Tags already set stay on the devices until IT removes them in Falcon (or
+  the feature is turned on again and the hosts become compliant).
+- **Falcon.** `FalconHostTagger` sends `PATCH /devices/entities/devices/tags/v1` (Falcon's UpdateDeviceTags; a POST is
+  refused, and the tests' fake refuses it too) with `action`, `device_ids` (batches of 500) and the one tag, nothing
+  else. The answer is read per device: `SetTagAsync` returns the ids Falcon reported an error for (named by an error's
+  `id`, or missing from `resources` when errors are present), and the handler marks only the others, so one device Falcon
+  no longer knows does not stop every other change. Errors that name no device fail the whole batch. A row whose old tag
+  could not be removed does not get the new id tagged until the removal works, or the old tag would be forgotten. The API
+  client needs **Hosts: Write** on top of the read scopes. **Hosts Write can also contain or hide hosts**, so prefer a separate
+  API client with only that scope for tagging, and keep the sync's client read-only (today the one Falcon client is used for
+  both). **Not confirmed against a live tenant.** `FalconApi` holds the token and error handling the install provider shares.
+- Admin routes: `GET` and `PUT /api/admin/falcon-tag-policy`. There is no settings screen yet.
+
+### Applications in known-exploited findings (browsers)
+
+- A finding with a product (`SourceFinding.Product`, from Falcon's `app` facet) keeps the product, the version found and
+  the fixing version. The fixing version is the highest build-shaped number (3 or 4 numeric parts) in the remediation
+  text, compared as numbers (131.0.6778.86 is below 131.0.6778.108), and only read when the text names no KB.
+  **The remediation wording for applications was not checked against a live tenant.**
+- `KevAppCatalog` maps a product name to an app key by an **explicit table**, never a fuzzy match ("Chrome Enterprise"
+  and "Google Chrome" are `chrome`; "Microsoft Edge" is `edge`). Any other product (365 Apps, .NET, Citrix Receiver,
+  Node.js) is **report only**: shown on the device page with its fixed version, and nothing is done.
+- `POST /api/browser-updates` (agent identity, in nginx's exact-match regex) answers one host: the browsers with an open
+  finding counted against it (not a stale duplicate), the highest fixing version per app, and the CVEs. **Only a browser an
+  administrator opted in to, and that no other tool patches,** is listed (`KevBrowserPolicy`). The opt-in is
+  `FalconSettings.BrowserUpdateApps` (`"chrome"`, `"edge"`), set through `PUT /api/admin/falcon-settings`
+  (`browserUpdateApps`; null keeps it, empty turns all off) and **off until chosen**. The managed applications list is the list
+  of apps ANOTHER tool patches, which Kintsugi leaves alone (see `CheckApplicationUpdateCommandHandler`), so it is a block
+  list here: it was once read as an approval list, which patched exactly the apps the administrator had excluded and none of
+  the ones Kintsugi owns. The Windows agent does the rest: its own updater, then a relaunch prompt with a deadline. The
+  shared `browser_updates.rs` starts the updater at most `MAX_UPDATER_ATTEMPTS` (6) times per (browser, fixed version), because
+  the version is parsed from free text and can be one the host never gets; a new fixed version, or a plan that no longer names
+  the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
+  the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
+

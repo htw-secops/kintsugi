@@ -76,6 +76,18 @@ pub enum RequestKind {
     /// - **Never instantly.** Every delay it can choose is at least [`MIN_RESTART_DELAY_SECONDS`],
     ///   and `os_update::restart` refuses anything outside the bounds as a last line.
     Restart,
+    /// "Is there a restart prompt for me to show, and here is what the person chose." The body is one of a short list of
+    /// words (`restart_prompt::request_body`) and nothing else is read. A prompt, never an instruction: the service
+    /// honours a choice only while a restart is actually pending and its policy has a cycle open, a snooze never moves the
+    /// deadline, and "restart now" still goes through the restart safeguards. Does nothing at all unless the prompts have
+    /// been switched on for this host (`restart_watch::prompts_enabled`). The answer is a JSON `restart_prompt::Reply` in
+    /// `output`.
+    RestartPrompt,
+    /// The same conversation for the browser relaunch prompt (`browser_prompt`).
+    /// The body is the same short list of words (`restart_prompt::request_body`) and nothing else is read. A prompt, never
+    /// an instruction: honoured only while a browser relaunch is actually pending, and the answer is a JSON
+    /// `browser_updates::BrowserReply`, answered by `browser_probe::answer`. Does nothing unless `browser-relaunch-enabled` exists in the state directory.
+    BrowserPrompt,
 }
 
 /// What the service answers an [`RequestKind::OsUpdate`] with when Windows said the updates it
@@ -86,8 +98,11 @@ pub enum RequestKind {
 pub const REBOOT_REQUIRED_OUTPUT: &str = "installed pending Windows updates; a restart is required to finish";
 
 /// Whether the service said the Windows updates it installed need a restart.
+///
+/// Also true for a *failed* install whose output says a restart is needed: one update failed and another installed and
+/// asked for one. The failure is reported as such; the restart is not lost with it.
 pub fn reboot_required(result: &RequestResult) -> bool {
-    result.output == REBOOT_REQUIRED_OUTPUT
+    result.output == REBOOT_REQUIRED_OUTPUT || (!result.success && result.output.contains(crate::os_update::REBOOT_REQUIRED_MARKER))
 }
 
 /// The longest restart notice the service will start, in seconds.
@@ -194,6 +209,8 @@ impl RequestKind {
             RequestKind::CheckIn => "check-in.request",
             RequestKind::ForcedPatchRuns => "forced-patch-runs.request",
             RequestKind::Restart => "restart.request",
+            RequestKind::RestartPrompt => "restart-prompt.request",
+            RequestKind::BrowserPrompt => "browser-prompt.request",
         }
     }
 
@@ -205,6 +222,8 @@ impl RequestKind {
             RequestKind::CheckIn,
             RequestKind::ForcedPatchRuns,
             RequestKind::Restart,
+            RequestKind::RestartPrompt,
+            RequestKind::BrowserPrompt,
         ] {
             if file_name.ends_with(kind.extension()) {
                 return Some(kind);
@@ -256,6 +275,13 @@ pub struct PlannedApp {
     #[serde(default)]
     pub action: Option<String>,
 }
+
+/// The body of a scheduled cycle's [`RequestKind::Plan`]: count the Windows update as pending only when one
+/// may restart (`os_update::OsUpdateStatus::may_restart`). One that never restarts is the silent pass's, so
+/// it is nothing to ask anybody about. Any other body, an older tray's empty one included, counts every
+/// update, which is what "Patch Now" and an administrator's forced run want. The macOS `patch_cycle::plan`
+/// takes the same flag.
+pub const PLAN_RESTARTING_UPDATES_ONLY: &str = "restarting-updates-only";
 
 /// The answer to a [`RequestKind::Plan`] request — the Windows equivalent of what
 /// `patch_cycle::plan` computes inline on macOS.
@@ -379,7 +405,8 @@ pub fn submit(queue_dir: &Path, kind: RequestKind, body: &str, timeout: Duration
 /// this host's identity); kept as a trait so `process_queue`'s dispatch and ordering logic can be
 /// tested without any of that.
 pub trait RequestHandler {
-    fn plan(&mut self) -> Result<Plan>;
+    /// `restarting_updates_only` is the request body being [`PLAN_RESTARTING_UPDATES_ONLY`].
+    fn plan(&mut self, restarting_updates_only: bool) -> Result<Plan>;
     /// Answers a [`RequestKind::ForcedPatchRuns`] — see `forced_patch_run::collect`, which is what
     /// the service's implementation calls.
     fn forced_patch_runs(&mut self) -> Result<Vec<ForcedPatchRun>>;
@@ -404,32 +431,10 @@ pub trait RequestHandler {
 /// `restart` is the service's memory of its own last install, carried across calls — see
 /// [`RestartAuthorisation`].
 pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler, restart: &mut RestartAuthorisation) {
-    let Ok(entries) = fs::read_dir(queue_dir) else {
-        return;
-    };
-
-    let mut requests: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| RequestKind::from_file_name(name).is_some())
-        })
-        .collect();
-    // Lexicographic order is chronological here because every name starts with a fixed-width epoch
-    // — good until the year 2286, by which point the sort key gains a digit.
-    requests.sort();
-
-    for request_path in requests {
-        let Some(kind) = request_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(RequestKind::from_file_name)
-        else {
-            continue;
-        };
-
+    // Not the tray's restart-prompt polls: they have their own thread ([`process_restart_prompts`]), because this
+    // loop can be busy for many minutes in a check-in, a download or a patch, and a tray that waits that long for
+    // an answer gives up and loses the person's choice.
+    for (request_path, kind) in pending_requests(queue_dir, |kind| !matches!(kind, RequestKind::RestartPrompt | RequestKind::BrowserPrompt)) {
         crate::logging::info(&format!("processing {kind:?} request: {}", request_path.display()));
 
         let body = fs::read_to_string(&request_path).unwrap_or_default();
@@ -441,21 +446,69 @@ pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler, restar
             result.output.trim()
         ));
 
-        // The request is removed first, and the result written second: the tray process waits on
-        // the result file, so writing it while the request still existed would leave a window where
-        // a crash here re-runs a request that has already been answered.
-        let _ = fs::remove_file(&request_path);
-        if let Ok(json) = serde_json::to_string(&result) {
-            if let Err(err) = fs::write(result_path_for(&request_path), json) {
-                crate::logging::warn(&format!("could not write the queue result: {err}"));
-            }
+        finish_request(&request_path, &result);
+    }
+}
+
+/// Answers every pending [`RequestKind::RestartPrompt`] with `answer`, which gets the request's body and returns the
+/// JSON the tray reads. Run by the restart worker thread, never by [`process_queue`]. Not logged per request: the tray
+/// polls every 30 seconds.
+pub fn process_restart_prompts(queue_dir: &Path, answer: &dyn Fn(&str) -> Result<String>) {
+    answer_prompts(queue_dir, RequestKind::RestartPrompt, answer);
+}
+
+/// [`process_restart_prompts`] for the browser relaunch prompt ([`RequestKind::BrowserPrompt`]), on the same thread.
+pub fn process_browser_prompts(queue_dir: &Path, answer: &dyn Fn(&str) -> Result<String>) {
+    answer_prompts(queue_dir, RequestKind::BrowserPrompt, answer);
+}
+
+fn answer_prompts(queue_dir: &Path, wanted: RequestKind, answer: &dyn Fn(&str) -> Result<String>) {
+    for (request_path, _) in pending_requests(queue_dir, |kind| kind == wanted) {
+        let body = fs::read_to_string(&request_path).unwrap_or_default();
+        let result = match answer(body.trim()) {
+            Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
+            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+        };
+        finish_request(&request_path, &result);
+    }
+}
+
+/// The pending requests of the wanted kinds, oldest first, so a request dropped while the service was already mid-run
+/// isn't silently skipped.
+fn pending_requests(queue_dir: &Path, wanted: impl Fn(RequestKind) -> bool) -> Vec<(PathBuf, RequestKind)> {
+    let Ok(entries) = fs::read_dir(queue_dir) else {
+        return Vec::new();
+    };
+
+    let mut requests: Vec<(PathBuf, RequestKind)> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter_map(|path| {
+            let kind = path.file_name().and_then(|name| name.to_str()).and_then(RequestKind::from_file_name)?;
+            wanted(kind).then_some((path, kind))
+        })
+        .collect();
+    // Lexicographic order is chronological here because every name starts with a fixed-width epoch
+    // — good until the year 2286, by which point the sort key gains a digit.
+    requests.sort_by(|a, b| a.0.cmp(&b.0));
+    requests
+}
+
+/// The request is removed first, and the result written second: the tray process waits on the result file, so
+/// writing it while the request still existed would leave a window where a crash here re-runs a request that has
+/// already been answered.
+fn finish_request(request_path: &Path, result: &RequestResult) {
+    let _ = fs::remove_file(request_path);
+    if let Ok(json) = serde_json::to_string(result) {
+        if let Err(err) = fs::write(result_path_for(request_path), json) {
+            crate::logging::warn(&format!("could not write the queue result: {err}"));
         }
     }
 }
 
 fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler, restart: &mut RestartAuthorisation) -> RequestResult {
     match kind {
-        RequestKind::Plan => match handler.plan() {
+        RequestKind::Plan => match handler.plan(body == PLAN_RESTARTING_UPDATES_ONLY) {
             Ok(plan) => RequestResult {
                 success: true,
                 output: format!("{} application(s) pending, os_update_available={}", plan.apps.len(), plan.os_update_available),
@@ -485,7 +538,13 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler,
                     forced: Vec::new(),
                 }
             }
-            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+            Err(err) => {
+                // An update that installed and wants a restart still gets one, though another in the batch failed.
+                if crate::os_update::failure_needs_restart(&err) {
+                    restart.grant(Instant::now());
+                }
+                RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() }
+            }
         },
         // The body is deliberately not read — see `RequestKind::Restart`.
         RequestKind::Restart => {
@@ -501,6 +560,8 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler,
                 RestartDecision::Defer(reason) => RequestResult { success: true, output: reason, data: None, forced: Vec::new() },
             }
         }
+        // Answered by `process_restart_prompts` on its own thread; `process_queue` never passes one here.
+        RequestKind::RestartPrompt | RequestKind::BrowserPrompt => RequestResult { success: false, output: "prompts are answered elsewhere".to_string(), data: None, forced: Vec::new() },
         RequestKind::CheckIn => match handler.check_in() {
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
@@ -552,13 +613,14 @@ mod tests {
         check_ins: usize,
         forced_collections: usize,
         fail_patches: bool,
+        install_error: Option<String>,
         restarts: Vec<u64>,
         reboot_required: bool,
         sessions: Vec<crate::presence::LogonState>,
     }
 
     impl RequestHandler for RecordingHandler {
-        fn plan(&mut self) -> Result<Plan> {
+        fn plan(&mut self, _restarting_updates_only: bool) -> Result<Plan> {
             self.plans_requested += 1;
             Ok(Plan {
                 apps: vec![PlannedApp { application_name: "Firefox".to_string(), latest_version: Some("154.0.1".to_string()), ..Default::default() }],
@@ -576,6 +638,9 @@ mod tests {
 
         fn install_os_updates(&mut self) -> Result<crate::os_update::InstallOutcome> {
             self.os_updates_installed += 1;
+            if let Some(message) = &self.install_error {
+                anyhow::bail!("{message}");
+            }
             Ok(crate::os_update::InstallOutcome { reboot_required: self.reboot_required })
         }
 
@@ -616,6 +681,37 @@ mod tests {
             let name = format!("1700000000-42-0.{}", kind.extension());
             assert_eq!(RequestKind::from_file_name(&name), Some(kind));
         }
+    }
+
+    /// The tray's prompt polls are answered by their own thread: the main loop leaves them alone, so a long check-in
+    /// or patch cannot make the tray wait.
+    #[test]
+    fn restart_prompts_are_answered_by_their_own_function_and_left_alone_by_the_main_loop() {
+        let dir = scratch_dir("prompts");
+        let prompt = write_request(&dir, RequestKind::RestartPrompt, "poll").unwrap();
+        let plan = write_request(&dir, RequestKind::Plan, "").unwrap();
+        let mut handler = RecordingHandler::default();
+
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+
+        assert_eq!(handler.plans_requested, 1);
+        assert!(prompt.exists(), "the main loop did not touch the prompt request");
+        assert!(!plan.exists());
+
+        let browser = write_request(&dir, RequestKind::BrowserPrompt, "poll").unwrap();
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+        assert!(browser.exists(), "nor the browser prompt");
+        process_browser_prompts(&dir, &|body| Ok(format!("browser {body}")));
+        assert!(!browser.exists());
+        assert!(prompt.exists(), "each prompt function answers only its own kind");
+
+        process_restart_prompts(&dir, &|body| Ok(format!("answered {body}")));
+
+        assert!(!prompt.exists());
+        let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&prompt)).unwrap()).unwrap();
+        assert_eq!((result.success, result.output.as_str()), (true, "answered poll"));
+        assert_eq!(handler.plans_requested, 1, "and the prompt function did not run the plan");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -761,6 +857,27 @@ mod tests {
         let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&request)).unwrap()).unwrap();
         assert!(result.success);
         assert!(!restart_deferred(&result));
+    }
+
+    /// One update in the batch failed and another installed and wants a restart: the install is still reported as failed,
+    /// and the restart that follows is still allowed.
+    #[test]
+    fn a_failed_install_that_also_needs_a_restart_is_a_failure_and_still_allows_the_restart() {
+        use crate::presence::LogonState;
+        let dir = scratch_dir("restart-after-failure");
+        let message = "the Windows Update install exited with exit code: 1: install result code 4, 0x80070005: B\r\na reboot is required to finish\r\nfailed 1 of 2 update(s)";
+        let mut handler = RecordingHandler { install_error: Some(message.to_string()), sessions: vec![LogonState::AtTheDesk], ..Default::default() };
+        let mut authorisation = RestartAuthorisation::default();
+
+        let install = write_request(&dir, RequestKind::OsUpdate, "").unwrap();
+        process_queue(&dir, &mut handler, &mut authorisation);
+        let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&install)).unwrap()).unwrap();
+        assert!(!result.success, "the failure is still a failure");
+        assert!(reboot_required(&result), "and the tray still hears that a restart is needed");
+
+        write_request(&dir, RequestKind::Restart, "").unwrap();
+        process_queue(&dir, &mut handler, &mut authorisation);
+        assert_eq!(handler.restarts, vec![RESTART_DELAY_ATTENDED]);
     }
 
     /// Finding: the queue is writable by every local user, so a planted request must not restart

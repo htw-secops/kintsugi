@@ -68,15 +68,26 @@ public class AiUpgradePathResearchClientTests
 
     // The engine shares the handler, so the queue sees GitHub/GitLab lookups and AI calls in the
     // order they happen — exactly as when the providers were hand-written in this class.
-    private static AiUpgradePathResearchClient CreateClient(HttpMessageHandler handler, IAiBudgetService? budget = null) => new(
+    private static AiUpgradePathResearchClient CreateClient(HttpMessageHandler handler, IAiBudgetService? budget = null, AiCatalogDto? catalog = null) => new(
         new HttpClient(handler, disposeHandler: false),
         TestAiEngine.Over(handler),
         FakeGitHubSettings.Provider(),
         Mock.Of<IGooseCliClient>(),
         Mock.Of<IClaudeAgentSdkClient>(),
         budget ?? Mock.Of<IAiBudgetService>(),
+        Catalog(catalog ?? new AiCatalogDto(null, false, [])),
         Signer(),
         NullLogger<AiUpgradePathResearchClient>.Instance);
+
+    private static IAiModelCatalog Catalog(AiCatalogDto catalog) =>
+        Mock.Of<IAiModelCatalog>(c => c.GetAsync(It.IsAny<bool>(), It.IsAny<CancellationToken>()) == Task.FromResult(catalog));
+
+    // One provider listing the test settings' model (claude-sonnet-5) with the given output limit.
+    private static AiCatalogDto CatalogListing(long outputLimit) => new(null, false,
+    [
+        new AiCatalogProviderDto("anthropic", "Anthropic", AiWireProtocol.Anthropic, null, true, false, null,
+            [new AiCatalogModelDto("claude-sonnet-5", "Claude Sonnet 5", AiWireProtocol.Anthropic, true, false, 200000, null, OutputLimit: outputLimit)]),
+    ]);
 
     // The one signature the fake signer accepts, standing in for this server's own over a reviewed script.
     private const string ReviewedSignature = "reviewed-signature";
@@ -136,6 +147,24 @@ public class AiUpgradePathResearchClientTests
 
         Assert.Contains("failed validation", ex.Message);
         Assert.Contains("Missing closing", ex.Message);
+    }
+
+    // The Firefox draft signed on 2026-12-01 (kintsugi-approvals #49) came back like this with no stop reason to
+    // give it away. PSScriptAnalyzer fails open where it cannot run, so this must not depend on it: the
+    // completeness check refuses it either way, and the repair pass is told why.
+    [Fact]
+    public async Task GenerateScriptAsync_ThePowerShellScriptSignedCutOff_FailsValidation_WithOrWithoutTheAnalyzer()
+    {
+        var cutOff = "# --appName --appId --update-version --update\n" + Kintsugi.Tests.Application.UpgradePaths.ScriptSyntaxCheckTests.FirefoxTail;
+        var handler = new QueueingHandler(_ => AnthropicTextResponse(cutOff), _ => AnthropicTextResponse(cutOff));
+        var request = new UpgradePathScriptGenerationRequest("Mozilla Firefox (x64 en-GB)", "Windows", new[] { "152.0" });
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() =>
+            CreateClient(handler).GenerateScriptAsync(AnthropicSettings, request, CancellationToken.None));
+
+        Assert.Contains("still failed validation", ex.Message);
+        Assert.Contains("the '{' opened on line 15 is never closed", ex.Message);
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Fact]
@@ -562,8 +591,27 @@ public class AiUpgradePathResearchClientTests
 
         await CreateClient(handler).GenerateScriptAsync(AnthropicSettings, Request(), CancellationToken.None);
 
-        // 8192 let a long script come back empty or cut off mid-line, and nothing noticed.
+        // 8192 let a long script come back empty or cut off mid-line, and nothing noticed. A model the
+        // catalogue does not know still gets 16384.
         Assert.Contains("\"max_tokens\":16384", body);
+    }
+
+    [Theory]
+    [InlineData(64000, 32768)] // the model allows more than a request can wait for: capped
+    [InlineData(20000, 20000)] // more than the old fixed 16384, which cut off Wispr Flow's redraft
+    [InlineData(8192, 8192)]   // less than 16384, which such a model refuses outright
+    public async Task GenerateScriptAsync_AsksForTheModelsOwnOutputLimit_UpToTheCap(long listed, int expected)
+    {
+        string? body = null;
+        var handler = new QueueingHandler(request =>
+        {
+            body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return AnthropicTextResponse(ValidScript);
+        });
+
+        await CreateClient(handler, catalog: CatalogListing(listed)).GenerateScriptAsync(AnthropicSettings, Request(), CancellationToken.None);
+
+        Assert.Contains($"\"max_tokens\":{expected}", body);
     }
 
     // Only means something where shellcheck is installed (the validator fails open without it, see the
@@ -752,6 +800,24 @@ public class AiUpgradePathResearchClientTests
         Assert.Contains("plain Linux server under PowerShell", prompt);
         Assert.Contains("no registry access", prompt);
         Assert.DoesNotContain("#!/bin/bash", prompt);
+    }
+
+    // A Windows-bucket script is also served to hosts where winget or Chocolatey matched the same
+    // application, and there --appId is the package id, not an uninstall key. A prompt that promised a
+    // key got scripts that failed on 25 PCs (VC++ 2005 x64, 2 Dec 2026).
+    [Fact]
+    public void BuildDefaultPrompt_ForWindows_SaysAppIdMayBeAPackageId_AndToFindTheEntryByDisplayName()
+    {
+        var client = CreateClient(new QueueingHandler());
+
+        var prompt = client.BuildDefaultPrompt(new UpgradePathScriptGenerationRequest("Firefox", PlatformBucket.Windows, Array.Empty<string>()));
+
+        Assert.Contains("`--appId` is usually the entry's key name", prompt);
+        Assert.Contains("`--appId` is that package's id", prompt);
+        Assert.Contains("`Microsoft.VCRedist.2005.x64`", prompt);
+        Assert.Contains("`DisplayName` is `--appName`, or becomes `--appName` once its own", prompt);
+        Assert.Contains("the lowest `DisplayVersion` among them", prompt);
+        Assert.Contains("finding the entry again the same", prompt);
     }
 
     [Fact]

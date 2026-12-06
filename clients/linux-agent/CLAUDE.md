@@ -211,6 +211,58 @@ back to `last -x` (wtmp). It also reads the memory controller's EDAC counters (i
 report; state in `health-reported.edac`) and kernel panic records in pstore. The time reached is kept in `/var/lib/kintsugi-agent/health-reported`, written only
 after the server accepted the report.
 
+## Security agent health
+
+`security_agents.rs` (the same file in all three agents) and `security_probe.rs` (Linux's half) look for
+CrowdStrike Falcon on every timer check-in, at most once an hour, from the root service only and only with an
+identity, and report to `/api/security-agents`. Read-only: `systemctl show falcon-sensor`, a `/proc` scan,
+`/opt/CrowdStrike`, and `falconctl -g --aid|--version|--rfm-state`. The customer id is never asked for.
+
+**UNCONFIRMED: this was written with no Falcon sensor in reach.** The unit name, process names, install
+directory, `falconctl` paths and the output shapes (`aid="...".`, `version = 7.xx.xxxxx`, `rfm-state=true.`) come
+from CrowdStrike's public docs, and every constant says so. `cloud_connected` is always null: no reliable source
+was found. The fixtures in `tests/fixtures/security/` are synthetic and say so on their first line.
+
+To confirm: on a host with the sensor, as root, run `kintsugi-agent --diagnose-security-agents` (it writes no log
+file and sends nothing), and save the output under `tests/fixtures/security/` with the device id replaced. Also
+save the raw output of the three `falconctl -g` commands (not `--cid`). Then fix any constant the output
+contradicts and swap the synthetic fixtures for the real ones.
+
+## Installing a missing security agent (CrowdStrike Falcon, switched off by default)
+
+`install_security_agent.rs` is the shared core (byte-identical to the Windows and macOS copies, check with `cmp`);
+`security_install.rs` is Linux's half. After the security agent report, the root service runs one pass
+(`security_install::run`), **only when** the PR 7 check says `crowdstrike_falcon` is `missing` **and** the file
+`/var/lib/kintsugi-agent/security-agent-install-enabled` exists (root creates it per host; default off). The server
+picks the package. The agent then installs it as root: `apt-get install -y <file>` (`dpkg -i` only without apt-get),
+or `dnf`/`yum install -y`, `zypper --non-interactive install`, or `rpm -ivh`; then
+`/opt/CrowdStrike/falconctl -s -f --cid=... [--provisioning-token=...]`; then `systemctl enable --now falcon-sensor`
+(or `service falcon-sensor start`); then `falconctl -g --rfm-state`. **Signature checks are never turned off.** The id and
+token appear only in the `falconctl` arguments, never in the package manager command, and never in a log or in `error`.
+The installer is downloaded to a new `0600` file in `/var/lib/kintsugi-agent/security-install` (`0700`) and deleted after
+every run. Restart: none needed. `kintsugi-agent --diagnose-security-install` prints facts and every pre-check (offline;
+it may run `falcon-kernel-check` if present).
+
+- **Distro and kernel checks live in `LinuxHttp`, not in the core.** The core has no hook for them, so when `next` returns a
+  job and this host's distro is not one of ubuntu, debian, rhel, centos, rocky, almalinux, ol, amzn, sles
+  (`unsupported_distro`) or the kernel fails (`unsupported_kernel`), the layer reports `prechecks_failed` itself and
+  answers the core with "no job". Likewise reduced functionality mode after the install is turned into `failed` /
+  `unsupported_kernel` in the report. A hook in the core (all three agents) would replace this.
+- **The kernel check is coarse.** `falcon-kernel-check` is used when it is already on the host (it ships with the sensor,
+  so on a clean host it is usually absent). Otherwise only kernel >= 3.10 is checked. An unsupported kernel above that
+  floor is only caught after the install, by reduced functionality mode.
+- **Busy is always false:** this agent has no call or presentation detection on Linux (`presence` only reads a locked
+  screen from a user session).
+
+- **Signature, two ways.** apt, dnf, yum and rpm check no signature on a local package file by default, so before any of them runs the agent checks it itself.
+  - **An rpm** is checked with `rpm -K` against CrowdStrike's own public keys, which the agent carries (`keys/crowdstrike/*.asc`, `CROWDSTRIKE_KEYS` in `security_install.rs`). They go into a throw-away rpm database (`--dbpath`, a `0700` folder deleted afterwards), so the host's own keys neither help nor change. It must say `signatures OK`; an unsigned rpm, an rpm signed by another key, or a host without `rpm` is refused as `signature_invalid`. A **list** is pinned, not one key: CrowdStrike rotates about once a year and a sensor older than 7.24 is signed with an older key. The files came from CrowdStrike's `falcon-installer` and `ansible_collection_falcon` repositories (the current key, created 2025-03-25, has fingerprint `40B4B3B82AC91F10CC41DCB4F94CFD1230A0847E`); a test pins each file's SHA-256, so a changed file fails until a person has read its fingerprint. **When CrowdStrike publishes a new key, add it and keep the old ones.**
+  - **A deb** has no CrowdStrike signature to check: CrowdStrike's own tooling imports a key for rpm only. The server signs `provider:version:kind:sha256` (`SecurityAgentInstallSigning.SignedText`, `install_security_agent::signed_text`) with the artifact-signing key the agent pinned at enrollment, and the agent checks it (`check_server_signature`) after it has hashed the download. No signature, or one made for another hash or version, is `signature_invalid`. So a deb is trusted because of the checksum CrowdStrike's API reported and this server's signature on it, not because CrowdStrike signed the file.
+  The server also accepts only CrowdStrike's own API hosts.
+
+**Not verified:** no real Falcon sensor, package manager, or distro install has run this; the commands and the
+`rfm-state` shape are from the vendor's public docs. Only the unit tests (fake platform and network in the core,
+pure functions here) have run. A slow installer holds up the check-in for up to 30 minutes.
+
 ## Log collection
 
 `log_collection.rs` runs on every check-in, root side, right after the health report. One cheap GET to
@@ -223,3 +275,46 @@ Caps: 20,000 entries (newest kept) and a 5 MiB gzip body; dropping oldest sets `
 never fails the check-in, and reading has a hard 5 minute budget (the child is killed, failure reported). No
 `journalctl` or an empty journal is a valid empty result. Latency is up to the hourly check-in, and a
 collection can only reach as far back as the host's journal retention (a volatile journal keeps little).
+
+
+## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
+
+`browser_updates.rs` is the platform-neutral core and is **the same file in all three agents** (see the Windows
+`CLAUDE.md` for the contract, the schedule and the rules; never edit it here). `browser_probe.rs` is the root half and
+`browser_prompt.rs` the per-user agent's. After the security agent report in `register_and_report` (root, with an identity,
+best-effort) the service fetches the plan (`POST /api/browser-updates`) and looks at every install of a listed browser.
+
+- **Installs found:** the vendor packages `google-chrome-stable` (`/opt/google/chrome`) and `microsoft-edge-stable`
+  (`/opt/microsoft/msedge`), asked of the host's own manager (`dpkg-query`, or `rpm -q` on dnf, yum and zypper hosts; pacman
+  and apk have no vendor package, so find none); and the Flatpaks `com.google.Chrome` / `com.microsoft.Edge`, system-wide and
+  per person (uid 1000 up), the latter asked and updated **as that person**.
+- **Fixed version not on disk:** the update is the package manager for that one package, never anything else:
+  `apt-get install --only-upgrade -y <package>` (after an `apt-get update`), `dnf -y --refresh upgrade <package>`,
+  `yum -y upgrade <package>`, `zypper --non-interactive update <package>`, or `flatpak update --system|--user -y
+  --noninteractive <app id>`. Each command is killed after 10 minutes. The package name comes from the validated app key only.
+  A busy package manager (lock held) is logged and retried next pass; anything else spends the 55-minute cool-down in
+  `browser-updates.json`. This does not depend on the switch.
+- **Fixed version on disk, older process running:** a package that was upgraded under a running browser leaves it running from a
+  file that is gone (`/proc/<pid>/exe` ends in ` (deleted)`). The old file is still executable through that link, so its
+  `--version` (run **as the process's owner**, and only for a process in this process's mount namespace, because a user can mount
+  their own file at the vendor path in a namespace of their own) gives the running version. A process whose file is not deleted,
+  or whose version cannot be read, counts as not old: nobody is prompted on a guess. A Flatpak's running build is not read, so a
+  Flatpak gets the update and never the notice.
+- **The notice is off unless `browser-relaunch-enabled` exists in the state directory**, and is not started for a host nobody
+  has a graphical session on (no live per-user heartbeat), so a server is updated and never prompted. The per-user agent polls
+  every 60 seconds through `RequestKind::BrowserPrompt` (one systemd unit start per poll, so only while the switch exists)
+  and only if zenity or kdialog is installed: without a way to show it a countdown nobody saw could end in a relaunch.
+  Reminder, final warning and countdown are zenity/kdialog dialogs (`dialogs::ask`); the safe button ("Remind me", "Not now",
+  "Close") is the default and closing the window. A press is a request naming no browser, honoured only while a cycle is open.
+- **Relaunch, in the person's own session and only their own processes:** `SIGTERM` to the browser's main process (no `--type=`
+  argument), which Chrome and Edge treat as "shut down and save the session"; wait 30 seconds; start the launcher with
+  `--restore-last-session` through `systemd-run --user` (so a self-update restarting the agent's unit does not stop the new
+  browser). If something is still running after the wait, nothing is started or forced; the cycle orders it again. Never
+  `SIGKILL`, never `pkill`.
+- **`kintsugi-agent --diagnose-browsers [fixed-version]`** prints the installs, on-disk and running versions, the decision (the
+  core's `describe`, whose "start ... /ua" words are the shared Windows text) and then the Linux commands that would run. It
+  writes no log and changes nothing, but it does run the package queries and the old binary's `--version`.
+- **Not verified on a real host:** nothing here has run against a real Chrome or Edge, a real desktop session, Flatpak, rpm
+  hosts, or zenity/kdialog. The pure parts (finding installs, the commands chosen, the schedule, the words) are tested with
+  fakes; `SIGTERM` saving the session, `--version` of a deleted binary, `flatpak info`'s `Version:` line and `systemd-run
+  --user` are from documentation and must be checked on a real machine.

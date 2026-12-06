@@ -29,6 +29,24 @@ public class HostWindowsUpdateTests
         Assert.Equal(Scanned, report.Scan.ScannedAtUtc);
     }
 
+    /// <summary>The agent reads DeferQualityUpdatesPeriodInDays as a u32 straight from the registry, so a value above 2^31-1
+    /// (Windows stores any dword) arrives as a number an <c>int?</c> cannot bind. That was a 400 on every check-in, the host
+    /// never registering at all. It must bind, and be kept as unknown like any other value out of range.</summary>
+    [Theory]
+    [InlineData(4294967295)]
+    [InlineData(2147483648)]
+    public void ADeferralTheAgentReadsAsAnUnsignedNumberAboveIntMax_BindsAndIsKeptAsUnknown(long days)
+    {
+        var json = $$$"""{"hostname":"h","serialNumber":"S1","windowsUpdate":{"deferQualityUpdates":true,"deferQualityUpdatesDays":{{{days}}}}}""";
+
+        var command = JsonSerializer.Deserialize<CreateHostCommand>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var host = new Host("h", "S1");
+        host.RecordWindowsUpdate(command.WindowsUpdate);
+
+        Assert.Equal(true, host.WuDeferQualityUpdates);
+        Assert.Null(host.WuDeferQualityUpdatesDays);
+    }
+
     [Fact]
     public void AnOlderAgentWithNoFieldBindsAsNull()
     {
@@ -90,5 +108,20 @@ public class HostWindowsUpdateTests
         host.RecordWindowsUpdate(new WindowsUpdateReport(new string('a', 400)));
 
         Assert.Equal(Host.MaxWuTextLength, host.WuWsusServer!.Length);
+    }
+
+    /// A silly number must not refuse the check-in (the validator once did, which would have taken the host stale):
+    /// it is kept as unknown and the rest of the report is still recorded.
+    [Fact]
+    public void ANumberOutOfRangeIsKeptAsUnknown_AndTheRestOfTheReportStays()
+    {
+        var host = new Host("h", "S1");
+
+        host.RecordWindowsUpdate(new WindowsUpdateReport("http://wsus.example.com", DeferQualityUpdatesDays: 5000, Scan: new WindowsUpdateScan(Scanned, 2, -1)));
+
+        Assert.Equal("http://wsus.example.com", host.WuWsusServer);
+        Assert.Null(host.WuDeferQualityUpdatesDays);
+        Assert.Null(host.WuScanUpdatesFound);
+        Assert.Equal(2, host.WuScanResultCode);
     }
 }

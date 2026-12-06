@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "kintsugi-agent"
-version = "0.27.0"
+version = "0.38.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1220,6 +1220,7 @@ dependencies = [
  "rustls-pemfile",
  "serde",
  "serde_json",
+ "sha2",
  "time",
  "toml",
  "tray-icon",

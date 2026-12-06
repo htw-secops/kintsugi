@@ -4,6 +4,8 @@ import '../../data/repositories/agent_package_repository_impl.dart';
 import '../../data/repositories/ai_usage_repository_impl.dart';
 import '../../data/repositories/appearance_repository_impl.dart';
 import '../../data/repositories/application_repository_impl.dart';
+import '../../data/repositories/kev_finding_repository_impl.dart';
+import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
@@ -14,6 +16,7 @@ import '../../data/repositories/host_activity_repository_impl.dart';
 import '../../data/repositories/patch_failure_repository_impl.dart';
 import '../../data/repositories/remote_control_repository_impl.dart';
 import '../../data/repositories/server_info_repository_impl.dart';
+import '../../data/repositories/whats_new_repository_impl.dart';
 import '../../data/repositories/session_repository_impl.dart';
 import '../../data/repositories/settings_repository_impl.dart';
 import '../../data/repositories/software_repository_impl.dart';
@@ -21,6 +24,7 @@ import '../../data/repositories/upgrade_path_repository_impl.dart';
 import '../../data/repositories/upgrade_script_repository_impl.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../data/repositories/vulnerability_repository_impl.dart';
+import '../../data/repositories/windows_repair_media_repository_impl.dart';
 import '../../domain/usecases/ai_usage_usecases.dart';
 import '../../domain/usecases/appearance_usecases.dart';
 import '../../domain/usecases/application_usecases.dart';
@@ -34,6 +38,7 @@ import '../../domain/usecases/host_activity_usecases.dart';
 import '../../domain/usecases/patch_failure_usecases.dart';
 import '../../domain/usecases/remote_control_usecases.dart';
 import '../../domain/usecases/server_info_usecases.dart';
+import '../../domain/usecases/whats_new_usecases.dart';
 import '../../domain/usecases/session_usecases.dart';
 import '../../domain/usecases/settings_usecases.dart';
 import '../../domain/usecases/software_usecases.dart';
@@ -102,7 +107,10 @@ Future<void> configureDependencies() async {
   locator
     ..registerSingleton<SessionRepository>(SessionRepositoryImpl(api, locator<PageNavigator>()))
     ..registerSingleton<ServerInfoRepository>(ServerInfoRepositoryImpl(api))
+    ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
+    ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
+    ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
     ..registerSingleton<ApplicationRepository>(ApplicationRepositoryImpl(api))
     ..registerSingleton<PatchFailureRepository>(PatchFailureRepositoryImpl(api))
@@ -113,6 +121,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<SoftwareRepository>(SoftwareRepositoryImpl(api))
     ..registerSingleton<UpgradePathRepository>(UpgradePathRepositoryImpl(api))
     ..registerSingleton<AgentPackageRepository>(AgentPackageRepositoryImpl(api))
+    ..registerSingleton<WindowsRepairMediaRepository>(WindowsRepairMediaRepositoryImpl(api))
     ..registerSingleton<UpgradeScriptRepository>(UpgradeScriptRepositoryImpl(api))
     ..registerSingleton<AiRoutingRepository>(AiRoutingRepositoryImpl(api))
     ..registerSingleton<AiAgentSettingsRepository>(AiAgentSettingsRepositoryImpl(api))
@@ -125,9 +134,12 @@ Future<void> configureDependencies() async {
     ..registerSingleton<AuthenticationSettingsRepository>(AuthenticationSettingsRepositoryImpl(api))
     ..registerSingleton<GitHubSettingsRepository>(GitHubSettingsRepositoryImpl(api, locator<PageNavigator>()))
     ..registerSingleton<PatchingPolicySettingsRepository>(PatchingPolicySettingsRepositoryImpl(api))
+    ..registerSingleton<RestartPolicySettingsRepository>(RestartPolicySettingsRepositoryImpl(api))
     ..registerSingleton<VantaSettingsRepository>(VantaSettingsRepositoryImpl(api))
     ..registerSingleton<DeviceInvestigationSettingsRepository>(DeviceInvestigationSettingsRepositoryImpl(api))
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
+    ..registerSingleton<AssetRegisterRepository>(AssetRegisterRepositoryImpl(api))
+    ..registerSingleton<WarrantySettingsRepository>(WarrantySettingsRepositoryImpl(api))
     ..registerSingleton<VulnerabilityRepository>(VulnerabilityRepositoryImpl(api))
     ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api));
 
@@ -147,6 +159,7 @@ void _registerUseCases() {
   final baselines = locator<BaselineRepository>();
   final software = locator<SoftwareRepository>();
   final packages = locator<AgentPackageRepository>();
+  final repairMedia = locator<WindowsRepairMediaRepository>();
   final scripts = locator<UpgradeScriptRepository>();
   final ai = locator<AiAgentSettingsRepository>();
   final aiUsage = locator<AiUsageRepository>();
@@ -156,9 +169,12 @@ void _registerUseCases() {
   final administrators = locator<AdministratorsRepository>();
   final gitHub = locator<GitHubSettingsRepository>();
   final policy = locator<PatchingPolicySettingsRepository>();
+  final restartPolicy = locator<RestartPolicySettingsRepository>();
   final vanta = locator<VantaSettingsRepository>();
   final deviceInvestigation = locator<DeviceInvestigationSettingsRepository>();
   final signatureSource = locator<OutlookSignatureSourceRepository>();
+  final assetRegister = locator<AssetRegisterRepository>();
+  final warranty = locator<WarrantySettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
   final vulnerabilitySettings = locator<VulnerabilitySettingsRepository>();
@@ -169,8 +185,11 @@ void _registerUseCases() {
     ..registerSingleton(SignIn(session))
     ..registerSingleton(SignOut(session))
     ..registerSingleton(GetServerVersion(server))
+    ..registerSingleton(GetWhatsNew(locator<WhatsNewRepository>()))
     ..registerSingleton(GetHosts(hosts))
     ..registerSingleton(RequestHostRemoval(hosts))
+    ..registerSingleton(GetHostKevFindings(locator<KevFindingRepository>()))
+    ..registerSingleton(GetHostSecurityAgentInstalls(locator<SecurityAgentInstallRepository>()))
     ..registerSingleton(RevealAssignedPerson(hosts))
     ..registerSingleton(ClearAssignedPerson(hosts))
     ..registerSingleton(SetHostMaintenance(hosts))
@@ -212,6 +231,8 @@ void _registerUseCases() {
     ..registerSingleton(UpdateSoftwareTitle(software))
     ..registerSingleton(AssignSoftwareTitle(software))
     ..registerSingleton(RunSoftwareTitleNow(software))
+    ..registerSingleton(GetHostSoftware(software))
+    ..registerSingleton(InstallSoftwareOnHost(software))
     ..registerSingleton(DeleteSoftwareTitle(software))
     ..registerSingleton(SetScriptSecret(software))
     ..registerSingleton(DeleteScriptSecret(software))
@@ -237,6 +258,8 @@ void _registerUseCases() {
     ..registerSingleton(GetClientsView(packages))
     ..registerSingleton(RefreshClients(packages))
     ..registerSingleton(GetWindowsBootstrapScript(packages))
+    ..registerSingleton(GetWindowsRepairMedia(repairMedia))
+    ..registerSingleton(RequestWindowsRepairMedia(repairMedia))
     ..registerSingleton(GetUpgradeScriptsView(scripts))
     ..registerSingleton(RefreshApprovedScripts(scripts))
     ..registerSingleton(AdoptApprovedScript(scripts))
@@ -262,6 +285,8 @@ void _registerUseCases() {
     ..registerSingleton(DisconnectGitHubApp(gitHub))
     ..registerSingleton(GetPatchingPolicySettings(policy))
     ..registerSingleton(UpdatePatchingPolicySettings(policy))
+    ..registerSingleton(GetRestartPolicySettings(restartPolicy))
+    ..registerSingleton(UpdateRestartPolicySettings(restartPolicy))
     ..registerSingleton(GetVantaSettings(vanta))
     ..registerSingleton(UpdateVantaSettings(vanta))
     ..registerSingleton(GetVantaSyncStatus(vanta))
@@ -271,6 +296,11 @@ void _registerUseCases() {
     ..registerSingleton(SendDeviceInvestigationTestAlert(deviceInvestigation))
     ..registerSingleton(GetOutlookSignatureSource(signatureSource))
     ..registerSingleton(UpdateOutlookSignatureSource(signatureSource))
+    ..registerSingleton(GetAssetRegisterSettings(assetRegister))
+    ..registerSingleton(UpdateAssetRegisterSettings(assetRegister))
+    ..registerSingleton(PullAssetRegister(assetRegister))
+    ..registerSingleton(GetWarrantySettings(warranty))
+    ..registerSingleton(UpdateWarrantySettings(warranty))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
     ..registerSingleton(GetCpeMappings(vulnerabilities))

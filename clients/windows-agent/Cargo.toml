@@ -1,6 +1,6 @@
 [package]
 name = "kintsugi-agent"
-version = "0.38.0"
+version = "0.74.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Background agent that registers this PC with the patching system's host inventory."
@@ -75,6 +75,9 @@ features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Com",
+    # CreateEnvironmentBlock: a browser updater started as a signed-in person gets that person's environment, not
+    # SYSTEM's — see browser_updates.rs.
+    "Win32_System_Environment",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     # GetProcessHeap/HeapFree: the buffer GetDeviceRegistrationInfo allocates is freed on the process heap,
@@ -93,6 +96,9 @@ features = [
     # RegOpenCurrentUser: the signed-in person's own hive, opened while impersonating them, for their
     # managed Outlook signature's defaults — see outlook_signature.rs.
     "Win32_System_Registry",
+    # GetLocalTime: quiet hours are the person's night in device local time, and `time` is built here without
+    # its local-offset support — see restart_watch.rs.
+    "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     # WTSGetActiveConsoleSessionId and WTSQueryUserToken: which session owns the screen, and whether
     # anybody is logged into it — the service's reachability test, and where it launches the session

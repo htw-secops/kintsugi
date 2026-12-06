@@ -284,16 +284,13 @@ List<RingData> ringsFor(Autonomy data) {
   ];
 }
 
-/// A device's warranty, as Snipe-IT will report it. PENDING: nothing fills this in yet, so the page says
-/// "pending" for every device rather than guessing.
+/// A device's warranty end date, as the server's vendor lookup found it: HP's or Microsoft's warranty API,
+/// queried by serial number once Settings > Warranty is set up. It arrives on each device-health item as
+/// `warrantyEndsUtc`, and `AutonomyScreen` builds `_DeviceHealthPanel.warranties` from those.
 ///
-/// A warranty needs both: Snipe-IT connected, AND the host matched to its Snipe-IT asset. A host with no asset
-/// there (or an asset with no date) stays "pending" even once Snipe-IT is connected.
-///
-/// To finish it, whoever connects Snipe-IT needs to: (1) read each asset's warranty end date, matched to a
-/// host by serial number; (2) hand `AutonomyScreen` a `Map<hostId, DeviceWarranty>` (it is passed to
-/// `_DeviceHealthPanel.warranties`, empty today); (3) leave [endsUtc] null for an asset with no date.
-/// `warrantyAdvice` below already turns a date into the advice, and is tested.
+/// [endsUtc] is null until a lookup finds the device: no vendor configured, a serial neither vendor knows (a
+/// Surface outside Intune, a brand with no lookup), or no lookup yet. The advice then says it is not known
+/// rather than guessing.
 class DeviceWarranty {
   const DeviceWarranty({this.endsUtc});
 
@@ -307,10 +304,11 @@ enum WarrantyTone { claim, urgent, expired, watch, unknown }
 /// purchase, and a device only on watch is left alone until it gets worse.
 ({String text, WarrantyTone tone}) warrantyAdvice(AutonomyHealthDevice device, DeviceWarranty? warranty, DateTime now) {
   final ends = warranty?.endsUtc;
-  if (ends == null) return (text: 'Warranty: pending (Snipe-IT is not connected yet)', tone: WarrantyTone.unknown);
+  if (ends == null) return (text: 'Warranty: not known (no vendor lookup has found this device yet)', tone: WarrantyTone.unknown);
 
   final left = ends.difference(now.toUtc()).inDays;
-  final date = DateFormat('yyyy-MM-dd').format(ends.toLocal());
+  // UTC, as the host details panel shows it: the server stores the vendor's calendar day as midnight UTC.
+  final date = DateFormat('yyyy-MM-dd').format(ends.toUtc());
   if (left < 0) {
     return device.isUnstable
         ? (text: 'Warranty ended $date, ${-left} days ago: it cannot be claimed. Order a new one.', tone: WarrantyTone.expired)

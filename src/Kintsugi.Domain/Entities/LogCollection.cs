@@ -26,12 +26,35 @@ public class LogCollection : BaseEntity
 {
     public static readonly TimeSpan RequestLifetime = TimeSpan.FromHours(24);
     public static readonly TimeSpan CollectingTimeout = TimeSpan.FromMinutes(30);
+
+    /// <summary>A pick-up that carries fixes answers only after they ran: the system repair's DISM and SFC can take well
+    /// over an hour (the Windows agent allows 75 minutes), so 30 minutes would fail a collection still at work.</summary>
+    public static readonly TimeSpan CollectingTimeoutWithFixes = TimeSpan.FromHours(2);
+
     public static readonly TimeSpan Retention = TimeSpan.FromDays(30);
 
     public const int MaxFailureReasonLength = 500;
     public const int MaxRequestedByLength = 255;
 
     public static readonly int[] AllowedPeriodDays = [7, 30];
+
+    /// <summary>The fixes an automatic investigation may ask a Windows agent for. Each one is compiled into the agent and takes
+    /// no parameters, which is why the request is not signed: the server can only ask for one of these, never for a command.</summary>
+    public const string MemoryTestAction = "memory-test";
+
+    /// <inheritdoc cref="MemoryTestAction"/>
+    public const string DeviceUpdatesAction = "device-updates";
+
+    /// <summary>The repair ladder's second step (<c>DeviceRepairLadder</c>): DISM, SFC and an online disk scan. Fixed, like the others.</summary>
+    public const string SystemRepairAction = "system-repair";
+
+    /// <summary>The repair ladder's third step: Windows reinstalled over itself, through the agent's own repair install.</summary>
+    public const string RepairInstallAction = "repair-install";
+
+    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, SystemRepairAction, RepairInstallAction];
+
+    /// <summary>Longest <see cref="HardwareJson"/> kept, matching the agent's own 32 KB cap with room for escaping.</summary>
+    public const int MaxHardwareLength = 40_000;
 
     public Guid HostId { get; private set; }
 
@@ -64,11 +87,24 @@ public class LogCollection : BaseEntity
     /// <summary>Gzip of the sanitised JSON entries. Null until completed.</summary>
     public byte[]? Content { get; private set; }
 
+    /// <summary>Whether the agent is asked to read the machine's hardware facts as well (an automatic investigation of a
+    /// Windows device; see <c>clients/windows-agent/src/hardware_check.rs</c>). An older agent ignores it.</summary>
+    public bool HardwareCheck { get; private set; }
+
+    /// <summary>The fixes asked for, comma-separated (the <c>…Action</c> names above); empty for none.</summary>
+    public string Actions { get; private set; } = string.Empty;
+
+    /// <summary>What the agent found when <see cref="HardwareCheck"/> was set: its <c>hardware</c> object, re-serialised by
+    /// <c>LogPayload.Sanitise</c>. Null when not asked for, or when the agent predates it.</summary>
+    public string? HardwareJson { get; private set; }
+
     private LogCollection()
     {
     }
 
-    public static LogCollection Request(Guid hostId, string requestedBy, int periodDays, LogCollectionDetail detail, DateTimeOffset now)
+    public static LogCollection Request(
+        Guid hostId, string requestedBy, int periodDays, LogCollectionDetail detail, DateTimeOffset now,
+        bool hardwareCheck = false, IReadOnlyCollection<string>? actions = null)
     {
         if (hostId == Guid.Empty)
         {
@@ -93,23 +129,31 @@ public class LogCollection : BaseEntity
             ExpiresUtc = now + RequestLifetime,
             PeriodDays = periodDays,
             Detail = detail,
+            HardwareCheck = hardwareCheck,
+            Actions = string.Join(',', (actions ?? []).Where(KnownActions.Contains).Distinct()),
         };
     }
 
+    /// <summary><see cref="Actions"/> as a list.</summary>
+    public IReadOnlyList<string> ActionList => Actions.Split(',', StringSplitOptions.RemoveEmptyEntries);
+
     /// <summary>The status as it is at <paramref name="now"/>: a request nobody picked up in time, or a
     /// pick-up that never answered, is failed whatever the stored value says.</summary>
-    public LogCollectionStatus EffectiveStatusAt(DateTimeOffset now) => EffectiveStatus(Status, ExpiresUtc, ClaimedUtc, now);
+    public LogCollectionStatus EffectiveStatusAt(DateTimeOffset now) => EffectiveStatus(Status, ExpiresUtc, ClaimedUtc, now, Actions.Length > 0);
 
-    public static LogCollectionStatus EffectiveStatus(LogCollectionStatus status, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now) =>
+    /// <param name="withFixes">The collection asked for fixes, so its pick-up has <see cref="CollectingTimeoutWithFixes"/>.</param>
+    public static LogCollectionStatus EffectiveStatus(
+        LogCollectionStatus status, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now, bool withFixes = false) =>
         status switch
         {
             LogCollectionStatus.Requested when now >= expiresUtc => LogCollectionStatus.Failed,
-            LogCollectionStatus.Collecting when claimedUtc is { } c && now >= c + CollectingTimeout => LogCollectionStatus.Failed,
+            LogCollectionStatus.Collecting when claimedUtc is { } c && now >= c + (withFixes ? CollectingTimeoutWithFixes : CollectingTimeout) => LogCollectionStatus.Failed,
             _ => status,
         };
 
-    public static string? EffectiveFailureReason(LogCollectionStatus stored, string? reason, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now) =>
-        EffectiveStatus(stored, expiresUtc, claimedUtc, now) != LogCollectionStatus.Failed ? null
+    public static string? EffectiveFailureReason(
+        LogCollectionStatus stored, string? reason, DateTimeOffset expiresUtc, DateTimeOffset? claimedUtc, DateTimeOffset now, bool withFixes = false) =>
+        EffectiveStatus(stored, expiresUtc, claimedUtc, now, withFixes) != LogCollectionStatus.Failed ? null
         : reason ?? (stored == LogCollectionStatus.Requested
             ? "The device did not check in within 24 hours, so the request was dropped."
             : "The device picked the request up but never sent the log back.");
@@ -141,10 +185,11 @@ public class LogCollection : BaseEntity
         }
     }
 
-    public void Complete(DateTimeOffset now, byte[] content, int entryCount, DateTimeOffset? truncatedBeforeUtc)
+    public void Complete(DateTimeOffset now, byte[] content, int entryCount, DateTimeOffset? truncatedBeforeUtc, string? hardwareJson = null)
     {
         EnsureCanComplete();
 
+        HardwareJson = hardwareJson is { Length: > 0 and <= MaxHardwareLength } ? hardwareJson : null;
         Status = LogCollectionStatus.Completed;
         CompletedUtc = now;
         Content = content;

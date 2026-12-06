@@ -77,7 +77,7 @@ void main() {
   testWidgets('lists the Applications screens alphabetically, with Software last', (tester) async {
     await pumpShell(tester, Routes.applicationsSoftware);
 
-    final labels = ['Currently Installed', 'Failed Updates', 'Managed Elsewhere', 'Software'];
+    final labels = ['Currently Installed', 'Failed Updates', 'Managed Elsewhere', 'Repair Drafts', 'Software'];
     final ys = [for (final label in labels) tester.getTopLeft(find.text(label)).dy];
     expect(ys, orderedEquals([...ys]..sort()));
     expect(ys.toSet().length, labels.length);

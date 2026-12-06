@@ -128,7 +128,16 @@ impl PendingWork {
 /// Includes a software title's actionable install and uninstall rows — not the self-service ones,
 /// which only the person at the keyboard asks for — so a forced run can find them; the two
 /// scheduled entry points drop them again with `without_actions`.
-fn plan(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, identity: &AgentIdentity) -> anyhow::Result<PendingWork> {
+///
+/// `restarting_updates_only` is the scheduled cycle's: the macOS update counts as pending only when one may
+/// restart (`os_update::OsUpdateStatus::may_restart`). As the Windows agent's `queue::PLAN_RESTARTING_UPDATES_ONLY`.
+fn plan(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    serial_number: &str,
+    identity: &AgentIdentity,
+    restarting_updates_only: bool,
+) -> anyhow::Result<PendingWork> {
     let apps = plan_applications(client, config, serial_number, identity)?;
 
     let os_update = os_update::check().unwrap_or_else(|err| {
@@ -138,7 +147,7 @@ fn plan(client: &reqwest::blocking::Client, config: &Config, serial_number: &str
 
     Ok(PendingWork {
         apps,
-        os_update_available: os_update.available,
+        os_update_available: if restarting_updates_only { os_update.may_restart } else { os_update.available },
         os_update_version: os_update.latest_version,
         os_update_labels: os_update.labels,
     })
@@ -185,7 +194,9 @@ pub fn run(
     identity: &AgentIdentity,
     report: &StatusReporter,
 ) {
-    let work = match plan(client, config, serial_number, identity) {
+    // Only a macOS update that may restart is asked about. One that never restarts is the daemon's to
+    // install without asking (Safari, while shut), or rides along with the next update that does restart.
+    let work = match plan(client, config, serial_number, identity, true) {
         Ok(work) => work,
         Err(err) => {
             // Deliberately no dialog and no state change here: the server being briefly
@@ -204,10 +215,18 @@ pub fn run(
     // period, and an application that failed while shut would be patched, and reported failed,
     // each time: the repetition `SilentAttempts` exists to stop. What closes later is the silent
     // pass's; what is shut here goes to the prompt, as every row did before.
-    let work = if state.has_been_delayed() { work } else { patch_shut_applications(client, config, serial_number, work, identity, report, &mut |_| {}) };
+    let first_ask = !state.has_been_delayed();
+    let work = if first_ask { patch_shut_applications(client, config, serial_number, work, identity, report, &mut |_| {}) } else { work };
 
-    if work.is_empty() {
-        logging::info("nothing left to patch that needs asking about at this check");
+    // An open application is left to the silent pass, which patches it the hour it is shut, until one has
+    // waited `schedule::OPEN_APP_GRACE_SECS`. Once anything is worth a question, it names every open one.
+    let waited_out = first_ask && state.open_apps_waited_out(&work.app_names(), schedule::now_epoch());
+    if work.is_empty() || !(waited_out || work.os_update_available || !first_ask) {
+        if work.is_empty() {
+            logging::info("nothing left to patch that needs asking about at this check");
+        } else {
+            logging::info(&format!("not asking yet: {} open, and the silent pass patches each once it is shut", work.app_names().join(", ")));
+        }
         state.register_completed(policy);
         report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
         return;
@@ -378,7 +397,7 @@ pub fn run_now(
 ) {
     logging::info("Patch Now triggered manually from the menu bar");
 
-    let work = match plan(client, config, serial_number, identity) {
+    let work = match plan(client, config, serial_number, identity, false) {
         Ok(work) => work,
         Err(err) => {
             logging::warn(&format!("could not check for pending patches: {err:#}"));
@@ -395,8 +414,12 @@ pub fn run_now(
         return;
     }
 
-    // The click came from the menu bar, so somebody is unambiguously at this Mac.
-    execute(client, config, serial_number, policy, state, work, identity, report, Duration::ZERO, true, true, false);
+    // The click came from the menu bar, so somebody is unambiguously at this Mac. The one cycle that says
+    // how it went: somebody clicked for it and is waiting to hear.
+    let (succeeded, failed) =
+        execute(client, config, serial_number, policy, state, work, identity, report, Duration::ZERO, true, true, false);
+    let (title, body) = summary(succeeded, failed);
+    dialogs::notify(&title, &body);
 }
 
 /// An administrator's "patch this now", collected from the server by the scheduler loop — see
@@ -433,7 +456,7 @@ pub fn run_forced(
 ) {
     logging::info(&format!("running a forced patch cycle for: {}", application_names.join(", ")));
 
-    let work = match plan(client, config, serial_number, identity) {
+    let work = match plan(client, config, serial_number, identity, false) {
         Ok(work) => work,
         Err(err) => {
             // Nothing is lost by giving up quietly here *except* the instruction itself: the server
@@ -475,6 +498,80 @@ pub fn run_forced(
     execute(client, config, serial_number, policy, state, work, identity, report, warning, false, false, silent);
 }
 
+/// A failed patch whose backoff is over (`retry_state`), retried on the agent's own decision —
+/// `run_forced` with nothing shown. The administrator's version of this notice exists because the
+/// interruption was *chosen*; a retry is nobody's choice, and when the application is shut there is
+/// nothing to save and nothing that closes, so "Updates start soon" three times a day for an
+/// application that keeps failing only teaches people to ignore it. The failure is already with the
+/// server (Failed Updates, Patch Health), which is where somebody is meant to see it.
+///
+/// An application that is open now is not touched, and its entry is dropped: the scheduled cycle asks
+/// about it in the ordinary way, with the confirm dialog. Waiting here for it to close would ask what
+/// is pending every 15 minutes for as long as it stayed open (on Windows that is a Windows Update
+/// search each time). The operating system update is never part of a retry (`narrowed_to`).
+///
+/// Kept identical in the other two agents.
+pub fn run_retry(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    policy: &PatchingPolicy,
+    state: &mut ScheduleState,
+    serial_number: &str,
+    identity: &AgentIdentity,
+    report: &StatusReporter,
+    application_names: &[String],
+) {
+    // The full plan, not the scheduled cycle's restarting-updates-only one: a retry names applications, and one whose update
+    // needs no restart would otherwise look gone and be forgotten.
+    let work = match plan(client, config, serial_number, identity, false) {
+        Ok(work) => work,
+        Err(err) => {
+            // The entries are still there; wait before asking again (see `RetryList::defer`).
+            logging::warn(&format!("could not check what to retry, will try again later: {err:#}"));
+            state.retries_mut().defer(application_names, schedule::now_epoch());
+            return;
+        }
+    };
+
+    let work = work.narrowed_to(application_names);
+    let probe = running_apps::Probe::new(&work.apps);
+    let RetryWork { shut, open, missing } = split_for_retry(work, application_names, |app| probe.is_open(app));
+    state.retries_mut().forget(&missing);
+    state.retries_mut().forget(&open);
+
+    if shut.apps.is_empty() {
+        logging::info("nothing to retry quietly right now");
+        return;
+    }
+
+    // No warning and no notifications: see above. `silent` also keeps the progress window shut.
+    execute(client, config, serial_number, policy, state, shut, identity, report, Duration::ZERO, false, false, true);
+}
+
+/// What a retry may do and what it must leave alone — see `run_retry`.
+struct RetryWork {
+    /// The named applications found shut: patched now, without anybody seeing it.
+    shut: PendingWork,
+    /// The named applications that are open, or that could not be told about (which counts as open,
+    /// as everywhere): left for the scheduled cycle.
+    open: Vec<String>,
+    /// Named applications that are no longer on the work list (current already, or their script is
+    /// unsigned): nothing left to retry, so they are forgotten, as `run_forced` does.
+    missing: Vec<String>,
+}
+
+/// `work` must already be `narrowed_to` the names, which is also what drops the OS update.
+fn split_for_retry(work: PendingWork, application_names: &[String], is_open: impl Fn(&UpgradeStatus) -> Option<bool>) -> RetryWork {
+    let missing = application_names.iter().filter(|name| !work.apps.iter().any(|app| app.application_name.eq_ignore_ascii_case(name))).cloned().collect();
+    let PendingWork { apps, os_update_available, os_update_version, os_update_labels } = work;
+    let (shut, open) = running_apps::partition(apps, is_open);
+    RetryWork {
+        shut: PendingWork { apps: shut, os_update_available, os_update_version, os_update_labels },
+        open: open.into_iter().map(|app| app.application_name).collect(),
+        missing,
+    }
+}
+
 fn execute(
     client: &reqwest::blocking::Client,
     config: &Config,
@@ -495,7 +592,7 @@ fn execute(
     // A forced run that is only software titles: no notifications and no progress window — see
     // `run_forced`. The warning is already zero for one.
     silent: bool,
-) {
+) -> (usize, usize) {
     if !warning.is_zero() {
         let minutes = (warning.as_secs() + 59) / 60;
         let title = format!("Updates start in {minutes} minute{}", if minutes == 1 { "" } else { "s" });
@@ -514,19 +611,18 @@ fn execute(
 
     let (succeeded, failed) = run_patches(client, config, serial_number, work, identity, report, user_present, state.retries_mut(), silent);
 
-    if !silent {
-        let (title, body) = summary(succeeded, failed);
-        dialogs::notify(&title, &body);
-    }
+    // No summary notification here: a failure is already reported to the server, where IT sees it,
+    // and "updates installed" tells nobody anything they need. Only `run_now` posts one.
     logging::info(&format!("patch cycle finished: {succeeded} succeeded, {failed} failed"));
 
     if reschedule {
         state.register_completed(policy);
     }
     report(AgentStatus::Idle { next_due_epoch: state.next_due_epoch() });
+    (succeeded, failed)
 }
 
-/// The notification at the end of a cycle. A failure does not say "check the logs", which is
+/// The notification at the end of a "Patch Now". A failure does not say "check the logs", which is
 /// advice for an administrator shown to somebody who cannot act on it. As the Windows agent's.
 fn summary(succeeded: usize, failed: usize) -> (String, String) {
     let updates = |count: usize| format!("{count} update{}", if count == 1 { "" } else { "s" });
@@ -946,6 +1042,32 @@ mod tests {
 
     fn action(name: &str) -> UpgradeStatus {
         UpgradeStatus { update_available: false, action: Some("Install".to_string()), ..app(name) }
+    }
+
+    /// A retry is nobody's choice, so it shows nothing: only what is known to be shut is patched, an
+    /// open (or unknown) application is left for the scheduled cycle, and a name that is no longer patchable is
+    /// forgotten rather than starting an empty run every minute. Pinned in all three agents.
+    #[test]
+    fn a_retry_patches_only_what_is_shut_and_leaves_the_rest() {
+        let work = PendingWork {
+            apps: vec![app("Shut"), app("Open"), app("Unknown")],
+            os_update_available: false,
+            os_update_version: None,
+            os_update_labels: Vec::new(),
+        };
+        let names = ["shut".to_string(), "Open".to_string(), "Unknown".to_string(), "Gone".to_string()];
+        let is_open = |app: &UpgradeStatus| match app.application_name.as_str() {
+            "Shut" => Some(false),
+            "Open" => Some(true),
+            _ => None,
+        };
+
+        let split = split_for_retry(work, &names, is_open);
+
+        assert_eq!(split.shut.app_names(), vec!["Shut".to_string()]);
+        assert!(!split.shut.os_update_available, "a retry never installs the macOS update");
+        assert_eq!(split.open, vec!["Open".to_string(), "Unknown".to_string()]);
+        assert_eq!(split.missing, vec!["Gone".to_string()]);
     }
 
     /// A scheduled cycle never runs a software title: those belong to the daemon's timer check-in.

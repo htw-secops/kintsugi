@@ -43,6 +43,19 @@ public class LogCollectionEntityTests
     }
 
     [Fact]
+    public void APickUpCarryingFixes_HasTwoHours_BecauseTheSystemRepairRunsBeforeTheUpload()
+    {
+        var c = LogCollection.Request(Guid.NewGuid(), DeviceInvestigation.Requester, 7, LogCollectionDetail.WarningsAndErrors, Now,
+            hardwareCheck: true, actions: [LogCollection.SystemRepairAction, "reflash-everything"]);
+        c.MarkClaimed(Now.AddHours(1));
+
+        Assert.Equal([LogCollection.SystemRepairAction], c.ActionList);
+        Assert.Equal(LogCollectionStatus.Collecting, c.EffectiveStatusAt(Now.AddHours(2).AddMinutes(30)));
+        Assert.Equal(LogCollectionStatus.Failed, c.EffectiveStatusAt(Now.AddHours(3).AddMinutes(1)));
+        Assert.Equal("Collecting", LogCollectionSummary.From(c).ToDto(Now.AddHours(2).AddMinutes(30)).Status);
+    }
+
+    [Fact]
     public void OnlyAPickedUpRequestCanBeCompleted_AndAnExpiredOneCannotBePickedUp()
     {
         var c = New();
@@ -260,7 +273,9 @@ public class LogCollectionHandlerTests
         var handler = new ClaimLogCollectionRequestsCommandHandler(_hosts.Object, _collections.Object, _unit.Object);
         var handed = await handler.Handle(new ClaimLogCollectionRequestsCommand("S1"), CancellationToken.None);
 
-        Assert.Equal(new LogCollectionRequestDto(c.Id, 7, "Everything"), handed.Single());
+        var request = handed.Single();
+        Assert.Equal((c.Id, 7, "Everything", false), (request.Id, request.PeriodDays, request.Detail, request.HardwareCheck));
+        Assert.Empty(request.Actions!);
         Assert.Equal(LogCollectionStatus.Collecting, c.Status);
         Assert.Empty(await handler.Handle(new ClaimLogCollectionRequestsCommand("UNKNOWN"), CancellationToken.None));
     }
@@ -500,7 +515,7 @@ public class GetDeviceReportQueryHandlerTests
     private async Task<DeviceReportDto> Report(int days, params HostEvent[] events)
     {
         _events.Setup(r => r.GetForHostAsync(_host.Id, It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(events);
-        return await new GetDeviceReportQueryHandler(_hosts.Object, _events.Object, _collections.Object, new Mock<IDeviceInvestigationRepository>().Object)
+        return await new GetDeviceReportQueryHandler(_hosts.Object, _events.Object, _collections.Object, new Mock<IDeviceInvestigationRepository>().Object, new Mock<IFirmwareCatalog>().Object)
             .Handle(new GetDeviceReportQuery(_host.Id, days), CancellationToken.None);
     }
 
@@ -572,7 +587,7 @@ public class GetDeviceReportQueryHandlerTests
     public async Task AnUnknownDeviceIsNotFound()
     {
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            new GetDeviceReportQueryHandler(_hosts.Object, _events.Object, _collections.Object, new Mock<IDeviceInvestigationRepository>().Object).Handle(new GetDeviceReportQuery(Guid.NewGuid(), 7), CancellationToken.None));
+            new GetDeviceReportQueryHandler(_hosts.Object, _events.Object, _collections.Object, new Mock<IDeviceInvestigationRepository>().Object, new Mock<IFirmwareCatalog>().Object).Handle(new GetDeviceReportQuery(Guid.NewGuid(), 7), CancellationToken.None));
     }
 }
 

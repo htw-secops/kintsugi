@@ -87,4 +87,26 @@ public class UpdatePatchingPolicySettingsCommandHandlerTests
             CancellationToken.None));
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    [Fact]
+    public async Task Handle_SavesTheWindowsTargetReleaseUpperCase_AndAMissingOneTurnsFeatureUpgradesOff()
+    {
+        var existing = PatchingPolicySettings.Create(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3);
+        _repository.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+
+        var result = await CreateHandler().Handle(
+            new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3, WindowsTargetRelease: " 26h2 "), CancellationToken.None);
+        Assert.Equal(("26H2", "26H2"), (existing.WindowsTargetRelease, result.WindowsTargetRelease));
+
+        await CreateHandler().Handle(new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3), CancellationToken.None);
+        Assert.Null(existing.WindowsTargetRelease);
+    }
+
+    [Theory]
+    [InlineData("26H3")]
+    [InlineData("2026H2")]
+    [InlineData("version 26H2")]
+    [InlineData("H226")]
+    public void TheDomainRefusesAReleaseNotInMicrosoftsSpelling(string release) =>
+        Assert.Throws<DomainException>(() => PatchingPolicySettings.Create(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3).SetWindowsTargetRelease(release));
 }

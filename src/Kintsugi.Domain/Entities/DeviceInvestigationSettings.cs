@@ -23,32 +23,65 @@ public class DeviceInvestigationSettings : BaseEntity
     /// <c>AGENT_API_BASE_URL</c>: see <c>VantaSettings.ConsoleBaseUrl</c>, which is the same thing for the same reason.</summary>
     public string? ConsoleBaseUrl { get; private set; }
 
+    /// <summary>Whether an investigation of a Windows device schedules Windows Memory Diagnostic for its next restart. The agent
+    /// tells the person first, and nothing forces the restart. **Off by default**: on the HP test laptop (ProBook 4 G1i) the
+    /// test left the machine switched off and logged no result, twice, once scheduled by the agent and once by Microsoft's
+    /// own <c>mdsched.exe</c> (1 Dec 2026). Turn it on to try another maker's models.</summary>
+    public bool ScheduleMemoryTest { get; private set; }
+
+    /// <summary>Whether an investigation of a Windows device installs the firmware and driver updates Windows Update offers it.
+    /// Only what Windows Update offers, never a maker's tool, applied at the person's next restart. On by default (Shane,
+    /// 30 Nov 2026: "kintsugi [should] try and fix it as much as possible").</summary>
+    public bool InstallDeviceUpdates { get; private set; } = true;
+
+    /// <summary>Whether the repair ladder's second step runs on a Windows device that kept crashing: DISM, SFC and a disk
+    /// scan. On by default, like the updates, because Shane wants Kintsugi to try every repair it can (2 Dec 2026); off,
+    /// the ladder passes over it.</summary>
+    public bool RepairSystemFiles { get; private set; } = true;
+
+    /// <summary>Whether the repair ladder's third step runs: Windows reinstalled over itself from Kintsugi's ISO, keeping
+    /// apps and files, finished at a restart. On by default for the same reason; off, the ladder passes over it.</summary>
+    public bool ReinstallWindows { get; private set; } = true;
+
     private DeviceInvestigationSettings()
     {
     }
 
     /// <param name="slackWebhookUrl">Null or blank keeps the stored one; the page never receives it to send back.</param>
-    public static DeviceInvestigationSettings Create(bool enabled, string? slackWebhookUrl, string? consoleBaseUrl)
+    public static DeviceInvestigationSettings Create(
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
+        bool repairSystemFiles = true, bool reinstallWindows = true)
     {
         var settings = new DeviceInvestigationSettings();
-        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl);
+        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows);
         return settings;
     }
 
-    public void Update(bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook)
+    public void Update(
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
+        bool repairSystemFiles = true, bool reinstallWindows = true)
     {
         if (clearSlackWebhook)
         {
             SlackWebhookUrl = null;
         }
 
-        Apply(enabled, slackWebhookUrl, consoleBaseUrl);
+        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows);
         MarkUpdated();
     }
 
-    private void Apply(bool enabled, string? slackWebhookUrl, string? consoleBaseUrl)
+    /// <summary>The fixes an investigation of a Windows device asks its agent for, as <c>LogCollection</c> action names.</summary>
+    public IReadOnlyList<string> Fixes =>
+        [.. ScheduleMemoryTest ? [LogCollection.MemoryTestAction] : Array.Empty<string>(), .. InstallDeviceUpdates ? [LogCollection.DeviceUpdatesAction] : Array.Empty<string>()];
+
+    private void Apply(
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates, bool repairSystemFiles, bool reinstallWindows)
     {
         Enabled = enabled;
+        ScheduleMemoryTest = scheduleMemoryTest;
+        InstallDeviceUpdates = installDeviceUpdates;
+        RepairSystemFiles = repairSystemFiles;
+        ReinstallWindows = reinstallWindows;
         SlackWebhookUrl = HttpsUrl(slackWebhookUrl, "The Slack webhook") ?? SlackWebhookUrl;
         ConsoleBaseUrl = HttpsUrl(consoleBaseUrl, "This server's address")?.TrimEnd('/');
     }

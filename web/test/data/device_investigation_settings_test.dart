@@ -46,6 +46,9 @@ void main() {
       slackWebhookUrl: 'https://hooks.slack.com/services/T/B/x',
       consoleBaseUrl: 'https://k.example.com',
       clearSlackWebhook: false,
+      scheduleMemoryTest: false,
+      installDeviceUpdates: true,
+      reinstallWindows: false,
     );
     await repo.sendTestAlert();
 
@@ -61,6 +64,10 @@ void main() {
       'slackWebhookUrl': 'https://hooks.slack.com/services/T/B/x',
       'consoleBaseUrl': 'https://k.example.com',
       'clearSlackWebhook': false,
+      'scheduleMemoryTest': false,
+      'installDeviceUpdates': true,
+      'repairSystemFiles': true,
+      'reinstallWindows': false,
     });
   });
 

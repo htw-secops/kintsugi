@@ -80,6 +80,8 @@ const DAEMON_LOG_PATH: &str = "/Library/Application Support/kintsugi-agent/daemo
 /// always overwritten wholesale on every install/reinstall (see packaging/install.sh), whereas
 /// this needs to survive one.
 /// Where the time of the last health report is kept, so the next one reads only what is new.
+const SECURITY_INSTALL_FLAG_PATH: &str = "/Library/Application Support/kintsugi-agent/security-agent-install-enabled";
+const SECURITY_INSTALL_DIR: &str = "/Library/Application Support/kintsugi-agent/security-install";
 const HEALTH_STATE_PATH: &str = "/Library/Application Support/kintsugi-agent/health-reported";
 
 const CHECKIN_SCHEDULE_PATH: &str = "/Library/Application Support/kintsugi-agent/checkin-schedule.json";
@@ -317,6 +319,40 @@ impl Config {
     pub fn host_removed_url(&self) -> String {
         format!("{}/api/host-removed", self.api_base_url.trim_end_matches('/'))
     }
+
+    /// Tells the server which security agents (CrowdStrike Falcon, ...) this Mac has and how they are — see
+    /// `security_agents::run` and Kintsugi.WebApi/Controllers/HostSecurityAgentsController.cs.
+    pub fn security_agents_url(&self) -> String {
+        format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// Which of this Mac's browsers have an open known-exploited vulnerability — see `browser_updates` for the contract.
+    pub fn browser_updates_url(&self) -> String {
+        format!("{}/api/browser-updates", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// The extra security agent definitions the server wants looked for (read-only checks only) — see
+    /// `security_agents::parse_definitions` and Kintsugi.WebApi/Controllers/SecurityAgentProvidersController.cs.
+    /// One of the four routes that install a missing security agent: `next`, `claim`, `installer`, `report`. See
+    /// `install_security_agent` and Kintsugi.WebApi's security agent install controller.
+    pub fn security_agent_install_url(&self, verb: &str) -> String {
+        format!("{}/api/security-agent-install/{verb}", self.api_base_url.trim_end_matches('/'))
+    }
+
+    pub fn security_agent_providers_url(&self) -> String {
+        format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
+    }
+}
+
+/// The switch for installing a missing security agent (`security_install`). Off by default: an administrator creates
+/// the file, per Mac.
+pub fn security_install_flag_path() -> PathBuf {
+    PathBuf::from(SECURITY_INSTALL_FLAG_PATH)
+}
+
+/// Where the installer is downloaded to: a folder only root can use, made by `security_install`.
+pub fn security_install_dir() -> PathBuf {
+    PathBuf::from(SECURITY_INSTALL_DIR)
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -434,6 +470,19 @@ pub fn write_server_file(api_base_url: &str) {
             crate::logging::warn(&format!("could not write {}: {err}", path.display()));
         }
     }
+}
+
+/// What `browser_updates` keeps between passes: the server's plan, when a browser relaunch first became pending, snoozes,
+/// and when each browser updater was last started. Written by the root daemon only (and made `0644`, so the per-user
+/// process can see whether a relaunch cycle is open before it asks).
+pub fn browser_updates_state_path() -> PathBuf {
+    config_dir().join("browser-updates.json")
+}
+
+/// Its presence switches the browser relaunch prompt on for this Mac. The agent never writes it; it sits in root's
+/// directory, so only an administrator can. Starting the browser's own updater does not depend on it.
+pub fn browser_relaunch_flag_path() -> PathBuf {
+    config_dir().join("browser-relaunch-enabled")
 }
 
 /// The parent of every path under `/Library/Application Support/kintsugi-agent` (config,

@@ -26,8 +26,10 @@ WORKDIR /app
 # CheckScriptVersionAsync needs the matching interpreter present to learn any application's latest
 # version at all — without which UpgradePath.LatestVersion stays null, updateAvailable stays false,
 # and no agent on that platform ever patches anything. See ScriptLanguages.
+# libarchive-tools gives bsdtar, which unpacks Dell's BIOS catalog cabs (FirmwareCatalogClient). Without
+# it a Dell's BIOS reads "could not tell", never "current".
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl shellcheck bash ca-certificates \
+    && apt-get install -y --no-install-recommends curl shellcheck bash ca-certificates libarchive-tools \
     && rm -rf /var/lib/apt/lists/*
 
 # PowerShell isn't in Debian's own archives — installed from Microsoft's package feed, whose

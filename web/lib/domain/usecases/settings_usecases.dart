@@ -226,6 +226,57 @@ class UpdateOutlookSignatureSource {
       );
 }
 
+class GetAssetRegisterSettings {
+  const GetAssetRegisterSettings(this._repository);
+
+  final AssetRegisterRepository _repository;
+
+  Future<AssetRegisterSettings> call() => _repository.read();
+}
+
+class UpdateAssetRegisterSettings {
+  const UpdateAssetRegisterSettings(this._repository);
+
+  final AssetRegisterRepository _repository;
+
+  Future<AssetRegisterSettings> call({
+    required bool enabled,
+    required String? endpointUrl,
+    required String? healthAudience,
+    required List<String> healthCallers,
+  }) =>
+      _repository.update(
+        enabled: enabled,
+        endpointUrl: endpointUrl,
+        healthAudience: healthAudience,
+        healthCallers: healthCallers,
+      );
+}
+
+class PullAssetRegister {
+  const PullAssetRegister(this._repository);
+
+  final AssetRegisterRepository _repository;
+
+  Future<AssetRegisterPullResult?> call() => _repository.pull();
+}
+
+class GetWarrantySettings {
+  const GetWarrantySettings(this._repository);
+
+  final WarrantySettingsRepository _repository;
+
+  Future<WarrantySettings> call() => _repository.read();
+}
+
+class UpdateWarrantySettings {
+  const UpdateWarrantySettings(this._repository);
+
+  final WarrantySettingsRepository _repository;
+
+  Future<WarrantySettings> call(WarrantySettingsUpdate update) => _repository.update(update);
+}
+
 class GetVantaSettings {
   const GetVantaSettings(this._repository);
 
@@ -299,12 +350,20 @@ class UpdateDeviceInvestigationSettings {
     required String? slackWebhookUrl,
     required String? consoleBaseUrl,
     required bool clearSlackWebhook,
+    required bool scheduleMemoryTest,
+    required bool installDeviceUpdates,
+    bool repairSystemFiles = true,
+    bool reinstallWindows = true,
   }) =>
       _repository.update(
         enabled: enabled,
         slackWebhookUrl: slackWebhookUrl,
         consoleBaseUrl: consoleBaseUrl,
         clearSlackWebhook: clearSlackWebhook,
+        scheduleMemoryTest: scheduleMemoryTest,
+        installDeviceUpdates: installDeviceUpdates,
+        repairSystemFiles: repairSystemFiles,
+        reinstallWindows: reinstallWindows,
       );
 }
 
@@ -354,4 +413,20 @@ class ManageAiRouting {
           required bool clearApiKey,
           required String? baseUrl}) =>
       _repository.updateWebSearch(backend: backend, apiKey: apiKey, clearApiKey: clearApiKey, baseUrl: baseUrl);
+}
+
+class GetRestartPolicySettings {
+  const GetRestartPolicySettings(this._repository);
+
+  final RestartPolicySettingsRepository _repository;
+
+  Future<RestartPolicySettings> call() => _repository.read();
+}
+
+class UpdateRestartPolicySettings {
+  const UpdateRestartPolicySettings(this._repository);
+
+  final RestartPolicySettingsRepository _repository;
+
+  Future<RestartPolicySettings> call(RestartPolicySettings settings) => _repository.update(settings);
 }

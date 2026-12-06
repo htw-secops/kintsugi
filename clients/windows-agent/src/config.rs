@@ -163,6 +163,17 @@ impl Config {
         format!("{}/api/agent-packages/{platform}/download", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// The Windows repair media on offer (`repair_install`; WindowsRepairMediaController.cs). Needs this host's
+    /// certificate, which nginx checks on that location.
+    pub fn repair_media_url(&self) -> String {
+        format!("{}/api/agent-packages/windows-media", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// One repair ISO. `file_name` must already have passed `repair_install::is_media_file_name`.
+    pub fn repair_media_file_url(&self, file_name: &str) -> String {
+        format!("{}/files/{file_name}", self.repair_media_url())
+    }
+
     /// Tells the server an application was just successfully patched — see
     /// `upgrade::report_patch_result` and Kintsugi.WebApi/Controllers/ApplicationsController.cs.
     pub fn patch_result_url(&self) -> String {
@@ -187,6 +198,47 @@ impl Config {
     /// Kintsugi.WebApi/Controllers/HostHealthController.cs.
     pub fn health_events_url(&self) -> String {
         format!("{}/api/host-health-events", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// Tells the server where each pending Windows update stands in the download ahead of the install — see
+    /// `update_download::run` and Kintsugi.WebApi/Controllers/HostUpdateDownloadsController.cs.
+    pub fn update_downloads_url(&self) -> String {
+        format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// Tells the server which security agents (CrowdStrike Falcon, ...) this PC has and how they are — see
+    /// `security_agents::run` and Kintsugi.WebApi/Controllers/HostSecurityAgentsController.cs.
+    pub fn security_agents_url(&self) -> String {
+        format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// One of the four routes that install a missing security agent: `next`, `claim`, `installer`, `report`. See
+    /// `install_security_agent` and Kintsugi.WebApi's security agent install controller.
+    pub fn security_agent_install_url(&self, verb: &str) -> String {
+        format!("{}/api/security-agent-install/{verb}", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// Asks the server which Chrome or Edge versions fix an open known-exploited vulnerability on this host — see
+    /// `browser_updates` for the contract.
+    pub fn browser_updates_url(&self) -> String {
+        format!("{}/api/browser-updates", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// The providers the server defines beyond the built-in ones: read-only checks only. See
+    /// `security_agents::parse_definitions` and Kintsugi.WebApi/Controllers/SecurityAgentProvidersController.cs.
+    pub fn security_agent_providers_url(&self) -> String {
+        format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// Windows KB numbers to patch first. See `priority_updates`.
+    pub fn priority_updates_url(&self) -> String {
+        format!("{}/api/priority-updates", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// A finished restart cycle, told to the server — see `restart_watch::report_to_server` and
+    /// Kintsugi.WebApi/Controllers/RestartReportsController.cs.
+    pub fn restart_reports_url(&self) -> String {
+        format!("{}/api/restart-reports", self.api_base_url.trim_end_matches('/'))
     }
 
     /// An administrator's request for this PC's event log, claimed by the GET — see
@@ -325,6 +377,95 @@ pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
 }
 
+/// When the last Windows feature upgrade failed — see `feature_update`. Written by the service only.
+pub fn feature_update_state_path() -> PathBuf {
+    program_data_root().join("feature-update.json")
+}
+
+/// When the service last failed to install the Windows update on a PC nobody was logged on to — see
+/// `service::Agent::install_os_update_while_nobody_logged_on`. Written by the service only.
+pub fn unattended_os_update_path() -> PathBuf {
+    program_data_root().join("unattended-os-update.json")
+}
+
+/// The in-place repair install's state (`repair_install::State`), written by the service only.
+pub fn repair_install_path() -> PathBuf {
+    program_data_root().join("repair-install.json")
+}
+
+/// Where the repair ISO is downloaded, and where Windows setup copies its logs when it fails — see `repair_install`.
+pub fn repair_media_dir() -> PathBuf {
+    program_data_root().join("repair-media")
+}
+
+/// The memory test `hardware_check` scheduled, and whether the tray has told the person about it. Written by
+/// the service only.
+pub fn memory_test_state_path() -> PathBuf {
+    program_data_root().join("memory-test.json")
+}
+
+/// Where the restart policy keeps the current cycle (when a restart became necessary, snoozes, the extension) and
+/// the last report, written by the service only — see `restart_watch`.
+pub fn restart_policy_state_path() -> PathBuf {
+    program_data_root().join("restart-policy.json")
+}
+
+/// The restart policy the server last sent this host in a check-in answer, kept so the minute-by-minute watch needs no
+/// network (`restart_config`). Written by the service only.
+pub fn restart_policy_config_path() -> PathBuf {
+    program_data_root().join("restart-policy-config.json")
+}
+
+/// Its presence switches the restart prompts on for this host (`restart_watch::prompts_enabled`). Not written by the agent:
+/// the state directory takes new files from administrators and SYSTEM only, so a standard user cannot turn it on.
+pub fn restart_prompts_flag_path() -> PathBuf {
+    program_data_root().join("restart-prompts-enabled")
+}
+
+/// Its presence lets the restart policy restart this host itself (`restart_watch::enforcement_enabled`), quietly in quiet
+/// hours or at the deadline. Removing it is the kill switch: it is checked again right before every restart. Not written
+/// by the agent, and writable only by administrators and SYSTEM, like [`restart_prompts_flag_path`].
+pub fn restart_enforcement_flag_path() -> PathBuf {
+    program_data_root().join("restart-enforcement-enabled")
+}
+
+/// What `browser_updates` keeps between passes: the server's plan, when a browser relaunch first became pending, snoozes,
+/// and when each browser updater was last started. Written by the service only.
+pub fn browser_updates_state_path() -> PathBuf {
+    program_data_root().join("browser-updates.json")
+}
+
+/// Its presence switches the browser relaunch prompt on for this host (`browser_updates::prompts_enabled`). Not written by
+/// the agent, and writable only by administrators and SYSTEM, like [`restart_prompts_flag_path`]. Starting the browser's own
+/// updater does not depend on it.
+pub fn browser_relaunch_flag_path() -> PathBuf {
+    program_data_root().join("browser-relaunch-enabled")
+}
+
+
+/// Its presence lets this agent install a missing security agent when the server has a job for this PC
+/// (`service::Agent::install_missing_security_agent`). Off by default; an administrator creates it per device, in a
+/// directory only administrators and SYSTEM can write to, like [`restart_prompts_flag_path`].
+pub fn security_install_flag_path() -> PathBuf {
+    program_data_root().join("security-agent-install-enabled")
+}
+
+/// Written when an install said a restart is needed to finish; [`crate::os_update::reboot_pending`] counts it until the
+/// host has restarted. Service only.
+pub fn restart_after_install_marker_path() -> PathBuf {
+    program_data_root().join("restart-after-security-install")
+}
+
+/// What the repair ladder remembers between check-ins (`update_repair::GaveUp`), written by the service only.
+pub fn update_repair_state_path() -> PathBuf {
+    program_data_root().join("update-repair.json")
+}
+
+/// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
+/// state directory so a standard user can read but not replace a file after it was checked.
+pub fn update_repair_dir() -> PathBuf {
+    program_data_root().join("update-repair")
+}
 
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")
@@ -374,6 +515,7 @@ mod tests {
 
         assert_eq!(config.register_host_url(), "https://example.test:8443/api/host");
         assert_eq!(config.enroll_url(), "https://example.test:8443/api/host/enroll");
+        assert_eq!(config.browser_updates_url(), "https://example.test:8443/api/browser-updates");
         assert_eq!(
             config.agent_package_latest_url("windows"),
             "https://example.test:8443/api/agent-packages/windows/latest"
@@ -406,6 +548,8 @@ mod tests {
             baseline_cache_path(),
             health_state_path(),
             self_update_restart_marker_path(),
+            security_install_flag_path(),
+            restart_after_install_marker_path(),
         ] {
             assert!(path.starts_with(&root), "{} is not under {}", path.display(), root.display());
         }

@@ -268,6 +268,10 @@ class _DeviceReportScreenState extends State<DeviceReportScreen> {
             const SizedBox(height: 14),
             _AutoInvestigation(investigation: report.autoInvestigation!),
           ],
+          if (report.hardware != null) ...[
+            const SizedBox(height: 14),
+            _HardwareChecks(check: report.hardware!),
+          ],
           const SizedBox(height: 14),
           _TimelineSection(
             report: report,
@@ -476,6 +480,30 @@ class _AutoInvestigation extends StatelessWidget {
               : "Waiting for the device's log since ${stampLabel(i.openedUtc)}",
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
+        // The repair ladder: what this investigation tried, and either what comes next or why a person is needed.
+        if (reported && i.escalated) ...[
+          const SizedBox(height: 8),
+          Text('Needs repair or replacement', style: TextStyle(fontWeight: FontWeight.w700, color: palette.amber)),
+          if (i.escalatedBecause != null) Text(i.escalatedBecause!),
+        ] else if (i.step != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Repair step ${i.rung} of ${i.stepCount}: ${i.step}${i.attempt > 1 ? ' (try ${i.attempt} of ${i.maxAttempts})' : ''}',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          if (reported && i.stepDidNotRun) ...[
+            Text(
+              'This step did not run${i.stepDetail == null ? '.' : ': ${i.stepDetail}'}',
+              style: TextStyle(color: palette.amber),
+            ),
+            HintText(i.attempt < i.maxAttempts
+                ? 'It is not counted as tried: if the PC keeps crashing, Kintsugi asks for it again.'
+                : 'That was the last try: if the PC keeps crashing, Kintsugi moves on and the alert says this step could not run.'),
+          ] else
+            HintText(i.nextStep == null
+                ? 'If it keeps crashing, Kintsugi asks a person to repair or replace it.'
+                : 'If it keeps crashing once this has had time to work, Kintsugi tries ${i.nextStep} next. Nobody is told until it runs out of repairs.'),
+        ],
         if (cause.isNotEmpty) ...[
           const SizedBox(height: 10),
           Text(cause, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
@@ -497,6 +525,111 @@ class _AutoInvestigation extends StatelessWidget {
         ] else if (i.alertedUtc != null) ...[
           const SizedBox(height: 6),
           HintText('Sent to Slack ${stampLabel(i.alertedUtc!)}'),
+        ],
+      ]),
+    );
+  }
+}
+
+/// What the Windows agent read off the machine for the last automatic investigation, and what it did about it. One
+/// line per fact, so a technician sees what was already checked and does not ask the person or redo it.
+class _HardwareChecks extends StatelessWidget {
+  const _HardwareChecks({required this.check});
+
+  final DeviceHardwareCheck check;
+
+  static String _kind(String kind) => switch (kind) {
+        'firmware-crashlog' => 'firmware crash log (a hang or hard power-off, no part named)',
+        'pcie' => 'PCIe device',
+        _ => kind,
+      };
+
+  static String _fix(HardwareFixOutcome f) {
+    final detail = (f.detail ?? '').trim().isEmpty ? '' : ': ${f.detail}';
+    return switch ((f.action, f.outcome)) {
+      ('memory-test', 'done') => 'Memory test scheduled for the next restart; the person was told',
+      ('memory-test', 'skipped') => 'Memory test not scheduled$detail',
+      ('memory-test', _) => 'Memory test could not be scheduled$detail',
+      ('device-updates', 'done') => 'Device updates from Windows Update installed$detail; they apply at the next restart',
+      ('device-updates', 'skipped') => 'No device updates installed$detail',
+      ('device-updates', _) => 'Device updates could not be installed$detail',
+      _ => '${f.action}: ${f.outcome}$detail',
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final c = check;
+    final machine = [c.manufacturer, c.model].whereType<String>().join(' ');
+    final known = c.shutdowns.where((s) => s.onAc != null).toList();
+    final onBattery = known.where((s) => s.onAc == false).length;
+    final missing = c.asked.where((a) => !c.fixes.any((f) => f.action == a)).toList();
+
+    Widget line(String label, String value, {Color? colour}) => Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text.rich(TextSpan(children: [
+            TextSpan(text: '$label: ', style: const TextStyle(fontWeight: FontWeight.w600)),
+            TextSpan(text: value, style: colour == null ? null : TextStyle(color: colour)),
+          ])),
+        );
+
+    return _Section(
+      title: 'Hardware checks',
+      hint: 'Read off the device by the Kintsugi agent ${stampLabel(c.collectedUtc)}',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (machine.isNotEmpty) line('Machine', machine),
+        line(
+          'BIOS',
+          switch (c.biosVerdict) {
+            'Current' => '${c.biosVersion ?? 'unknown'}, the newest ${c.latestBiosSource ?? 'the maker'} publishes',
+            'Behind' => '${c.biosVersion ?? 'unknown'}; ${c.latestBiosSource ?? 'the maker'} publishes ${c.latestBios}',
+            _ => "${c.biosVersion ?? 'unknown'} (could not check against the maker's newest)",
+          },
+          colour: c.biosVerdict == 'Behind' ? palette.amber : null,
+        ),
+        for (final r in c.fatalRecords)
+          line(
+            'Fatal error ${r.occurredUtc == null ? '' : stampLabel(r.occurredUtc!)}'.trim(),
+            '${r.kinds.map(_kind).join(', ')}${r.notify == null ? '' : ' (found via ${r.notify})'}'
+            '${r.parts.isEmpty ? '' : ' — ${r.parts.join('; ')}'}',
+          ),
+        if (known.isNotEmpty)
+          line(
+            'Power at shutdown',
+            onBattery == 0
+                ? 'all ${known.length} on the charger, so not a flat battery'
+                : '$onBattery of ${known.length} on battery',
+            colour: onBattery > 0 ? palette.amber : null,
+          ),
+        if (c.batteryWearPercent != null)
+          line('Battery', '${c.batteryWearPercent}% worn${c.batteryCycles == null ? '' : ', ${c.batteryCycles} cycles'}',
+              colour: c.batteryWearPercent! >= 40 ? palette.amber : null),
+        for (final d in c.disks)
+          line(
+            'Disk ${d.name ?? ''}'.trim(),
+            '${d.health ?? 'health unknown'}${d.wearPercent == null ? '' : ', ${d.wearPercent!.round()}% worn'}'
+            '${(d.readErrorsUncorrected ?? 0) > 0 ? ', ${d.readErrorsUncorrected} uncorrected read errors' : ''}',
+            colour: (d.health ?? 'Healthy').toLowerCase() != 'healthy' ? palette.amber : null,
+          ),
+        line(
+          'Memory test',
+          switch (c.memoryTestPassed) {
+            true => 'passed${c.memoryTestLastRunUtc == null ? '' : ' ${stampLabel(c.memoryTestLastRunUtc!)}'}',
+            false => 'found errors${c.memoryTestLastRunUtc == null ? '' : ' ${stampLabel(c.memoryTestLastRunUtc!)}'}',
+            null => c.memoryTestScheduledUtc != null ? 'scheduled for the next restart' : 'none run',
+          },
+          colour: c.memoryTestPassed == false ? palette.amber : null,
+        ),
+        if (c.offeredUpdates.isNotEmpty) line('Windows Update offers', c.offeredUpdates.join('; ')),
+        if (c.fixes.isNotEmpty || missing.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          const Text('Done automatically', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          for (final f in c.fixes) Text('• ${_fix(f)}'),
+          for (final a in missing)
+            Text('• ${a == 'memory-test' ? 'Memory test' : 'Device updates'} asked for, but the agent did not report it (older than 0.41.0?)',
+                style: TextStyle(color: palette.amber)),
         ],
       ]),
     );

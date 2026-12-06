@@ -180,6 +180,30 @@ impl Config {
         format!("{}/api/host", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Tells the server which security agents (CrowdStrike Falcon, ...) this host has and how they are — see
+    /// `security_agents::run`.
+    pub fn security_agents_url(&self) -> String {
+        format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// One of the four routes that install a missing security agent: `next`, `claim`, `installer`, `report`. See
+    /// `install_security_agent` and Kintsugi.WebApi's security agent install controller.
+    pub fn security_agent_install_url(&self, verb: &str) -> String {
+        format!("{}/api/security-agent-install/{verb}", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// Which Chrome and Edge builds have an open known-exploited vulnerability on this host — see
+    /// `browser_updates` for the contract.
+    pub fn browser_updates_url(&self) -> String {
+        format!("{}/api/browser-updates", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// The server's own read-only provider definitions, fetched with the agent certificate — see
+    /// `security_agents::parse_definitions`.
+    pub fn security_agent_providers_url(&self) -> String {
+        format!("{}/api/security-agent-providers", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// The remote control socket's address.
     ///
     /// One path for both sockets — the standing control one (no `session_id`) and a session's media
@@ -380,6 +404,17 @@ pub fn policy_cache_path() -> PathBuf {
     state_dir().join("policy.json")
 }
 
+/// Its presence lets this agent install a missing security agent when the server has a job for this host (see
+/// `security_install`). Off by default; root creates it per host. The state directory is root-owned.
+pub fn security_install_flag_path() -> PathBuf {
+    state_dir().join("security-agent-install-enabled")
+}
+
+/// Where a downloaded security agent installer is kept while it is checked and run: root only (`0700`).
+pub fn security_install_dir() -> PathBuf {
+    state_dir().join("security-install")
+}
+
 /// What the check-in's silent pass has already tried — see `running_apps::SilentAttempts`.
 pub fn silent_attempts_path() -> PathBuf {
     state_dir().join("silent-attempts.json")
@@ -390,6 +425,19 @@ pub fn silent_attempts_path() -> PathBuf {
 /// it and the directory is traverse-only.
 pub fn self_service_path() -> PathBuf {
     state_dir().join("self-service.json")
+}
+
+/// What `browser_updates` keeps between passes: the server's plan, when a browser relaunch first became pending,
+/// snoozes, and when each browser update was last run. Written by the root service only, which is the only reader.
+pub fn browser_updates_state_path() -> PathBuf {
+    state_dir().join("browser-updates.json")
+}
+
+/// Its presence switches the browser relaunch notice on for this host (`browser_probe::prompts_enabled`). Not written by
+/// the agent, and only root can create it in the state directory. Updating the browser does not depend on it. The
+/// per-user agent checks it by name, which the traverse-only state directory allows.
+pub fn browser_relaunch_flag_path() -> PathBuf {
+    state_dir().join("browser-relaunch-enabled")
 }
 
 /// Re-asserts the two directory modes `packaging/install.sh` sets, and the config file's, on every
@@ -579,6 +627,7 @@ mod tests {
         let config = Config { api_base_url: "https://example.test:8443/".to_string(), enrollment_token: None };
 
         assert_eq!(config.register_host_url(), "https://example.test:8443/api/host");
+        assert_eq!(config.browser_updates_url(), "https://example.test:8443/api/browser-updates");
         assert_eq!(config.agent_package_latest_url("linux"), "https://example.test:8443/api/agent-packages/linux/latest");
     }
 }

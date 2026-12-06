@@ -685,3 +685,103 @@ Severity: fault = Critical, error = Error, default/info = Info; the unified log 
   not run on a Mac yet: the first CI run on this change is their first run.
 
 **Real-machine tests.** `log_collection::real_macos` and `health::real_macos` run the real `/usr/bin/log` and `/usr/sbin/system_profiler` and check that the reader understands what they print. They are `cfg(target_os = "macos")`, so in practice they run only on CI's macOS runner (nobody needs a Mac to get them). A fresh runner has little to say about faults, so they check the *format* (fields, timestamps, the system_profiler type names), not detection of failures; a failure there means Apple's output differs from what the parsers expect.
+
+## Security agent health
+
+`security_agents.rs` is the shared core (the same file in all three agents; read its header). `security_probe.rs`
+is the macOS half: a read-only look through `launchctl print system/<job>`, `ps -axco comm`, file checks and
+`falconctl stats`. It runs in the root daemon's check-in, about once an hour (cached for 55 minutes), on any
+check-in (a requested one included, as on Windows and Linux), and never fails the check-in.
+
+**Falcon on macOS is partly confirmed.** Read on a real Falcon 8.11 Mac: the sensor is a system extension
+(`com.crowdstrike.falcon.Agent`), the launchd system job is `X9E956P446.com.crowdstrike.falcon.Agent`, the process is
+`com.crowdstrike.falcon.Agent`, `/Applications/Falcon.app` exists and `/Library/CS` does not (it is kept for older
+sensors). **Still UNCONFIRMED**, not read on a real sensor: the `falconctl` paths, the commands `falconctl stats` and
+`falconctl stats agent_info`, and the `key: value` names parsed from them (version, agent id, sensor operational, cloud
+connection state, RFM state). Those carry an `UNCONFIRMED` comment. The fixtures in `tests/fixtures/security/` are
+SYNTHETIC. A wrong guess costs a null field, never a wrong status. The customer id (CID) is never read and is redacted
+from all output.
+
+**Running.** The job running, the process found, or `falconctl stats` saying "Sensor operational: true" is running. A
+job that is stopped is stopped. Files on disk with no job, no process and no word from `falconctl` is *unknown* (as on
+Linux), never stopped: the names can drift between sensor versions, and a wrong "Stopped" shows red on every Mac.
+
+To capture real fixtures, on a Mac with Falcon, as root (it writes no log file and changes nothing):
+
+```
+sudo /usr/local/bin/kintsugi-agent --diagnose-security-agents
+```
+
+Replace the agent id in the output, keep the rest, and also save `sudo launchctl print system/X9E956P446.com.crowdstrike.falcon.Agent`
+and `sudo falconctl stats`. Then fix the candidates and the synthetic fixtures to match, and drop the `UNCONFIRMED`
+comments for what was seen. Also run it on a Mac without Falcon: it must say missing.
+
+## Installing a missing security agent (CrowdStrike Falcon, switched off by default)
+
+`install_security_agent.rs` is the platform-neutral core (the same file in all three agents, check with `cmp`).
+`security_install.rs` is the macOS half: facts (`sw_vers`, `uname -m` and `hw.optional.arm64`), free disk of the
+volume holding the state directory (`statvfs`), the MDM check, the download folder and running the installer. The
+root daemon runs one pass after the security agent report (same gate: hourly or boot firing, never a request).
+
+- **Switch.** Only when the PR 7 check says `crowdstrike_falcon` is `missing` **and** the file
+  `security-agent-install-enabled` exists in `/Library/Application Support/kintsugi-agent/` (an administrator creates
+  it, per Mac; default off). Stopped, degraded and unknown send nothing.
+- **MDM check (before `claim`).** `profiles -P -o stdout-xml` is read as text (`parse_mdm_profiles`, never executed).
+  Both a system extension approval and a Full Disk Access (`SystemPolicyAllFiles`) entry for a bundle id starting
+  `com.crowdstrike.falcon` must be there, else `prechecks_failed` / `mdm_profile_missing`. The core has no hook for
+  this, so `MacHttp::post` does it when the core is about to send `claim` and stops the core. Unreadable profiles:
+  nothing sent, nothing installed.
+- **Install.** Download to a new 0600 file in `security-install/` (0700, root-owned, checked), SHA-256 checked by the
+  core, then `/usr/sbin/installer -pkg <file> -target /`, then `falconctl license <CID> [<token>]` (the only place the
+  secrets are an argument), then `falconctl stats` (exit 0 = installed). Output goes through the core's scrub. The file
+  is deleted after the run. "In a call" has no detection here, so `busy` is always false. No restart is ever requested.
+- **Diagnose.** `sudo kintsugi-agent --diagnose-security-install`: offline, read-only.
+
+**NOT verified:** this code has never been compiled (the crate needs macOS; objc2), never run on a Mac, never seen a
+real MDM profile or a real Falcon. The profile payload shapes, the `profiles` output and `falconctl license/stats`
+are from memory. Only the pure parts (core, profile parsing, argument building, support rule) were tested, in a
+scratch crate on Linux (26 tests).
+- **Signature.** After the SHA-256 and before `installer` runs, `pkgutil --check-signature` must exit 0 with a `Status: signed...` line and the first certificate exactly `Developer ID Installer: CrowdStrike, Inc. (X9E956P446)`, else `failed` / `signature_invalid`. The server also accepts only CrowdStrike's own API hosts. Not compiled or run on a Mac; the `pkgutil` output shape is from memory (the pure parser is tested).
+
+
+## Browser updates for known-exploited vulnerabilities (Chrome and Edge)
+
+`browser_updates.rs` is the platform-neutral core and is **byte for byte the Windows agent's file** (do not edit it here;
+its Windows-only bits, such as `UPDATER_ARGS`, sit unused behind `#[allow(dead_code)]` on the `mod` line). The server
+contract, the version compare, `decide`, the relaunch cycle and `--diagnose-browsers`'s wording are explained in its header
+and in "Browser updates" in the Windows `CLAUDE.md`. macOS's halves:
+
+- `browser_probe.rs` (pure and tested, no objc2): finds `/Applications/<Name>.app` and `<home>/Applications/<Name>.app`;
+  the disk version is `CFBundleShortVersionString` (read with `plutil`, as the inventory does). A bundle in `/Applications`
+  owned by an ordinary account counts as that person's install. **The running version** comes from `ps` paths: helpers sit
+  under `<Name> Framework.framework/Versions/<version>/`. A path that cannot be read is "not old".
+- **The updater is the browser's own, never an installer we fetch.** Chrome: GoogleUpdater (`.../Google/GoogleUpdater/<version>/
+  GoogleUpdater.app/...`, `--wake`, plus `--system` for the machine copy) or Keystone (`GoogleSoftwareUpdateAgent -runMode
+  ifneeded`), under `/Library` or `<home>/Library`. Edge: Microsoft AutoUpdate's `msupdate --install --apps EDGE01`
+  (machine-wide only). A root-run updater must be owned by root and not writable by anyone else. **Who runs it:** Chrome's
+  machine updater as root; any per-user one as that person (`launchctl asuser <uid> sudo -u #<uid> -H ...`), never root
+  against a home folder; Edge's always in a signed-in person's session (the console user for a machine install). It waits
+  (logged) when there is nobody to run it as. Once per updater per 55 minutes (`browser-updates.json`), at most 10 minutes
+  per run (`upgrade::run_bounded`).
+- `browser_service.rs` (root daemon): after the security agent report in `register_and_report`, with the same gates (identity,
+  nothing served, nothing waiting), `run` fetches `POST /api/browser-updates` and runs the pass. Fail open. `answer` serves
+  `RequestKind::BrowserPrompt`. The state file is made `0644` so the tray can see whether a cycle is open.
+- `browser_prompt.rs` (per-user process): polls every minute, only when `browser-relaunch-enabled` exists **and** a cycle is
+  open, shows the reminder, final warning and countdown as ordinary `popup::choose` cards, and does the relaunch itself:
+  AppleScript `quit` by bundle id, wait 30 seconds, `open -a <bundle> --args --restore-last-session`. Only the person's own
+  processes; nothing is killed; a browser that does not quit is left running. The words say the browser closes and reopens
+  and the tabs are restored. The reminder offers "Tonight", "In 1 hour" and "Relaunch now" (four pills do not fit).
+- **A poll must not cost a check-in.** Every daemon run is a check-in, so `run_daemon` answers a queue that holds only browser
+  polls (`queue::only_browser_prompts`) and returns before anything else. Those requests are not logged.
+- **Off unless `browser-relaunch-enabled` exists** in `/Library/Application Support/kintsugi-agent/`. Off means no cycle and
+  no deadline; the updater still runs.
+- `kintsugi-agent --diagnose-browsers [fixed-version]` (for example `999.0.0.0`) prints each install, its disk and running
+  versions, the updater and the exact command that would run, and the decision. Read-only: no log, nothing started or closed.
+  (The core's own "start ... /ua" line is the Windows wording; the macOS command is in the last section of the output.)
+
+**UNCONFIRMED: nothing here has run on a Mac, and the crate was not compiled.** The pure logic (probe, cards, schedule) was
+tested in a scratch crate with stubs; the real crate cannot build on Linux (objc2). Believed and not seen: the updater paths and
+arguments above, `msupdate`'s need for a user session, the Edge application id, and that helpers keep reporting their
+original `Versions/<old>` path after the bundle was replaced on disk (if the kernel reports the new path, a pending relaunch
+is simply not detected: safe, but silent). The quit may raise a one-time Automation (TCC) prompt. Run `--diagnose-browsers`
+on a Mac with Chrome and Edge, then fix the candidates.

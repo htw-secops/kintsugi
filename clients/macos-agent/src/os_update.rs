@@ -13,6 +13,12 @@ use crate::config::Config;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OsUpdateStatus {
     pub available: bool,
+    /// Whether any pending update may restart: a label that [`parse_without_restart`] does not list, so a
+    /// macOS update, one with an `Action:`, or one with no title to tell by. A scheduled cycle asks about
+    /// the update only then (`patch_cycle::plan`); the rest are the daemon's to install without asking,
+    /// or ride along with the next one that restarts, since `install` is `-i -a`. As the Windows agent's
+    /// `OsUpdateStatus::may_restart`.
+    pub may_restart: bool,
     pub latest_version: Option<String>,
     /// Every label the listing offered, macOS and otherwise, in the order it printed them.
     ///
@@ -103,7 +109,10 @@ fn parse_check_output(combined: &str) -> OsUpdateStatus {
 
     let available = combined.contains("Software Update found") || combined.contains("* Label:");
     let latest_version = if available { parse_latest_version(combined) } else { None };
-    OsUpdateStatus { available, latest_version, labels: parse_labels(combined) }
+    let labels = parse_labels(combined);
+    // No label at all under "Software Update found" is a listing that could not be read, which asks.
+    let may_restart = available && (labels.is_empty() || labels.len() > parse_without_restart(combined).len());
+    OsUpdateStatus { available, may_restart, latest_version, labels }
 }
 
 /// The version this host's pending **macOS** update would bring it to, out of a `softwareupdate -l`
@@ -1314,6 +1323,18 @@ mod tests {
 
         assert_eq!(status.labels, vec!["Safari27.0TahoeAuto-27.0", "macOS Tahoe 26.7-25G229", "macOS 27-26A428"]);
         assert_eq!(status.latest_version.as_deref(), Some("27"));
+    }
+
+    /// Only a listing whose every label needs no restart is left out of a scheduled cycle's question.
+    #[test]
+    fn may_restart_is_false_only_when_no_pending_update_restarts() {
+        let quiet = "Software Update found the following new or updated software:\n* Label: Command Line Tools for Xcode-26.1\n\tTitle: Command Line Tools for Xcode, Version: 26.1, Size: 1KiB, Recommended: YES, \n* Label: XProtectPlistConfigData-5300\n\tTitle: XProtectPlistConfigData, Version: 5300, Size: 2KiB, \n";
+        let untitled = "Software Update found the following new or updated software:\n* Label: SomeUpdate\n";
+
+        assert!(!parse_check_output(quiet).may_restart, "Command Line Tools and XProtect never restart");
+        assert!(parse_check_output(SAMPLE_LISTING).may_restart, "Safari alongside a macOS update");
+        assert!(parse_check_output(untitled).may_restart, "no title to tell by counts as restarting");
+        assert!(!parse_check_output("Software Update Tool\n\nNo new software available.\n").may_restart);
     }
 
     #[test]

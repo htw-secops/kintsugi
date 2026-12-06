@@ -18,9 +18,21 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<Baseline> Baselines => Set<Baseline>();
     public DbSet<BaselineVersion> BaselineVersions => Set<BaselineVersion>();
     public DbSet<HostBaselineItemState> HostBaselineItemStates => Set<HostBaselineItemState>();
+    public DbSet<HostUpdateDownload> HostUpdateDownloads => Set<HostUpdateDownload>();
+    public DbSet<HostSecurityAgent> HostSecurityAgents => Set<HostSecurityAgent>();
+    public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
+    public DbSet<HostKevFinding> HostKevFindings => Set<HostKevFinding>();
+    public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();
+    public DbSet<SecurityAgentInstallPolicy> SecurityAgentInstallPolicies => Set<SecurityAgentInstallPolicy>();
+    public DbSet<SecurityAgentInstaller> SecurityAgentInstallers => Set<SecurityAgentInstaller>();
+    public DbSet<SecurityAgentInstallJob> SecurityAgentInstallJobs => Set<SecurityAgentInstallJob>();
+    public DbSet<FalconTagPolicy> FalconTagPolicies => Set<FalconTagPolicy>();
+    public DbSet<HostFalconTag> HostFalconTags => Set<HostFalconTag>();
     public DbSet<HostFact> HostFacts => Set<HostFact>();
     public DbSet<OutlookSignatureSourceSettings> OutlookSignatureSourceSettings => Set<OutlookSignatureSourceSettings>();
     public DbSet<PersonSignature> PersonSignatures => Set<PersonSignature>();
+    public DbSet<AssetRegisterSettings> AssetRegisterSettings => Set<AssetRegisterSettings>();
+    public DbSet<AssetRecord> AssetRecords => Set<AssetRecord>();
     public DbSet<HostPersonResolution> HostPersonResolutions => Set<HostPersonResolution>();
     public DbSet<HostEvent> HostEvents => Set<HostEvent>();
     public DbSet<LogCollection> LogCollections => Set<LogCollection>();
@@ -39,6 +51,9 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<Kintsugi.Infrastructure.Ai.AiCatalogCacheEntry> AiCatalogCache => Set<Kintsugi.Infrastructure.Ai.AiCatalogCacheEntry>();
     public DbSet<UpgradePath> UpgradePaths => Set<UpgradePath>();
     public DbSet<PatchingPolicySettings> PatchingPolicySettings => Set<PatchingPolicySettings>();
+    public DbSet<RestartPolicySettings> RestartPolicySettings => Set<RestartPolicySettings>();
+    public DbSet<RestartDepartmentRule> RestartDepartmentRules => Set<RestartDepartmentRule>();
+    public DbSet<RestartReport> RestartReports => Set<RestartReport>();
     public DbSet<AgentPackage> AgentPackages => Set<AgentPackage>();
     public DbSet<AuthenticationSettings> AuthenticationSettings => Set<AuthenticationSettings>();
     public DbSet<AuditSettings> AuditSettings => Set<AuditSettings>();
@@ -49,6 +64,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<ScriptSecret> ScriptSecrets => Set<ScriptSecret>();
     public DbSet<GitHubSettings> GitHubSettings => Set<GitHubSettings>();
     public DbSet<VantaSettings> VantaSettings => Set<VantaSettings>();
+    public DbSet<WarrantySettings> WarrantySettings => Set<WarrantySettings>();
     public DbSet<RemoteControlSession> RemoteControlSessions => Set<RemoteControlSession>();
     public DbSet<VulnerabilitySettings> VulnerabilitySettings => Set<VulnerabilitySettings>();
 

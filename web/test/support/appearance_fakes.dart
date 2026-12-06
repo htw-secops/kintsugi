@@ -29,10 +29,11 @@ class FakeAppearanceRepository implements AppearanceSettingsRepository {
 }
 
 class FakePolicyRepository implements PatchingPolicySettingsRepository {
-  FakePolicyRepository({this.name, this.logo});
+  FakePolicyRepository({this.name, this.logo, this.windowsTargetRelease});
 
   String? name;
   Uint8List? logo;
+  String? windowsTargetRelease;
   final saves = <PatchingPolicySettings>[];
 
   @override
@@ -44,6 +45,7 @@ class FakePolicyRepository implements PatchingPolicySettingsRepository {
         maxDelayCount: 3,
         organisationName: name,
         organisationLogoPng: logo,
+        windowsTargetRelease: windowsTargetRelease,
       );
 
   @override

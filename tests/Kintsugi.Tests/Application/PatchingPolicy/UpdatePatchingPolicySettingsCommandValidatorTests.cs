@@ -111,4 +111,18 @@ public class UpdatePatchingPolicySettingsCommandValidatorTests
         result.ShouldHaveValidationErrorFor(c => c.OrganisationLogoPng)
             .WithErrorMessage($"Organisation logo cannot be wider or taller than {PatchingPolicySettings.MaxOrganisationLogoPixels} pixels.");
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("26H2")]
+    [InlineData("25h1")]
+    public void WindowsTargetRelease_BlankOrAReleaseIsAccepted(string? release) =>
+        _validator.TestValidate(new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3, WindowsTargetRelease: release))
+            .ShouldNotHaveValidationErrorFor(c => c.WindowsTargetRelease);
+
+    [Fact]
+    public void WindowsTargetRelease_InAnyOtherShape_IsRejectedUnderTheField() =>
+        _validator.TestValidate(new UpdatePatchingPolicySettingsCommand(7, PatchingTimeUnit.Days, 1, PatchingTimeUnit.Days, 3, WindowsTargetRelease: "Windows 11"))
+            .ShouldHaveValidationErrorFor(c => c.WindowsTargetRelease).WithErrorMessage(PatchingPolicySettings.WindowsReleaseMessage);
 }

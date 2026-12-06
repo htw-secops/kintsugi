@@ -61,7 +61,8 @@ public static class AiPricing
         return null;
     }
 
-    private static string Normalise(string model)
+    /// <summary>A model id without a Vertex-style <c>@version</c>, so a connection's id matches the catalogue's.</summary>
+    internal static string Normalise(string model)
     {
         var id = model.Trim();
         var at = id.IndexOf('@');

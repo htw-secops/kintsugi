@@ -310,6 +310,51 @@ SERVER_VERSION=1.$(git rev-list --count HEAD)+$(git rev-parse --short=7 HEAD) do
 
 ---
 
+## Adding a security agent provider
+
+The Kintsugi agent can report which security agents (CrowdStrike Falcon today) are installed and running on a
+device, so a device a security tool cannot see has a name. Adding another tool is **one provider**: the payload,
+the database and the Hosts screen do not change. Which providers the server expects, per platform, is
+configuration (`SecurityAgents:Expected:<Windows|macOS|Linux>`, default `crowdstrike_falcon`).
+
+**A simple tool: configuration only.** If the tool can be told apart by a service, a registry key, a file or
+folder, or a process, define it on the server and every agent picks it up at its next check-in:
+
+```json
+"SecurityAgents": {
+  "Providers": [
+    { "Id": "acme_edr", "Checks": [
+        { "Kind": "service",  "Value": "AcmeEdr" },
+        { "Kind": "path",     "Value": "C:\\Program Files\\AcmeEdr" },
+        { "Kind": "process",  "Value": "acmeedr.exe" } ] }
+  ],
+  "Expected": { "Windows": [ "crowdstrike_falcon", "acme_edr" ] }
+}
+```
+
+The kinds are `service`, `registry` (Windows only), `path` and `process`, and nothing else. A definition with any
+other key, such as a `command`, is dropped whole: configuration can never make an agent run anything. `Expected`
+may list one provider, the other or both, which is how two tools run side by side during a migration.
+
+**A tool that needs a command or a device id: a reviewed code module.** In each agent
+(`clients/*/src/security_probe.rs`) add a `Provider` next to `Falcon` and list it in `builtin()`. It looks through
+the `Probe` (service, path, process, a bounded command, and on Windows the registry) and returns an `Observation`:
+installed, running, version, device id, degraded, cloud connected. Rules to keep:
+
+- Read-only. Never start, stop, repair or remove anything.
+- Each field stands alone. Say `installed: Some(false)` (missing) **only if every way of looking agrees**. If a
+  probe is denied or times out, leave the field `None`; the status then becomes `unknown` with the reason, never
+  `missing`.
+- Report only the device id (for Falcon, the AID), never a tenant or customer id. `redact` and the server's
+  validator remove anything shaped like one, but do not rely on that.
+- Every candidate path or command carries a comment saying which product version it was read on. Run
+  `kintsugi-agent --diagnose-security-agents` on a real device to see what was tried and what was found, and keep
+  its output as the test fixture.
+
+`security_agents.rs` is the same file in all three agents, so a change there goes in all three. Agentless tools
+(a cloud workload scanner, for example) leave nothing on a device to check; a future server-side provider type
+could ask the vendor's API instead.
+
 ## Security notes worth knowing before you deploy
 
 * **This repository is public.** No deployment detail belongs in a tracked file — not just
@@ -334,3 +379,58 @@ SERVER_VERSION=1.$(git rev-list --count HEAD)+$(git rev-parse --short=7 HEAD) do
   Kintsugi administrators too. Matching Entra administrators on their object ID instead is tracked
   in #33.
 * `/swagger` is reachable without signing in — route disclosure only, but worth knowing.
+
+## CrowdStrike known-exploited findings (patch priority)
+
+Kintsugi can ask CrowdStrike Falcon which known-exploited vulnerabilities (CISA KEV) are open on each device and which
+Windows update (KB) fixes each one. Updates that close a KEV are downloaded and installed **first**; nothing else about
+patching changes, and nothing is installed outside the normal approval rings. If a device is COMPLIANT in Kintsugi but
+CrowdStrike still has the KEV open after a grace period (48 hours by default), the device page shows `FALCON_MISMATCH`
+with the CVE and the KB.
+
+To turn it on (someone with Falcon console access creates the API client):
+
+1. In Falcon, create an API client with **read-only** scopes: Vulnerabilities (Spotlight) Read and Hosts Read. No write scope.
+2. As an administrator, save it: `PUT /api/admin/falcon-settings` with `enabled`, `clientId`, `clientSecret`, and optionally
+   `apiBaseUrl` (default `https://api.crowdstrike.com`) and `graceHours`. The secret is never shown again. A blank secret keeps the stored one.
+3. The server pulls hourly. `GET /api/admin/falcon-settings` shows the last sync: findings, stale duplicates, unmatched, and the last error.
+
+Findings are matched to devices by the CrowdStrike device ID the agent reports (see the security agent provider section),
+then serial number, then hostname. A finding on an old device ID is shown as a stale duplicate and not counted. If
+Falcon is unreachable, patching carries on in the normal order. Another scanner can be added by implementing
+`IVulnerabilitySource`.
+
+## Installing a missing security agent (CrowdStrike Falcon first)
+
+When a device is expected to have a security agent and its agent reports it **missing**, Kintsugi can install it:
+the server fetches the installer from CrowdStrike's Sensor Download API, checks its SHA-256, keeps one copy, and the
+device's Kintsugi agent runs it silently, then re-checks. The install only counts once the device's own check says `ok`
+with a device ID **and** CrowdStrike's Hosts API lists that device ID (within 30 minutes). Nothing is installed until an
+administrator turns it on, and there are no rollout rings yet: every eligible device that is missing the sensor is
+installed, at most 20 per hour by default.
+
+To turn it on (someone with Falcon console access and an administrator):
+
+1. In Falcon, give the same API client that the findings sync uses one more **read-only** scope: Sensor Download Read
+   (and Hosts Read, already there). No write scope.
+2. Save the pinned sensor version per platform. Kintsugi never picks "latest" and never upgrades; upgrades stay with
+   Falcon's sensor update policy. `PUT /api/admin/security-agent-install-policy` with `provider`
+   (`crowdstrike_falcon`), `pinnedVersionWindows`, `pinnedVersionMacOs`, `pinnedVersionLinux`, `maxInstallsPerHour`,
+   optionally `provisioningToken` (write-only, never returned) and `excludeTerms` (default `meeting room,boardroom`),
+   and `installsEnabled: true`. **`installsEnabled: false` is the kill switch**: no new job starts at once.
+3. On each device, create the file `security-agent-install-enabled` in the agent's state folder. Until then the agent
+   never installs, whatever the server says. (Do this on a disposable test device first.)
+
+Rules: servers, devices under maintenance and devices whose department, location or hostname contains an excluded word
+are left alone. A sensor that is stopped, degraded or unknown is never installed over: the device page shows
+"Needs IT attention". A failed install is retried at most twice (after 1 h, then 4 h), then stops and is flagged. Nothing
+is ever uninstalled or repaired automatically. `POST /api/admin/security-agent-installs/{id}/clear-flag` says a person
+has looked, so the next report can queue a new job.
+
+The customer ID (CCID) is read from the API for each install, sent only inside the install `claim` answer, passed to
+the installer as an argument and wiped afterwards. It is never stored, logged, or put in a job. Every job (device,
+provider, version, outcome) is kept as the audit record and shown on the device page.
+
+macOS needs the system extension and Full Disk Access approved by an MDM profile first (`mdm_profile_missing`
+otherwise). Linux needs a supported distribution and kernel (`unsupported_distro`, `unsupported_kernel`). Another tool
+is added by implementing `ISecurityAgentInstallProvider`.

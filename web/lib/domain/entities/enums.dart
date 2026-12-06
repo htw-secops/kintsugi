@@ -523,3 +523,86 @@ enum SoftwareScriptState {
         SoftwareScriptState.missing => 'check-failed',
       };
 }
+
+/// Mirrors `RestartRollout`: how far the restart policy is switched on across the fleet. Crosses the wire as its **name**
+/// (`JsonStringEnumConverter`), like [RestartTreatment]. A PC with its own switch file is switched on whatever this says.
+enum RestartRollout {
+  /// Nothing shown and nothing restarted (the agent only logs what it would do).
+  off,
+
+  /// Reminders and warnings shown; a PC restarts only when somebody presses Restart now.
+  prompts,
+
+  /// Reminders and warnings, and the PC is restarted at the deadline, or quietly when idle in quiet hours.
+  enforce;
+
+  String get wireName => switch (this) {
+        RestartRollout.off => 'Off',
+        RestartRollout.prompts => 'Prompts',
+        RestartRollout.enforce => 'Enforce',
+      };
+
+  String get label => switch (this) {
+        RestartRollout.off => 'Off: nothing is shown or restarted',
+        RestartRollout.prompts => 'Reminders only: PCs restart when the person chooses',
+        RestartRollout.enforce => 'Reminders, then restart at the deadline',
+      };
+}
+
+/// Mirrors `RestartTreatment`: what a department's hosts get from the restart policy instead of the standard one. Crosses
+/// the wire as its **name** (`JsonStringEnumConverter`), in both directions, so [wireName] is what is sent and what the
+/// mapper matches.
+enum RestartTreatment {
+  /// Restarted like everyone else, but told early and exactly when.
+  advanceNotice,
+
+  /// No prompts and no restarts.
+  exempt;
+
+  String get wireName => switch (this) {
+        RestartTreatment.advanceNotice => 'AdvanceNotice',
+        RestartTreatment.exempt => 'Exempt',
+      };
+
+  String get label => switch (this) {
+        RestartTreatment.advanceNotice => 'Told the exact restart time in advance',
+        RestartTreatment.exempt => 'Never restarted by Kintsugi',
+      };
+}
+
+/// Where one host stands on one software title, as the host page's Install software dialog shows it.
+/// Mirrors `HostSoftwareState`, which crosses as its name.
+enum HostSoftwareState {
+  installed,
+
+  /// The title installs through a package manager this host does not have.
+  notApplicable,
+
+  /// An install was asked for and the host has not picked it up yet.
+  requested,
+  failed,
+  notInstalled;
+
+  String get wireName => switch (this) {
+        HostSoftwareState.installed => 'Installed',
+        HostSoftwareState.notApplicable => 'NotApplicable',
+        HostSoftwareState.requested => 'Requested',
+        HostSoftwareState.failed => 'Failed',
+        HostSoftwareState.notInstalled => 'NotInstalled',
+      };
+
+  String get label => switch (this) {
+        HostSoftwareState.installed => 'Installed',
+        HostSoftwareState.notApplicable => 'N/A',
+        HostSoftwareState.requested => 'Requested',
+        HostSoftwareState.failed => 'Failed',
+        HostSoftwareState.notInstalled => 'Not installed',
+      };
+
+  String get statusKey => switch (this) {
+        HostSoftwareState.installed => 'up-to-date',
+        HostSoftwareState.requested => 'update-available',
+        HostSoftwareState.failed => 'patch-failed',
+        HostSoftwareState.notApplicable || HostSoftwareState.notInstalled => 'unknown',
+      };
+}

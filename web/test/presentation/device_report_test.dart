@@ -156,7 +156,8 @@ Map<String, dynamic> _reportJson({Map<String, dynamic>? logs, int days = 7}) => 
       'logs': logs,
     };
 
-Map<String, dynamic> _investigation({String status = 'Reported', bool ai = true, String? alertError}) => {
+Map<String, dynamic> _investigation({String status = 'Reported', bool ai = true, String? alertError, Map<String, dynamic> ladder = const {}}) => {
+      ...ladder,
       'id': 'i1',
       'openedUtc': _ago(const Duration(hours: 3)),
       'why': '3 unexpected shutdowns in the last 7 days',
@@ -381,6 +382,20 @@ void main() {
 
       expect(deviceReportFromJson({..._reportJson(), 'autoInvestigation': null}).autoInvestigation, isNull);
       expect(deviceReportFromJson(_reportJson()).autoInvestigation, isNull, reason: 'an older server sends no field');
+      expect((read.rung, read.step, read.escalated), (0, null, false), reason: 'an older server sends no repair step');
+    });
+
+    test('reads the repair step and the escalation with the names DeviceInvestigationDto writes', () {
+      final read = deviceInvestigationOrNullFromJson(_investigation(ladder: {
+        'rung': 2,
+        'step': 'System repair',
+        'nextStep': 'In-place repair install',
+        'stepCount': 3,
+        'escalated': true,
+        'escalatedBecause': 'The disk (SSD) is failing.',
+      }))!;
+      expect((read.rung, read.step, read.nextStep, read.stepCount), (2, 'System repair', 'In-place repair install', 3));
+      expect((read.escalated, read.escalatedBecause), (true, 'The disk (SSD) is failing.'));
     });
 
     test('a report with no collection has null logs', () {
@@ -770,6 +785,52 @@ void main() {
 
         expect(find.text("Written by AI from the device's health events and log — check it before acting."), findsOneWidget);
         expect(find.textContaining('Sent to Slack '), findsOneWidget);
+      });
+
+      testWidgets('a step still repairing says which, and what comes next', (tester) async {
+        repo.json = {
+          ...repo.json,
+          'autoInvestigation': _investigation(ladder: {'rung': 1, 'step': 'Driver and firmware updates', 'nextStep': 'System repair', 'stepCount': 3}),
+        };
+        await pump(tester);
+
+        expect(find.text('Repair step 1 of 3: Driver and firmware updates'), findsOneWidget);
+        expect(find.textContaining('Kintsugi tries System repair next'), findsOneWidget);
+        expect(find.text('Needs repair or replacement'), findsNothing);
+      });
+
+      testWidgets('a step that did not run says so, and that it is asked again rather than counted', (tester) async {
+        repo.json = {
+          ...repo.json,
+          'autoInvestigation': _investigation(ladder: {
+            'rung': 2,
+            'step': 'System repair',
+            'nextStep': 'In-place repair install',
+            'stepCount': 3,
+            'attempt': 2,
+            'maxAttempts': 3,
+            'stepOutcome': 'deferred',
+            'stepDetail': 'This computer is running on battery.',
+          }),
+        };
+        await pump(tester);
+
+        expect(find.text('Repair step 2 of 3: System repair (try 2 of 3)'), findsOneWidget);
+        expect(find.text('This step did not run: This computer is running on battery.'), findsOneWidget);
+        expect(find.textContaining('Kintsugi asks for it again'), findsOneWidget);
+        expect(find.textContaining('tries In-place repair install next'), findsNothing);
+      });
+
+      testWidgets('an escalated one says a person is needed and why', (tester) async {
+        repo.json = {
+          ...repo.json,
+          'autoInvestigation': _investigation(ladder: {'rung': 0, 'stepCount': 3, 'escalated': true, 'escalatedBecause': 'Still crashing after every repair.'}),
+        };
+        await pump(tester);
+
+        expect(find.text('Needs repair or replacement'), findsOneWidget);
+        expect(find.text('Still crashing after every repair.'), findsOneWidget);
+        expect(find.textContaining('Repair step'), findsNothing);
       });
 
       testWidgets('is not shown when there is none', (tester) async {

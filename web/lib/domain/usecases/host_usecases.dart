@@ -1,4 +1,6 @@
 import '../entities/host.dart';
+import '../entities/kev_findings.dart';
+import '../entities/security_agent_install.dart';
 import '../repositories/repositories.dart';
 
 class GetHosts {
@@ -79,4 +81,22 @@ class ImportHostProfiles {
   final HostRepository _repository;
 
   Future<HostProfileImportResult> call(List<HostProfileImportRow> rows) => _repository.importProfiles(rows);
+}
+
+/// A device's open known-exploited findings, the fixing KB and the mismatch status. A read, so the panel loads it on open.
+class GetHostKevFindings {
+  const GetHostKevFindings(this._repository);
+
+  final KevFindingRepository _repository;
+
+  Future<HostKevFindings> call(String hostId) => _repository.forHost(hostId);
+}
+
+/// A device's security agent install attempts. A read, so the panel loads it on open.
+class GetHostSecurityAgentInstalls {
+  const GetHostSecurityAgentInstalls(this._repository);
+
+  final SecurityAgentInstallRepository _repository;
+
+  Future<List<SecurityAgentInstall>> call(String hostId) => _repository.forHost(hostId);
 }

@@ -25,8 +25,9 @@ public class WindowsPatchComplianceTests
         WindowsPatchBaseline.Create("26300", 9974, Released),
     ];
 
-    private static PatchVerdict? Of(string? os, string? versionId, DateTimeOffset? lastSeen, DateTimeOffset? now = null, bool restartRequired = false, int? updatesFound = null) =>
-        WindowsPatchCompliance.Of(os, versionId, lastSeen, Baselines, now ?? Now, restartRequired, updatesFound);
+    private static PatchVerdict? Of(string? os, string? versionId, DateTimeOffset? lastSeen, DateTimeOffset? now = null, bool restartRequired = false, int? updatesFound = null, DateTimeOffset? scanAt = null) =>
+        // A scan result without a time is a scan from an hour ago, unless the test says otherwise.
+        WindowsPatchCompliance.Of(os, versionId, lastSeen, Baselines, now ?? Now, restartRequired, updatesFound, scanAt ?? (now ?? Now).AddHours(-1));
 
     [Fact]
     public void ABuildBelowTheMinimumAfterTheGraceIsNonCompliant()
@@ -46,6 +47,27 @@ public class WindowsPatchComplianceTests
         Assert.True(result.Value.CountsAgainstHealth);   // grace is over, as it was for NON_COMPLIANT
         Assert.Contains("found 0 updates", result.Value.Reason);
     }
+
+    [Fact]
+    public void AScanFromBeforeTheBaselineWasReleasedOrFromWeeksAgoIsNotAMismatch()
+    {
+        // 0 updates found the day before the 10 November release: nothing was due then, so it says nothing about now.
+        var beforeRelease = Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), updatesFound: 0, scanAt: Released.AddDays(-1));
+        Assert.Equal(WindowsPatchCompliance.NonCompliant, beforeRelease!.Value.State);
+
+        // After the release but more than StaleDays old.
+        var old = Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), updatesFound: 0, scanAt: Now.AddDays(-WindowsPatchCompliance.StaleDays - 1));
+        Assert.Equal(WindowsPatchCompliance.NonCompliant, old!.Value.State);
+
+        // At the release itself, and recent: counts.
+        var recent = Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), updatesFound: 0, scanAt: Now.AddDays(-1));
+        Assert.Equal(WindowsPatchCompliance.DetectionMismatch, recent!.Value.State);
+    }
+
+    [Fact]
+    public void AZeroWithNoScanTimeIsNotAMismatch() =>
+        Assert.Equal(WindowsPatchCompliance.NonCompliant,
+            WindowsPatchCompliance.Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), Baselines, Now, false, 0, null)!.Value.State);
 
     [Fact]
     public void ADetectionMismatchInsideTheGraceDoesNotCountAgainstHealth()
@@ -176,6 +198,9 @@ public class WindowsPatchComplianceTests
         var result = Of(os, "26100.9974", Now.AddHours(-1));
 
         Assert.Equal(WindowsPatchCompliance.UnsupportedOs, result!.Value.State);
+        Assert.True(result.Value.CountsAgainstHealth);   // as it was before the rule: a 26100 host past its grace was amber
+        // A 26100 host below the minimum was NON_COMPLIANT and amber before the rule existed; it must not turn green.
+        Assert.True(Of(os, "26100.9457", Now.AddHours(-1))!.Value.CountsAgainstHealth);
         // Before the end date the same host is judged like any other build.
         var before = WindowsPatchCompliance.Windows11_24H2HomeProEndUtc.AddDays(-1);
         Assert.Equal(WindowsPatchCompliance.Compliant, Of(os, "26100.9974", before.AddHours(-1), before)!.Value.State);
@@ -254,7 +279,7 @@ public class WindowsPatchComplianceTests
         Assert.Equal(HostStanding.Problem, HostStanding.Of(1, AgentUpdateState.Current, Now.AddHours(-1), Now, late).State);
     }
 
-    /// <summary>The health colour is as it was: the states that were Pending still are, and nothing new turns a host amber.</summary>
+    /// <summary>The health colour is as it was: the states that were Pending still are, and nothing turns a host that was amber green.</summary>
     [Fact]
     public void TheHealthColourIsUnchanged_ARestartWaitCountsOnlyOncePastGrace_AndUnknownNeverDoes()
     {
@@ -264,8 +289,10 @@ public class WindowsPatchComplianceTests
         Assert.Equal(HostStanding.Pending, Colour(Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-1), restartRequired: true)));
         Assert.Equal(HostStanding.Pending, Colour(Of("Windows 10 Pro (19045)", "19045.5000", Now.AddHours(-1))));
         Assert.Equal(HostStanding.Healthy, Colour(Of("Windows 11 Pro (26200)", null, Now.AddHours(-1))));
-        // The new Home/Pro rule does not move a host between colours.
-        Assert.Equal(HostStanding.Healthy, Colour(Of("Windows 11 Pro 24H2 (26100)", "26100.9974", Now.AddHours(-1))));
+        // A 26100 Home/Pro host that is no longer serviced counts against health, as it did when it was just NON_COMPLIANT
+        // below the minimum: it must not turn green because a date passed.
+        Assert.Equal(HostStanding.Pending, Colour(Of("Windows 11 Pro 24H2 (26100)", "26100.9974", Now.AddHours(-1))));
+        Assert.Equal(HostStanding.Pending, Colour(Of("Windows 11 Pro 24H2 (26100)", "26100.9457", Now.AddHours(-1))));
     }
 
     [Fact]
@@ -317,7 +344,7 @@ public class WindowsPatchComplianceTests
 
         var result = (await new GetHostsQueryHandler(
                 hosts.Object, upgradePaths.Object, vulnerabilities.Object, new Mock<IInstalledPackageRepository>().Object,
-                packages.Object, failures.Object, events.Object, baselines.Object)
+                packages.Object, failures.Object, events.Object, baselines.Object, SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>())
             .Handle(new GetHostsQuery(), CancellationToken.None)).ToDictionary(h => h.Hostname);
 
         Assert.Equal("Pending", result["CBR-SP7-4114653"].Health);

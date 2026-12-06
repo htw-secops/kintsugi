@@ -37,7 +37,7 @@ public class LogCollectionRepository : ILogCollectionRepository
             .OrderByDescending(c => c.RequestedUtc)
             .Select(c => new LogCollectionSummary(
                 c.Id, c.HostId, c.Status, c.RequestedUtc, c.RequestedBy, c.PeriodDays, c.Detail, c.ExpiresUtc, c.ClaimedUtc, c.CompletedUtc,
-                c.FailureReason, c.EntryCount, c.SizeBytes, c.TruncatedBeforeUtc))
+                c.FailureReason, c.EntryCount, c.SizeBytes, c.TruncatedBeforeUtc, c.Actions))
             .FirstOrDefaultAsync(cancellationToken);
 
     public Task<LogCollection?> GetLatestCompletedForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
@@ -45,6 +45,14 @@ public class LogCollectionRepository : ILogCollectionRepository
             .AsNoTracking()
             .Where(c => c.HostId == hostId && c.Status == LogCollectionStatus.Completed)
             .OrderByDescending(c => c.RequestedUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    public Task<LogCollectionHardware?> GetLatestHardwareForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
+        _context.LogCollections
+            .AsNoTracking()
+            .Where(c => c.HostId == hostId && c.Status == LogCollectionStatus.Completed && c.HardwareJson != null)
+            .OrderByDescending(c => c.RequestedUtc)
+            .Select(c => new LogCollectionHardware(c.HardwareJson!, c.CompletedUtc ?? c.RequestedUtc, c.Actions))
             .FirstOrDefaultAsync(cancellationToken);
 
     public Task DeleteAsync(LogCollection collection, CancellationToken cancellationToken)

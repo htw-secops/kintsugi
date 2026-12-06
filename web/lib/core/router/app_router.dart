@@ -5,9 +5,11 @@ import '../../domain/entities/enums.dart';
 import '../../presentation/applications/applications_screen.dart';
 import '../../presentation/applications/failed_updates_screen.dart';
 import '../../presentation/applications/managed_elsewhere_screen.dart';
+import '../../presentation/applications/repair_drafts_screen.dart';
 import '../../presentation/applications/software_screen.dart';
 import '../../presentation/clients/clients_screen.dart';
 import '../../domain/entities/vulnerability.dart';
+import '../../domain/usecases/whats_new_usecases.dart';
 import '../../presentation/hosts/hosts_filters.dart';
 import '../../presentation/hosts/hosts_screen.dart';
 import '../../presentation/autonomy/autonomy_screen.dart';
@@ -29,19 +31,23 @@ import '../../presentation/settings/administrators_screen.dart';
 import '../../presentation/settings/ai_agent_screen.dart';
 import '../../presentation/settings/ai_usage_screen.dart';
 import '../../presentation/settings/appearance_screen.dart';
+import '../../presentation/settings/asset_register_screen.dart';
 import '../../presentation/settings/auditing_screen.dart';
 import '../../presentation/settings/authentication_screen.dart';
 import '../../presentation/settings/device_investigation_screen.dart';
 import '../../presentation/settings/github_screen.dart';
 import '../../presentation/settings/outlook_signatures_screen.dart';
 import '../../presentation/settings/patching_policy_screen.dart';
+import '../../presentation/settings/restart_policy_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
+import '../../presentation/settings/warranty_screen.dart';
 import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
 import '../../presentation/vulnerabilities/exposed_applications_screen.dart';
+import '../../presentation/whats_new/whats_new_screen.dart';
 import '../di/locator.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../platform/full_screen.dart';
@@ -104,6 +110,11 @@ abstract final class Routes {
   static String hostsWithHealth(Iterable<String> healths) =>
       Uri(path: hosts, queryParameters: {'health': healths.join(',')}).toString();
 
+  /// The Hosts page with its search box holding [serial], which lists that one device. The asset
+  /// register links here by this exact shape (`/hosts?search=<serial>`), so it is a contract with
+  /// something outside this repository: change it and every link from the register opens an unfiltered list.
+  static String hostsSearch(String serial) => Uri(path: hosts, queryParameters: {'search': serial}).toString();
+
   /// How many CVE ids one link may carry: they ride in an API request line, which nginx caps at 8 KB.
   static const maxCveLinkIds = 150;
 
@@ -121,6 +132,9 @@ abstract final class Routes {
       Uri(path: applicationsFailed, queryParameters: {'host': hostname}).toString();
   static const applicationsManaged = '/applications/managed';
 
+  /// Every repair drafted for a failing script and not yet signed, one per script.
+  static const applicationsRepairDrafts = '/applications/repair-drafts';
+
   /// Software titles: what to install, offer or remove, and on which hosts.
   static const applicationsSoftware = '/applications/software';
   static const clients = '/clients';
@@ -137,18 +151,22 @@ abstract final class Routes {
 
   static const upgradeScripts = '/upgrade-scripts';
   static const diagnostics = '/diagnostics';
+  static const whatsNew = '/whats-new';
   static const settingsAdministrators = '/settings/administrators';
   static const settingsAiAgent = '/settings/ai-agent';
   static const settingsAiUsage = '/settings/ai-usage';
   static const settingsAppearance = '/settings/appearance';
+  static const settingsAssetRegister = '/settings/asset-register';
   static const settingsAuditing = '/settings/auditing';
   static const settingsAuthentication = '/settings/authentication';
   static const settingsDeviceInvestigation = '/settings/device-investigation';
   static const settingsGitHub = '/settings/github';
   static const settingsOutlookSignatures = '/settings/outlook-signatures';
   static const settingsPatchingPolicy = '/settings/patching-policy';
+  static const settingsRestartPolicy = '/settings/restart-policy';
   static const settingsVanta = '/settings/vanta';
   static const settingsVulnerabilities = '/settings/vulnerabilities';
+  static const settingsWarranty = '/settings/warranty';
   static const signIn = '/login';
 
   /// Signed in, but the account is not on the administrators list.
@@ -291,6 +309,8 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           // reason. The ShellRoute keeps this element across navigations, which is what makes the
           // panel survive them.
           diagnostics: locator<DiagnosticsLog>(),
+          // Passed in for the same reason: a test pumping the shell gets no What's new popup.
+          whatsNew: locator<GetWhatsNew>(),
           child: child,
         ),
         routes: [
@@ -298,9 +318,12 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.hosts,
             builder: (_, state) => HostsScreen(
-              // Keyed on the query so a link from another page that only changes it rebuilds the screen.
+              // Keyed on the query, and that is load-bearing for the same reason as on /applications below:
+              // `/hosts` → `/hosts?search=X` is the same route, so without a changing key go_router reuses the
+              // element, the bloc is never created again and the link changes the address and nothing else.
               key: ValueKey(state.uri.query),
               initialFilters: hostFiltersFromQuery(state.uri.queryParameters),
+              initialSearch: state.uri.queryParameters['search'] ?? '',
             ),
           ),
           GoRoute(path: Routes.patchHealth, builder: (_, _) => const PatchHealthScreen()),
@@ -363,10 +386,15 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             builder: (_, _) => const ManagedElsewhereScreen(),
           ),
           GoRoute(
+            path: Routes.applicationsRepairDrafts,
+            builder: (_, _) => const RepairDraftsScreen(),
+          ),
+          GoRoute(
             path: Routes.applicationsSoftware,
             builder: (_, _) => const SoftwareScreen(),
           ),
           GoRoute(path: Routes.diagnostics, builder: (_, _) => const DiagnosticsScreen()),
+          GoRoute(path: Routes.whatsNew, builder: (_, _) => const WhatsNewScreen()),
           GoRoute(path: Routes.clients, builder: (_, _) => const ClientsScreen()),
           GoRoute(path: Routes.upgradeScripts, builder: (_, _) => const UpgradeScriptsScreen()),
           GoRoute(
@@ -376,6 +404,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(path: Routes.settingsAiAgent, builder: (_, _) => const AiAgentSettingsScreen()),
           GoRoute(path: Routes.settingsAiUsage, builder: (_, _) => const AiUsageScreen()),
           GoRoute(path: Routes.settingsAppearance, builder: (_, _) => const AppearanceSettingsScreen()),
+          GoRoute(path: Routes.settingsAssetRegister, builder: (_, _) => const AssetRegisterSettingsScreen()),
           GoRoute(path: Routes.settingsAuditing, builder: (_, _) => const AuditingSettingsScreen()),
           GoRoute(
             path: Routes.settingsAuthentication,
@@ -398,6 +427,10 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             path: Routes.settingsPatchingPolicy,
             builder: (_, _) => const PatchingPolicySettingsScreen(),
           ),
+          GoRoute(
+            path: Routes.settingsRestartPolicy,
+            builder: (_, _) => const RestartPolicySettingsScreen(),
+          ),
           GoRoute(path: Routes.settingsVanta, builder: (_, _) => const VantaSettingsScreen()),
           GoRoute(
             path: Routes.settingsDeviceInvestigation,
@@ -407,6 +440,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             path: Routes.settingsVulnerabilities,
             builder: (_, _) => const VulnerabilitiesSettingsScreen(),
           ),
+          GoRoute(path: Routes.settingsWarranty, builder: (_, _) => const WarrantySettingsScreen()),
           GoRoute(
             path: Routes.vulnerabilities,
             builder: (_, state) => CveReportingScreen(

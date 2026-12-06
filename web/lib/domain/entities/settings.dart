@@ -515,7 +515,15 @@ class VantaSyncStatus extends Equatable {
 /// Mirrors `DeviceInvestigationSettingsDto`. The Slack webhook is a credential and is never carried:
 /// [hasSlackWebhook] says only whether one is stored.
 class DeviceInvestigationSettings extends Equatable {
-  const DeviceInvestigationSettings({required this.enabled, required this.hasSlackWebhook, required this.consoleBaseUrl});
+  const DeviceInvestigationSettings({
+    required this.enabled,
+    required this.hasSlackWebhook,
+    required this.consoleBaseUrl,
+    this.scheduleMemoryTest = false,
+    this.installDeviceUpdates = true,
+    this.repairSystemFiles = true,
+    this.reinstallWindows = true,
+  });
 
   final bool enabled;
   final bool hasSlackWebhook;
@@ -523,8 +531,20 @@ class DeviceInvestigationSettings extends Equatable {
   /// The admin UI's address, for the alert's link to the device report. Null until one is saved.
   final String? consoleBaseUrl;
 
+  /// Whether an investigation of a Windows PC schedules Windows Memory Diagnostic for its next restart.
+  final bool scheduleMemoryTest;
+
+  /// Whether an investigation of a Windows PC installs the driver and firmware updates Windows Update offers it.
+  final bool installDeviceUpdates;
+
+  /// The repair ladder's second step on a PC that kept crashing: DISM, SFC and a disk scan.
+  final bool repairSystemFiles;
+
+  /// The repair ladder's third step: Windows reinstalled over itself, keeping apps and files.
+  final bool reinstallWindows;
+
   @override
-  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl];
+  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows];
 }
 
 /// Mirrors `PatchingPolicySettingsDto`.
@@ -537,6 +557,7 @@ class PatchingPolicySettings extends Equatable {
     required this.maxDelayCount,
     this.organisationName,
     this.organisationLogoPng,
+    this.windowsTargetRelease,
   });
 
   /// `PatchingPolicySettings.MaxOrganisationLogoBytes` on the server. Repeated here only so a logo
@@ -564,6 +585,10 @@ class PatchingPolicySettings extends Equatable {
   /// The PNG shown beside [organisationName] on those popups, decoded from the base64 the DTO
   /// carries. Null for none.
   final Uint8List? organisationLogoPng;
+
+  /// The newest Windows feature release (`26H2`) Kintsugi may upgrade a Windows PC to, or null for none: no feature
+  /// upgrades. `PatchingPolicySettings.WindowsTargetRelease` on the server.
+  final String? windowsTargetRelease;
 
   /// [logoProblem]'s answer for a file over [maxOrganisationLogoBytes], also said for one the
   /// picker refused before reading it.
@@ -596,6 +621,7 @@ class PatchingPolicySettings extends Equatable {
         maxDelayCount,
         organisationName,
         organisationLogoPng,
+        windowsTargetRelease,
       ];
 }
 
@@ -668,6 +694,146 @@ class OutlookSignatureSource extends Equatable {
       ];
 }
 
+/// Where the asset register is read from, who may read host health back, and how the last hourly pull
+/// went. Mirrors the answer of `GET /api/admin/asset-register`. Nothing here is a credential: the server
+/// mints an ID token for its own identity per pull, with [endpointUrl] as the audience.
+class AssetRegisterSettings extends Equatable {
+  const AssetRegisterSettings({
+    required this.enabled,
+    this.endpointUrl,
+    this.healthAudience,
+    this.healthCallers = const [],
+    this.lastPullUtc,
+    this.lastPullStatus,
+    this.lastPullCount,
+    this.lastError,
+    this.heldCount = 0,
+  });
+
+  final bool enabled;
+
+  /// The register's feed. The pull's ID token carries this exact string as its audience.
+  final String? endpointUrl;
+
+  /// The audience a host-health caller's token must carry: what Kintsugi *accepts*, not what it mints.
+  final String? healthAudience;
+
+  /// Service-account emails allowed to read host health. Empty refuses everyone.
+  final List<String> healthCallers;
+
+  /// Null until the first pull has run.
+  final DateTime? lastPullUtc;
+
+  /// `ok`, `disabled` (the register said it has nothing to give) or `error`; null before the first pull.
+  final String? lastPullStatus;
+  final int? lastPullCount;
+  final String? lastError;
+
+  /// Asset records held now. A failed, disabled or short pull keeps them all.
+  final int heldCount;
+
+  @override
+  List<Object?> get props => [
+        enabled,
+        endpointUrl,
+        healthAudience,
+        healthCallers,
+        lastPullUtc,
+        lastPullStatus,
+        lastPullCount,
+        lastError,
+        heldCount,
+      ];
+}
+
+/// What "Pull now" did: the answer of `POST /api/admin/asset-register/pull`.
+class AssetRegisterPullResult extends Equatable {
+  const AssetRegisterPullResult({required this.status, required this.count, this.error});
+
+  /// `ok`, `disabled` or `error`.
+  final String status;
+  final int count;
+  final String? error;
+
+  @override
+  List<Object?> get props => [status, count, error];
+}
+
+/// Settings > Warranty: the HP and Microsoft Surface credentials the server looks warranty end dates up
+/// with, by serial number, the Snipe-IT register it falls back to, and how the last lookup went. Mirrors
+/// `WarrantySettingsDto`.
+///
+/// No secret is ever carried: the `has…` flags say only whether one is stored, which is what lets the form
+/// offer "leave blank to keep it", as the Vanta screen does.
+class WarrantySettings extends Equatable {
+  const WarrantySettings({
+    required this.enabled,
+    this.hpClientId,
+    required this.hasHpClientSecret,
+    this.surfaceTenantId,
+    this.surfaceClientId,
+    required this.hasSurfaceClientSecret,
+    required this.hasSurfaceSubscriptionKey,
+    required this.isHpConfigured,
+    required this.isSurfaceConfigured,
+    this.snipeItUrl,
+    this.hasSnipeItToken = false,
+    this.isSnipeItConfigured = false,
+    this.surfaceEnrolledUtc,
+    this.lastRunUtc,
+    this.lastRunSummary,
+    this.lastError,
+    required this.hostsWithWarrantyDate,
+  });
+
+  final bool enabled;
+  final String? hpClientId;
+  final bool hasHpClientSecret;
+  final String? surfaceTenantId;
+  final String? surfaceClientId;
+  final bool hasSurfaceClientSecret;
+  final bool hasSurfaceSubscriptionKey;
+
+  /// Whether that vendor has what a lookup needs. One that has not is skipped, not failed.
+  final bool isHpConfigured;
+  final bool isSurfaceConfigured;
+
+  /// Snipe-IT's address and whether a token is stored. The register dates any host no manufacturer did.
+  final String? snipeItUrl;
+  final bool hasSnipeItToken;
+  final bool isSnipeItConfigured;
+
+  /// When this tenant was enrolled with Microsoft's Surface API; its first data can take 5 business days.
+  final DateTime? surfaceEnrolledUtc;
+
+  /// Null until the first lookup has run.
+  final DateTime? lastRunUtc;
+  final String? lastRunSummary;
+  final String? lastError;
+  final int hostsWithWarrantyDate;
+
+  @override
+  List<Object?> get props => [
+        enabled,
+        hpClientId,
+        hasHpClientSecret,
+        surfaceTenantId,
+        surfaceClientId,
+        hasSurfaceClientSecret,
+        hasSurfaceSubscriptionKey,
+        isHpConfigured,
+        isSurfaceConfigured,
+        snipeItUrl,
+        hasSnipeItToken,
+        isSnipeItConfigured,
+        surfaceEnrolledUtc,
+        lastRunUtc,
+        lastRunSummary,
+        lastError,
+        hostsWithWarrantyDate,
+      ];
+}
+
 /// Mirrors `ClaudeAgentSdkStatus`. Same three fields as [GooseCliStatus] and deliberately not the
 /// same type: they answer the same question about different things, and `version` here is the
 /// version of the `claude` binary installed in the API image.
@@ -684,4 +850,79 @@ class ClaudeAgentSdkStatus extends Equatable {
 
   @override
   List<Object?> get props => [isAvailable, version, error];
+}
+
+/// One department's special treatment by the restart policy — `RestartDepartmentRuleDto`.
+class RestartDepartmentRule extends Equatable {
+  const RestartDepartmentRule({
+    required this.department,
+    required this.treatment,
+    this.deadlineDays,
+    this.advanceNoticeHours = RestartPolicySettings.defaultAdvanceNoticeHours,
+  });
+
+  /// As the inventory (Snipe-IT) spells it. The server matches exactly, ignoring case and spaces.
+  final String department;
+  final RestartTreatment treatment;
+
+  /// A deadline of their own in days, in place of the fleet's. Null keeps the fleet's.
+  final int? deadlineDays;
+
+  /// For [RestartTreatment.advanceNotice]: how many hours before the restart the heads-up goes out.
+  final int advanceNoticeHours;
+
+  @override
+  List<Object?> get props => [department, treatment, deadlineDays, advanceNoticeHours];
+}
+
+/// The restart policy for Windows hosts — `RestartPolicySettingsDto`: the fleet's numbers, and the departments that are
+/// treated differently.
+class RestartPolicySettings extends Equatable {
+  const RestartPolicySettings({
+    required this.deadlineDays,
+    required this.quietHours,
+    required this.snoozeOptions,
+    required this.busyExtensionHours,
+    required this.finalWarningMinutes,
+    required this.countdownMinutes,
+    required this.deferDuringCalls,
+    this.departmentRules = const [],
+    this.knownDepartments = const [],
+    this.rollout = RestartRollout.off,
+  });
+
+  /// `RestartPolicySettings.AllowedSnoozeOptions` on the server, in the words the agent reads.
+  static const allowedSnoozeOptions = ['1h', '4h', 'tonight'];
+
+  /// `RestartDepartmentRule.DefaultAdvanceNoticeHours`.
+  static const defaultAdvanceNoticeHours = 24;
+
+  final int deadlineDays;
+  final String quietHours;
+  final List<String> snoozeOptions;
+  final int busyExtensionHours;
+  final int finalWarningMinutes;
+  final int countdownMinutes;
+  final bool deferDuringCalls;
+  final List<RestartDepartmentRule> departmentRules;
+
+  /// The departments the hosts are filed under, so a rule is chosen and not typed. Read-only: not sent back.
+  final List<String> knownDepartments;
+
+  /// Whether the policy shows anything or restarts anything, for every Windows PC. Off until an administrator chooses.
+  final RestartRollout rollout;
+
+  @override
+  List<Object?> get props => [
+        deadlineDays,
+        quietHours,
+        snoozeOptions,
+        busyExtensionHours,
+        finalWarningMinutes,
+        countdownMinutes,
+        deferDuringCalls,
+        departmentRules,
+        knownDepartments,
+        rollout,
+      ];
 }
