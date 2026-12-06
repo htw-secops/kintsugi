@@ -26,7 +26,7 @@ public class GetHorizonComplianceQueryHandler : IRequestHandler<GetHorizonCompli
                 h.SerialNumber,
                 h.Hostname,
                 h.OperatingSystemVersionId,
-                Hosts.WindowsPatchCompliance.Of(h.OperatingSystem, h.OperatingSystemVersionId, h.LastSeenUtc, baselines, now, h.RestartRequiredSinceUtc is not null, h.WuScanUpdatesFound)?.State,
+                Hosts.WindowsPatchCompliance.Of(h.OperatingSystem, h.OperatingSystemVersionId, h.LastSeenUtc, baselines, now, h.RestartRequiredSinceUtc is not null, h.WuScanUpdatesFound, h.WuScanAtUtc)?.State,
                 h.RestartRequiredSinceUtc is not null,
                 h.LastSeenUtc))
             .ToList();
