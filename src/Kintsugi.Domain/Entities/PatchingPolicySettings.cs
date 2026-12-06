@@ -59,6 +59,14 @@ public class PatchingPolicySettings : BaseEntity
     /// A target, not a rollout: raising it is what moves the fleet to a new release, so it is never set by itself.</summary>
     public string? WindowsTargetRelease { get; private set; }
 
+    /// <summary>Whether Kintsugi owns Windows Update's own policy on each Windows PC: the Windows agent sets
+    /// <c>NoAutoUpdate</c> and <c>AUOptions</c> to 1, so Windows installs and restarts nothing by itself and Kintsugi's patch
+    /// cycle and restart policy are the only things that do. These are the two values an RMM sets when it patches the OS
+    /// itself (NinjaOne's "NinjaOne manages OS patches" sets exactly these), so while one is still installed the two agree.
+    /// Off, the agent puts back only what it wrote. Read by the Windows agent from <c>GET /api/patching-policy</c> as
+    /// <c>manageWindowsUpdate</c> (<c>windows_update_policy.rs</c>); never applied to Windows Server.</summary>
+    public bool ManageWindowsUpdate { get; private set; }
+
     /// <summary>The shape Microsoft names a feature release in: two digits of the year, then <c>H1</c> or <c>H2</c>.</summary>
     public const string WindowsReleaseMessage = "The Windows release must look like 26H2: two digits of the year, then H1 or H2.";
 
@@ -123,6 +131,13 @@ public class PatchingPolicySettings : BaseEntity
         }
 
         WindowsTargetRelease = value;
+        MarkUpdated();
+    }
+
+    /// <summary>Sets <see cref="ManageWindowsUpdate"/>.</summary>
+    public void SetManageWindowsUpdate(bool manage)
+    {
+        ManageWindowsUpdate = manage;
         MarkUpdated();
     }
 

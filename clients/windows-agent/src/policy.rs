@@ -67,6 +67,10 @@ pub struct PatchingPolicy {
     /// see `feature_update`. Set at Settings > Patching Policy. `default` for the same reason as the two above.
     #[serde(default)]
     pub windows_target_release: Option<String>,
+    /// Whether Kintsugi owns Windows Update's own policy on this PC — see `windows_update_policy`. Set at Settings >
+    /// Patching Policy. `default` (off) for the same reason as the fields above.
+    #[serde(default)]
+    pub manage_windows_update: bool,
     /// When this copy was fetched (or last successfully refreshed) — not part of the API
     /// response; stamped locally so a stale cache can be told apart from a fresh fetch.
     fetched_epoch: u64,
@@ -102,6 +106,8 @@ struct RawPolicy {
     organisation_logo_png: Option<String>,
     #[serde(default)]
     windows_target_release: Option<String>,
+    #[serde(default)]
+    manage_windows_update: bool,
 }
 
 fn now_epoch() -> u64 {
@@ -129,6 +135,7 @@ fn fetch(client: &reqwest::blocking::Client, config: &Config, cache_path: &Path)
         organisation_name: raw.organisation_name,
         organisation_logo_png: raw.organisation_logo_png,
         windows_target_release: raw.windows_target_release,
+        manage_windows_update: raw.manage_windows_update,
         fetched_epoch: now_epoch(),
     };
 
@@ -195,6 +202,7 @@ mod tests {
             organisation_name: None,
             organisation_logo_png: None,
             windows_target_release: None,
+            manage_windows_update: false,
             fetched_epoch: now_epoch().saturating_sub(seconds_ago),
         }
     }
@@ -276,6 +284,17 @@ mod tests {
         assert_eq!(raw.organisation_name.as_deref(), Some("Example IT"));
         assert_eq!(raw.organisation_logo_png.as_deref(), Some("iVBORw0KGgo="));
     }
+
+    /// Absent (a server older than the switch) must read as off, never as "hand Windows Update to Kintsugi".
+    #[test]
+    fn manage_windows_update_is_read_by_name_and_off_when_absent() {
+        let base = r#""intervalValue":7,"intervalUnit":1,"delayValue":1,"delayUnit":1,"maxDelayCount":3"#;
+        let on: RawPolicy = serde_json::from_str(&format!(r#"{{{base},"manageWindowsUpdate":true}}"#)).unwrap();
+        let absent: RawPolicy = serde_json::from_str(&format!("{{{base}}}")).unwrap();
+
+        assert!(on.manage_windows_update);
+        assert!(!absent.manage_windows_update);
+    }
 }
 
 #[cfg(test)]
@@ -293,6 +312,7 @@ impl PatchingPolicy {
             organisation_name: None,
             organisation_logo_png: None,
             windows_target_release: None,
+            manage_windows_update: false,
             fetched_epoch: now_epoch(),
         }
     }

@@ -31,6 +31,10 @@ public class UpdatePatchingPolicySettingsCommandHandler : IRequestHandler<Update
 
         settings.UpdateBranding(request.OrganisationName, request.OrganisationLogoPng);
         settings.SetWindowsTargetRelease(request.WindowsTargetRelease);
+        if (request.ManageWindowsUpdate is { } manage)
+        {
+            settings.SetManageWindowsUpdate(manage);
+        }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 

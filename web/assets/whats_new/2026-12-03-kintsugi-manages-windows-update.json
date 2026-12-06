@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Patching Policy: a new \"Kintsugi manages Windows Update\" switch turns Windows' own automatic updates off on every Windows PC, so only Kintsugi installs updates and only the restart policy restarts. It is off until you tick it, and turning it off puts back only what Kintsugi changed."
+    }
+  ]
+}

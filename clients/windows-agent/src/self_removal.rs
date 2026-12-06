@@ -30,6 +30,8 @@ pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &
     logging::info("server marked this host for removal — uninstalling completely from this machine");
 
     remove_ui_task();
+    // Before remove_files, which deletes the record of what to put back.
+    crate::windows_update_policy::release();
     remove_files();
     report_removed(client, config, serial_number);
 

@@ -564,6 +564,7 @@ class PatchingPolicySettings extends Equatable {
     this.organisationName,
     this.organisationLogoPng,
     this.windowsTargetRelease,
+    this.manageWindowsUpdate = false,
   });
 
   /// `PatchingPolicySettings.MaxOrganisationLogoBytes` on the server. Repeated here only so a logo
@@ -595,6 +596,10 @@ class PatchingPolicySettings extends Equatable {
   /// The newest Windows feature release (`26H2`) Kintsugi may upgrade a Windows PC to, or null for none: no feature
   /// upgrades. `PatchingPolicySettings.WindowsTargetRelease` on the server.
   final String? windowsTargetRelease;
+
+  /// Whether Kintsugi turns Windows' own automatic updates off on every Windows PC, so only its patching and restart policy
+  /// install and restart. `PatchingPolicySettings.ManageWindowsUpdate` on the server.
+  final bool manageWindowsUpdate;
 
   /// [logoProblem]'s answer for a file over [maxOrganisationLogoBytes], also said for one the
   /// picker refused before reading it.
@@ -628,6 +633,7 @@ class PatchingPolicySettings extends Equatable {
         organisationName,
         organisationLogoPng,
         windowsTargetRelease,
+        manageWindowsUpdate,
       ];
 }
 

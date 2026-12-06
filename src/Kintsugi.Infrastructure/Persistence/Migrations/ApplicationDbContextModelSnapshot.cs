@@ -2538,6 +2538,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<int>("IntervalValue")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("ManageWindowsUpdate")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("MaxDelayCount")
                         .HasColumnType("integer");
 

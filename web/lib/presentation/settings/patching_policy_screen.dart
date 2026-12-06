@@ -48,6 +48,7 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
 
   PatchingTimeUnit _intervalUnit = PatchingTimeUnit.days;
   PatchingTimeUnit _delayUnit = PatchingTimeUnit.days;
+  bool _manageWindowsUpdate = false;
 
   // Held here rather than in the bloc, like the units above: it is form state until Save is pressed.
   Uint8List? _logo;
@@ -81,6 +82,7 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
       _delayUnit = settings.delayUnit;
       _logo = settings.organisationLogoPng;
       _logoError = null;
+      _manageWindowsUpdate = settings.manageWindowsUpdate;
     });
   }
 
@@ -145,6 +147,7 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
           organisationLogoPng: _logo,
           // Sent as typed, like the name: the server trims it, upper-cases it and treats blank as off.
           windowsTargetRelease: _windowsTargetRelease.text,
+          manageWindowsUpdate: _manageWindowsUpdate,
         )));
   }
 
@@ -234,6 +237,23 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
                           context.read<PatchingPolicyBloc>().add(const PatchingPolicyEdited()),
                     ),
                   ),
+                ),
+                KintsugiCheckbox(
+                  key: const Key('patching-policy-manage-windows-update'),
+                  label: 'Kintsugi manages Windows Update',
+                  value: _manageWindowsUpdate,
+                  onChanged: (value) {
+                    // Locked while saving, like every other control here.
+                    if (state.saving) return;
+                    setState(() => _manageWindowsUpdate = value);
+                    context.read<PatchingPolicyBloc>().add(const PatchingPolicyEdited());
+                  },
+                ),
+                const HintText(
+                  'Turns Windows\' own automatic updates off on every Windows PC, so only Kintsugi installs updates and '
+                  'only the restart policy restarts. These are the settings an RMM uses when it manages OS patches itself, '
+                  'so the two agree while both are installed. Turning this off puts back only what Kintsugi changed. '
+                  'Never applied to Windows Server.',
                 ),
                 const SubHeadingTight('What users see'),
                 const HintText('Windows PCs pick up changes at their next check-in.'),

@@ -251,6 +251,19 @@ void main() {
     )).containsKey('windowsTargetRelease'), isTrue);
   });
 
+  test('whether Kintsugi manages Windows Update is read and written, and absent is off', () {
+    expect(patchingPolicyFromJson({'manageWindowsUpdate': true}).manageWindowsUpdate, isTrue);
+    expect(patchingPolicyFromJson(const {}).manageWindowsUpdate, isFalse);
+    expect(patchingPolicyToJson(const PatchingPolicySettings(
+      intervalValue: 7,
+      intervalUnit: PatchingTimeUnit.days,
+      delayValue: 1,
+      delayUnit: PatchingTimeUnit.days,
+      maxDelayCount: 3,
+      manageWindowsUpdate: true,
+    ))['manageWindowsUpdate'], isTrue);
+  });
+
   group('patchingPolicyToJson', () {
     PatchingPolicySettings policy({String? name, Uint8List? logo}) => PatchingPolicySettings(
           intervalValue: 12,
@@ -276,6 +289,7 @@ void main() {
         'organisationName': 'Example Corp IT',
         'organisationLogoPng': 'iVBORw0KGgo=',
         'windowsTargetRelease': null,
+        'manageWindowsUpdate': false,
       });
     });
 
