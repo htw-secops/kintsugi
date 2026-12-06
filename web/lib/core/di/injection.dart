@@ -5,6 +5,7 @@ import '../../data/repositories/ai_usage_repository_impl.dart';
 import '../../data/repositories/appearance_repository_impl.dart';
 import '../../data/repositories/application_repository_impl.dart';
 import '../../data/repositories/kev_finding_repository_impl.dart';
+import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
@@ -109,6 +110,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
     ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
+    ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
     ..registerSingleton<ApplicationRepository>(ApplicationRepositoryImpl(api))
     ..registerSingleton<PatchFailureRepository>(PatchFailureRepositoryImpl(api))
@@ -187,6 +189,7 @@ void _registerUseCases() {
     ..registerSingleton(GetHosts(hosts))
     ..registerSingleton(RequestHostRemoval(hosts))
     ..registerSingleton(GetHostKevFindings(locator<KevFindingRepository>()))
+    ..registerSingleton(GetHostSecurityAgentInstalls(locator<SecurityAgentInstallRepository>()))
     ..registerSingleton(RevealAssignedPerson(hosts))
     ..registerSingleton(ClearAssignedPerson(hosts))
     ..registerSingleton(SetHostMaintenance(hosts))

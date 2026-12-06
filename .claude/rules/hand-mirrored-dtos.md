@@ -16,8 +16,15 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   base64) are mirrored in `web/lib/data/repositories/appearance_repository_impl.dart` and
   `web/lib/domain/entities/appearance.dart`; the allowed values and the 1 MB / file-type rules are in
   `AppearanceSettings` on the server and `AppearanceSettings.wallpaperProblem` in the client.
+- **`HostRestartPolicyDto.rollout`** (`off`, `prompts`, `enforce`) is mirrored by the Windows agent's
+  `restart_config::ServerRestartPolicy.rollout` and read by `Rollout::parse`, where anything else is Off. The admin UI
+  reads the settings' `rollout` by name (`RestartRollout.wireName`). Only Windows hosts are sent a restart policy.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
+- **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of
+  `CreateHostResult`**, and both are `#[serde(default)]`, so a field the server moves or nests is read as
+  absent with no error. `removalRequested` sat only inside `host` from the first commit until 2026-12, and
+  no agent ever uninstalled itself; `CheckInAnswerShapeTests` now pins it.
 - **`RegisterHostRequest` is the exception to "all three", deliberately, and the asymmetry is the
   point.** `operatingSystemId` is sent only by Linux (it is os-release's `ID`, which no other
   platform has) and `operatingSystemVersionId` only by Linux and Windows (VERSION_ID, and the
@@ -123,6 +130,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   by the server and silently left off every popup. The same goes for the 1024-pixel width and
   height cap: `PatchingPolicySettings.MaxOrganisationLogoPixels`, `branding::MAX_LOGO_PIXELS_ACROSS`,
   and `maxOrganisationLogoPixels` in the admin UI's `settings.dart`.
+- **`PatchingPolicySettingsDto.windowsTargetRelease` is read by the Windows agent alone** (`policy.rs`'s `RawPolicy`
+  and `PatchingPolicy`, `#[serde(default)]` in both for the cache's sake, then `feature_update::parse_release`). It is a
+  string on both ends; the agent reads anything that is not `YYH1`/`YYH2` as no target, so a shape the server later allows
+  turns upgrades off on an older agent rather than on. The admin UI mirrors it in `settings_mapper.dart`.
 - **`UpgradeStatusDto`'s software-title fields** (`action`, `selfService`, `actionSignature`,
   `secrets[{name, value, signature}]`, all at the end and defaulted) are mirrored in each agent's
   `UpgradeStatus` (`upgrade.rs`) as `#[serde(default)]`, with `package_manager` added on Windows and
@@ -188,4 +199,13 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `clients/windows-agent/src/browser_updates.rs`. The agent drops any other app, a bad version or a malformed CVE, so a
   new browser needs the agent first. The admin UI reads `product`, `installedVersion`, `fixedVersion` and `handling`
   (`os_update`, `browser`, `report_only`) from `HostKevFindingsDto` in `kev_findings_mapper.dart`.
-
+- **The security agent install exchange is mirrored by hand in all three agents.** `NextSecurityAgentInstallCommand`,
+  `ClaimSecurityAgentInstallCommand`, `GetSecurityAgentInstallerQuery`, `ReportSecurityAgentInstallCommand` and their
+  answers (`Kintsugi.Application/SecurityAgentInstall/SecurityAgentInstallCommands.cs`, `/api/security-agent-install/...`)
+  against `install_security_agent.rs`, which is **one file, byte-identical in the three agents** (`cmp` them). The
+  `serialNumber` key is camelCase, every other key snake_case. The reason words (`SecurityAgentInstallJob.AgentReasons`)
+  are a closed list on both sides: the server refuses a word it does not know, so a new reason needs the server first.
+  The admin UI reads `SecurityAgentInstallJobDto` (camelCase) in `security_install_mapper.dart`.
+  `installer.signature` is the server's signature over `SecurityAgentInstallSigning.SignedText` (provider, version, kind,
+  SHA-256), and each agent rebuilds that text in `install_security_agent::signed_text`: byte for byte, or every Linux deb is
+  refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.

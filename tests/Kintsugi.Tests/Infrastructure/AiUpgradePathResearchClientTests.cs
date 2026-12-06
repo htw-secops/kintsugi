@@ -802,6 +802,24 @@ public class AiUpgradePathResearchClientTests
         Assert.DoesNotContain("#!/bin/bash", prompt);
     }
 
+    // A Windows-bucket script is also served to hosts where winget or Chocolatey matched the same
+    // application, and there --appId is the package id, not an uninstall key. A prompt that promised a
+    // key got scripts that failed on 25 PCs (VC++ 2005 x64, 2 Dec 2026).
+    [Fact]
+    public void BuildDefaultPrompt_ForWindows_SaysAppIdMayBeAPackageId_AndToFindTheEntryByDisplayName()
+    {
+        var client = CreateClient(new QueueingHandler());
+
+        var prompt = client.BuildDefaultPrompt(new UpgradePathScriptGenerationRequest("Firefox", PlatformBucket.Windows, Array.Empty<string>()));
+
+        Assert.Contains("`--appId` is usually the entry's key name", prompt);
+        Assert.Contains("`--appId` is that package's id", prompt);
+        Assert.Contains("`Microsoft.VCRedist.2005.x64`", prompt);
+        Assert.Contains("`DisplayName` is `--appName`, or becomes `--appName` once its own", prompt);
+        Assert.Contains("the lowest `DisplayVersion` among them", prompt);
+        Assert.Contains("finding the entry again the same", prompt);
+    }
+
     [Fact]
     public void BuildDefaultPrompt_ForMacOs_StillAsksForBash()
     {

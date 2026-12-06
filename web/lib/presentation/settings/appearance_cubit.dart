@@ -171,6 +171,8 @@ class AppearanceCubit extends Cubit<AppearanceState> {
           maxDelayCount: policy.maxDelayCount,
           organisationName: name == null || name.isEmpty ? null : name,
           organisationLogoPng: organisation.logoPng,
+          // Written back unchanged: the command reads a missing release as "no feature upgrades".
+          windowsTargetRelease: policy.windowsTargetRelease,
         ));
         org = Organisation(name: updated.organisationName, logoPng: updated.organisationLogoPng);
       }

@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Restart Policy: a new Switched on choice turns the restart reminders, and the restart at the deadline, on for every Windows PC at once. It starts off, and PCs pick up a change within an hour."
+    }
+  ]
+}

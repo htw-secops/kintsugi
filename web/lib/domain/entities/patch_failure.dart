@@ -38,6 +38,7 @@ class PatchFailure extends Equatable {
     this.failureSignature,
     this.sameFailureCount = 1,
     this.repairDraftedUtc,
+    this.kintsugiRepairing = false,
   });
 
   final String id;
@@ -109,6 +110,14 @@ class PatchFailure extends Equatable {
   /// to sign it. Null when none is waiting (or from an older server).
   final DateTime? repairDraftedUtc;
 
+  /// The agent is still repairing this operating system update by itself (DISM, an in-place repair
+  /// install, ...), so it is not yet a person's to fix. Decided server-side from the agent's own
+  /// output (`OperatingSystemUpdateFailure.IsKintsugiRepairing`). False from an older server.
+  final bool kintsugiRepairing;
+
+  /// Outstanding, and nothing Kintsugi can still try by itself: the queue a person works.
+  bool get needsAPerson => isOutstanding && !kintsugiRepairing;
+
   /// Whether the row offers "Repair drafted": a draft is waiting, and the failure is still live on a
   /// script the AI may repair. A package manager's script is never drafted, and a settled row has
   /// nothing left to repair.
@@ -173,6 +182,7 @@ class PatchFailure extends Equatable {
         failureSignature,
         sameFailureCount,
         repairDraftedUtc,
+        kintsugiRepairing,
       ];
 }
 

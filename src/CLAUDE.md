@@ -105,7 +105,14 @@ is reached from the import as well as the publish.
 **Removing a host is two-phase, and the soft-deleted row still owns its name.** The Hosts screen's
 delete is a *request*: `RequestHostRemoval` sets `DeletedAtUtc` (so the host vanishes from the list
 at once) and `RemovalRequested` (so the next check-in response tells the agent to uninstall itself).
-The row is hard-deleted only when the agent confirms via `POST /api/host-removed`. An agent that
+The row is hard-deleted only when the agent confirms via `POST /api/host-removed`.
+
+**The flag the agent acts on is `CreateHostResult.RemovalRequested`, at the top level of the check-in answer**, because
+that is where every agent's `RegisterHostResponse` reads it (`#[serde(default)]`, so a missing field reads false). For
+its first three months the server sent it only inside `host`, so no removal ever reached an agent: removed hosts went
+on checking in, patched and hidden, matched to their soft-deleted rows by serial. The `ClearUndeliveredRemovalRequests`
+migration cleared the requests that piled up meanwhile, rather than have the fix uninstall all of those machines at
+once; their rows stay soft-deleted. `CheckInAnswerShapeTests` pins where the flag lands. An agent that
 cannot authenticate never confirms — and cannot even *learn* it should uninstall, since both routes
 are inside nginx's client-certificate regex — so the row lingers forever, invisible but still
 holding `Hostname` and `SerialNumber` in unique indexes.
@@ -966,7 +973,9 @@ manager: `UpgradePathRepository`'s lookup falls back to it for *any* host, so a 
 application whose name matched a Homebrew formula would have been handed a signed `#!/bin/bash`
 script — and, the signature being genuine, its agent would have run it. The fallback is now to the
 bucket of whichever manager owns that installation, resolved from the installed application's
-parent. `SplitPackageManagerPlatformBucket` migrates the pre-existing `generic` rows in place rather
+parent. That manager's bucket is tried **first**: an installation a manager owns is passed the manager's package
+id as `--appId`, which an OS-bucket AI script reads as a registry key (winget Acrobat and VC++ 2005 failed
+this way on hundreds of hosts). `SplitPackageManagerPlatformBucket` migrates the pre-existing `generic` rows in place rather
 than deleting them, specifically to preserve their `ScriptSignature` (a human's review).
 
 Adding a package manager means one entry in `PackageManagerCatalog` plus a `*UpgradeScript` builder.
@@ -1430,6 +1439,11 @@ decide which failures get a draft, and each is there for a reason:
 The budget is checked before each path (`IAiBudgetService.EnsureWithinBudgetAsync`); at the limit the pass
 stops without marking anything, so drafting resumes where it left off when the limit lifts.
 
+**A row that keeps failing is offered once a day, not every cycle.** `PatchRetryBackoff` leaves an upgrade row off a host's
+work list once its outstanding failure has `FreeAttempts` (5) failures and the last one is under 24 hours old. It is a backoff,
+not a park, because the cause is often outside Kintsugi and clears on its own (a stale winget hash). A different latest
+version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back.
+
 **Nothing but a real execution failure belongs here.** An application with no signed patchable path,
 the macOS daemon's `runs_as_root` refusal, an unreachable server — those are configuration problems
 or have no script to fix, and a queue full of them hides the ones the AI can repair. The one
@@ -1522,6 +1536,18 @@ reached is stored only after the server accepted the report):
   is Apple's and changes between macOS versions; what does not match is ignored.
 - None of them records what application is in front. That needs a per-user process change in all three
   agents and a privacy note, and is not built.
+
+## The Windows feature release a fleet is upgraded to
+
+`PatchingPolicySettings.WindowsTargetRelease` (`"26H2"`, upper case, `YYH1`/`YYH2` only: `IsWindowsRelease`, checked by
+the entity and the validator) names the newest Windows feature release the Windows agent may install from Windows
+Update's own feature upgrade (`feature_update.rs`). **Null is off**, and a saved row has null after the migration, so
+nothing changes until an administrator types one on Settings > Patching Policy. It rides on `PatchingPolicySettingsDto`, so
+`GET /api/patching-policy` carries it to every agent at once; the macOS and Linux agents ignore the key. A target, not a
+rollout: raising it is what moves the fleet. `UpdatePatchingPolicySettingsCommand.WindowsTargetRelease` treats missing as
+clearing, like the branding, so **every writer of that command must send it**: the patching policy screen does, and the
+Appearance screen's write-back passes the stored value through (`appearance_cubit.dart`, pinned by
+`appearance_screen_test.dart`). Without it, saving a logo would turn feature upgrades off for the fleet.
 
 ## Windows updates downloaded ahead of the install
 
@@ -1970,11 +1996,21 @@ hosts are filed under, so a rule is chosen and not typed.
 `RestartPolicyResolver.For(host.Department, settings, rules)`: the host's own deadline, the numbers, a `treatment`
 (`standard`, `advance-notice`, `exempt`) and `advanceNoticeHours`. **The department never leaves the server**:
 `ForAgent` still blanks it, and a test checks it is not in the serialised answer. `GET /api/patching-policy` could not carry
-this, because it is the same for every host and takes no serial number. Which hosts are prompted or restarted at all is
-still decided on each host by two switch files (see the Windows agent's notes); nothing here switches anything on.
+this, because it is the same for every host and takes no serial number.
 
-The agent's side (reading `restartPolicy`, the heads-up and the exact restart time in the reminders) and the admin screen
-are separate changes. The agent's Rust mirror of `HostRestartPolicyDto` is hand-kept, like the other agent shapes
+**Whether anything is shown or restarted at all is `RestartPolicySettings.Rollout`, for the whole fleet** (`Off`,
+`Prompts`, `Enforce`; Off until an administrator chooses, and the migration gives a saved row Off). It is sent in the same
+answer as `rollout` (`off`, `prompts`, `enforce`), and the Windows agent (0.73.0, `restart_config::Rollout`) turns its prompts
+on for `prompts` or `enforce` and lets the policy restart the host itself only for `enforce`. A host's own switch files
+(`restart-prompts-enabled`, `restart-enforcement-enabled`) still switch that one host on whatever the rollout says, which is
+how pilots ran before there was a rollout; the agent applies either. Two consequences: the kill switch is the rollout set
+back to Off, reaching each host at its next check-in (within an hour), and an exempt department is still exempt under
+`Enforce`, because the treatment is what leaves it alone. Kept apart from `Update` (`SetRollout`) because it is a different
+decision from the numbers. `UpdateRestartPolicySettingsCommand.Rollout` defaults to Off, so a client that does not send it
+switches the policy off rather than on. This is what lets Kintsugi restart PCs that installed updates once NinjaOne's
+patching (and its reboots) is turned off: the normal patch cycle installs and never restarts, and the deadline is the restart.
+
+The agent's Rust mirror of `HostRestartPolicyDto` is hand-kept, like the other agent shapes
 (`.claude/rules/hand-mirrored-dtos.md`).
 
 ## The Autonomy page: why patching is slow, and who started each patch
@@ -2415,6 +2451,79 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
   for the old address) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
+
+
+## Installing a missing security agent
+
+`SecurityAgentInstallPlanner` (called by the security agent report handler once the report is saved) creates a
+`SecurityAgentInstallJob` when the policy's provider is expected for the host's platform and the host's row says `Missing`.
+The agent then runs `next -> claim -> installer -> report` (`/api/security-agent-install/...`, in nginx's exact-match
+regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `install_security_agent.rs`. Load-bearing:
+
+- **Nothing is on by default.** `SecurityAgentInstallPolicy.InstallsEnabled` is the kill switch and is checked again at
+  `claim`, so a job queued before it was thrown cannot start. There are no rings: `MaxInstallsPerHour` (counted at `claim`
+  by `LastStartedUtc`) is what limits a mistake. A platform with no pinned version gets no installs. Servers, maintenance
+  and `ExcludeTerms` hosts are skipped (`SecurityAgentInstallPlanner.WhyNot`, pure).
+- **Never over an existing install.** Stopped, degraded and unknown give a flagged `PrechecksFailed` record
+  (`sensor_stopped|sensor_degraded|sensor_unknown`) and nothing else. Those records do not block a later job; a flagged
+  failure does, until `clear-flag`.
+- **Installers come only from the provider** (`ISecurityAgentInstallProvider`; Falcon: Sensor Download API). `next` only
+  offers a job once the server holds a copy whose SHA-256 and size matched the API's, saved under
+  `agent-packages/security-installers/<sha>.<kind>` (same volume as agent packages). The background service
+  (`SecurityAgentInstallBackgroundService`, every minute) downloads each installer once; a mismatch deletes the file,
+  marks the installer rejected, logs an **error** (the alert) and the waiting jobs fail as `hash_mismatch`. The agent
+  hashes the file again itself.
+- **The customer ID and provisioning token exist only in the `claim` answer** (`ClaimInstallDto.ToString` hides them).
+  The CCID is fetched from the API each time, never stored. Error text from an agent is scrubbed with the real CCID, the
+  token and a CCID-shaped pattern; if the CCID cannot be fetched to scrub with, the text is dropped.
+- **Retries:** `install_failed|download_failed|installer_timeout` go back to the queue after 1 h, then 4 h; three attempts
+  in all, then `Failed` + flagged. Any other reason is flagged at once. An install claimed and never reported is failed
+  after 60 minutes.
+- **Verified means two things:** the agent's own report says `ok` with a device id (after the install), and
+  `DeviceExistsAsync` (Hosts API) finds that id within 30 minutes; otherwise `verification_timeout`, flagged.
+- **Not confirmed against the live API:** the Sensor Download endpoints, the filter and the field names
+  (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
+  (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
+  `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.
+
+## Tagging a host in Falcon while it is behind on patches
+
+When a host stays `NON_COMPLIANT` (see `WindowsPatchCompliance`) for a set time, Kintsugi adds one tag,
+`FalconGroupingTags/kintsugi-noncompliant`, to its Falcon device, so IT can build a Falcon host group from it and
+attach a stricter prevention policy until the host is patched. **Off by default.** Whether to apply a stricter policy,
+which one, and what it changes for the user is IT's decision; the policy must be tested in Falcon before the tag is used.
+
+- **Where "since when" comes from.** Compliance is computed live and has no history, so `HostFalconTag` (one row per
+  host, `HostId` is not a foreign key on purpose) keeps `NonCompliantSinceUtc` / `CompliantSinceUtc` and the device id it
+  tagged. Only the two clear verdicts move a clock: `DUE`, `STALE` and no verdict change nothing. Only Windows has a
+  verdict today, so only Windows hosts are ever tagged.
+- **The run** (`RunFalconTaggingCommand`, hourly from `FalconTagBackgroundService`, 3 minutes after start) does nothing
+  and calls nothing while `FalconTagPolicy.Enabled` is false (the default, also when no row exists). The policy:
+  threshold 7 days, safety limit 10% (never less than 1 device, so a single test host can be tagged), compliant wait 24 hours.
+- **Adding.** A host non-compliant for the threshold gets the tag on its **current** Falcon device id only (the
+  `HostSecurityAgent` row for `crowdstrike_falcon` with status `Ok`), never an old id from `HostSecurityAgentDeviceId`.
+  A host with no good Falcon row is left alone.
+- **Removing.** The tag comes off once the host has been compliant for the compliant wait (so a device that flips does
+  not flap in and out of the group), when its device id changed (the old id is untagged, the new one tagged), or when
+  the host was deleted or decommissioned. Removing is never held back by the safety limit.
+- **Safety limit.** If more hosts qualify for adding than 10% of the devices Falcon knows (hosts with a good Falcon row),
+  the run tags none of them and records the problem in `FalconTagPolicy.LastProblem`; the service logs it as an error,
+  which is the alert. Because a host's clock starts when Kintsugi first sees it behind, turning the feature on does not
+  tag anything for the first 7 days; if the whole fleet is behind then, the limit stops it.
+- **Failures.** A Falcon error leaves every record as it was and the next run tries again (add and remove are
+  idempotent). Every tag change is a log line (`Falcon tag ... added|removed for host ...`).
+- **Turning it off** stops every Falcon call. Tags already set stay on the devices until IT removes them in Falcon (or
+  the feature is turned on again and the hosts become compliant).
+- **Falcon.** `FalconHostTagger` sends `PATCH /devices/entities/devices/tags/v1` (Falcon's UpdateDeviceTags; a POST is
+  refused, and the tests' fake refuses it too) with `action`, `device_ids` (batches of 500) and the one tag, nothing
+  else. The answer is read per device: `SetTagAsync` returns the ids Falcon reported an error for (named by an error's
+  `id`, or missing from `resources` when errors are present), and the handler marks only the others, so one device Falcon
+  no longer knows does not stop every other change. Errors that name no device fail the whole batch. A row whose old tag
+  could not be removed does not get the new id tagged until the removal works, or the old tag would be forgotten. The API
+  client needs **Hosts: Write** on top of the read scopes. **Hosts Write can also contain or hide hosts**, so prefer a separate
+  API client with only that scope for tagging, and keep the sync's client read-only (today the one Falcon client is used for
+  both). **Not confirmed against a live tenant.** `FalconApi` holds the token and error handling the install provider shares.
+- Admin routes: `GET` and `PUT /api/admin/falcon-tag-policy`. There is no settings screen yet.
 
 ### Applications in known-exploited findings (browsers)
 

@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Failed Updates: a Windows Update the agent is still repairing by itself (DISM, then an in-place repair install) is no longer listed as outstanding. It comes back only when Kintsugi has nothing left to try, needs a Windows ISO from you, or has not fixed it within a week. The \"Kintsugi is repairing\" filter lists the ones it is working on."
+    }
+  ]
+}

@@ -86,7 +86,7 @@ original — then the others for what each platform forced to differ. The differ
 | Inventory | `/Applications` bundles + Homebrew + App Store (by receipt) | uninstall registry (3 views) + winget + Chocolatey | Flatpak + Snap as *applications*; dpkg/rpm reported separately as packages (see below) |
 | OS updates | `softwareupdate` | Windows Update Agent COM API, via PowerShell | apt / dnf / yum / zypper / pacman / apk |
 | Host identity | hardware serial, always present | SMBIOS serial, **often a placeholder** | DMI serial, **often a placeholder** |
-| Nobody logged in | nothing patches | the service's silent pass patches applications nobody has open, and the service runs "Patch now" itself; no scheduled cycle | root service patches unattended — see below |
+| Nobody logged in | nothing patches | the service's silent pass patches applications nobody has open, installs the waiting Windows update itself (not on Windows Server, not in maintenance) and runs "Patch now" itself; no prompted cycle | root service patches unattended — see below |
 | Silent pass (see "Patching what nobody has open") | per-user process, `SILENT_PASS_DELAY` after each predicted check-in | the service's hourly loop, after `check_in` | the timer's `run_daemon`, after `check_in`, under the lock |
 | "Is it open?" | executable inside the row's bundle, keg or cask bundle | image under the uninstall entry's `InstallLocation` / `DisplayIcon` folder | `/.flatpak-info` in the process's root; `snap.<name>.` cgroup or `/snap/<name>/` |
 | Remote control | per-user process, consent + capture + input | service holds the socket, a **SYSTEM session helper** does the rest, named pipe between | resident root unit holds the socket, per-user process does the rest, unix socket between; X11 via XTEST, Wayland via a separate portal/PipeWire binary |
@@ -266,9 +266,18 @@ a host from the admin UI's Installed Applications screen; the server's half is i
 `retry_state.rs` keeps `retry_state.json` beside `schedule.json`: per application, how many retries
 have been used and when the next is due — 15 minutes, then an hour, then four, then nothing until a
 scheduled cycle tries it afresh. `run_patches` writes it (a success clears the entry) and the
-scheduler starts a retry through `run_forced` when the scheduled cycle is not itself due, which is
+scheduler starts a retry through `run_retry` when the scheduled cycle is not itself due, which is
 the reason a retry asks nobody anything: the person already agreed to the patch, so it must not
-raise the confirm dialog again or spend `delay_count`. `ScheduleState` only *carries* the list, so it
+raise the confirm dialog again or spend `delay_count`. **A retry also shows nothing at all**, and that
+is the part that was wrong until 0.68.0 / 0.30.0 / 0.37.0 (Windows / Linux / macOS): retries used to
+go through `run_forced`, whose five-minute "Updates start soon" notice exists for an administrator's
+deliberate interruption, so one application that kept failing put it up three times a day (after 15
+minutes, an hour and four hours) for an application that was not even open. `run_retry` patches only
+what the service found shut (`running_apps::partition`, so "could not tell" is open), with no warning,
+no progress window and no summary, and drops an open application's entry (`RetryList::forget`) so the
+scheduled cycle asks about it in the ordinary way; waiting for it to close would ask the service what
+is pending every 15 minutes (a Windows Update search on Windows) for as long as it stayed open. The failure itself is not hidden: the service has already reported it (Failed Updates, Patch
+Health). Because it shows nothing it is not held for `prompt_can_be_seen`. `ScheduleState` only *carries* the list, so it
 travels into a cycle by ownership with everything else; `register_completed` does not touch it,
 which is what lets a failure outlive the cycle that hit it. Two details: a server that cannot be
 reached defers the entry without using up a retry (`RetryList::defer`), or a due entry would ask
@@ -311,7 +320,9 @@ verifies it) is the same one.
 service's silent pass also patches with nobody logged on, but only applications, and only ones
 nothing is running from — see "Patching what nobody has open". So does its unattended "Patch now",
 but only what an administrator named — see "Patch now with nobody logged on" in the Windows
-`CLAUDE.md`.) Both other agents put the
+`CLAUDE.md`. And since 0.73.0 it installs the waiting Windows update itself after the hourly check-in, which is
+the operating-system half of a cycle and nothing else: see "The Windows update with nobody logged on" there.)
+Both other agents put the
 patching schedule in the per-user process, which costs nothing when every managed host is somebody's
 desktop. Most of a Linux fleet is servers with no graphical session at all, so the same design would
 mean the majority of hosts silently never patched. The per-user process writes a heartbeat into the

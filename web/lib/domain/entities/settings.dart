@@ -563,6 +563,7 @@ class PatchingPolicySettings extends Equatable {
     required this.maxDelayCount,
     this.organisationName,
     this.organisationLogoPng,
+    this.windowsTargetRelease,
   });
 
   /// `PatchingPolicySettings.MaxOrganisationLogoBytes` on the server. Repeated here only so a logo
@@ -590,6 +591,10 @@ class PatchingPolicySettings extends Equatable {
   /// The PNG shown beside [organisationName] on those popups, decoded from the base64 the DTO
   /// carries. Null for none.
   final Uint8List? organisationLogoPng;
+
+  /// The newest Windows feature release (`26H2`) Kintsugi may upgrade a Windows PC to, or null for none: no feature
+  /// upgrades. `PatchingPolicySettings.WindowsTargetRelease` on the server.
+  final String? windowsTargetRelease;
 
   /// [logoProblem]'s answer for a file over [maxOrganisationLogoBytes], also said for one the
   /// picker refused before reading it.
@@ -622,6 +627,7 @@ class PatchingPolicySettings extends Equatable {
         maxDelayCount,
         organisationName,
         organisationLogoPng,
+        windowsTargetRelease,
       ];
 }
 
@@ -888,6 +894,7 @@ class RestartPolicySettings extends Equatable {
     required this.deferDuringCalls,
     this.departmentRules = const [],
     this.knownDepartments = const [],
+    this.rollout = RestartRollout.off,
   });
 
   /// `RestartPolicySettings.AllowedSnoozeOptions` on the server, in the words the agent reads.
@@ -908,6 +915,9 @@ class RestartPolicySettings extends Equatable {
   /// The departments the hosts are filed under, so a rule is chosen and not typed. Read-only: not sent back.
   final List<String> knownDepartments;
 
+  /// Whether the policy shows anything or restarts anything, for every Windows PC. Off until an administrator chooses.
+  final RestartRollout rollout;
+
   @override
   List<Object?> get props => [
         deadlineDays,
@@ -919,5 +929,6 @@ class RestartPolicySettings extends Equatable {
         deferDuringCalls,
         departmentRules,
         knownDepartments,
+        rollout,
       ];
 }

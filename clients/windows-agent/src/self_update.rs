@@ -353,7 +353,7 @@ pub const RESTART_HELPER_ARGUMENT: &str = "--restart-service";
 /// How long the helper gives the displaced service to stop. Generous on purpose: the service winds
 /// up whatever it is doing rather than being killed (see the stop handler in `main`), and what it
 /// is doing may be a queued Windows update install, so it allows that install's worst case
-/// (`os_update::PROMPTED_INSTALL_WORST_CASE`, three hours: two installs around a DISM repair). A
+/// (`os_update::PROMPTED_INSTALL_WORST_CASE`, the whole repair ladder). A
 /// shorter wait gives up while the service is still installing, and the helper then never calls
 /// `start`. Nothing is waiting on the helper except the helper, so a long wait costs nothing;
 /// exceeding it means the retry in `check_and_apply` runs.

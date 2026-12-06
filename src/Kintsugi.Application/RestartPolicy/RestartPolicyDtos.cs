@@ -20,7 +20,8 @@ public record RestartPolicySettingsDto(
     int CountdownMinutes,
     bool DeferDuringCalls,
     IReadOnlyList<RestartDepartmentRuleDto> DepartmentRules,
-    IReadOnlyList<string> KnownDepartments)
+    IReadOnlyList<string> KnownDepartments,
+    RestartRollout Rollout = RestartRollout.Off)
 {
     public static RestartPolicySettingsDto From(
         RestartPolicySettings settings, IEnumerable<RestartDepartmentRule> rules, IEnumerable<string> knownDepartments) =>
@@ -33,7 +34,8 @@ public record RestartPolicySettingsDto(
             settings.CountdownMinutes,
             settings.DeferDuringCalls,
             rules.OrderBy(r => r.Department, StringComparer.OrdinalIgnoreCase).Select(RestartDepartmentRuleDto.FromEntity).ToList(),
-            knownDepartments.ToList());
+            knownDepartments.ToList(),
+            settings.Rollout);
 }
 
 /// <summary>
@@ -42,6 +44,8 @@ public record RestartPolicySettingsDto(
 /// </summary>
 /// <param name="Treatment"><c>standard</c>, <c>advance-notice</c> or <c>exempt</c>.</param>
 /// <param name="AdvanceNoticeHours">For <c>advance-notice</c>, how long before the restart the heads-up goes out; otherwise 0.</param>
+/// <param name="Rollout"><c>off</c>, <c>prompts</c> or <c>enforce</c>: the fleet's <see cref="RestartPolicySettings.Rollout"/>, which
+/// the agent adds to its own switch files. An agent that predates it ignores it and keeps using the files alone.</param>
 public record HostRestartPolicyDto(
     int DeadlineDays,
     string QuietHours,
@@ -51,4 +55,5 @@ public record HostRestartPolicyDto(
     int CountdownMinutes,
     bool DeferDuringCalls,
     string Treatment,
-    int AdvanceNoticeHours);
+    int AdvanceNoticeHours,
+    string Rollout = RestartPolicyResolver.RolloutOff);

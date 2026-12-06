@@ -432,6 +432,11 @@ impl Cache {
         Self { last: Mutex::new(None) }
     }
 
+    /// Forgets the last result, so the next [`Cache::get_or_compute`] looks again.
+    pub fn clear(&self) {
+        *self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
     /// The cached entries and `false` while they are younger than `ttl`; otherwise `compute` runs, its result
     /// is kept, and the answer is `true` (fresh, so worth reporting).
     pub fn get_or_compute(&self, ttl: Duration, compute: impl FnOnce() -> Vec<Entry>) -> (Vec<Entry>, bool) {
@@ -491,11 +496,7 @@ fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &s
 /// logged like any refusal and costs one request an hour.
 pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let (entries, fresh) = CACHE.get_or_compute(CACHE_TTL, || {
-            let providers = providers_with(fetch_definitions(client, config));
-            let probe = crate::security_probe::probe();
-            check_all(&providers, &probe, CHECK_BUDGET, &now_rfc3339()).into_iter().map(|(entry, _)| entry).collect()
-        });
+        let (entries, fresh) = CACHE.get_or_compute(CACHE_TTL, || compute(client, config));
         if !fresh {
             return;
         }
@@ -514,6 +515,24 @@ pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &
     if attempt.is_err() {
         crate::logging::warn("checking the security agents failed unexpectedly; the check-in goes on");
     }
+}
+
+fn compute(client: &reqwest::blocking::Client, config: &Config) -> Vec<Entry> {
+    let providers = providers_with(fetch_definitions(client, config));
+    let probe = crate::security_probe::probe();
+    check_all(&providers, &probe, CHECK_BUDGET, &now_rfc3339()).into_iter().map(|(entry, _)| entry).collect()
+}
+
+/// The entries of the latest check (at most an hour old) without reporting them. Used by the installer of a
+/// missing security agent, which runs right after [`run`].
+pub fn latest(client: &reqwest::blocking::Client, config: &Config) -> Vec<Entry> {
+    CACHE.get_or_compute(CACHE_TTL, || compute(client, config)).0
+}
+
+/// Drops the hour cache and runs [`run`] again at once: after an install, so the server sees the new state now.
+pub fn refresh_now(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
+    CACHE.clear();
+    run(client, config, serial_number);
 }
 
 /// `--diagnose-security-agents`: what each built-in provider found and how, with sensitive values redacted. To be

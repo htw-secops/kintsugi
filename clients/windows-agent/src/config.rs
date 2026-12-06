@@ -223,6 +223,12 @@ impl Config {
         format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// One of the four routes that install a missing security agent: `next`, `claim`, `installer`, `report`. See
+    /// `install_security_agent` and Kintsugi.WebApi's security agent install controller.
+    pub fn security_agent_install_url(&self, verb: &str) -> String {
+        format!("{}/api/security-agent-install/{verb}", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Asks the server which Chrome or Edge versions fix an open known-exploited vulnerability on this host — see
     /// `browser_updates` for the contract.
     pub fn browser_updates_url(&self) -> String {
@@ -238,6 +244,12 @@ impl Config {
     /// Windows KB numbers to patch first. See `priority_updates`.
     pub fn priority_updates_url(&self) -> String {
         format!("{}/api/priority-updates", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// A finished restart cycle, told to the server — see `restart_watch::report_to_server` and
+    /// Kintsugi.WebApi/Controllers/RestartReportsController.cs.
+    pub fn restart_reports_url(&self) -> String {
+        format!("{}/api/restart-reports", self.api_base_url.trim_end_matches('/'))
     }
 
     /// An administrator's request for this PC's event log, claimed by the GET — see
@@ -376,6 +388,17 @@ pub fn silent_os_attempts_path() -> PathBuf {
     program_data_root().join("silent-os-attempts.json")
 }
 
+/// When the last Windows feature upgrade failed — see `feature_update`. Written by the service only.
+pub fn feature_update_state_path() -> PathBuf {
+    program_data_root().join("feature-update.json")
+}
+
+/// When the service last failed to install the Windows update on a PC nobody was logged on to — see
+/// `service::Agent::install_os_update_while_nobody_logged_on`. Written by the service only.
+pub fn unattended_os_update_path() -> PathBuf {
+    program_data_root().join("unattended-os-update.json")
+}
+
 /// The in-place repair install's state (`repair_install::State`), written by the service only.
 pub fn repair_install_path() -> PathBuf {
     program_data_root().join("repair-install.json")
@@ -408,6 +431,12 @@ pub fn restart_policy_state_path() -> PathBuf {
     program_data_root().join("restart-policy.json")
 }
 
+/// The restart policy the server last sent this host in a check-in answer, kept so the minute-by-minute watch needs no
+/// network (`restart_config`). Written by the service only.
+pub fn restart_policy_config_path() -> PathBuf {
+    program_data_root().join("restart-policy-config.json")
+}
+
 /// Its presence switches the restart prompts on for this host (`restart_watch::prompts_enabled`). Not written by the agent:
 /// the state directory takes new files from administrators and SYSTEM only, so a standard user cannot turn it on.
 pub fn restart_prompts_flag_path() -> PathBuf {
@@ -434,6 +463,30 @@ pub fn browser_relaunch_flag_path() -> PathBuf {
     program_data_root().join("browser-relaunch-enabled")
 }
 
+
+/// Its presence lets this agent install a missing security agent when the server has a job for this PC
+/// (`service::Agent::install_missing_security_agent`). Off by default; an administrator creates it per device, in a
+/// directory only administrators and SYSTEM can write to, like [`restart_prompts_flag_path`].
+pub fn security_install_flag_path() -> PathBuf {
+    program_data_root().join("security-agent-install-enabled")
+}
+
+/// Written when an install said a restart is needed to finish; [`crate::os_update::reboot_pending`] counts it until the
+/// host has restarted. Service only.
+pub fn restart_after_install_marker_path() -> PathBuf {
+    program_data_root().join("restart-after-security-install")
+}
+
+/// What the repair ladder remembers between check-ins (`update_repair::GaveUp`), written by the service only.
+pub fn update_repair_state_path() -> PathBuf {
+    program_data_root().join("update-repair.json")
+}
+
+/// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
+/// state directory so a standard user can read but not replace a file after it was checked.
+pub fn update_repair_dir() -> PathBuf {
+    program_data_root().join("update-repair")
+}
 
 pub fn installed_binary_path() -> PathBuf {
     program_files_root().join("kintsugi-agent.exe")
@@ -516,6 +569,8 @@ mod tests {
             baseline_cache_path(),
             health_state_path(),
             self_update_restart_marker_path(),
+            security_install_flag_path(),
+            restart_after_install_marker_path(),
         ] {
             assert!(path.starts_with(&root), "{} is not under {}", path.display(), root.display());
         }

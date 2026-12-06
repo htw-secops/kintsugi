@@ -186,6 +186,12 @@ impl Config {
         format!("{}/api/security-agents", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// One of the four routes that install a missing security agent: `next`, `claim`, `installer`, `report`. See
+    /// `install_security_agent` and Kintsugi.WebApi's security agent install controller.
+    pub fn security_agent_install_url(&self, verb: &str) -> String {
+        format!("{}/api/security-agent-install/{verb}", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Which Chrome and Edge builds have an open known-exploited vulnerability on this host — see
     /// `browser_updates` for the contract.
     pub fn browser_updates_url(&self) -> String {
@@ -396,6 +402,17 @@ pub fn state_dir() -> PathBuf {
 /// deferred to that process, patched nothing.
 pub fn policy_cache_path() -> PathBuf {
     state_dir().join("policy.json")
+}
+
+/// Its presence lets this agent install a missing security agent when the server has a job for this host (see
+/// `security_install`). Off by default; root creates it per host. The state directory is root-owned.
+pub fn security_install_flag_path() -> PathBuf {
+    state_dir().join("security-agent-install-enabled")
+}
+
+/// Where a downloaded security agent installer is kept while it is checked and run: root only (`0700`).
+pub fn security_install_dir() -> PathBuf {
+    state_dir().join("security-install")
 }
 
 /// What the check-in's silent pass has already tried — see `running_apps::SilentAttempts`.

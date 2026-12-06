@@ -374,6 +374,72 @@ pub fn run_forced(
     forced(handler, policy, state, report, Presentation::Interactive { warning: WARNING_PERIOD }, application_names);
 }
 
+/// A failed patch whose backoff is over (`retry_state`), retried on the agent's own decision —
+/// `run_forced` with nothing shown. The administrator's version of this notice exists because the
+/// interruption was *chosen*; a retry is nobody's choice, and when the application is shut there is
+/// nothing to save and nothing that closes, so a "patching will begin in 5 minutes" three times a day
+/// for an application that keeps failing only teaches people to ignore it. The failure is already
+/// with the server (Failed Updates, Patch Health), which is where somebody is meant to see it.
+///
+/// An application that is open now is not touched, and its entry is dropped: the scheduled cycle asks
+/// about it in the ordinary way, with the confirm dialog. Waiting here for it to close would ask what
+/// is pending every 15 minutes for as long as it stayed open (on Windows that is a Windows Update
+/// search each time). The operating system update is never part of a retry (`narrowed_to`).
+///
+/// Kept identical in the other two agents.
+pub fn run_retry(
+    handler: &mut impl RequestHandler,
+    policy: &PatchingPolicy,
+    state: &mut ScheduleState,
+    report: &StatusReporter,
+    application_names: &[String],
+) {
+    let work = match plan(handler) {
+        Ok(work) => work,
+        Err(err) => {
+            // The entries are still there; wait before asking again (see `RetryList::defer`).
+            logging::warn(&format!("could not check what to retry, will try again later: {err:#}"));
+            state.retries_mut().defer(application_names, schedule::now_epoch());
+            return;
+        }
+    };
+
+    let RetryWork { shut, open, missing } = split_for_retry(work, application_names);
+    state.retries_mut().forget(&missing);
+    state.retries_mut().forget(&open);
+
+    if shut.is_empty() {
+        logging::info("nothing to retry quietly right now");
+        return;
+    }
+
+    // No warning, no notifications and no progress: see above.
+    execute(handler, policy, state, shut, report, Presentation::Silent, false);
+}
+
+/// What a retry may do and what it must leave alone — see `run_retry`.
+struct RetryWork {
+    /// The named applications the root service found shut: patched now, without anybody seeing it.
+    shut: Plan,
+    /// The named applications that are open, or that the service could not tell about (which counts
+    /// as open, as everywhere): left for the scheduled cycle.
+    open: Vec<String>,
+    /// Named applications that are no longer on the work list (current already, or their script is
+    /// unsigned): nothing left to retry, so they are forgotten, as `forced` does.
+    missing: Vec<String>,
+}
+
+fn split_for_retry(work: Plan, application_names: &[String]) -> RetryWork {
+    let work = work.narrowed_to(application_names);
+    let missing = application_names.iter().filter(|name| !work.apps.iter().any(|app| app.application_name.eq_ignore_ascii_case(name))).cloned().collect();
+    let (shut, open) = running_apps::partition(work.apps, |app| app.open);
+    RetryWork {
+        shut: Plan { apps: shut, os_update_available: false },
+        open: open.into_iter().map(|app| app.application_name).collect(),
+        missing,
+    }
+}
+
 /// `run_forced` for a server with nobody logged in — the same instruction reaching this host
 /// through `main::patch_unattended_if_nobody_is_logged_in` instead of through the queue.
 ///
@@ -769,6 +835,39 @@ mod tests {
 
     fn planned(name: &str, open: Option<bool>) -> PlannedApp {
         PlannedApp { application_name: name.to_string(), open, ..Default::default() }
+    }
+
+    /// A retry is nobody's choice, so it shows nothing: only what is known to be shut is patched, an
+    /// open (or unknown) application is left for the scheduled cycle, and a name that is no longer patchable is
+    /// forgotten rather than starting an empty run every minute. Pinned in all three agents.
+    #[test]
+    fn a_retry_patches_only_what_is_shut_and_leaves_the_rest() {
+        let work = Plan {
+            apps: vec![planned("Shut", Some(false)), planned("Open", Some(true)), planned("Unknown", None), planned("Other", Some(false))],
+            os_update_available: true,
+        };
+        let names = ["shut".to_string(), "Open".to_string(), "Unknown".to_string(), "Gone".to_string()];
+
+        let split = split_for_retry(work, &names);
+
+        assert_eq!(split.shut.app_names(), vec!["Shut".to_string()]);
+        assert!(!split.shut.os_update_available, "a retry never installs the operating system update");
+        assert_eq!(split.open, vec!["Open".to_string(), "Unknown".to_string()]);
+        assert_eq!(split.missing, vec!["Gone".to_string()]);
+    }
+
+    #[test]
+    fn a_retry_of_a_shut_application_patches_it_and_nothing_else() {
+        let mut handler = RecordingHandler {
+            plan: Plan { apps: vec![planned("Shut", Some(false)), planned("Open", Some(true))], os_update_available: true },
+            ..Default::default()
+        };
+        let policy = policy();
+        let mut state = scratch_state("retry-silent", &policy);
+
+        run_retry(&mut handler, &policy, &mut state, &|_| {}, &["Shut".to_string(), "Open".to_string()]);
+
+        assert_eq!(handler.actions, vec!["plan".to_string(), "patch:Shut".to_string()]);
     }
 
     #[test]

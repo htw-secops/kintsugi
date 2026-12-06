@@ -22,6 +22,9 @@ pub struct OsUpdateStatus {
     /// Reported as scan facts by `update_state`; `None` when the output carried no such line.
     pub result_code: Option<i32>,
     pub updates_found: Option<u32>,
+    /// `(UpdateID, Title)` of each feature upgrade Windows Update offers this PC ("Windows 11, version 26H2"). Not counted
+    /// in `available`: only `feature_update` installs one, and only up to the release an administrator named.
+    pub upgrades: Vec<(String, String)>,
 }
 
 impl OsUpdateStatus {
@@ -61,14 +64,16 @@ $searcher = $session.CreateUpdateSearcher()
 # Type='Software' excludes driver updates, which are not what a patching policy is about and which
 # an unattended install has no business replacing.
 $result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
-# A feature upgrade ("Windows 11, version 26H2") is not installed by this agent (see the install script), so it is not
-# an update that is available: left in, a PC with only an upgrade pending would read as behind, with nothing to install.
+# A feature upgrade ("Windows 11, version 26H2") is not installed by the ordinary install (see the install script), so it
+# is not an update that is available: left in, a PC with only an upgrade pending would read as behind, with nothing to
+# install. It is listed as UPGRADE= instead, for feature_update, which installs one on its own up to a target release.
 # Matched on the category id, not its name, which is localised.
 $updates = @()
 foreach ($update in $result.Updates) {
     $isUpgrade = $false
     foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
     if (-not $isUpgrade) { $updates += $update }
+    else { Write-Output ("UPGRADE=" + $update.Identity.UpdateID + " " + $update.Title) }
 }
 Write-Output ("COUNT=" + $updates.Count)
 Write-Output ("RESULT=" + [int]$result.ResultCode)
@@ -130,13 +135,16 @@ function Test-SecurityCategory($update) {
 $ordered = @($result.Updates | Sort-Object { -not (Test-PriorityKb $_) }, { -not (Test-SecurityCategory $_) })
 foreach ($update in $ordered) {
     if ($null -ne $driverIds -and $driverIds -notcontains $update.Identity.UpdateID) { continue }
+    if ($null -ne $upgradeId -and $update.Identity.UpdateID -ne $upgradeId) { continue }
     if ($null -ne $onlyIds -and ($onlyIds -notcontains $update.Identity.UpdateID -or $update.InstallationBehavior.RebootBehavior -ne 0)) { continue }
     # A feature upgrade ("Windows 11, version 26H2") is gigabytes and can fail for reasons a security
-    # update never meets; in one batch it took the security update down with it. Left for a separate
-    # job (not built yet). Matched on the category id, not its name, which is localised.
+    # update never meets; in one batch it took the security update down with it. So it is only ever
+    # installed alone, by feature_update, which names it as $upgradeId; every other install skips it.
+    # Matched on the category id, not its name, which is localised.
     $isUpgrade = $false
     foreach ($category in $update.Categories) { if ($category.CategoryID -eq $upgradesCategoryId) { $isUpgrade = $true } }
-    if ($isUpgrade) { Write-Output ("skipped feature upgrade: " + $update.Title); continue }
+    if ($isUpgrade -and $null -eq $upgradeId) { Write-Output ("skipped feature upgrade: " + $update.Title); continue }
+    if ($null -ne $upgradeId -and -not $isUpgrade) { continue }
     if (-not $update.EulaAccepted) { $update.AcceptEula() }
     $null = $toInstall.Add($update)
 }
@@ -196,15 +204,28 @@ fn install_script_for(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>) ->
     install_script_with_priority(only_ids, driver_ids, &crate::priority_updates::current())
 }
 
+/// [`INSTALL_SCRIPT`] limited to the one feature upgrade `id` names, which must still be offered and still be in the
+/// Upgrades category. Same quoting rule as [`install_script`]: `id` has been held to a GUID's characters.
+fn feature_upgrade_script(id: &str) -> String {
+    script_with(None, None, Some(id), &[])
+}
+
 /// `priority_kbs` only orders the batch (see [`INSTALL_SCRIPT`]); each entry is re-validated by
 /// `priority_updates::powershell_list` before it is quoted.
 fn install_script_with_priority(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>, priority_kbs: &[String]) -> String {
+    script_with(only_ids, driver_ids, None, priority_kbs)
+}
+
+/// [`INSTALL_SCRIPT`] with every variable it reads set ahead of it. `$upgradeId` is `$null` except for
+/// [`feature_upgrade_script`]: with it set, the script takes that one feature upgrade and nothing else.
+fn script_with(only_ids: Option<&[&str]>, driver_ids: Option<&[&str]>, upgrade_id: Option<&str>, priority_kbs: &[String]) -> String {
     let list = |ids: Option<&[&str]>| match ids {
         None => "$null".to_string(),
         Some(ids) => format!("@({})", ids.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(",")),
     };
+    let upgrade = upgrade_id.map_or_else(|| "$null".to_string(), |id| format!("'{id}'"));
     format!(
-        "$onlyIds = {}\n$driverIds = {}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n$priorityKbs = {}\n{}{INSTALL_SCRIPT}",
+        "$onlyIds = {}\n$driverIds = {}\n$upgradeId = {upgrade}\n$upgradesCategoryId = '{UPGRADES_CATEGORY_ID}'\n$securityCategoryId = '{SECURITY_CATEGORY_ID}'\n$priorityKbs = {}\n{}{INSTALL_SCRIPT}",
         list(only_ids),
         list(driver_ids),
         crate::priority_updates::powershell_list(priority_kbs),
@@ -339,8 +360,15 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .filter(|_| has_count)
         .map(|result_code| crate::update_diagnostics::Scan { result_code, updates_found: count });
 
+    let upgrades: Vec<(String, String)> = stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("UPGRADE=")?.split_once(' '))
+        .filter(|(id, title)| is_update_id(id) && !title.trim().is_empty())
+        .map(|(id, title)| (id.to_string(), title.trim().to_string()))
+        .collect();
+
     if count == 0 {
-        return OsUpdateStatus { scan, result_code, updates_found: reported, ..OsUpdateStatus::default() };
+        return OsUpdateStatus { scan, result_code, updates_found: reported, upgrades, ..OsUpdateStatus::default() };
     }
 
     // The first title is the most significant update in the search result. There's no single
@@ -365,7 +393,7 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(|(id, revision)| (id.to_string(), revision.to_string()))
         .collect();
 
-    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported }
+    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported, upgrades }
 }
 
 /// Trims `value` to at most `max_bytes`, never mid-character. A Windows update title routinely runs
@@ -400,8 +428,34 @@ pub(crate) const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish"
 /// of the day, and the dialog states a pending restart as a fact.
 pub fn reboot_pending() -> bool {
     let (servicing, windows_update) = reboot_pending_keys();
-    // Windows setup run with /noreboot sets neither key, and nor does HP's BIOS flasher, so each says so itself.
+    // Windows setup run with /noreboot sets neither key, nor does HP's BIOS flasher, so each says so itself; so does an
+    // installer that said it needed one.
     servicing == Some(true) || windows_update == Some(true) || crate::repair_install::awaiting_restart() || crate::maker_bios::awaiting_restart()
+        || restart_after_install_pending()
+}
+
+/// An installer (the security agent install) that ended with "restart needed" does not always write Windows' keys, so
+/// the service leaves a marker, which counts as a pending restart until the host has restarted since it was written.
+pub fn note_restart_needed_by_installer() {
+    let path = crate::config::restart_after_install_marker_path();
+    if let Err(err) = std::fs::write(&path, b"restart needed after an install\n") {
+        crate::logging::warn(&format!("could not write {}: {err}", path.display()));
+    }
+}
+
+/// Whether the marker exists and is newer than the last boot. An older one is a leftover from before the restart,
+/// and is deleted.
+fn restart_after_install_pending() -> bool {
+    let path = crate::config::restart_after_install_marker_path();
+    let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return false };
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime = std::time::Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() });
+    let booted = std::time::SystemTime::now().checked_sub(uptime);
+    if booted.is_some_and(|boot| modified < boot) {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    true
 }
 
 /// `(Component Based Servicing, Windows Update)`: whether each of the two keys [`reboot_pending`] reads exists,
@@ -447,6 +501,9 @@ pub fn restart_state(install_said_so: bool) -> RestartState {
     if state.required != Some(true) && crate::maker_bios::awaiting_restart() {
         return RestartState { required: Some(true), because: Some("a BIOS update from the PC's maker is waiting for a restart".to_string()) };
     }
+    if state.required != Some(true) && restart_after_install_pending() {
+        return RestartState { required: Some(true), because: Some("A security agent install is waiting for a restart".to_string()) };
+    }
     state
 }
 
@@ -473,6 +530,62 @@ pub struct InstallOutcome {
     pub reboot_required: bool,
 }
 
+const FEATURE_UPGRADE_RUNNING: &str = "a Windows feature upgrade is installing; Windows updates wait for it";
+
+/// How long a feature upgrade's download and install may take before it is killed. Gigabytes, and setup's own work after;
+/// Windows Update keeps what it downloaded, so a later go resumes rather than starting over.
+pub const FEATURE_UPGRADE_BUDGET: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// Downloads and installs the one feature upgrade `id` names (see `feature_update`), alone: never in a batch with the
+/// security updates it once took down with it. Never restarts: Windows finishes it at the next restart, which the restart
+/// policy orders. Refused while anything else is installing Windows, as the ordinary install is.
+pub fn install_feature_upgrade(id: &str) -> Result<InstallOutcome> {
+    if !is_update_id(id) {
+        anyhow::bail!("refusing to install '{id}': not a Windows Update id");
+    }
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        anyhow::bail!("{reason}");
+    }
+    if install_running() {
+        anyhow::bail!("a Windows update install is running; the feature upgrade waits for it");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
+    crate::logging::info(&format!("installing the Windows feature upgrade {id}"));
+    install_marked(&feature_upgrade_script(id), FEATURE_UPGRADE_BUDGET, run_install)
+}
+
+const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";
+
+/// Whether `install` is running, the repair ladder included. A caller that gave up waiting (the tray's timeout) does not stop it,
+/// so `repair_install::tick` asks this before it starts a repair install: two installs of Windows must not run at once.
+static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn install_running() -> bool {
+    INSTALL_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Tests that read or set the global mark take this, or one test's mark shows up in another's assertion.
+#[cfg(test)]
+pub(crate) static MARK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Marks `install` as running until it is dropped, on every way out, a panic included.
+pub(crate) struct InstallRunning;
+
+impl InstallRunning {
+    pub(crate) fn start() -> Self {
+        INSTALL_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for InstallRunning {
+    fn drop(&mut self) {
+        INSTALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Installs everything the search finds. Runs as SYSTEM, from the service — the one privileged step
 /// the tray process explicitly hands off (see `queue`).
 ///
@@ -490,6 +603,13 @@ pub fn install() -> Result<InstallOutcome> {
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
+    if crate::feature_update::running() {
+        anyhow::bail!("{FEATURE_UPGRADE_RUNNING}");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
+    let _running = InstallRunning::start();
     match install_and_repair() {
         Ok(outcome) => {
             crate::repair_install::note_success();
@@ -505,10 +625,22 @@ pub fn install() -> Result<InstallOutcome> {
 fn install_and_repair() -> Result<InstallOutcome> {
     crate::logging::info("installing pending Windows updates");
     let failure = match run_install(&install_script(None), None) {
-        Ok(outcome) => return Ok(outcome),
+        Ok(outcome) => {
+            // An earlier give-up of the repair ladder is over: the store let an install through.
+            crate::update_repair::clear_gave_up();
+            return Ok(outcome);
+        }
         Err(failure) => failure,
     };
-    let Some(repair) = repair_for(&format!("{failure:#}")) else {
+    let text = format!("{failure:#}");
+    // A damaged component store has its own ladder: a second install, DISM, the update's standalone package, and then
+    // a clear NEEDS_REPAIR. See `update_repair`.
+    if let Some(store) = crate::update_repair::store_failure(&text) {
+        let (outcome, fixed_by) = crate::update_repair::run_ladder(failure, &store, &mut crate::update_repair::RealSteps)?;
+        crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
+        return Ok(outcome);
+    }
+    let Some(repair) = repair_for(&text) else {
         return Err(failure);
     };
     crate::logging::warn(&format!("the Windows update install failed; trying to {} and installing once more", repair.attempt));
@@ -521,7 +653,7 @@ fn install_and_repair() -> Result<InstallOutcome> {
 
 /// One repair [`install`] may make before its second try.
 #[derive(Debug, PartialEq, Eq)]
-struct Repair {
+pub(crate) struct Repair {
     /// What the failure text says was tried, as "tried to …" and "trying to …".
     attempt: &'static str,
     /// What it says when the repair ran and the install still failed, as "…, still failed".
@@ -540,7 +672,7 @@ struct Repair {
 /// operation; the next cycle then installs on the repaired store. Exit 3010 is success that wants a
 /// restart. Errors are caught and printed for the same reason [`INSTALL_SCRIPT`] never uses
 /// `Write-Error`.
-const RESTORE_HEALTH: Repair = Repair {
+pub(crate) const RESTORE_HEALTH: Repair = Repair {
     attempt: "repair Windows' component store with DISM",
     done: "repaired with DISM",
     script: r#"
@@ -566,12 +698,15 @@ exit 0
 /// The longest [`install`] can take, for everything that waits on it: the tray's `OS_UPDATE_TIMEOUT`
 /// (patch_cycle.rs), which otherwise gives up before the result and so never asks for a forced run's
 /// restart, and the self-update restart helper's `STOP_TIMEOUT` (self_update.rs), since the service
-/// drains its queue, this install included, before it stops. A cumulative update can take most of an
-/// hour, so 60 minutes per install, twice around [`RESTORE_HEALTH`]'s 45-minute budget, plus 15 for the
-/// check-in or queue request the install may wait behind: 60 + 45 + 60 + 15 = 180 minutes. Computed
-/// from the DISM budget, so the two move together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
-pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration =
-    std::time::Duration::from_secs(60 * 60 + RESTORE_HEALTH.budget.as_secs() + 60 * 60 + 15 * 60);
+/// drains its queue, this install included, before it stops. The worst case is the whole repair ladder
+/// (`update_repair`): the first install and three more (a second, one after DISM, one after the standalone
+/// package) at 60 minutes each, [`RESTORE_HEALTH`]'s 45-minute budget, the standalone package step's own
+/// worst case (`update_repair::MSU_STEP_WORST_CASE`), and 15 minutes for the check-in or queue request the
+/// install may wait behind: 240 + 45 + 294 + 15 = 594 minutes. Computed from the budgets, so they move
+/// together. [`RESTART_SERVICES`]' and [`CLEAR_DOWNLOAD_CACHE`]'s 5 minutes fit inside it.
+pub const PROMPTED_INSTALL_WORST_CASE: std::time::Duration = std::time::Duration::from_secs(
+    4 * 60 * 60 + RESTORE_HEALTH.budget.as_secs() + crate::update_repair::MSU_STEP_WORST_CASE.as_secs() + 15 * 60,
+);
 
 /// Restarts the Windows Update service and the Windows Modules Installer, for an install whose
 /// service fell over mid-way. `Restart-Service` works through the service control manager and starts
@@ -640,14 +775,13 @@ const SERVICE_DIED_CODES: [&str; 2] = ["0x800706be", "0x800706ba"];
 const DOWNLOAD_CACHE_CODES: [&str; 5] = ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"];
 
 /// Which repair a failed install's text calls for, if any. The install script prints codes upper case
-/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged store wins when
-/// another code appears too, since nothing else repairs it, and a dead service wins over the download cache.
+/// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged component store is not here: it has its
+/// own ladder (`update_repair`), which `install_and_repair` tries first with exactly the same codes, so nothing carrying
+/// one ever reaches this function. A dead service wins over the download cache.
 fn repair_for(failure: &str) -> Option<&'static Repair> {
     let failure = failure.to_ascii_lowercase();
     let names = |codes: &[&str]| codes.iter().any(|code| failure.contains(code));
-    if names(&DAMAGED_STORE_CODES) {
-        Some(&RESTORE_HEALTH)
-    } else if names(&SERVICE_DIED_CODES) {
+    if names(&SERVICE_DIED_CODES) {
         Some(&RESTART_SERVICES)
     } else if names(&DOWNLOAD_CACHE_CODES) {
         Some(&CLEAR_DOWNLOAD_CACHE)
@@ -656,7 +790,7 @@ fn repair_for(failure: &str) -> Option<&'static Repair> {
     }
 }
 
-fn run_repair(repair: &Repair) -> Result<()> {
+pub(crate) fn run_repair(repair: &Repair) -> Result<()> {
     let output = run_powershell_within(repair.script, repair.budget)?;
     let combined = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     crate::logging::info(&format!("tried to {} (exit {}): {}", repair.attempt, output.status, combined.trim()));
@@ -684,8 +818,25 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
+    if crate::feature_update::running() {
+        anyhow::bail!("{FEATURE_UPGRADE_RUNNING}");
+    }
+    if crate::update_repair::package_install_running() {
+        anyhow::bail!("{WUSA_RUNNING}");
+    }
     crate::logging::info(&format!("installing {} pending Windows update(s) that need no restart", ids.len()));
-    run_install(&install_script(Some(ids)), Some(SILENT_INSTALL_BUDGET))
+    install_marked(&install_script(Some(ids)), SILENT_INSTALL_BUDGET, run_install)
+}
+
+/// Runs one install with [`install_running`] true, so `repair_install::tick` does not start setup.exe under the hourly
+/// silent pass (`install` marks its own, and the two never nest: a nested drop would clear the other's mark).
+fn install_marked(
+    script: &str,
+    budget: std::time::Duration,
+    run: impl FnOnce(&str, Option<std::time::Duration>) -> Result<InstallOutcome>,
+) -> Result<InstallOutcome> {
+    let _running = InstallRunning::start();
+    run(script, Some(budget))
 }
 
 /// Installs the driver and firmware updates Windows Update offers this device, by update id
@@ -704,7 +855,16 @@ pub fn install_device_updates(ids: &[&str]) -> Result<InstallOutcome> {
     run_install(&driver_install_script(ids), Some(crate::hardware_check::DEVICE_UPDATES_INSTALL_BUDGET))
 }
 
-fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
+/// How long one of the ladder's own installs may run before it is killed: the 60 minutes per install that
+/// [`PROMPTED_INSTALL_WORST_CASE`] allows for. Without it a hung install in the ladder held the service thread for good.
+pub(crate) const LADDER_INSTALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// One install of everything pending, no repair: the ladder's own installs (`update_repair`), each bounded.
+pub(crate) fn install_pending() -> Result<InstallOutcome> {
+    run_install(&install_script(None), Some(LADDER_INSTALL_BUDGET))
+}
+
+pub(crate) fn run_install(script: &str, budget: Option<std::time::Duration>) -> Result<InstallOutcome> {
     let output = match budget {
         Some(budget) => run_powershell_within(script, budget)?,
         None => run_powershell(script)?,
@@ -873,6 +1033,27 @@ pub fn report_failed(
 
 #[cfg(test)]
 mod tests {
+    /// The hourly silent pass (`install_without_restart`) is an install too: `repair_install::tick` asks `install_running`
+    /// before it starts setup.exe, and without the mark it started one under this pass.
+    #[test]
+    fn the_silent_pass_install_is_marked_running_while_it_runs_and_not_after() {
+        let _guard = MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!install_running());
+
+        let result = install_marked("script", std::time::Duration::from_secs(1), |script, budget| {
+            assert_eq!(script, "script");
+            assert_eq!(budget, Some(std::time::Duration::from_secs(1)));
+            assert!(install_running(), "setup.exe could start now");
+            Ok(InstallOutcome { reboot_required: false })
+        });
+
+        assert!(result.is_ok());
+        assert!(!install_running());
+        let failed = install_marked("script", std::time::Duration::from_secs(1), |_, _| anyhow::bail!("exit 1"));
+        assert!(failed.is_err());
+        assert!(!install_running(), "a failed install clears the mark too");
+    }
+
     /// The deadline is enforced by killing the child, not by ceasing to wait for it. `ping -n` against
     /// localhost is a command every Windows has that runs for about a second per count.
     #[test]
@@ -977,6 +1158,34 @@ mod tests {
         assert!(!parse_search_output("COUNT=0\nRESULT=2\n").may_restart(), "nothing pending is nothing to ask about");
     }
 
+    /// The feature upgrades the search lists, for `feature_update`: never counted as available, read whether or not
+    /// anything else is waiting, and an id that is not a GUID is dropped like the NORESTART ones.
+    #[test]
+    fn the_offered_feature_upgrades_are_read_apart_from_the_updates() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let only_upgrade = format!("UPGRADE={id} Windows 11, version 26H2\nCOUNT=0\nRESULT=2\n");
+        let status = parse_search_output(&only_upgrade);
+        assert!(!status.available);
+        assert_eq!(status.upgrades, vec![(id.to_string(), "Windows 11, version 26H2".to_string())]);
+
+        let with_update = format!("UPGRADE={id} Windows 11, version 26H2\nUPGRADE=not-a-guid Windows 11\nCOUNT=1\nRESULT=2\nTITLE=2026-11 Security Update (KB5132061)\n");
+        let status = parse_search_output(&with_update);
+        assert!(status.available);
+        assert_eq!(status.upgrades.len(), 1);
+    }
+
+    #[test]
+    fn the_feature_upgrade_script_takes_that_one_upgrade_and_every_other_install_skips_upgrades() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let script = feature_upgrade_script(id);
+        assert!(script.starts_with(&format!("$onlyIds = $null\n$driverIds = $null\n$upgradeId = '{id}'\n")), "{}", &script[..120]);
+        assert!(install_script(None).contains("\n$upgradeId = $null\n"));
+        assert!(driver_install_script(&[id]).contains("\n$upgradeId = $null\n"));
+        // Taken only if it is still an upgrade: an update id from any other category is left out.
+        assert!(script.contains("if ($null -ne $upgradeId -and -not $isUpgrade) { continue }"));
+        assert!(SEARCH_SCRIPT.contains("UPGRADE="));
+    }
+
     #[test]
     fn a_failed_install_reports_each_updates_error_code_and_not_the_script() {
         assert!(INSTALL_SCRIPT.contains("GetUpdateResult") && INSTALL_SCRIPT.contains("HResult"), "or the report names no cause");
@@ -999,7 +1208,8 @@ mod tests {
     fn a_feature_upgrade_is_left_out_before_it_can_join_the_install() {
         let script = install_script(None);
         assert!(script.contains("$upgradesCategoryId = '3689bdc8-b205-4af4-8d4a-a63924c5e9d5'\n"));
-        let skip = script.find("if ($isUpgrade)").expect("the upgrade test");
+        let skip = script.find("if ($isUpgrade -and $null -eq $upgradeId)").expect("the upgrade test");
+        assert!(script.contains("$upgradeId = $null\n"), "the ordinary install names no upgrade, so it skips every one");
         let add = script.find("$toInstall.Add($update)").expect("the add");
         assert!(skip < add, "an upgrade would be added before it is skipped");
         assert!(script.contains("-eq $upgradesCategoryId"), "matched on the id, not the localised name");
@@ -1049,8 +1259,8 @@ mod tests {
         assert!(script.contains("Write-Output 'nothing to install'\n    exit 0"));
     }
 
-    /// What a batch of three with one failure prints must still reach `repair_for` and name its
-    /// cause, since that text is what the server's Failed Updates screen shows.
+    /// What a batch of three with one failure prints must still name its cause, since that text is what the server's Failed
+    /// Updates screen shows. The ladder takes it (a damaged-store code), so `repair_for` has nothing to say about it.
     #[test]
     fn the_failed_update_in_a_mixed_batch_is_named_with_its_hresult() {
         let output = "skipped feature upgrade: Windows 11, version 26H2\r\n\
@@ -1058,26 +1268,30 @@ mod tests {
             install result code 4, 0x800F081F: 2026-11 .NET Update (KB5130001)\r\n\
             install result code 2, 0x00000000: Security Intelligence Update (KB2267602)\r\n\
             failed 1 of 3 update(s)";
-        assert_eq!(repair_for(output), Some(&RESTORE_HEALTH));
+        assert_eq!(crate::update_repair::store_failure(output).unwrap().hresult, "0x800F081F");
+        assert_eq!(repair_for(output), None);
         assert!(output.contains("0x800F081F: 2026-11 .NET Update (KB5130001)"));
     }
 
     /// The two production failures this repair was written for, as the service reports them.
     #[test]
-    fn a_damaged_store_is_repaired_with_dism_and_a_dead_service_by_restarting_it() {
+    fn a_damaged_store_goes_to_the_ladder_and_a_dead_service_is_repaired_by_restarting_it() {
         let failure = |code: &str| {
             format!("the Windows Update install exited with exit code: 1: install result code 4, {code}: 2026-11 Security Update (KB5132061)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4")
         };
 
-        assert_eq!(repair_for(&failure("0x800F081F")), Some(&RESTORE_HEALTH));
         assert_eq!(repair_for(&failure("0x800706BE")), Some(&RESTART_SERVICES));
+        // `install_and_repair` asks the ladder first, so these never reach `repair_for`: every damaged-store code is the
+        // ladder's, and none is also a repair here (the RESTORE_HEALTH arm that once was could not be reached).
         for code in DAMAGED_STORE_CODES {
-            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTORE_HEALTH), "{code}");
+            assert!(crate::update_repair::store_failure(&failure(&code.to_ascii_uppercase())).is_some(), "{code}");
+            assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), None, "{code}");
         }
         for code in SERVICE_DIED_CODES {
             assert_eq!(repair_for(&failure(&code.to_ascii_uppercase())), Some(&RESTART_SERVICES), "{code}");
         }
-        assert_eq!(repair_for(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))), Some(&RESTORE_HEALTH));
+        // A damaged store beside a dead service: the ladder takes it before `repair_for` is asked.
+        assert!(crate::update_repair::store_failure(&format!("{}\n{}", failure("0x800706BE"), failure("0x80073712"))).is_some());
     }
 
     /// A fleet PC's failure on 29 Nov 2026, as the service reported it.
@@ -1089,7 +1303,7 @@ mod tests {
         for code in DOWNLOAD_CACHE_CODES {
             assert_eq!(repair_for(&format!("download result code 4, {}: Update", code.to_ascii_uppercase())), Some(&CLEAR_DOWNLOAD_CACHE), "{code}");
         }
-        assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800F081F: B")), Some(&RESTORE_HEALTH));
+        assert!(crate::update_repair::store_failure(&format!("{failure}\ninstall result code 4, 0x800F081F: B")).is_some(), "the ladder takes it first");
         assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800706BE: B")), Some(&RESTART_SERVICES));
     }
 
