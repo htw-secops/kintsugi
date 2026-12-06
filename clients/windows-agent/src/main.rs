@@ -72,6 +72,7 @@ mod update_repair;
 mod update_state;
 mod upgrade;
 mod win32;
+mod windows_update_policy;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -163,6 +164,14 @@ fn main() -> Result<()> {
         let fixed = args.get(at + 1).filter(|arg| !arg.starts_with("--")).map(String::as_str);
         // No log file on purpose, like --diagnose-security-agents.
         println!("{}", browser_probe::diagnose(fixed));
+        return Ok(());
+    }
+
+    // Puts back the Windows Update policy values Kintsugi set — what `packaging/uninstall.ps1` runs before it removes this
+    // binary, so an uninstalled agent never leaves Windows' own updates off. See `windows_update_policy`.
+    if args.iter().any(|arg| arg == "--release-windows-update") {
+        logging::init(&config::service_log_path());
+        windows_update_policy::release();
         return Ok(());
     }
 

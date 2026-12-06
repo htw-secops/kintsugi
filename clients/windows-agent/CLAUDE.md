@@ -567,6 +567,29 @@ the Upgrades category, because in one batch a feature upgrade took a security up
   policy, and how long staging takes. The pre-download pass (`update_download`) still leaves upgrades out, so the download
   happens inside the install.
 
+## Kintsugi owning Windows Update's policy (`windows_update_policy.rs`)
+
+Settings > Patching Policy's "Kintsugi manages Windows Update" (`manageWindowsUpdate` on `GET /api/patching-policy`, in the
+policy cache with the rest; off until ticked). Left alone, Windows downloads, installs and restarts on its own schedule. An
+RMM that patches the OS itself stops that with two values under `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU`,
+`NoAutoUpdate` = 1 and `AUOptions` = 1: NinjaOne's "NinjaOne manages OS patches" mode sets exactly those and nothing else
+(checked on a Ninja-managed test PC, 2026-12-03). They do not stop Kintsugi's own installs (`os_update` drives Windows
+Update's interface directly); they stop Windows installing too, and restarting behind the restart policy's back. Once the
+RMM goes, nothing would set them, so `tick` (after every check-in, off the refreshed cache) sets the same two.
+
+- **It puts back only what it wrote.** A value already holding 1 (the RMM's) is left alone and not recorded, so while both
+  are installed they agree and neither undoes the other. A value Kintsugi changes is recorded with what was there before
+  in `windows-update-policy.json`, the first time only. Switched off, on Windows Server, on removal (`self_removal::run`,
+  before `remove_files` deletes that file) and on a manual uninstall (`--release-windows-update`, which
+  `packaging/uninstall.ps1` runs before it deletes the binary), each recorded value that still holds 1 is put back, or
+  deleted if it was not there; one somebody changed since is no longer Kintsugi's and is left alone. A restore that fails
+  stays recorded and is tried next hour. **A PC must never be left with Windows' own updates off and nothing managing
+  them**, which is why every way the agent leaves a PC goes through `release`.
+- **Never on Windows Server**, whose updates and restarts are its owner's, as for the unattended install. No cached policy
+  yet changes nothing either way, so a first check-in that fails cannot hand Windows Update back.
+- **A Group Policy that sets these differently and this would undo each other every hour.** Nothing detects it; switch one
+  off. The rules (`take`, `give_back`) are tested against a map, and `Registry` itself against a scratch key under HKCU.
+
 ## What the user sees: a windowed program, drawn by hand
 
 **The binary is a windowed (GUI-subsystem) program, so Windows never opens a console for it.** It
@@ -879,7 +902,8 @@ its id-less winget row, because the registry scan would report it machine-wide a
 
 `update_diagnostics.rs` sends `windowsUpdate` on every check-in (`CreateHostCommand.WindowsUpdate`; the server's half, and
 `DETECTION_MISMATCH`, is in "Hosts" in `src/CLAUDE.md`). It is **read-only**: `KEY_READ` on HKLM's 64-bit view, never a write,
-and it never changes a Windows Update setting. Two parts:
+and it never changes a Windows Update setting (the one module that does is `windows_update_policy.rs`, and only when the
+patching policy says so: see "Kintsugi owning Windows Update's policy"). Two parts:
 
 - **Policy**, from `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate`: `WUServer`, `DeferQualityUpdates` and
   `DeferQualityUpdatesPeriodInDays`, `PauseQualityUpdates`, `PauseFeatureUpdates`, and the target release (`TargetReleaseVersionInfo`
