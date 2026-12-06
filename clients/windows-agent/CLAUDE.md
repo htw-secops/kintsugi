@@ -618,6 +618,12 @@ say the rest; what is easy to break:
   so nothing else that touches Windows Update may run beside it.
 - **What it did reaches the server as a `DiskCleanup` host event** on `/api/host-health-events` (no new route), saved
   first and resent each hour until taken. The server keeps it on the Activity timeline and out of device health.
+- **An Installer package is in use if any user's product or patch names it.** The orphaned-package phase reads
+  `ProductsEx('', 's-1-1-0', 7)` and `PatchesEx(..., 15)` as well as `Products`/`Patches`, and keeps a package either
+  names. `Products` lists only the caller's own per-user installs and applied patches: as SYSTEM, on the Windows 11
+  test PC, it called 12 packages (0.87 GB) orphans that a signed-in user's installs and a superseded patch still needed,
+  and deleting one breaks repairing, patching or removing that program. Check a change here as SYSTEM, not as an
+  elevated user, whose own installs hide the gap.
 - **Nothing is deleted through a junction or link.** The script checks every path it recurses into and every profile
   folder before deleting, because a user can plant a junction in a folder they own and SYSTEM would follow it.
 - `kintsugi-agent.exe --preview-disk-cleanup` (elevated) runs the script with `$DryRun` against the cached policy and

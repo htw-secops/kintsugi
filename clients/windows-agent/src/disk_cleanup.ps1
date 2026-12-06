@@ -278,6 +278,13 @@ try {
     # C:\Windows\Installer keeps the .msi/.msp packages Windows needs to repair, change or remove a product.
     # Only packages no installed product or patch still references are deleted: the "in use" set comes from
     # the Windows Installer database itself, the technique PatchCleaner uses.
+    #
+    # The set is read for EVERY user. `Products` and `Patches`, which the NinjaOne script used, list only
+    # per-machine products, the caller's own per-user ones and applied patches. Run as SYSTEM, as the agent
+    # runs this, that misses whatever the people who sign in installed for themselves, and superseded patches
+    # Windows still keeps; on the Windows 11 test PC it named 12 packages (0.87 GB) in use as orphans.
+    # `ProductsEx`/`PatchesEx` for all users and contexts cover both, and the older lists are kept in the
+    # union rather than trusted alone: a package either names is kept.
     Write-Output "`n--- Phase 1e: Orphaned Windows Installer Cache ---"
     try {
         $installerDir = Join-Path $env:WINDIR "Installer"
@@ -289,27 +296,53 @@ try {
             $msi = New-Object -ComObject WindowsInstaller.Installer
             try {
                 $msiType = $msi.GetType()
+                $getProp = [System.Reflection.BindingFlags]::GetProperty
                 $used = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-                $products = $msiType.InvokeMember('Products', [System.Reflection.BindingFlags]::GetProperty, $null, $msi, $null)
+                $products = $msiType.InvokeMember('Products', $getProp, $null, $msi, $null)
                 foreach ($product in $products) {
                     try {
-                        $lp = $msiType.InvokeMember('ProductInfo', [System.Reflection.BindingFlags]::GetProperty, $null, $msi, @($product, 'LocalPackage'))
+                        $lp = $msiType.InvokeMember('ProductInfo', $getProp, $null, $msi, @($product, 'LocalPackage'))
                         if ($lp) { [void]$used.Add([System.IO.Path]::GetFullPath($lp)) }
                     } catch { }
                     try {
-                        $patches = $msiType.InvokeMember('Patches', [System.Reflection.BindingFlags]::GetProperty, $null, $msi, @($product))
+                        $patches = $msiType.InvokeMember('Patches', $getProp, $null, $msi, @($product))
                         foreach ($patch in $patches) {
                             try {
-                                $plp = $msiType.InvokeMember('PatchInfo', [System.Reflection.BindingFlags]::GetProperty, $null, $msi, @($patch, 'LocalPackage'))
+                                $plp = $msiType.InvokeMember('PatchInfo', $getProp, $null, $msi, @($patch, 'LocalPackage'))
                                 if ($plp) { [void]$used.Add([System.IO.Path]::GetFullPath($plp)) }
                             } catch { }
                         }
                     } catch { }
                 }
 
-                # SAFETY: no referenced packages at all means the enumeration went wrong, so nothing is deleted.
-                if ($used.Count -eq 0) {
-                    Add-Failure 'Installer cache' 'Windows Installer returned no referenced packages, so nothing was deleted'
+                # Every user's products (UserSid s-1-1-0) in every context (7: per-user managed, per-user unmanaged,
+                # per-machine), and each one's patches in every state (15: applied, superseded, obsoleted, registered).
+                # Not inside a try: if this cannot be read, the catch below names it and nothing is deleted, since
+                # the per-caller lists alone are what missed packages still in use.
+                $allUsersProducts = 0
+                foreach ($product in $msiType.InvokeMember('ProductsEx', $getProp, $null, $msi, @('', 's-1-1-0', 7))) {
+                    $allUsersProducts++
+                    $productType = $product.GetType()
+                    try {
+                        $lp = $productType.InvokeMember('InstallProperty', $getProp, $null, $product, @('LocalPackage'))
+                        if ($lp) { [void]$used.Add([System.IO.Path]::GetFullPath($lp)) }
+                    } catch { }
+                    try {
+                        $code = $productType.InvokeMember('ProductCode', $getProp, $null, $product, $null)
+                        $sid = $productType.InvokeMember('UserSid', $getProp, $null, $product, $null)
+                        $context = $productType.InvokeMember('Context', $getProp, $null, $product, $null)
+                        foreach ($patch in $msiType.InvokeMember('PatchesEx', $getProp, $null, $msi, @($code, $sid, $context, 15))) {
+                            try {
+                                $plp = $patch.GetType().InvokeMember('PatchProperty', $getProp, $null, $patch, @('LocalPackage'))
+                                if ($plp) { [void]$used.Add([System.IO.Path]::GetFullPath($plp)) }
+                            } catch { }
+                        }
+                    } catch { }
+                }
+
+                # SAFETY: no products or no referenced packages means the enumeration went wrong, so nothing is deleted.
+                if ($allUsersProducts -eq 0 -or $used.Count -eq 0) {
+                    Add-Failure 'Installer cache' 'Windows Installer returned no installed products or referenced packages, so nothing was deleted'
                 } else {
                     Write-Output "$($used.Count) packages are still referenced by installed products/patches."
                     $orphans = @($cacheFiles | Where-Object { -not $used.Contains($_.FullName) })
