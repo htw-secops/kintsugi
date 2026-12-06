@@ -317,32 +317,40 @@ try {
 
                 # Every user's products (UserSid s-1-1-0) in every context (7: per-user managed, per-user unmanaged,
                 # per-machine), and each one's patches in every state (15: applied, superseded, obsoleted, registered).
-                # Not inside a try: if this cannot be read, the catch below names it and nothing is deleted, since
-                # the per-caller lists alone are what missed packages still in use.
+                # A failed read of the product list or of any product's patches stops the deletion: the per-caller
+                # lists alone are what missed packages still in use, and a product whose patches cannot be read would
+                # have its .msp files taken for orphans. A product whose own LocalPackage cannot be read has no cached
+                # package to keep (an advertised or half-registered entry: one such per-machine product on the
+                # Windows 11 test PC), so that alone does not, or the phase would never run there.
+                # Kept in step with the NinjaOne copy of this fix (ninja-scripts, "Windows clean up.ps1").
                 $allUsersProducts = 0
-                foreach ($product in $msiType.InvokeMember('ProductsEx', $getProp, $null, $msi, @('', 's-1-1-0', 7))) {
-                    $allUsersProducts++
-                    $productType = $product.GetType()
-                    try {
-                        $lp = $productType.InvokeMember('InstallProperty', $getProp, $null, $product, @('LocalPackage'))
-                        if ($lp) { [void]$used.Add([System.IO.Path]::GetFullPath($lp)) }
-                    } catch { }
-                    try {
-                        $code = $productType.InvokeMember('ProductCode', $getProp, $null, $product, $null)
-                        $sid = $productType.InvokeMember('UserSid', $getProp, $null, $product, $null)
-                        $context = $productType.InvokeMember('Context', $getProp, $null, $product, $null)
-                        foreach ($patch in $msiType.InvokeMember('PatchesEx', $getProp, $null, $msi, @($code, $sid, $context, 15))) {
-                            try {
+                $allUsersReadFailed = $false
+                try {
+                    foreach ($product in $msiType.InvokeMember('ProductsEx', $getProp, $null, $msi, @('', 's-1-1-0', 7))) {
+                        $allUsersProducts++
+                        $productType = $product.GetType()
+                        try {
+                            $lp = $productType.InvokeMember('InstallProperty', $getProp, $null, $product, @('LocalPackage'))
+                            if ($lp) { [void]$used.Add([System.IO.Path]::GetFullPath($lp)) }
+                        } catch { }
+                        try {
+                            $code = $productType.InvokeMember('ProductCode', $getProp, $null, $product, $null)
+                            $sid = $productType.InvokeMember('UserSid', $getProp, $null, $product, $null)
+                            $context = $productType.InvokeMember('Context', $getProp, $null, $product, $null)
+                            foreach ($patch in $msiType.InvokeMember('PatchesEx', $getProp, $null, $msi, @($code, $sid, $context, 15))) {
                                 $plp = $patch.GetType().InvokeMember('PatchProperty', $getProp, $null, $patch, @('LocalPackage'))
                                 if ($plp) { [void]$used.Add([System.IO.Path]::GetFullPath($plp)) }
-                            } catch { }
-                        }
-                    } catch { }
-                }
+                            }
+                        } catch { $allUsersReadFailed = $true }
+                    }
+                } catch { $allUsersReadFailed = $true }
 
-                # SAFETY: no products or no referenced packages means the enumeration went wrong, so nothing is deleted.
-                if ($allUsersProducts -eq 0 -or $used.Count -eq 0) {
-                    Add-Failure 'Installer cache' 'Windows Installer returned no installed products or referenced packages, so nothing was deleted'
+                # SAFETY: no referenced packages, or every user's products and patches not read in full, means the
+                # enumeration went wrong, so nothing is deleted.
+                if ($used.Count -eq 0) {
+                    Add-Failure 'Installer cache' 'Windows Installer returned no referenced packages, so nothing was deleted'
+                } elseif ($allUsersProducts -eq 0 -or $allUsersReadFailed) {
+                    Add-Failure 'Installer cache' 'could not read every user''s installed products and patches, so nothing was deleted'
                 } else {
                     Write-Output "$($used.Count) packages are still referenced by installed products/patches."
                     $orphans = @($cacheFiles | Where-Object { -not $used.Contains($_.FullName) })

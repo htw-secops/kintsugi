@@ -622,8 +622,10 @@ say the rest; what is easy to break:
   `ProductsEx('', 's-1-1-0', 7)` and `PatchesEx(..., 15)` as well as `Products`/`Patches`, and keeps a package either
   names. `Products` lists only the caller's own per-user installs and applied patches: as SYSTEM, on the Windows 11
   test PC, it called 12 packages (0.87 GB) orphans that a signed-in user's installs and a superseded patch still needed,
-  and deleting one breaks repairing, patching or removing that program. Check a change here as SYSTEM, not as an
-  elevated user, whose own installs hide the gap.
+  and deleting one breaks repairing, patching or removing that program. A failed read of the list or of any product's
+  patches stops the phase, deleting nothing; a product's own unreadable `LocalPackage` does not, since an advertised
+  entry has none and would block the phase for good. Kept in step with the NinjaOne copy of the script. Check a change
+  here as SYSTEM, not as an elevated user, whose own installs hide the gap.
 - **Nothing is deleted through a junction or link.** The script checks every path it recurses into and every profile
   folder before deleting, because a user can plant a junction in a folder they own and SYSTEM would follow it.
 - `kintsugi-agent.exe --preview-disk-cleanup` (elevated) runs the script with `$DryRun` against the cached policy and
