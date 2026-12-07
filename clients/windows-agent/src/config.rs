@@ -174,6 +174,17 @@ impl Config {
         format!("{}/files/{file_name}", self.repair_media_url())
     }
 
+    /// The makers' BIOS packages on offer (`maker_bios`; MakerBiosController.cs). Needs this host's certificate, which
+    /// nginx checks on that location.
+    pub fn maker_bios_url(&self) -> String {
+        format!("{}/api/agent-packages/maker-bios", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// One BIOS package. `file_name` must already have passed `maker_bios::is_package_file_name`.
+    pub fn maker_bios_file_url(&self, file_name: &str) -> String {
+        format!("{}/files/{file_name}", self.maker_bios_url())
+    }
+
     /// Tells the server an application was just successfully patched — see
     /// `upgrade::report_patch_result` and Kintsugi.WebApi/Controllers/ApplicationsController.cs.
     pub fn patch_result_url(&self) -> String {
@@ -402,6 +413,16 @@ pub fn repair_install_path() -> PathBuf {
 /// Where the repair ISO is downloaded, and where Windows setup copies its logs when it fails — see `repair_install`.
 pub fn repair_media_dir() -> PathBuf {
     program_data_root().join("repair-media")
+}
+
+/// The maker BIOS step's state (`maker_bios::State`: a staged BIOS, and the packages tried), written by the service only.
+pub fn maker_bios_path() -> PathBuf {
+    program_data_root().join("maker-bios.json")
+}
+
+/// Where a BIOS package is downloaded and unpacked, emptied once HP's flasher has staged it — see `maker_bios`.
+pub fn maker_bios_dir() -> PathBuf {
+    program_data_root().join("maker-bios")
 }
 
 /// The memory test `hardware_check` scheduled, and whether the tray has told the person about it. Written by

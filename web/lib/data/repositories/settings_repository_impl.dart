@@ -270,6 +270,7 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
     required bool installDeviceUpdates,
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
+    bool installMakerBios = false,
   }) async =>
       deviceInvestigationSettingsFromJson(
         await _api.putJson(_path, body: {
@@ -281,6 +282,7 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
           'installDeviceUpdates': installDeviceUpdates,
           'repairSystemFiles': repairSystemFiles,
           'reinstallWindows': reinstallWindows,
+          'installMakerBios': installMakerBios,
         }) as Map<String, dynamic>,
       );
 

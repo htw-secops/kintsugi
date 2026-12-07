@@ -31,6 +31,7 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
     required bool installDeviceUpdates,
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
+    bool installMakerBios = false,
   }) async {
     saves.add({
       'enabled': enabled,
@@ -41,6 +42,7 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
       if (!installDeviceUpdates) 'installDeviceUpdates': false,
       if (!repairSystemFiles) 'repairSystemFiles': false,
       if (!reinstallWindows) 'reinstallWindows': false,
+      if (installMakerBios) 'installMakerBios': true,
     });
     if (saveError != null) throw saveError!;
     return stored = DeviceInvestigationSettings(
@@ -51,6 +53,7 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
       installDeviceUpdates: installDeviceUpdates,
       repairSystemFiles: repairSystemFiles,
       reinstallWindows: reinstallWindows,
+      installMakerBios: installMakerBios,
     );
   }
 
@@ -72,7 +75,7 @@ void main() {
       ..registerSingleton(GetDeviceInvestigationSettings(repo))
       ..registerSingleton(UpdateDeviceInvestigationSettings(repo))
       ..registerSingleton(SendDeviceInvestigationTestAlert(repo));
-    tester.view.physicalSize = const Size(1400, 2000);
+    tester.view.physicalSize = const Size(1400, 2400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -136,6 +139,21 @@ void main() {
     expect(repo.saves.single['reinstallWindows'], isFalse);
     expect(repo.stored.reinstallWindows, isFalse);
     expect(find.textContaining('A repair switched off is passed over'), findsOneWidget);
+  });
+
+  testWidgets("HP's BIOS is off by default and is saved once switched on", (tester) async {
+    await pump(tester, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: false, consoleBaseUrl: null));
+
+    expect(find.textContaining('No HP tool is installed'), findsOneWidget);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(repo.saves.single.containsKey('installMakerBios'), isFalse, reason: 'off until switched on');
+
+    await tester.tap(find.text("Install HP's newest BIOS when Windows Update has none yet"));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(repo.saves.last['installMakerBios'], isTrue);
+    expect(repo.stored.installMakerBios, isTrue);
   });
 
   testWidgets("a refused save shows the server's reason", (tester) async {

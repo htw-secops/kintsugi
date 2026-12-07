@@ -354,6 +354,7 @@ class UpdateDeviceInvestigationSettings {
     required bool installDeviceUpdates,
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
+    bool installMakerBios = false,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -364,6 +365,7 @@ class UpdateDeviceInvestigationSettings {
         installDeviceUpdates: installDeviceUpdates,
         repairSystemFiles: repairSystemFiles,
         reinstallWindows: reinstallWindows,
+        installMakerBios: installMakerBios,
       );
 }
 

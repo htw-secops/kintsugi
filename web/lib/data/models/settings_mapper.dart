@@ -201,6 +201,7 @@ DeviceInvestigationSettings deviceInvestigationSettingsFromJson(Map<String, dyna
       installDeviceUpdates: json['installDeviceUpdates'] as bool? ?? true,
       repairSystemFiles: json['repairSystemFiles'] as bool? ?? true,
       reinstallWindows: json['reinstallWindows'] as bool? ?? true,
+      installMakerBios: json['installMakerBios'] as bool? ?? false,
     );
 
 /// Reads a `VantaSyncStatusDto`.

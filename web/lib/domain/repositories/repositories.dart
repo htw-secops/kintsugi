@@ -612,6 +612,7 @@ abstract interface class DeviceInvestigationSettingsRepository {
     required bool installDeviceUpdates,
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
+    bool installMakerBios = false,
   });
 
   /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.

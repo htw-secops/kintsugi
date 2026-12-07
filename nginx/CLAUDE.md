@@ -37,8 +37,8 @@ location on purpose.
 
 **Every `location` that proxies must set or clear `X-Agent-Cert-Cn` and `X-Agent-Cert-Verified`.**
 The application trusts both (`RequireAgentIdentityAttribute`), and `proxy_set_header` is the only
-thing that stops a client's own copy reaching it. The two certificate locations set them from the
-handshake; `agent-packages` sets `Verified` and clears the CN; every other one sets both to `""`,
+thing that stops a client's own copy reaching it. The locations that require a certificate (the agent
+regex, remote control, and the `windows-media` and `maker-bios` copies) set them from the handshake; `agent-packages` sets `Verified` and clears the CN; every other one sets both to `""`,
 which drops them. It has to be repeated per location: one that sets any `proxy_set_header` of its own
 inherits none from the server level. This is not hypothetical — while the agent regex was
 case-sensitive, `/api/Host/` fell through to `location /api`, which forwarded a client-chosen CN, and

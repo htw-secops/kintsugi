@@ -428,8 +428,10 @@ pub(crate) const REBOOT_REQUIRED_MARKER: &str = "a reboot is required to finish"
 /// of the day, and the dialog states a pending restart as a fact.
 pub fn reboot_pending() -> bool {
     let (servicing, windows_update) = reboot_pending_keys();
-    // Windows setup run with /noreboot sets neither key, so the repair install says so itself; so does an installer that said it needed one.
-    servicing == Some(true) || windows_update == Some(true) || crate::repair_install::awaiting_restart() || restart_after_install_pending()
+    // Windows setup run with /noreboot sets neither key, nor does HP's BIOS flasher, so each says so itself; so does an
+    // installer that said it needed one.
+    servicing == Some(true) || windows_update == Some(true) || crate::repair_install::awaiting_restart() || crate::maker_bios::awaiting_restart()
+        || restart_after_install_pending()
 }
 
 /// An installer (the security agent install) that ended with "restart needed" does not always write Windows' keys, so
@@ -495,6 +497,9 @@ pub fn restart_state(install_said_so: bool) -> RestartState {
     // A staged repair install sets neither key (see `reboot_pending`); it is the reason only when nothing else is.
     if state.required != Some(true) && crate::repair_install::awaiting_restart() {
         return RestartState { required: Some(true), because: Some("an in-place repair install of Windows is waiting for a restart".to_string()) };
+    }
+    if state.required != Some(true) && crate::maker_bios::awaiting_restart() {
+        return RestartState { required: Some(true), because: Some("a BIOS update from the PC's maker is waiting for a restart".to_string()) };
     }
     if state.required != Some(true) && restart_after_install_pending() {
         return RestartState { required: Some(true), because: Some("A security agent install is waiting for a restart".to_string()) };

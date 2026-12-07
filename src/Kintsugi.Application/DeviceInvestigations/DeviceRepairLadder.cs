@@ -28,25 +28,33 @@ public static class DeviceRepairLadder
 
     public sealed record Step(int Rung, string Name);
 
+    /// <summary>The maker's newest BIOS, when Windows Update has not offered it yet: between Windows Update's own driver
+    /// and firmware updates and the system repair, because a BIOS fixes processor and PCIe errors often enough to try first.</summary>
+    public const int MakerBiosRung = 2;
+
     public static readonly IReadOnlyList<Step> Steps =
     [
         new(1, "Driver and firmware updates"),
-        new(2, "System repair"),
-        new(3, "In-place repair install"),
+        new(MakerBiosRung, "Maker BIOS update"),
+        new(3, "System repair"),
+        new(4, "In-place repair install"),
     ];
 
     /// <summary>How long after a step was reported before crashes count against it: the time its fix needs to be in
-    /// effect. The first two finish at the person's next restart, which the restart policy's default deadline puts within
+    /// effect. The first three finish at the person's next restart, which the restart policy's default deadline puts within
     /// three days; a repair install first downloads a 7 GB ISO and runs setup for an hour or two.</summary>
-    public static TimeSpan Settle(int rung) => rung >= 3 ? TimeSpan.FromDays(7) : TimeSpan.FromDays(3);
+    public static TimeSpan Settle(int rung) => rung >= 4 ? TimeSpan.FromDays(7) : TimeSpan.FromDays(3);
 
     /// <summary>The fixes one step asks a Windows agent for, each behind its own switch in Settings > Device Investigation.
-    /// A step switched off asks for nothing, and <see cref="ForPlatform"/> passes over it.</summary>
+    /// A step switched off asks for nothing, and <see cref="ForPlatform"/> passes over it. The maker BIOS step also needs a
+    /// package ready for the device, which only the investigation pass can find out (<see cref="ForPlatform"/>'s
+    /// <c>makerBiosReady</c>), so here it is only its switch, which is what the alert's "switched off" reads.</summary>
     public static IReadOnlyList<string> Actions(int rung, DeviceInvestigationSettings settings) => rung switch
     {
         1 => settings.Fixes,
-        2 when settings.RepairSystemFiles => [LogCollection.SystemRepairAction],
-        3 when settings.ReinstallWindows => [LogCollection.RepairInstallAction],
+        MakerBiosRung when settings.InstallMakerBios => [LogCollection.MakerBiosAction],
+        3 when settings.RepairSystemFiles => [LogCollection.SystemRepairAction],
+        4 when settings.ReinstallWindows => [LogCollection.RepairInstallAction],
         _ => [],
     };
 
@@ -154,16 +162,16 @@ public static class DeviceRepairLadder
         return ladder;
     }
 
-    /// <summary>The step a device on this platform actually gets: a step with nothing to ask (device updates switched off)
-    /// is passed over, not spent, and 0 when none is left or the agent has no fixes.</summary>
-    public static int ForPlatform(int rung, bool windows, DeviceInvestigationSettings settings)
+    /// <summary>The step a device on this platform actually gets: a step with nothing to ask (device updates switched off, no
+    /// maker BIOS package ready for it) is passed over, not spent, and 0 when none is left or the agent has no fixes.</summary>
+    public static int ForPlatform(int rung, bool windows, DeviceInvestigationSettings settings, bool makerBiosReady = false)
     {
         if (!windows)
         {
             return 0;
         }
 
-        while (rung <= Steps.Count && Actions(rung, settings).Count == 0)
+        while (rung <= Steps.Count && (Actions(rung, settings).Count == 0 || (rung == MakerBiosRung && !makerBiosReady)))
         {
             rung++;
         }

@@ -47,6 +47,7 @@ class _FormState extends State<_Form> {
   bool _installDeviceUpdates = true;
   bool _repairSystemFiles = true;
   bool _reinstallWindows = true;
+  bool _installMakerBios = false;
 
   @override
   void dispose() {
@@ -65,6 +66,7 @@ class _FormState extends State<_Form> {
       _installDeviceUpdates = settings.installDeviceUpdates;
       _repairSystemFiles = settings.repairSystemFiles;
       _reinstallWindows = settings.reinstallWindows;
+      _installMakerBios = settings.installMakerBios;
     });
   }
 
@@ -80,6 +82,7 @@ class _FormState extends State<_Form> {
           installDeviceUpdates: _installDeviceUpdates,
           repairSystemFiles: _repairSystemFiles,
           reinstallWindows: _reinstallWindows,
+          installMakerBios: _installMakerBios,
           clearSlackWebhook: clearSlackWebhook,
         );
   }
@@ -145,6 +148,20 @@ class _FormState extends State<_Form> {
                     ),
                     const SizedBox(height: 12),
                     const SubHeadingTight('Repairs if it keeps crashing'),
+                    KintsugiCheckbox(
+                      label: "Install HP's newest BIOS when Windows Update has none yet",
+                      value: _installMakerBios,
+                      onChanged: (value) {
+                        setState(() => _installMakerBios = value);
+                        _edited();
+                      },
+                    ),
+                    const HintText(
+                      "Off by default. When an HP PC's BIOS is behind HP's newest, Kintsugi downloads HP's BIOS package from HP, "
+                      "checks it against HP's catalog, and the PC installs it with HP's own flasher, staged for the next restart "
+                      'with BitLocker suspended for that one restart. No HP tool is installed. A release is used only once it is '
+                      '14 days old. HP PCs only, and only one with no BIOS setup password. Needs Windows agent 0.65.0 or later.',
+                    ),
                     KintsugiCheckbox(
                       label: "Repair Windows' system files and scan the disk",
                       value: _repairSystemFiles,

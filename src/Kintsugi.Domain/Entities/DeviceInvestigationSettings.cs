@@ -34,12 +34,17 @@ public class DeviceInvestigationSettings : BaseEntity
     /// 30 Nov 2026: "kintsugi [should] try and fix it as much as possible").</summary>
     public bool InstallDeviceUpdates { get; private set; } = true;
 
-    /// <summary>Whether the repair ladder's second step runs on a Windows device that kept crashing: DISM, SFC and a disk
+    /// <summary>Whether the repair ladder's second step installs an HP device's newest BIOS from Kintsugi's own signed copy of
+    /// HP's package, when Windows Update has not offered it yet: no maker tool on the device, and only a release at least 14
+    /// days old. **Off by default** (Shane, 2 Dec 2026): it flashes firmware with nobody approving the package.</summary>
+    public bool InstallMakerBios { get; private set; }
+
+    /// <summary>Whether the repair ladder's third step runs on a Windows device that kept crashing: DISM, SFC and a disk
     /// scan. On by default, like the updates, because Shane wants Kintsugi to try every repair it can (2 Dec 2026); off,
     /// the ladder passes over it.</summary>
     public bool RepairSystemFiles { get; private set; } = true;
 
-    /// <summary>Whether the repair ladder's third step runs: Windows reinstalled over itself from Kintsugi's ISO, keeping
+    /// <summary>Whether the repair ladder's fourth step runs: Windows reinstalled over itself from Kintsugi's ISO, keeping
     /// apps and files, finished at a restart. On by default for the same reason; off, the ladder passes over it.</summary>
     public bool ReinstallWindows { get; private set; } = true;
 
@@ -50,23 +55,23 @@ public class DeviceInvestigationSettings : BaseEntity
     /// <param name="slackWebhookUrl">Null or blank keeps the stored one; the page never receives it to send back.</param>
     public static DeviceInvestigationSettings Create(
         bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
-        bool repairSystemFiles = true, bool reinstallWindows = true)
+        bool repairSystemFiles = true, bool reinstallWindows = true, bool installMakerBios = false)
     {
         var settings = new DeviceInvestigationSettings();
-        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows);
+        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios);
         return settings;
     }
 
     public void Update(
         bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
-        bool repairSystemFiles = true, bool reinstallWindows = true)
+        bool repairSystemFiles = true, bool reinstallWindows = true, bool installMakerBios = false)
     {
         if (clearSlackWebhook)
         {
             SlackWebhookUrl = null;
         }
 
-        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows);
+        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios);
         MarkUpdated();
     }
 
@@ -75,9 +80,11 @@ public class DeviceInvestigationSettings : BaseEntity
         [.. ScheduleMemoryTest ? [LogCollection.MemoryTestAction] : Array.Empty<string>(), .. InstallDeviceUpdates ? [LogCollection.DeviceUpdatesAction] : Array.Empty<string>()];
 
     private void Apply(
-        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates, bool repairSystemFiles, bool reinstallWindows)
+        bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates, bool repairSystemFiles, bool reinstallWindows,
+        bool installMakerBios)
     {
         Enabled = enabled;
+        InstallMakerBios = installMakerBios;
         ScheduleMemoryTest = scheduleMemoryTest;
         InstallDeviceUpdates = installDeviceUpdates;
         RepairSystemFiles = repairSystemFiles;
