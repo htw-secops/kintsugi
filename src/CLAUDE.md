@@ -1147,6 +1147,48 @@ queued, running or last failed.
   controller checks nginx's verdict again (`RequireAgentIdentityAttribute.NginxVerifiedACertificate`) and serves the
   ISO with range requests, so a broken download resumes.
 
+## Maker BIOS updates: HP's package, mirrored (IP-1026)
+
+`MakerBiosMirror` (`IMakerBiosPackages`) keeps a copy of HP's BIOS SoftPaq per board under
+`<AgentPackages:Directory>/maker-bios/`, for the repair ladder's second step: an unstable HP whose BIOS is behind
+HP's newest when Windows Update does not offer that release yet. File-based like the Windows repair media:
+`packages.json` lists what is on offer. Off unless Settings > Device Investigation's "Install HP's newest BIOS"
+(`DeviceInvestigationSettings.InstallMakerBios`) is on. Shane decided on 2 Dec 2026, after a design he approved:
+
+- **No maker tool, the maker's own package.** HP's SoftPaq carries its own flasher (`HpFirmwareUpdRec64.exe`), the
+  exe a person double-clicking it runs. HP Image Assistant, Dell Command Update and Lenovo Thin Installer stay off
+  every PC. **HP only**: it is the only make with a test laptop. Dell's and Lenovo's catalogs give the same facts
+  (address, SHA-256, size; Lenovo the command line too), but their flash paths would be firmware code nobody has
+  run on real hardware. Surface is not needed: its firmware comes through Windows Update, which step 1 installs.
+- **Signed with no person in between, after it checks out.** Unlike the Windows ISO, nobody approves a package: what
+  makes it trustworthy is HP's own catalog hash and, on the device, HP's Authenticode signature on the SoftPaq (HP's
+  flasher inside it is not HP-signed; see `clients/windows-agent/CLAUDE.md`). The server downloads
+  only from `MakerBiosRules.AllowedHosts` (https, at most three redirects, each to an allowed host, 64 MB cap), refuses
+  bytes that do not hash to the SHA-256 in HP's catalog, and only then signs `MakerBiosRules.CanonicalText` (maker,
+  board, version, hash), which the agent rebuilds byte for byte (`maker_bios::canonical_text`, a test on each side).
+  The board is in the signed text, so a package can never be offered to another model.
+- **Only a release 14 days old (`Soak`), and only HP's newest.** Makers pull a bad BIOS within days. The package's
+  version must be the newest in HP's per-board BIOS XML (`GetLatestBiosAsync`); HP lists a release there a few days
+  before its SoftPaq, and an older SoftPaq is never given meanwhile. The agent route re-checks "still the newest" at
+  every offer (`GetOfferedAsync`, against the catalog's day-long cache), so a release HP withdraws stops being offered
+  within a day, and so does every package while the catalog cannot be read.
+- **Where the package comes from.** `FirmwareCatalogClient.GetBiosPackageAsync` reads HP's reference catalog, the XML
+  HP Image Assistant reads: `hpia.hpcloud.hp.com/ref/<board>/<board>_64_11.0.<release>.cab`, **all lower case**, newest
+  Windows release first (every release's catalog lists the same BIOS SoftPaqs). The wrong case answers 404, and a
+  wrong guess can also answer 200 with an HTML page, so only a body starting `MSCF` is read. Its "BIOS - System
+  Firmware" entries give the SoftPaq's URL (without a scheme), SHA-256, size and release date.
+- **Downloaded when the ladder needs it, not on a timer.** The investigation pass calls `PrepareAsync` only for a
+  device whose next step would be the maker BIOS (`RunDeviceInvestigationsCommandHandler.MakerBiosReadyAsync`), with
+  the board and BIOS from the last hardware check. A device with no package ready (not HP, current, too new, the
+  download failed) passes over the step to the system repair; the reason is logged, not stored.
+- **The agent route is the repair media's twin**: `MakerBiosController` at `/api/agent-packages/maker-bios`, its own
+  nginx `location ^~` requiring a fleet certificate, `[RequireAgentCertificate]` again in the controller.
+
+What the agent does with it (HP's flasher, BitLocker for one restart, never restarting) is in
+`clients/windows-agent/CLAUDE.md`. Not built: a BIOS password (HP's code 128; Kintsugi holds none, so the step is
+reported failed and the ladder moves on), a stepping-stone release for a PC too far behind (HP's `MinimumBIOSVersion`;
+the flasher refuses with 1602), and an alert for a PC that never comes back from the flash (its person notices first).
+
 ## Forcing a patch run out of cycle
 
 **The emergency action, and the only thing in this backend that instructs a managed host to do
@@ -1672,7 +1714,8 @@ schedules anything, and one already waiting is reused without them.
   (unpacked by `bsdtar`, so the runtime image installs `libarchive-tools`; not `CatalogPC.cab`, which stopped updating
   in June 2026). Read only. `BiosCurrency.Judge` finds the catalog's version inside the reported one (`X72 Ver.
   01.05.04` against `01.05.04`, `N3QET53W (1.53 )` against `1.53`) and otherwise compares dotted numbers. A failed or
-  unknown lookup is "Unknown", never "Current"; answers are kept a day, failures an hour.
+  unknown lookup is "Unknown", never "Current"; answers are kept a day, failures an hour. For HP the same client also
+  names the BIOS SoftPaq the repair ladder can install (see "Maker BIOS updates").
 - **The report and the AI are told what was already done.** `DeviceInvestigationWriter.Automated` lists the checks and
   each fix's outcome (and a fix asked for that the agent never reported, which is an agent older than 0.41.0), as
   "Done automatically" in the report and "Already done automatically by Kintsugi" in the prompt, which tells the model
@@ -1687,18 +1730,26 @@ HTW-XFQT24513K3's three Intel CrashLog records). So each investigation is now on
 recorded as `DeviceInvestigation.Rung`:
 
 1. **Driver and firmware updates**: whatever Settings turns on (`device-updates`, and `memory-test` if opted in).
-2. **System repair** (`system-repair`, switch `RepairSystemFiles`): DISM RestoreHealth, `sfc /scannow`, an online scan of
+2. **Maker BIOS update** (`maker-bios`, switch `InstallMakerBios`, off by default): an HP's newest BIOS from Kintsugi's
+   signed copy of HP's package, when the last hardware check found the BIOS behind and Windows Update has not offered
+   it. Passed over when no package is ready for the device (see "Maker BIOS updates").
+3. **System repair** (`system-repair`, switch `RepairSystemFiles`): DISM RestoreHealth, `sfc /scannow`, an online scan of
    the system volume, and a volume the scan found errors on is marked dirty so Windows fixes it at the next restart.
-3. **In-place repair install** (`repair-install`, switch `ReinstallWindows`): the agent's existing repair install
+4. **In-place repair install** (`repair-install`, switch `ReinstallWindows`): the agent's existing repair install
    (`repair_install.rs`, Kintsugi's signed ISO, mains power, `/noreboot`, then the restart prompts), asked for now instead
    of after broken servicing.
-4. Nothing left: the investigation asks for no fix (`Rung` 0) and is **escalated**.
+5. Nothing left: the investigation asks for no fix (`Rung` 0) and is **escalated**.
+
+The maker BIOS step went in as step 2 after the ladder had shipped, so `AddMakerBiosStep` moved every stored step 2
+and 3 up by one: a device carries on from where it was. Its switch says whether the step is on (`Actions`); whether a
+package is ready for this device is the investigation pass's question (`MakerBiosReadyAsync`), and a step with none is
+passed over by `ForPlatform` rather than spent, so the alert names it "not reached" rather than "switched off".
 
 Every step has its own switch on Settings > Device Investigation, all on by default (Roman's review of #204: steps 2
 and 3 used to run with no switch even when the updates were off). Seven things decide how it moves, each for a reason:
 
 - **The next step needs crashes after the last step had time to work** (`NextRung`). Health events count only after the
-  last step's report plus `Settle`: 3 days for steps 1 and 2 (they finish at the person's next restart, which the
+  last step's report plus `Settle`: 3 days for steps 1 to 3 (they finish at the person's next restart, which the
   restart policy's default deadline puts within 3 days), 7 for the repair install (a 7 GB download and an hour or two of
   setup first). The events after that point must make the device Unstable by `HostHealthAssessor`'s own rule. The
   crashes that opened the step never count against it: a fatal hardware error keeps a device Unstable for 30 days, which
@@ -1737,8 +1788,7 @@ and 3 used to run with no switch even when the updates were off). Seven things d
 The device report shows the step, the try and whether it ran, then the next step or the escalation
 (`DeviceInvestigationDto.Step`, `NextStep`, `Attempt`, `StepOutcome`, `StepDetail`, `Escalated`, `EscalatedBecause`).
 `AddRepairLadderSwitchesAndRetries` set both new switches on for a saved settings row and every earlier investigation to
-its first try. Not built here: a BIOS the maker publishes before Windows Update offers it (the maker BIOS mirror is its
-own piece, `feat/maker-bios-mirror`).
+its first try. Not built here: a newer BIOS from Dell or Lenovo is still named, never installed (HP's is step 2).
 
 ## Host inventory: department, location, model and the assigned person
 
@@ -1825,6 +1875,18 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 - `HostProfileChanged` and `AssignedPersonRevealed` are appended to `HostEventKind` (stored as strings), and the
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
+
+## The Horizon compliance feed
+
+`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per device for the Horizon board
+report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
+snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
+verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
+not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
+for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **It is not callable by a
+script**: it needs an administrator's session. If Horizon is ever to pull it unattended, the way in is an integration route (below:
+`/api/integration/v1/`, `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named on
+Settings > Asset Register), not a new kind of credential; that is a decision about who may read the fleet, not something to add here.
 
 ## The asset register: pulled in, and host health read back (IP-1011)
 

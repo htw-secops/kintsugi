@@ -117,7 +117,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
   (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
   informational`), action `outcome` (`done|skipped|deferred|failed`; `deferred` is not counted as tried by `DeviceRepairLadder.StepResult`) and the action names `memory-test`,
-  `device-updates`, `system-repair` and `repair-install` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/
+  `device-updates`, `maker-bios`, `system-repair` and `repair-install` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/`MAKER_BIOS`/
   `SYSTEM_REPAIR`/`REPAIR_INSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
   `DeviceInvestigationWriter.Automated`). The size coupling: the agent holds
   `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
@@ -179,13 +179,19 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   to an unfiltered page — a 200 that looks fine, which is why nothing would report it.
 - **The device-investigation hardware check is Windows-only and crosses three places.** The server
   sends `LogCollectionRequestDto.HardwareCheck` and `Actions` (`"memory-test"`, `"device-updates"`,
-  `"system-repair"`, `"repair-install"`, strings so an agent skips one it does not know); the Windows agent's `hardware_check.rs` answers
+  `"maker-bios"`, `"system-repair"`, `"repair-install"`, strings so an agent skips one it does not know); the Windows agent's `hardware_check.rs` answers
   with the upload's `hardware` object, which `HardwareFacts` (`Kintsugi.Application/LogCollections/`)
   mirrors field by field; and the admin UI reads it back from `DeviceReportHardwareDto` in
   `deviceHardwareCheckOrNullFromJson` (`web/lib/data/models/device_report_mapper.dart`, pinned by
   `test/data/device_hardware_mapper_test.dart`). A field renamed on the agent is silently dropped by
   `HardwareFacts.Sanitise`, which keeps only the names it knows, so the page goes quiet rather than
   wrong. The macOS and Linux agents ignore both request fields.
+- **The maker BIOS offer is mirrored by hand with the Windows agent, and its signed text byte for byte.**
+  `AgentMakerBiosDto` (`MakerBiosController.cs`: `packages[]` of `fileName`, `maker`, `board`, `version`, `sha256`,
+  `sizeBytes`, `signature`) against `maker_bios::Offer`, and `MakerBiosRules.CanonicalText` against
+  `maker_bios::canonical_text`, pinned by one vector on each side (`MakerBiosMirrorTests.TheSignedTextIsFixed`,
+  `the_signed_text_is_the_servers`). `MakerBiosRules.FileName`'s shape is checked again by `is_package_file_name`, and
+  `MaxBytes` (64 MB) by `MAX_PACKAGE_BYTES`: change one side alone and every agent refuses every package.
 - **The security agent report is mirrored in all three agents, in snake_case, and the words are a contract.**
   `ReportSecurityAgentsCommand` (`Kintsugi.Application/SecurityAgents/`) against each agent's
   `security_agents.rs` `Entry` (one file, identical in the three crates): `security_agents[]` of `provider`,

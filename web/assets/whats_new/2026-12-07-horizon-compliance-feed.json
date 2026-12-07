@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A compliance feed for the Horizon board report: one row per device, by serial number, with its Windows build, the same patch compliance verdict the Hosts screen shows, whether it needs a restart and when it was last seen. It is read at /api/admin/horizon/compliance while signed in as an administrator."
+    }
+  ]
+}

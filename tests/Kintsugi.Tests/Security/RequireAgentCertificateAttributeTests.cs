@@ -67,4 +67,28 @@ public class RequireAgentCertificateAttributeTests
     {
         Assert.NotNull(typeof(WindowsRepairMediaController).GetCustomAttribute<RequireAgentCertificateAttribute>());
     }
+
+    [Fact]
+    public void TheMakerBiosRoutes_RequireAnAgentCertificate_AndNginxAsksForOneToo()
+    {
+        Assert.NotNull(typeof(MakerBiosController).GetCustomAttribute<RequireAgentCertificateAttribute>());
+
+        var conf = File.ReadAllText(Path.Combine(RepoRoot(), "nginx", "default.conf"));
+        var start = conf.IndexOf("location ^~ /api/agent-packages/maker-bios {", StringComparison.Ordinal);
+        Assert.True(start >= 0, "nginx has no location for /api/agent-packages/maker-bios");
+        var block = conf[start..conf.IndexOf('}', conf.IndexOf("proxy_read_timeout", start, StringComparison.Ordinal))];
+        Assert.Contains("if ($ssl_client_verify != SUCCESS)", block);
+        Assert.Contains("proxy_set_header X-Agent-Cert-Verified $ssl_client_verify;", block);
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Kintsugi.sln")))
+        {
+            dir = dir.Parent;
+        }
+
+        return dir?.FullName ?? throw new InvalidOperationException("Kintsugi.sln not found above the test binaries.");
+    }
 }

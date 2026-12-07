@@ -523,6 +523,7 @@ class DeviceInvestigationSettings extends Equatable {
     this.installDeviceUpdates = true,
     this.repairSystemFiles = true,
     this.reinstallWindows = true,
+    this.installMakerBios = false,
   });
 
   final bool enabled;
@@ -537,14 +538,19 @@ class DeviceInvestigationSettings extends Equatable {
   /// Whether an investigation of a Windows PC installs the driver and firmware updates Windows Update offers it.
   final bool installDeviceUpdates;
 
-  /// The repair ladder's second step on a PC that kept crashing: DISM, SFC and a disk scan.
+  /// The repair ladder's third step on a PC that kept crashing: DISM, SFC and a disk scan.
   final bool repairSystemFiles;
 
-  /// The repair ladder's third step: Windows reinstalled over itself, keeping apps and files.
+  /// The repair ladder's fourth step: Windows reinstalled over itself, keeping apps and files.
   final bool reinstallWindows;
 
+  /// The repair ladder's second step: an HP's newest BIOS from Kintsugi's signed copy of HP's package, when Windows
+  /// Update has not offered it yet. Off by default.
+  final bool installMakerBios;
+
   @override
-  List<Object?> get props => [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows];
+  List<Object?> get props =>
+      [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios];
 }
 
 /// Mirrors `WindowsDiskCleanupDto`: the Windows agent's disk clean-up (`disk_cleanup.rs`), its switch and what it may delete.

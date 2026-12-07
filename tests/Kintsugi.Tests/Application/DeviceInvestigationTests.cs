@@ -222,24 +222,48 @@ public class DeviceRepairLadderTests
     [Fact]
     public void TheRepairInstallGetsAWeek_AndAfterItNothingIsLeft()
     {
-        Assert.Null(DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-5)), [Fatal(Now.AddHours(-1))], Now));
-        var next = DeviceRepairLadder.NextRung(Latest(3, Now.AddDays(-8)), [Fatal(Now.AddHours(-1))], Now);
+        Assert.Null(DeviceRepairLadder.NextRung(Latest(4, Now.AddDays(-5)), [Fatal(Now.AddHours(-1))], Now));
+        var next = DeviceRepairLadder.NextRung(Latest(4, Now.AddDays(-8)), [Fatal(Now.AddHours(-1))], Now);
         Assert.Equal(0, DeviceRepairLadder.ForPlatform(next!.Value.Rung, windows: true, Settings));
+    }
+
+    [Fact]
+    public void TheMakerBiosStepFinishesAtTheNextRestart_LikeTheFirst() =>
+        Assert.Equal(TimeSpan.FromDays(3), DeviceRepairLadder.Settle(DeviceRepairLadder.MakerBiosRung));
+
+    [Fact]
+    public void TheMakerBiosStepIsAskedOnlyWhenSwitchedOnAndAPackageIsReady_OtherwiseItIsPassedOver()
+    {
+        var on = DeviceInvestigationSettings.Create(true, null, null, installMakerBios: true);
+
+        Assert.Equal([LogCollection.MakerBiosAction], DeviceRepairLadder.Actions(DeviceRepairLadder.MakerBiosRung, on));
+        Assert.Empty(DeviceRepairLadder.Actions(DeviceRepairLadder.MakerBiosRung, Settings));
+        Assert.Equal(2, DeviceRepairLadder.ForPlatform(2, windows: true, on, makerBiosReady: true));
+        Assert.Equal(3, DeviceRepairLadder.ForPlatform(2, windows: true, on, makerBiosReady: false));
+        Assert.Equal(3, DeviceRepairLadder.ForPlatform(2, windows: true, Settings, makerBiosReady: true));
+        Assert.Equal(0, DeviceRepairLadder.ForPlatform(2, windows: false, on, makerBiosReady: true));
+    }
+
+    [Fact]
+    public void AMakerBiosStepThatDidNotRunIsAskedAgain()
+    {
+        var deferred = Latest(2, Now.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
+        Assert.Equal(new DeviceRepairLadder.Next(2, 2), DeviceRepairLadder.NextRung(deferred, [Fatal(Now.AddHours(-1))], Now));
     }
 
     [Fact]
     public void AStepThatDidNotRunIsAskedAgainWithNoWait_UpToThreeTimes_ThenTheLadderMovesOn()
     {
         // Roman's case: the system repair was deferred on battery. It must not count as tried.
-        var deferred = Latest(2, Now.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
+        var deferred = Latest(3, Now.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
         Assert.False(deferred.StepRan);
-        Assert.Equal(new DeviceRepairLadder.Next(2, 2), DeviceRepairLadder.NextRung(deferred, [Fatal(Now.AddHours(-1))], Now));
+        Assert.Equal(new DeviceRepairLadder.Next(3, 2), DeviceRepairLadder.NextRung(deferred, [Fatal(Now.AddHours(-1))], Now));
 
-        var notReported = Latest(2, Now.AddDays(-1), outcome: "not reported", attempt: 2);
-        Assert.Equal(new DeviceRepairLadder.Next(2, 3), DeviceRepairLadder.NextRung(notReported, [Fatal(Now.AddHours(-1))], Now));
+        var notReported = Latest(3, Now.AddDays(-1), outcome: "not reported", attempt: 2);
+        Assert.Equal(new DeviceRepairLadder.Next(3, 3), DeviceRepairLadder.NextRung(notReported, [Fatal(Now.AddHours(-1))], Now));
 
-        var third = Latest(2, Now.AddDays(-1), outcome: "deferred", attempt: 3);
-        Assert.Equal(new DeviceRepairLadder.Next(3, 1), DeviceRepairLadder.NextRung(third, [Fatal(Now.AddHours(-1))], Now));
+        var third = Latest(3, Now.AddDays(-1), outcome: "deferred", attempt: 3);
+        Assert.Equal(new DeviceRepairLadder.Next(4, 1), DeviceRepairLadder.NextRung(third, [Fatal(Now.AddHours(-1))], Now));
     }
 
     [Fact]
@@ -298,9 +322,10 @@ public class DeviceRepairLadderTests
     {
         var noUpdates = DeviceInvestigationSettings.Create(true, null, null, scheduleMemoryTest: false, installDeviceUpdates: false);
 
-        Assert.Equal(2, DeviceRepairLadder.ForPlatform(1, windows: true, noUpdates));
-        Assert.Equal([LogCollection.SystemRepairAction], DeviceRepairLadder.Actions(2, noUpdates));
-        Assert.Equal([LogCollection.RepairInstallAction], DeviceRepairLadder.Actions(3, noUpdates));
+        Assert.Equal(3, DeviceRepairLadder.ForPlatform(1, windows: true, noUpdates));
+        Assert.Empty(DeviceRepairLadder.Actions(2, noUpdates));
+        Assert.Equal([LogCollection.SystemRepairAction], DeviceRepairLadder.Actions(3, noUpdates));
+        Assert.Equal([LogCollection.RepairInstallAction], DeviceRepairLadder.Actions(4, noUpdates));
         Assert.Equal(0, DeviceRepairLadder.ForPlatform(1, windows: false, Settings));
     }
 
@@ -309,8 +334,8 @@ public class DeviceRepairLadderTests
     {
         // Roman's case: with the updates off, steps 2 and 3 used to run anyway.
         var onlyReinstall = DeviceInvestigationSettings.Create(true, null, null, installDeviceUpdates: false, repairSystemFiles: false);
-        Assert.Empty(DeviceRepairLadder.Actions(2, onlyReinstall));
-        Assert.Equal(3, DeviceRepairLadder.ForPlatform(1, windows: true, onlyReinstall));
+        Assert.Empty(DeviceRepairLadder.Actions(3, onlyReinstall));
+        Assert.Equal(4, DeviceRepairLadder.ForPlatform(1, windows: true, onlyReinstall));
 
         var none = DeviceInvestigationSettings.Create(true, null, null, installDeviceUpdates: false, repairSystemFiles: false, reinstallWindows: false);
         Assert.Equal(0, DeviceRepairLadder.ForPlatform(1, windows: true, none));
@@ -350,9 +375,9 @@ public class DeviceRepairLadderTests
         var report = DeviceInvestigationWriterTests.Report();
         IReadOnlyList<DeviceInvestigation> ladder =
         [
-            Latest(3, Now.AddDays(-2), outcome: "done", detail: "It starts after this check-in."),
-            Latest(2, Now.AddDays(-9), outcome: "deferred", detail: "This computer is running on battery.", attempt: 3),
-            Latest(2, Now.AddDays(-12), outcome: "deferred", detail: "This computer is running on battery.", attempt: 2),
+            Latest(4, Now.AddDays(-2), outcome: "done", detail: "It starts after this check-in."),
+            Latest(3, Now.AddDays(-9), outcome: "deferred", detail: "This computer is running on battery.", attempt: 3),
+            Latest(3, Now.AddDays(-12), outcome: "deferred", detail: "This computer is running on battery.", attempt: 2),
             Latest(1, Now.AddDays(-20), outcome: "skipped", detail: "Windows Update offers no driver or firmware update for this device."),
         ];
 
@@ -365,6 +390,24 @@ public class DeviceRepairLadderTests
         Assert.Contains("system repair (not reached)", DeviceRepairLadder.EscalationReason(report, 0, "Windows", Settings, [ladder[0]]));
         Assert.Contains("no automatic repairs for macOS devices", DeviceRepairLadder.EscalationReason(report, 0, "macOS", Settings));
         Assert.Null(DeviceRepairLadder.EscalationReason(report, 3, "Windows", Settings));
+    }
+
+    [Fact]
+    public void TheMakerBiosStepIsNamedInTheAlertOnlyWhenSwitchedOn_WithWhatItCameTo()
+    {
+        var report = DeviceInvestigationWriterTests.Report();
+        var on = DeviceInvestigationSettings.Create(true, null, null, installMakerBios: true);
+        IReadOnlyList<DeviceInvestigation> ladder =
+        [
+            Latest(4, Now.AddDays(-2), outcome: "done"),
+            Latest(3, Now.AddDays(-9), outcome: "done"),
+            Latest(2, Now.AddDays(-14), outcome: "failed", detail: "HP's flasher refused: a BIOS setup password is set (128)."),
+            Latest(1, Now.AddDays(-20), outcome: "done"),
+        ];
+
+        Assert.Contains("maker bios update (failed: HP's flasher refused: a BIOS setup password is set (128).)", DeviceRepairLadder.EscalationReason(report, 0, "Windows", on, ladder));
+        Assert.Contains("maker bios update (not reached)", DeviceRepairLadder.EscalationReason(report, 0, "Windows", on, [ladder[0]]));
+        Assert.DoesNotContain("bios", DeviceRepairLadder.EscalationReason(report, 0, "Windows", Settings, [ladder[0]]));
     }
 }
 
@@ -404,6 +447,7 @@ public class RunDeviceInvestigationsCommandHandlerTests
     private readonly Mock<IAiProviderSettingsResolver> _ai = new();
     private readonly Mock<IDeviceInvestigationClient> _client = new();
     private readonly Mock<IChatWebhookClient> _chat = new();
+    private readonly Mock<IMakerBiosPackages> _makerBios = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Host _host = new("LAPTOP-CEO-01", "SN12345", "Windows 11 Pro");
     private readonly List<DeviceInvestigation> _added = [];
@@ -435,7 +479,7 @@ public class RunDeviceInvestigationsCommandHandlerTests
 
     private Task<int> Run() => new RunDeviceInvestigationsCommandHandler(
         _investigations.Object, _hosts.Object, _events.Object, _collections.Object, _recorder.Object, _sender.Object,
-        _ai.Object, _client.Object, _chat.Object, _unitOfWork.Object).Handle(new RunDeviceInvestigationsCommand(), CancellationToken.None);
+        _ai.Object, _client.Object, _chat.Object, _makerBios.Object, _unitOfWork.Object).Handle(new RunDeviceInvestigationsCommand(), CancellationToken.None);
 
     /// <param name="rung">0 by default: the ladder used up, so a Windows device's report is escalated and alerted.</param>
     private DeviceInvestigation Waiting(LogCollection? collection, DateTimeOffset? opened = null, int rung = 0)
@@ -517,7 +561,7 @@ public class RunDeviceInvestigationsCommandHandlerTests
         var collection = Assert.Single(_requested);
         Assert.True(collection.HardwareCheck);
         Assert.Equal([LogCollection.SystemRepairAction], collection.ActionList);
-        Assert.Equal(2, Assert.Single(_added).Rung);
+        Assert.Equal(3, Assert.Single(_added).Rung);
     }
 
     [Fact]
@@ -560,13 +604,13 @@ public class RunDeviceInvestigationsCommandHandlerTests
     [Fact]
     public async Task ASystemRepairDeferredOnBatteryIsAskedForAgain_NotCountedAsTried()
     {
-        Latest(rung: 2, DateTimeOffset.UtcNow.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
+        Latest(rung: 3, DateTimeOffset.UtcNow.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
         Unstable(shutdowns: 3);
 
         await Run();
 
         var again = Assert.Single(_added);
-        Assert.Equal((2, 2), (again.Rung, again.Attempt));
+        Assert.Equal((3, 2), (again.Rung, again.Attempt));
         Assert.Equal([LogCollection.SystemRepairAction], Assert.Single(_requested).ActionList);
     }
 
@@ -574,8 +618,8 @@ public class RunDeviceInvestigationsCommandHandlerTests
     public async Task AUsedUpLaddersAlertSaysWhatEachStepCameTo()
     {
         Unstable(0);
-        Latest(rung: 2, DateTimeOffset.UtcNow.AddDays(-9), outcome: "deferred", detail: "This computer is running on battery.");
-        Latest(rung: 3, DateTimeOffset.UtcNow.AddDays(-2), outcome: "done");
+        Latest(rung: 3, DateTimeOffset.UtcNow.AddDays(-9), outcome: "deferred", detail: "This computer is running on battery.");
+        Latest(rung: 4, DateTimeOffset.UtcNow.AddDays(-2), outcome: "done");
         var investigation = Waiting(Collected(), rung: 0);
         string? sent = null;
         _chat.Setup(c => c.PostAsync(Webhook, It.IsAny<string>(), It.IsAny<CancellationToken>())).Callback<string, string, CancellationToken>((_, t, _) => sent = t);
@@ -605,8 +649,9 @@ public class RunDeviceInvestigationsCommandHandlerTests
 
         await Run();
 
-        Assert.Equal(2, Assert.Single(_added).Rung);
+        Assert.Equal(3, Assert.Single(_added).Rung);
         Assert.Equal([LogCollection.SystemRepairAction], Assert.Single(_requested).ActionList);
+        _makerBios.VerifyNoOtherCalls();
         _recorder.Verify(r => r.LogsRequestedAsync(
             _host.Id, DeviceInvestigation.Requester, It.Is<string>(s => s.Contains("system files repaired")), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
     }
@@ -614,19 +659,92 @@ public class RunDeviceInvestigationsCommandHandlerTests
     [Fact]
     public async Task AfterTheSystemRepairComesTheRepairInstall_AndAfterThatNoFixAtAll()
     {
-        Latest(rung: 2, DateTimeOffset.UtcNow.AddDays(-4));
+        Latest(rung: 3, DateTimeOffset.UtcNow.AddDays(-4));
         Unstable(shutdowns: 0, fatal: 1);
         await Run();
         Assert.Equal([LogCollection.RepairInstallAction], Assert.Single(_requested).ActionList);
 
         _added.Clear();
         _requested.Clear();
-        Latest(rung: 3, DateTimeOffset.UtcNow.AddDays(-8));
+        Latest(rung: 4, DateTimeOffset.UtcNow.AddDays(-8));
         await Run();
         Assert.Equal(0, Assert.Single(_added).Rung);
         var collection = Assert.Single(_requested);
         Assert.True(collection.HardwareCheck);
         Assert.Empty(collection.ActionList);
+    }
+
+    private void HardwareOnFile(string manufacturer = "HP", string board = "8DEA", string bios = "X72 Ver. 01.04.03")
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            new { machine = new { manufacturer, board, biosVersion = bios } }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        _collections.Setup(r => r.GetLatestHardwareForHostAsync(_host.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new LogCollectionHardware(json, DateTimeOffset.UtcNow.AddDays(-4), ""));
+    }
+
+    private static MakerBiosPackage Package() =>
+        new("hp-8DEA-01.05.04-06b06b0b087b.exe", "HP", "8DEA", "01.05.04", new string('a', 64), 33_584_704, "sig", "sp174391", DateTimeOffset.UtcNow);
+
+    [Fact]
+    public async Task WithTheSwitchOnAndAPackageReady_TheSecondStepIsTheMakersBios()
+    {
+        _settings = DeviceInvestigationSettings.Create(true, Webhook, null, installMakerBios: true);
+        Latest(rung: 1, DateTimeOffset.UtcNow.AddDays(-4), outcome: "done");
+        Unstable(shutdowns: 3);
+        HardwareOnFile();
+        _makerBios.Setup(m => m.PrepareAsync("HP", "8DEA", "X72 Ver. 01.04.03", It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MakerBiosReadiness(Package(), "ready"));
+
+        await Run();
+
+        Assert.Equal((2, 1), (Assert.Single(_added).Rung, _added[0].Attempt));
+        Assert.Equal([LogCollection.MakerBiosAction], Assert.Single(_requested).ActionList);
+        _recorder.Verify(r => r.LogsRequestedAsync(
+            _host.Id, DeviceInvestigation.Requester, It.Is<string>(s => s.Contains("the maker's newest BIOS staged")), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task WithNoPackageReady_TheMakersBiosIsPassedOverForTheSystemRepair()
+    {
+        _settings = DeviceInvestigationSettings.Create(true, Webhook, null, installMakerBios: true);
+        Latest(rung: 1, DateTimeOffset.UtcNow.AddDays(-4), outcome: "done");
+        Unstable(shutdowns: 3);
+        HardwareOnFile();
+        _makerBios.Setup(m => m.PrepareAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MakerBiosReadiness(null, "The BIOS is already HP's newest."));
+
+        await Run();
+
+        Assert.Equal(3, Assert.Single(_added).Rung);
+        Assert.Equal([LogCollection.SystemRepairAction], Assert.Single(_requested).ActionList);
+    }
+
+    [Fact]
+    public async Task AMakerBiosStepDeferredOnBatteryIsAskedForAgain()
+    {
+        _settings = DeviceInvestigationSettings.Create(true, Webhook, null, installMakerBios: true);
+        Latest(rung: 2, DateTimeOffset.UtcNow.AddDays(-1), outcome: "deferred", detail: "This computer is running on battery.");
+        Unstable(shutdowns: 3);
+        HardwareOnFile();
+        _makerBios.Setup(m => m.PrepareAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MakerBiosReadiness(Package(), "ready"));
+
+        await Run();
+
+        Assert.Equal((2, 2), (Assert.Single(_added).Rung, _added[0].Attempt));
+        Assert.Equal([LogCollection.MakerBiosAction], Assert.Single(_requested).ActionList);
+    }
+
+    [Fact]
+    public async Task TheMakersBiosIsNotLookedForWhileTheFirstStepIsStillToCome()
+    {
+        _settings = DeviceInvestigationSettings.Create(true, Webhook, null, installMakerBios: true);
+        HardwareOnFile();
+
+        await Run();
+
+        Assert.Equal(1, Assert.Single(_added).Rung);
+        _makerBios.VerifyNoOtherCalls();
     }
 
     [Fact]

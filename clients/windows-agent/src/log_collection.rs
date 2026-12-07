@@ -27,6 +27,7 @@ use time::OffsetDateTime;
 
 use crate::config::Config;
 use crate::hardware_check::{self, Hardware};
+use crate::identity::AgentIdentity;
 use crate::logging;
 use crate::os_update::{run_powershell_within, timed_out, UTF8_OUTPUT};
 
@@ -96,15 +97,17 @@ struct FailureRequest<'a> {
     reason: String,
 }
 
-/// Checks for a pending request and, if there is one, reads and uploads the log. Never fails. `in_maintenance` is the
-/// check-in answer's, for the `disk-cleanup` action, which waits while the host is in maintenance.
-pub fn collect_and_upload_if_requested(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, in_maintenance: bool) {
-    if let Err(err) = try_collect(client, config, serial_number, in_maintenance) {
+/// Checks for a pending request and, if there is one, reads and uploads the log. Never fails.
+///
+/// `identity` is only for the `maker-bios` action, which checks Kintsugi's signature on the package it downloads;
+/// `in_maintenance` is the check-in answer's, for the `disk-cleanup` action, which waits while the host is in maintenance.
+pub fn collect_and_upload_if_requested(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str, in_maintenance: bool) {
+    if let Err(err) = try_collect(client, config, identity, serial_number, in_maintenance) {
         logging::warn(&format!("log collection: {err:#}"));
     }
 }
 
-fn try_collect(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, in_maintenance: bool) -> Result<()> {
+fn try_collect(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str, in_maintenance: bool) -> Result<()> {
     let Some(request) = fetch_request(client, config, serial_number)? else {
         return Ok(());
     };
@@ -131,7 +134,8 @@ fn try_collect(client: &reqwest::blocking::Client, config: &Config, serial_numbe
     };
 
     // A log that could not be read returned above, so no action runs without its outcome being reported.
-    let hardware = hardware_pass.and_then(|pass| hardware_check::finish(pass, (TIME_BUDGET + WAIT_GRACE).saturating_sub(started.elapsed()), &actions, in_maintenance));
+    let hardware = hardware_pass
+        .and_then(|pass| hardware_check::finish(pass, (TIME_BUDGET + WAIT_GRACE).saturating_sub(started.elapsed()), &actions, config, identity, in_maintenance));
     let (body, kept, truncated_before) = build_payload(entries, hardware.as_ref(), MAX_ENTRIES, MAX_GZIP_BYTES)?;
     let sent = client
         .post(config.log_collection_results_url())

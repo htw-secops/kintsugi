@@ -45,10 +45,15 @@ public class LogCollection : BaseEntity
     /// <inheritdoc cref="MemoryTestAction"/>
     public const string DeviceUpdatesAction = "device-updates";
 
-    /// <summary>The repair ladder's second step (<c>DeviceRepairLadder</c>): DISM, SFC and an online disk scan. Fixed, like the others.</summary>
+    /// <summary>The repair ladder's second step (<c>DeviceRepairLadder</c>): the maker's newest BIOS from Kintsugi's signed copy
+    /// (<c>IMakerBiosPackages</c>), staged for the next restart. The word carries no package: the agent asks Kintsugi which one
+    /// is on offer for its own board, and checks the signature itself.</summary>
+    public const string MakerBiosAction = "maker-bios";
+
+    /// <summary>The repair ladder's third step: DISM, SFC and an online disk scan. Fixed, like the others.</summary>
     public const string SystemRepairAction = "system-repair";
 
-    /// <summary>The repair ladder's third step: Windows reinstalled over itself, through the agent's own repair install.</summary>
+    /// <summary>The repair ladder's fourth step: Windows reinstalled over itself, through the agent's own repair install.</summary>
     public const string RepairInstallAction = "repair-install";
 
     /// <summary>An administrator's "Free up space now" on one Windows device (<c>disk_cleanup.rs</c>): the agent's disk clean-up
@@ -56,7 +61,7 @@ public class LogCollection : BaseEntity
     /// settings say not to. Never asked for by an investigation; it rides a log collection so it needs no route of its own.</summary>
     public const string DiskCleanupAction = "disk-cleanup";
 
-    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, SystemRepairAction, RepairInstallAction, DiskCleanupAction];
+    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, MakerBiosAction, SystemRepairAction, RepairInstallAction, DiskCleanupAction];
 
     /// <summary>Longest <see cref="HardwareJson"/> kept, matching the agent's own 32 KB cap with room for escaping.</summary>
     public const int MaxHardwareLength = 40_000;

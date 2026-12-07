@@ -758,7 +758,7 @@ and in "Browser updates" in the Windows `CLAUDE.md`. macOS's halves:
 - **The updater is the browser's own, never an installer we fetch.** Chrome: GoogleUpdater (`.../Google/GoogleUpdater/<version>/
   GoogleUpdater.app/...`, `--wake`, plus `--system` for the machine copy) or Keystone (`GoogleSoftwareUpdateAgent -runMode
   ifneeded`), under `/Library` or `<home>/Library`. Edge: Microsoft AutoUpdate's `msupdate --install --apps EDGE01`
-  (machine-wide only). A root-run updater must be owned by root and not writable by anyone else. **Who runs it:** Chrome's
+  (machine-wide only). A root-run updater must be owned by root and not writable by anyone else (group write is accepted only when the group is gid 0, `wheel`: Microsoft AutoUpdate ships as `root:wheel 775`; `browser_probe::only_root_can_write`). **Who runs it:** Chrome's
   machine updater as root; any per-user one as that person (`launchctl asuser <uid> sudo -u #<uid> -H ...`), never root
   against a home folder; Edge's always in a signed-in person's session (the console user for a machine install). It waits
   (logged) when there is nobody to run it as. Once per updater per 55 minutes (`browser-updates.json`), at most 10 minutes

@@ -30,6 +30,10 @@
 //!   scan of the system volume (`Repair-Volume -Scan`), all Microsoft's own tools from System32. A scan that
 //!   finds errors marks the volume dirty (`fsutil dirty set`), so Windows' own check fixes it at the next
 //!   restart rather than on a volume in use. Never on a server or on battery; up to [`SYSTEM_REPAIR_BUDGET`].
+//! - `maker-bios` installs an HP's newest BIOS from Kintsugi's signed copy of HP's SoftPaq through HP's own flasher
+//!   ([`crate::maker_bios::install`]), for a BIOS the server found behind when Windows Update offers no newer one.
+//!   Never on a server, never on battery or below half charge (the firmware rule), and never restarts: the flash is
+//!   staged for the person's next restart, with BitLocker suspended for exactly that one.
 //! - `repair-install` asks `repair_install` for an in-place repair install now ([`crate::repair_install::request`]),
 //!   which then runs exactly as one wanted for broken servicing: Kintsugi's signed ISO, mains power only,
 //!   `/noreboot`, and the restart prompts. Never on a server.
@@ -56,6 +60,7 @@ use crate::{config, logging};
 
 pub const MEMORY_TEST: &str = "memory-test";
 pub const DEVICE_UPDATES: &str = "device-updates";
+pub const MAKER_BIOS: &str = "maker-bios";
 pub const SYSTEM_REPAIR: &str = "system-repair";
 pub const REPAIR_INSTALL: &str = "repair-install";
 pub const DISK_CLEANUP: &str = "disk-cleanup";
@@ -298,7 +303,17 @@ pub fn start(since: i64, budget: Duration) -> mpsc::Receiver<Result<Pass, String
 /// Waits at most `wait` for the pass, runs the requested `actions`, and returns the `hardware` object to
 /// upload, held under [`MAX_HARDWARE_BYTES`]. A pass that did not finish still reports the actions, each
 /// skipped, since nothing is changed on facts that were not read.
-pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, actions: &[String], in_maintenance: bool) -> Option<Hardware> {
+///
+/// `config` and `identity` are only for `maker-bios`, which fetches the package from Kintsugi and checks its signature;
+/// `in_maintenance` is the check-in answer's, which only `disk-cleanup` reads.
+pub fn finish(
+    pass: mpsc::Receiver<Result<Pass, String>>,
+    wait: Duration,
+    actions: &[String],
+    config: &crate::config::Config,
+    identity: Option<&crate::identity::AgentIdentity>,
+    in_maintenance: bool,
+) -> Option<Hardware> {
     let pass = match pass.recv_timeout(wait) {
         Ok(Ok(pass)) => Some(pass),
         Ok(Err(reason)) => {
@@ -311,7 +326,7 @@ pub fn finish(pass: mpsc::Receiver<Result<Pass, String>>, wait: Duration, action
         }
     };
     let mut hardware = match pass {
-        Some(pass) => run(pass, actions, &Host { in_maintenance }),
+        Some(pass) => run(pass, actions, &Host { config, identity, in_maintenance }),
         None => Hardware {
             // Nothing ran, and the next check may finish: deferred, so the server asks for the step again.
             actions: requested(actions)
@@ -627,6 +642,8 @@ trait Machinery {
     fn repair_system(&self) -> anyhow::Result<String>;
     /// [`crate::repair_install::request`].
     fn request_repair_install(&self) -> Result<(), &'static str>;
+    /// [`crate::maker_bios::install`]: the outcome and what to say.
+    fn install_maker_bios(&self, board: &str, installed_bios: &str) -> (&'static str, String);
     /// [`crate::disk_cleanup::run_requested`]: the outcome word and its detail.
     fn clean_up_disk(&self) -> (&'static str, String);
 }
@@ -635,7 +652,7 @@ trait Machinery {
 fn requested(actions: &[String]) -> impl Iterator<Item = &'static str> + '_ {
     let mut seen = Vec::new();
     actions.iter().filter_map(move |action| {
-        let known = [MEMORY_TEST, DEVICE_UPDATES, SYSTEM_REPAIR, REPAIR_INSTALL, DISK_CLEANUP].into_iter().find(|known| *known == action.as_str());
+        let known = [MEMORY_TEST, DEVICE_UPDATES, MAKER_BIOS, SYSTEM_REPAIR, REPAIR_INSTALL, DISK_CLEANUP].into_iter().find(|known| *known == action.as_str());
         if known.is_none() {
             logging::info(&format!("hardware check: ignoring an action this agent does not know: {}", cut(action, 60)));
         }
@@ -668,6 +685,7 @@ fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware 
     for action in requested(actions) {
         results.push(match action {
             MEMORY_TEST => memory_test(&pass, machine),
+            MAKER_BIOS => maker_bios(&pass, machine),
             SYSTEM_REPAIR => system_repair(&pass, machine),
             REPAIR_INSTALL => repair_install(&pass, machine),
             DISK_CLEANUP => {
@@ -806,6 +824,23 @@ fn describe_code(value: &str) -> String {
     }
 }
 
+/// The maker's BIOS, staged for the next restart. On the device-updates power rule, because it is the same kind of
+/// change: a firmware flash that loses power part-way can leave the machine unable to start.
+fn maker_bios(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
+    if machine.is_server(pass) {
+        return skipped(MAKER_BIOS, "This is a Windows Server: Kintsugi installs no BIOS on a server.");
+    }
+    let Some((board, bios)) = pass.hardware.machine.as_ref().and_then(|m| Some((m.board.as_deref()?, m.bios_version.as_deref()?))) else {
+        return skipped(MAKER_BIOS, "The hardware check could not read this PC's board or BIOS version.");
+    };
+    // On battery or with the power unknown the step has not had its chance yet: the server asks again.
+    if let Err(reason) = power_allows_device_updates(machine.power()) {
+        return deferred(MAKER_BIOS, &reason);
+    }
+    let (outcome, detail) = machine.install_maker_bios(board, bios);
+    result(MAKER_BIOS, outcome, &detail)
+}
+
 /// Asks for an in-place repair install. Whether it can run (media, space, mains power) is `repair_install`'s
 /// to find out after this check-in, and its outcome reaches the server with the next investigation.
 fn repair_install(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
@@ -905,12 +940,15 @@ fn boot_epoch() -> i64 {
     now_epoch() - up as i64
 }
 
-/// The real machine. `in_maintenance` is the check-in answer's, which only the clean-up reads.
-struct Host {
+/// The real machine, what `maker-bios` needs to reach Kintsugi, and the check-in answer's `in_maintenance`, which only
+/// the clean-up reads.
+struct Host<'a> {
+    config: &'a crate::config::Config,
+    identity: Option<&'a crate::identity::AgentIdentity>,
     in_maintenance: bool,
 }
 
-impl Machinery for Host {
+impl Machinery for Host<'_> {
     fn now(&self) -> i64 {
         now_epoch()
     }
@@ -971,6 +1009,13 @@ impl Machinery for Host {
 
     fn request_repair_install(&self) -> Result<(), &'static str> {
         crate::repair_install::request()
+    }
+
+    fn install_maker_bios(&self, board: &str, installed_bios: &str) -> (&'static str, String) {
+        match self.identity {
+            Some(identity) => crate::maker_bios::install(self.config, identity, board, installed_bios),
+            None => ("skipped", "This agent has no identity yet, so it cannot check Kintsugi's signature on a BIOS package.".to_string()),
+        }
     }
 
     fn clean_up_disk(&self) -> (&'static str, String) {
@@ -1218,6 +1263,7 @@ mod tests {
         repairs: RefCell<u32>,
         repair_install: Result<(), &'static str>,
         repair_installs: RefCell<u32>,
+        maker_bios: RefCell<Vec<(String, String)>>,
         cleanups: RefCell<u32>,
     }
 
@@ -1236,6 +1282,7 @@ mod tests {
                 repairs: RefCell::new(0),
                 repair_install: Ok(()),
                 repair_installs: RefCell::new(0),
+                maker_bios: RefCell::default(),
                 cleanups: RefCell::new(0),
             }
         }
@@ -1279,10 +1326,46 @@ mod tests {
             *self.repair_installs.borrow_mut() += 1;
             self.repair_install
         }
+        fn install_maker_bios(&self, board: &str, installed_bios: &str) -> (&'static str, String) {
+            self.maker_bios.borrow_mut().push((board.to_string(), installed_bios.to_string()));
+            ("done", "HP BIOS 01.05.04 is staged and is applied at the next restart.".to_string())
+        }
+
         fn clean_up_disk(&self) -> (&'static str, String) {
             *self.cleanups.borrow_mut() += 1;
             ("done", "Free space on the system drive went from 4.0 GB to 12.0 GB. Removed 1 stale user profile: alice.".to_string())
         }
+    }
+
+    fn pass_on(board: Option<&str>, bios: Option<&str>) -> Pass {
+        let mut pass = pass_with_updates(false);
+        pass.hardware.machine = Some(Machine { manufacturer: Some("HP".into()), board: board.map(Into::into), bios_version: bios.map(Into::into), ..Machine::default() });
+        pass
+    }
+
+    #[test]
+    fn the_makers_bios_is_installed_on_mains_power_with_half_a_charge_and_never_on_a_server() {
+        let machine = Fake::default();
+        let hardware = run(pass_on(Some("8DEA"), Some("X72 Ver. 01.04.03")), &actions(&[MAKER_BIOS]), &machine);
+        assert_eq!((hardware.actions[0].action.as_str(), hardware.actions[0].outcome), (MAKER_BIOS, "done"));
+        assert_eq!(*machine.maker_bios.borrow(), [("8DEA".to_string(), "X72 Ver. 01.04.03".to_string())]);
+
+        // Power that passes is deferred, so the server asks again; a server never will be one, so it is skipped.
+        for (machine, outcome) in [
+            (Fake { power: Some((false, Some(90))), ..Fake::default() }, "deferred"),
+            (Fake { power: Some((true, Some(30))), ..Fake::default() }, "deferred"),
+            (Fake { power: None, ..Fake::default() }, "deferred"),
+            (Fake { server: true, ..Fake::default() }, "skipped"),
+        ] {
+            let hardware = run(pass_on(Some("8DEA"), Some("X72 Ver. 01.04.03")), &actions(&[MAKER_BIOS]), &machine);
+            assert_eq!(hardware.actions[0].outcome, outcome);
+            assert!(machine.maker_bios.borrow().is_empty());
+        }
+
+        let machine = Fake::default();
+        let hardware = run(pass_on(None, Some("X72 Ver. 01.04.03")), &actions(&[MAKER_BIOS]), &machine);
+        assert_eq!(hardware.actions[0].outcome, "skipped");
+        assert!(machine.maker_bios.borrow().is_empty());
     }
 
     #[test]
@@ -1528,7 +1611,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Err("the checks took longer than the time budget".to_string())).unwrap();
 
-        let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"]), false).unwrap();
+        let config = crate::config::Config { api_base_url: "https://kintsugi.example.com".into(), enrollment_token: None };
+        let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"]), &config, None, false).unwrap();
 
         assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "deferred"), (DEVICE_UPDATES, "deferred")]);
         assert_eq!(hardware.machine, None);
@@ -1632,7 +1716,9 @@ mod real_windows {
     fn the_requested_actions_run_as_log_collection_runs_them() {
         let actions: Vec<String> = std::env::var("KINTSUGI_HARDWARE_ACTIONS").unwrap_or_default().split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect();
 
-        let hardware = finish(start(now_epoch() - 30 * DAY, Duration::from_secs(5 * 60)), Duration::from_secs(5 * 60 + 15), &actions, false).expect("the report fits its cap");
+        let config = crate::config::Config::load();
+        let hardware = finish(start(now_epoch() - 30 * DAY, Duration::from_secs(5 * 60)), Duration::from_secs(5 * 60 + 15), &actions, &config, crate::identity::load(&crate::config::identity_dir()).ok().flatten().as_ref(), false)
+            .expect("the report fits its cap");
 
         println!("{}", serde_json::to_string_pretty(&hardware).unwrap());
     }

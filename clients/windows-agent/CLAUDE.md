@@ -599,7 +599,7 @@ RMM goes, nothing would set them, so `tick` (after every check-in, off the refre
 
 ## Disk clean-up (`disk_cleanup.rs`, `disk_cleanup.ps1`)
 
-The clean-up HTW ran from NinjaOne, moved into the agent (IP-1061, 0.79.0). **It deletes people's data**: besides
+The clean-up HTW ran from NinjaOne, moved into the agent (IP-1061, 0.80.0). **It deletes people's data**: besides
 Windows Update's cache, temporary files, the Recycle Bin, crash dumps, logs and setup leftovers, it deletes **user
 profiles nobody has signed in to for N days** (15 by default) with everything in them, **folders under `C:\Users` no
 profile owns**, and Downloads items untouched for N days. Each of those three has its own switch. Members of the local
@@ -787,6 +787,7 @@ the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAU
   wanted, running or staged is reported `done` with the reason, since the step is under way). `tick` after the check-in
   does the rest exactly as for broken servicing. Never on a server. The outcome reaches the server only with the next
   investigation.
+- `maker-bios` (0.65.0) is the ladder's second step, an HP's newest BIOS. See "The maker's BIOS" below.
 
 **`deferred` is the fourth outcome, and the server counts on it** (0.64.0, Roman's review of #204). An action held back
 for a reason that passes reports `deferred`, not `skipped`: device updates or the system repair on battery or with the
@@ -835,7 +836,7 @@ restart policy already see. A driver that needs no restart takes effect at once,
 installs it by itself. The report's `deviceUpdates.lastInstalled` is the latest five driver and firmware
 installs from the update history, told apart by title ("<maker> <class> Driver Update (<version>)"),
 because a history entry carries no update type. The server compares the BIOS against the maker's catalog
-itself; a newer BIOS Windows Update does not offer is reported, never installed.
+itself; a newer BIOS Windows Update does not offer is installed only by `maker-bios`, below, and only on an HP.
 
 **The memory test is a one-shot boot entry.** `bcdedit /set {memdiag} passcount 1` (one pass, about 15
 minutes; a failure there is logged and the test runs Windows' default two) then
@@ -889,6 +890,50 @@ and the same run as SYSTEM installed them. The service is SYSTEM, so the agent i
 
 **Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
 report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
+
+## The maker's BIOS (`maker_bios.rs`, 0.65.0)
+
+The repair ladder's second step (`maker-bios`): an HP's newest BIOS, for an unstable PC whose BIOS the server found
+behind when Windows Update offers no newer one. Decided by Shane on 2 Dec 2026: automatic once a release is 14 days old,
+HP only, ladder devices only. The server's half (where the package comes from, why nobody approves it) is "Maker BIOS
+updates" in `src/CLAUDE.md`.
+
+- **Inline in the hardware check, like `device-updates`**, so the action's outcome is HP's flasher's own answer: the
+  log collection carries the identity for it (`log_collection` → `hardware_check::finish`). Gated there first: never on a
+  server, mains power and half a charge (`power_allows_device_updates`), and a board and BIOS version the pass read. On
+  battery or with the power unknown it answers `deferred`, as does Kintsugi or the download not answering and a repair
+  install under way, so the server asks again; a package already staged answers `done`.
+- **Checked before anything runs.** The offer (`/api/agent-packages/maker-bios`) must hold an `HP` package for this
+  board, under `is_package_file_name`'s shape and at most 64 MB, carrying Kintsugi's signature over `canonical_text`
+  against the pinned key. A version already installed, or a package tried before, is `skipped`. The download must be the
+  signed size and hash. Then PowerShell checks the SoftPaq is Authenticode-valid and signed `O=HP Inc.`, and unpacks it
+  (`-e -s -f <folder>`, confirmed on the HP test laptop). **The flasher it unpacks is not checked again, on purpose**:
+  HP does not sign `HpFirmwareUpdRec64.exe` itself. It is catalog-signed by "Microsoft Windows Hardware Compatibility
+  Publisher", so `Get-AuthenticodeSignature` says Valid only on a PC that already holds that catalog (the HP test laptop
+  does, from Windows Update's HP firmware), and a check for HP's name refused it there too. What vouches for it is the
+  HP-signed SoftPaq it came out of, unpacked into the agent's own folder, which only SYSTEM and Administrators can write.
+- **BitLocker for exactly one restart, and never a restart.** The script suspends BitLocker on the system drive with
+  `-RebootCount 1` and runs `HpFirmwareUpdRec64.exe -s -b -r` (silent, BitLocker, no restart), switches compiled in
+  here: nothing from the server or HP's catalog reaches the command line. Exit 0 or 3010 is staged: HP's flasher puts
+  the BIOS in the EFI system partition and the firmware flashes it at the next restart, which `awaiting_restart` reports
+  to `reboot_pending` and `restart_state` (the flasher sets neither registry key), so the restart policy and prompts take
+  it from there. Anything else resumes BitLocker at once and is put into words from the SoftPaq's own `.cva`:
+  128 a BIOS setup password (Kintsugi holds none), 1602 a BIOS too old for this package, 282 already installed.
+- **After the restart** (`tick`, after each check-in, no network) the BIOS version says whether it took; one that did not
+  is never tried again (`maker-bios.json`'s `tried`). BitLocker is resumed if this agent suspended it and it is still
+  off, since HP's `-b` may suspend it again for longer than one restart. The download folder is emptied as soon as the
+  flasher returns.
+- **Run on the HP test laptop as SYSTEM (2 Dec 2026), the script exactly as shipped.** HP's SoftPaq for it (sp174391,
+  01.05.04) matched HP's catalog SHA-256, carried HP's signature, and unpacked with `-e -s -f` into
+  `HpFirmwareUpdRec64.exe` and the BIOS image. The flasher's log (`HpFirmwareUpdRec64.log` beside it) showed what it
+  does by itself: it checks AC power ("Silent Mode: System is on AC power"), reads whether a BIOS setup password is set
+  through HP's WMI, copies `firmware.bin` to the EFI partition's `\EFI\HP\DEVFW\`, sets HP's firmware-update flag,
+  takes no backup on a Sure Start machine, and **shows HP's own toast to the signed-in person to click and restart**,
+  beside Kintsugi's restart prompts. It returned 3010 and BitLocker's suspend count was 1. **It re-flashes the same
+  version** ("forcing EFI(Delay) flash") instead of returning the `.cva`'s 282, which is why the agent never runs it on a
+  BIOS that already is the package's version. The flasher's text file lists `-f`, `-p`, `-s`, `-b` and `-?` but not
+  `-r`; `-r` is in HP's own silent line (the `.cva`'s `SilentInstall`), and with it the flasher did not restart.
+  That run is HP's own same-version flash; a flash to a newer release has still not been seen.
 
 ## Device baselines (audit, plus an enforce pilot)
 

@@ -27,6 +27,7 @@ mod identity;
 mod input_injection;
 mod log_collection;
 mod logging;
+mod maker_bios;
 mod os_update;
 mod outlook_signature;
 mod patch_cycle;
