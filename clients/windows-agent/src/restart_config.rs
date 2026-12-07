@@ -18,7 +18,12 @@ use crate::restart_policy::{QuietHours, RestartPolicy, Snooze, Treatment};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerRestartPolicy {
+    /// The deadline in whole days, rounded up. A server that predates `deadline_hours` sends only this; a newer one sends
+    /// both, so an agent older than 0.78.0, which requires this field, still reads the check-in answer.
     pub deadline_days: u32,
+    /// The deadline in hours (`RestartPolicySettings.DeadlineHours`, 1 to 1440), read in place of the days when present.
+    #[serde(default)]
+    pub deadline_hours: Option<u32>,
     pub quiet_hours: String,
     #[serde(default)]
     pub snooze_options: Vec<String>,
@@ -71,10 +76,13 @@ impl ServerRestartPolicy {
         let treatment = Treatment::parse(&self.treatment);
 
         RestartPolicy {
-            deadline_days: in_range(self.deadline_days, 1, 60, defaults.deadline_days),
+            deadline_hours: self
+                .deadline_hours
+                .filter(|hours| (1..=60 * 24).contains(hours))
+                .unwrap_or_else(|| in_range(self.deadline_days, 1, 60, defaults.deadline_hours / 24) * 24),
             quiet_hours: QuietHours::parse(&self.quiet_hours).unwrap_or(defaults.quiet_hours),
             snooze_options: self.snooze_options.iter().filter_map(|word| Snooze::parse(word)).collect(),
-            busy_extension_hours: in_range(self.busy_extension_hours, 1, 168, defaults.busy_extension_hours),
+            busy_extension_hours: in_range(self.busy_extension_hours, 0, 168, defaults.busy_extension_hours),
             final_warning_minutes: in_range(self.final_warning_minutes, 5, 240, defaults.final_warning_minutes),
             countdown_minutes: in_range(self.countdown_minutes, 1, 30, defaults.countdown_minutes),
             defer_during_calls: self.defer_during_calls,
@@ -117,6 +125,7 @@ mod tests {
     fn standard() -> ServerRestartPolicy {
         ServerRestartPolicy {
             deadline_days: 3,
+            deadline_hours: Some(72),
             quiet_hours: "22:00-05:00".to_string(),
             snooze_options: vec!["1h".into(), "4h".into(), "tonight".into()],
             busy_extension_hours: 24,
@@ -161,7 +170,7 @@ mod tests {
 
         let policy = serde_json::from_str::<ServerRestartPolicy>(json).unwrap().to_policy();
 
-        assert_eq!((policy.deadline_days, policy.busy_extension_hours, policy.final_warning_minutes, policy.countdown_minutes), (7, 12, 45, 10));
+        assert_eq!((policy.deadline_hours, policy.busy_extension_hours, policy.final_warning_minutes, policy.countdown_minutes), (7 * 24, 12, 45, 10));
         assert!(!policy.defer_during_calls);
         assert_eq!(policy.snooze_options, vec![Snooze::OneHour]);
         assert_eq!(policy.quiet_hours, QuietHours::parse("23:00-04:00").unwrap());
@@ -176,6 +185,7 @@ mod tests {
     fn a_value_out_of_range_or_unreadable_falls_back_alone() {
         let policy = ServerRestartPolicy {
             deadline_days: 0,
+            deadline_hours: None,
             quiet_hours: "nonsense".to_string(),
             snooze_options: vec!["2h".into(), "4h".into()],
             busy_extension_hours: 999,
@@ -187,13 +197,31 @@ mod tests {
         .to_policy();
         let defaults = RestartPolicy::default();
 
-        assert_eq!(policy.deadline_days, defaults.deadline_days);
+        assert_eq!(policy.deadline_hours, defaults.deadline_hours);
         assert_eq!(policy.quiet_hours, defaults.quiet_hours);
         assert_eq!(policy.busy_extension_hours, defaults.busy_extension_hours);
         assert_eq!(policy.countdown_minutes, defaults.countdown_minutes);
         assert_eq!(policy.final_warning_minutes, 5, "in range, so kept");
         assert_eq!(policy.snooze_options, vec![Snooze::FourHours], "an unknown word is dropped, not the whole list");
         assert_eq!(policy.treatment, Treatment::Standard);
+    }
+
+    /// A newer server sends hours and days; the hours win. An older one sends days alone, and they still work.
+    #[test]
+    fn the_deadline_is_read_in_hours_and_an_older_servers_days_still_work() {
+        let both = r#"{"deadlineDays":1,"deadlineHours":8,"quietHours":"22:00-05:00","busyExtensionHours":24,"finalWarningMinutes":30,"countdownMinutes":5,"deferDuringCalls":true,"treatment":"standard"}"#;
+        assert_eq!(serde_json::from_str::<ServerRestartPolicy>(both).unwrap().to_policy().deadline_hours, 8);
+
+        let days_only = ServerRestartPolicy { deadline_days: 2, deadline_hours: None, ..standard() };
+        assert_eq!(days_only.to_policy().deadline_hours, 48);
+
+        let no_extension = ServerRestartPolicy { busy_extension_hours: 0, ..standard() };
+        assert_eq!(no_extension.to_policy().busy_extension_hours, 0, "0 is none, not out of range");
+
+        for out_of_range in [0, 60 * 24 + 1] {
+            let policy = ServerRestartPolicy { deadline_days: 2, deadline_hours: Some(out_of_range), ..standard() };
+            assert_eq!(policy.to_policy().deadline_hours, 48, "{out_of_range} hours falls back to the days");
+        }
     }
 
     #[test]

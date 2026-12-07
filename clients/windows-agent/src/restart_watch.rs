@@ -1375,7 +1375,7 @@ mod tests {
 
     #[test]
     fn an_advance_notice_host_is_told_the_time_by_a_heads_up_and_is_not_restarted_quietly_even_when_enforcing() {
-        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_days: 7, ..policy() };
+        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_hours: 7 * 24, ..policy() };
         let due = START + 7 * DAY;
         let mut saved = Saved::default();
 

@@ -863,7 +863,7 @@ class RestartDepartmentRule extends Equatable {
   const RestartDepartmentRule({
     required this.department,
     required this.treatment,
-    this.deadlineDays,
+    this.deadlineHours,
     this.advanceNoticeHours = RestartPolicySettings.defaultAdvanceNoticeHours,
   });
 
@@ -871,21 +871,21 @@ class RestartDepartmentRule extends Equatable {
   final String department;
   final RestartTreatment treatment;
 
-  /// A deadline of their own in days, in place of the fleet's. Null keeps the fleet's.
-  final int? deadlineDays;
+  /// A deadline of their own in hours, in place of the fleet's. Null keeps the fleet's.
+  final int? deadlineHours;
 
   /// For [RestartTreatment.advanceNotice]: how many hours before the restart the heads-up goes out.
   final int advanceNoticeHours;
 
   @override
-  List<Object?> get props => [department, treatment, deadlineDays, advanceNoticeHours];
+  List<Object?> get props => [department, treatment, deadlineHours, advanceNoticeHours];
 }
 
 /// The restart policy for Windows hosts — `RestartPolicySettingsDto`: the fleet's numbers, and the departments that are
 /// treated differently.
 class RestartPolicySettings extends Equatable {
   const RestartPolicySettings({
-    required this.deadlineDays,
+    required this.deadlineHours,
     required this.quietHours,
     required this.snoozeOptions,
     required this.busyExtensionHours,
@@ -903,7 +903,7 @@ class RestartPolicySettings extends Equatable {
   /// `RestartDepartmentRule.DefaultAdvanceNoticeHours`.
   static const defaultAdvanceNoticeHours = 24;
 
-  final int deadlineDays;
+  final int deadlineHours;
   final String quietHours;
   final List<String> snoozeOptions;
   final int busyExtensionHours;
@@ -920,7 +920,7 @@ class RestartPolicySettings extends Equatable {
 
   @override
   List<Object?> get props => [
-        deadlineDays,
+        deadlineHours,
         quietHours,
         snoozeOptions,
         busyExtensionHours,

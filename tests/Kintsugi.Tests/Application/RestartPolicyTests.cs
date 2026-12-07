@@ -16,9 +16,9 @@ public class RestartPolicyResolverTests
 
     private static readonly IReadOnlyList<RestartDepartmentRule> Rules =
     [
-        RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, deadlineDays: 7, advanceNoticeHours: 48),
-        RestartDepartmentRule.Create("IT", RestartTreatment.AdvanceNotice, deadlineDays: null, advanceNoticeHours: 24),
-        RestartDepartmentRule.Create("Meeting Rooms", RestartTreatment.Exempt, deadlineDays: null, advanceNoticeHours: 24),
+        RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, deadlineHours: 168, advanceNoticeHours: 48),
+        RestartDepartmentRule.Create("IT", RestartTreatment.AdvanceNotice, deadlineHours: null, advanceNoticeHours: 24),
+        RestartDepartmentRule.Create("Meeting Rooms", RestartTreatment.Exempt, deadlineHours: null, advanceNoticeHours: 24),
     ];
 
     [Fact]
@@ -26,8 +26,8 @@ public class RestartPolicyResolverTests
     {
         var policy = RestartPolicyResolver.For(null, Fleet, []);
 
-        Assert.Equal((3, "22:00-05:00", 24, 30, 5, true, "standard", 0),
-            (policy.DeadlineDays, policy.QuietHours, policy.BusyExtensionHours, policy.FinalWarningMinutes, policy.CountdownMinutes, policy.DeferDuringCalls, policy.Treatment, policy.AdvanceNoticeHours));
+        Assert.Equal((72, 3, "22:00-05:00", 24, 30, 5, true, "standard", 0),
+            (policy.DeadlineHours, policy.DeadlineDays, policy.QuietHours, policy.BusyExtensionHours, policy.FinalWarningMinutes, policy.CountdownMinutes, policy.DeferDuringCalls, policy.Treatment, policy.AdvanceNoticeHours));
         Assert.Equal(["1h", "4h", "tonight"], policy.SnoozeOptions);
     }
 
@@ -64,7 +64,7 @@ public class RestartPolicyResolverTests
         var policy = RestartPolicyResolver.For(department, Fleet, Rules);
 
         Assert.Equal("standard", policy.Treatment);
-        Assert.Equal(3, policy.DeadlineDays);
+        Assert.Equal(72, policy.DeadlineHours);
         Assert.Equal(0, policy.AdvanceNoticeHours);
     }
 
@@ -77,7 +77,7 @@ public class RestartPolicyResolverTests
         var policy = RestartPolicyResolver.For(department, Fleet, Rules);
 
         Assert.Equal("advance-notice", policy.Treatment);
-        Assert.Equal(7, policy.DeadlineDays);
+        Assert.Equal((168, 7), (policy.DeadlineHours, policy.DeadlineDays));
         Assert.Equal(48, policy.AdvanceNoticeHours);
         Assert.Equal(5, policy.CountdownMinutes);
     }
@@ -88,7 +88,7 @@ public class RestartPolicyResolverTests
         var policy = RestartPolicyResolver.For("it", Fleet, Rules);
 
         Assert.Equal("advance-notice", policy.Treatment);
-        Assert.Equal(3, policy.DeadlineDays);
+        Assert.Equal(72, policy.DeadlineHours);
         Assert.Equal(24, policy.AdvanceNoticeHours);
     }
 
@@ -104,14 +104,26 @@ public class RestartPolicyResolverTests
     [Fact]
     public void ThePolicyCarriesTheFleetsNumbers_ChangedBySavingThem()
     {
-        var custom = RestartPolicySettings.Create(5, "23:00-04:00", ["1h"], 12, 45, 10, true);
+        var custom = RestartPolicySettings.Create(8, "23:00-04:00", ["1h"], 12, 45, 10, true);
 
         var policy = RestartPolicyResolver.For(null, custom, []);
 
-        Assert.Equal((5, "23:00-04:00", 12, 45, 10, true, "standard", 0),
-            (policy.DeadlineDays, policy.QuietHours, policy.BusyExtensionHours, policy.FinalWarningMinutes, policy.CountdownMinutes, policy.DeferDuringCalls, policy.Treatment, policy.AdvanceNoticeHours));
+        Assert.Equal((8, "23:00-04:00", 12, 45, 10, true, "standard", 0),
+            (policy.DeadlineHours, policy.QuietHours, policy.BusyExtensionHours, policy.FinalWarningMinutes, policy.CountdownMinutes, policy.DeferDuringCalls, policy.Treatment, policy.AdvanceNoticeHours));
         Assert.Equal(["1h"], policy.SnoozeOptions);
     }
+
+    /// <summary>An agent older than Windows 0.78.0 reads only <c>deadlineDays</c>, refuses 0 and falls back to 3 days. Rounding
+    /// up keeps it at or after the real deadline: never a restart sooner than the administrator chose.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(8, 1)]
+    [InlineData(24, 1)]
+    [InlineData(25, 2)]
+    [InlineData(72, 3)]
+    [InlineData(1440, 60)]
+    public void AnOlderAgentIsSentTheDeadlineInWholeDays_RoundedUp(int hours, int days) =>
+        Assert.Equal(days, RestartPolicyResolver.For(null, RestartPolicySettings.Create(hours, "22:00-05:00", ["1h"], 24, 30, 5, true), []).DeadlineDays);
 }
 
 public class RestartPolicyValidationTests
@@ -119,7 +131,7 @@ public class RestartPolicyValidationTests
     private readonly UpdateRestartPolicySettingsCommandValidator _validator = new();
 
     private static UpdateRestartPolicySettingsCommand Valid(params RestartDepartmentRuleInput[] rules) =>
-        new(3, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true, rules);
+        new(72, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true, rules);
 
     [Fact]
     public void TheDefaultsAndAnAdvanceNoticeRuleAreValid()
@@ -159,12 +171,12 @@ public class RestartPolicyValidationTests
     public void TheSafetyLimitsAreHeldByTheEntityAsWellAsTheValidator()
     {
         string[] one = ["1h"];
-        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(1, "22:00-05:00", one, 24, 30, 5, true));   // deadline under 2 days
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(0, "22:00-05:00", one, 24, 30, 5, true));   // deadline under an hour
         Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", one, 24, 30, 4, true));   // countdown under 5 minutes
         Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "12:00-13:00", one, 24, 30, 5, true));   // not a night
         Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", [], 24, 30, 5, true));    // no snooze offered
         Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", one, 24, 30, 5, false));  // hold for calls off
-        Assert.Throws<DomainException>(() => RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, 1, 24));
+        Assert.Throws<DomainException>(() => RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, 0, 24));
     }
 
     [Fact]
@@ -174,13 +186,13 @@ public class RestartPolicyValidationTests
     [Fact]
     public void ValuesOutsideTheirLimitsAreRefused()
     {
-        Assert.False(_validator.Validate(Valid() with { DeadlineDays = 1 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { DeadlineHours = 0 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 4 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeferDuringCalls = false }).IsValid);
-        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, 1, 24))).IsValid);
-        Assert.False(_validator.Validate(Valid() with { DeadlineDays = 0 }).IsValid);
-        Assert.False(_validator.Validate(Valid() with { DeadlineDays = 61 }).IsValid);
-        Assert.False(_validator.Validate(Valid() with { BusyExtensionHours = 0 }).IsValid);
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, 0, 24))).IsValid);
+        Assert.False(_validator.Validate(Valid() with { DeadlineHours = -1 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { DeadlineHours = 1441 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { BusyExtensionHours = -1 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { FinalWarningMinutes = 4 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 31 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["2h"] }).IsValid);
@@ -188,6 +200,9 @@ public class RestartPolicyValidationTests
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = [] }).IsValid, "at least one snooze option is required");
         Assert.False(_validator.Validate(Valid() with { Rollout = (RestartRollout)7 }).IsValid);
         Assert.True(_validator.Validate(Valid() with { Rollout = RestartRollout.Enforce }).IsValid);
+        Assert.True(_validator.Validate(Valid() with { DeadlineHours = 8 }).IsValid, "an RMM's 8 hours");
+        Assert.True(_validator.Validate(Valid() with { BusyExtensionHours = 0 }).IsValid, "no extension: the restart happens at the deadline");
+        Assert.Equal(0, RestartPolicySettings.Create(8, "22:00-05:00", ["1h"], 0, 30, 5, true).BusyExtensionHours);
     }
 
     [Fact]
@@ -234,7 +249,7 @@ public class RestartPolicyHandlerTests
 
         var dto = await new GetRestartPolicySettingsQueryHandler(_repository.Object, _hosts.Object).Handle(new GetRestartPolicySettingsQuery(), CancellationToken.None);
 
-        Assert.Equal(3, dto.DeadlineDays);
+        Assert.Equal(72, dto.DeadlineHours);
         Assert.Equal(["Engineering", "IT"], dto.KnownDepartments);
         Assert.Empty(dto.DepartmentRules);
     }
@@ -253,14 +268,14 @@ public class RestartPolicyHandlerTests
         _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
 
         var dto = await new UpdateRestartPolicySettingsCommandHandler(_repository.Object, _hosts.Object, _unit.Object).Handle(
-            new UpdateRestartPolicySettingsCommand(5, "23:00-04:00", ["1h"], 12, 45, 10, true, [new("Engineering", RestartTreatment.AdvanceNotice, 7, 48)], RestartRollout.Prompts),
+            new UpdateRestartPolicySettingsCommand(8, "23:00-04:00", ["1h"], 12, 45, 10, true, [new("Engineering", RestartTreatment.AdvanceNotice, 168, 48)], RestartRollout.Prompts),
             CancellationToken.None);
 
-        Assert.Equal(5, added!.DeadlineDays);
+        Assert.Equal(8, added!.DeadlineHours);
         Assert.Equal("1h", added.SnoozeOptions);
         Assert.Equal((RestartRollout.Prompts, RestartRollout.Prompts), (added.Rollout, dto.Rollout));
         Assert.Equal("Engineering", Assert.Single(replaced!).Department);
-        Assert.Equal(new RestartDepartmentRuleDto("Engineering", RestartTreatment.AdvanceNotice, 7, 48), Assert.Single(dto.DepartmentRules));
+        Assert.Equal(new RestartDepartmentRuleDto("Engineering", RestartTreatment.AdvanceNotice, 168, 48), Assert.Single(dto.DepartmentRules));
         _unit.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -276,7 +291,7 @@ public class RestartPolicyHandlerTests
         await new UpdateRestartPolicySettingsCommandHandler(_repository.Object, _hosts.Object, _unit.Object).Handle(
             new UpdateRestartPolicySettingsCommand(10, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true, []), CancellationToken.None);
 
-        Assert.Equal(10, existing.DeadlineDays);
+        Assert.Equal(10, existing.DeadlineHours);
         // A request that names no rollout switches it off rather than leaving whatever was there.
         Assert.Equal(RestartRollout.Off, existing.Rollout);
         _repository.Verify(r => r.AddSettingsAsync(It.IsAny<RestartPolicySettings>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -303,10 +318,14 @@ public class RestartPolicyInCheckInTests
     [Fact]
     public async Task AWindowsHostInADepartmentWithARuleIsToldItsOwnPolicy_AndItsDepartmentIsNotInTheAnswer()
     {
-        var result = await CheckIn("Windows 11 Pro 25H2 (26200)", "Engineering", [RestartDepartmentRule.Create("engineering", RestartTreatment.AdvanceNotice, 7, 48)]);
+        var result = await CheckIn("Windows 11 Pro 25H2 (26200)", "Engineering", [RestartDepartmentRule.Create("engineering", RestartTreatment.AdvanceNotice, 168, 48)]);
 
         Assert.Equal("advance-notice", result.RestartPolicy!.Treatment);
-        Assert.Equal(7, result.RestartPolicy.DeadlineDays);
+        Assert.Equal((168, 7), (result.RestartPolicy.DeadlineHours, result.RestartPolicy.DeadlineDays));
+        // Both on the wire: 0.78.0 and later read the hours, and an older agent needs the days to parse the answer at all.
+        var json = System.Text.Json.JsonSerializer.Serialize(result.RestartPolicy, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Assert.Contains("\"deadlineHours\":168", json);
+        Assert.Contains("\"deadlineDays\":7", json);
         Assert.Equal(48, result.RestartPolicy.AdvanceNoticeHours);
         Assert.Null(result.Host.Department);
         Assert.DoesNotContain("Engineering", System.Text.Json.JsonSerializer.Serialize(result));

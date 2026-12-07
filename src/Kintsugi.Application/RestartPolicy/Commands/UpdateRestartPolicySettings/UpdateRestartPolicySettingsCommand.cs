@@ -3,12 +3,12 @@ using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.RestartPolicy.Commands.UpdateRestartPolicySettings;
 
-public record RestartDepartmentRuleInput(string Department, RestartTreatment Treatment, int? DeadlineDays, int AdvanceNoticeHours = 24);
+public record RestartDepartmentRuleInput(string Department, RestartTreatment Treatment, int? DeadlineHours, int AdvanceNoticeHours = 24);
 
 /// <summary>Saves the fleet restart policy and replaces its department rules, in one request. A request without
 /// <paramref name="Rollout"/> switches the policy off: the safe reading of a client that does not know about it.</summary>
 public record UpdateRestartPolicySettingsCommand(
-    int DeadlineDays,
+    int DeadlineHours,
     string QuietHours,
     IReadOnlyList<string> SnoozeOptions,
     int BusyExtensionHours,

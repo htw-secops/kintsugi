@@ -21,9 +21,10 @@ public static class RestartPolicyResolver
     {
         var name = department?.Trim();
         var rule = string.IsNullOrEmpty(name) ? null : rules.FirstOrDefault(r => string.Equals(r.Department, name, StringComparison.OrdinalIgnoreCase));
+        var deadlineHours = rule?.DeadlineHours ?? settings.DeadlineHours;
 
         return new HostRestartPolicyDto(
-            rule?.DeadlineDays ?? settings.DeadlineDays,
+            RestartPolicySettings.DeadlineDaysForOlderAgents(deadlineHours),
             settings.QuietHours,
             settings.SnoozeOptionList,
             settings.BusyExtensionHours,
@@ -43,6 +44,7 @@ public static class RestartPolicyResolver
                 RestartRollout.Prompts => RolloutPrompts,
                 RestartRollout.Enforce => RolloutEnforce,
                 _ => RolloutOff,
-            });
+            },
+            deadlineHours);
     }
 }

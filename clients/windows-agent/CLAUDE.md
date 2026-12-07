@@ -419,7 +419,7 @@ is up, and the reminder and final warning are held while presenting) sends a `Re
 or is presenting, `SHQueryUserNotificationState`, which only their own session can read; the service counts it as a call
 for three minutes), and gets a JSON `restart_prompt::Reply` back: nothing, the reminder (Restart now, In 1 hour, In 4
 hours, Tonight), the final warning (30 minutes, says WSL, Docker and virtual machines will close, with "I'm busy: 24
-hours" while the one extension is unused) or the countdown (five minutes, Restart now only; closing it brings it straight
+hours" while the one extension is unused, and never when the policy's extension is 0) or the countdown (five minutes, Restart now only; closing it brings it straight
 back, and it does not tick live). The service leaves the screen in `restart-policy.json` (`Saved::view`): a reminder is
 collected once, the final warning at most every five minutes, the countdown every time. A choice is another
 `RestartPrompt` request (`restart-now`, `snooze-1h`, `snooze-4h`, `snooze-tonight`, `busy`) and **is a prompt, never an
@@ -434,7 +434,8 @@ every restart and every second during Windows' last minute). A quiet
 restart (idle, quiet hours, no call) and the forced restart at the deadline go through `os_update::restart`
 (`shutdown.exe /r /t 60`, so Windows shows its own last minute) on the policy's own authority, **not** through
 `queue::restart_decision`: that one only restarts within ten minutes of an install the service ran and defers for a
-locked or disconnected session, which is the quiet restart's whole case, and the deadline is three days of warnings old.
+locked or disconnected session, which is the quiet restart's whole case, and by the deadline the person has had the hourly
+reminders and the final warning.
 What stands in the way instead: **a forced restart needs the prompts on** (nobody was warned otherwise); **a restart is
 never ordered before the person has had a whole countdown**, so a laptop that slept past its deadline wakes to a fresh
 five minutes (`Saved::warned_since`) and not to an instant restart; an order is not repeated for ten minutes while
@@ -446,7 +447,13 @@ minutes.
 **The numbers and the department's treatment come from the server** (`restart_config.rs`). Each check-in answer carries this
 host's resolved policy (`restartPolicy`, the server's `HostRestartPolicyDto`; the department is applied there and never
 sent), which the service saves in `restart-policy-config.json`; the minute-by-minute watch and the prompt answers read that
-file, so they need no network, and a server that sends none (an older one) leaves the agreed defaults. Every value is held
+file, so they need no network, and a server that sends none (an older one) leaves the agreed defaults. **The deadline is in hours**
+(`deadlineHours`, 1 to 1440, from 0.78.0): an RMM's 8 hours is a working day, which whole days could not say. The server
+still sends `deadlineDays` rounded up beside it, because an agent before 0.78.0 requires that field to parse the answer at
+all; this one reads the hours and falls back to the days only when they are absent or out of range. **Shortening the
+deadline makes every PC that has already waited longer overdue at once**: `RestartPolicy::step` gives a fresh final
+warning only to a cycle it sees for the first time, so a cycle already open goes straight to the five-minute countdown at
+the next tick. Every value is held
 to the server's own limits one by one and falls back alone, so an unreadable quiet-hours window cannot stop the rest of
 the policy applying. Three treatments: **standard**; **exempt** (no prompts, no restarts); and **advance-notice** for
 departments such as developers and IT, whose long-running work a surprise restart can undo: every reminder names the exact
