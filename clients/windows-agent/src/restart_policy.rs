@@ -12,11 +12,11 @@
 //!    restart silently. Allowed even while snoozed: asleep is the point of "tonight".
 //! 2. **Notify.** Otherwise a prompt: Restart now, or Snooze (1h, 4h, tonight), at most once per
 //!    `reminder_minutes`. A restart or shutdown the person does themselves ends the cycle.
-//! 3. **Deadline** `deadline_days` after `required_at`: a final warning for `final_warning_minutes`, then a
+//! 3. **Deadline** `deadline_hours` after `required_at`: a final warning for `final_warning_minutes`, then a
 //!    countdown of `countdown_minutes` that cannot be dismissed, then the restart.
 //! 4. **Never during a call or presentation** (`defer_during_calls`): when the deadline arrives in one, the
 //!    deadline moves once by `call_grace_minutes`; after that the schedule runs regardless.
-//! 5. **One "I'm busy" extension** of `busy_extension_hours` per cycle, refused once used or once the
+//! 5. **One "I'm busy" extension** of `busy_extension_hours` per cycle (none when it is 0), refused once used or once the
 //!    countdown has started. A snooze never moves the deadline; it is cut short of the final warning.
 //! 6. **No tray** means the same schedule through a standard Windows notification ([`Surface`]); the
 //!    deadline is enforced all the same.
@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
+#[cfg(test)]
 const DAY: i64 = 24 * HOUR;
 const MINUTES_PER_DAY: u32 = 24 * 60;
 
@@ -134,7 +135,9 @@ impl Treatment {
 /// will carry, so the format is exercised here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestartPolicy {
-    pub deadline_days: u32,
+    /// From when the restart became necessary to the restart itself. Hours, not days, so a policy can give a working day
+    /// (8 hours) rather than whole days; the server's `RestartPolicySettings.DeadlineHours`.
+    pub deadline_hours: u32,
     pub quiet_hours: QuietHours,
     pub snooze_options: Vec<Snooze>,
     pub busy_extension_hours: u32,
@@ -156,7 +159,7 @@ pub struct RestartPolicy {
 impl Default for RestartPolicy {
     fn default() -> Self {
         Self {
-            deadline_days: 3,
+            deadline_hours: 72,
             quiet_hours: QuietHours::parse("22:00-05:00").expect("the default quiet hours are valid"),
             snooze_options: ["1h", "4h", "tonight"].iter().filter_map(|s| Snooze::parse(s)).collect(),
             busy_extension_hours: 24,
@@ -291,6 +294,8 @@ pub struct Decision {
 /// Why a request for an "I'm busy" extension was turned down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionRefused {
+    /// The policy gives none (`busy_extension_hours` is 0): the restart happens at the deadline.
+    NotOffered,
     AlreadyUsed,
     /// The countdown has started, or the cycle is over.
     TooLate,
@@ -313,10 +318,10 @@ impl RestartPolicy {
         host_groups.iter().any(|group| self.excluded_groups.iter().any(|excluded| excluded.eq_ignore_ascii_case(group)))
     }
 
-    /// When the restart is due: `deadline_days` after it became necessary, plus an extension and a call grace if used.
+    /// When the restart is due: `deadline_hours` after it became necessary, plus an extension and a call grace if used.
     pub fn deadline(&self, state: &RestartState) -> i64 {
         state.required_at
-            + i64::from(self.deadline_days) * DAY
+            + i64::from(self.deadline_hours) * HOUR
             + if state.extension_used { i64::from(self.busy_extension_hours) * HOUR } else { 0 }
             + if state.call_grace_used { i64::from(self.call_grace_minutes) * MINUTE } else { 0 }
             + state.late_seconds
@@ -426,6 +431,9 @@ impl RestartPolicy {
     /// "I'm busy": moves the deadline by `busy_extension_hours`, once per cycle and only before the countdown.
     /// Returns the new deadline. The caller logs it.
     pub fn request_busy_extension(&self, state: &mut RestartState, now: i64) -> Result<i64, ExtensionRefused> {
+        if self.busy_extension_hours == 0 {
+            return Err(ExtensionRefused::NotOffered);
+        }
         if state.extension_used {
             return Err(ExtensionRefused::AlreadyUsed);
         }
@@ -472,7 +480,7 @@ mod tests {
     #[test]
     fn the_defaults_are_the_agreed_values_and_the_strings_parse() {
         let p = policy();
-        assert_eq!((p.deadline_days, p.busy_extension_hours, p.final_warning_minutes, p.countdown_minutes), (3, 24, 30, 5));
+        assert_eq!((p.deadline_hours, p.busy_extension_hours, p.final_warning_minutes, p.countdown_minutes), (72, 24, 30, 5));
         assert_eq!(p.snooze_options, vec![Snooze::OneHour, Snooze::FourHours, Snooze::Tonight]);
         assert!(p.defer_during_calls);
         assert_eq!(p.excluded_groups, vec!["servers", "meeting-rooms"]);
@@ -662,6 +670,11 @@ mod tests {
         let mut finished = RestartState::new(REQUIRED_AT);
         finished.outcome = Some(Method::User);
         assert_eq!(p.request_busy_extension(&mut finished, due - HOUR), Err(ExtensionRefused::TooLate));
+
+        let none = RestartPolicy { busy_extension_hours: 0, ..policy() };
+        let mut state = RestartState::new(REQUIRED_AT);
+        assert_eq!(none.request_busy_extension(&mut state, due - HOUR), Err(ExtensionRefused::NotOffered));
+        assert_eq!((none.deadline(&state), state.extension_used), (due, false), "the deadline stays put");
     }
 
     /// No tray: the same schedule on a standard notification, and the deadline is still enforced.
@@ -728,7 +741,7 @@ mod tests {
     }
 
     fn advance_notice(hours: u32) -> RestartPolicy {
-        RestartPolicy { treatment: Treatment::AdvanceNotice, advance_notice_hours: hours, deadline_days: 7, ..policy() }
+        RestartPolicy { treatment: Treatment::AdvanceNotice, advance_notice_hours: hours, deadline_hours: 7 * 24, ..policy() }
     }
 
     /// The one early notice comes `advance_notice_hours` before the deadline, whether or not the reminders are snoozed,

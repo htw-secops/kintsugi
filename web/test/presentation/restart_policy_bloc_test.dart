@@ -9,7 +9,7 @@ import 'package:kintsugi_web/presentation/settings/restart_policy_bloc.dart';
 import 'package:kintsugi_web/presentation/settings/settings_state.dart';
 
 RestartPolicySettings _policy({List<RestartDepartmentRule> rules = const []}) => RestartPolicySettings(
-      deadlineDays: 3,
+      deadlineHours: 3,
       quietHours: '22:00-05:00',
       snoozeOptions: const ['1h', '4h'],
       busyExtensionHours: 24,
@@ -45,7 +45,7 @@ void main() {
   const itRule = RestartDepartmentRule(
     department: 'IT',
     treatment: RestartTreatment.advanceNotice,
-    deadlineDays: 7,
+    deadlineHours: 7,
     advanceNoticeHours: 48,
   );
 
@@ -62,7 +62,7 @@ void main() {
 
   test('the mapper writes the rollout by name, and reads a missing or unknown one as off', () {
     const enforcing = RestartPolicySettings(
-      deadlineDays: 3,
+      deadlineHours: 3,
       quietHours: '22:00-05:00',
       snoozeOptions: ['1h'],
       busyExtensionHours: 24,
@@ -86,7 +86,7 @@ void main() {
       ],
     });
     expect(read.departmentRules.single.treatment, RestartTreatment.advanceNotice);
-    expect(read.departmentRules.single.deadlineDays, isNull);
+    expect(read.departmentRules.single.deadlineHours, isNull);
   });
 
   blocTest<RestartPolicyBloc, SettingsState<RestartPolicySettings>>(

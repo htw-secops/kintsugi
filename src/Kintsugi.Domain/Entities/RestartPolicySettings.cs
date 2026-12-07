@@ -11,17 +11,18 @@ namespace Kintsugi.Domain.Entities;
 /// </summary>
 /// <remarks>
 /// The values are the agent's (<c>restart_policy.rs</c>), written here once so an administrator changes them in one place.
-/// The limits are the server's and stricter than the agent's, because they protect people: a deadline of at least two days, a
+/// The limits are the server's and stricter than the agent's, because they protect people: a deadline of at least an hour, a
 /// last countdown of at least five minutes, quiet hours that are a night of at most ten hours, at least one snooze option, and a
 /// call hold that cannot be turned off. The agent still accepts a wider range, so an older server's policy keeps working. Which hosts are
 /// prompted or restarted at all is <see cref="Rollout"/>, for the whole fleet; a host's own switch file still turns it on alone.
 /// </remarks>
 public class RestartPolicySettings : BaseEntity
 {
-    /// <summary>At least two days: a one-day deadline forces a restart within 24 hours of the update, for the whole fleet or for
-    /// a department, which leaves no working day to find a good moment.</summary>
-    public const int MinDeadlineDays = 2;
-    public const int MaxDeadlineDays = 60;
+    /// <summary>At least an hour, so the hourly reminder is seen at least once before the final warning. It was two days, to leave
+    /// a working day to find a good moment; it came down so the policy can match an RMM's 8 hours with a reminder every hour,
+    /// which is what people were used to when Kintsugi took over Windows restarts from it.</summary>
+    public const int MinDeadlineHours = 1;
+    public const int MaxDeadlineHours = 60 * 24;
     public const int MaxBusyExtensionHours = 168;
     public const int MinFinalWarningMinutes = 5;
     public const int MaxFinalWarningMinutes = 240;
@@ -42,8 +43,9 @@ public class RestartPolicySettings : BaseEntity
     /// <summary>The snooze choices a person may be offered, in the words the agent reads.</summary>
     public static readonly IReadOnlyList<string> AllowedSnoozeOptions = ["1h", "4h", "tonight"];
 
-    /// <summary>Days from when a restart became necessary to the final warning and the forced restart.</summary>
-    public int DeadlineDays { get; private set; }
+    /// <summary>Hours from when a restart became necessary to the forced restart (the final warning runs up to it). An agent
+    /// older than Windows 0.78.0 reads only days, so <see cref="DeadlineDaysForOlderAgents"/> is sent beside it.</summary>
+    public int DeadlineHours { get; private set; }
 
     /// <summary>The window of the day, in the device's own local time, when an idle device may be restarted silently:
     /// <c>"22:00-05:00"</c>. May cross midnight.</summary>
@@ -52,7 +54,8 @@ public class RestartPolicySettings : BaseEntity
     /// <summary>Comma-separated from <see cref="AllowedSnoozeOptions"/>: what the reminder offers besides "Restart now".</summary>
     public string SnoozeOptions { get; private set; } = default!;
 
-    /// <summary>How long the once-per-cycle "I'm busy" extension postpones the deadline.</summary>
+    /// <summary>How long the once-per-cycle "I'm busy" extension postpones the deadline. 0 offers none, so the restart happens at
+    /// the deadline: an RMM's "8 hours, then you restart". An agent older than Windows 0.78.0 refuses 0 and uses its own 24.</summary>
     public int BusyExtensionHours { get; private set; }
 
     public int FinalWarningMinutes { get; private set; }
@@ -72,22 +75,22 @@ public class RestartPolicySettings : BaseEntity
     }
 
     /// <summary>The agreed values, used until an administrator saves some. Not stored.</summary>
-    public static RestartPolicySettings Defaults() => Create(3, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true);
+    public static RestartPolicySettings Defaults() => Create(72, "22:00-05:00", ["1h", "4h", "tonight"], 24, 30, 5, true);
 
     public static RestartPolicySettings Create(
-        int deadlineDays, string quietHours, IReadOnlyList<string> snoozeOptions, int busyExtensionHours, int finalWarningMinutes, int countdownMinutes, bool deferDuringCalls)
+        int deadlineHours, string quietHours, IReadOnlyList<string> snoozeOptions, int busyExtensionHours, int finalWarningMinutes, int countdownMinutes, bool deferDuringCalls)
     {
         var settings = new RestartPolicySettings();
-        settings.Update(deadlineDays, quietHours, snoozeOptions, busyExtensionHours, finalWarningMinutes, countdownMinutes, deferDuringCalls);
+        settings.Update(deadlineHours, quietHours, snoozeOptions, busyExtensionHours, finalWarningMinutes, countdownMinutes, deferDuringCalls);
         return settings;
     }
 
     public void Update(
-        int deadlineDays, string quietHours, IReadOnlyList<string> snoozeOptions, int busyExtensionHours, int finalWarningMinutes, int countdownMinutes, bool deferDuringCalls)
+        int deadlineHours, string quietHours, IReadOnlyList<string> snoozeOptions, int busyExtensionHours, int finalWarningMinutes, int countdownMinutes, bool deferDuringCalls)
     {
-        if (deadlineDays is < MinDeadlineDays or > MaxDeadlineDays)
+        if (deadlineHours is < MinDeadlineHours or > MaxDeadlineHours)
         {
-            throw new DomainException($"The deadline must be between {MinDeadlineDays} and {MaxDeadlineDays} days.");
+            throw new DomainException(DeadlineMessage);
         }
 
         if (!IsValidQuietHours(quietHours))
@@ -105,9 +108,9 @@ public class RestartPolicySettings : BaseEntity
             throw new DomainException(DeferDuringCallsMessage);
         }
 
-        if (busyExtensionHours is < 1 or > MaxBusyExtensionHours)
+        if (busyExtensionHours is < 0 or > MaxBusyExtensionHours)
         {
-            throw new DomainException($"The busy extension must be between 1 and {MaxBusyExtensionHours} hours.");
+            throw new DomainException($"The busy extension must be between 0 (none) and {MaxBusyExtensionHours} hours.");
         }
 
         if (finalWarningMinutes is < MinFinalWarningMinutes or > MaxFinalWarningMinutes)
@@ -120,7 +123,7 @@ public class RestartPolicySettings : BaseEntity
             throw new DomainException($"The countdown must be between {MinCountdownMinutes} and {MaxCountdownMinutes} minutes.");
         }
 
-        DeadlineDays = deadlineDays;
+        DeadlineHours = deadlineHours;
         QuietHours = quietHours;
         SnoozeOptions = string.Join(",", snoozeOptions);
         BusyExtensionHours = busyExtensionHours;
@@ -142,6 +145,12 @@ public class RestartPolicySettings : BaseEntity
         Rollout = rollout;
         MarkUpdated();
     }
+
+    public static readonly string DeadlineMessage = $"The deadline must be between {MinDeadlineHours} and {MaxDeadlineHours} hours.";
+
+    /// <summary>The deadline as an agent older than Windows 0.78.0 reads it, in whole days, rounded up so it never restarts
+    /// sooner than the hours say: 8 hours is 1 day there. That agent refuses less than 1 and falls back to its default.</summary>
+    public static int DeadlineDaysForOlderAgents(int deadlineHours) => (deadlineHours + 23) / 24;
 
     public const string QuietHoursMessage = "Quiet hours must look like 22:00-05:00: a night that starts between 18:00 and 02:00, ends by 08:00 (or before midnight) and lasts at most 10 hours.";
     public static readonly string SnoozeOptionsMessage = $"Choose at least one snooze option, from {string.Join(", ", AllowedSnoozeOptions)}, each at most once.";

@@ -19,6 +19,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`HostRestartPolicyDto.rollout`** (`off`, `prompts`, `enforce`) is mirrored by the Windows agent's
   `restart_config::ServerRestartPolicy.rollout` and read by `Rollout::parse`, where anything else is Off. The admin UI
   reads the settings' `rollout` by name (`RestartRollout.wireName`). Only Windows hosts are sent a restart policy.
+- **`HostRestartPolicyDto.deadlineHours` and `deadlineDays` are both sent**, mirrored by `ServerRestartPolicy.deadline_hours`
+  (`Option`, read first) and `deadline_days` (required by every agent before 0.78.0, so removing it from the DTO breaks their
+  check-in parse). The admin UI and the update command carry hours only (`deadlineHours`).
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
 - **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of

@@ -5,7 +5,7 @@ import '../../domain/entities/settings.dart';
 /// Reads a `RestartPolicySettingsDto`. A treatment this client does not know (a newer server) reads as advance notice, the
 /// gentler of the two: it still restarts, but at a time the person was told.
 RestartPolicySettings restartPolicyFromJson(Map<String, dynamic> json) => RestartPolicySettings(
-      deadlineDays: (json['deadlineDays'] as num?)?.toInt() ?? 3,
+      deadlineHours: (json['deadlineHours'] as num?)?.toInt() ?? 72,
       quietHours: json['quietHours'] as String? ?? '22:00-05:00',
       snoozeOptions: stringListFromJson(json['snoozeOptions']),
       busyExtensionHours: (json['busyExtensionHours'] as num?)?.toInt() ?? 24,
@@ -22,7 +22,7 @@ RestartPolicySettings restartPolicyFromJson(Map<String, dynamic> json) => Restar
               [for (final t in RestartTreatment.values) t.wireName],
               RestartTreatment.advanceNotice,
             ),
-            deadlineDays: (rule['deadlineDays'] as num?)?.toInt(),
+            deadlineHours: (rule['deadlineHours'] as num?)?.toInt(),
             advanceNoticeHours:
                 (rule['advanceNoticeHours'] as num?)?.toInt() ?? RestartPolicySettings.defaultAdvanceNoticeHours,
           ),
@@ -40,7 +40,7 @@ RestartPolicySettings restartPolicyFromJson(Map<String, dynamic> json) => Restar
 
 /// Writes an `UpdateRestartPolicySettingsCommand`. `knownDepartments` is not sent: it is the server's list.
 Map<String, Object?> restartPolicyToJson(RestartPolicySettings settings) => {
-      'deadlineDays': settings.deadlineDays,
+      'deadlineHours': settings.deadlineHours,
       'quietHours': settings.quietHours,
       'snoozeOptions': settings.snoozeOptions,
       'busyExtensionHours': settings.busyExtensionHours,
@@ -54,7 +54,7 @@ Map<String, Object?> restartPolicyToJson(RestartPolicySettings settings) => {
             'department': rule.department,
             // The name, not an ordinal: this enum has a converter on the server.
             'treatment': rule.treatment.wireName,
-            'deadlineDays': rule.deadlineDays,
+            'deadlineHours': rule.deadlineHours,
             'advanceNoticeHours': rule.advanceNoticeHours,
           },
       ],

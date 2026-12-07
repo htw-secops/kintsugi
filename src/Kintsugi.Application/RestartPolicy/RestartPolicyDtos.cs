@@ -3,16 +3,16 @@ using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.RestartPolicy;
 
-public record RestartDepartmentRuleDto(string Department, RestartTreatment Treatment, int? DeadlineDays, int AdvanceNoticeHours)
+public record RestartDepartmentRuleDto(string Department, RestartTreatment Treatment, int? DeadlineHours, int AdvanceNoticeHours)
 {
     public static RestartDepartmentRuleDto FromEntity(RestartDepartmentRule rule) =>
-        new(rule.Department, rule.Treatment, rule.DeadlineDays, rule.AdvanceNoticeHours);
+        new(rule.Department, rule.Treatment, rule.DeadlineHours, rule.AdvanceNoticeHours);
 }
 
 /// <summary>What an administrator sees and edits: the policy, the department rules, and the departments in use so a rule can
 /// be chosen rather than typed.</summary>
 public record RestartPolicySettingsDto(
-    int DeadlineDays,
+    int DeadlineHours,
     string QuietHours,
     IReadOnlyList<string> SnoozeOptions,
     int BusyExtensionHours,
@@ -26,7 +26,7 @@ public record RestartPolicySettingsDto(
     public static RestartPolicySettingsDto From(
         RestartPolicySettings settings, IEnumerable<RestartDepartmentRule> rules, IEnumerable<string> knownDepartments) =>
         new(
-            settings.DeadlineDays,
+            settings.DeadlineHours,
             settings.QuietHours,
             settings.SnoozeOptionList,
             settings.BusyExtensionHours,
@@ -44,6 +44,9 @@ public record RestartPolicySettingsDto(
 /// </summary>
 /// <param name="Treatment"><c>standard</c>, <c>advance-notice</c> or <c>exempt</c>.</param>
 /// <param name="AdvanceNoticeHours">For <c>advance-notice</c>, how long before the restart the heads-up goes out; otherwise 0.</param>
+/// <param name="DeadlineDays">The deadline in whole days, rounded up, for a Windows agent older than 0.78.0, which reads
+/// nothing else and must still parse the answer (<see cref="RestartPolicySettings.DeadlineDaysForOlderAgents"/>).</param>
+/// <param name="DeadlineHours">The deadline itself, which 0.78.0 and later read in place of the days.</param>
 /// <param name="Rollout"><c>off</c>, <c>prompts</c> or <c>enforce</c>: the fleet's <see cref="RestartPolicySettings.Rollout"/>, which
 /// the agent adds to its own switch files. An agent that predates it ignores it and keeps using the files alone.</param>
 public record HostRestartPolicyDto(
@@ -56,4 +59,5 @@ public record HostRestartPolicyDto(
     bool DeferDuringCalls,
     string Treatment,
     int AdvanceNoticeHours,
-    string Rollout = RestartPolicyResolver.RolloutOff);
+    string Rollout = RestartPolicyResolver.RolloutOff,
+    int DeadlineHours = 0);

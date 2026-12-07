@@ -55,7 +55,7 @@ class _RestartPolicyForm extends StatefulWidget {
 }
 
 class _RestartPolicyFormState extends State<_RestartPolicyForm> {
-  final _deadlineDays = TextEditingController();
+  final _deadlineHours = TextEditingController();
   final _quietHours = TextEditingController();
   final _busyHours = TextEditingController();
   final _finalWarning = TextEditingController();
@@ -68,7 +68,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
 
   @override
   void dispose() {
-    for (final controller in [_deadlineDays, _quietHours, _busyHours, _finalWarning, _countdown]) {
+    for (final controller in [_deadlineHours, _quietHours, _busyHours, _finalWarning, _countdown]) {
       controller.dispose();
     }
     for (final rule in _rules) {
@@ -82,7 +82,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
   /// Fills the controls from what the server holds. Driven by a listener, not the builder: a builder that assigned to a
   /// controller would fight the operator for the cursor on every keystroke.
   void _hydrate(RestartPolicySettings settings) {
-    _deadlineDays.text = settings.deadlineDays.toString();
+    _deadlineHours.text = settings.deadlineHours.toString();
     _quietHours.text = settings.quietHours;
     _busyHours.text = settings.busyExtensionHours.toString();
     _finalWarning.text = settings.finalWarningMinutes.toString();
@@ -103,7 +103,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
             _RuleDraft(
               department: rule.department,
               treatment: rule.treatment,
-              deadline: rule.deadlineDays?.toString() ?? '',
+              deadline: rule.deadlineHours?.toString() ?? '',
               notice: rule.advanceNoticeHours.toString(),
             ),
         ]);
@@ -137,7 +137,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
     context.read<RestartPolicyBloc>().add(RestartPolicySaveRequested(RestartPolicySettings(
           // Parsed leniently on purpose, as on the patching policy: the server holds the limits, and a second copy of
           // them here would only drift. A blank field falls back to the default the server would use.
-          deadlineDays: int.tryParse(_deadlineDays.text) ?? 3,
+          deadlineHours: int.tryParse(_deadlineHours.text) ?? 72,
           quietHours: _quietHours.text.trim(),
           // In the order the agent offers them, not the order they were ticked.
           snoozeOptions: [for (final option in RestartPolicySettings.allowedSnoozeOptions) if (_snoozes.contains(option)) option],
@@ -153,7 +153,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
                 treatment: rule.treatment,
                 // An Exempt rule hides these two fields, so a stale hidden value must not be sent: the server would
                 // reject it with an error no visible field can show.
-                deadlineDays: rule.treatment == RestartTreatment.exempt ? null : int.tryParse(rule.deadline.text),
+                deadlineHours: rule.treatment == RestartTreatment.exempt ? null : int.tryParse(rule.deadline.text),
                 advanceNoticeHours: rule.treatment == RestartTreatment.exempt
                     ? RestartPolicySettings.defaultAdvanceNoticeHours
                     : int.tryParse(rule.notice.text) ?? RestartPolicySettings.defaultAdvanceNoticeHours,
@@ -217,8 +217,8 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
                 const SubHeadingTight('For everyone'),
                 LabelledField(
                   label: 'Deadline',
-                  hints: const [HintText('Days after updates are installed until the final warning and the restart.')],
-                  child: _number(_deadlineDays, state, 'DeadlineDays'),
+                  hints: const [HintText('Hours after updates are installed until the restart, for example 8, or 72 for three days. The final warning comes just before it, and the reminder repeats every hour until then.')],
+                  child: _number(_deadlineHours, state, 'DeadlineHours'),
                 ),
                 LabelledField(
                   label: 'Quiet hours',
@@ -248,7 +248,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
                 ),
                 LabelledField(
                   label: 'I\'m busy extension (hours)',
-                  hints: const [HintText('One extension per update, asked for from the final warning.')],
+                  hints: const [HintText('One extension per update, asked for from the final warning. 0 offers none, so the restart happens at the deadline.')],
                   child: _number(_busyHours, state, 'BusyExtensionHours'),
                 ),
                 LabelledField(
@@ -353,9 +353,9 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
           if (advance) ...[
             const SizedBox(height: 8),
             LabelledField(
-              label: 'Own deadline (days)',
+              label: 'Own deadline (hours)',
               hints: const [HintText('Leave blank for the fleet\'s. The reminders name the exact restart time from the start.')],
-              child: _number(rule.deadline, state, 'DepartmentRules[$index].DeadlineDays', hint: 'Same as everyone'),
+              child: _number(rule.deadline, state, 'DepartmentRules[$index].DeadlineHours', hint: 'Same as everyone'),
             ),
             LabelledField(
               label: 'Heads-up (hours before)',
