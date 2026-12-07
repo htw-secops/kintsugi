@@ -13,7 +13,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Kintsugi.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(ApplicationDbContext))]
-    [Migration("20261206215908_AddWindowsDiskCleanup")]
+    [Migration("20261207003321_AddWindowsDiskCleanup")]
     partial class AddWindowsDiskCleanup
     {
         /// <inheritdoc />
@@ -2707,7 +2707,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int?>("DeadlineDays")
+                    b.Property<int?>("DeadlineHours")
                         .HasColumnType("integer");
 
                     b.Property<string>("Department")
@@ -2746,7 +2746,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int>("DeadlineDays")
+                    b.Property<int>("DeadlineHours")
                         .HasColumnType("integer");
 
                     b.Property<bool>("DeferDuringCalls")

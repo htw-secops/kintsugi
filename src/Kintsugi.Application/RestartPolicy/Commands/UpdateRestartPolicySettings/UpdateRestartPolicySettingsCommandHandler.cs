@@ -24,19 +24,19 @@ public class UpdateRestartPolicySettingsCommandHandler : IRequestHandler<UpdateR
         if (settings is null)
         {
             settings = RestartPolicySettings.Create(
-                request.DeadlineDays, request.QuietHours, request.SnoozeOptions, request.BusyExtensionHours, request.FinalWarningMinutes, request.CountdownMinutes, request.DeferDuringCalls);
+                request.DeadlineHours, request.QuietHours, request.SnoozeOptions, request.BusyExtensionHours, request.FinalWarningMinutes, request.CountdownMinutes, request.DeferDuringCalls);
             await _repository.AddSettingsAsync(settings, cancellationToken);
         }
         else
         {
             settings.Update(
-                request.DeadlineDays, request.QuietHours, request.SnoozeOptions, request.BusyExtensionHours, request.FinalWarningMinutes, request.CountdownMinutes, request.DeferDuringCalls);
+                request.DeadlineHours, request.QuietHours, request.SnoozeOptions, request.BusyExtensionHours, request.FinalWarningMinutes, request.CountdownMinutes, request.DeferDuringCalls);
         }
 
         settings.SetRollout(request.Rollout);
 
         var rules = request.DepartmentRules
-            .Select(r => RestartDepartmentRule.Create(r.Department, r.Treatment, r.DeadlineDays, r.AdvanceNoticeHours))
+            .Select(r => RestartDepartmentRule.Create(r.Department, r.Treatment, r.DeadlineHours, r.AdvanceNoticeHours))
             .ToList();
         await _repository.ReplaceRulesAsync(rules, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);

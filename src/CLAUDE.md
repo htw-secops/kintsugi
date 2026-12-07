@@ -1961,8 +1961,9 @@ and the host page shows a card; nothing restarts the host.
 ## The restart policy, and special treatment by department
 
 `RestartPolicySettings` (singleton, `restart_policy_settings`) holds the numbers the Windows agent's restart policy
-follows: the deadline in days (default 3), quiet hours (`22:00-05:00`, the device's own local time), the snooze choices
-(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours), the final warning (30 minutes), the countdown (5 minutes) and
+follows: the deadline in hours (default 72, 1 to 1440; it was days, at least two, until an RMM's 8 hours had to be
+matched), quiet hours (`22:00-05:00`, the device's own local time), the snooze choices
+(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours; 0 offers none, so the restart happens at the deadline), the final warning (30 minutes), the countdown (5 minutes) and
 whether a call or presentation holds a restart back once. The values and their limits mirror the agent's
 `restart_policy.rs`; nothing is saved until an administrator does, and until then the agreed defaults apply
 (`RestartPolicySettings.Defaults()`, not stored). `GET` and `PUT /api/admin/settings/restart-policy` on
@@ -1998,7 +1999,11 @@ switches the policy off rather than on. This is what lets Kintsugi restart PCs t
 patching (and its reboots) is turned off: the normal patch cycle installs and never restarts, and the deadline is the restart.
 
 The agent's Rust mirror of `HostRestartPolicyDto` is hand-kept, like the other agent shapes
-(`.claude/rules/hand-mirrored-dtos.md`).
+(`.claude/rules/hand-mirrored-dtos.md`). **It carries the deadline twice**: `deadlineHours`, which Windows agent 0.78.0 and
+later read, and `deadlineDays`, the same deadline in whole days rounded up
+(`RestartPolicySettings.DeadlineDaysForOlderAgents`), because an older agent requires that field and would otherwise fail
+to read the check-in answer. Rounding up means an older agent never restarts sooner than the hours say: 8 hours is a day
+there. Drop the days only once no agent before 0.78.0 is left.
 
 ## The Autonomy page: why patching is slow, and who started each patch
 

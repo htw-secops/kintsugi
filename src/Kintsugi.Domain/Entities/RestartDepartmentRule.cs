@@ -23,8 +23,8 @@ public class RestartDepartmentRule : BaseEntity
 
     public RestartTreatment Treatment { get; private set; }
 
-    /// <summary>A deadline of their own, in days, in place of the policy's. Null keeps the policy's.</summary>
-    public int? DeadlineDays { get; private set; }
+    /// <summary>A deadline of their own, in hours, in place of the policy's. Null keeps the policy's.</summary>
+    public int? DeadlineHours { get; private set; }
 
     /// <summary>For <see cref="RestartTreatment.AdvanceNotice"/>: how long before the restart a heads-up is sent that says
     /// exactly when it will be. The reminders name the time from the start regardless.</summary>
@@ -34,7 +34,7 @@ public class RestartDepartmentRule : BaseEntity
     {
     }
 
-    public static RestartDepartmentRule Create(string department, RestartTreatment treatment, int? deadlineDays, int advanceNoticeHours)
+    public static RestartDepartmentRule Create(string department, RestartTreatment treatment, int? deadlineHours, int advanceNoticeHours)
     {
         var name = department?.Trim() ?? string.Empty;
         if (name.Length is 0 or > MaxDepartmentLength)
@@ -47,9 +47,9 @@ public class RestartDepartmentRule : BaseEntity
             throw new DomainException("Unknown restart treatment.");
         }
 
-        if (deadlineDays is < RestartPolicySettings.MinDeadlineDays or > RestartPolicySettings.MaxDeadlineDays)
+        if (deadlineHours is < RestartPolicySettings.MinDeadlineHours or > RestartPolicySettings.MaxDeadlineHours)
         {
-            throw new DomainException($"A department deadline must be between {RestartPolicySettings.MinDeadlineDays} and {RestartPolicySettings.MaxDeadlineDays} days.");
+            throw new DomainException($"A department deadline must be between {RestartPolicySettings.MinDeadlineHours} and {RestartPolicySettings.MaxDeadlineHours} hours.");
         }
 
         if (advanceNoticeHours is < MinAdvanceNoticeHours or > MaxAdvanceNoticeHours)
@@ -57,6 +57,6 @@ public class RestartDepartmentRule : BaseEntity
             throw new DomainException($"The advance notice must be between {MinAdvanceNoticeHours} and {MaxAdvanceNoticeHours} hours.");
         }
 
-        return new RestartDepartmentRule { Department = name, Treatment = treatment, DeadlineDays = deadlineDays, AdvanceNoticeHours = advanceNoticeHours };
+        return new RestartDepartmentRule { Department = name, Treatment = treatment, DeadlineHours = deadlineHours, AdvanceNoticeHours = advanceNoticeHours };
     }
 }

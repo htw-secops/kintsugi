@@ -142,7 +142,7 @@ pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, n
         },
         Action::FinalWarning { restart_at } => PromptView::FinalWarning {
             restart_at: *restart_at,
-            can_extend: !state.extension_used && now < policy.deadline(state),
+            can_extend: policy.busy_extension_hours > 0 && !state.extension_used && now < policy.deadline(state),
             extension_hours: policy.busy_extension_hours,
         },
         Action::Countdown { restart_at } => PromptView::Countdown { restart_at: *restart_at },
@@ -537,6 +537,8 @@ mod tests {
         let late = policy.deadline(&state) + 1;
         state.extension_used = false;
         assert_eq!(view_for(&warning, &policy, &state, late), PromptView::FinalWarning { restart_at: 500_000, can_extend: false, extension_hours: 24 }, "too late once the deadline is past");
+        let none = RestartPolicy { busy_extension_hours: 0, ..RestartPolicy::default() };
+        assert_eq!(view_for(&warning, &none, &state, 2_000), PromptView::FinalWarning { restart_at: 500_000, can_extend: false, extension_hours: 0 }, "a policy with no extension offers no button");
     }
 
     #[test]
@@ -690,7 +692,7 @@ mod tests {
     fn an_advance_notice_host_is_told_the_restart_time_in_every_reminder_and_a_standard_one_is_not() {
         let state = RestartState::new(1_000);
         let standard = RestartPolicy::default();
-        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_days: 7, ..RestartPolicy::default() };
+        let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_hours: 7 * 24, ..RestartPolicy::default() };
 
         let told = view_for(&Action::HeadsUp, &notice, &state, 2_000);
         let reminded = view_for(&Action::Notify, &notice, &state, 2_000);

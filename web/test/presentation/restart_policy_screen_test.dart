@@ -27,7 +27,7 @@ void main() {
   testWidgets('an Exempt rule sends no deadline and the default heads-up, not the hidden values it was edited from',
       (tester) async {
     final repository = _Fake(const RestartPolicySettings(
-      deadlineDays: 3,
+      deadlineHours: 3,
       quietHours: '22:00-05:00',
       snoozeOptions: ['1h'],
       busyExtensionHours: 24,
@@ -36,7 +36,7 @@ void main() {
       deferDuringCalls: true,
       departmentRules: [
         RestartDepartmentRule(
-            department: 'IT', treatment: RestartTreatment.advanceNotice, deadlineDays: 7, advanceNoticeHours: 999),
+            department: 'IT', treatment: RestartTreatment.advanceNotice, deadlineHours: 7, advanceNoticeHours: 999),
       ],
       knownDepartments: ['IT', 'Sales'],
     ));
@@ -58,7 +58,7 @@ void main() {
 
     final rule = repository.saved!.departmentRules.single;
     expect(rule.treatment, RestartTreatment.exempt);
-    expect(rule.deadlineDays, isNull);
+    expect(rule.deadlineHours, isNull);
     expect(rule.advanceNoticeHours, RestartPolicySettings.defaultAdvanceNoticeHours);
   });
 }

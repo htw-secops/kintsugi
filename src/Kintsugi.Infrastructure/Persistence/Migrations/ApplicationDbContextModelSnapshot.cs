@@ -2704,7 +2704,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int?>("DeadlineDays")
+                    b.Property<int?>("DeadlineHours")
                         .HasColumnType("integer");
 
                     b.Property<string>("Department")
@@ -2743,7 +2743,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int>("DeadlineDays")
+                    b.Property<int>("DeadlineHours")
                         .HasColumnType("integer");
 
                     b.Property<bool>("DeferDuringCalls")
