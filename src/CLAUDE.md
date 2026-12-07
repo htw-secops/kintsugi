@@ -1826,6 +1826,18 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
 
+## The Horizon compliance feed
+
+`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per device for the Horizon board
+report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
+snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
+verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
+not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
+for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **It is not callable by a
+script**: it needs an administrator's session. If Horizon is ever to pull it unattended, the way in is an integration route (below:
+`/api/integration/v1/`, `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named on
+Settings > Asset Register), not a new kind of credential; that is a decision about who may read the fleet, not something to add here.
+
 ## The asset register: pulled in, and host health read back (IP-1011)
 
 An asset register (an inventory system that knows who holds each device, where it sits, and its asset record) and
