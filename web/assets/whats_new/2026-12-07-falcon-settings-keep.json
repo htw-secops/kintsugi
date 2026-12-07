@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Saving the CrowdStrike Falcon connection without its API address or client ID now keeps the stored ones, so the stored client secret is no longer dropped as if the address had changed. Sending an empty address still returns it to the default."
+    }
+  ]
+}

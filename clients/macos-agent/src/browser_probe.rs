@@ -389,7 +389,7 @@ impl Host for SystemHost {
     /// by root and writable by nobody else. Root runs this path, so whoever can write any folder on the way to it can swap
     /// what root runs.
     fn root_trusted(&self, path: &Path) -> bool {
-        let only_root_writes = |m: &std::fs::Metadata| m.uid() == 0 && m.mode() & 0o022 == 0;
+        let only_root_writes = |m: &std::fs::Metadata| only_root_can_write(m.uid(), m.gid(), m.mode());
         std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && only_root_writes(&m))
             && path.ancestors().skip(1).all(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && only_root_writes(&m)))
     }
@@ -404,6 +404,14 @@ impl Host for SystemHost {
             _ => Vec::new(),
         }
     }
+}
+
+/// Owned by root and writable by nobody who is not root. Group write counts when the group is gid 0 (`wheel`): Microsoft
+/// AutoUpdate ships as `root:wheel 775`, and wheel's only member is root (administrators are in `admin`, gid 80, which is
+/// refused below); adding anyone to wheel, or making it their primary group, takes root already.
+/// Any other group with write, and any "other" write, is somebody who could swap what root runs.
+fn only_root_can_write(uid: u32, gid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o002 == 0 && (mode & 0o020 == 0 || gid == 0)
 }
 
 /// `CFBundleShortVersionString` out of `plutil -convert json` output.
@@ -431,6 +439,20 @@ impl Runner for SystemRunner {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn root_trust_allows_wheel_group_write_and_nothing_else() {
+        // Microsoft AutoUpdate: root:wheel, mode 775.
+        assert!(only_root_can_write(0, 0, 0o775));
+        assert!(only_root_can_write(0, 0, 0o755));
+        assert!(only_root_can_write(0, 0, 0o644));
+        // Another group with write (admin is gid 80), "other" write, or a non-root owner is not trusted.
+        assert!(!only_root_can_write(0, 80, 0o775));
+        assert!(!only_root_can_write(0, 0, 0o757));
+        assert!(!only_root_can_write(0, 0, 0o777));
+        assert!(!only_root_can_write(501, 0, 0o755));
+        assert!(only_root_can_write(0, 80, 0o755));
+    }
+
     use super::*;
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};

@@ -508,8 +508,9 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
         security_install::run(&client, config, &serial_number);
     }
 
-    // Same gates as the security agent report: the hourly firing or the boot one, never a request, and an identity (the
-    // plan request is authenticated). Fail open: see `browser_service::run`. May take up to the updater's 10 minute bound.
+    // Gates: an identity (the plan request is authenticated), and not on an invocation that served a request or while one
+    // waits in the queue (a person is waiting on that answer). Unlike the hourly-only reading this once claimed, a requested
+    // check-in that served nothing runs it too, as the security agent report above does. Fail open: see `browser_service::run`. May take up to the updater's 10 minute bound.
     if agent_identity.is_some() && served.is_empty() && !queue::has_pending_request(&config::queue_dir()) {
         browser_service::run(&client, config, &serial_number);
     }
