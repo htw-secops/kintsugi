@@ -84,6 +84,11 @@ public class PatchFailure : BaseEntity
     /// screen say "this one failure on 31 devices". Null on rows from before it existed.</summary>
     public string? FailureSignature { get; private set; }
 
+    /// <summary>The least free space, in bytes, the host's system drive has reported since this failure's latest try, or
+    /// null until a report after it. Only a Windows update that failed for disk space keeps it
+    /// (<c>ReportUpdateDownloadsCommandHandler</c>), so that it is retried once enough has been freed.</summary>
+    public long? LeastFreeBytesSinceFailure { get; private set; }
+
     private PatchFailure()
     {
     }
@@ -160,7 +165,34 @@ public class PatchFailure : BaseEntity
         // the column is what the screen sorts on.
         LastFailedUtc = failedUtc > LastFailedUtc ? failedUtc : LastFailedUtc;
         FailureCount++;
+        // Space measured before this try says nothing about what this try needed.
+        ForgetFreeSpace();
         MarkUpdated();
+    }
+
+    /// <summary>Starts <see cref="LeastFreeBytesSinceFailure"/> again from the next report: after another try, or once a
+    /// retry has been sent, so the next retry needs space freed after it.</summary>
+    public void ForgetFreeSpace()
+    {
+        LeastFreeBytesSinceFailure = null;
+        MarkUpdated();
+    }
+
+    /// <summary>
+    /// Takes the free space a report after this failure's latest try gives, and says whether it is at least
+    /// <paramref name="rise"/> above the least seen since. The least, not the first, so space freed a little at a time
+    /// adds up, and space Windows took back since does not count.
+    /// </summary>
+    public bool NoteFreeSpace(long freeBytes, long rise)
+    {
+        var risen = LeastFreeBytesSinceFailure is { } least && freeBytes - least >= rise;
+        if (LeastFreeBytesSinceFailure is null || freeBytes < LeastFreeBytesSinceFailure)
+        {
+            LeastFreeBytesSinceFailure = freeBytes;
+            MarkUpdated();
+        }
+
+        return risen;
     }
 
     /// <summary>

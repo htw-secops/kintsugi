@@ -503,7 +503,7 @@ decision (1 Dec 2026).
   "in-place repair install was tried and did not take", the server's "Windows could not repair itself"). It used to
   say "no Windows ISO for en-US", which sent an administrator to add an ISO Kintsugi already had.
   The report of the next broken-servicing failure, which goes out before `tick` looks for an ISO, leads with the same
-  reason (`record_failure`, 0.80.2): "...is scheduled" there was filed as "Kintsugi is reinstalling Windows over itself".
+  reason (`record_failure`, 0.81.1): "...is scheduled" there was filed as "Kintsugi is reinstalling Windows over itself".
   A repair install that takes, or an update that installs, clears it. When the logs gave nothing at the restart (setup
   may not have copied them yet), only the bare "Windows rolled it back" is saved, and the logs are read again while only
   tried media are left (`reason_to_give`). `setup-logs` is emptied before each setup run, so an earlier run's logs are

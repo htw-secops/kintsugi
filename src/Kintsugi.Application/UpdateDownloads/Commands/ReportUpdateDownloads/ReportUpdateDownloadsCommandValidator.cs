@@ -41,6 +41,7 @@ public class ReportUpdateDownloadsCommandValidator : AbstractValidator<ReportUpd
         // Twice would make the unique (host, update) index fail the whole report, not just this entry.
         RuleFor(x => x.Updates).Must(u => u.Select(x => x.UpdateId.ToLowerInvariant()).Distinct().Count() == u.Count)
             .When(x => x.Updates is not null).WithMessage("An update appears twice in one report.");
+        RuleFor(x => x.SystemDriveFreeBytes).GreaterThanOrEqualTo(0).When(x => x.SystemDriveFreeBytes is not null);
     }
 
     private static bool IsGuid(string? id) => id is { Length: HostUpdateDownload.UpdateIdLength } && Guid.TryParse(id, out _);
