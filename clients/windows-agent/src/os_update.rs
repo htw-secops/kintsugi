@@ -558,6 +558,38 @@ pub fn install_feature_upgrade(id: &str) -> Result<InstallOutcome> {
 
 const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";
 
+/// Why [`install`] and [`install_without_restart`] did not start: a restart this service ordered is counting down. Callers
+/// match on it ([`is_restart_refusal`]) so it is neither reported as a failed update nor counted as one: nothing ran, and the
+/// next install after the restart takes the update.
+pub const RESTART_UNDER_WAY: &str =
+    "not started: Kintsugi has ordered a restart, and Windows refuses an update search while one counts down; the update installs after the restart";
+
+/// When the restart this process last ordered goes off, in epoch seconds; 0 when it ordered none or took it back. In memory
+/// only: every restart and every install runs in the service, and a service restart ends the countdown's relevance.
+static RESTART_DUE_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long past its due time a restart still holds installs back: Windows takes a moment to begin, and an install started in
+/// that moment fails just the same.
+const RESTART_DUE_GRACE_SECS: u64 = 120;
+
+/// Whether a restart this service ordered (`shutdown.exe /r /t N`, [`restart`]) is counting down. Windows refuses an update
+/// search for the whole countdown with "A system shutdown is in progress" (0x8007045B), not only once it goes off: on Patch
+/// Tuesday, 9 Dec 2026, H5CD350KMVN's Restart now was ordered at 06:50:45 with five minutes to run, and an install started by
+/// the check-in's nobody-logged-on pass after its person signed out failed its search at 06:53. `restart_watch` already holds
+/// a restart while an install runs; this is the other order, an install that would start under a restart.
+pub fn restart_under_way() -> bool {
+    restart_under_way_at(RESTART_DUE_AT.load(std::sync::atomic::Ordering::SeqCst), crate::schedule::now_epoch())
+}
+
+fn restart_under_way_at(due_at: u64, now: u64) -> bool {
+    due_at != 0 && now <= due_at.saturating_add(RESTART_DUE_GRACE_SECS)
+}
+
+/// Whether `error` is [`RESTART_UNDER_WAY`]: an install that never started, not a failed one.
+pub fn is_restart_refusal(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains(RESTART_UNDER_WAY)
+}
+
 /// Whether `install` is running, the repair ladder included. A caller that gave up waiting (the tray's timeout) does not stop it,
 /// so `repair_install::tick` asks this before it starts a repair install: two installs of Windows must not run at once.
 static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -600,6 +632,9 @@ impl Drop for InstallRunning {
 /// Nothing is installed while an in-place repair install is running or waiting for its restart, and every result is
 /// told to `repair_install`, which schedules one when the same breakage survives a restart.
 pub fn install() -> Result<InstallOutcome> {
+    if restart_under_way() {
+        anyhow::bail!("{RESTART_UNDER_WAY}");
+    }
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
@@ -815,6 +850,9 @@ pub fn install_without_restart(ids: &[&str]) -> Result<InstallOutcome> {
     if let Some(id) = ids.iter().find(|id| !is_update_id(id)) {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
     }
+    if restart_under_way() {
+        anyhow::bail!("{RESTART_UNDER_WAY}");
+    }
     if let Some(reason) = crate::repair_install::blocks_updates() {
         anyhow::bail!("{reason}");
     }
@@ -996,6 +1034,7 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
         );
     }
 
+    RESTART_DUE_AT.store(crate::schedule::now_epoch() + delay_seconds, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
@@ -1007,6 +1046,7 @@ pub fn abort_restart() -> Result<()> {
     if !output.status.success() {
         anyhow::bail!("shutdown /a exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
     }
+    RESTART_DUE_AT.store(0, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
@@ -1033,6 +1073,31 @@ pub fn report_failed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_restart_holds_installs_back_from_its_order_until_shortly_after_it_goes_off() {
+        assert!(!restart_under_way_at(0, 1_000), "no restart ordered");
+        assert!(restart_under_way_at(1_300, 1_000), "counting down");
+        assert!(restart_under_way_at(1_300, 1_300 + RESTART_DUE_GRACE_SECS), "Windows is only just beginning");
+        assert!(!restart_under_way_at(1_300, 1_301 + RESTART_DUE_GRACE_SECS), "long gone: this service outlived it");
+    }
+
+    /// The install that failed H5CD350KMVN's search on Patch Tuesday: started under a restart this service had ordered.
+    /// It must refuse before running anything, and in words its callers recognise, so it is not filed as a failed update.
+    #[test]
+    fn no_install_starts_while_a_restart_is_counting_down() {
+        let _guard = MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        RESTART_DUE_AT.store(crate::schedule::now_epoch() + 300, std::sync::atomic::Ordering::SeqCst);
+
+        let prompted = install().expect_err("an install under a restart's countdown");
+        let silent = install_without_restart(&["7a3c0d6e-1f2b-4c5d-8e9f-0a1b2c3d4e5f"]).expect_err("the silent pass's too");
+        RESTART_DUE_AT.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        assert!(is_restart_refusal(&prompted), "{prompted:#}");
+        assert!(is_restart_refusal(&silent), "{silent:#}");
+        assert!(!install_running(), "refused before the install was marked running");
+        assert!(!is_restart_refusal(&anyhow::anyhow!("the Windows Update install exited with exit code: 1: A system shutdown is in progress.")));
+    }
+
     /// The hourly silent pass (`install_without_restart`) is an install too: `repair_install::tick` asks `install_running`
     /// before it starts setup.exe, and without the mark it started one under this pass.
     #[test]
