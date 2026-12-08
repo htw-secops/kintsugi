@@ -123,12 +123,23 @@ void main() {
     expect(find.text('FALCON_MISMATCH'), findsNothing);
   });
 
-  testWidgets('does not say CrowdStrike reports nothing when Falcon is not set up or its last sync failed', (tester) async {
-    locator.registerSingleton(GetHostKevFindings(_Repo(const HostKevFindings(falconSynced: false))));
+  testWidgets('says CrowdStrike is not set up, and where to set it up', (tester) async {
+    locator.registerSingleton(GetHostKevFindings(_Repo(const HostKevFindings(falconSynced: false, falconState: 'not_set_up'))));
     await _open(tester);
 
     expect(find.textContaining('reports no open known-exploited'), findsNothing);
-    expect(find.textContaining('Nothing is known yet'), findsOneWidget);
+    expect(find.textContaining('CrowdStrike is not set up'), findsOneWidget);
+  });
+
+  testWidgets('says the last sync failed, and why, instead of that nothing is open', (tester) async {
+    locator.registerSingleton(
+      GetHostKevFindings(_Repo(const HostKevFindings(falconSynced: false, falconState: 'failed', falconError: 'Falcon refused the API client'))),
+    );
+    await _open(tester);
+
+    expect(find.textContaining('reports no open known-exploited'), findsNothing);
+    expect(find.textContaining('last CrowdStrike sync failed'), findsOneWidget);
+    expect(find.textContaining('Falcon refused the API client'), findsOneWidget);
   });
 
   testWidgets('a failed load is a quiet line, not a crash', (tester) async {

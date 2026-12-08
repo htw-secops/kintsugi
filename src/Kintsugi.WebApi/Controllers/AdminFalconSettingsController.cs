@@ -1,5 +1,6 @@
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
+using Kintsugi.Application.VulnerabilitySources.Commands.SyncKevFindings;
 using Kintsugi.Application.VulnerabilitySources.Commands.UpdateFalconSettings;
 using Kintsugi.WebApi.Filters;
 
@@ -32,4 +33,13 @@ public class AdminFalconSettingsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<FalconSettingsDto>> Update(UpdateFalconSettingsCommand command, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(command, cancellationToken));
+
+    /// <summary>Runs the sync now instead of waiting for the hourly one, and answers with the settings so the page shows how it went.</summary>
+    [HttpPost("sync")]
+    [ProducesResponseType(typeof(FalconSettingsDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<FalconSettingsDto>> SyncNow(CancellationToken cancellationToken)
+    {
+        await _sender.Send(new SyncKevFindingsCommand(), cancellationToken);
+        return Ok(await _sender.Send(new GetFalconSettingsQuery(), cancellationToken));
+    }
 }
