@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "A Windows update that failed because the installed version's MSI was missing from Windows' cache, and whose installer comes as a zip (DisplayLink Graphics), no longer stops at \"winget's download … holds no .msi\": Kintsugi unpacks the zip, puts the old installer back and retries the update."
+    }
+  ]
+}

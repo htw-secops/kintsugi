@@ -236,6 +236,12 @@ pub fn report_failure(
     attempted_version: Option<&str>,
     error: &anyhow::Error,
 ) {
+    // A restart stops a script or installer part-way and is no fault of it: see `shutting_down`.
+    if shutting_down() {
+        logging::info(&format!("not reporting the failed patch of {application_name}: Windows is shutting down ({error:#})"));
+        return;
+    }
+
     // The host's own clock, not the server's arrival time: a host that patched overnight and could
     // not reach the server until morning would otherwise report the failure as having happened
     // when the network came back.
@@ -927,8 +933,47 @@ fn kill_tree(child: &mut std::process::Child) {
 /// A software title's action row comes through here too, and runs `--install` or `--uninstall`
 /// instead — see `prepare_script_run`, which re-verifies the action and every secret as well.
 pub fn patch_one(status: &UpgradeStatus, identity: &AgentIdentity) -> Result<()> {
+    if shutting_down() {
+        anyhow::bail!("Windows is shutting down, so the update was not started; the next patch cycle tries again");
+    }
     run_patch(status, identity)?;
     verify_installed_version(status)
+}
+
+/// Whether a restart or shutdown has been asked for since this boot, in the last [`RESTART_WINDOW`], and not
+/// cancelled: the newest event 1074 or 1075 from User32 in the System log is a 1074. Windows logs 1074 the moment
+/// anything asks (Windows Update's TrustedInstaller, `shutdown.exe`, the Start menu) and 1075 when `shutdown /a`
+/// cancels one; a PowerShell that cannot run answers "no", and patching goes on as it did before this check.
+///
+/// The agent starts at boot and checks in at once, and a Windows Update that needs a second restart begins it about
+/// then: on 8 Dec 2026 one PC's DisplayLink update started 14 seconds after TrustedInstaller's 1074, PowerShell died
+/// with exit code 1 and printed nothing, and the blank failure stayed on Failed Updates although the next cycle
+/// patched it. So nothing is started while this is true, and nothing that fails while it is true is reported
+/// (`report_failure`).
+///
+/// Not `GetSystemMetrics(SM_SHUTTINGDOWN)`, nor `StartService` answering 1115: tested on a Windows 11 PC through three
+/// restarts that day, from session 0 neither changed in the 30-odd seconds before services were stopped.
+pub fn shutting_down() -> bool {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime = Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() });
+    let query = restart_query(uptime);
+    match Command::new(POWERSHELL).args(["-NoProfile", "-NonInteractive", "-Command", &query]).output() {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).trim() == "1074",
+        Err(_) => false,
+    }
+}
+
+/// How far back a restart request still counts: a restart counting down for longer than this is far enough off to
+/// patch before it, and one cancelled without a 1075 stops patching for no longer than this.
+const RESTART_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+/// The PowerShell [`shutting_down`] runs: the newest User32 1074 or 1075 since `uptime` ago, capped at
+/// [`RESTART_WINDOW`], so the request for the restart that has already happened never counts.
+fn restart_query(uptime: Duration) -> String {
+    let seconds = uptime.min(RESTART_WINDOW).as_secs();
+    format!(
+        "(Get-WinEvent -FilterHashtable @{{ LogName = 'System'; ProviderName = 'User32'; Id = 1074, 1075; StartTime = (Get-Date).AddSeconds(-{seconds}) }} -MaxEvents 1 -ErrorAction SilentlyContinue).Id"
+    )
 }
 
 fn run_patch(status: &UpgradeStatus, identity: &AgentIdentity) -> Result<()> {
@@ -1204,7 +1249,7 @@ fn run_shell_command(command: &str) -> Result<()> {
     );
 
     if !output.status.success() {
-        anyhow::bail!("exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+        anyhow::bail!("exited with {}: {}", output.status, failure_output(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr)));
     }
 
     Ok(())
@@ -1290,6 +1335,19 @@ fn run_script(application_name: &str, script: &str, args: &[&str], env: &[(Strin
     finish_script(application_name, &invocation, result?, env, timeout)
 }
 
+/// What a failed script or command said, for its error and so for Failed Updates: its stderr, or its stdout when
+/// stderr is empty. Every server-written script gives its reason on stderr, but one ended before it could (121 winget
+/// failures from 25 Nov to 8 Dec 2026, most of them DisplayLink) or a researched one that reports on stdout reached the
+/// server as "exited with exit code: 1:" and nothing more, which no person, rule or AI repair can act on. Kept
+/// identical in the other two agents.
+fn failure_output(stdout: &str, stderr: &str) -> String {
+    let said = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+    if said.is_empty() { NOTHING_PRINTED.to_string() } else { said.to_string() }
+}
+
+/// What a failure says when the script printed nothing at all, so that it reads as a fact rather than a blank.
+const NOTHING_PRINTED: &str = "it printed nothing, on stdout or stderr";
+
 /// The half of `run_script` after the script has stopped: redact, log, and turn the outcome into
 /// the result. Split out so the redaction and the timeout's wording are testable without staging
 /// a script. Kept identical in the other two agents.
@@ -1308,13 +1366,13 @@ fn finish_script(
     let Some(status) = finished.status else {
         let minutes = timeout.map_or(0, |timeout| timeout.as_secs() / 60);
         log_output(&format!("script for {application_name}"), invocation, "killed at the timeout", &stdout, &stderr);
-        anyhow::bail!("killed after running for {minutes} minutes without finishing: {}", stderr.trim());
+        anyhow::bail!("killed after running for {minutes} minutes without finishing: {}", failure_output(&stdout, &stderr));
     };
 
     log_output(&format!("script for {application_name}"), invocation, &status.to_string(), &stdout, &stderr);
 
     if !status.success() {
-        anyhow::bail!("exited with {status}: {}", stderr.trim());
+        anyhow::bail!("exited with {status}: {}", failure_output(&stdout, &stderr));
     }
 
     Ok(stdout)
@@ -1332,10 +1390,24 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_asked_for_before_this_boot_or_long_ago_is_not_counted() {
+        assert!(restart_query(Duration::from_secs(90)).contains("AddSeconds(-90)"), "since boot, when that is sooner");
+        assert!(restart_query(Duration::from_secs(3 * 60 * 60)).contains("AddSeconds(-900)"), "capped at the window");
+    }
+
+    #[test]
     fn an_ordinary_application_name_or_identifier_passes() {
         for value in ["Visual Studio Code", "Adobe Acrobat (64-bit)", "com.electron.ollama", "temurin-26", "Calibre Agent", "net.java.openjdk.jdk"] {
             assert!(reject_unsafe_script_argument("--appName", value).is_ok(), "{value:?} should have been accepted");
         }
+    }
+
+    /// A script that says why only on stdout, or ends saying nothing, still says something on Failed Updates.
+    #[test]
+    fn a_failure_reports_stdout_when_stderr_is_empty_and_says_so_when_both_are() {
+        assert_eq!(failure_output("progress\n", "  the real reason \n"), "the real reason");
+        assert_eq!(failure_output("  step 1\nstep 2 failed  ", " \r\n"), "step 1\nstep 2 failed");
+        assert_eq!(failure_output("", ""), NOTHING_PRINTED);
     }
 
     #[test]

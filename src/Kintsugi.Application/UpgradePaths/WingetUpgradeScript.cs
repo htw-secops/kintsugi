@@ -200,7 +200,8 @@ public static class WingetUpgradeScript
         // the manifest winget-pkgs held before the removal (RetiredWingetInstallerLookup), checked here
         // against that manifest's SHA-256. Either way it is re-cached only when its signature is
         // valid and its ProductCode is the installed product's uninstall key, so a different product (or
-        // a different build under the same version) is never pushed into the cache. Store ids are left
+        // a different build under the same version) is never pushed into the cache, and under the file name
+        // Windows Installer registered for it, without which /fv fails with 1603. Store ids are left
         // alone: they are not MSIs and not in the winget source. Every step is said on stdout, every
         // skip on stderr, so a failure that was not repaired says why.
         const string missingMsiCache = """
@@ -245,11 +246,37 @@ public static class WingetUpgradeScript
                 }
             }
 
+            # The file name Windows Installer registered for a product's MSI (its source list's PackageName), or $null when none
+            # is registered or it is not a plain .msi file name. /fv from a file under any other name fails: Windows Installer
+            # looks for the registered name beside the file it was given, notes 2203 and 1316 in its log, and exits 1603.
+            function Get-RegisteredMsiPackageName {
+                param([string] $ProductCode)
+                $packed = ConvertTo-PackedProductCode $ProductCode
+                if (-not $packed) { return $null }
+                $key = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Classes\Installer\Products\$packed\SourceList" -ErrorAction SilentlyContinue
+                $property = if ($key) { $key.PSObject.Properties['PackageName'] } else { $null }
+                $name = if ($property) { ([string] $property.Value).Trim() } else { '' }
+                if ($name -notmatch '^[^\\/:*?"<>|]+\.msi$') { return $null }
+                return $name
+            }
+
             # Runs msiexec and waits for it. The caller quotes any path in $Arguments.
             function Invoke-Msiexec {
                 param([string[]] $Arguments)
                 $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
                 return $process.ExitCode
+            }
+
+            # The lines of an installer's log that say why it failed (its errors and failed actions), the last $Count of
+            # them, each cut to 300 characters. Get-InstallerEvidence reads the upgrade's log with it, and
+            # Repair-MissingMsiCache the re-cache's.
+            function Select-InstallerLogErrors {
+                param([string] $Path, [int] $Count = 8)
+                if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+                return @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue |
+                    Where-Object { $_ -match '(?i)\bError \d{4}\b|Return value 3|MainEngineThread is returning [1-9]|-- (Error|Installation (operation )?failed)|Exit code:? *[1-9]' } |
+                    Select-Object -Last $Count |
+                    ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
             }
 
             # Asks Kintsugi where the installed version's MSI can still be fetched once winget no longer lists it (GET
@@ -338,6 +365,14 @@ public static class WingetUpgradeScript
                         [Console]::Out.WriteLine("$why, so Kintsugi is asked where that version's MSI can still be fetched")
                         if (-not (Save-RetiredMsiFromKintsugi -Folder $work -Installed $installed -Why $why)) { return $false }
                     }
+                    # Some manifests ship the MSI inside a zip, which winget's download leaves as it is: DisplayLink Graphics
+                    # 11.3.5139.0 is "PublicSoftware - Displaylink\DisplayLink_Win10RS.msi" in Synaptics' -MSI.zip, and was
+                    # reported as holding no .msi. Each zip is unpacked into a folder of its own; ExtractToDirectory refuses an
+                    # entry that would land outside it.
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    foreach ($zip in @(Get-ChildItem -LiteralPath $work -File -Filter '*.zip' -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.zip' })) {
+                        [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, (Join-Path $work ('unzipped-' + [IO.Path]::GetFileNameWithoutExtension($zip.Name))))
+                    }
                     # -Filter '*.msi' alone would also match .msix: a three-letter wildcard matches longer extensions.
                     $msis = @(Get-ChildItem -LiteralPath $work -Recurse -File -Filter '*.msi' -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.msi' })
                     if ($msis.Count -eq 0) {
@@ -355,12 +390,26 @@ public static class WingetUpgradeScript
                             [Console]::Error.WriteLine("the old MSI was not re-cached: $($msi.Name) is product '$productCode', not the installed $($installed.ProductCode)")
                             continue
                         }
+                        # Under the name Windows Installer registered, or /fv fails with 1603. Three PCs' LibreOffice 7.6.7.2,
+                        # installed by a provisioning package as LibreOffice_7.6.7_Win_x86-64.msi, failed here on every cycle from
+                        # Nov 2026 because the archive's copy is LibreOffice_7.6.7.2_Win_x86-64.msi; renamed, it re-cached (test PC).
+                        $packageName = Get-RegisteredMsiPackageName -ProductCode $installed.ProductCode
+                        if ($packageName -and $packageName -ine $msi.Name) {
+                            $named = Join-Path $work 'registered-name'
+                            New-Item -ItemType Directory -Path $named -Force | Out-Null
+                            Move-Item -LiteralPath $msi.FullName -Destination (Join-Path $named $packageName)
+                            [Console]::Out.WriteLine("renamed $($msi.Name) to $packageName, the name Windows Installer registered for it")
+                            $msi = Get-Item -LiteralPath (Join-Path $named $packageName)
+                        }
                         [Console]::Out.WriteLine("re-caching $($msi.Name) ($productCode) with msiexec /fv")
-                        $exitCode = Invoke-Msiexec -Arguments @('/fv', ('"' + $msi.FullName + '"'), '/qn', '/norestart')
+                        $recacheLog = Join-Path $work 'recache.log'
+                        $exitCode = Invoke-Msiexec -Arguments @('/fv', ('"' + $msi.FullName + '"'), '/qn', '/norestart', '/l*v', ('"' + $recacheLog + '"'))
                         if ($exitCode -eq 0 -or $exitCode -eq 3010) {
                             [Console]::Out.WriteLine("re-cached $AppName $($installed.DisplayVersion) (msiexec exited with $exitCode)")
                             return $true
                         }
+                        # Windows Installer's own reason first, so a refusal for any other cause says what it was.
+                        foreach ($line in @(Select-InstallerLogErrors -Path $recacheLog)) { [Console]::Error.WriteLine($line) }
                         [Console]::Error.WriteLine("the old MSI was not re-cached: msiexec /fv exited with $exitCode")
                         return $false
                     }
@@ -403,8 +452,15 @@ public static class WingetUpgradeScript
         // removed and reported reinstalled. If the old version is still listed after three minutes,
         // nothing is installed over it. A failed install is run once more a minute later, and if that
         // fails too the failure's last line says the host no longer has the application, so it cannot
-        // be read as a routine failure (the agent keeps the tail). Store ids are left alone. Every other
-        // path in this script still never uninstalls.
+        // be read as a routine failure (the agent keeps the tail). Store ids are left alone, and so is
+        // anything on Test-NeverUninstalled's list: on 8 Dec 2026 this path ran `winget uninstall` on
+        // Microsoft Edge and on the Google Credential Provider (how people sign in to Windows) after
+        // 0x8A15008E, and only their own uninstallers refusing kept them. Every other path in this script
+        // still never uninstalls.
+        //
+        // A .zip carries no signature of its own, and winget delivers dependency packages as one (HP
+        // Support Assistant 9's VC++ UWP runtime, which stopped its reinstall on 3 hosts), so for a .zip
+        // the installers inside it are what must be signed.
         const string reinstall = """
             # winget run with $Arguments, its output echoed and kept for Get-InstallerEvidence, stopped together with any
             # installer it started once $Minutes have passed. Returns its exit code, or $null when it had to be stopped.
@@ -430,6 +486,16 @@ public static class WingetUpgradeScript
                 return ($LASTEXITCODE -eq 0)
             }
 
+            # Packages this script never removes, even to reinstall them: browsers and WebView2 update themselves and other
+            # software depends on them, the Google Credential Provider is how people sign in to Windows, and Office is
+            # everybody's work.
+            function Test-NeverUninstalled {
+                foreach ($pattern in @('Microsoft.Edge', 'Microsoft.Edge.*', 'Microsoft.EdgeWebView2Runtime', 'Google.Chrome', 'Google.Chrome.*', 'Google.CredentialProviderForWindows', 'Microsoft.Office')) {
+                    if ($AppId -like $pattern) { return $true }
+                }
+                return $false
+            }
+
             # Removes the installed version and installs the new one, for 0x8A150114 and 0x8A15008E alone. Returns 0 once
             # the new version is installed, otherwise the code that stopped it. Nothing is removed before the new
             # version has been downloaded and its signature checked.
@@ -439,6 +505,10 @@ public static class WingetUpgradeScript
                 $why = if ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
                 if ($source -ne 'winget') {
                     [Console]::Error.WriteLine("not reinstalled: $why, and $AppId is not a winget-source package")
+                    return $Code
+                }
+                if (Test-NeverUninstalled) {
+                    [Console]::Error.WriteLine("not reinstalled: $why, and Kintsugi never uninstalls $AppName, which updates itself")
                     return $Code
                 }
                 $work = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-reinstall-' + [guid]::NewGuid().ToString('N'))
@@ -453,7 +523,14 @@ public static class WingetUpgradeScript
                         return $Code
                     }
                     # Everything winget downloaded but the manifest it writes beside the installer.
-                    $files = @(Get-ChildItem -LiteralPath $work -Recurse -File -ErrorAction SilentlyContinue | Where-Object { @('.yaml', '.yml') -notcontains $_.Extension })
+                    $downloaded = @(Get-ChildItem -LiteralPath $work -Recurse -File -ErrorAction SilentlyContinue | Where-Object { @('.yaml', '.yml') -notcontains $_.Extension })
+                    # A .zip has no signature to check, so the installers inside it stand in for it.
+                    $files = @(foreach ($file in $downloaded) {
+                        if ($file.Extension -ne '.zip') { $file; continue }
+                        $inside = "$($file.FullName).contents"
+                        Expand-Archive -LiteralPath $file.FullName -DestinationPath $inside -Force
+                        Get-ChildItem -LiteralPath $inside -Recurse -File | Where-Object { @('.exe', '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle') -contains $_.Extension }
+                    })
                     if ($files.Count -eq 0) {
                         [Console]::Error.WriteLine("not reinstalled: $why, and winget's download holds no installer, so the installed one was kept")
                         return $Code
@@ -566,11 +643,7 @@ public static class WingetUpgradeScript
             # and failed actions. At most a dozen short lines, so the reason survives the agent's 4000-byte cut.
             function Get-InstallerEvidence {
                 $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
-                if (Test-Path -LiteralPath $installerLog -PathType Leaf) {
-                    $evidence += @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue |
-                        Where-Object { $_ -match '(?i)\bError \d{4}\b|Return value 3|MainEngineThread is returning [1-9]|-- (Error|Installation (operation )?failed)|Exit code:? *[1-9]' } |
-                        Select-Object -Last 8)
-                }
+                $evidence += @(Select-InstallerLogErrors -Path $installerLog)
                 return @($evidence | ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
             }
 

@@ -710,6 +710,11 @@ impl Agent {
             if !keep_going() {
                 break;
             }
+            // Before the attempt is recorded, so what a restart cut short is tried again by the pass after it.
+            if upgrade::shutting_down() {
+                logging::info("Windows is shutting down, so the rest of the check-in's silent pass waits for the next one");
+                break;
+            }
             // Asked again now: an upgrade can take minutes, and the next application may have been
             // opened in the meantime.
             if running_apps::is_open(&app) != Some(false) {

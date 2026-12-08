@@ -986,6 +986,8 @@ public class UpgradeScriptTests
         function Get-MsiProductCode { param([string] $Path) $script:msiProductCode }
         $script:msiexec = @()
         function Invoke-Msiexec { param([string[]] $Arguments) $script:msiexec += ($Arguments -join ' '); 0 }
+        $script:registeredName = $script:downloadedName
+        function Get-RegisteredMsiPackageName { param([string] $ProductCode) $script:registeredName }
         """;
 
     /// <summary>
@@ -1040,6 +1042,124 @@ public class UpgradeScriptTests
             Assert.Contains("upgrades=0", output);
             Assert.Contains("msiexec= ", output);
         }
+    }
+
+    /// <summary>
+    /// The MSI is re-cached under the file name Windows Installer registered for the product, or /fv fails with 1603.
+    /// Three PCs' LibreOffice 7.6.7.2 came from a provisioning package as LibreOffice_7.6.7_Win_x86-64.msi, while the
+    /// archive's copy is LibreOffice_7.6.7.2_Win_x86-64.msi; on a test PC the first failed exactly so and the renamed
+    /// copy re-cached. The upgrade is then retried, and the download folder is still deleted.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ReCachesUnderTheRegisteredPackageName()
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            $script:registeredName = 'LibreOffice_7.6.7_Win_x86-64.msi'
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|')"
+            "leftover=$(Test-Path -LiteralPath $script:downloadDir)"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        var output = result.Value.Output;
+        Assert.Contains("code=0 upgrades=1 msiexec=/fv ", output);
+        Assert.Contains("renamed LibreOffice_7.6.7.2_Win_x86-64.msi to LibreOffice_7.6.7_Win_x86-64.msi", output);
+        Assert.Contains(@"registered-name", output);
+        Assert.Contains(@"LibreOffice_7.6.7_Win_x86-64.msi"" /qn /norestart ", output);
+        Assert.Contains("leftover=False", output);
+    }
+
+    /// <summary>
+    /// An MSI that the manifest ships inside a zip is unpacked and re-cached. DisplayLink Graphics 11.3.5139.0's winget
+    /// installer is Synaptics' -MSI.zip holding "PublicSoftware - Displaylink\DisplayLink_Win10RS.msi", and winget's
+    /// download leaves the zip as it is, so the re-cache reported "holds no .msi" on every cycle.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ReCachesAnMsiShippedInsideAZip()
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            $AppName = 'DisplayLink Graphics'
+            $AppId = 'DisplayLink.GraphicsDriver'
+            $script:installed = @([pscustomobject]@{ ProductCode = '{B066E7ED-6FC5-443E-A3B1-CE8696428E38}'; DisplayVersion = '11.3.5139.0' })
+            $script:msiProductCode = '{B066E7ED-6FC5-443E-A3B1-CE8696428E38}'
+            $script:registeredName = 'DisplayLink_Win10RS.msi'
+            function FakeWinget {
+                if ($args[0] -eq 'download') {
+                    $script:downloads += ($args -join ' ')
+                    $script:downloadDir = $args[[array]::IndexOf($args, '--download-directory') + 1]
+                    $stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+                    New-Item -ItemType Directory -Path (Join-Path $stage 'PublicSoftware - Displaylink') -Force | Out-Null
+                    Set-Content -LiteralPath (Join-Path $stage 'PublicSoftware - Displaylink/DisplayLink_Win10RS.msi') -Value 'msi'
+                    Set-Content -LiteralPath (Join-Path $stage 'readme.txt') -Value 'text'
+                    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $script:downloadDir 'DisplayLink USB Graphics Software for Windows11.3 M0-MSI.zip')
+                    Remove-Item -LiteralPath $stage -Recurse -Force
+                    $global:LASTEXITCODE = 0
+                    'Installer downloaded'
+                }
+            }
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|')"
+            "leftover=$(Test-Path -LiteralPath $script:downloadDir)"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        var output = result.Value.Output;
+        Assert.Contains("code=0 upgrades=1 msiexec=/fv ", output);
+        Assert.Contains(@"DisplayLink_Win10RS.msi"" /qn /norestart ", output);
+        Assert.DoesNotContain("renamed", output);
+        Assert.DoesNotContain("holds no .msi", output);
+        Assert.Contains("leftover=False", output);
+    }
+
+    /// <summary>
+    /// A re-cache that msiexec refuses says why: msiexec writes a verbose log, and its errors go to stderr ahead of the
+    /// summary. Three PCs' LibreOffice 7.6.7.2 reported a bare "msiexec /fv exited with 1603" on every cycle, which
+    /// nobody could act on. The upgrade is not retried, and the download folder (the log with it) is still deleted.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ARecacheMsiexecRefuses_ReportsWindowsInstallersOwnReason()
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            function Invoke-Msiexec {
+                param([string[]] $Arguments)
+                $script:msiexec += ($Arguments -join ' ')
+                $log = $Arguments[[array]::IndexOf($Arguments, '/l*v') + 1].Trim('"')
+                Set-Content -LiteralPath $log -Encoding Unicode -Value @(
+                    'Action start 10:00:00: InstallFinalize.',
+                    'MSI (s) (10:20) [10:00:01:000]: Product: LibreOffice 7.6.7.2 -- Error 1316. The specified account already exists.',
+                    'Action ended 10:00:01: InstallFinalize. Return value 3.',
+                    'MainEngineThread is returning 1603')
+                1603
+            }
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|')"
+            "leftover=$(Test-Path -LiteralPath $script:downloadDir)"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        var output = result.Value.Output;
+        Assert.Contains("code=1603 upgrades=0 msiexec=/fv ", output);
+        Assert.Contains(@" /qn /norestart /l*v """, output);
+        Assert.Contains("leftover=False", output);
+        Assert.Contains("InstallFinalize. Return value 3.", output);
+        var reason = output.IndexOf("-- Error 1316. The specified account already exists.", StringComparison.Ordinal);
+        var summary = output.IndexOf("the old MSI was not re-cached: msiexec /fv exited with 1603", StringComparison.Ordinal);
+        Assert.True(reason >= 0 && summary > reason, output);
     }
 
     // winget no longer lists the installed version, so its download fails with 0x8A150017 (what HTWHPBCD5120MTY's
@@ -1274,6 +1394,15 @@ public class UpgradeScriptTests
                 $script:downloadDir = $args[[array]::IndexOf($args, '--download-directory') + 1]
                 if ($script:downloadedName) { Set-Content -LiteralPath (Join-Path $script:downloadDir $script:downloadedName) -Value 'exe' }
                 Set-Content -LiteralPath (Join-Path $script:downloadDir 'pdfforge.PDFArchitect_9.1.102.23129.yaml') -Value 'manifest'
+                # A dependency, delivered as winget delivers one: a .zip holding the package, under Dependencies.
+                if ($script:dependencyInside) {
+                    $staging = Join-Path $script:downloadDir 'staging'
+                    New-Item -ItemType Directory -Path $staging -Force | Out-Null
+                    Set-Content -LiteralPath (Join-Path $staging $script:dependencyInside) -Value 'dependency'
+                    $dependencies = New-Item -ItemType Directory -Path (Join-Path $script:downloadDir 'Dependencies') -Force
+                    Compress-Archive -Path (Join-Path $staging '*') -DestinationPath (Join-Path $dependencies 'VC UWP Runtime_X64_msix_en-US.zip')
+                    Remove-Item -LiteralPath $staging -Recurse -Force
+                }
                 $global:LASTEXITCODE = $script:downloadCode
                 'Installer downloaded'
             }
@@ -1284,7 +1413,13 @@ public class UpgradeScriptTests
         }
         $winget = 'FakeWinget'
         $script:signatureStatus = 'Valid'
-        function Get-AuthenticodeSignature { [CmdletBinding()] param([string] $FilePath) [pscustomobject]@{ Status = $script:signatureStatus } }
+        $script:dependencyInside = $null
+        $script:insideStatus = 'Valid'
+        # A .zip answers as Windows answers for one: it carries no signature.
+        function Get-AuthenticodeSignature { [CmdletBinding()] param([string] $FilePath)
+            $status = if ($FilePath -like '*.zip') { 'UnknownError' } elseif ($FilePath -like '*.contents*') { $script:insideStatus } else { $script:signatureStatus }
+            [pscustomobject]@{ Status = $status }
+        }
         $script:answers = @{ uninstall = @(0); install = @(0) }
         $script:calls = @()
         function Invoke-WingetWithin {
@@ -1319,6 +1454,14 @@ public class UpgradeScriptTests
     [InlineData(-1978334956, "$script:downloadCode = -1978335209", "could not download the new version (0x8A150017), so the installed one was kept")]
     [InlineData(-1978334956, "$script:signatureStatus = 'NotSigned'", "has no valid signature (status NotSigned), so the installed one was kept")]
     [InlineData(-1978334956, "$script:downloadedName = $null", "holds no installer, so the installed one was kept")]
+    // Never removed, whatever the code: Edge and the Google Credential Provider both reached the uninstall in Dec 2026.
+    [InlineData(-1978335090, "$AppId = 'Microsoft.Edge'", "code=-1978335090 calls= slept=0 downloads=0")]
+    [InlineData(-1978335090, "$AppId = 'Microsoft.Edge.Beta'", "code=-1978335090 calls= slept=0 downloads=0")]
+    [InlineData(-1978335090, "$AppId = 'Google.CredentialProviderForWindows'", "and Kintsugi never uninstalls PDF Architect 9, which updates itself")]
+    // A dependency .zip has no signature of its own: the installer inside it is what is checked (HP Support Assistant 9).
+    [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'; $script:insideStatus = 'NotSigned'", "the downloaded Runtime.msix has no valid signature (status NotSigned), so the installed one was kept")]
+    [InlineData(-1978335090, "$script:dependencyInside = 'readme.txt'; $script:downloadedName = $null", "holds no installer, so the installed one was kept")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(1603)", "code=1603 calls=uninstall/20 slept=0")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(1603)", "summary=not reinstalled: the installer cannot upgrade the installed PDF Architect 9 in place (0x8A150114), and winget uninstall exited with 0x00000643")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(-1978335212)", "code=0 calls=uninstall/20|install/25 slept=0")]
