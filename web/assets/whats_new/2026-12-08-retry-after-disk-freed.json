@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "A Windows update that failed for lack of disk space is now tried again by itself once the PC has room, whether Kintsugi's clean-up or a person freed it, so you no longer need to press Patch now. The host's Activity tab shows it as Patch now requested for Windows, by Kintsugi (automatic: disk space freed)."
+    }
+  ]
+}

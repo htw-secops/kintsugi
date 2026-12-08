@@ -16,5 +16,7 @@ public record UpdateDownloadInput(string UpdateId, string Title, string State, s
 /// certificate (<c>POST /api/update-downloads</c>), never by a browser. An agent from before this existed
 /// never sends it, and a host that has not reported simply has no rows.
 /// </summary>
-public record ReportUpdateDownloadsCommand(string SerialNumber, IReadOnlyList<UpdateDownloadInput> Updates)
+/// <param name="SystemDriveFreeBytes">Free space on the system drive when the report was sent, from Windows agent 0.81.0;
+/// null from an older one. Read only to retry a Windows update that failed for disk space once space is freed.</param>
+public record ReportUpdateDownloadsCommand(string SerialNumber, IReadOnlyList<UpdateDownloadInput> Updates, long? SystemDriveFreeBytes = null)
     : IRequest<int>, IAgentScopedRequest;
