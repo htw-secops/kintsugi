@@ -51,9 +51,13 @@ internal sealed class RemoteControlRelaySession
 
     public CancellationTokenSource Cancellation { get; } = new();
 
-    public WebSocket? AgentSocket { get; private set; }
+    /// <summary>Read from the task rather than kept in a property set after it. Completing the task
+    /// is what wakes the relay, which can then run before the attaching thread's next line. A
+    /// property set on that line read as null, and the relay ended the session the moment it began
+    /// ("the connection closed").</summary>
+    public WebSocket? AgentSocket => _agentSocket.Task.IsCompletedSuccessfully ? _agentSocket.Task.Result : null;
 
-    public WebSocket? ViewerSocket { get; private set; }
+    public WebSocket? ViewerSocket => _viewerSocket.Task.IsCompletedSuccessfully ? _viewerSocket.Task.Result : null;
 
     public bool IsActive { get; private set; }
 
@@ -151,27 +155,9 @@ internal sealed class RemoteControlRelaySession
         }
     }
 
-    public bool AttachAgentSocket(WebSocket socket)
-    {
-        if (!_agentSocket.TrySetResult(socket))
-        {
-            return false;
-        }
+    public bool AttachAgentSocket(WebSocket socket) => _agentSocket.TrySetResult(socket);
 
-        AgentSocket = socket;
-        return true;
-    }
-
-    public bool AttachViewerSocket(WebSocket socket)
-    {
-        if (!_viewerSocket.TrySetResult(socket))
-        {
-            return false;
-        }
-
-        ViewerSocket = socket;
-        return true;
-    }
+    public bool AttachViewerSocket(WebSocket socket) => _viewerSocket.TrySetResult(socket);
 
     /// <summary>Takes the first callback offered by either side, since both hand in the same one and
     /// only the relay will call it.</summary>
