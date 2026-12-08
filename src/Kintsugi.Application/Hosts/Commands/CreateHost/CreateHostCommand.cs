@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Domain.Entities;
@@ -67,7 +68,13 @@ public record CreateHostCommand(
     JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null,
     string? DiskEncryption = null,
-    WindowsUpdateReport? WindowsUpdate = null) : IRequest<CreateHostResult>, IAgentScopedRequest;
+    WindowsUpdateReport? WindowsUpdate = null) : IRequest<CreateHostResult>, IAgentScopedRequest
+{
+    /// <summary>The address the check-in reached the server from, set by HostsController from the connection and never
+    /// read from the body: an agent cannot vouch for where it is, which is the point of PrinterSettings.Admits.</summary>
+    [JsonIgnore]
+    public string? PublicIpAddress { get; init; }
+}
 
 /// <summary>
 /// <paramref name="SuggestedCheckInMinute"/> is only ever non-null when

@@ -75,13 +75,17 @@ const printerImportMaxBytes = 1000000;
 
 /// The whole Printers screen. Every write answers with it. Mirrors `PrintersScreenDto`.
 class PrintersOverview extends Equatable {
-  const PrintersOverview({this.printers = const [], this.driverPackages = const []});
+  const PrintersOverview({this.printers = const [], this.driverPackages = const [], this.officePublicAddresses = const []});
 
   final List<Printer> printers;
   final List<PrinterDriverPackage> driverPackages;
 
+  /// HTW's own internet addresses (`PrinterSettings`). A printer's network matches a PC only while it
+  /// checks in from one of them; empty, the network alone decides.
+  final List<String> officePublicAddresses;
+
   @override
-  List<Object?> get props => [printers, driverPackages];
+  List<Object?> get props => [printers, driverPackages, officePublicAddresses];
 }
 
 /// One printer. Mirrors `PrinterDto`.

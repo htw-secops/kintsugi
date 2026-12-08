@@ -66,6 +66,9 @@ public class PrinterHandlerTests
     private Task<AgentPrintersDto> Fetch(Host host) =>
         new GetAgentPrintersQueryHandler(Printers, Hosts).Handle(new GetAgentPrintersQuery(host.SerialNumber), default);
 
+    private Task<PrintersScreenDto> SaveOfficeAddresses(params string[] addresses) =>
+        new SaveOfficePublicAddressesCommandHandler(Printers, _db, _sender.Object).Handle(new SaveOfficePublicAddressesCommand(addresses), default);
+
     private Task Report(Host host, params PrinterResultInput[] results) =>
         new ReportPrinterResultsCommandHandler(Printers, Hosts, _db).Handle(new ReportPrinterResultsCommand(host.SerialNumber, results), default);
 
@@ -132,6 +135,50 @@ public class PrinterHandlerTests
         await Save(package, name: "ROOM", networks: ["192.0.2.0/26"]);
 
         Assert.Equal("ROOM", (await Fetch(pc)).DefaultPrinter);
+    }
+
+    [Fact]
+    public async Task OnceOfficeAddressesAreSaved_ANetworkMatchesOnlyAPcCheckingInFromOne()
+    {
+        // All three on the office's private range, as a home router can be too.
+        var inOffice = AddHost("PC-OFFICE");
+        var atHome = AddHost("PC-HOME");
+        var unseen = AddHost("PC-UNSEEN");
+        inOffice.RecordPublicIpAddress("203.0.113.7");
+        atHome.RecordPublicIpAddress("198.51.100.200");
+        await _db.SaveChangesAsync();
+        var package = await AddPackage();
+        await Save(package);
+        Assert.Single((await Fetch(atHome)).Printers);
+
+        var screen = await SaveOfficeAddresses("203.0.113.0/28");
+
+        Assert.Equal(["203.0.113.0/28"], screen.OfficePublicAddresses);
+        Assert.Equal(1, screen.Printers.Single().AppliesTo);
+        Assert.Equal("OFFICE-COPIER", (await Fetch(inOffice)).DefaultPrinter);
+        Assert.Empty((await Fetch(atHome)).Printers);
+        Assert.Empty((await Fetch(unseen)).Printers);
+
+        await SaveOfficeAddresses();
+        Assert.Single((await Fetch(atHome)).Printers);
+    }
+
+    [Fact]
+    public async Task TheOfficeAddresses_LeaveTheListAlone_AndABadOneSavesNothing()
+    {
+        var pc = AddHost("PC-1");
+        pc.RecordPublicIpAddress("198.51.100.200");
+        await _db.SaveChangesAsync();
+        var package = await AddPackage();
+        await Save(package, hosts: ["PC-1"]);
+        await SaveOfficeAddresses("203.0.113.7");
+
+        var served = await Fetch(pc);
+
+        Assert.Single(served.Printers);
+        Assert.Null(served.DefaultPrinter);
+        await Assert.ThrowsAsync<DomainException>(() => SaveOfficeAddresses("203.0.113.8", "not-an-address"));
+        Assert.Equal(["203.0.113.7/32"], (await Printers.GetSettingsAsync(default))!.OfficePublicAddresses);
     }
 
     [Fact]

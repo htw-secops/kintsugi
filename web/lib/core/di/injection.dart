@@ -247,6 +247,7 @@ void _registerUseCases() {
     ..registerSingleton(GetHostPrinters(printers))
     ..registerSingleton(UploadPrinterDriverPackage(printers))
     ..registerSingleton(DeletePrinterDriverPackage(printers))
+    ..registerSingleton(SaveOfficeAddresses(printers))
     ..registerSingleton(ImportPrinters(printers))
     ..registerSingleton(GetHostActivity(hostActivity))
     ..registerSingleton(SetHostActivityRetention(hostActivity))

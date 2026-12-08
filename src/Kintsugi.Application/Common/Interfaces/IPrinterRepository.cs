@@ -35,4 +35,9 @@ public interface IPrinterRepository
     Task AddStateAsync(HostPrinterState state, CancellationToken cancellationToken);
 
     void RemoveStates(IEnumerable<HostPrinterState> states);
+
+    /// <summary>The one PrinterSettings row, or null before anyone has saved the office addresses.</summary>
+    Task<PrinterSettings?> GetSettingsAsync(CancellationToken cancellationToken);
+
+    Task AddSettingsAsync(PrinterSettings settings, CancellationToken cancellationToken);
 }

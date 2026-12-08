@@ -93,7 +93,8 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
     private async Task<bool> PrintersInPlaceAsync(Host host, CancellationToken cancellationToken)
     {
         var states = await _printers.GetStatesForHostAsync(host.Id, cancellationToken);
-        var served = PrinterAssignment.ServedTo(host, await _printers.GetAllAsync(cancellationToken), states);
+        var served = PrinterAssignment.ServedTo(
+            host, await _printers.GetAllAsync(cancellationToken), states, await _printers.GetSettingsAsync(cancellationToken));
         return served.All(s => states.Any(st => st.PrinterId == s.Printer.Id && st.State == PrinterInstallState.Installed));
     }
 

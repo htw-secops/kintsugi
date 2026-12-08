@@ -2325,12 +2325,24 @@ checks them again; widen one only with the agent.
 
 **Who gets a printer is one function, `PrinterAssignment.ServedTo`,** read by the agent's fetch, the screen's counts,
 the per-printer PC list and the host panel, so they cannot disagree. A Windows PC (never Windows Server, never a removed
-host) gets a printer when its last reported address (`Host.IpAddress`) is in one of the printer's networks and
-`NetworksActive` is on, when it is on the printer's list, or when it has had it installed before
+host) gets a printer when its last reported address (`Host.IpAddress`) is in one of the printer's networks,
+`NetworksActive` is on and the PC is in an office (below), when it is on the printer's list, or when it has had it installed before
 (`HostPrinterState.EverInstalled`). That last rule is what keeps a visited office's printer on a laptop, as the
 NinjaOne script, which never removed one, did. It ends when the printer is deleted or the PC is taken off its list
 (`SavePrinterCommandHandler` deletes those rows). The default is the network match with the longest prefix, and none
 when the PC is in no printer's office, so a PC at home keeps its default.
+
+**A network match also needs the PC to be checking in from one of HTW's own internet addresses** (`PrinterSettings`,
+the Printers page's "Office internet addresses"). A printer's network is an office's private subnet, and a home router
+can hand out the same range: the day networks were switched on, four PCs at home were being served an office's printer
+as their default. `Host.PublicIpAddress` is what the server saw the last check-in come from, never what the agent says:
+`HostsController.Create` sets it from `Connection.RemoteIpAddress`, which `UseForwardedHeaders` has taken from nginx's
+`X-Forwarded-For`, and `CreateHostCommand.PublicIpAddress` is `[JsonIgnore]` so a body cannot. An empty list turns the
+check off, which is how it deployed. Once addresses are set, a PC with no `PublicIpAddress` yet (no check-in since this
+shipped) is not admitted until its next check-in, an hour at most. The list (IPv4, as `Printer.NormaliseNetwork` takes)
+goes in through the UI only: this repository is public. It gates only the network match: a PC on a printer's list gets it
+anywhere, and one that already had it keeps it ("kept", above). The way to take a wrongly kept printer off one PC is to
+put that PC on the printer's list, save, and take it off again.
 
 **Networks start off.** `NetworksActive` is what lets a printer be tried on a test PC (by list) before its office gets
 it, and the NinjaOne import (`ImportPrintersCommand`) brings every printer in with its office's network and networks

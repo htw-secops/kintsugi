@@ -67,6 +67,7 @@ PrinterDriverPackage printerDriverPackageFromJson(Map<String, dynamic> json) => 
 PrintersOverview printersOverviewFromJson(Map<String, dynamic> json) => PrintersOverview(
       printers: listFromJson(json['printers'], printerFromJson),
       driverPackages: listFromJson(json['driverPackages'], printerDriverPackageFromJson),
+      officePublicAddresses: stringListFromJson(json['officePublicAddresses']),
     );
 
 /// Whether [raw] is the `{printers, driverPackages}` screen state rather than an empty or partial answer.
