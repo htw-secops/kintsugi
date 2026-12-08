@@ -443,7 +443,9 @@ Windows counts down; **neither the policy's restart nor the reminder's Restart n
 installing Windows updates** (`servicing_under_way`: the install mark, a feature upgrade, a repair install, a `wusa`).
 Both run on the restart worker beside the service thread, and on Patch Tuesday, 9 Dec 2026, PCs were restarted under their
 own install and ten filed "A system shutdown is in progress"; the policy's restart is ordered at the next tick after the
-install, and Restart now tells the person to restart once it has finished. And the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
+install, and Restart now tells the person to restart once it has finished. The other order is held too: no install starts
+while a restart the service ordered counts down (`os_update::restart_under_way`), because Windows refuses an update
+search for the whole countdown, not only once it goes off; that refusal is not filed as a failed update. And the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
 host whose tray is not running gets the same reminder and warnings as a plain `msg.exe * /TIME:300` message from System32
 (Pro, Enterprise and Education only, no buttons; a toast would need the person's own session), at most one every five
 minutes.
