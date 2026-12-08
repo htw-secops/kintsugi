@@ -452,8 +452,15 @@ public static class WingetUpgradeScript
         // removed and reported reinstalled. If the old version is still listed after three minutes,
         // nothing is installed over it. A failed install is run once more a minute later, and if that
         // fails too the failure's last line says the host no longer has the application, so it cannot
-        // be read as a routine failure (the agent keeps the tail). Store ids are left alone. Every other
-        // path in this script still never uninstalls.
+        // be read as a routine failure (the agent keeps the tail). Store ids are left alone, and so is
+        // anything on Test-NeverUninstalled's list: on 8 Dec 2026 this path ran `winget uninstall` on
+        // Microsoft Edge and on the Google Credential Provider (how people sign in to Windows) after
+        // 0x8A15008E, and only their own uninstallers refusing kept them. Every other path in this script
+        // still never uninstalls.
+        //
+        // A .zip carries no signature of its own, and winget delivers dependency packages as one (HP
+        // Support Assistant 9's VC++ UWP runtime, which stopped its reinstall on 3 hosts), so for a .zip
+        // the installers inside it are what must be signed.
         const string reinstall = """
             # winget run with $Arguments, its output echoed and kept for Get-InstallerEvidence, stopped together with any
             # installer it started once $Minutes have passed. Returns its exit code, or $null when it had to be stopped.
@@ -479,6 +486,16 @@ public static class WingetUpgradeScript
                 return ($LASTEXITCODE -eq 0)
             }
 
+            # Packages this script never removes, even to reinstall them: browsers and WebView2 update themselves and other
+            # software depends on them, the Google Credential Provider is how people sign in to Windows, and Office is
+            # everybody's work.
+            function Test-NeverUninstalled {
+                foreach ($pattern in @('Microsoft.Edge', 'Microsoft.Edge.*', 'Microsoft.EdgeWebView2Runtime', 'Google.Chrome', 'Google.Chrome.*', 'Google.CredentialProviderForWindows', 'Microsoft.Office')) {
+                    if ($AppId -like $pattern) { return $true }
+                }
+                return $false
+            }
+
             # Removes the installed version and installs the new one, for 0x8A150114 and 0x8A15008E alone. Returns 0 once
             # the new version is installed, otherwise the code that stopped it. Nothing is removed before the new
             # version has been downloaded and its signature checked.
@@ -488,6 +505,10 @@ public static class WingetUpgradeScript
                 $why = if ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
                 if ($source -ne 'winget') {
                     [Console]::Error.WriteLine("not reinstalled: $why, and $AppId is not a winget-source package")
+                    return $Code
+                }
+                if (Test-NeverUninstalled) {
+                    [Console]::Error.WriteLine("not reinstalled: $why, and Kintsugi never uninstalls $AppName, which updates itself")
                     return $Code
                 }
                 $work = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-reinstall-' + [guid]::NewGuid().ToString('N'))
@@ -502,7 +523,14 @@ public static class WingetUpgradeScript
                         return $Code
                     }
                     # Everything winget downloaded but the manifest it writes beside the installer.
-                    $files = @(Get-ChildItem -LiteralPath $work -Recurse -File -ErrorAction SilentlyContinue | Where-Object { @('.yaml', '.yml') -notcontains $_.Extension })
+                    $downloaded = @(Get-ChildItem -LiteralPath $work -Recurse -File -ErrorAction SilentlyContinue | Where-Object { @('.yaml', '.yml') -notcontains $_.Extension })
+                    # A .zip has no signature to check, so the installers inside it stand in for it.
+                    $files = @(foreach ($file in $downloaded) {
+                        if ($file.Extension -ne '.zip') { $file; continue }
+                        $inside = "$($file.FullName).contents"
+                        Expand-Archive -LiteralPath $file.FullName -DestinationPath $inside -Force
+                        Get-ChildItem -LiteralPath $inside -Recurse -File | Where-Object { @('.exe', '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle') -contains $_.Extension }
+                    })
                     if ($files.Count -eq 0) {
                         [Console]::Error.WriteLine("not reinstalled: $why, and winget's download holds no installer, so the installed one was kept")
                         return $Code
