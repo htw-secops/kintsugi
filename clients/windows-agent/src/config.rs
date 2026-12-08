@@ -180,6 +180,21 @@ impl Config {
         format!("{}/api/agent-packages/maker-bios", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// This PC's printers — see `printers::run` and Kintsugi.WebApi/Controllers/PrintersController.cs.
+    pub fn printers_url(&self) -> String {
+        format!("{}/api/printers", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// What the agent did with each printer it was served — see `printers::report`.
+    pub fn printer_results_url(&self) -> String {
+        format!("{}/api/printer-results", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// One printer driver package, by its SHA-256, which must already have passed `printers::is_sha256`.
+    pub fn printer_driver_url(&self, sha256: &str) -> String {
+        format!("{}/api/agent-packages/printer-drivers/{sha256}", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// One BIOS package. `file_name` must already have passed `maker_bios::is_package_file_name`.
     pub fn maker_bios_file_url(&self, file_name: &str) -> String {
         format!("{}/files/{file_name}", self.maker_bios_url())
@@ -423,6 +438,37 @@ pub fn maker_bios_path() -> PathBuf {
 /// Where a BIOS package is downloaded and unpacked, emptied once HP's flasher has staged it — see `maker_bios`.
 pub fn maker_bios_dir() -> PathBuf {
     program_data_root().join("maker-bios")
+}
+
+/// The printers this agent installed or adopted (`printers::State`), the only queues it may ever remove. Written by the
+/// service only.
+pub fn printers_state_path() -> PathBuf {
+    program_data_root().join("printers.json")
+}
+
+/// The queue the tray makes each signed-in person's default once per sign-in (`printers::DefaultPrinter`). Written by the
+/// service, read by the tray through the state directory's `Users` read.
+pub fn default_printer_path() -> PathBuf {
+    program_data_root().join("default-printer.json")
+}
+
+/// Driver packages for printers, one folder per SHA-256 holding the zip and what it unpacks to. Locked to SYSTEM and
+/// Administrators on every run that uses it — see `printers::ensure_package`.
+pub fn printer_drivers_dir() -> PathBuf {
+    program_data_root().join("printer-drivers")
+}
+
+/// `printers.ps1` and its JSON input while they run, deleted afterwards, and the last run's output — see `printers::execute`.
+pub fn printers_script_path() -> PathBuf {
+    program_data_root().join("printers.ps1")
+}
+
+pub fn printers_input_path() -> PathBuf {
+    program_data_root().join("printers-input.json")
+}
+
+pub fn printers_log_path() -> PathBuf {
+    program_data_root().join("printers.log")
 }
 
 /// The memory test `hardware_check` scheduled, and whether the tray has told the person about it. Written by

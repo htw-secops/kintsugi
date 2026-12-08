@@ -1,6 +1,6 @@
 [package]
 name = "kintsugi-agent"
-version = "0.80.0"
+version = "0.81.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Background agent that registers this PC with the patching system's host inventory."
@@ -72,6 +72,9 @@ version = "0.59"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # OpenPrinterW and SetDefaultPrinterW: the tray makes the office printer the person's default once per sign-in —
+    # see printers.rs.
+    "Win32_Graphics_Printing",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Com",

@@ -32,6 +32,7 @@ mod os_update;
 mod outlook_signature;
 mod patch_cycle;
 mod policy;
+mod printers;
 mod presence;
 mod priority_updates;
 mod progress_window;
@@ -380,6 +381,9 @@ fn run_ui_agent() -> Result<()> {
         let state = ScheduleState::load_or_default(&schedule_state_path, &current_policy);
         run_scheduler(current_policy, state, schedule_state_path, policy_cache_path, menu_rx, report);
     });
+
+    // The office default printer the service names, set once per sign-in as this person — see `printers`.
+    std::thread::spawn(printers::set_default_for_this_sign_in);
 
     // Blocks for the rest of the process's life. An error returned from `main` goes to a console
     // this process does not have, so the reason is logged here or nowhere (IP-993).

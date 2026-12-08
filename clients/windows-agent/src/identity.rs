@@ -306,6 +306,12 @@ fn restrict_identity_permissions(dir: &Path) {
 /// Called on every service start rather than once, because self-update never re-runs install.ps1
 /// (which applies the same three grants), so this is how a host installed before the lock gets it.
 /// It locks against new files only: one a user created before this still belongs to them.
+/// Locks a folder of the service's own to SYSTEM and Administrators, as the identity directory is: where it keeps
+/// what it installs from (`printers`' driver packages), which a standard user must not be able to swap.
+pub fn restrict_to_system_and_administrators(dir: &Path) {
+    restrict_directory(dir, None, "SYSTEM and Administrators");
+}
+
 pub fn restrict_state_directory_permissions(dir: &Path) {
     restrict_directory(dir, Some("*S-1-5-32-545:(OI)(CI)RX"), "SYSTEM and Administrators, with read for Users");
 }
