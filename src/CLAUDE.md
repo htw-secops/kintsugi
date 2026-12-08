@@ -1195,6 +1195,8 @@ the flasher refuses with 1602), and an alert for a PC that never comes back from
 something it did not ask for.** The Installed Applications screen's "Patch now" raises one
 `ForcedPatchRun` per host: run this application's upgrade script at your next opportunity, rather
 than at your own next scheduled cycle. Five things about it are decisions rather than mechanics.
+One is raised with nobody pressing anything: the Windows update retried once the disk has room again
+(see "Windows updates downloaded ahead of the install").
 
 **The server still never pushes.** Nothing here opens a connection to a host — the one standing
 socket in the system (remote control) is held by the per-user process, so it is absent on exactly
@@ -1466,8 +1468,9 @@ current state: `InstalledApplication` keeps the version it has now, `PatchFailur
 application with a counter, and a forced run did not say who asked for it.
 
 **Written in the same transaction as the change it describes.** `IHostEventRecorder` only adds to
-the unit of work; the calling handler saves. Six places write: `RequestForcedPatchRunsCommandHandler`
-(Patch now, with the administrator), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
+the unit of work; the calling handler saves. Seven places write: `RequestForcedPatchRunsCommandHandler`
+(Patch now, with the administrator), `ReportUpdateDownloadsCommandHandler` (Patch now once the disk has room,
+by `DiskFreedRequester`), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
 `ReportPatchResultCommandHandler`, `ReportOperatingSystemPatchedCommandHandler`,
 `ReportPatchFailureCommandHandler` and `DismissPatchFailureCommandHandler`. A new place that changes
 patch state should record an event too, or the page tells a story with a hole in it.
@@ -1580,6 +1583,18 @@ regex, `[RequireAgentIdentity]`), and `host_update_downloads` holds one row per 
   agent DTOs (`.claude/rules/hand-mirrored-dtos.md`). Windows only; the other two agents never send it.
 - **Additive.** An older agent never sends the report and a host that has not reported has no rows, so nothing
   reads an absence as a problem. Nothing in the admin UI shows these rows yet.
+- **A disk that has room again retries a Windows update that failed for lack of it.** When the stored rows held a
+  `BLOCKED low_disk` and the new report holds none and shows room, and the host's outstanding `Windows` failure is
+  the disk-space one (`OperatingSystemUpdateFailure.IsDiskSpace`, so the card the screen shows), the handler raises
+  the same `ForcedPatchRun` as the host page's Patch now, on the timeline as `DiskFreedRequester`. Room is a state
+  the agent writes only after its free-space check passed (`update_download.rs` checks the disk first): Downloading,
+  Failed, or Blocked for battery or a metered network. Ready alone says nothing, since a file already downloaded is
+  Ready on any disk. **Only on the change from low to room**, never on every report with room: a disk with room to
+  download and not to install would otherwise get a forced update, and its warning, every hour. Not for a host in
+  maintenance, and not while a Windows run is still waiting or one was sent since the failure (a person's Patch now).
+  The clean-up (`disk_cleanup.rs`) and a person freeing space both lead here. A disk that was already over the
+  agent's 10 GB line when the install failed never reports `low_disk`, so that failure still waits for the next
+  cycle or a press.
 
 ## The device report and log collection: one device, what happened and why
 

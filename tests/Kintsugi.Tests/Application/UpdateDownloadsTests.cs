@@ -1,6 +1,7 @@
 using Moq;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.HostActivity;
 using Kintsugi.Application.UpdateDownloads.Commands.ReportUpdateDownloads;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -14,7 +15,13 @@ public class ReportUpdateDownloadsCommandHandlerTests
 
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IHostUpdateDownloadRepository> _downloads = new();
+    private readonly Mock<IPatchFailureRepository> _failures = new();
+    private readonly Mock<IForcedPatchRunRepository> _forcedRuns = new();
+    private readonly Mock<IHostEventRecorder> _events = new();
     private readonly Mock<IUnitOfWork> _unit = new();
+    private readonly List<PatchFailure> _outstanding = [];
+    private readonly List<ForcedPatchRun> _runs = [];
+    private readonly List<ForcedPatchRun> _raised = [];
     private readonly List<HostUpdateDownload> _added = [];
     private readonly List<HostUpdateDownload> _removed = [];
     private readonly List<HostUpdateDownload> _stored = [];
@@ -27,9 +34,14 @@ public class ReportUpdateDownloadsCommandHandlerTests
         _downloads.Setup(r => r.AddAsync(It.IsAny<HostUpdateDownload>(), It.IsAny<CancellationToken>()))
             .Callback<HostUpdateDownload, CancellationToken>((d, _) => _added.Add(d)).Returns(Task.CompletedTask);
         _downloads.Setup(r => r.Remove(It.IsAny<HostUpdateDownload>())).Callback<HostUpdateDownload>(_removed.Add);
+        _failures.Setup(r => r.GetOutstandingForApplicationAsync(_host.Id, "Windows", It.IsAny<CancellationToken>())).ReturnsAsync(() => _outstanding.ToList());
+        _forcedRuns.Setup(r => r.GetUnexpiredForHostAsync(_host.Id, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => _runs.ToList());
+        _forcedRuns.Setup(r => r.AddAsync(It.IsAny<ForcedPatchRun>(), It.IsAny<CancellationToken>()))
+            .Callback<ForcedPatchRun, CancellationToken>((r, _) => _raised.Add(r)).Returns(Task.CompletedTask);
     }
 
-    private ReportUpdateDownloadsCommandHandler Handler() => new(_hosts.Object, _downloads.Object, _unit.Object);
+    private ReportUpdateDownloadsCommandHandler Handler() =>
+        new(_hosts.Object, _downloads.Object, _failures.Object, _forcedRuns.Object, _events.Object, _unit.Object);
 
     private static UpdateDownloadInput Ready(string id) => new(id, "2026-11 Security Update (KB5132061)", "READY", null);
 
@@ -79,6 +91,126 @@ public class ReportUpdateDownloadsCommandHandlerTests
         _removed.Clear();
         await Handler().Handle(new ReportUpdateDownloadsCommand("S1", []), CancellationToken.None);
         Assert.Equal(2, _removed.Count);
+    }
+
+    private static readonly DateTimeOffset FailedAt = DateTimeOffset.UtcNow.AddHours(-3);
+
+    private void LowOnDiskLastHour() =>
+        _stored.Add(HostUpdateDownload.Create(_host.Id, A, "KB5132061", UpdateDownloadState.Blocked, "low_disk", DateTimeOffset.UtcNow.AddHours(-1)));
+
+    private void FailedWindowsUpdate(string details = "install result code 4, 0x80070070: 2026-11 Cumulative Update") =>
+        _outstanding.Add(PatchFailure.Open(_host.Id, "Windows", "Windows", null, null, details, FailedAt));
+
+    private Task Report(params UpdateDownloadInput[] updates) => Handler().Handle(new ReportUpdateDownloadsCommand("S1", updates), CancellationToken.None);
+
+    private static UpdateDownloadInput Downloading(string id) => new(id, "KB5132061", "DOWNLOADING", null);
+
+    /// <summary>The device on 8 Dec 2026: Windows failed for disk space, somebody cleaned the disk, and nothing tried again until
+    /// a person pressed Patch now. The agent's next download report shows the room, so the server presses it.</summary>
+    [Fact]
+    public async Task TheDiskGoingFromLowToRoom_SendsPatchNowForAWindowsUpdateThatFailedForDiskSpace()
+    {
+        LowOnDiskLastHour();
+        FailedWindowsUpdate();
+
+        await Report(Downloading(A));
+
+        var run = Assert.Single(_raised);
+        Assert.Equal(("Windows", "Windows"), (run.ApplicationName, run.Platform));
+        Assert.True(run.IsCollectableAt(DateTimeOffset.UtcNow));
+        _events.Verify(e => e.PatchNowRequestedAsync(
+            _host.Id, "Windows", ReportUpdateDownloadsCommandHandler.DiskFreedRequester, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+        _unit.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>Held back on battery or a metered network is decided after the disk check, so it is room too.</summary>
+    [Theory]
+    [InlineData("FAILED", "0x80240022")]
+    [InlineData("BLOCKED", "low_battery")]
+    [InlineData("BLOCKED", "metered")]
+    public async Task AnyStateTheAgentOnlyWritesAfterItsDiskCheck_CountsAsRoom(string state, string detail)
+    {
+        LowOnDiskLastHour();
+        FailedWindowsUpdate();
+
+        await Report(new UpdateDownloadInput(B, "KB2", state, detail));
+
+        Assert.Single(_raised);
+    }
+
+    [Fact]
+    public async Task NothingIsSent_WhileTheDiskIsStillLow_OrWhenOnlyReadyUpdatesSayNothingAboutIt()
+    {
+        LowOnDiskLastHour();
+        FailedWindowsUpdate();
+
+        await Report(new UpdateDownloadInput(A, "KB5132061", "BLOCKED", "low_disk"));
+        await Report(Ready(B), new UpdateDownloadInput(A, "KB5132061", "BLOCKED", "low_disk"));
+        await Report(Ready(A));
+
+        Assert.Empty(_raised);
+    }
+
+    /// <summary>Only the change from low to room: a disk with room to download and not to install would otherwise be retried
+    /// every hour, each time with a warning on the person's screen.</summary>
+    [Fact]
+    public async Task NothingIsSent_WhenTheDiskWasNotLowBefore()
+    {
+        _stored.Add(HostUpdateDownload.Create(_host.Id, A, "KB5132061", UpdateDownloadState.Downloading, null, DateTimeOffset.UtcNow.AddHours(-1)));
+        FailedWindowsUpdate();
+
+        await Report(Downloading(A));
+
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
+    public async Task NothingIsSent_WhenTheWindowsFailureIsNotTheDiskSpaceOne()
+    {
+        LowOnDiskLastHour();
+        FailedWindowsUpdate("install result code 4, 0x80240fff: restart required");
+
+        await Report(Downloading(A));
+
+        Assert.Empty(_raised);
+        _events.Verify(e => e.PatchNowRequestedAsync(
+            It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task NothingIsSent_WhenAPatchNowIsAlreadyWaiting_OrWasSentSinceTheFailure()
+    {
+        LowOnDiskLastHour();
+        FailedWindowsUpdate();
+        _runs.Add(ForcedPatchRun.Request(_host.Id, "Windows", "Windows", FailedAt.AddHours(-1), ForcedPatchRun.DefaultLifetime));
+
+        await Report(Downloading(A));
+        Assert.Empty(_raised);
+
+        _runs[0] = ForcedPatchRun.Request(_host.Id, "Windows", "Windows", FailedAt.AddHours(1), ForcedPatchRun.DefaultLifetime);
+        _runs[0].MarkCollected(FailedAt.AddHours(1));
+        _stored[0].Report("KB5132061", UpdateDownloadState.Blocked, "low_disk", DateTimeOffset.UtcNow);
+        await Report(Downloading(A));
+        Assert.Empty(_raised);
+
+        // One collected before the failure is the attempt that failed, so a retry is still due.
+        _runs[0] = ForcedPatchRun.Request(_host.Id, "Windows", "Windows", FailedAt.AddHours(-1), ForcedPatchRun.DefaultLifetime);
+        _runs[0].MarkCollected(FailedAt.AddHours(-1));
+        _stored[0].Report("KB5132061", UpdateDownloadState.Blocked, "low_disk", DateTimeOffset.UtcNow);
+        await Report(Downloading(A));
+        Assert.Single(_raised);
+    }
+
+    [Fact]
+    public async Task NothingIsSent_ToAHostInMaintenance()
+    {
+        LowOnDiskLastHour();
+        FailedWindowsUpdate();
+        _host.StartMaintenance(DateTimeOffset.UtcNow.AddHours(-1), null, "rebuilding");
+
+        await Report(Downloading(A));
+
+        Assert.Empty(_raised);
     }
 
     [Fact]

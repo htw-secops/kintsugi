@@ -100,6 +100,14 @@ public static class OperatingSystemUpdateFailure
             "Read the output below for the exact error. If it keeps failing, the host's own update log has more.");
     }
 
+    /// <summary>
+    /// Whether this is the disk-space failure, which freeing space fixes with nothing else to do. The server retries a
+    /// Windows one by itself once the agent's download report shows room again (<c>ReportUpdateDownloadsCommandHandler</c>).
+    /// </summary>
+    public static bool IsDiskSpace(string applicationName, string details) => Explain(applicationName, details)?.Title == DiskSpaceTitle;
+
+    private const string DiskSpaceTitle = "Not enough disk space";
+
     private sealed record Rule(string? AppliesTo, string[] Markers, Cause Cause);
 
     // Order matters: the first rule that matches wins, so the more specific ones come first.
@@ -108,7 +116,7 @@ public static class OperatingSystemUpdateFailure
         // Windows
         // "GB free on the system drive" is repair_install.rs waiting for room to download its ISO and run setup.
         new(Windows, ["0x80070070", "not enough space", "not enough storage", "gb free on the system drive"],
-            new Cause("Not enough disk space",
+            new Cause(DiskSpaceTitle,
                 "Windows needs free space on the system drive to download and install the update, and there was not enough.",
                 "Free up space on C: (temporary files, the Windows Update download cache), then patch again.")),
         // 0x80070bc9 is ERROR_FAIL_REBOOT_REQUIRED, which a restart clears and DISM does not (os_update.rs leaves it out of
@@ -234,7 +242,7 @@ public static class OperatingSystemUpdateFailure
                 + "user with a secure token has been available.",
                 "Make sure a user with a secure token has logged in on the host, then patch again.")),
         new(MacOs, ["no space", "not enough free", "insufficient space", "disk space"],
-            new Cause("Not enough disk space",
+            new Cause(DiskSpaceTitle,
                 "macOS needs free space to download and stage the update, and there was not enough.",
                 "Free up disk space on the host, then patch again.")),
         new(MacOs, ["could not download", "download failed", "failed to download", "network connection was lost", "could not connect"],
@@ -252,7 +260,7 @@ public static class OperatingSystemUpdateFailure
                 "dpkg was stopped half-way through a previous run and has to be repaired before it will install anything.",
                 "Run 'dpkg --configure -a' on the host, then patch again.")),
         new(Linux, ["no space left", "not enough free space", "insufficient disk space"],
-            new Cause("Not enough disk space",
+            new Cause(DiskSpaceTitle,
                 "There was not enough free space to download and unpack the updates.",
                 "Free up space (apt-get clean, old kernels, logs), then patch again.")),
         new(Linux, ["could not resolve", "temporary failure resolving", "failed to fetch", "network is unreachable", "connection timed out", "cannot find a valid baseurl"],
