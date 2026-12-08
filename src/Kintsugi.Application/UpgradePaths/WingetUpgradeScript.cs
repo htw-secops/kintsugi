@@ -252,6 +252,18 @@ public static class WingetUpgradeScript
                 return $process.ExitCode
             }
 
+            # The lines of an installer's log that say why it failed (its errors and failed actions), the last $Count of
+            # them, each cut to 300 characters. Get-InstallerEvidence reads the upgrade's log with it, and
+            # Repair-MissingMsiCache the re-cache's.
+            function Select-InstallerLogErrors {
+                param([string] $Path, [int] $Count = 8)
+                if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+                return @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue |
+                    Where-Object { $_ -match '(?i)\bError \d{4}\b|Return value 3|MainEngineThread is returning [1-9]|-- (Error|Installation (operation )?failed)|Exit code:? *[1-9]' } |
+                    Select-Object -Last $Count |
+                    ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
+            }
+
             # Asks Kintsugi where the installed version's MSI can still be fetched once winget no longer lists it (GET
             # /api/agent-packages/retired-winget-installer: the address and SHA-256 from the manifest winget-pkgs held
             # before the version was removed) and downloads it into $Folder. Returns $true only when the file is there and
@@ -356,11 +368,15 @@ public static class WingetUpgradeScript
                             continue
                         }
                         [Console]::Out.WriteLine("re-caching $($msi.Name) ($productCode) with msiexec /fv")
-                        $exitCode = Invoke-Msiexec -Arguments @('/fv', ('"' + $msi.FullName + '"'), '/qn', '/norestart')
+                        $recacheLog = Join-Path $work 'recache.log'
+                        $exitCode = Invoke-Msiexec -Arguments @('/fv', ('"' + $msi.FullName + '"'), '/qn', '/norestart', '/l*v', ('"' + $recacheLog + '"'))
                         if ($exitCode -eq 0 -or $exitCode -eq 3010) {
                             [Console]::Out.WriteLine("re-cached $AppName $($installed.DisplayVersion) (msiexec exited with $exitCode)")
                             return $true
                         }
+                        # Windows Installer's own reason first. Three PCs' LibreOffice 7.6.7.2 reported a bare 1603 here on every
+                        # cycle from Nov 2026, while the same /fv of the same MSI re-cached cleanly as SYSTEM on a test PC.
+                        foreach ($line in @(Select-InstallerLogErrors -Path $recacheLog)) { [Console]::Error.WriteLine($line) }
                         [Console]::Error.WriteLine("the old MSI was not re-cached: msiexec /fv exited with $exitCode")
                         return $false
                     }
@@ -566,11 +582,7 @@ public static class WingetUpgradeScript
             # and failed actions. At most a dozen short lines, so the reason survives the agent's 4000-byte cut.
             function Get-InstallerEvidence {
                 $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
-                if (Test-Path -LiteralPath $installerLog -PathType Leaf) {
-                    $evidence += @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue |
-                        Where-Object { $_ -match '(?i)\bError \d{4}\b|Return value 3|MainEngineThread is returning [1-9]|-- (Error|Installation (operation )?failed)|Exit code:? *[1-9]' } |
-                        Select-Object -Last 8)
-                }
+                $evidence += @(Select-InstallerLogErrors -Path $installerLog)
                 return @($evidence | ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
             }
 

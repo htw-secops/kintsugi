@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "When a Windows update fails because the installed version's MSI is missing from Windows' cache, and Kintsugi's attempt to put it back is refused, Failed Updates now shows Windows Installer's own reason (for example the error number and the step that failed) instead of only \"msiexec /fv exited with 1603\"."
+    }
+  ]
+}
