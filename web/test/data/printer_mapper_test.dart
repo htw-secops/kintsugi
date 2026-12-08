@@ -54,7 +54,10 @@ void main() {
       final overview = printersOverviewFromJson({
         'printers': [printerJson],
         'driverPackages': [packageJson],
+        'officePublicAddresses': ['203.0.113.7/32'],
       });
+      expect(overview.officePublicAddresses, ['203.0.113.7/32']);
+      expect(printersOverviewFromJson({'printers': [], 'driverPackages': []}).officePublicAddresses, isEmpty);
 
       final printer = overview.printers.single;
       expect(printer.id, '7a1c3f4e-0000-4000-8000-000000000001');

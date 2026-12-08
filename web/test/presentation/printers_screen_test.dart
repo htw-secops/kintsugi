@@ -91,6 +91,16 @@ class _FakePrinters implements PrinterRepository {
     return state;
   }
 
+  ApiException? refuseOfficeAddresses;
+
+  @override
+  Future<PrintersOverview> saveOfficeAddresses(List<String> addresses) async {
+    calls.add('officeAddresses ${addresses.join(',')}');
+    if (refuseOfficeAddresses case final error?) throw error;
+    state = PrintersOverview(printers: state.printers, driverPackages: state.driverPackages, officePublicAddresses: addresses);
+    return state;
+  }
+
   @override
   Future<PrinterImportResult> import({required String json, required List<String> hostNames, required bool dryRun}) async {
     calls.add('import ${dryRun ? 'dry' : 'real'} ${hostNames.join(',')}');
@@ -142,6 +152,7 @@ PrintersBloc _bloc(PrinterRepository repository) => PrintersBloc(
       getPrinterHosts: GetPrinterHosts(repository),
       uploadDriverPackage: UploadPrinterDriverPackage(repository),
       deleteDriverPackage: DeletePrinterDriverPackage(repository),
+      saveOfficeAddresses: SaveOfficeAddresses(repository),
     );
 
 void main() {
@@ -206,6 +217,22 @@ void main() {
       bloc.add(const PrinterEditorOpened());
       final reopened = await bloc.stream.first;
       expect(reopened.saveError, isNull);
+      await bloc.close();
+    });
+
+    test('office addresses are saved and adopted, and a refusal is the page\'s error', () async {
+      final bloc = await loaded();
+
+      bloc.add(const PrinterOfficeAddressesSaved(['203.0.113.7']));
+      var after = await bloc.stream.firstWhere((s) => !s.busy);
+      expect(after.officeAddresses, ['203.0.113.7']);
+      expect(after.notice, contains('Saved the office addresses'));
+
+      repository.refuseOfficeAddresses = const ApiException("'office' is not an IPv4 network.", statusCode: 400);
+      bloc.add(const PrinterOfficeAddressesSaved(['office']));
+      after = await bloc.stream.firstWhere((s) => !s.busy);
+      expect(after.error, contains('is not an IPv4 network'));
+      expect(after.officeAddresses, ['203.0.113.7']);
       await bloc.close();
     });
 
@@ -286,6 +313,7 @@ void main() {
         ..registerSingleton(GetPrinterHosts(repository))
         ..registerSingleton(UploadPrinterDriverPackage(repository))
         ..registerSingleton(DeletePrinterDriverPackage(repository))
+        ..registerSingleton(SaveOfficeAddresses(repository))
         ..registerSingleton(ImportPrinters(repository));
 
       tester.view.physicalSize = const Size(1600, 1400);
@@ -369,6 +397,26 @@ void main() {
         find.descendant(of: find.byKey(const ValueKey('printer-save-error')), matching: find.textContaining('already a printer')),
         findsOneWidget,
       );
+    });
+
+    testWidgets('the office addresses are edited one per line, and Cancel sends nothing', (tester) async {
+      await pump(tester);
+      expect(find.textContaining('None yet'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edit-office-addresses')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(repository.calls.where((c) => c.startsWith('officeAddresses')), isEmpty);
+
+      await tester.tap(find.byKey(const ValueKey('edit-office-addresses')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('office-addresses')), '203.0.113.7\n\n 192.0.2.0/28 ');
+      await tester.tap(find.byKey(const ValueKey('office-addresses-save')));
+      await tester.pumpAndSettle();
+
+      expect(repository.calls, contains('officeAddresses 203.0.113.7,192.0.2.0/28'));
+      expect(find.text('192.0.2.0/28'), findsOneWidget);
     });
 
     testWidgets('delete asks first, and only Delete deletes', (tester) async {

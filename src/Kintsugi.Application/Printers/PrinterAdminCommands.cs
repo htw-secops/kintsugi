@@ -43,6 +43,11 @@ public record AddPrinterDriverPackageCommand(string FileName, Stream Content, st
 /// <summary>Deletes a driver package no printer uses. Refused (409) while one does.</summary>
 public record DeletePrinterDriverPackageCommand(Guid Id) : IRequest<PrintersScreenDto>;
 
+/// <summary>Replaces HTW's own internet addresses, which a PC must be reaching the server from before a printer's network
+/// can match it (<see cref="PrinterSettings.Admits"/>). Each is an address or a network; an empty list turns the check
+/// off. Refused (400), saving nothing, if any one is neither.</summary>
+public record SaveOfficePublicAddressesCommand(IReadOnlyList<string> Addresses) : IRequest<PrintersScreenDto>;
+
 /// <summary>The folder under the agent packages volume that holds driver packages, each named after its hash.</summary>
 public static class PrinterDriverStorage
 {
@@ -67,6 +72,45 @@ public class SavePrinterCommandValidator : AbstractValidator<SavePrinterCommand>
             .WithMessage($"A printer can have at most {Printer.MaxNetworks} networks.");
         RuleFor(c => c.HostNames).NotNull().Must(h => h is null || h.Count <= 5000)
             .WithMessage("At most 5000 PCs can be on a printer's list.");
+    }
+}
+
+public class SaveOfficePublicAddressesCommandValidator : AbstractValidator<SaveOfficePublicAddressesCommand>
+{
+    public SaveOfficePublicAddressesCommandValidator()
+    {
+        RuleFor(c => c.Addresses).NotNull().Must(a => a is null || a.Count <= PrinterSettings.MaxOfficeAddresses)
+            .WithMessage($"At most {PrinterSettings.MaxOfficeAddresses} office addresses.");
+    }
+}
+
+public class SaveOfficePublicAddressesCommandHandler : IRequestHandler<SaveOfficePublicAddressesCommand, PrintersScreenDto>
+{
+    private readonly IPrinterRepository _printers;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ISender _sender;
+
+    public SaveOfficePublicAddressesCommandHandler(IPrinterRepository printers, IUnitOfWork unitOfWork, ISender sender)
+    {
+        _printers = printers;
+        _unitOfWork = unitOfWork;
+        _sender = sender;
+    }
+
+    public async Task<PrintersScreenDto> Handle(SaveOfficePublicAddressesCommand request, CancellationToken cancellationToken)
+    {
+        var settings = await _printers.GetSettingsAsync(cancellationToken);
+        if (settings is null)
+        {
+            await _printers.AddSettingsAsync(PrinterSettings.Create(request.Addresses), cancellationToken);
+        }
+        else
+        {
+            settings.Update(request.Addresses);
+        }
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return await _sender.Send(new GetPrintersQuery(), cancellationToken);
     }
 }
 

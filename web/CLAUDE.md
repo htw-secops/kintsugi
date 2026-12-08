@@ -674,7 +674,7 @@ The server's half (who a printer is served to, the signed text, the import's rul
 `src/CLAUDE.md`; the Windows agent's is `clients/windows-agent/src/printers.rs`. The shapes are mirrored in
 `data/models/printer_mapper.dart`, pinned by `test/data/printer_mapper_test.dart`. Five things belong here.
 
-**Every write answers with the whole screen, `{printers, driverPackages}`, as on Software.** The bloc adopts
+**Every write answers with the whole screen, `{printers, driverPackages, officePublicAddresses}`, as on Software.** The bloc adopts
 it, `PrinterRepositoryImpl` falls back to a `GET` when an answer is not that shape, and one `busy` flag covers
 the screen. No polling: counts move only as PCs check in, hourly, so there is a Reload button. The import is
 the exception: it answers with its own rows, so the dialog tells the screen to reload once it has imported.
@@ -688,6 +688,10 @@ they land there too. `PrinterEditorOpened` clears the last refusal, so a dialog 
 from one that was cancelled. A duplex or secure-print name this client does not know reads as null, and
 Save stays disabled until one is chosen: both are in the signed text, so a guess would be signed into
 every PC's queue.
+
+**The office addresses dialog closes on Save, unlike the printer dialog.** A refusal (one line that is not an
+address or network) is a 400 with no field, shown on the page as any write's error, and nothing is saved. It is a
+short list, so it was not worth the printer dialog's stay-open machinery.
 
 **A driver package is uploaded under its own file name, and that name is load-bearing.** The import matches
 NinjaOne's `driver_package` against the library by file name, so the screen asks for the zip itself

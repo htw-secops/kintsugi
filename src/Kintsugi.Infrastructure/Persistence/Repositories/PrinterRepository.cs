@@ -54,4 +54,10 @@ public class PrinterRepository : IPrinterRepository
         await _context.HostPrinterStates.AddAsync(state, cancellationToken);
 
     public void RemoveStates(IEnumerable<HostPrinterState> states) => _context.HostPrinterStates.RemoveRange(states);
+
+    public Task<PrinterSettings?> GetSettingsAsync(CancellationToken cancellationToken) =>
+        _context.PrinterSettings.FirstOrDefaultAsync(cancellationToken);
+
+    public async Task AddSettingsAsync(PrinterSettings settings, CancellationToken cancellationToken) =>
+        await _context.PrinterSettings.AddAsync(settings, cancellationToken);
 }

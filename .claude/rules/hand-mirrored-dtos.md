@@ -247,4 +247,5 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   driver package's 200 MB cap (`PrinterDriverPackage.MaxBytes`) is `printers::MAX_PACKAGE_BYTES`. The admin UI mirrors `PrintersScreenDto`,
   `PrinterDto`, `PrinterDriverPackageDto`, `PrinterHostDto`, `HostPrinterDto` and `PrinterImportDto` in
   `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
-  `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`).
+  `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`) and
+  `SaveOfficeAddressesRequest` (`{addresses}`) in `PrinterRepositoryImpl.saveOfficeAddresses`.

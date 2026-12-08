@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The Printers page has an Office internet addresses list. Once it has HTW's addresses in it, a printer's network reaches a PC only while that PC is checking in from one of them, so a PC at home whose router uses an office's range no longer gets that office's printer."
+    }
+  ]
+}

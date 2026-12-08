@@ -57,6 +57,14 @@ public class AdminPrintersController : ControllerBase
     public async Task<ActionResult<PrintersScreenDto>> Delete(Guid id, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new DeletePrinterCommand(id), cancellationToken));
 
+    /// <summary>Replaces HTW's own internet addresses, which a PC must be checking in from before a printer's network can
+    /// match it. An empty list turns that check off.</summary>
+    [HttpPut("printers/office-addresses")]
+    [ProducesResponseType(typeof(PrintersScreenDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<PrintersScreenDto>> SaveOfficeAddresses(SaveOfficeAddressesRequest request, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new SaveOfficePublicAddressesCommand(request.Addresses ?? []), cancellationToken));
+
     /// <summary>The PCs one printer is served to, with what each last reported.</summary>
     [HttpGet("printers/{id:guid}/hosts")]
     [ProducesResponseType(typeof(IReadOnlyList<PrinterHostDto>), StatusCodes.Status200OK)]
@@ -126,3 +134,5 @@ public sealed record SavePrinterRequest(
 }
 
 public sealed record ImportPrintersRequest(string? Json, IReadOnlyList<string>? HostNames, bool DryRun);
+
+public sealed record SaveOfficeAddressesRequest(IReadOnlyList<string>? Addresses);

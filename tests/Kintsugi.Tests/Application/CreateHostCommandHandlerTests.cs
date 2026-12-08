@@ -53,6 +53,22 @@ public class CreateHostCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_RecordsTheAddressTheServerSaw_WhichTheBodyCannotSet()
+    {
+        var existing = new Host("host-1", "SERIAL-1");
+        _hostRepository.Setup(r => r.GetBySerialNumberAsync("SERIAL-1", It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+        var fromBody = System.Text.Json.JsonSerializer.Deserialize<CreateHostCommand>(
+            """{"hostname":"host-1","serialNumber":"SERIAL-1","publicIpAddress":"198.51.100.9"}""",
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+
+        Assert.Null(fromBody.PublicIpAddress);
+        await CreateHandler().Handle(fromBody with { PublicIpAddress = "203.0.113.7" }, CancellationToken.None);
+        await CreateHandler().Handle(fromBody, CancellationToken.None);
+
+        Assert.Equal("203.0.113.7", existing.PublicIpAddress);
+    }
+
+    [Fact]
     public async Task Handle_WhenNoHostWithThatSerialNumberExists_CreatesAndSavesANewOne()
     {
         _hostRepository.Setup(r => r.GetBySerialNumberAsync("SERIAL-1", It.IsAny<CancellationToken>())).ReturnsAsync((Host?)null);
