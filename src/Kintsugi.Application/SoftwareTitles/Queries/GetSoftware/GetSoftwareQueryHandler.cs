@@ -66,7 +66,8 @@ public class GetSoftwareQueryHandler : IRequestHandler<GetSoftwareQuery, Softwar
                 counts.GetValueOrDefault(SoftwareHostState.Pending),
                 counts.GetValueOrDefault(SoftwareHostState.Failed),
                 counts.GetValueOrDefault(SoftwareHostState.NotApplicable),
-                script.State));
+                script.State,
+                title.WaitForPrinters));
         }
 
         return new SoftwareScreenDto(dtos, secrets);

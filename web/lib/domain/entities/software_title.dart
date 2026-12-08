@@ -25,6 +25,11 @@ const softwareOperatingSystems = ['Windows', 'macOS', 'Linux'];
 /// environment variable a script reads, which is why it is upper-case and shell-safe.
 final softwareSecretNamePattern = RegExp(r'^[A-Z][A-Z0-9_]{0,63}$');
 
+/// Whether a title of this mode and operating system may wait for the PC's printers: the server's
+/// `SoftwareTitle.WhyCannotWaitForPrinters`, repeated so the dialogs offer the box only where it is allowed.
+bool canWaitForPrinters(SoftwareMode? mode, String? operatingSystem) =>
+    mode == SoftwareMode.prohibited && operatingSystem == 'Windows';
+
 /// One row of the Software screen. Mirrors `SoftwareTitleDto`.
 class SoftwareTitle extends Equatable {
   const SoftwareTitle({
@@ -43,6 +48,7 @@ class SoftwareTitle extends Equatable {
     this.failedCount = 0,
     this.notApplicableCount = 0,
     required this.scriptState,
+    this.waitForPrinters = false,
   });
 
   final String id;
@@ -71,6 +77,10 @@ class SoftwareTitle extends Equatable {
 
   /// Null for a state this client does not know.
   final SoftwareScriptState? scriptState;
+
+  /// The removal waits until each PC's printers are in place (IP-1092). Only ever true on a Prohibited
+  /// Windows title; the server refuses it anywhere else.
+  final bool waitForPrinters;
 
   bool get isCustom => packageManager == null;
 
@@ -108,6 +118,7 @@ class SoftwareTitle extends Equatable {
         failedCount,
         notApplicableCount,
         scriptState,
+        waitForPrinters,
       ];
 }
 
@@ -204,6 +215,7 @@ class SoftwareTitleDraft extends Equatable {
     this.detectAs,
     required this.mode,
     this.secretNames = const [],
+    this.waitForPrinters = false,
   });
 
   final String name;
@@ -218,6 +230,9 @@ class SoftwareTitleDraft extends Equatable {
   final SoftwareMode mode;
   final List<String> secretNames;
 
+  /// See [SoftwareTitle.waitForPrinters]. The dialog offers it only where the server allows it.
+  final bool waitForPrinters;
+
   Map<String, dynamic> toJson() => {
         'name': name,
         'packageManager': packageManager,
@@ -226,8 +241,9 @@ class SoftwareTitleDraft extends Equatable {
         'detectAs': detectAs,
         'mode': mode.wireName,
         'secretNames': secretNames,
+        'waitForPrinters': waitForPrinters,
       };
 
   @override
-  List<Object?> get props => [name, packageManager, platform, packageId, detectAs, mode, secretNames];
+  List<Object?> get props => [name, packageManager, platform, packageId, detectAs, mode, secretNames, waitForPrinters];
 }

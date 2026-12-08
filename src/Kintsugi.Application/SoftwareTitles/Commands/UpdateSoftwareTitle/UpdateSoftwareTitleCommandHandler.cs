@@ -30,7 +30,7 @@ public class UpdateSoftwareTitleCommandHandler : IRequestHandler<UpdateSoftwareT
 
         await SoftwareTitleRules.RequireSecretsExistAsync(_secrets, request.SecretNames, cancellationToken);
 
-        title.Update(request.Mode, request.DetectAs, request.SecretNames);
+        title.Update(request.Mode, request.DetectAs, request.SecretNames, request.WaitForPrinters);
         // Re-signed on every save: a change of mode can turn an install into an uninstall, and a change
         // of secrets changes what the agent will export. The old signature must not cover either.
         SoftwareTitleRules.Sign(title, _signing);

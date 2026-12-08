@@ -33,8 +33,9 @@ class UpdateSoftwareTitle {
     required SoftwareMode mode,
     String? detectAs,
     required List<String> secretNames,
+    bool waitForPrinters = false,
   }) =>
-      _repository.update(id, mode: mode, detectAs: detectAs, secretNames: secretNames);
+      _repository.update(id, mode: mode, detectAs: detectAs, secretNames: secretNames, waitForPrinters: waitForPrinters);
 }
 
 /// Every host of the title's operating system, a list of host names, or both.

@@ -2253,6 +2253,23 @@ custom title exists for that (name, OS), they build the Research work item from 
 (`CustomTitleResearch`), with the title's secret names in the prompt. That is how an administrator
 pastes a NinjaOne script into the instructions and has the AI convert it.
 
+**A Prohibited Windows title can wait for the PC's printers (IP-1092).** `SoftwareTitle.WaitForPrinters`, the Software
+screen's "Wait until the PC's printers are in place", holds the uninstall row in `GetUpgradeStatusesQueryHandler` until
+every printer `PrinterAssignment.ServedTo` gives that host has a `HostPrinterState` reading Installed (see "Printers"
+below). A printer not reported on yet, or reported Failed, holds it; a PC with no printers passes. It exists for one job:
+removing Printer Installer Client, which until then is what puts the office printers on a PC, so it can be assigned to
+every host at once and the stragglers wait. Three rules:
+
+- **A held row is simply not served** that check-in: no failure, no event, and the Software screen counts the host as
+  pending. The detected app's upgrade rows are still dropped, as for any Prohibited title.
+- **A forced run does not lift it.** Run now and Patch now resolve through the same work list, and the point of the hold is
+  that no PC is left unable to print, which a hurried press should not undo.
+- **Only on a Prohibited Windows title.** `SoftwareTitle.WhyCannotWaitForPrinters` is the rule; the entity refuses the flag
+  anywhere else, and both save validators put the same sentence under the field (the update validator checks the mode only,
+  since the command does not carry the OS). It is not in the action signature: it decides *when* a signed action is
+  served, never what it does, like the assignment. The printer tables are read only when a held title is actually
+  detected on the host, so a work list with no such title costs nothing extra.
+
 **Known limits.** Per-user-only installers and Appx registration for the current user need a custom
 script; Homebrew `pkg` casks need `sudo` and fail. A classic-confinement snap is installed with
 `--classic` (the Snap script reads the confinement from `snap info` first), which is the wider grant

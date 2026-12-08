@@ -387,6 +387,7 @@ abstract interface class SoftwareRepository {
     required SoftwareMode mode,
     String? detectAs,
     required List<String> secretNames,
+    bool waitForPrinters = false,
   });
 
   Future<SoftwareOverview> assign(String id, {required bool allHosts, required List<String> hostNames});

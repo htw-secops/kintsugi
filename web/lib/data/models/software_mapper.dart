@@ -45,6 +45,7 @@ SoftwareTitle softwareTitleFromJson(Map<String, dynamic> json) => SoftwareTitle(
       failedCount: _int(json['failedCount']),
       notApplicableCount: _int(json['notApplicableCount']),
       scriptState: softwareScriptStateFromJson(json['scriptState']),
+      waitForPrinters: json['waitForPrinters'] as bool? ?? false,
     );
 
 /// Reads a `ScriptSecretSummaryDto`. Reads nothing else: if a server ever sent a `value` here it

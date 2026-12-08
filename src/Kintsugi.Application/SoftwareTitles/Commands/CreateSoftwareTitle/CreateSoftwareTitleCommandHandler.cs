@@ -75,7 +75,8 @@ public class CreateSoftwareTitleCommandHandler : IRequestHandler<CreateSoftwareT
         await SoftwareTitleRules.RequireSecretsExistAsync(_secrets, request.SecretNames, cancellationToken);
 
         var title = SoftwareTitle.Create(
-            name, platform, manager?.Name, operatingSystem, request.PackageId, request.DetectAs, request.Mode, request.SecretNames, request.CreatedBy);
+            name, platform, manager?.Name, operatingSystem, request.PackageId, request.DetectAs, request.Mode, request.SecretNames, request.CreatedBy,
+            request.WaitForPrinters);
         SoftwareTitleRules.Sign(title, _signing);
         await _titles.AddAsync(title, cancellationToken);
 
