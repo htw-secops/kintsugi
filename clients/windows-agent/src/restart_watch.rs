@@ -17,6 +17,9 @@
 //! - **Both are re-checked right before the restart**: the switch still exists and Windows still says one is needed.
 //!   The kill switch is the rollout set back to Off (reaching each host at its next check-in) and, on a host switched on
 //!   by hand, deleting `restart-enforcement-enabled`.
+//! - **Never under Kintsugi's own servicing**: while it installs Windows updates (a feature upgrade, a repair install and
+//!   a `wusa` package included) the restart waits, and the next tick orders it ([`servicing_under_way`]). The tray's
+//!   Restart now waits for the same thing.
 //! - **Once per ten minutes**: an order is not repeated while Windows' own countdown runs.
 //! - A host whose tray is not running gets the same schedule as a plain Windows message ([`fallback_notice`]).
 //!
@@ -617,8 +620,13 @@ pub fn answer_with(
 
 /// What "Restart now" does in the service: the same safeguards as any restart (`queue::restart_decision`: everybody at
 /// their desk gets Windows' own five-minute countdown, nobody logged on a short one, and a locked or disconnected session
-/// on a shared machine defers it), after a person asked for it and a restart is pending.
+/// on a shared machine defers it), after a person asked for it and a restart is pending. Not while Kintsugi is installing
+/// Windows updates ([`servicing_under_way`]): the person is asked to restart once they finish, and the reminders go on.
 fn restart_now() -> String {
+    if let Some(what) = servicing_under_way() {
+        logging::info(&format!("restart policy: Restart now waits: {what}"));
+        return "Windows updates are still installing, so your computer is not restarting yet. Please restart in a few minutes, once they have finished.".to_string();
+    }
     match queue::restart_decision(true, &presence::logged_on_sessions()) {
         RestartDecision::RestartIn(seconds) => match os_update::restart(seconds) {
             Ok(()) => format!("Your computer will restart in {} minute(s). Save your work.", (seconds / 60).max(1)),
@@ -773,10 +781,12 @@ fn snapshot() -> Snapshot {
 fn carry_out(method: Method, saved: &mut Saved) {
     if !enforcement_enabled() || !os_update::reboot_pending() {
         logging::info("restart policy: not restarting after all: enforcement was switched off, or no restart is needed any more");
-        saved.restart_ordered_at = None;
-        if let Some(state) = saved.state.as_mut() {
-            state.restart_issued = None;
-        }
+        forget_order(saved);
+        return;
+    }
+    if let Some(what) = servicing_under_way() {
+        logging::info(&format!("restart policy: not restarting yet: {what}; the next tick asks again"));
+        forget_order(saved);
         return;
     }
     logging::info(&format!("restart policy: restarting this host ({method:?})"));
@@ -785,11 +795,37 @@ fn carry_out(method: Method, saved: &mut Saved) {
         Err(err) => {
             logging::warn(&format!("restart policy: the restart could not be started: {err:#}"));
             // Tried again next tick.
-            saved.restart_ordered_at = None;
-            if let Some(state) = saved.state.as_mut() {
-                state.restart_issued = None;
-            }
+            forget_order(saved);
         }
+    }
+}
+
+/// An order not carried out: the next tick decides again.
+fn forget_order(saved: &mut Saved) {
+    saved.restart_ordered_at = None;
+    if let Some(state) = saved.state.as_mut() {
+        state.restart_issued = None;
+    }
+}
+
+/// What of Kintsugi's own Windows servicing is under way, if any. This worker runs beside the service thread, and a
+/// restart ordered under an install cuts it short. On Patch Tuesday, 9 Dec 2026, ten PCs filed "A system shutdown is in
+/// progress" (0x8007045B) or 0x8024001E within two hours, and the two event logs read show Kintsugi's own `shutdown.exe`
+/// ordered while Windows Update was still downloading, minutes before the install failed: Windows' restart flag is set by
+/// whatever installed before, or early in the same batch, so "a restart is needed" alone says nothing about whether one
+/// can happen now. The restart waits; the next tick orders it once the install is done. The atomics first: the wusa check
+/// runs PowerShell.
+fn servicing_under_way() -> Option<&'static str> {
+    if os_update::install_running() {
+        Some("Kintsugi is installing Windows updates")
+    } else if crate::feature_update::running() {
+        Some("Kintsugi is installing a Windows feature upgrade")
+    } else if crate::repair_install::busy() {
+        Some("Windows setup is running an in-place repair install")
+    } else if crate::update_repair::package_install_running() {
+        Some("a standalone update package (wusa) is installing")
+    } else {
+        None
     }
 }
 
@@ -875,6 +911,13 @@ mod tests {
             advance(&policy(), saved, &snap_on(now, DAYTIME, false, false, true, true));
             now += 60;
         }
+    }
+
+    #[test]
+    fn a_restart_waits_while_kintsugi_installs_windows_updates() {
+        let _lock = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _installing = crate::os_update::InstallRunning::start();
+        assert_eq!(servicing_under_way(), Some("Kintsugi is installing Windows updates"));
     }
 
     #[test]

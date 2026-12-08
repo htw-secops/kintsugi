@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "On Failed Updates, a Windows update that stopped because the PC or its Windows Update service was shutting down now says so (\"Windows was shutting down\") and stays out of the outstanding list while Kintsugi tries again. It is listed only if it keeps happening for two days."
+    }
+  ]
+}
