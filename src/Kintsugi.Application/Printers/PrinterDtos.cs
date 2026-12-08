@@ -4,8 +4,10 @@ namespace Kintsugi.Application.Printers;
 
 // The admin UI's shapes, mirrored by hand in web/lib/data/models/ (see .claude/rules/hand-mirrored-dtos.md).
 
-/// <summary>The Printers screen: every printer with how far it has got, and the driver library.</summary>
-public sealed record PrintersScreenDto(IReadOnlyList<PrinterDto> Printers, IReadOnlyList<PrinterDriverPackageDto> DriverPackages);
+/// <summary>The Printers screen: every printer with how far it has got, the driver library, and HTW's own internet
+/// addresses (<see cref="Kintsugi.Domain.Entities.PrinterSettings"/>), empty until someone saves them.</summary>
+public sealed record PrintersScreenDto(
+    IReadOnlyList<PrinterDto> Printers, IReadOnlyList<PrinterDriverPackageDto> DriverPackages, IReadOnlyList<string> OfficePublicAddresses);
 
 /// <param name="AppliesTo">Windows PCs the printer is served to now.</param>
 /// <param name="Installed">Of those, how many last reported it installed. The rest have failed or not reported yet.</param>

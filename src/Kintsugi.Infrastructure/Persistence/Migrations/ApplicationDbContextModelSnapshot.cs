@@ -1286,6 +1286,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("PublicIpAddress")
+                        .HasMaxLength(45)
+                        .HasColumnType("character varying(45)");
+
                     b.Property<bool>("RemovalRequested")
                         .HasColumnType("boolean");
 
@@ -2801,6 +2805,27 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("printer_driver_packages", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.PrinterSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<List<string>>("OfficePublicAddresses")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("printer_settings", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.RemoteControlSession", b =>

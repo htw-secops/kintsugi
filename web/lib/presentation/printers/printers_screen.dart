@@ -8,6 +8,7 @@ import '../../core/router/app_router.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
+import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/kintsugi_table.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/panel.dart';
@@ -36,6 +37,7 @@ class PrintersScreen extends StatelessWidget {
           getPrinterHosts: locator<GetPrinterHosts>(),
           uploadDriverPackage: locator<UploadPrinterDriverPackage>(),
           deleteDriverPackage: locator<DeletePrinterDriverPackage>(),
+          saveOfficeAddresses: locator<SaveOfficeAddresses>(),
         )..add(const PrintersRequested()),
         child: const _PrintersView(),
       );
@@ -123,6 +125,34 @@ class _PrintersView extends StatelessWidget {
             const EmptyPanel('No driver packages yet.')
           else
             _DriversTable(state: state),
+          const SizedBox(height: 28),
+          SectionHeader(
+            title: 'Office internet addresses',
+            hints: const [
+              HintText(
+                'The addresses HTW\'s offices reach the internet from. Once any are here, a printer\'s network '
+                'reaches a PC only while it checks in from one of them, so a PC at home on the same private '
+                'range as an office does not get that office\'s printer. A PC on a printer\'s list gets it '
+                'anywhere, as before.',
+              ),
+            ],
+            actions: [
+              PrimaryButton(
+                key: const ValueKey('edit-office-addresses'),
+                label: 'Edit Addresses',
+                busy: state.busy,
+                onPressed: () => _editOfficeAddresses(context, bloc, state.officeAddresses),
+              ),
+            ],
+          ),
+          if (state.officeAddresses.isEmpty)
+            const EmptyPanel('None yet: a printer\'s network matches any PC whose own address is inside it.')
+          else
+            Wrap(
+              spacing: 16,
+              runSpacing: 6,
+              children: [for (final address in state.officeAddresses) CodeText(address)],
+            ),
         ],
       ],
     );
@@ -135,6 +165,15 @@ class _PrintersView extends StatelessWidget {
       barrierDismissible: false,
       builder: (_) => BlocProvider.value(value: bloc, child: PrinterDialog(printer: printer)),
     );
+  }
+
+  static Future<void> _editOfficeAddresses(BuildContext context, PrintersBloc bloc, List<String> current) async {
+    final addresses = await showDialog<List<String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _OfficeAddressesDialog(current: current),
+    );
+    if (addresses != null) bloc.add(PrinterOfficeAddressesSaved(addresses));
   }
 
   static Future<void> _import(BuildContext context, PrintersBloc bloc) async {
@@ -423,6 +462,67 @@ class _DriversTable extends StatelessWidget {
     );
     if (confirmed) bloc.add(PrinterDriverDeleted(package.id));
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Office internet addresses
+// ---------------------------------------------------------------------------------------------
+
+/// One address or network per line. The server checks each; a refusal shows on the page, saving none.
+class _OfficeAddressesDialog extends StatefulWidget {
+  const _OfficeAddressesDialog({required this.current});
+
+  final List<String> current;
+
+  @override
+  State<_OfficeAddressesDialog> createState() => _OfficeAddressesDialogState();
+}
+
+class _OfficeAddressesDialogState extends State<_OfficeAddressesDialog> {
+  late final _addresses = TextEditingController(text: widget.current.join('\n'));
+
+  @override
+  void dispose() {
+    _addresses.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        backgroundColor: context.palette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(6),
+          side: BorderSide(color: context.palette.border),
+        ),
+        title: Text('Office internet addresses', style: Theme.of(context).textTheme.titleLarge),
+        content: SizedBox(
+          width: 460,
+          child: LabelledField(
+            label: 'Addresses',
+            hints: const [
+              HintText('One per line: an address such as 203.0.113.7, or a network such as 203.0.113.0/28. '
+                  'Leave it empty to match on a printer\'s network alone.'),
+            ],
+            child: KintsugiTextField(
+              key: const ValueKey('office-addresses'),
+              controller: _addresses,
+              minLines: 4,
+              maxLines: 10,
+            ),
+          ),
+        ),
+        actions: [
+          SecondaryButton(label: 'Cancel', onPressed: () => Navigator.of(context).pop()),
+          PrimaryButton(
+            key: const ValueKey('office-addresses-save'),
+            label: 'Save',
+            onPressed: () => Navigator.of(context).pop([
+              for (final line in _addresses.text.split(RegExp(r'[\n,]')))
+                if (line.trim().isNotEmpty) line.trim(),
+            ]),
+          ),
+        ],
+      );
 }
 
 /// "1.2 MB", in the server's units (`PrinterDriverPackage.MaxBytes` is 200 * 1000 * 1000).

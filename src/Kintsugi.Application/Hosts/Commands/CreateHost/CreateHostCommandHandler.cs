@@ -56,6 +56,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordTrayRunning(request.TrayRunning);
             existing.RecordDiskEncryption(request.DiskEncryption);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
+            existing.RecordPublicIpAddress(request.PublicIpAddress);
             if (request.OperatingSystemUpdateAvailable == false)
             {
                 await CloseOperatingSystemFailuresAsync(existing.Id, cancellationToken);
@@ -83,6 +84,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordTrayRunning(request.TrayRunning);
         host.RecordDiskEncryption(request.DiskEncryption);
         host.RecordWindowsUpdate(request.WindowsUpdate);
+        host.RecordPublicIpAddress(request.PublicIpAddress);
         host.RecordHeartbeat(HostStatus.Online);
 
         await _hostRepository.AddAsync(host, cancellationToken);

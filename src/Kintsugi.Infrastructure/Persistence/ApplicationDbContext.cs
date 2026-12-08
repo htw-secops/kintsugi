@@ -65,6 +65,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<Printer> Printers => Set<Printer>();
     public DbSet<PrinterDriverPackage> PrinterDriverPackages => Set<PrinterDriverPackage>();
     public DbSet<HostPrinterState> HostPrinterStates => Set<HostPrinterState>();
+    public DbSet<PrinterSettings> PrinterSettings => Set<PrinterSettings>();
     public DbSet<GitHubSettings> GitHubSettings => Set<GitHubSettings>();
     public DbSet<VantaSettings> VantaSettings => Set<VantaSettings>();
     public DbSet<WarrantySettings> WarrantySettings => Set<WarrantySettings>();

@@ -59,3 +59,14 @@ public class HostPrinterStateConfiguration : IEntityTypeConfiguration<HostPrinte
         builder.HasOne<Printer>().WithMany().HasForeignKey(s => s.PrinterId).OnDelete(DeleteBehavior.Cascade);
     }
 }
+
+public class PrinterSettingsConfiguration : IEntityTypeConfiguration<PrinterSettings>
+{
+    public void Configure(EntityTypeBuilder<PrinterSettings> builder)
+    {
+        builder.ToTable("printer_settings");
+        builder.HasKey(s => s.Id);
+        // text[], like Printer.Networks.
+        builder.Property(s => s.OfficePublicAddresses);
+    }
+}

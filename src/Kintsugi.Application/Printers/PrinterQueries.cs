@@ -30,6 +30,7 @@ public class GetPrintersQueryHandler : IRequestHandler<GetPrintersQuery, Printer
         var printers = await _printers.GetAllAsync(cancellationToken);
         var packages = await _printers.GetPackagesAsync(cancellationToken);
         var states = await _printers.GetStatesAsync(cancellationToken);
+        var settings = await _printers.GetSettingsAsync(cancellationToken);
         var hosts = await _hosts.GetAllAsync(cancellationToken);
         var names = hosts.ToDictionary(h => h.Id, h => h.Hostname);
         var stateOf = states.ToDictionary(s => (s.HostId, s.PrinterId));
@@ -40,7 +41,7 @@ public class GetPrintersQueryHandler : IRequestHandler<GetPrintersQuery, Printer
         var failed = new Dictionary<Guid, int>();
         foreach (var host in hosts)
         {
-            foreach (var served in PrinterAssignment.ServedTo(host, printers, states))
+            foreach (var served in PrinterAssignment.ServedTo(host, printers, states, settings))
             {
                 var id = served.Printer.Id;
                 appliesTo[id] = appliesTo.GetValueOrDefault(id) + 1;
@@ -63,7 +64,8 @@ public class GetPrintersQueryHandler : IRequestHandler<GetPrintersQuery, Printer
                 .ToList(),
             packages.Select(k => new PrinterDriverPackageDto(
                     k.Id, k.FileName, k.Sha256, k.SizeBytes, k.UploadedBy, k.CreatedAtUtc, printers.Count(p => p.DriverPackageId == k.Id)))
-                .ToList());
+                .ToList(),
+            settings?.OfficePublicAddresses ?? []);
     }
 }
 
@@ -84,11 +86,12 @@ public class GetPrinterHostsQueryHandler : IRequestHandler<GetPrinterHostsQuery,
             ?? throw new NotFoundException($"No printer with id '{request.PrinterId}'.");
         var states = await _printers.GetStatesForPrinterAsync(printer.Id, cancellationToken);
         var stateOf = states.ToDictionary(s => s.HostId);
+        var settings = await _printers.GetSettingsAsync(cancellationToken);
 
         var rows = new List<PrinterHostDto>();
         foreach (var host in await _hosts.GetAllAsync(cancellationToken))
         {
-            var served = PrinterAssignment.ServedTo(host, [printer], states).SingleOrDefault();
+            var served = PrinterAssignment.ServedTo(host, [printer], states, settings).SingleOrDefault();
             if (served is null)
             {
                 continue;
@@ -118,7 +121,8 @@ public class GetHostPrintersQueryHandler : IRequestHandler<GetHostPrintersQuery,
         var host = await _hosts.GetByIdAsync(request.HostId, cancellationToken)
             ?? throw new NotFoundException($"No host with id '{request.HostId}'.");
         var states = await _printers.GetStatesForHostAsync(host.Id, cancellationToken);
-        var served = PrinterAssignment.ServedTo(host, await _printers.GetAllAsync(cancellationToken), states);
+        var served = PrinterAssignment.ServedTo(
+            host, await _printers.GetAllAsync(cancellationToken), states, await _printers.GetSettingsAsync(cancellationToken));
         var defaultPrinter = PrinterAssignment.DefaultOf(served);
         var stateOf = states.ToDictionary(s => s.PrinterId);
 

@@ -66,7 +66,8 @@ public class GetAgentPrintersQueryHandler : IRequestHandler<GetAgentPrintersQuer
         }
 
         var served = PrinterAssignment.ServedTo(
-            host, await _printers.GetAllAsync(cancellationToken), await _printers.GetStatesForHostAsync(host.Id, cancellationToken));
+            host, await _printers.GetAllAsync(cancellationToken), await _printers.GetStatesForHostAsync(host.Id, cancellationToken),
+            await _printers.GetSettingsAsync(cancellationToken));
         var packages = (await _printers.GetPackagesAsync(cancellationToken)).ToDictionary(p => p.Id);
 
         var printers = served
@@ -108,7 +109,8 @@ public class ReportPrinterResultsCommandHandler : IRequestHandler<ReportPrinterR
         }
 
         var states = await _printers.GetStatesForHostAsync(host.Id, cancellationToken);
-        var served = PrinterAssignment.ServedTo(host, await _printers.GetAllAsync(cancellationToken), states)
+        var served = PrinterAssignment.ServedTo(
+                host, await _printers.GetAllAsync(cancellationToken), states, await _printers.GetSettingsAsync(cancellationToken))
             .Select(s => s.Printer.Id).ToHashSet();
         var now = DateTimeOffset.UtcNow;
 
