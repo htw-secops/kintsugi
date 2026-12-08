@@ -67,11 +67,11 @@ public class AgentPackagesControllerTests
     }
 
     /// <summary>Enrollment is the one agent route with neither a certificate nor a session in front
-    /// of it, so it is rate limited; the integration route (IP-1011) is the other, since its caller proves itself
-    /// with a bearer token that an anonymous caller could otherwise make this server verify as fast as it likes.
-    /// Nothing else is limited, so nothing else slows.</summary>
+    /// of it, so it is rate limited; the integration routes (IP-1011: host health, and the Horizon compliance feed)
+    /// are the others, since their caller proves itself with a bearer token that an anonymous caller could otherwise
+    /// make this server verify as fast as it likes. Nothing else is limited, so nothing else slows.</summary>
     [Fact]
-    public void Enroll_AndTheIntegrationRoute_AreTheOnlyRateLimitedActions()
+    public void Enroll_AndTheIntegrationRoutes_AreTheOnlyRateLimitedActions()
     {
         var limited = typeof(AgentPackagesController).Assembly
             .GetTypes()
@@ -82,11 +82,19 @@ public class AgentPackagesControllerTests
             .ToList();
 
         Assert.Equal(
-            new[] { $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}", $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostHealth)}" },
+            new[]
+            {
+                $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}",
+                $"{nameof(IntegrationController)}.{nameof(IntegrationController.HorizonCompliance)}",
+                $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostHealth)}",
+            },
             limited.Order());
-        Assert.Equal(
-            IntegrationRateLimit.PolicyName,
-            typeof(IntegrationController).GetMethod(nameof(IntegrationController.HostHealth))!.GetCustomAttribute<EnableRateLimitingAttribute>()!.PolicyName);
+        foreach (var action in new[] { nameof(IntegrationController.HostHealth), nameof(IntegrationController.HorizonCompliance) })
+        {
+            Assert.Equal(
+                IntegrationRateLimit.PolicyName,
+                typeof(IntegrationController).GetMethod(action)!.GetCustomAttribute<EnableRateLimitingAttribute>()!.PolicyName);
+        }
         Assert.Equal(
             EnrollmentRateLimit.PolicyName,
             typeof(HostsController).GetMethod(nameof(HostsController.Enroll))!.GetCustomAttribute<EnableRateLimitingAttribute>()!.PolicyName);

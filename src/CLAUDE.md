@@ -1906,10 +1906,14 @@ report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_statu
 snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
 verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
 not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
-for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **It is not callable by a
-script**: it needs an administrator's session. If Horizon is ever to pull it unattended, the way in is an integration route (below:
-`/api/integration/v1/`, `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named on
-Settings > Asset Register), not a new kind of credential; that is a decision about who may read the fleet, not something to add here.
+for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **The admin route is not
+callable by a script**: it needs an administrator's session. Horizon pulls the same rows unattended from
+`GET /api/integration/v1/horizon-compliance` (`IntegrationController.HorizonCompliance`, same `GetHorizonComplianceQuery`,
+so the two cannot drift): `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named
+on Settings > Asset Register, no new kind of credential (see the next section). Two things follow from sharing that setting:
+Horizon's token is minted for the saved audience, byte for byte, which is the host-health URL, and its service account sits
+on the same caller list, so it can also read host health. A separate list would be a new setting; nobody has asked for one.
+The serial is sent as the host holds it, not upper-cased and trimmed as host health does, so the caller normalises.
 
 ## The asset register: pulled in, and host health read back (IP-1011)
 

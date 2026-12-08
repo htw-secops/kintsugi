@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The board compliance report (Horizon) can now read each device's serial number, Windows build, update status, restart state and last check-in on its own, without an administrator signing in. It uses the same Google sign-in and list of allowed callers as the asset register, under Settings > Asset Register, so the report's service account must be added to that list before it can read anything."
+    }
+  ]
+}

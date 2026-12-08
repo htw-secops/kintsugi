@@ -37,6 +37,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     public const string Audience = "https://kintsugi.example.com/api/integration/v1/host-health";
     public const string Caller = "register-reader@project.iam.gserviceaccount.com";
     private const string Path = "/api/integration/v1/host-health";
+    private const string HorizonPath = "/api/integration/v1/horizon-compliance";
 
     private readonly Factory _factory;
 
@@ -141,33 +142,72 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     }
 
     [Fact]
-    public void OnlyHostHealth_CarriesTheAttribute_AndItIsRateLimited()
+    public async Task TheHorizonFeed_AnswersAListedCaller_WithTheDocumentedFields()
+    {
+        var response = await Get(HorizonPath, Factory.Token());
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var row = body.RootElement.EnumerateArray().Single();
+        Assert.Equal("PC-1", row.GetProperty("hostname").GetString());
+        Assert.Equal("5CG4123ABC", row.GetProperty("serial").GetString()!.Trim().ToUpperInvariant());
+        Assert.True(row.TryGetProperty("build", out _));
+        Assert.True(row.TryGetProperty("compliance_status", out _));
+        Assert.True(row.TryGetProperty("reboot_required", out _));
+        Assert.NotEqual(JsonValueKind.Null, row.GetProperty("last_seen").ValueKind);
+    }
+
+    [Theory]
+    [MemberData(nameof(Refused))]
+    public async Task TheHorizonFeed_RefusesEverythingElse_WithABare401(string why, string? token)
+    {
+        Assert.True((await Get(HorizonPath, token)).StatusCode == HttpStatusCode.Unauthorized, why);
+    }
+
+    [Fact]
+    public async Task TheHorizonFeed_IsStillAdminOnly_OnItsAdminRoute()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get("/api/admin/horizon/compliance", Factory.Token())).StatusCode);
+    }
+
+    [Fact]
+    public void OnlyTheTwoIntegrationRoutes_CarryTheAttribute_AndAreRateLimited()
     {
         var endpoints = _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
             .Where(e => e.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null)
             .ToList();
 
-        var only = Assert.Single(endpoints);
-        Assert.Equal("api/integration/v1/host-health", only.RoutePattern.RawText);
-        Assert.Equal(["GET"], only.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
-        Assert.Equal(IntegrationRateLimit.PolicyName, only.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
-        Assert.Null(only.Metadata.GetMetadata<RequireAdminSessionAttribute>());
+        Assert.Equal(
+            new[] { "api/integration/v1/host-health", "api/integration/v1/horizon-compliance" }.Order(),
+            endpoints.Select(e => e.RoutePattern.RawText!).Order());
+        foreach (var endpoint in endpoints)
+        {
+            Assert.Equal(["GET"], endpoint.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
+            Assert.Equal(IntegrationRateLimit.PolicyName, endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
+            Assert.Null(endpoint.Metadata.GetMetadata<RequireAdminSessionAttribute>());
+        }
     }
 
     [Fact]
     public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest()
     {
         var config = NginxConfig.Read();
-        var start = config.IndexOf("location = /api/integration/v1/host-health {", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the route needs its own = location in nginx/default.conf");
+        AssertOwnLocation(config, Path);
+        AssertOwnLocation(config, HorizonPath);
+        Assert.Contains("location ~* ^/api/integration(/|$) {\n        return 404;", config);
+    }
+
+    private static void AssertOwnLocation(string config, string path)
+    {
+        var start = config.IndexOf($"location = {path} {{", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"{path} needs its own = location in nginx/default.conf");
         var block = config[start..config.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
 
         Assert.Contains("limit_except GET", block);
         Assert.Contains("proxy_set_header Cookie \"\";", block);
         Assert.Contains("proxy_set_header X-Agent-Cert-Cn \"\";", block);
         Assert.Contains("proxy_set_header X-Agent-Cert-Verified \"\";", block);
-        Assert.Contains("location ~* ^/api/integration(/|$) {\n        return 404;", config);
-        Assert.DoesNotMatch(NginxConfig.AgentRegex(config), Path);
+        Assert.DoesNotMatch(NginxConfig.AgentRegex(config), path);
         Assert.True(start < config.LastIndexOf("location / {", StringComparison.Ordinal), "above the SPA fallback");
     }
 
