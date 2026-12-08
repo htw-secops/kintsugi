@@ -2485,6 +2485,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastVerifiedUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<long?>("LeastFreeBytesSinceFailure")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Platform")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");

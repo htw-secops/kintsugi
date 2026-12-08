@@ -1583,18 +1583,26 @@ regex, `[RequireAgentIdentity]`), and `host_update_downloads` holds one row per 
   agent DTOs (`.claude/rules/hand-mirrored-dtos.md`). Windows only; the other two agents never send it.
 - **Additive.** An older agent never sends the report and a host that has not reported has no rows, so nothing
   reads an absence as a problem. Nothing in the admin UI shows these rows yet.
-- **A disk that has room again retries a Windows update that failed for lack of it.** When the stored rows held a
-  `BLOCKED low_disk` and the new report holds none and shows room, and the host's outstanding `Windows` failure is
-  the disk-space one (`OperatingSystemUpdateFailure.IsDiskSpace`, so the card the screen shows), the handler raises
-  the same `ForcedPatchRun` as the host page's Patch now, on the timeline as `DiskFreedRequester`. Room is a state
-  the agent writes only after its free-space check passed (`update_download.rs` checks the disk first): Downloading,
-  Failed, or Blocked for battery or a metered network. Ready alone says nothing, since a file already downloaded is
-  Ready on any disk. **Only on the change from low to room**, never on every report with room: a disk with room to
-  download and not to install would otherwise get a forced update, and its warning, every hour. Not for a host in
-  maintenance, and not while a Windows run is still waiting or one was sent since the failure (a person's Patch now).
-  The clean-up (`disk_cleanup.rs`) and a person freeing space both lead here. A disk that was already over the
-  agent's 10 GB line when the install failed never reports `low_disk`, so that failure still waits for the next
-  cycle or a press.
+- **A disk that has room again retries a Windows update that failed for lack of it.** When the host's outstanding
+  `Windows` failure is the disk-space one (`OperatingSystemUpdateFailure.IsDiskSpace`, so the card the screen shows),
+  either of two signals raises the same `ForcedPatchRun` as the host page's Patch now, on the timeline as
+  `DiskFreedRequester`:
+  - **`low_disk` cleared**: the stored rows held a `BLOCKED low_disk` and the new report holds none and shows room.
+    Room is a state the agent writes only after its free-space check passed (`update_download.rs` checks the disk
+    first): Downloading, Failed, or Blocked for battery or a metered network. Ready alone says nothing, since a file
+    already downloaded is Ready on any disk. Every agent that reports downloads gives this one.
+  - **5 GB freed** (`RetryAfterFreedBytes`): the report's `systemDriveFreeBytes` (Windows agent 0.81.0) is that much
+    above `PatchFailure.LeastFreeBytesSinceFailure`. This is what covers a disk already past the agent's 10 GB line
+    when the install failed, which never says `low_disk`. The least, not the first or the last, so space freed a
+    little at a time adds up and space Windows took back lowers the bar. The first report after a failure only sets
+    it, and `RecordAnotherFailure` clears it, because space measured before a try says nothing about what that try
+    needed. Kept even while the host is in maintenance.
+
+  **Only on a change**, never on every report with room: a disk with room to download and not to install would
+  otherwise get a forced update, and its warning, every hour. Sending a retry starts the count again
+  (`PatchFailure.ForgetFreeSpace`), so the next needs another 5 GB freed after it, and a retry that reports nothing
+  back (the update no longer offered) is not sent again each day as its run expires. Not for a host in maintenance, and not while a Windows run is still waiting or one was sent since the
+  failure (a person's Patch now). The clean-up (`disk_cleanup.rs`) and a person freeing space both lead here.
 
 ## The device report and log collection: one device, what happened and why
 

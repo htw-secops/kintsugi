@@ -13,6 +13,12 @@ public class ReportUpdateDownloadsCommandHandler : IRequestHandler<ReportUpdateD
     /// <summary>Who the timeline says asked for the retry once the disk was freed: nobody pressed anything.</summary>
     public const string DiskFreedRequester = "Kintsugi (automatic: disk space freed)";
 
+    /// <summary>
+    /// How much more free space, over the least reported since a disk-space failure, retries it: more than an hour of
+    /// Windows' own coming and going, and about what a cumulative update needs beyond what it had.
+    /// </summary>
+    public const long RetryAfterFreedBytes = 5L * 1024 * 1024 * 1024;
+
     private const string LowDisk = "low_disk";
 
     private readonly IHostRepository _hosts;
@@ -75,9 +81,10 @@ public class ReportUpdateDownloadsCommandHandler : IRequestHandler<ReportUpdateD
         }
 
         var reported = request.Updates.Select(u => (State: ReportUpdateDownloadsCommandValidator.WireNames[u.State], u.Detail)).ToList();
-        if (wasLowOnDisk && reported.Any(r => HadRoom(r.State, r.Detail)) && !reported.Any(r => IsLowOnDisk(r.State, r.Detail)))
+        var lowDiskCleared = wasLowOnDisk && reported.Any(r => HadRoom(r.State, r.Detail)) && !reported.Any(r => IsLowOnDisk(r.State, r.Detail));
+        if (lowDiskCleared || request.SystemDriveFreeBytes is not null)
         {
-            await RetryWindowsUpdateAfterDiskFreedAsync(host, now, cancellationToken);
+            await RetryWindowsUpdateIfDiskFreedAsync(host, lowDiskCleared, request.SystemDriveFreeBytes, now, cancellationToken);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -95,24 +102,29 @@ public class ReportUpdateDownloadsCommandHandler : IRequestHandler<ReportUpdateD
         state is UpdateDownloadState.Downloading or UpdateDownloadState.Failed || (state == UpdateDownloadState.Blocked && detail != LowDisk);
 
     /// <summary>
-    /// The system drive has just gone from too full to download to having room, so a Windows update that failed for
-    /// lack of space is sent again as Patch now, rather than waiting for the next patch cycle or for a person to press
-    /// it. Only on that change, never on every report with room: a disk with room to download and not to install would
-    /// otherwise be retried every hour. Whether it worked is the agent's next report, which closes the failure or counts
-    /// another try, as for any Patch now.
+    /// Sends a Windows update that failed for lack of space again as Patch now once space has been freed, rather than
+    /// waiting for the next patch cycle or for a person to press it. Freed is either of two signals: the system drive
+    /// has just gone from too full to download to having room (every agent that reports downloads), or its free space
+    /// is <see cref="RetryAfterFreedBytes"/> above the least reported since the failure (an agent that sends the
+    /// figure, which covers a disk already past the agent's 10 GB line when the install failed). Only on a change, never
+    /// on every report with room: a disk with room to download and not to install would otherwise be retried every hour.
+    /// Whether it worked is the agent's next report, which closes the failure or counts another try, as for any Patch now.
     /// </summary>
-    private async Task RetryWindowsUpdateAfterDiskFreedAsync(Host host, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task RetryWindowsUpdateIfDiskFreedAsync(
+        Host host, bool lowDiskCleared, long? freeBytes, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        // RequestForcedPatchRunsCommandHandler refuses these too: somebody is working on the host.
-        if (host.IsInMaintenance(now))
-        {
-            return;
-        }
-
         const string windows = OperatingSystemUpdateFailure.Windows;
         var failure = (await _failures.GetOutstandingForApplicationAsync(host.Id, windows, cancellationToken))
             .FirstOrDefault(f => OperatingSystemUpdateFailure.IsDiskSpace(f.ApplicationName, f.Details));
         if (failure is null)
+        {
+            return;
+        }
+
+        // Noted whatever happens next, so the least since the failure is kept while the host is in maintenance too.
+        var risen = freeBytes is { } free && failure.NoteFreeSpace(free, RetryAfterFreedBytes);
+        // RequestForcedPatchRunsCommandHandler refuses a host in maintenance too: somebody is working on it.
+        if (!(lowDiskCleared || risen) || host.IsInMaintenance(now))
         {
             return;
         }
@@ -128,5 +140,8 @@ public class ReportUpdateDownloadsCommandHandler : IRequestHandler<ReportUpdateD
         // The row the host page's Patch now raises (windowsPatchNowName and windowsPatchNowPlatform in patch_health_model.dart).
         await _forcedRuns.AddAsync(ForcedPatchRun.Request(host.Id, windows, windows, now, ForcedPatchRun.DefaultLifetime), cancellationToken);
         await _events.PatchNowRequestedAsync(host.Id, windows, DiskFreedRequester, now, cancellationToken);
+        // A retry that reports nothing back (the update no longer offered) would otherwise be sent again each day, once
+        // this run expires and the rise above the old least still stands.
+        failure.ForgetFreeSpace();
     }
 }

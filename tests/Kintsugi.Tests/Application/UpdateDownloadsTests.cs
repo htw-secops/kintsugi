@@ -202,15 +202,116 @@ public class ReportUpdateDownloadsCommandHandlerTests
     }
 
     [Fact]
-    public async Task NothingIsSent_ToAHostInMaintenance()
+    public async Task NothingIsSent_ToAHostInMaintenance_ThoughItsFreeSpaceIsStillNoted()
     {
         LowOnDiskLastHour();
         FailedWindowsUpdate();
         _host.StartMaintenance(DateTimeOffset.UtcNow.AddHours(-1), null, "rebuilding");
 
-        await Report(Downloading(A));
+        await ReportFree(12 * GB, Downloading(A));
 
         Assert.Empty(_raised);
+        Assert.Equal(12 * GB, _outstanding[0].LeastFreeBytesSinceFailure);
+    }
+
+    private const long GB = 1024L * 1024 * 1024;
+
+    private Task ReportFree(long freeBytes, params UpdateDownloadInput[] updates) =>
+        Handler().Handle(new ReportUpdateDownloadsCommand("S1", updates, freeBytes), CancellationToken.None);
+
+    /// <summary>The gap the low_disk word leaves: the install failed with 12 GB free, past the agent's 10 GB line, so no
+    /// report ever said low_disk. Freeing 5 GB more than the least seen since the failure is what retries it.</summary>
+    [Fact]
+    public async Task ADiskPastTheLowDiskLine_IsRetriedOnceItsFreeSpaceRisesByFiveGb()
+    {
+        FailedWindowsUpdate();
+
+        await ReportFree(12 * GB, Downloading(A));
+        Assert.Empty(_raised);
+
+        await ReportFree(17 * GB - 1, Downloading(A));
+        Assert.Empty(_raised);
+
+        await ReportFree(17 * GB, Downloading(A));
+        var run = Assert.Single(_raised);
+        Assert.Equal(("Windows", "Windows"), (run.ApplicationName, run.Platform));
+        _events.Verify(e => e.PatchNowRequestedAsync(
+            _host.Id, "Windows", ReportUpdateDownloadsCommandHandler.DiskFreedRequester, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>Against the least since the failure, not the last report: space Windows took back since lowers the bar it
+    /// is measured from, and the first report after a failure only sets it, whatever it says.</summary>
+    [Fact]
+    public async Task TheRiseIsMeasuredFromTheLeastFreeSpaceSinceTheFailure()
+    {
+        FailedWindowsUpdate();
+
+        await ReportFree(40 * GB);
+        await ReportFree(8 * GB);
+        await ReportFree(12 * GB);
+        Assert.Empty(_raised);
+        Assert.Equal(8 * GB, _outstanding[0].LeastFreeBytesSinceFailure);
+
+        await ReportFree(13 * GB);
+        Assert.Single(_raised);
+    }
+
+    /// <summary>Once a retry is sent the count starts again, so a retry that reports nothing back is not sent again each day
+    /// when its run expires: the next one needs another 5 GB freed after it.</summary>
+    [Fact]
+    public async Task SendingARetry_StartsTheCountAgain()
+    {
+        FailedWindowsUpdate();
+        await ReportFree(8 * GB);
+        await ReportFree(14 * GB);
+        Assert.Single(_raised);
+        Assert.Null(_outstanding[0].LeastFreeBytesSinceFailure);
+
+        // Its run expired with nothing reported: the server no longer sees it.
+        await ReportFree(14 * GB);
+        await ReportFree(18 * GB);
+        Assert.Single(_raised);
+
+        await ReportFree(19 * GB);
+        Assert.Equal(2, _raised.Count);
+    }
+
+    [Fact]
+    public async Task FreeSpaceIsNotKept_ForAWindowsFailureThatIsNotTheDiskSpaceOne()
+    {
+        FailedWindowsUpdate("install result code 4, 0x80240fff: restart required");
+
+        await ReportFree(10 * GB);
+        await ReportFree(30 * GB);
+
+        Assert.Empty(_raised);
+        Assert.Null(_outstanding[0].LeastFreeBytesSinceFailure);
+    }
+
+    /// <summary>A retry that fails again starts the count again: the space measured before it says nothing about what the
+    /// next try needs, so a disk with room to download and not to install is not sent a forced update every hour.</summary>
+    [Fact]
+    public async Task AnotherFailure_ForgetsTheFreeSpaceMeasuredBeforeIt()
+    {
+        FailedWindowsUpdate();
+        await ReportFree(8 * GB);
+        await ReportFree(14 * GB);
+        Assert.Single(_raised);
+
+        // The retry was collected, ran and failed the same way.
+        var retry = _raised.Single();
+        retry.MarkCollected(DateTimeOffset.UtcNow);
+        _runs.Add(retry);
+        _raised.Clear();
+        _outstanding[0].RecordAnotherFailure("Windows", null, null, "install result code 4, 0x80070070: again", DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.Null(_outstanding[0].LeastFreeBytesSinceFailure);
+
+        await ReportFree(14 * GB);
+        await ReportFree(16 * GB);
+        Assert.Empty(_raised);
+
+        await ReportFree(19 * GB);
+        Assert.Single(_raised);
     }
 
     [Fact]
@@ -256,6 +357,14 @@ public class ReportUpdateDownloadsCommandValidatorTests
         Assert.False(Valid(new UpdateDownloadInput(A, "", "READY", null)));
         Assert.False(Valid(new UpdateDownloadInput(A, new string('x', HostUpdateDownload.MaxTitleLength + 1), "READY", null)));
         Assert.False(Valid(new UpdateDownloadInput(A, "KB1", "READY", null), new UpdateDownloadInput(A.ToUpperInvariant(), "KB1", "READY", null)));
+    }
+
+    [Fact]
+    public void FreeSpaceIsOptional_ButNeverNegative()
+    {
+        Assert.True(_validator.Validate(new ReportUpdateDownloadsCommand("S1", [], 0)).IsValid);
+        Assert.True(_validator.Validate(new ReportUpdateDownloadsCommand("S1", [], null)).IsValid, "an agent before 0.81.0 sends none");
+        Assert.False(_validator.Validate(new ReportUpdateDownloadsCommand("S1", [], -1)).IsValid);
     }
 
     [Fact]
