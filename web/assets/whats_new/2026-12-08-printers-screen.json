@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A Printers page in the sidebar. Upload each driver package once, then add, edit and delete office printers: the address, the driver, colour, duplex, paper and secure print, the office networks it serves and any PCs that get it wherever they are. Each printer shows how many PCs it applies to and how many have it installed, failed or not reported yet; open a row to see each PC."
+    },
+    {
+      "kind": "new",
+      "text": "Import from NinjaOne brings in the printer list from the NinjaOne printer script's file. A dry run shows every printer first, with the reason for any it would skip. Imported printers start with their network switched off, so they reach only the test PCs you name until you switch an office on."
+    },
+    {
+      "kind": "new",
+      "text": "A Windows host's page has a Printers panel: each printer that PC gets, why, which one becomes the default, and whether it installed."
+    }
+  ]
+}

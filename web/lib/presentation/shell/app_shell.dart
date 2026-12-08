@@ -291,6 +291,9 @@ class _Sidebar extends StatelessWidget {
                   selected: location.startsWith(Routes.baselines),
                 ),
                 const SizedBox(height: 8),
+                // Beside Baselines: also something Kintsugi puts on a device, rather than a report on one.
+                _NavLink(label: 'Printers', path: Routes.printers, selected: location == Routes.printers),
+                const SizedBox(height: 8),
                 _NavLink(label: 'Sync', path: Routes.clients, selected: inSync),
                 // Alphabetical by label. Keep it that way when adding one — the list is a lookup,
                 // not a workflow, so there is no order to it a reader could otherwise predict.

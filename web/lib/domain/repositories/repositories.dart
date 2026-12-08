@@ -26,6 +26,7 @@ import '../entities/security_agent_install.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
 import '../entities/patch_failure.dart';
+import '../entities/printer.dart';
 import '../entities/remote_control_session.dart';
 import '../entities/session.dart';
 import '../entities/settings.dart';
@@ -738,4 +739,32 @@ abstract interface class KevFindingRepository {
 /// The security agent install attempts for one device's page, as the admin API lists them.
 abstract interface class SecurityAgentInstallRepository {
   Future<List<SecurityAgentInstall>> forHost(String hostId);
+}
+
+/// The Printers screen (`AdminPrintersController`). Every write answers with the whole screen, so each
+/// returns a [PrintersOverview] rather than leaving the caller to re-read. The import answers with its
+/// own rows instead, because a dry run changes nothing on the screen.
+abstract interface class PrinterRepository {
+  Future<PrintersOverview> read();
+
+  /// Adds a printer ([id] null) or changes one.
+  Future<PrintersOverview> save(String? id, PrinterDraft draft);
+
+  Future<PrintersOverview> delete(String id);
+
+  /// The PCs one printer is served to, with what each last reported.
+  Future<List<PrinterHost>> hosts(String printerId);
+
+  /// The printers one PC gets: the host page's Printers panel.
+  Future<List<HostPrinter>> forHost(String hostId);
+
+  /// Adds a driver package to the library: the zip as it was chosen, under its own file name, which is
+  /// what the NinjaOne import matches `driver_package` against.
+  Future<PrintersOverview> uploadDriverPackage(String fileName, Uint8List bytes);
+
+  /// Deletes a driver package. The server refuses (409) while a printer uses it.
+  Future<PrintersOverview> deleteDriverPackage(String id);
+
+  /// Imports NinjaOne's `printer-config.json`, or says what it would do when [dryRun].
+  Future<PrinterImportResult> import({required String json, required List<String> hostNames, required bool dryRun});
 }

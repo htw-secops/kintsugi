@@ -232,4 +232,5 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`; the name, address and driver-name patterns
   on `Printer` are checked again by the agent before they reach PowerShell. The admin UI mirrors `PrintersScreenDto`,
   `PrinterDto`, `PrinterDriverPackageDto`, `PrinterHostDto`, `HostPrinterDto` and `PrinterImportDto` in
-  `web/lib/data/models/`.
+  `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
+  `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`).
