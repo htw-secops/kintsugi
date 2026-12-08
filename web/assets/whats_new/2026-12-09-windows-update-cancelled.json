@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "On Failed Updates, a Windows update that Windows cancelled part-way because the PC was restarting (0x800704C7, 0x800F0820 or 0x8024000B) is now shown as \"Windows was shutting down\" too, instead of \"The update ran and failed\"."
+    }
+  ]
+}

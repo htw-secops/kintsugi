@@ -205,10 +205,16 @@ public static class OperatingSystemUpdateFailure
         // wrong, so the agent's next run is the repair, and a check-in that finds nothing pending closes the row. Two days of
         // grace, not seven: a PC that keeps going down during its updates has something a person should find. After the
         // damaged-store and NEEDS_REPAIR rows, so a batch that also hit one of those shows that cause.
-        new(Windows, ["0x8007045b", "0x8024001e", "a system shutdown is in progress"],
+        // 0x800704C7 (ERROR_CANCELLED), 0x800F0820 (CBS_E_CANCEL) and 0x8024000B (WU_E_CALL_CANCELLED) are the same shutdown
+        // met by an install already running: Windows holds the restart until servicing can stop, then cancels the install,
+        // and the rest of the batch is 0x80240035 ("not processed"). The same morning's event logs showed each one minutes
+        // after shutdown.exe logged Kintsugi's own restart, then the restart itself, and two batches carried 0x800F0820 beside
+        // 0x8007045B. The agent never cancels an install (its budgets kill PowerShell, which prints no result), so a
+        // cancellation in its output is Windows'.
+        new(Windows, ["0x8007045b", "0x8024001e", "a system shutdown is in progress", "0x800704c7", "0x800f0820", "0x8024000b"],
             new Cause("Windows was shutting down",
-                "Windows, or its Windows Update service, was shutting down while the update ran, so it stopped part-way. "
-                + "Nothing is wrong with the update itself.",
+                "Windows, or its Windows Update service, was shutting down while the update ran, so it stopped part-way "
+                + "or Windows cancelled it. Nothing is wrong with the update itself.",
                 "Nothing: Kintsugi tries again at the next patch run. It is listed as outstanding only if it keeps happening for "
                 + "two days: then look for something restarting the PC, or stopping the Windows Update service, during updates.",
                 KintsugiRepairs: true) { Grace = TimeSpan.FromDays(2) }),
