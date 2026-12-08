@@ -15,7 +15,7 @@ public class WorkListActionRowTests
     private static readonly string WingetBucket = PlatformBucket.ForPackageManager("winget");
 
     private async Task<IReadOnlyList<UpgradeStatusDto>> WorkListAsync() =>
-        await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets, _bed.ForcedRuns, _bed.Failures)
+        await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets, _bed.ForcedRuns, _bed.Failures, _bed.Printers)
             .Handle(new GetUpgradeStatusesQuery("SERIAL-1"), CancellationToken.None);
 
     /// <summary>winget on the host, and its bucket's script signed with the action modes in it.</summary>
@@ -200,6 +200,72 @@ public class WorkListActionRowTests
         _bed.CustomTitle(SoftwareMode.Prohibited);
 
         Assert.Empty(await WorkListAsync());
+    }
+
+    /// <summary>A detected Prohibited title that waits for printers, with its script ready (IP-1092).</summary>
+    private void WaitingRemoval()
+    {
+        ZohoScript();
+        _bed.Install("Zoho Assist");
+        var title = SoftwareTitle.Create("Zoho Assist", "Windows", null, "Windows", null, null, SoftwareMode.Prohibited, [], "admin", waitForPrinters: true);
+        _bed.AddTitle(title);
+    }
+
+    [Theory]
+    [InlineData(PrinterInstallState.Failed)]
+    [InlineData(null)]
+    public async Task WaitForPrinters_HoldsTheUninstall_WhileAServedPrinterIsFailedOrNotReportedYet(PrinterInstallState? second)
+    {
+        WaitingRemoval();
+        _bed.PrinterReport(_bed.Printer("EXAMPLE-COPIER"), PrinterInstallState.Installed);
+        var other = _bed.Printer("EXAMPLE-PLOTTER");
+        if (second is { } state)
+        {
+            _bed.PrinterReport(other, state);
+        }
+
+        // Held, not failed: no row at all, and the app's own upgrade rows stay dropped as for any Prohibited title.
+        Assert.Empty(await WorkListAsync());
+    }
+
+    [Fact]
+    public async Task WaitForPrinters_ServesTheUninstall_OnceEveryServedPrinterIsInstalled()
+    {
+        WaitingRemoval();
+        _bed.PrinterReport(_bed.Printer("EXAMPLE-COPIER"), PrinterInstallState.Installed);
+        _bed.PrinterReport(_bed.Printer("EXAMPLE-PLOTTER"), PrinterInstallState.Installed);
+
+        var row = Assert.Single(await WorkListAsync());
+        Assert.Equal("Uninstall", row.Action);
+    }
+
+    [Fact]
+    public async Task WaitForPrinters_ServesTheUninstall_ToAPcNoPrinterAppliesTo()
+    {
+        WaitingRemoval();
+
+        Assert.Equal("Uninstall", Assert.Single(await WorkListAsync()).Action);
+    }
+
+    [Fact]
+    public async Task WaitForPrinters_IsNotLiftedByAForcedRun()
+    {
+        WaitingRemoval();
+        _bed.Printer();
+        _bed.Push("Zoho Assist");
+
+        Assert.Empty(await WorkListAsync());
+    }
+
+    [Fact]
+    public async Task ATitleWithoutTheFlag_IsNotHeldByPrinters()
+    {
+        ZohoScript();
+        _bed.Install("Zoho Assist");
+        _bed.CustomTitle(SoftwareMode.Prohibited);
+        _bed.PrinterReport(_bed.Printer(), PrinterInstallState.Failed);
+
+        Assert.Equal("Uninstall", Assert.Single(await WorkListAsync()).Action);
     }
 
     [Fact]

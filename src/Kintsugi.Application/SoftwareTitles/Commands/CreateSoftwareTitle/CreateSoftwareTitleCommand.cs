@@ -10,6 +10,8 @@ namespace Kintsugi.Application.SoftwareTitles.Commands.CreateSoftwareTitle;
 /// <paramref name="PackageId"/> is required.
 /// </summary>
 /// <param name="CreatedBy">The signed-in administrator, from the session; never from the body.</param>
+/// <param name="WaitForPrinters">Hold the uninstall until the PC's printers are in place; Prohibited Windows titles only
+/// (see <see cref="SoftwareTitle.WaitForPrinters"/>).</param>
 public record CreateSoftwareTitleCommand(
     string Name,
     string? PackageManager,
@@ -18,4 +20,5 @@ public record CreateSoftwareTitleCommand(
     string? DetectAs,
     SoftwareMode Mode,
     IReadOnlyList<string> SecretNames,
-    string? CreatedBy = null) : IRequest<SoftwareScreenDto>;
+    string? CreatedBy = null,
+    bool WaitForPrinters = false) : IRequest<SoftwareScreenDto>;

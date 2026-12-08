@@ -19,6 +19,7 @@ public class SoftwareTitleConfiguration : IEntityTypeConfiguration<SoftwareTitle
         builder.Property(t => t.PackageId).HasMaxLength(SoftwareTitle.MaxPackageIdLength);
         builder.Property(t => t.DetectAs).HasMaxLength(SoftwareTitle.MaxDetectAsLength);
         builder.Property(t => t.Mode).HasConversion<string>().HasMaxLength(32).IsRequired();
+        builder.Property(t => t.WaitForPrinters).IsRequired();
         // text[] and uuid[] (Npgsql's mappings for primitive collections), like Baseline's
         // AssignedHostIds: nothing queries from the host side, and a removed host's id just stops matching.
         builder.Property(t => t.SecretNames);

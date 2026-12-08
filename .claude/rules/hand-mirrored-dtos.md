@@ -160,6 +160,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   are mirrored by the admin UI's mapper, and `SoftwareMode` / `SoftwareScriptState` cross the wire
   as **names** (`JsonStringEnumConverter`), not ordinals, so reordering them is safe; renaming one is
   not. `ScriptSecretSummaryDto` has no value field on purpose: secret values are write-only.
+  `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
+  the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
+  the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it
+  decides whether the server serves the uninstall row, not what the row says.
 - **The package entries are source-package names, and that is a contract not a convention.** The
   server hands them straight to OSV, which keys on source packages: `libssl3` answers 0
   vulnerabilities on Ubuntu 22.04 where `openssl` answers 48. An agent "helpfully" switched to
@@ -236,4 +240,5 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   acts on at most `MaxResults` (200) printers and cuts each detail to 2000 characters, under `MaxDetailLength`. The
   driver package's 200 MB cap (`PrinterDriverPackage.MaxBytes`) is `printers::MAX_PACKAGE_BYTES`. The admin UI mirrors `PrintersScreenDto`,
   `PrinterDto`, `PrinterDriverPackageDto`, `PrinterHostDto`, `HostPrinterDto` and `PrinterImportDto` in
-  `web/lib/data/models/`.
+  `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
+  `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`).

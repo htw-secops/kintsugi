@@ -15,7 +15,7 @@ public class PatchRetryBackoffTests
     private readonly SoftwareTestbed _bed = new();
 
     private async Task<IReadOnlyList<string>> WorkListNamesAsync() =>
-        (await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets, _bed.ForcedRuns, _bed.Failures)
+        (await new GetUpgradeStatusesQueryHandler(_bed.UpgradePaths, _bed.Hosts, _bed.Installed, _bed.Titles, _bed.Secrets, _bed.ForcedRuns, _bed.Failures, _bed.Printers)
             .Handle(new GetUpgradeStatusesQuery("SERIAL-1"), CancellationToken.None))
         .Select(r => r.ApplicationName).ToList();
 

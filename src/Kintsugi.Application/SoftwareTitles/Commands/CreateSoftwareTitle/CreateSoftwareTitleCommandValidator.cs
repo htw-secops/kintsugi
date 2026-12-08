@@ -1,4 +1,5 @@
 using FluentValidation;
+using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.SoftwareTitles.Commands.CreateSoftwareTitle;
@@ -18,5 +19,16 @@ public class CreateSoftwareTitleCommandValidator : AbstractValidator<CreateSoftw
         RuleFor(c => c.DetectAs).MaximumLength(SoftwareTitle.MaxDetectAsLength);
         RuleFor(c => c.Mode).IsInEnum();
         RuleFor(c => c.SecretNames).ValidSecretNames();
+        RuleFor(c => c.WaitForPrinters)
+            .Must((c, _) => SoftwareTitle.WhyCannotWaitForPrinters(c.Mode, OperatingSystemOf(c)) is null)
+            .When(c => c.WaitForPrinters)
+            .WithMessage(c => SoftwareTitle.WhyCannotWaitForPrinters(c.Mode, OperatingSystemOf(c)));
     }
+
+    /// <summary>The OS the title will be for, as the handler decides it: the manager's own, or the custom title's platform.
+    /// Null for a manager Kintsugi does not know, which the handler refuses on its own.</summary>
+    private static string? OperatingSystemOf(CreateSoftwareTitleCommand c) =>
+        string.IsNullOrWhiteSpace(c.PackageManager)
+            ? c.Platform?.Trim()
+            : PackageManagerCatalog.TryGet(c.PackageManager.Trim(), out var manager) ? manager.OperatingSystem : null;
 }

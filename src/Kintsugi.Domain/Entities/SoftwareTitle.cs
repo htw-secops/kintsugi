@@ -67,6 +67,15 @@ public class SoftwareTitle : BaseEntity
 
     public SoftwareMode Mode { get; private set; }
 
+    /// <summary>
+    /// "Wait until the PC's printers are in place": the uninstall row is served to a host only once every printer
+    /// <c>PrinterAssignment.ServedTo</c> gives it reads Installed (IP-1092). Allowed only on a Prohibited Windows title,
+    /// because it exists for one job: removing Printer Installer Client without leaving a PC with no way to print.
+    /// Not in <see cref="CanonicalActionText"/>: it decides <em>when</em> a signed action is served, never what it does,
+    /// like the assignment.
+    /// </summary>
+    public bool WaitForPrinters { get; private set; }
+
     /// <summary>The <see cref="ScriptSecret"/>s this title's script reads, by name. Each one arrives in
     /// the script's environment as <c>KINTSUGI_SECRET_&lt;NAME&gt;</c>.</summary>
     public List<string> SecretNames { get; private set; } = new();
@@ -100,7 +109,8 @@ public class SoftwareTitle : BaseEntity
         string? detectAs,
         SoftwareMode mode,
         IEnumerable<string> secretNames,
-        string? createdBy)
+        string? createdBy,
+        bool waitForPrinters = false)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -136,15 +146,15 @@ public class SoftwareTitle : BaseEntity
             PackageId = packageId,
             CreatedBy = createdBy
         };
-        title.Apply(mode, detectAs, secretNames);
+        title.Apply(mode, detectAs, secretNames, waitForPrinters);
         return title;
     }
 
     /// <summary>Changes what can change after creation. Name, id and source cannot: to change those,
     /// delete the title and add it again. The caller re-signs (see <see cref="SetActionSignature"/>).</summary>
-    public void Update(SoftwareMode mode, string? detectAs, IEnumerable<string> secretNames)
+    public void Update(SoftwareMode mode, string? detectAs, IEnumerable<string> secretNames, bool waitForPrinters = false)
     {
-        Apply(mode, detectAs, secretNames);
+        Apply(mode, detectAs, secretNames, waitForPrinters);
         MarkUpdated();
     }
 
@@ -240,11 +250,16 @@ public class SoftwareTitle : BaseEntity
         || string.Equals(app.Name, Name, StringComparison.OrdinalIgnoreCase)
         || (DetectAs is not null && app.Name.StartsWith(DetectAs, StringComparison.OrdinalIgnoreCase));
 
-    private void Apply(SoftwareMode mode, string? detectAs, IEnumerable<string> secretNames)
+    private void Apply(SoftwareMode mode, string? detectAs, IEnumerable<string> secretNames, bool waitForPrinters)
     {
         if (!Enum.IsDefined(mode))
         {
             throw new DomainException($"'{mode}' is not a software mode.");
+        }
+
+        if (waitForPrinters && WhyCannotWaitForPrinters(mode, OperatingSystem) is { } why)
+        {
+            throw new DomainException(why);
         }
 
         var names = secretNames.Select(n => n.Trim()).Distinct(StringComparer.Ordinal).ToList();
@@ -260,8 +275,24 @@ public class SoftwareTitle : BaseEntity
         }
 
         Mode = mode;
+        WaitForPrinters = waitForPrinters;
         DetectAs = Blank(detectAs);
         SecretNames = names.OrderBy(n => n, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>Why a title of this mode and OS cannot carry <see cref="WaitForPrinters"/>, or null when it can. The entity
+    /// and both save validators ask this, so the message under the field is the rule itself.</summary>
+    public static string? WhyCannotWaitForPrinters(SoftwareMode mode, string? operatingSystem)
+    {
+        if (mode != SoftwareMode.Prohibited)
+        {
+            return "Waiting for printers applies only to a Prohibited title: it holds back a removal.";
+        }
+
+        // "Windows" is PlatformBucket.Windows, which the domain cannot see. Only the Windows agent installs printers.
+        return string.Equals(operatingSystem, "Windows", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : "Waiting for printers applies only to a Windows title: only Windows PCs get printers from Kintsugi.";
     }
 
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

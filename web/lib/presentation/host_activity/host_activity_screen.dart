@@ -21,6 +21,7 @@ import '../../domain/entities/host_activity.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
+import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
 
 /// Everything about one host in one place: what is wrong with it, what happened to it and when, what
@@ -421,6 +422,11 @@ class _Overview extends StatelessWidget {
             ),
           ),
         ),
+        // Printers go only to Windows PCs (IP-1089), so other hosts have no panel to show.
+        if (data.isWindows && HostPrintersPanel.available) ...[
+          const SizedBox(height: 16),
+          HostPrintersPanel(key: ValueKey('printers-${data.hostId}'), hostId: data.hostId),
+        ],
       ],
     );
   }

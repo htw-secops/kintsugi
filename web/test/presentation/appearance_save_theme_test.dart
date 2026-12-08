@@ -26,6 +26,9 @@ class _NoPicker implements FilePicker {
 
   @override
   Future<PickedTextFile?> pickText({required int maxBytes, String accept = ''}) async => null;
+
+  @override
+  Future<PickedFile?> pickNamed({required String accept, required int maxBytes}) async => null;
 }
 
 /// An administrator in light mode who saves anything on Appearance, even only a colour, must stay in light mode.

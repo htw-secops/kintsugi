@@ -41,10 +41,17 @@ class SoftwareRepositoryImpl implements SoftwareRepository {
     required SoftwareMode mode,
     String? detectAs,
     required List<String> secretNames,
+    bool waitForPrinters = false,
   }) async =>
       _overviewOr(await _api.putJson(
         _title(id),
-        body: {'mode': mode.wireName, 'detectAs': detectAs, 'secretNames': secretNames},
+        body: {
+          'mode': mode.wireName,
+          'detectAs': detectAs,
+          'secretNames': secretNames,
+          // Always sent: the server reads a missing one as false, so leaving it out would clear it.
+          'waitForPrinters': waitForPrinters,
+        },
       ));
 
   @override
