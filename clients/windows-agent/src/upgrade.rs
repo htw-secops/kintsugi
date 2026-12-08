@@ -236,6 +236,12 @@ pub fn report_failure(
     attempted_version: Option<&str>,
     error: &anyhow::Error,
 ) {
+    // A restart stops a script or installer part-way and is no fault of it: see `shutting_down`.
+    if shutting_down() {
+        logging::info(&format!("not reporting the failed patch of {application_name}: Windows is shutting down ({error:#})"));
+        return;
+    }
+
     // The host's own clock, not the server's arrival time: a host that patched overnight and could
     // not reach the server until morning would otherwise report the failure as having happened
     // when the network came back.
@@ -927,8 +933,47 @@ fn kill_tree(child: &mut std::process::Child) {
 /// A software title's action row comes through here too, and runs `--install` or `--uninstall`
 /// instead — see `prepare_script_run`, which re-verifies the action and every secret as well.
 pub fn patch_one(status: &UpgradeStatus, identity: &AgentIdentity) -> Result<()> {
+    if shutting_down() {
+        anyhow::bail!("Windows is shutting down, so the update was not started; the next patch cycle tries again");
+    }
     run_patch(status, identity)?;
     verify_installed_version(status)
+}
+
+/// Whether a restart or shutdown has been asked for since this boot, in the last [`RESTART_WINDOW`], and not
+/// cancelled: the newest event 1074 or 1075 from User32 in the System log is a 1074. Windows logs 1074 the moment
+/// anything asks (Windows Update's TrustedInstaller, `shutdown.exe`, the Start menu) and 1075 when `shutdown /a`
+/// cancels one; a PowerShell that cannot run answers "no", and patching goes on as it did before this check.
+///
+/// The agent starts at boot and checks in at once, and a Windows Update that needs a second restart begins it about
+/// then: on 8 Dec 2026 one PC's DisplayLink update started 14 seconds after TrustedInstaller's 1074, PowerShell died
+/// with exit code 1 and printed nothing, and the blank failure stayed on Failed Updates although the next cycle
+/// patched it. So nothing is started while this is true, and nothing that fails while it is true is reported
+/// (`report_failure`).
+///
+/// Not `GetSystemMetrics(SM_SHUTTINGDOWN)`, nor `StartService` answering 1115: tested on a Windows 11 PC through three
+/// restarts that day, from session 0 neither changed in the 30-odd seconds before services were stopped.
+pub fn shutting_down() -> bool {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime = Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() });
+    let query = restart_query(uptime);
+    match Command::new(POWERSHELL).args(["-NoProfile", "-NonInteractive", "-Command", &query]).output() {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).trim() == "1074",
+        Err(_) => false,
+    }
+}
+
+/// How far back a restart request still counts: a restart counting down for longer than this is far enough off to
+/// patch before it, and one cancelled without a 1075 stops patching for no longer than this.
+const RESTART_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+/// The PowerShell [`shutting_down`] runs: the newest User32 1074 or 1075 since `uptime` ago, capped at
+/// [`RESTART_WINDOW`], so the request for the restart that has already happened never counts.
+fn restart_query(uptime: Duration) -> String {
+    let seconds = uptime.min(RESTART_WINDOW).as_secs();
+    format!(
+        "(Get-WinEvent -FilterHashtable @{{ LogName = 'System'; ProviderName = 'User32'; Id = 1074, 1075; StartTime = (Get-Date).AddSeconds(-{seconds}) }} -MaxEvents 1 -ErrorAction SilentlyContinue).Id"
+    )
 }
 
 fn run_patch(status: &UpgradeStatus, identity: &AgentIdentity) -> Result<()> {
@@ -1342,6 +1387,12 @@ mod tests {
         for value in ["../Other", "..", ".", "Foo/Bar", "Foo\\Bar", "", "Foo\nBar", "/Applications/Foo"] {
             assert!(reject_unsafe_script_argument("--appName", value).is_err(), "{value:?} should have been refused");
         }
+    }
+
+    #[test]
+    fn a_restart_asked_for_before_this_boot_or_long_ago_is_not_counted() {
+        assert!(restart_query(Duration::from_secs(90)).contains("AddSeconds(-90)"), "since boot, when that is sooner");
+        assert!(restart_query(Duration::from_secs(3 * 60 * 60)).contains("AddSeconds(-900)"), "capped at the window");
     }
 
     #[test]
