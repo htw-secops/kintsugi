@@ -439,7 +439,11 @@ reminders and the final warning.
 What stands in the way instead: **a forced restart needs the prompts on** (nobody was warned otherwise); **a restart is
 never ordered before the person has had a whole countdown**, so a laptop that slept past its deadline wakes to a fresh
 five minutes (`Saved::warned_since`) and not to an instant restart; an order is not repeated for ten minutes while
-Windows counts down; and the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
+Windows counts down; **neither the policy's restart nor the reminder's Restart now happens while Kintsugi itself is
+installing Windows updates** (`servicing_under_way`: the install mark, a feature upgrade, a repair install, a `wusa`).
+Both run on the restart worker beside the service thread, and on Patch Tuesday, 9 Dec 2026, PCs were restarted under their
+own install and ten filed "A system shutdown is in progress"; the policy's restart is ordered at the next tick after the
+install, and Restart now tells the person to restart once it has finished. And the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
 host whose tray is not running gets the same reminder and warnings as a plain `msg.exe * /TIME:300` message from System32
 (Pro, Enterprise and Education only, no buttons; a toast would need the person's own session), at most one every five
 minutes.
