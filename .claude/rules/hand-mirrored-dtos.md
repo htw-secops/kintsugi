@@ -160,6 +160,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   are mirrored by the admin UI's mapper, and `SoftwareMode` / `SoftwareScriptState` cross the wire
   as **names** (`JsonStringEnumConverter`), not ordinals, so reordering them is safe; renaming one is
   not. `ScriptSecretSummaryDto` has no value field on purpose: secret values are write-only.
+  `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
+  the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
+  the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it
+  decides whether the server serves the uninstall row, not what the row says.
 - **The package entries are source-package names, and that is a contract not a convention.** The
   server hands them straight to OSV, which keys on source packages: `libssl3` answers 0
   vulnerabilities on Ubuntu 22.04 where `openssl` answers 48. An agent "helpfully" switched to
@@ -228,3 +232,19 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `installer.signature` is the server's signature over `SecurityAgentInstallSigning.SignedText` (provider, version, kind,
   SHA-256), and each agent rebuilds that text in `install_security_agent::signed_text`: byte for byte, or every Linux deb is
   refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.
+- **The printer list is mirrored by hand with the Windows agent, and its signed text byte for byte** (IP-1089).
+  `AgentPrintersDto` (`printers[]`, `defaultPrinter`) and `AgentPrinterDto` (`id`, `name`, `address`, `driverName`,
+  `driverSha256`, `driverSizeBytes`, `color`, `duplex`, `paper`, `securePrint`, `replaces`, `signature`;
+  `Kintsugi.Application/Printers/PrinterDtos.cs`, `GET /api/printers`) and `ReportPrinterResultsCommand`
+  (`results[]` of `printerId`, `state` `Installed|Failed`, `detail`; `POST /api/printer-results`) against
+  `clients/windows-agent/src/printers.rs`. `duplex` (`OneSided|TwoSidedLongEdge|TwoSidedShortEdge`) and `securePrint`
+  (`None|Canon|Fujifilm`) cross as names. `Printer.CanonicalTextFor` against the agent's rebuild, pinned by
+  `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`; the name, address and driver-name patterns
+  on `Printer` are checked again by the agent before they reach PowerShell (`is_name`, `is_address`, `is_driver_name`,
+  by hand), and `Printer.PaperSizes` and both enums' names are repeated there as closed lists (`PAPER_SIZES`,
+  `DUPLEX_MODES`, `SECURE_PRINT`), so a new size or member needs the agent first or that printer is refused. The agent
+  acts on at most `MaxResults` (200) printers and cuts each detail to 2000 characters, under `MaxDetailLength`. The
+  driver package's 200 MB cap (`PrinterDriverPackage.MaxBytes`) is `printers::MAX_PACKAGE_BYTES`. The admin UI mirrors `PrintersScreenDto`,
+  `PrinterDto`, `PrinterDriverPackageDto`, `PrinterHostDto`, `HostPrinterDto` and `PrinterImportDto` in
+  `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
+  `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`).

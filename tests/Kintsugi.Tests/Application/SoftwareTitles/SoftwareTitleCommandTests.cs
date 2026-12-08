@@ -440,4 +440,46 @@ public class SoftwareTitleCommandTests
         Assert.False(new CreateSoftwareTitleCommandValidator().Validate(
             new CreateSoftwareTitleCommand("x", null, "Windows", null, null, SoftwareMode.Required, ["bad-name"])).IsValid);
     }
+
+    [Theory]
+    [InlineData(null, "Windows", SoftwareMode.Prohibited, true)]
+    [InlineData("winget", null, SoftwareMode.Prohibited, true)]
+    [InlineData(null, "Windows", SoftwareMode.Required, false)]
+    [InlineData(null, "Windows", SoftwareMode.SelfService, false)]
+    [InlineData(null, "macOS", SoftwareMode.Prohibited, false)]
+    [InlineData("Homebrew", null, SoftwareMode.Prohibited, false)]
+    public void WaitForPrinters_IsAllowedOnlyOnAProhibitedWindowsTitle_AndSaysSoUnderTheField(
+        string? manager, string? platform, SoftwareMode mode, bool valid)
+    {
+        var result = new CreateSoftwareTitleCommandValidator().Validate(new CreateSoftwareTitleCommand(
+            "x", manager, platform, manager is null ? null : "Example.Package", null, mode, [], WaitForPrinters: true));
+
+        Assert.Equal(valid, result.IsValid);
+        if (!valid)
+        {
+            Assert.Contains(result.Errors, e => e.PropertyName == nameof(CreateSoftwareTitleCommand.WaitForPrinters));
+        }
+    }
+
+    [Fact]
+    public void WaitForPrinters_OnUpdate_IsRefusedUnlessProhibited()
+    {
+        var validator = new UpdateSoftwareTitleCommandValidator();
+
+        Assert.True(validator.Validate(new UpdateSoftwareTitleCommand(Guid.NewGuid(), SoftwareMode.Prohibited, null, [], true)).IsValid);
+        var refused = validator.Validate(new UpdateSoftwareTitleCommand(Guid.NewGuid(), SoftwareMode.Required, null, [], true));
+        Assert.Contains(refused.Errors, e => e.PropertyName == nameof(UpdateSoftwareTitleCommand.WaitForPrinters));
+    }
+
+    [Fact]
+    public async Task WaitForPrinters_IsSavedAndShownOnTheScreen()
+    {
+        var title = _bed.CustomTitle(SoftwareMode.Prohibited);
+
+        var screen = await new UpdateSoftwareTitleCommandHandler(_bed.Titles, _bed.Secrets, _signing.Object, _bed.Context, _sender.Object)
+            .Handle(new UpdateSoftwareTitleCommand(title.Id, SoftwareMode.Prohibited, null, [], WaitForPrinters: true), CancellationToken.None);
+
+        Assert.True(_bed.Context.SoftwareTitles.Single().WaitForPrinters);
+        Assert.True(Assert.Single(screen.Titles).WaitForPrinters);
+    }
 }

@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A Prohibited Windows title on the Software screen can now wait until the PC's printers are in place. With the box ticked, Kintsugi removes the software from a PC only once every printer it gives that PC reads Installed; a PC with no printers is not held. It is meant for removing Printer Installer Client without leaving anyone unable to print."
+    }
+  ]
+}

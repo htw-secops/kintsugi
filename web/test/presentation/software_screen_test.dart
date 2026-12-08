@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/core/widgets/form_bits.dart';
 import 'package:kintsugi_web/domain/entities/application.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/software_title.dart';
@@ -39,7 +40,8 @@ class _FakeRepository implements SoftwareRepository {
 
   @override
   Future<SoftwareOverview> create(SoftwareTitleDraft draft) async {
-    calls.add('create ${draft.name} ${draft.packageManager} ${draft.packageId} ${draft.mode.wireName}');
+    calls.add('create ${draft.name} ${draft.packageManager} ${draft.packageId} ${draft.mode.wireName}'
+        '${draft.waitForPrinters ? ' waitForPrinters' : ''}');
     state = SoftwareOverview(
       titles: [
         ...state.titles,
@@ -59,8 +61,14 @@ class _FakeRepository implements SoftwareRepository {
   }
 
   @override
-  Future<SoftwareOverview> update(String id, {required SoftwareMode mode, String? detectAs, required List<String> secretNames}) async {
-    calls.add('update $id ${mode.wireName} $detectAs ${secretNames.join(',')}');
+  Future<SoftwareOverview> update(
+    String id, {
+    required SoftwareMode mode,
+    String? detectAs,
+    required List<String> secretNames,
+    bool waitForPrinters = false,
+  }) async {
+    calls.add('update $id ${mode.wireName} $detectAs ${secretNames.join(',')}${waitForPrinters ? ' waitForPrinters' : ''}');
     return state;
   }
 
@@ -307,6 +315,62 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(repository.calls, ['update t1 Required null EXAMPLE_KEY']);
+  });
+
+  testWidgets('Add Software offers waiting for printers only on a Prohibited Windows title, and sends it', (tester) async {
+    final repository = await _pump(tester, overview: const SoftwareOverview());
+
+    await tester.tap(find.text('Add Software'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('add-name')), 'Example Print Client');
+    await tester.enterText(find.byKey(const ValueKey('add-package-id')), 'Example.PrintClient');
+    await tester.pumpAndSettle();
+
+    // Required (the default): nothing to hold back, so no box.
+    expect(find.byKey(const ValueKey('wait-for-printers')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('add-mode')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Prohibited').last);
+    await tester.pumpAndSettle();
+    expect(find.text("Wait until the PC's printers are in place"), findsOneWidget);
+    expect(find.textContaining('A PC with no printers is not held.'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('wait-for-printers')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+
+    expect(repository.calls, ['create Example Print Client winget Example.PrintClient Prohibited waitForPrinters']);
+  });
+
+  testWidgets("a Prohibited Windows title's form shows and saves waiting for printers", (tester) async {
+    const title = SoftwareTitle(
+      id: 't9',
+      name: 'Example Print Client',
+      platform: 'Windows',
+      packageManager: 'winget',
+      packageId: 'Example.PrintClient',
+      mode: SoftwareMode.prohibited,
+      scriptState: SoftwareScriptState.ready,
+      waitForPrinters: true,
+    );
+    final repository = await _pump(tester, overview: const SoftwareOverview(titles: [title]));
+    await _expand(tester, title);
+
+    final box = tester.widget<KintsugiCheckbox>(find.byKey(const ValueKey('wait-for-printers')));
+    expect(box.value, isTrue);
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(repository.calls, ['update t9 Prohibited null  waitForPrinters']);
+  });
+
+  testWidgets('a Prohibited title on another OS is not offered waiting for printers', (tester) async {
+    await _pump(tester);
+    await _expand(tester, _homebrew);
+
+    expect(find.byKey(const ValueKey('wait-for-printers')), findsNothing);
   });
 
   testWidgets('Run now asks the server and says which hosts it could not instruct', (tester) async {

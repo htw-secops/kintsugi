@@ -1,6 +1,7 @@
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.PatchFailures;
+using Kintsugi.Application.Printers;
 using Kintsugi.Application.SoftwareTitles;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -47,6 +48,14 @@ namespace Kintsugi.Application.UpgradePaths.Queries.GetUpgradeStatuses;
 /// it is collected, because the agent collects it before fetching this list. Meanwhile a failed install is
 /// retried at each hourly check-in, like any Required one. Once it installs, detection stops the row.
 /// </para>
+/// <para>
+/// <strong>A Prohibited title marked <see cref="SoftwareTitle.WaitForPrinters"/> holds its uninstall row until the PC's
+/// printers are in place</strong> (IP-1092): every printer <see cref="PrinterAssignment.ServedTo"/> gives this host must
+/// have a <see cref="HostPrinterState"/> reading Installed. A PC with no printers passes. A held row is simply not served
+/// this check-in, with no failure and no event, and a forced run does not lift the hold: the point is that Printer
+/// Installer Client is never removed from a PC that would be left unable to print. The detected app's upgrade rows are
+/// still dropped while it waits, as for any Prohibited title.
+/// </para>
 /// </remarks>
 public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatusesQuery, IReadOnlyList<UpgradeStatusDto>>
 {
@@ -57,6 +66,7 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
     private readonly IScriptSecretRepository _secrets;
     private readonly IForcedPatchRunRepository _forcedRuns;
     private readonly IPatchFailureRepository _failures;
+    private readonly IPrinterRepository _printers;
 
     public GetUpgradeStatusesQueryHandler(
         IUpgradePathRepository repository,
@@ -65,7 +75,8 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         ISoftwareTitleRepository softwareTitles,
         IScriptSecretRepository secrets,
         IForcedPatchRunRepository forcedRuns,
-        IPatchFailureRepository failures)
+        IPatchFailureRepository failures,
+        IPrinterRepository printers)
     {
         _repository = repository;
         _hosts = hosts;
@@ -74,6 +85,16 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         _secrets = secrets;
         _forcedRuns = forcedRuns;
         _failures = failures;
+        _printers = printers;
+    }
+
+    /// <summary>Whether every printer this host is served reads Installed in its last report. True when it is served none.
+    /// A printer it has not reported on yet, or reported Failed, holds the uninstall.</summary>
+    private async Task<bool> PrintersInPlaceAsync(Host host, CancellationToken cancellationToken)
+    {
+        var states = await _printers.GetStatesForHostAsync(host.Id, cancellationToken);
+        var served = PrinterAssignment.ServedTo(host, await _printers.GetAllAsync(cancellationToken), states);
+        return served.All(s => states.Any(st => st.PrinterId == s.Printer.Id && st.State == PrinterInstallState.Installed));
     }
 
     /// <summary>Drops upgrade rows that keep failing on this host (<see cref="PatchRetryBackoff"/>), unless an
@@ -157,6 +178,7 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
         var scripts = new SoftwareTitleScripts(_repository);
         var dropped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var actions = new List<UpgradeStatusDto>();
+        bool? printersInPlace = null;
 
         foreach (var title in applicable)
         {
@@ -175,6 +197,12 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
                     foreach (var app in title.DetectedIn(inventory))
                     {
                         dropped.Add(app.Name);
+                    }
+
+                    // Read once per check-in, and only when a title asks: most work lists never touch printers.
+                    if (title.WaitForPrinters && !(printersInPlace ??= await PrintersInPlaceAsync(host, cancellationToken)))
+                    {
+                        continue;
                     }
 
                     break;

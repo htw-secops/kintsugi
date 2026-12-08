@@ -14,6 +14,7 @@ import '../../data/repositories/device_report_repository_impl.dart';
 import '../../data/repositories/baseline_repository_impl.dart';
 import '../../data/repositories/host_activity_repository_impl.dart';
 import '../../data/repositories/patch_failure_repository_impl.dart';
+import '../../data/repositories/printer_repository_impl.dart';
 import '../../data/repositories/remote_control_repository_impl.dart';
 import '../../data/repositories/server_info_repository_impl.dart';
 import '../../data/repositories/whats_new_repository_impl.dart';
@@ -36,6 +37,7 @@ import '../../domain/usecases/device_report_usecases.dart';
 import '../../domain/usecases/baseline_usecases.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../../domain/usecases/patch_failure_usecases.dart';
+import '../../domain/usecases/printer_usecases.dart';
 import '../../domain/usecases/remote_control_usecases.dart';
 import '../../domain/usecases/server_info_usecases.dart';
 import '../../domain/usecases/whats_new_usecases.dart';
@@ -119,6 +121,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<DeviceReportRepository>(DeviceReportRepositoryImpl(api))
     ..registerSingleton<BaselineRepository>(BaselineRepositoryImpl(api))
     ..registerSingleton<SoftwareRepository>(SoftwareRepositoryImpl(api))
+    ..registerSingleton<PrinterRepository>(PrinterRepositoryImpl(api))
     ..registerSingleton<UpgradePathRepository>(UpgradePathRepositoryImpl(api))
     ..registerSingleton<AgentPackageRepository>(AgentPackageRepositoryImpl(api))
     ..registerSingleton<WindowsRepairMediaRepository>(WindowsRepairMediaRepositoryImpl(api))
@@ -158,6 +161,7 @@ void _registerUseCases() {
   final deviceReport = locator<DeviceReportRepository>();
   final baselines = locator<BaselineRepository>();
   final software = locator<SoftwareRepository>();
+  final printers = locator<PrinterRepository>();
   final packages = locator<AgentPackageRepository>();
   final repairMedia = locator<WindowsRepairMediaRepository>();
   final scripts = locator<UpgradeScriptRepository>();
@@ -236,6 +240,14 @@ void _registerUseCases() {
     ..registerSingleton(DeleteSoftwareTitle(software))
     ..registerSingleton(SetScriptSecret(software))
     ..registerSingleton(DeleteScriptSecret(software))
+    ..registerSingleton(GetPrinters(printers))
+    ..registerSingleton(SavePrinter(printers))
+    ..registerSingleton(DeletePrinter(printers))
+    ..registerSingleton(GetPrinterHosts(printers))
+    ..registerSingleton(GetHostPrinters(printers))
+    ..registerSingleton(UploadPrinterDriverPackage(printers))
+    ..registerSingleton(DeletePrinterDriverPackage(printers))
+    ..registerSingleton(ImportPrinters(printers))
     ..registerSingleton(GetHostActivity(hostActivity))
     ..registerSingleton(SetHostActivityRetention(hostActivity))
     ..registerSingleton(GetPatchFailures(patchFailures))

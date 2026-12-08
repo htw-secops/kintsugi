@@ -218,6 +218,38 @@ public class SoftwareTitleTests
             SoftwareTitle.Create("Zoho Assist", "Windows", null, "Windows", "zoho.assist", null, SoftwareMode.Required, [], null));
     }
 
+    [Fact]
+    public void WaitForPrinters_IsAllowedOnAProhibitedWindowsTitle_AndLeavesTheSignedTextAlone()
+    {
+        var title = SoftwareTitle.Create(
+            "Zoho Assist", "Windows", null, "Windows", null, null, SoftwareMode.Prohibited, [], null, waitForPrinters: true);
+
+        Assert.True(title.WaitForPrinters);
+        Assert.Equal(ActionVectorUninstall, title.CanonicalActionText());
+    }
+
+    [Theory]
+    [InlineData(SoftwareMode.Required, "Windows")]
+    [InlineData(SoftwareMode.SelfService, "Windows")]
+    [InlineData(SoftwareMode.Prohibited, "macOS")]
+    [InlineData(SoftwareMode.Prohibited, "Linux")]
+    public void WaitForPrinters_IsRefusedOnAnyOtherTitle(SoftwareMode mode, string os)
+    {
+        Assert.Throws<DomainException>(() =>
+            SoftwareTitle.Create("Zoho Assist", os, null, os, null, null, mode, [], null, waitForPrinters: true));
+    }
+
+    [Fact]
+    public void WaitForPrinters_IsRefusedWhenAnUpdateMakesTheTitleNoLongerProhibited()
+    {
+        var title = Custom(SoftwareMode.Prohibited);
+        title.Update(SoftwareMode.Prohibited, null, [], waitForPrinters: true);
+
+        Assert.Throws<DomainException>(() => title.Update(SoftwareMode.Required, null, [], waitForPrinters: true));
+        title.Update(SoftwareMode.Required, null, []);
+        Assert.False(title.WaitForPrinters);
+    }
+
     [Theory]
     [InlineData("lower")]
     [InlineData("1LEADING_DIGIT")]

@@ -1247,3 +1247,66 @@ into PowerShell as `$priorityKbs` (it is checked again in `powershell_list`). Th
 both the download pass and `INSTALL_SCRIPT`. The list never adds an update: the existing filters
 (feature upgrades, `$onlyIds`, approval rings and policy) still decide what is handled. Not checked on
 real Windows Update: that the installer keeps the collection order (it may reorder for dependencies).
+
+## Printers (`printers.rs`, `printers.ps1`, 0.82.0)
+
+Office printers from the admin UI's Printers screen (IP-1089, this half IP-1091), replacing the NinjaOne printer script
+and Printer Installer Client. The server's half is "Printers" in `src/CLAUDE.md`. The module docs say the rest; what
+is easy to break:
+
+- **On the timer check-in only, after the baselines and before the software-title pass**, so in one check-in a PC has
+  its printers adopted before a Printer Installer Client removal row runs. Never on Windows Server, never without an
+  identity. Reported every run (`POST /api/printer-results`), even with nothing served; a failed fetch reports nothing
+  and removes nothing.
+- **Every printer is checked before anything runs**: `canonical_text` against the pinned key (pinned by
+  `the_signed_text_is_the_servers` against `PrinterTests.TheSignedTextIsFixed`), then `Printer.cs`'s name, address and
+  driver-name patterns re-done by hand (`is_name`, `is_address`, `is_driver_name`; no regex crate), the duplex, paper
+  and secure-print words against their closed lists, and at most 20 replaces. One that fails is reported `Failed` with
+  the reason and not acted on. The words cross as strings, so a word a newer server adds refuses one printer instead of
+  failing the list. At most 200 printers are acted on (the validator's limit), and details are cut to 2000 characters.
+- **Values reach PowerShell only through `printers-input.json`**, written with a UTF-8 BOM; the script's own text gets
+  nothing but that path. `printers.ps1` is written with a BOM, run with `-File`, killed after 15 minutes, and its whole
+  output is kept in `printers.log`. Keep it ASCII (a test checks).
+- **Driver packages are downloaded only for a driver the spooler does not already have** (one `Get-PrinterDriver`
+  first), from `/api/agent-packages/printer-drivers/<sha256>` with the fleet certificate, checked against the signed
+  size and SHA-256, and cached as `printer-drivers\<sha256>\driver.zip`. The download has a total deadline of 10 minutes
+  (`DOWNLOAD_DEADLINE`, under the script's 15), checked after every chunk by `update_repair::copy_capped`, because
+  reqwest's blocking timeout restarts on every read and a server trickling bytes would otherwise hold the service thread;
+  the client's own timeout is a two-minute stall limit. That folder is re-locked to SYSTEM and
+  Administrators (`identity::restrict_to_system_and_administrators`) whenever it is used. The script unpacks the zip
+  beside itself once, refusing any entry that would land outside the folder.
+- **What the script kept from NinjaOne's**: adoption by queue name, pnputil then `Add-PrinterDriver` by name then by the
+  INF in the driver store that declares the model, the ARM64 fallback to `Microsoft PCL6 Class Driver`, the
+  `IP_<address>` Standard TCP/IP port with WMI's `Win32_TCPIPPrinterPort` as the fallback, `Set-PrintConfiguration` only
+  where a setting differs, Canon `SecurePrintEnable` / Fujifilm `AccountMode`, and verification (queue there, on that
+  driver and that port) before `Installed`. **Added**: an adopted queue on another port is re-pointed to
+  `IP_<address>`, and one on another driver is moved to the configured one, unless it is on the ARM64 fallback and the
+  configured driver still cannot be had. **A port already named `IP_<address>` that points at another host fails that
+  printer before anything changes** (`Assert-PortAddress`, on the create and the adopt path alike): the queue would
+  otherwise verify on the right port name while printing to another device. Kintsugi never edits a port it did not make,
+  and PrintManagement has no cmdlet to (there is no `Set-PrinterPort`). A colour, duplex, paper or secure-print setting the driver refuses is a note in
+  the detail, not a failure, as it was a warning in NinjaOne's.
+- **It removes only queues, and only two kinds**: one on its own list (`printers.json`, every queue it reported
+  installed) that is no longer served, and one a served, verified printer's signed `replaces` names, once that printer
+  is verified. A name still served in any form, a refused one included, is never removed, so a tampered entry cannot
+  cost a PC its queue. Ports and drivers are never removed. A queue whose removal failed stays on the list and is tried
+  next hour.
+- **The default printer is the tray's**: the service writes the server's `defaultPrinter` (only a verified printer's
+  name, or null) to `default-printer.json` in the state directory; the tray (`set_default_for_this_sign_in`, a thread
+  of its own) checks it once a minute until it names an installed queue, then calls `SetDefaultPrinterW` once and
+  records the sign-in (the token's logon id plus the boot) in its own `default-printer-set.json`, so a tray restarted
+  by a self-update does not set it again. A file naming none does nothing. The script unregisters NinjaOne's
+  `HTW-SetDefaultPrinter` logon task whenever it is served at least one printer.
+- **Tested on the HP test laptop as SYSTEM (8 Dec 2026)**, with `printers.ps1` byte for byte as `script_text` builds
+  it, made-up queues on 192.0.2.x, and a package zipped from the laptop's own driver store (Canon Generic Plus PCL6,
+  taken out of the spooler first): a fresh install from the package (pnputil, then `Add-PrinterDriver`), adoption,
+  a re-point (`IP_192.0.2.30` to `.31`), a driver switch, a driver name the package does not declare (`Failed`), a
+  replaced queue removed after the new one verified, two managed queues removed when no longer served, the NinjaOne task
+  unregistered, and a third run that changed nothing. The laptop's real queues were the same before and after. That
+  run found the one bug a unit test could not: Windows PowerShell 5.1's `ConvertTo-Json` throws on a generic `List`
+  wrapped in `@()`, so the script printed no result; it uses `.ToArray()`. The tray's half was run there too
+  (`live_default_printer_is_set_once_per_sign_in`, ignored by default because it changes the default). Run again after
+  review the same day with a port `IP_192.0.2.60` pointing at `.61`: a new queue for `.60` and an existing queue on that
+  port both reported `Failed` with the port's message, the first not created and the second left exactly as it was. Not
+  tested:
+  the download from a real server (no server serves printers yet), the 15-minute kill, and ARM64 (no ARM PC).

@@ -2276,12 +2276,77 @@ custom title exists for that (name, OS), they build the Research work item from 
 (`CustomTitleResearch`), with the title's secret names in the prompt. That is how an administrator
 pastes a NinjaOne script into the instructions and has the AI convert it.
 
+**A Prohibited Windows title can wait for the PC's printers (IP-1092).** `SoftwareTitle.WaitForPrinters`, the Software
+screen's "Wait until the PC's printers are in place", holds the uninstall row in `GetUpgradeStatusesQueryHandler` until
+every printer `PrinterAssignment.ServedTo` gives that host has a `HostPrinterState` reading Installed (see "Printers"
+below). A printer not reported on yet, or reported Failed, holds it; a PC with no printers passes. It exists for one job:
+removing Printer Installer Client, which until then is what puts the office printers on a PC, so it can be assigned to
+every host at once and the stragglers wait. Three rules:
+
+- **A held row is simply not served** that check-in: no failure, no event, and the Software screen counts the host as
+  pending. The detected app's upgrade rows are still dropped, as for any Prohibited title.
+- **A forced run does not lift it.** Run now and Patch now resolve through the same work list, and the point of the hold is
+  that no PC is left unable to print, which a hurried press should not undo.
+- **Only on a Prohibited Windows title.** `SoftwareTitle.WhyCannotWaitForPrinters` is the rule; the entity refuses the flag
+  anywhere else, and both save validators put the same sentence under the field (the update validator checks the mode only,
+  since the command does not carry the OS). It is not in the action signature: it decides *when* a signed action is
+  served, never what it does, like the assignment. The printer tables are read only when a held title is actually
+  detected on the host, so a work list with no such title costs nothing extra.
+
 **Known limits.** Per-user-only installers and Appx registration for the current user need a custom
 script; Homebrew `pkg` casks need `sudo` and fail. A classic-confinement snap is installed with
 `--classic` (the Snap script reads the confinement from `snap info` first), which is the wider grant
 that kind of snap needs by definition. Approved scripts are published to the approval
 repository, so confirm it is private before signing a custom script that carries a tenant id; secret
 values never go there.
+
+## Printers: office printers on Windows PCs (IP-1089)
+
+The Printers screen (`AdminPrintersController`, `Kintsugi.Application/Printers/`) puts office printers on Windows PCs
+and keeps them right, replacing the NinjaOne printer script and Printer Installer Client (Vasion). A `Printer` is a
+queue name, the device's address, a Windows driver name in a `PrinterDriverPackage` (a zip an administrator uploads),
+the queue's defaults (colour, duplex, paper, secure print) and the queues it replaces. The Windows agent fetches its
+printers on each hourly check-in (`GET /api/printers`), creates, adopts or corrects each queue, and reports
+(`POST /api/printer-results`); its half is in `clients/windows-agent/CLAUDE.md`. Real printers, addresses and offices
+are entered through the screen and live in the database only: this repository is public, so tests and fixtures use
+made-up names and documentation addresses.
+
+**What the agent acts on is signed at save, and who gets it is not.** `Printer.Signature` covers
+`Printer.CanonicalTextFor` (name, address, driver name, the package's SHA-256, the settings, the sorted queues it
+replaces), made by `SavePrinterCommand` and the import, never when served, as for software titles. The agent rebuilds
+the text and checks it with its pinned key, so a database edit cannot point a printer at another device or driver, or
+make PCs delete a queue. `PrinterTests.TheSignedTextIsFixed` and the agent's `the_signed_text_is_the_servers` pin the
+same bytes. Networks and the PC list are not signed: the worst an edit there does is put an approved printer on
+another PC. The name, address and driver-name patterns on `Printer` are the boundary for the agent's PowerShell, which
+checks them again; widen one only with the agent.
+
+**Who gets a printer is one function, `PrinterAssignment.ServedTo`,** read by the agent's fetch, the screen's counts,
+the per-printer PC list and the host panel, so they cannot disagree. A Windows PC (never Windows Server, never a removed
+host) gets a printer when its last reported address (`Host.IpAddress`) is in one of the printer's networks and
+`NetworksActive` is on, when it is on the printer's list, or when it has had it installed before
+(`HostPrinterState.EverInstalled`). That last rule is what keeps a visited office's printer on a laptop, as the
+NinjaOne script, which never removed one, did. It ends when the printer is deleted or the PC is taken off its list
+(`SavePrinterCommandHandler` deletes those rows). The default is the network match with the longest prefix, and none
+when the PC is in no printer's office, so a PC at home keeps its default.
+
+**Networks start off.** `NetworksActive` is what lets a printer be tried on a test PC (by list) before its office gets
+it, and the NinjaOne import (`ImportPrintersCommand`) brings every printer in with its office's network and networks
+off. Rows it cannot import whole (no address, a driver package not uploaded yet, a name taken, a value the rules refuse)
+are skipped with the reason, and `dryRun` shows that before anything is saved. NinjaOne's three-octet `subnet` becomes
+a /24.
+
+**A report is trusted only for printers that PC is served at the time**, so an agent cannot record a printer onto
+itself and, through "kept", be served it for good. Rows for printers the PC is no longer served are deleted, because the
+agent removes every queue it manages that it was not served. A detail longer than the stored 1000 characters is cut,
+not refused, so the report is never lost to its noisiest failure.
+
+**Driver packages are files on the agent packages volume, stored under their hash**
+(`printer-drivers/<sha256>.zip`, through `IAgentPackageStorage`) and served by hash to a fleet certificate at
+`/api/agent-packages/printer-drivers/<sha256>`, nginx's own location, like the maker BIOS packages. The upload is
+hashed before it is stored, must start like a zip, and is refused when its hash or file name is already in the
+library. A package is immutable: a newer driver is a new package, and pointing printers at it re-signs them. One in use
+cannot be deleted, and the foreign key says the same. The upload route raises both `RequestSizeLimit` and the
+multipart body limit (128 MB by default) to just over nginx's 200 MB ceiling.
 
 ## Verifying a server-written upgrade script
 

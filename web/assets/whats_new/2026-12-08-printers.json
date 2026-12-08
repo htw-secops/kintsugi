@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Kintsugi can now put office printers on Windows PCs, in place of the NinjaOne printer script and Printer Installer Client. You set printers up on the new Printers page; the Windows agent puts them on PCs from its next release, rolled out from the Clients screen, so nothing reaches a PC before then."
+    }
+  ]
+}

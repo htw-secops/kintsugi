@@ -38,6 +38,7 @@ public record SoftwareScreenDto(IReadOnlyList<SoftwareTitleDto> Titles, IReadOnl
 /// outstanding failure.</param>
 /// <param name="FailedCount">Hosts with an outstanding Failed Updates row for the title's name.</param>
 /// <param name="NotApplicableCount">Assigned hosts without the title's package manager.</param>
+/// <param name="WaitForPrinters">The uninstall waits until each PC's printers are in place (IP-1092).</param>
 public record SoftwareTitleDto(
     Guid Id,
     string Name,
@@ -53,7 +54,8 @@ public record SoftwareTitleDto(
     int PendingCount,
     int FailedCount,
     int NotApplicableCount,
-    SoftwareScriptState ScriptState);
+    SoftwareScriptState ScriptState,
+    bool WaitForPrinters);
 
 /// <summary>A secret as the admin UI sees it: its name, and who set it when. Never its value — the
 /// value is write-only, and only an agent's work list carries it.</summary>

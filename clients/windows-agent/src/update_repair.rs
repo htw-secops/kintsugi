@@ -657,7 +657,7 @@ fn check_free_space(length: Option<u64>, free: Option<u64>) -> Result<()> {
 /// Copies at most `cap` bytes and fails if there is more, so nothing past the cap is ever written. Fails too once `deadline`
 /// has passed, checked after every chunk: the HTTP client's own timeout restarts on every read, so a slow server could
 /// otherwise keep a transfer going for hours.
-fn copy_capped(mut reader: impl Read, writer: &mut impl Write, cap: u64, deadline: Instant) -> Result<u64> {
+pub(crate) fn copy_capped(mut reader: impl Read, writer: &mut impl Write, cap: u64, deadline: Instant) -> Result<u64> {
     let mut buffer = [0u8; 64 * 1024];
     let mut copied: u64 = 0;
     loop {

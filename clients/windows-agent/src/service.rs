@@ -531,6 +531,12 @@ impl Agent {
         // managed Outlook signature, written as that person (`outlook_signature`). Best-effort like the
         // health report: it never fails the check-in.
         baseline::check_and_report(&self.client, &self.config, self.identity.as_ref(), &self.serial_number);
+        // This PC's office printers, installed, adopted and kept right, and reported — see `printers`. The hourly
+        // check-in only, and before the software-title pass, so a PC has its printers adopted before a Printer
+        // Installer Client removal row runs in the same check-in. Never on Windows Server; best-effort.
+        if trigger == CheckInTrigger::Timer {
+            crate::printers::run(&self.client, &self.config, self.identity.as_ref(), &self.serial_number);
+        }
 
         // Another try at deleting a `.exe.old` the startup cleanup could not (an antivirus scanner
         // holding it open, say). Quiet when there is nothing to delete.
