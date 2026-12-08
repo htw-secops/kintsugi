@@ -12,7 +12,8 @@
 //! build and language (`canonical_text`), checked against the key pinned at enrolment before a byte is downloaded,
 //! and the ISO is used only if it hashes to that SHA-256. On the mounted ISO, `setup.exe` must carry a valid
 //! Microsoft signature, and the install image's build must be this PC's build or newer and its language this PC's.
-//! A medium that was tried and did not take is never tried again (`State::tried`); a newer one is.
+//! A medium that was tried and did not take is never tried again (`State::tried`); a newer one is. Until then every
+//! report says it did not take and why (`State::tried_because`; for a rollback, read from setup's own logs).
 //!
 //! **How.** On a worker thread of its own, since a download is gigabytes and setup takes most of an hour: the service
 //! thread checks in and drains the queue meanwhile. Setup starts only on mains power, with `/noreboot`, so nothing
@@ -21,7 +22,7 @@
 //! staged. After the restart `InstallDate` tells whether it took: an in-place install resets it.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -58,6 +59,10 @@ struct State {
     /// SHA-256 of each medium a repair install was tried with and did not take.
     #[serde(default)]
     tried: Vec<String>,
+    /// Why the last medium tried did not take. Said again while only tried media are on offer (`nothing_to_try`), which
+    /// used to report "no Windows ISO" and hide a rollback behind it.
+    #[serde(default)]
+    tried_because: Option<String>,
     /// What to tell an administrator: it leads the next Windows update failure this host reports.
     #[serde(default)]
     note: Option<String>,
@@ -185,6 +190,87 @@ fn choose<'a>(media: &'a [Medium], language: &str, build: u32, tried: &[String])
         .max_by_key(|m| m.build)
 }
 
+/// Why `choose` found nothing: no ISO in this PC's language at its build or newer, or only ones already tried here. The
+/// second leads with the marker OperatingSystemUpdateFailure.cs reads as "Windows could not repair itself" and says why
+/// the last one did not take, rather than "no Windows ISO", which sent an administrator to add an ISO already there.
+fn nothing_to_try(media: &[Medium], language: &str, build: u32, because: impl FnOnce() -> Option<String>) -> Outcome {
+    let builds: Vec<String> =
+        media.iter().filter(|m| m.language.eq_ignore_ascii_case(language) && m.build >= build).map(|m| m.build.to_string()).collect();
+    if builds.is_empty() {
+        return Outcome::Waiting(format!(
+            "Kintsugi has no Windows ISO for {language} at build {build} or newer yet (Clients screen, Windows repair media)"
+        ));
+    }
+    let because = because().map(|b| format!(": {b}")).unwrap_or_default();
+    Outcome::Spent(format!(
+        "an in-place repair install was tried and did not take with Kintsugi's Windows ISO for {language} at build {}{because}. \
+         It is not tried again with that ISO; a newer one on the Clients screen is",
+        builds.join(", ")
+    ))
+}
+
+/// How much of the end of a setup log is read. Setup's own log ran to 190 MB on the first PC to roll back, and what went
+/// wrong is at its end: there the failed copy was 80 seconds before the last line. A failure further back is not named.
+const LOG_TAIL_BYTES: u64 = 32 << 20;
+
+/// What setup's logs (copied to `logs` by `/copylogs`) say about a rollback: setup's result and any driver it could not
+/// copy into the new Windows. That was CrowdStrike Falcon's CSBoot.sys on the first PC to roll back (4 Dec 2026,
+/// 0xC1900101-0x20017): the new Windows did not boot without it. None when there is no rollback log.
+fn rollback_reason(logs: &Path) -> Option<String> {
+    let mut reason = "Windows rolled it back after the restart".to_string();
+    if let Some(code) = setup_result(&log_tail(&logs.join(r"Rollback\setupact.log"))?) {
+        reason.push_str(&format!(", setup result {code}"));
+    }
+    let drivers = log_tail(&logs.join(r"Panther\setupact.log")).map(|log| uncopied_drivers(&log)).unwrap_or_default();
+    if !drivers.is_empty() {
+        reason.push_str(&format!(", and setup could not copy {} into the new Windows", drivers.join(", ")));
+    }
+    reason.push_str(&format!(" (setup's logs: {})", logs.display()));
+    Some(reason)
+}
+
+fn log_tail(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL_BYTES))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Setup's result from the rollback log's "Reporting post reboot event -> [0xC1900101, 0x20017]", written the way
+/// Microsoft's upgrade error codes are looked up: 0xC1900101-0x20017.
+fn setup_result(log: &str) -> Option<String> {
+    let line = log.lines().rev().find(|line| line.contains("Reporting post reboot event -> ["))?;
+    let (code, extended) = line.split_once("-> [")?.1.split_once(']')?.0.split_once(',')?;
+    let hex = |s: &str| s.strip_prefix("0x").is_some_and(|h| (1..=8).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (code, extended) = (code.trim(), extended.trim());
+    (hex(code) && hex(extended)).then(|| format!("{code}-{extended}"))
+}
+
+/// The drivers setup's log says it could not copy into the new Windows ("pSPCopyFile: Failed to open destination file
+/// \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\drivers\CrowdStrike\CSBoot.sys. Error: 0x80070003"), named from `drivers\`
+/// on, at most five.
+fn uncopied_drivers(log: &str) -> Vec<String> {
+    let mut drivers: Vec<String> = Vec::new();
+    for line in log.lines().filter(|line| line.contains("Failed to open destination file")) {
+        // ASCII lowercasing keeps every byte offset, so they index `line` too.
+        let lower = line.to_ascii_lowercase();
+        let (Some(start), Some(end)) = (lower.rfind(r"\drivers\"), lower.rfind(".sys")) else {
+            continue;
+        };
+        let start = start + r"\drivers\".len();
+        if end <= start {
+            continue;
+        }
+        let name = &line[start..end + ".sys".len()];
+        if !drivers.iter().any(|d| d.eq_ignore_ascii_case(name)) && drivers.len() < 5 {
+            drivers.push(name.to_string());
+        }
+    }
+    drivers
+}
+
 /// Called by `os_update::install` with a failure's text. Returns what to put ahead of it in the report, if anything.
 pub fn note_failure(failure: &str) -> Option<String> {
     let mut state = State::load();
@@ -264,9 +350,11 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
                 state.note = Some("an in-place repair install reinstalled Windows over itself; updates are being tried again".into());
                 state.broken_in_boots.clear();
             } else {
-                crate::logging::warn("the in-place repair install did not take: Windows is as it was before the restart");
-                state.note = Some("an in-place repair install was tried and did not take (Windows rolled it back); it is not tried again with the same ISO".into());
+                let because = rollback_reason(&config::repair_media_dir().join("setup-logs")).unwrap_or_else(|| "Windows rolled it back".into());
+                crate::logging::warn(&format!("the in-place repair install did not take: {because}"));
+                state.note = Some(format!("an in-place repair install was tried and did not take ({because}); it is not tried again with the same ISO"));
                 state.tried.push(sha256);
+                state.tried_because = Some(because);
             }
             state.stage = Stage::Idle;
             state.save();
@@ -309,6 +397,8 @@ fn may_start(update_install_running: bool) -> bool {
 enum Outcome {
     /// Not yet: no media, no space, no power. The reason goes on the next report; the next tick tries again.
     Waiting(String),
+    /// Every medium on offer for this PC was tried here and did not take. The next tick looks again for a newer one.
+    Spent(String),
     /// Setup staged the repair.
     Staged { sha256: String, started: u64, install_date_before: u64 },
     /// This medium cannot repair this PC; it is not tried again.
@@ -324,6 +414,10 @@ fn finish(result: Result<Outcome>) {
             crate::logging::info(&format!("the in-place repair install is waiting: {reason}"));
             state.note = Some(format!("an in-place repair install is scheduled and waiting: {reason}"));
         }
+        Ok(Outcome::Spent(reason)) => {
+            crate::logging::info(&format!("the in-place repair install has no untried ISO: {reason}"));
+            state.note = Some(reason);
+        }
         Ok(Outcome::Staged { sha256, started, install_date_before }) => {
             crate::logging::info("the in-place repair install is staged; a restart finishes it");
             state.stage = Stage::Staged { sha256, started, install_date_before };
@@ -335,6 +429,7 @@ fn finish(result: Result<Outcome>) {
             state.stage = Stage::Idle;
             state.tried.push(sha256);
             state.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
+            state.tried_because = Some(reason);
             remove_media();
         }
         Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
@@ -349,7 +444,7 @@ fn finish(result: Result<Outcome>) {
 fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome> {
     let build = current_build().context("could not read this PC's Windows build")?;
     let language = install_language().context("could not read the language Windows was installed in")?;
-    let tried = State::load().tried;
+    let State { tried, tried_because, .. } = State::load();
 
     let client = crate::identity::build_client(std::time::Duration::from_secs(30), Some(identity))?;
     let response = client.get(config.repair_media_url()).send().context("could not ask Kintsugi for repair media")?;
@@ -358,9 +453,10 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome>
     }
     let offer: Offer = response.json().context("could not read Kintsugi's repair media")?;
     let Some(medium) = choose(&offer.media, &language, build, &tried).cloned() else {
-        return Ok(Outcome::Waiting(format!(
-            "Kintsugi has no Windows ISO for {language} at build {build} or newer yet (Clients screen, Windows repair media)"
-        )));
+        // A state saved before `tried_because` existed has only setup's logs, which stay until the next setup runs.
+        return Ok(nothing_to_try(&offer.media, &language, build, || {
+            tried_because.or_else(|| rollback_reason(&config::repair_media_dir().join("setup-logs")))
+        }));
     };
     if !is_media_file_name(&medium.file_name) {
         anyhow::bail!("Kintsugi offered repair media under an unexpected name: {}", medium.file_name);
@@ -708,11 +804,71 @@ mod tests {
     }
 
     #[test]
+    fn with_only_tried_media_left_the_report_says_the_repair_did_not_take_and_why_not_that_there_is_no_iso() {
+        let media = [medium(26300, "en-US", "us"), medium(26300, "en-GB", "gb")];
+        match nothing_to_try(&media, "en-US", 26200, || Some("Windows rolled it back after the restart".into())) {
+            Outcome::Spent(text) => {
+                // OperatingSystemUpdateFailure.cs reads this marker as "Windows could not repair itself", and checks "has no
+                // windows iso for" ("Waiting for a Windows ISO") before it.
+                assert!(text.contains("in-place repair install was tried and did not take"), "{text}");
+                assert!(!text.to_ascii_lowercase().contains("has no windows iso for"), "{text}");
+                assert!(text.contains("for en-US at build 26300: Windows rolled it back after the restart. It is not tried again"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(nothing_to_try(&media, "en-US", 26200, || None), Outcome::Spent(text) if text.contains("at build 26300. It is not")));
+        // None in this language at this build or newer is what "no Windows ISO" is for, and setup's logs are not read.
+        assert!(matches!(nothing_to_try(&media, "de-DE", 26200, || panic!("read")), Outcome::Waiting(text) if text.contains("has no Windows ISO for de-DE at build 26200")));
+        assert!(matches!(nothing_to_try(&media, "en-US", 26400, || panic!("read")), Outcome::Waiting(_)));
+    }
+
+    /// Lines from the first PC to roll back (3 and 4 Dec 2026), among neighbours that must not match.
+    #[test]
+    fn a_rollback_is_named_from_setups_own_logs() {
+        let rollback = "2026-12-04 07:35:53, Info                  MOUPG  SetupHost: Tracing post reboot failure event\r\n\
+                        2026-12-04 07:35:53, Info                  MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]\r\n\
+                        2026-12-04 07:35:53, Info                  MOUPG  Finalize: Reporting result value: [0xC1900108]\r\n";
+        assert_eq!(setup_result(rollback).as_deref(), Some("0xC1900101-0x20017"));
+        assert_eq!(setup_result("SetupHost: Reporting post reboot event -> [0xC1900101; x, 0x20017]"), None);
+        assert_eq!(setup_result("Finalize: Reporting result value: [0xC1900108]"), None);
+
+        let panther = r"2026-12-03 14:39:18, Info SP SPValidateMigratedServices: validating presence of binary file: C:\$WINDOWS.~BT\NewOS\Windows\System32\drivers\CrowdStrike\CSBoot.sys
+2026-12-03 14:39:18, Info SP pSPCopyFile: Failed to open destination file \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\drivers\CrowdStrike\CSBoot.sys. Error: 0x80070003
+2026-12-03 14:39:18, Info SP pSPCopyFile: Failed to open destination file \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\DRIVERS\crowdstrike\csboot.SYS. Error: 0x80070003
+2026-12-03 14:39:19, Info SP pSPCopyFile: Failed to open destination file \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\example.dll. Error: 0x80070003
+2026-12-03 14:39:19, Info SP pSPCopyFile: Failed to open destination file \\?\C:\x.sys\drivers\example. Error: 0x80070003";
+        assert_eq!(uncopied_drivers(panther), vec![r"CrowdStrike\CSBoot.sys".to_string()]);
+    }
+
+    #[test]
+    fn the_rollback_reason_comes_from_the_copied_logs_and_needs_a_rollback_log() {
+        let logs = std::env::temp_dir().join(format!("kintsugi-setup-logs-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&logs);
+        assert_eq!(rollback_reason(&logs), None);
+        fs::create_dir_all(logs.join("Rollback")).unwrap();
+        fs::create_dir_all(logs.join("Panther")).unwrap();
+        fs::write(logs.join(r"Rollback\setupact.log"), "x MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]\r\n").unwrap();
+        fs::write(
+            logs.join(r"Panther\setupact.log"),
+            r"x SP pSPCopyFile: Failed to open destination file \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\drivers\CrowdStrike\CSBoot.sys. Error: 0x80070003",
+        )
+        .unwrap();
+        let reason = rollback_reason(&logs);
+        let _ = fs::remove_dir_all(&logs);
+        let reason = reason.unwrap();
+        assert!(
+            reason.starts_with(r"Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and setup could not copy CrowdStrike\CSBoot.sys into the new Windows (setup's logs: "),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn the_state_file_round_trips() {
         let state = State {
             broken_in_boots: vec![1, 2],
             stage: Stage::Staged { sha256: "abc".into(), started: 3, install_date_before: 4 },
             tried: vec!["def".into()],
+            tried_because: Some("w".into()),
             note: Some("n".into()),
         };
         let text = serde_json::to_string(&state).unwrap();

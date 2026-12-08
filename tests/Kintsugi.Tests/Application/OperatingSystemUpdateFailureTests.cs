@@ -98,6 +98,8 @@ public class OperatingSystemUpdateFailureTests
     [InlineData("an in-place repair install is scheduled and waiting: it needs 31 GB free on the system drive and there are 12 GB: install result code 4, 0x800F081F: B", "Not enough disk space", false)]
     [InlineData("an in-place repair install was tried and did not take (Windows rolled it back); it is not tried again with the same ISO: install result code 4, 0x800F081F: B", "Windows could not repair itself", false)]
     [InlineData("an in-place repair install failed and is not tried again with the same ISO: setup.exe exited 1: install result code 4, 0x80073712: B", "Windows could not repair itself", false)]
+    // repair_install.rs's nothing_to_try once every ISO on offer was tried here: never "Waiting for a Windows ISO".
+    [InlineData("an in-place repair install was tried and did not take with Kintsugi's Windows ISO for en-US at build 26300: Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and setup could not copy CrowdStrike\\CSBoot.sys into the new Windows (setup's logs: C:\\ProgramData\\Kintsugi\\kintsugi-agent\\repair-media\\setup-logs). It is not tried again with that ISO; a newer one on the Clients screen is: NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Windows could not repair itself", false)]
     [InlineData("install result code 4, 0x800706BE: Windows 11, version 26H2", "Windows Update's service stopped", true)]
     [InlineData("restarted the Windows Update services, still failed: install result code 4, 0x800706BE: B", "Windows Update's service keeps stopping", false)]
     [InlineData("download result code 4, 0x80070002: Defender platform update", "A downloaded update was missing or damaged", true)]

@@ -497,8 +497,16 @@ decision (1 Dec 2026).
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
   rolled the repair back, and that ISO is never tried again (`State::tried`); a newer one is. Whatever happened leads
   the next Windows update failure report (`State::note`), which is how the Failed Updates screen hears of it.
-- **Not verified on a real PC yet.** That covers setup's exit code under `/noreboot` (0 and 3 are both taken as
-  staged; `InstallDate` is the real test) and whether the ISO can be deleted before the restart, as it is now.
+  Why it did not take is kept in `State::tried_because`: for a rollback, setup's result and any driver it could not
+  copy into the new Windows, read from the end of setup's own logs in `repair-media\setup-logs` (`rollback_reason`).
+  While every ISO on offer for the PC has been tried, each report says so with that reason (`nothing_to_try`, marker
+  "in-place repair install was tried and did not take", the server's "Windows could not repair itself"). It used to
+  say "no Windows ISO for en-US", which sent an administrator to add an ISO Kintsugi already had.
+- **The first real run rolled back because of CrowdStrike Falcon** (an HP ProBook 440 G9, en-US 25H2 to the 26300
+  ISO, 3 to 4 Dec 2026). Setup staged under `/noreboot` and the restart went ahead with the ISO already deleted, but
+  setup could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003), the new Windows did not
+  boot, and Windows rolled back with 0xC1900101-0x20017. `InstallDate` caught the rollback. Expect the same on any PC
+  running Falcon until that is understood.
 
 ## Patch now with nobody logged on
 
