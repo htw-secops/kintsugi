@@ -38,15 +38,18 @@ public class PatchFailureReconciler
     private readonly IPatchFailureRepository _failures;
     private readonly IInstalledApplicationRepository _installed;
     private readonly IUpgradePathRepository _paths;
+    private readonly ISoftwareTitleRepository _titles;
 
     public PatchFailureReconciler(
         IPatchFailureRepository failures,
         IInstalledApplicationRepository installed,
-        IUpgradePathRepository paths)
+        IUpgradePathRepository paths,
+        ISoftwareTitleRepository titles)
     {
         _failures = failures;
         _installed = installed;
         _paths = paths;
+        _titles = titles;
     }
 
     /// <summary>Reconciles every outstanding failure, optionally narrowed to one host and/or one
@@ -76,6 +79,8 @@ public class PatchFailureReconciler
         var resolved = 0;
         var inventoryByHost = new Dictionary<Guid, IReadOnlyList<InstalledApplication>>();
         var pathsByName = new Dictionary<string, IReadOnlyList<UpgradePath>>(StringComparer.OrdinalIgnoreCase);
+        // Read only when a failed removal is among the failures, which most check-ins have none of.
+        IReadOnlyList<SoftwareTitle>? titles = null;
 
         foreach (var failure in failures)
         {
@@ -135,11 +140,27 @@ public class PatchFailureReconciler
             // users signed in right now, so when user A (who failed to update) signs out, user B's newer copy
             // would make A's real failure read as fixed (see InstalledApplication.PerUserOnly).
             //
-            // A failed install or uninstall (a software title's action row) is never auto-resolved. Inventory
-            // proves nothing about it: a failed uninstall leaves the app installed, often at the path's latest
-            // version, which IsProvablyUpToDate would read as "done", so the row would close and reopen on
-            // every hourly retry. Such a failure is closed only by the agent's success report.
+            // A failed install or uninstall (a software title's action row) is never closed by a version. A
+            // failed uninstall leaves the app installed, often at the path's latest version, which
+            // IsProvablyUpToDate would read as "done", so the row would close and reopen on every hourly retry.
             //
+            // A failed uninstall is closed by the app's absence, though, because absence is what it was for and
+            // the agent's success report will never come: the work list serves a Prohibited title's removal only
+            // while the title still detects the app (GetUpgradeStatusesQueryHandler), so once it is gone nothing
+            // runs the removal again. An Office 2010 whose files had gone, removed by hand, sat on Failed Updates
+            // for good with 92 tries. A failed install is still closed only by the agent's success report.
+            if (IsRemovalFailure(failure.AttemptedVersion))
+            {
+                titles ??= await _titles.GetAllAsync(cancellationToken);
+                if (IsGone(failure.ApplicationName, inventory, titles))
+                {
+                    failure.Resolve(PatchFailureResolution.NoLongerApplicable);
+                    resolved++;
+                }
+
+                continue;
+            }
+
             // An operating-system failure ("macOS", "Windows", "Linux") is never in the application inventory,
             // so nothing below may read its absence as anything.
             if (IsActionFailure(failure.AttemptedVersion) || OperatingSystemUpdateFailure.IsOperatingSystem(failure.ApplicationName))
@@ -239,6 +260,28 @@ public class PatchFailureReconciler
     /// <summary>Whether a failure came from a software title's install or uninstall rather than an upgrade.</summary>
     public static bool IsActionFailure(string? attemptedVersion) =>
         attemptedVersion is not null && ActionAttemptedVersions.Contains(attemptedVersion.Trim());
+
+    /// <summary>Whether a failure came from a software title's uninstall.</summary>
+    public static bool IsRemovalFailure(string? attemptedVersion) =>
+        string.Equals(attemptedVersion?.Trim(), "removed", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a failed removal's software has left the host: no inventory row has its name, and no Prohibited title
+    /// of that name detects anything (<see cref="SoftwareTitle.IsInstalledOn"/>, the rule the Software screen counts
+    /// compliance by and the work list serves the removal by). An empty inventory proves nothing.
+    /// </summary>
+    /// <remarks>
+    /// No grace period, unlike an upgrade's absence (<see cref="AbsenceGracePeriod"/>): there, absence can mean the
+    /// upgrade broke the app; here it is the outcome the removal wanted. A scan that missed the app closes the row
+    /// for one check-in at most: the next inventory that lists it serves the removal again, and a new failure
+    /// reopens the row with its count and first-failed date.
+    /// </remarks>
+    public static bool IsGone(string applicationName, IReadOnlyList<InstalledApplication> inventory, IEnumerable<SoftwareTitle> titles) =>
+        inventory.Count > 0
+        && !inventory.Any(a => string.Equals(a.Name, applicationName, StringComparison.OrdinalIgnoreCase))
+        && !titles.Any(t => t.Mode == SoftwareMode.Prohibited
+            && string.Equals(t.Name, applicationName, StringComparison.OrdinalIgnoreCase)
+            && t.IsInstalledOn(inventory));
 
     /// <summary>Installed is at least the version the failed attempt was reaching for, or at least
     /// the path's current latest. Either known target being met is enough; neither being known (or
