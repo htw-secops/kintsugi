@@ -986,6 +986,8 @@ public class UpgradeScriptTests
         function Get-MsiProductCode { param([string] $Path) $script:msiProductCode }
         $script:msiexec = @()
         function Invoke-Msiexec { param([string[]] $Arguments) $script:msiexec += ($Arguments -join ' '); 0 }
+        $script:registeredName = $script:downloadedName
+        function Get-RegisteredMsiPackageName { param([string] $ProductCode) $script:registeredName }
         """;
 
     /// <summary>
@@ -1040,6 +1042,77 @@ public class UpgradeScriptTests
             Assert.Contains("upgrades=0", output);
             Assert.Contains("msiexec= ", output);
         }
+    }
+
+    /// <summary>
+    /// The MSI is re-cached under the file name Windows Installer registered for the product, or /fv fails with 1603.
+    /// Three PCs' LibreOffice 7.6.7.2 came from a provisioning package as LibreOffice_7.6.7_Win_x86-64.msi, while the
+    /// archive's copy is LibreOffice_7.6.7.2_Win_x86-64.msi; on a test PC the first failed exactly so and the renamed
+    /// copy re-cached. The upgrade is then retried, and the download folder is still deleted.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ReCachesUnderTheRegisteredPackageName()
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            $script:registeredName = 'LibreOffice_7.6.7_Win_x86-64.msi'
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|')"
+            "leftover=$(Test-Path -LiteralPath $script:downloadDir)"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        var output = result.Value.Output;
+        Assert.Contains("code=0 upgrades=1 msiexec=/fv ", output);
+        Assert.Contains("renamed LibreOffice_7.6.7.2_Win_x86-64.msi to LibreOffice_7.6.7_Win_x86-64.msi", output);
+        Assert.Contains(@"registered-name", output);
+        Assert.Contains(@"LibreOffice_7.6.7_Win_x86-64.msi"" /qn /norestart ", output);
+        Assert.Contains("leftover=False", output);
+    }
+
+    /// <summary>
+    /// A re-cache that msiexec refuses says why: msiexec writes a verbose log, and its errors go to stderr ahead of the
+    /// summary. Three PCs' LibreOffice 7.6.7.2 reported a bare "msiexec /fv exited with 1603" on every cycle, which
+    /// nobody could act on. The upgrade is not retried, and the download folder (the log with it) is still deleted.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ARecacheMsiexecRefuses_ReportsWindowsInstallersOwnReason()
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            function Invoke-Msiexec {
+                param([string[]] $Arguments)
+                $script:msiexec += ($Arguments -join ' ')
+                $log = $Arguments[[array]::IndexOf($Arguments, '/l*v') + 1].Trim('"')
+                Set-Content -LiteralPath $log -Encoding Unicode -Value @(
+                    'Action start 10:00:00: InstallFinalize.',
+                    'MSI (s) (10:20) [10:00:01:000]: Product: LibreOffice 7.6.7.2 -- Error 1316. The specified account already exists.',
+                    'Action ended 10:00:01: InstallFinalize. Return value 3.',
+                    'MainEngineThread is returning 1603')
+                1603
+            }
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|')"
+            "leftover=$(Test-Path -LiteralPath $script:downloadDir)"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        var output = result.Value.Output;
+        Assert.Contains("code=1603 upgrades=0 msiexec=/fv ", output);
+        Assert.Contains(@" /qn /norestart /l*v """, output);
+        Assert.Contains("leftover=False", output);
+        Assert.Contains("InstallFinalize. Return value 3.", output);
+        var reason = output.IndexOf("-- Error 1316. The specified account already exists.", StringComparison.Ordinal);
+        var summary = output.IndexOf("the old MSI was not re-cached: msiexec /fv exited with 1603", StringComparison.Ordinal);
+        Assert.True(reason >= 0 && summary > reason, output);
     }
 
     // winget no longer lists the installed version, so its download fails with 0x8A150017 (what HTWHPBCD5120MTY's
