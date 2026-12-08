@@ -54,6 +54,13 @@ const MAX_PRINTERS: usize = 200;
 /// Well under `ReportPrinterResultsCommandValidator.MaxDetailLength` (8000); the server keeps 1000 of it.
 const MAX_DETAIL_CHARS: usize = 2000;
 
+/// The longest a driver package download may take in all, under the script's [`BUDGET`] so the check-in is held for
+/// no more than that: a server that trickles bytes fails the download rather than holding the service thread. reqwest's
+/// blocking `.timeout()` restarts on every read, so it cannot bound a transfer; it is the stall limit
+/// ([`DOWNLOAD_STALL`]) instead, as in `update_repair`. 200 MB in 10 minutes is about 330 KB/s.
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(10 * 60);
+const DOWNLOAD_STALL: Duration = Duration::from_secs(2 * 60);
+
 /// `PrinterDriverPackage.MaxBytes`.
 const MAX_PACKAGE_BYTES: u64 = 200 * 1000 * 1000;
 
@@ -522,15 +529,23 @@ fn ensure_package(config: &Config, identity: &AgentIdentity, sha256: &str, size:
     Ok((zip, unpacked))
 }
 
-/// Never more than `size` bytes (and never more than [`MAX_PACKAGE_BYTES`]).
+/// Never more than `size` bytes (and never more than [`MAX_PACKAGE_BYTES`]), and never longer than
+/// [`DOWNLOAD_DEADLINE`] in all.
 fn download(url: &str, identity: &AgentIdentity, path: &Path, size: u64) -> Result<()> {
-    let client = crate::identity::build_client(Duration::from_secs(15 * 60), Some(identity))?;
+    let started = std::time::Instant::now();
+    let client = crate::identity::build_client(DOWNLOAD_STALL, Some(identity))?;
     let response = client.get(url).send().context("the driver package download request failed")?;
     anyhow::ensure!(response.status().is_success(), "the driver package download was refused (HTTP {})", response.status());
     let mut file = fs::File::create(path).with_context(|| format!("could not create {}", path.display()))?;
-    let copied = std::io::copy(&mut response.take(size.min(MAX_PACKAGE_BYTES) + 1), &mut file).context("the driver package download stopped part-way")?;
+    let copied = copy_package(response, &mut file, size, started + DOWNLOAD_DEADLINE)?;
     anyhow::ensure!(copied == size, "the driver package was {copied} bytes, not the {size} Kintsugi signed");
     Ok(())
+}
+
+/// The copy itself, apart from the network so it can be tested: `update_repair::copy_capped`, which stops past the cap
+/// and fails once `deadline` has passed, checked after every chunk.
+fn copy_package(reader: impl Read, writer: &mut impl std::io::Write, size: u64, deadline: std::time::Instant) -> Result<u64> {
+    crate::update_repair::copy_capped(reader, writer, size.min(MAX_PACKAGE_BYTES), deadline).context("the driver package download did not finish")
 }
 
 /// The script as it is run: where its input is, then the embedded file. The path is this agent's own.
@@ -1022,6 +1037,40 @@ mod tests {
         assert!(written.same_as(&current_sign_in().unwrap()));
         // The second call in the same sign-in returns at once without touching the default.
         set_default_for_this_sign_in();
+    }
+
+    /// A server that keeps sending, slowly, fails at the deadline rather than holding the service thread; one that
+    /// sends more than the signed size is cut off.
+    #[test]
+    fn a_trickling_download_fails_at_its_deadline() {
+        struct Drip;
+        impl Read for Drip {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                buf[0] = 1;
+                Ok(1)
+            }
+        }
+        let mut out = Vec::new();
+        let err = copy_package(Drip, &mut out, 1024, std::time::Instant::now() + Duration::from_millis(100)).unwrap_err();
+        assert!(format!("{err:#}").contains("longer than the time allowed"), "{err:#}");
+        assert!(out.len() < 100, "it stopped soon after the deadline: {}", out.len());
+
+        let later = std::time::Instant::now() + Duration::from_secs(60);
+        assert_eq!(copy_package(&b"abcd"[..], &mut Vec::new(), 4, later).unwrap(), 4);
+        assert!(copy_package(&b"abcde"[..], &mut Vec::new(), 4, later).is_err(), "more than the signed size");
+        assert!(DOWNLOAD_DEADLINE < BUDGET, "the download stays under the script's own budget");
+    }
+
+    /// The port check runs before anything changes, on both paths, with a fixed message and no cmdlet that does not exist.
+    #[test]
+    fn a_port_pointing_elsewhere_fails_the_printer_before_anything_changes() {
+        assert!(!SCRIPT.contains("Set-PrinterPort"), "PrintManagement has no Set-PrinterPort");
+        let install = SCRIPT.find("function Install-OnePrinter").unwrap();
+        let check = SCRIPT[install..].find("Assert-PortAddress $portName $p.address").map(|at| install + at).unwrap();
+        let first_change = SCRIPT[install..].find("Get-Printer -Name $p.name").map(|at| install + at).unwrap();
+        assert!(check < first_change, "checked before the queue is looked at or changed");
+        assert!(SCRIPT.contains("already exists and $points, not $address; the queue was not installed or changed"));
     }
 
     #[test]

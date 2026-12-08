@@ -112,15 +112,20 @@ function Ensure-Driver($p, $notes) {
     throw "driver '$name' could not be installed from its package (the INF must declare exactly that name)"
 }
 
-# The Standard TCP/IP port IP_<address>, created when missing.
-function Ensure-Port([string]$portName, [string]$address, $notes) {
+# A port already named IP_<address> must print to <address>. One that points somewhere else (made by hand, or by
+# another tool) fails the printer before anything changes: the queue would verify on the right port name while its
+# jobs went to another device. Kintsugi never edits a port it did not make, and PrintManagement has no cmdlet to.
+function Assert-PortAddress([string]$portName, [string]$address) {
     $port = Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue
-    if ($port) {
-        if ($port.PrinterHostAddress -and $port.PrinterHostAddress -ne $address) {
-            $notes.Add("port $portName points at $($port.PrinterHostAddress), not $address")
-        }
-        return
+    if ($port -and "$($port.PrinterHostAddress)" -ne $address) {
+        $points = if ($port.PrinterHostAddress) { "points at $($port.PrinterHostAddress)" } else { 'is not a Standard TCP/IP port' }
+        throw "port $portName already exists and $points, not $address; the queue was not installed or changed. Delete or correct that port on this PC"
     }
+}
+
+# The Standard TCP/IP port IP_<address>, created when missing (Assert-PortAddress has checked one that exists).
+function Ensure-Port([string]$portName, [string]$address, $notes) {
+    if (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue) { return }
     try {
         Add-PrinterPort -Name $portName -PrinterHostAddress $address -ErrorAction Stop
     } catch {
@@ -159,6 +164,7 @@ function Set-Defaults($p, $notes) {
 function Install-OnePrinter($p, [bool]$arm64) {
     $notes = New-Object System.Collections.Generic.List[string]
     $portName = 'IP_' + $p.address
+    Assert-PortAddress $portName $p.address
     $existing = Get-Printer -Name $p.name -ErrorAction SilentlyContinue
     $driver = $p.driverName
     $how = 'installed'
