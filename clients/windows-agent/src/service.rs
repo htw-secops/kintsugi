@@ -891,6 +891,8 @@ impl Agent {
                 state.last_failed = None;
                 outcome
             }
+            // A restart is already on its way, so nothing was tried and there is no day to wait.
+            Err(err) if os_update::is_restart_refusal(&err) => return,
             // One update failed and another installed and asked for a restart: wait a day for the failed one, restart for the other.
             Err(err) if os_update::failure_needs_restart(&err) => {
                 logging::error(&format!("some Windows updates failed with nobody logged on, and one that installed needs a restart: {err:#}"));
@@ -958,6 +960,10 @@ impl Agent {
 /// application pass's `retain_pending` would forget these entries. `no_restart` is the check-in's own
 /// search (`Agent::no_restart_updates`), not a new one.
 fn install_windows_updates_without_restart(no_restart: &[(String, String)]) {
+    // Before the attempts are recorded: an install that cannot start under a restart's countdown must not use up its one try.
+    if os_update::restart_under_way() {
+        return;
+    }
     let path = config::silent_os_attempts_path();
     let mut attempts = running_apps::SilentAttempts::load(&path);
     attempts.retain_pending(no_restart.iter().map(|(id, revision)| (id.as_str(), Some(revision.as_str()))));
@@ -1114,6 +1120,11 @@ impl RequestHandler for Agent {
         priority_updates::refresh(&self.client, &self.config);
         let outcome = match os_update::install() {
             Ok(outcome) => outcome,
+            // Nothing ran, so there is no failure to report: the install after the restart takes the update.
+            Err(err) if os_update::is_restart_refusal(&err) => {
+                logging::info(&format!("Windows updates were not installed: {err:#}"));
+                return Err(err);
+            }
             Err(err) => {
                 // Reported from here, the one place the install runs, so the admin UI can say why a
                 // host is not updating rather than showing it as merely waiting. See
