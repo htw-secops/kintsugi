@@ -553,6 +553,40 @@ class DeviceInvestigationSettings extends Equatable {
       [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios];
 }
 
+/// Mirrors `WindowsDiskCleanupDto`: the Windows agent's disk clean-up (`disk_cleanup.rs`), its switch and what it may delete.
+/// The defaults are what a fleet has before anybody saves the policy: off, with NinjaOne's numbers.
+class WindowsDiskCleanup extends Equatable {
+  const WindowsDiskCleanup({
+    this.enabled = false,
+    this.freeSpaceGb = 10,
+    this.deleteProfiles = true,
+    this.profileDays = 15,
+    this.removeOrphanFolders = true,
+    this.deleteOldDownloads = true,
+    this.downloadsDays = 30,
+  });
+
+  /// Whether it runs by itself, when the system drive is below [freeSpaceGb] or a Windows update repair waited for space.
+  /// "Free up space now" on one device runs whatever this says.
+  final bool enabled;
+  final int freeSpaceGb;
+
+  /// Whether a local profile nobody has signed in to for [profileDays] is deleted, with its folder.
+  final bool deleteProfiles;
+  final int profileDays;
+
+  /// Whether a folder under C:\Users that no profile owns is deleted.
+  final bool removeOrphanFolders;
+
+  /// Whether what each person left in Downloads untouched for [downloadsDays] is deleted.
+  final bool deleteOldDownloads;
+  final int downloadsDays;
+
+  @override
+  List<Object?> get props =>
+      [enabled, freeSpaceGb, deleteProfiles, profileDays, removeOrphanFolders, deleteOldDownloads, downloadsDays];
+}
+
 /// Mirrors `PatchingPolicySettingsDto`.
 class PatchingPolicySettings extends Equatable {
   const PatchingPolicySettings({
@@ -565,6 +599,7 @@ class PatchingPolicySettings extends Equatable {
     this.organisationLogoPng,
     this.windowsTargetRelease,
     this.manageWindowsUpdate = false,
+    this.windowsDiskCleanup = const WindowsDiskCleanup(),
   });
 
   /// `PatchingPolicySettings.MaxOrganisationLogoBytes` on the server. Repeated here only so a logo
@@ -601,6 +636,9 @@ class PatchingPolicySettings extends Equatable {
   /// install and restart. `PatchingPolicySettings.ManageWindowsUpdate` on the server.
   final bool manageWindowsUpdate;
 
+  /// The Windows disk clean-up. `PatchingPolicySettings.WindowsDiskCleanup*` on the server.
+  final WindowsDiskCleanup windowsDiskCleanup;
+
   /// [logoProblem]'s answer for a file over [maxOrganisationLogoBytes], also said for one the
   /// picker refused before reading it.
   static const logoTooLarge = 'The logo must be ${maxOrganisationLogoBytes ~/ 1024} KB or smaller.';
@@ -634,6 +672,7 @@ class PatchingPolicySettings extends Equatable {
         organisationLogoPng,
         windowsTargetRelease,
         manageWindowsUpdate,
+        windowsDiskCleanup,
       ];
 }
 

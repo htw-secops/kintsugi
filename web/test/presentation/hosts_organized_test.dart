@@ -309,6 +309,20 @@ void main() {
       expect(event(HostEventKind.assignedPersonRevealed).summary, 'Assigned person revealed');
       expect(HostEventKind.assignedPersonRevealed.group, HostEventGroup.adminActions);
     });
+
+    test('the Windows disk clean-up is read by name, under Health, and its line is what started it', () {
+      expect(hostEventKindFromJson('DiskCleanup'), HostEventKind.diskCleanup);
+      expect(hostEventKindFromJson(16), HostEventKind.diskCleanup);
+      expect(HostEventKind.diskCleanup.group, HostEventGroup.health);
+
+      HostEvent event(String subject) => HostEvent(
+            id: 'e', occurredUtc: DateTime(2026), kind: HostEventKind.diskCleanup, subject: subject,
+            fromVersion: null, toVersion: null, actor: null, detail: 'Freed 12.3 GB.', count: 1,
+          );
+      expect(event('Kintsugi disk clean-up: requested by an administrator').summary,
+          'Kintsugi disk clean-up: requested by an administrator');
+      expect(event('').summary, 'Disk clean-up');
+    });
   });
 
   group('the order of the table', () {

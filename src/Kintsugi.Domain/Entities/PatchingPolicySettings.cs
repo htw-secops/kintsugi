@@ -67,6 +67,47 @@ public class PatchingPolicySettings : BaseEntity
     /// <c>manageWindowsUpdate</c> (<c>windows_update_policy.rs</c>); never applied to Windows Server.</summary>
     public bool ManageWindowsUpdate { get; private set; }
 
+    /// <summary>Whether the Windows agent frees space on the system drive by itself: after a check-in, when the drive has
+    /// less than <see cref="WindowsDiskCleanupFreeSpaceGb"/> free or a Windows update repair waited for space, at most once a
+    /// day (<c>disk_cleanup.rs</c>). Off by default. Only the automatic runs: an administrator's "Free up space now" on one
+    /// host runs whatever this says, with the settings below. **The clean-up deletes stale user profiles and orphaned
+    /// folders under <c>C:\Users</c>** unless the two switches below are off.</summary>
+    public bool WindowsDiskCleanupEnabled { get; private set; }
+
+    /// <summary>Below this much free space, in GB, the automatic clean-up runs. NinjaOne's script used 10.</summary>
+    public int WindowsDiskCleanupFreeSpaceGb { get; private set; } = DefaultDiskCleanupFreeSpaceGb;
+
+    /// <summary>Whether a local profile nobody has signed in to for <see cref="WindowsDiskCleanupProfileDays"/> is deleted,
+    /// with its folder. Administrator accounts, built-in profiles, whoever is signed in and the newest profile are never.</summary>
+    public bool WindowsDiskCleanupDeleteProfiles { get; private set; } = true;
+
+    public int WindowsDiskCleanupProfileDays { get; private set; } = DefaultDiskCleanupProfileDays;
+
+    /// <summary>Whether a folder under <c>C:\Users</c> that no profile owns is deleted.</summary>
+    public bool WindowsDiskCleanupRemoveOrphanFolders { get; private set; } = true;
+
+    /// <summary>Whether what each user has left in Downloads untouched for <see cref="WindowsDiskCleanupDownloadsDays"/> is
+    /// deleted.</summary>
+    public bool WindowsDiskCleanupDeleteOldDownloads { get; private set; } = true;
+
+    public int WindowsDiskCleanupDownloadsDays { get; private set; } = DefaultDiskCleanupDownloadsDays;
+
+    // The agent holds each number to these same limits again (`DiskCleanupPolicy::sanitised` in the Windows agent's
+    // policy.rs) and falls back to the default outside them. Change both.
+    public const int DefaultDiskCleanupFreeSpaceGb = 10;
+    public const int MinDiskCleanupFreeSpaceGb = 1;
+    public const int MaxDiskCleanupFreeSpaceGb = 500;
+    public const int DefaultDiskCleanupProfileDays = 15;
+    public const int DefaultDiskCleanupDownloadsDays = 30;
+    /// <summary>A week at least, so a profile is never deleted while its owner is merely away for a few days.</summary>
+    public const int MinDiskCleanupDays = 7;
+    public const int MaxDiskCleanupDays = 3650;
+
+    public static readonly string DiskCleanupFreeSpaceMessage =
+        $"The free space must be between {MinDiskCleanupFreeSpaceGb} and {MaxDiskCleanupFreeSpaceGb} GB.";
+    public static readonly string DiskCleanupDaysMessage =
+        $"The number of days must be between {MinDiskCleanupDays} and {MaxDiskCleanupDays}.";
+
     /// <summary>The shape Microsoft names a feature release in: two digits of the year, then <c>H1</c> or <c>H2</c>.</summary>
     public const string WindowsReleaseMessage = "The Windows release must look like 26H2: two digits of the year, then H1 or H2.";
 
@@ -140,6 +181,34 @@ public class PatchingPolicySettings : BaseEntity
         ManageWindowsUpdate = manage;
         MarkUpdated();
     }
+
+    /// <summary>Sets the disk clean-up's switch and settings, all together, as the Patching Policy screen saves them.</summary>
+    public void SetWindowsDiskCleanup(bool enabled, int freeSpaceGb, bool deleteProfiles, int profileDays, bool removeOrphanFolders,
+        bool deleteOldDownloads, int downloadsDays)
+    {
+        if (!IsDiskCleanupFreeSpace(freeSpaceGb))
+        {
+            throw new DomainException(DiskCleanupFreeSpaceMessage);
+        }
+
+        if (!IsDiskCleanupDays(profileDays) || !IsDiskCleanupDays(downloadsDays))
+        {
+            throw new DomainException(DiskCleanupDaysMessage);
+        }
+
+        WindowsDiskCleanupEnabled = enabled;
+        WindowsDiskCleanupFreeSpaceGb = freeSpaceGb;
+        WindowsDiskCleanupDeleteProfiles = deleteProfiles;
+        WindowsDiskCleanupProfileDays = profileDays;
+        WindowsDiskCleanupRemoveOrphanFolders = removeOrphanFolders;
+        WindowsDiskCleanupDeleteOldDownloads = deleteOldDownloads;
+        WindowsDiskCleanupDownloadsDays = downloadsDays;
+        MarkUpdated();
+    }
+
+    public static bool IsDiskCleanupFreeSpace(int gb) => gb is >= MinDiskCleanupFreeSpaceGb and <= MaxDiskCleanupFreeSpaceGb;
+
+    public static bool IsDiskCleanupDays(int days) => days is >= MinDiskCleanupDays and <= MaxDiskCleanupDays;
 
     /// <summary>Whether <paramref name="release"/> is <c>YYH1</c> or <c>YYH2</c>, ignoring case and surrounding spaces. Public
     /// so the validator can say so under the field.</summary>

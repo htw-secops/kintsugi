@@ -73,6 +73,10 @@ public class HostEventRepository : IHostEventRepository
         HostEventKind.HardwareErrorCorrected,
     ];
 
+    // What an agent reports through the health route, so a retried report is recognised. Only the de-duplication
+    // reads it: the assessment, the device report and the investigation read HealthKinds alone.
+    private static readonly HostEventKind[] ReportedKinds = [.. HealthKinds, HostEventKind.DiskCleanup];
+
     public async Task<IReadOnlyList<Kintsugi.Application.DeviceHealth.HealthEventRecord>> GetHealthEventsSinceAsync(DateTimeOffset sinceUtc, CancellationToken cancellationToken) =>
         await _context.HostEvents
             .AsNoTracking()
@@ -84,13 +88,13 @@ public class HostEventRepository : IHostEventRepository
     {
         // Events added earlier in this unit of work are not in the database yet: they count too.
         var pending = _context.ChangeTracker.Entries<HostEvent>()
-            .Where(e => e.State == EntityState.Added && e.Entity.HostId == hostId && HealthKinds.Contains(e.Entity.Kind) && e.Entity.OccurredUtc >= sinceUtc)
+            .Where(e => e.State == EntityState.Added && e.Entity.HostId == hostId && ReportedKinds.Contains(e.Entity.Kind) && e.Entity.OccurredUtc >= sinceUtc)
             .Select(e => new Kintsugi.Application.DeviceHealth.HealthEventRecord(e.Entity.HostId, e.Entity.Kind, e.Entity.OccurredUtc))
             .ToList();
 
         var stored = await _context.HostEvents
             .AsNoTracking()
-            .Where(e => e.HostId == hostId && e.OccurredUtc >= sinceUtc && HealthKinds.Contains(e.Kind))
+            .Where(e => e.HostId == hostId && e.OccurredUtc >= sinceUtc && ReportedKinds.Contains(e.Kind))
             .Select(e => new Kintsugi.Application.DeviceHealth.HealthEventRecord(e.HostId, e.Kind, e.OccurredUtc))
             .ToListAsync(cancellationToken);
 

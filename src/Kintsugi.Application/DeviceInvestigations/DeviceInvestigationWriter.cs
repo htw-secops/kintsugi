@@ -164,6 +164,7 @@ public static class DeviceInvestigationWriter
                 ("device-updates", "deferred") => $"Held the device updates back for now{detail}; Kintsugi asks again if it keeps crashing.",
                 ("system-repair", "deferred") => $"Held the system repair back for now{detail}; Kintsugi asks again if it keeps crashing.",
                 ("maker-bios", "deferred") => $"Held the maker's BIOS back for now{detail}; Kintsugi asks again if it keeps crashing.",
+                ("disk-cleanup", "deferred") => $"Held the clean-up an administrator asked for back{detail}; press Free up space now again later.",
                 (_, "deferred") => $"Held {action.Action} back for now{detail}; Kintsugi asks again if it keeps crashing.",
                 ("device-updates", "done") => $"Installed the device updates Windows Update offered{detail}; they take effect at the next restart.",
                 ("device-updates", "skipped") => $"Installed no device updates{detail}.",
@@ -177,6 +178,9 @@ public static class DeviceInvestigationWriter
                 ("repair-install", "done") => $"Scheduled an in-place repair install of Windows{detail}.",
                 ("repair-install", "skipped") => $"Did not schedule a repair install of Windows{detail}.",
                 ("repair-install", _) => $"Could not schedule a repair install of Windows{detail}.",
+                ("disk-cleanup", "done") => $"Freed space on the system drive, as an administrator asked{detail}",
+                ("disk-cleanup", "skipped") => $"Did not free up space{detail}.",
+                ("disk-cleanup", _) => $"Could not free up space{detail}.",
                 _ => $"{action.Action}: {action.Outcome}{detail}.",
             });
         }

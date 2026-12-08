@@ -597,6 +597,48 @@ RMM goes, nothing would set them, so `tick` (after every check-in, off the refre
 - **A Group Policy that sets these differently and this would undo each other every hour.** Nothing detects it; switch one
   off. The rules (`take`, `give_back`) are tested against a map, and `Registry` itself against a scratch key under HKCU.
 
+## Disk clean-up (`disk_cleanup.rs`, `disk_cleanup.ps1`)
+
+The clean-up HTW ran from NinjaOne, moved into the agent (IP-1061, 0.80.0). **It deletes people's data**: besides
+Windows Update's cache, temporary files, the Recycle Bin, crash dumps, logs and setup leftovers, it deletes **user
+profiles nobody has signed in to for N days** (15 by default) with everything in them, **folders under `C:\Users` no
+profile owns**, and Downloads items untouched for N days. Each of those three has its own switch. Members of the local
+Administrators group, built-in accounts, whoever is signed in and the newest profile are never deleted. The module docs
+say the rest; what is easy to break:
+
+- **Administrators are protected by group membership, never by name** (`S-1-5-32-544` read through the WinNT provider,
+  by SID for a profile and by name for a folder with no profile). The NinjaOne script listed the organisation's own
+  account names, which cannot be in a public file; the group covers a break-glass account whatever it is called. A group
+  that cannot be read stops the profile and folder phases, rather than deleting with nobody protected.
+
+- **Settings come from the patching policy** (`windowsDiskCleanup` on `GET /api/patching-policy`, `policy::DiskCleanupPolicy`,
+  an `Option` so an older server's policy and an older agent's cache both read as off). The script takes them as
+  `$deleteProfiles`, `$profileDays` and the rest, set by `disk_cleanup.rs` from validated numbers only, never text.
+- **Two ways in, and the switch gates only the first.** Automatic after the hourly check-in (below `freeSpaceGb`, or
+  `update_repair` left `repair-short-of-space` because the component-store repair waited for space), at most once a day.
+  Requested: the server's `disk-cleanup` action on a log-collection request (`hardware_check::DISK_CLEANUP`), from the
+  device report's "Free up space now". It runs whatever the switch says and is not held by the day's limit, but stamps it.
+- **Held, both ways**: on Windows Server, in maintenance, while a feature upgrade, a repair install, a Windows update or a
+  `wusa` runs. A requested run held for a reason that passes reports `deferred`, so the action is asked again; a server
+  reports `skipped`. Setup's folders are kept while a restart is pending or an upgrade or repair install is staged.
+- **On the service thread, before the pre-download, killed at 60 minutes.** It stops Windows Update and empties its cache,
+  so nothing else that touches Windows Update may run beside it.
+- **What it did reaches the server as a `DiskCleanup` host event** on `/api/host-health-events` (no new route), saved
+  first and resent each hour until taken. The server keeps it on the Activity timeline and out of device health.
+- **An Installer package is in use if any user's product or patch names it.** The orphaned-package phase reads
+  `ProductsEx('', 's-1-1-0', 7)` and `PatchesEx(..., 15)` as well as `Products`/`Patches`, and keeps a package either
+  names. `Products` lists only the caller's own per-user installs and applied patches: as SYSTEM, on the Windows 11
+  test PC, it called 12 packages (0.87 GB) orphans that a signed-in user's installs and a superseded patch still needed,
+  and deleting one breaks repairing, patching or removing that program. A failed read of the list or of any product's
+  patches stops the phase, deleting nothing; a product's own unreadable `LocalPackage` does not, since an advertised
+  entry has none and would block the phase for good. Kept in step with the NinjaOne copy of the script. Check a change
+  here as SYSTEM, not as an elevated user, whose own installs hide the gap.
+- **Nothing is deleted through a junction or link.** The script checks every path it recurses into and every profile
+  folder before deleting, because a user can plant a junction in a folder they own and SYSTEM would follow it.
+- `kintsugi-agent.exe --preview-disk-cleanup` (elevated) runs the script with `$DryRun` against the cached policy and
+  prints what it would delete. Nothing is deleted, sent or saved. **Run the preview on a test PC, not the live clean-up**:
+  a live run deletes the stale profiles on it.
+
 ## What the user sees: a windowed program, drawn by hand
 
 **The binary is a windowed (GUI-subsystem) program, so Windows never opens a console for it.** It

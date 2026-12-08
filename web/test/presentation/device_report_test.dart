@@ -187,6 +187,7 @@ class _Repo implements DeviceReportRepository {
   Map<String, dynamic> json;
   final getDays = <int>[];
   final requested = <(int, LogDetail)>[];
+  final freedUp = <bool>[];
   final deleted = <String>[];
   final entryCalls = <_EntryCall>[];
   ApiException? requestError;
@@ -204,9 +205,10 @@ class _Repo implements DeviceReportRepository {
       logCollectionOrNullFromJson(json['logs']);
 
   @override
-  Future<LogCollection> requestLogs(String hostId, {required int periodDays, required LogDetail detail}) async {
+  Future<LogCollection> requestLogs(String hostId, {required int periodDays, required LogDetail detail, bool freeUpSpace = false}) async {
     if (requestError != null) throw requestError!;
     requested.add((periodDays, detail));
+    freedUp.add(freeUpSpace);
     final created = _log('Requested', id: 'new', days: periodDays, detail: detail.wire);
     setLogs(created);
     return logCollectionFromJson(created);
@@ -516,6 +518,24 @@ void main() {
         api.getBytes('/api/x/download'),
         throwsA(isA<ApiException>().having((e) => e.message, 'message', 'That collection is not complete.')),
       );
+    });
+
+    test('"Free up space now" sends freeUpSpace, and an ordinary collection leaves it out', () async {
+      final bodies = <Object?>[];
+      final repo = DeviceReportRepositoryImpl(ApiClient(
+        httpClient: MockClient((request) async {
+          bodies.add(jsonDecode(request.body));
+          return http.Response(jsonEncode(_log('Requested')), 201, headers: {'content-type': 'application/json'});
+        }),
+      ));
+
+      await repo.requestLogs('h1', periodDays: 7, detail: LogDetail.warningsAndErrors, freeUpSpace: true);
+      await repo.requestLogs('h1', periodDays: 30, detail: LogDetail.warningsAndErrors);
+
+      expect(bodies, [
+        {'periodDays': 7, 'detail': 'WarningsAndErrors', 'freeUpSpace': true},
+        {'periodDays': 30, 'detail': 'WarningsAndErrors'},
+      ]);
     });
 
     test('the repository sends the right requests and reads 204 as no collection', () async {
@@ -1197,6 +1217,60 @@ void main() {
         expect(repo.deleted, ['c1']);
         expect(find.textContaining('Nothing has been collected from this device.'), findsOneWidget);
         expect(find.text('Collection deleted.'), findsOneWidget);
+      });
+    });
+
+    group('Free up space now', () {
+      testWidgets('asks a Windows device for the clean-up, saying first that it deletes profiles', (tester) async {
+        await pump(tester);
+
+        await tester.tap(find.text('Free up space now'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Free up space on LAPTOP-CEO-01'), findsOneWidget);
+        expect(find.textContaining('deletes user profiles nobody has signed in to recently'), findsOneWidget);
+        expect(find.text('A deleted profile cannot be recovered.'), findsOneWidget);
+
+        await tester.tap(find.text('Free up space'));
+        await tester.pumpAndSettle();
+
+        expect(repo.requested, [(7, LogDetail.warningsAndErrors)]);
+        expect(repo.freedUp, [true]);
+        expect(find.textContaining('The device frees up space at its next check-in'), findsOneWidget);
+        await unmount(tester);
+      });
+
+      testWidgets('Cancel asks for nothing', (tester) async {
+        await pump(tester);
+
+        await tester.tap(find.text('Free up space now'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(repo.requested, isEmpty);
+      });
+
+      testWidgets('is not offered for a Mac or a Linux device', (tester) async {
+        repo = _Repo({
+          ..._reportJson(),
+          'host': {...(_reportJson()['host'] as Map<String, dynamic>), 'operatingSystem': 'macOS 15.1', 'platform': 'macOS'},
+        });
+        await pump(tester);
+
+        expect(find.text('Free up space now'), findsNothing);
+      });
+
+      testWidgets('an ordinary collection does not ask for it', (tester) async {
+        await pump(tester);
+
+        await tester.tap(find.text('Collect logs now').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Ask the device'));
+        await tester.pumpAndSettle();
+
+        expect(repo.freedUp, [false]);
+        await unmount(tester);
       });
     });
 

@@ -176,6 +176,7 @@ class AppearanceCubit extends Cubit<AppearanceState> {
           // Written back unchanged too: the mapper always sends it, so a default here would hand Windows Update back to
           // Windows on every PC.
           manageWindowsUpdate: policy.manageWindowsUpdate,
+          windowsDiskCleanup: policy.windowsDiskCleanup,
         ));
         org = Organisation(name: updated.organisationName, logoPng: updated.organisationLogoPng);
       }

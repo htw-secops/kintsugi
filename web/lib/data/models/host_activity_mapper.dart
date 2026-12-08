@@ -20,6 +20,7 @@ const _kindNames = [
   'LogsFailed',
   'HostProfileChanged',
   'AssignedPersonRevealed',
+  'DiskCleanup',
 ];
 
 HostEventKind hostEventKindFromJson(Object? raw) =>

@@ -242,6 +242,32 @@ public class LogCollectionHandlerTests
     }
 
     [Fact]
+    public async Task FreeUpSpaceNowAsksAWindowsAgentForTheCleanUp_AndTheTimelineSaysItDeletesProfiles()
+    {
+        LogCollection? added = null;
+        _collections.Setup(r => r.AddAsync(It.IsAny<LogCollection>(), It.IsAny<CancellationToken>())).Callback<LogCollection, CancellationToken>((c, _) => added = c);
+
+        await new RequestLogCollectionCommandHandler(_hosts.Object, _collections.Object, _events.Object, _unit.Object)
+            .Handle(new RequestLogCollectionCommand(_host.Id, 7, "WarningsAndErrors", "admin@example.com", FreeUpSpace: true), CancellationToken.None);
+
+        Assert.Equal([LogCollection.DiskCleanupAction], added!.ActionList);
+        Assert.False(added.HardwareCheck);
+        _events.Verify(e => e.LogsRequestedAsync(_host.Id, "admin@example.com", It.Is<string>(d => d.Contains("deletes stale user profiles")), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task OnlyAWindowsDeviceCanBeAskedToFreeUpSpace()
+    {
+        var mac = new Host("mac", "M1", "macOS 15.5");
+        _hosts.Setup(r => r.GetByIdAsync(mac.Id, It.IsAny<CancellationToken>())).ReturnsAsync(mac);
+
+        await Assert.ThrowsAsync<DomainException>(() =>
+            new RequestLogCollectionCommandHandler(_hosts.Object, _collections.Object, _events.Object, _unit.Object)
+                .Handle(new RequestLogCollectionCommand(mac.Id, 7, "WarningsAndErrors", "a", FreeUpSpace: true), CancellationToken.None));
+        _collections.Verify(r => r.AddAsync(It.IsAny<LogCollection>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task ASecondRequestWhileOneIsOpenIsRefused()
     {
         _collections.Setup(r => r.GetOpenForHostAsync(_host.Id, It.IsAny<CancellationToken>()))

@@ -25,8 +25,8 @@ public interface IHostEventRepository
     /// the health assessment.</summary>
     Task<IReadOnlyList<Kintsugi.Application.DeviceHealth.HealthEventRecord>> GetHealthEventsSinceAsync(DateTimeOffset sinceUtc, CancellationToken cancellationToken);
 
-    /// <summary>One host's health events since <paramref name="sinceUtc"/>, to tell a report of an event it
-    /// already has from a new one.</summary>
+    /// <summary>One host's health events, and its disk clean-ups, since <paramref name="sinceUtc"/>, to tell a
+    /// report of an event it already has from a new one.</summary>
     Task<IReadOnlyList<Kintsugi.Application.DeviceHealth.HealthEventRecord>> GetHealthEventsForHostSinceAsync(Guid hostId, DateTimeOffset sinceUtc, CancellationToken cancellationToken);
 
     /// <summary>When the oldest event still kept happened, or null when there are none.</summary>

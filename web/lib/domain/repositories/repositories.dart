@@ -257,7 +257,8 @@ abstract interface class DeviceReportRepository {
   /// The newest collection without its content, or null when there is none (the server answers 204).
   Future<LogCollection?> latestLogs(String hostId);
 
-  Future<LogCollection> requestLogs(String hostId, {required int periodDays, required LogDetail detail});
+  /// [freeUpSpace] also asks a Windows agent for its disk clean-up ("Free up space now").
+  Future<LogCollection> requestLogs(String hostId, {required int periodDays, required LogDetail detail, bool freeUpSpace = false});
 
   /// Deletes a collected log, or cancels a request nobody has picked up.
   Future<void> deleteLogs(String hostId, String id);

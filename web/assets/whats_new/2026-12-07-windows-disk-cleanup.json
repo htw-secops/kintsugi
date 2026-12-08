@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Patching Policy: a new Disk clean-up (Windows) section frees up space on a PC's system drive when it runs low, or when a Windows update repair is waiting for space, at most once a day. It clears Windows Update's cache, temporary files, the recycle bin, crash dumps, old logs, Windows Installer packages no installed program uses, and leftover Windows installation files. It is off until you tick it, and you can set the free-space threshold and each of the deletions below."
+    },
+    {
+      "kind": "new",
+      "text": "It deletes people's data. With its boxes ticked, it deletes user profiles nobody has signed in to for 15 days (or the number you set), with everything in them, folders under C:\\Users that no profile owns, and files left in Downloads for 30 days. A deleted profile cannot be recovered. Members of the PC's Administrators group, built-in accounts, whoever is signed in and the newest profile are never deleted, and it never runs on Windows Server."
+    },
+    {
+      "kind": "new",
+      "text": "A Windows device's report (Autonomy) has a Free up space now button, which runs the clean-up once at the device's next check-in with Patching Policy's settings, switched on or not. What it freed, and every profile and folder it deleted, shows on the device's Activity timeline under Health."
+    }
+  ]
+}

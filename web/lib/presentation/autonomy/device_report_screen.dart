@@ -159,6 +159,18 @@ class _DeviceReportScreenState extends State<DeviceReportScreen> {
     _syncPolling();
   }
 
+  Future<void> _freeUpSpace() async {
+    final report = _report;
+    if (report == null) return;
+    final created = await showFreeUpSpaceDialog(context, report.host);
+    if (created == null || !mounted) return;
+    setState(() {
+      _logs = created;
+      _notice = 'Requested. The device frees up space at its next check-in, and the Activity timeline says what it removed.';
+    });
+    _syncPolling();
+  }
+
   Future<void> _removeLogs(LogCollection logs, String done) async {
     try {
       await locator<DeleteLogCollection>()(widget.hostId, logs.id);
@@ -259,6 +271,9 @@ class _DeviceReportScreenState extends State<DeviceReportScreen> {
             days: _days,
             onPeriod: _choosePeriod,
             onCollect: logs?.isOpen ?? false ? null : _collect,
+            // Only the Windows agent has a disk clean-up. It rides a log collection, so it waits for an open one too.
+            showFreeUpSpace: report.host.platform == DevicePlatform.windows,
+            onFreeUpSpace: logs?.isOpen ?? false ? null : _freeUpSpace,
             onPdf: _saving ? null : () => _openPdfDialog(report),
             saving: _saving,
           ),
@@ -402,6 +417,8 @@ class _Toolbar extends StatelessWidget {
     required this.days,
     required this.onPeriod,
     required this.onCollect,
+    required this.showFreeUpSpace,
+    required this.onFreeUpSpace,
     required this.onPdf,
     required this.saving,
   });
@@ -409,6 +426,10 @@ class _Toolbar extends StatelessWidget {
   final int days;
   final void Function(int days) onPeriod;
   final VoidCallback? onCollect;
+
+  /// Whether "Free up space now" is offered: a Windows device only.
+  final bool showFreeUpSpace;
+  final VoidCallback? onFreeUpSpace;
   final VoidCallback? onPdf;
   final bool saving;
 
@@ -421,6 +442,7 @@ class _Toolbar extends StatelessWidget {
             for (final d in const [7, 30]) ChoiceButton(label: 'Last $d days', selected: days == d, onTap: () => onPeriod(d)),
             const SizedBox(width: 24),
             PrimaryButton(label: 'Collect logs now', onPressed: onCollect),
+            if (showFreeUpSpace) SecondaryButton(label: 'Free up space now', onPressed: onFreeUpSpace),
             SecondaryButton(label: 'Download report (PDF)', busy: saving, onPressed: onPdf),
           ]),
         ),

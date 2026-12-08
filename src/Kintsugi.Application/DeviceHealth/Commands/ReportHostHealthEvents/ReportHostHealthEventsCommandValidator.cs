@@ -13,13 +13,15 @@ public class ReportHostHealthEventsCommandValidator : AbstractValidator<ReportHo
     /// only lets a host store history that nothing reads.</summary>
     public const int MaxAgeDays = 35;
 
-    /// <summary>The kinds an agent may report: only the health ones. An agent cannot write a "patched" or
-    /// "Patch now" event to a timeline by choosing its kind.</summary>
+    /// <summary>The kinds an agent may report: the health ones, and what the Windows agent's disk clean-up did
+    /// (which rides this route so it needs no new one, and which the health assessment never reads). An agent
+    /// cannot write a "patched" or "Patch now" event to a timeline by choosing its kind.</summary>
     public static readonly IReadOnlySet<string> AllowedKinds = new HashSet<string>
     {
         nameof(HostEventKind.UnexpectedShutdown),
         nameof(HostEventKind.HardwareErrorFatal),
         nameof(HostEventKind.HardwareErrorCorrected),
+        nameof(HostEventKind.DiskCleanup),
     };
 
     public ReportHostHealthEventsCommandValidator()

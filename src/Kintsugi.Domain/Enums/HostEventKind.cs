@@ -60,4 +60,10 @@ public enum HostEventKind
     /// <summary>An administrator pressed Reveal and read the full name and email of the person assigned to this
     /// device. Recorded with their name, because those are the only personal details Kintsugi keeps.</summary>
     AssignedPersonRevealed,
+
+    /// <summary>The Windows agent freed space on the system drive (<c>disk_cleanup.rs</c>): by itself when the drive
+    /// ran low or a Windows update repair waited for space, or because an administrator pressed "Free up space now".
+    /// The detail says how much was freed and names every user profile and <c>C:\Users</c> folder it deleted.
+    /// Reported through the host-health-events route but not a health event: the assessment never counts it.</summary>
+    DiskCleanup,
 }

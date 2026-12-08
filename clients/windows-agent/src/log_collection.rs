@@ -9,7 +9,7 @@
 //! [`TIME_BUDGET`]; past it the server is told the log could not be read.
 //!
 //! An automatic device investigation's request may also ask for `hardwareCheck` and `actions`
-//! (`memory-test`, `device-updates`). Those run `hardware_check`'s pass beside the log read, inside the
+//! (`memory-test`, `device-updates`), and an administrator's "Free up space now" asks for the action `disk-cleanup`. Those run `hardware_check`'s pass beside the log read, inside the
 //! same budget, then the actions, and the upload gains a `hardware` object. They are the one part of this
 //! module that can change the machine; see `hardware_check.rs` for how each is gated. Both fields are
 //! optional, so an older server's request reads as before.
@@ -99,14 +99,15 @@ struct FailureRequest<'a> {
 
 /// Checks for a pending request and, if there is one, reads and uploads the log. Never fails.
 ///
-/// `identity` is only for the `maker-bios` action, which checks Kintsugi's signature on the package it downloads.
-pub fn collect_and_upload_if_requested(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str) {
-    if let Err(err) = try_collect(client, config, identity, serial_number) {
+/// `identity` is only for the `maker-bios` action, which checks Kintsugi's signature on the package it downloads;
+/// `in_maintenance` is the check-in answer's, for the `disk-cleanup` action, which waits while the host is in maintenance.
+pub fn collect_and_upload_if_requested(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str, in_maintenance: bool) {
+    if let Err(err) = try_collect(client, config, identity, serial_number, in_maintenance) {
         logging::warn(&format!("log collection: {err:#}"));
     }
 }
 
-fn try_collect(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str) -> Result<()> {
+fn try_collect(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str, in_maintenance: bool) -> Result<()> {
     let Some(request) = fetch_request(client, config, serial_number)? else {
         return Ok(());
     };
@@ -134,7 +135,7 @@ fn try_collect(client: &reqwest::blocking::Client, config: &Config, identity: Op
 
     // A log that could not be read returned above, so no action runs without its outcome being reported.
     let hardware = hardware_pass
-        .and_then(|pass| hardware_check::finish(pass, (TIME_BUDGET + WAIT_GRACE).saturating_sub(started.elapsed()), &actions, config, identity));
+        .and_then(|pass| hardware_check::finish(pass, (TIME_BUDGET + WAIT_GRACE).saturating_sub(started.elapsed()), &actions, config, identity, in_maintenance));
     let (body, kept, truncated_before) = build_payload(entries, hardware.as_ref(), MAX_ENTRIES, MAX_GZIP_BYTES)?;
     let sent = client
         .post(config.log_collection_results_url())

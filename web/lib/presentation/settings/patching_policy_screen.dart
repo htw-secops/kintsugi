@@ -45,10 +45,14 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
   final _maxDelayCount = TextEditingController();
   final _organisationName = TextEditingController();
   final _windowsTargetRelease = TextEditingController();
+  final _cleanupFreeSpaceGb = TextEditingController();
+  final _cleanupProfileDays = TextEditingController();
+  final _cleanupDownloadsDays = TextEditingController();
 
   PatchingTimeUnit _intervalUnit = PatchingTimeUnit.days;
   PatchingTimeUnit _delayUnit = PatchingTimeUnit.days;
   bool _manageWindowsUpdate = false;
+  WindowsDiskCleanup _cleanup = const WindowsDiskCleanup();
 
   // Held here rather than in the bloc, like the units above: it is form state until Save is pressed.
   Uint8List? _logo;
@@ -63,6 +67,9 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
     _maxDelayCount.dispose();
     _organisationName.dispose();
     _windowsTargetRelease.dispose();
+    _cleanupFreeSpaceGb.dispose();
+    _cleanupProfileDays.dispose();
+    _cleanupDownloadsDays.dispose();
     super.dispose();
   }
 
@@ -77,13 +84,24 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
     _maxDelayCount.text = settings.maxDelayCount.toString();
     _organisationName.text = settings.organisationName ?? '';
     _windowsTargetRelease.text = settings.windowsTargetRelease ?? '';
+    _cleanupFreeSpaceGb.text = settings.windowsDiskCleanup.freeSpaceGb.toString();
+    _cleanupProfileDays.text = settings.windowsDiskCleanup.profileDays.toString();
+    _cleanupDownloadsDays.text = settings.windowsDiskCleanup.downloadsDays.toString();
     setState(() {
       _intervalUnit = settings.intervalUnit;
       _delayUnit = settings.delayUnit;
       _logo = settings.organisationLogoPng;
       _logoError = null;
       _manageWindowsUpdate = settings.manageWindowsUpdate;
+      _cleanup = settings.windowsDiskCleanup;
     });
+  }
+
+  /// One of the clean-up's switches changed. Locked while saving, like every other control here.
+  void _setCleanup(bool saving, WindowsDiskCleanup Function(WindowsDiskCleanup c) change) {
+    if (saving) return;
+    setState(() => _cleanup = change(_cleanup));
+    context.read<PatchingPolicyBloc>().add(const PatchingPolicyEdited());
   }
 
   /// Opens the browser's file dialog. Nothing may be awaited before the call: the browser opens the
@@ -148,6 +166,16 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
           // Sent as typed, like the name: the server trims it, upper-cases it and treats blank as off.
           windowsTargetRelease: _windowsTargetRelease.text,
           manageWindowsUpdate: _manageWindowsUpdate,
+          // The numbers parsed leniently like the ones above; a blank one falls back to the server's default.
+          windowsDiskCleanup: WindowsDiskCleanup(
+            enabled: _cleanup.enabled,
+            freeSpaceGb: int.tryParse(_cleanupFreeSpaceGb.text.trim()) ?? const WindowsDiskCleanup().freeSpaceGb,
+            deleteProfiles: _cleanup.deleteProfiles,
+            profileDays: int.tryParse(_cleanupProfileDays.text.trim()) ?? const WindowsDiskCleanup().profileDays,
+            removeOrphanFolders: _cleanup.removeOrphanFolders,
+            deleteOldDownloads: _cleanup.deleteOldDownloads,
+            downloadsDays: int.tryParse(_cleanupDownloadsDays.text.trim()) ?? const WindowsDiskCleanup().downloadsDays,
+          ),
         )));
   }
 
@@ -255,6 +283,7 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
                   'so the two agree while both are installed. Turning this off puts back only what Kintsugi changed. '
                   'Never applied to Windows Server.',
                 ),
+                ..._diskCleanupSection(state),
                 const SubHeadingTight('What users see'),
                 const HintText('Windows PCs pick up changes at their next check-in.'),
                 LabelledField(
@@ -297,6 +326,105 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
           ],
         ),
       );
+
+  /// Settings > Patching Policy's "Disk clean-up" section. It says plainly what is deleted, because it deletes people's
+  /// profiles: the wording is the warning.
+  List<Widget> _diskCleanupSection(SettingsState<PatchingPolicySettings> state) {
+    void edited() => context.read<PatchingPolicyBloc>().add(const PatchingPolicyEdited());
+    Widget number(TextEditingController controller, String errorKey, String key) => SizedBox(
+          width: 96,
+          child: KintsugiTextField(
+            key: Key(key),
+            controller: controller,
+            keyboardType: TextInputType.number,
+            enabled: !state.saving,
+            errorText: state.errorFor(errorKey),
+            onChanged: (_) => edited(),
+          ),
+        );
+
+    return [
+      const SubHeadingTight('Disk clean-up (Windows)'),
+      KintsugiCheckbox(
+        key: const Key('patching-policy-disk-cleanup-enabled'),
+        label: 'Free up space automatically',
+        value: _cleanup.enabled,
+        onChanged: (value) => _setCleanup(state.saving, (c) => WindowsDiskCleanup(
+              enabled: value,
+              freeSpaceGb: c.freeSpaceGb,
+              deleteProfiles: c.deleteProfiles,
+              profileDays: c.profileDays,
+              removeOrphanFolders: c.removeOrphanFolders,
+              deleteOldDownloads: c.deleteOldDownloads,
+              downloadsDays: c.downloadsDays,
+            )),
+      ),
+      const HintText(
+        'When a PC\'s system drive is running low, or a Windows update repair is waiting for space, Kintsugi cleans it up, at most '
+        'once a day: Windows Update\'s cache, temporary files, the recycle bin, crash dumps, old logs, Windows Installer '
+        'packages no installed program uses, and leftover Windows installation files. With the boxes below ticked, it also '
+        'deletes user profiles nobody has signed in to recently, with everything in them, and folders under C:\\Users that no '
+        'profile owns. Members of the PC\'s Administrators group, built-in accounts, whoever is '
+        'signed in and the newest profile are never deleted. Never on Windows Server, in maintenance, or while Windows is '
+        'installing. "Free up space now" on a device\'s report runs it once with these settings, ticked or not.',
+      ),
+      LabelledField(
+        label: 'Run when free space is below (GB)',
+        child: number(_cleanupFreeSpaceGb, 'WindowsDiskCleanup.FreeSpaceGb', 'patching-policy-disk-cleanup-gb'),
+      ),
+      KintsugiCheckbox(
+        key: const Key('patching-policy-disk-cleanup-profiles'),
+        label: 'Delete user profiles nobody has signed in to for the days below',
+        value: _cleanup.deleteProfiles,
+        onChanged: (value) => _setCleanup(state.saving, (c) => WindowsDiskCleanup(
+              enabled: c.enabled,
+              freeSpaceGb: c.freeSpaceGb,
+              deleteProfiles: value,
+              profileDays: c.profileDays,
+              removeOrphanFolders: c.removeOrphanFolders,
+              deleteOldDownloads: c.deleteOldDownloads,
+              downloadsDays: c.downloadsDays,
+            )),
+      ),
+      LabelledField(
+        label: 'Profile unused for (days)',
+        hints: const [HintText('At least 7, so nobody away for a week loses their profile.')],
+        child: number(_cleanupProfileDays, 'WindowsDiskCleanup.ProfileDays', 'patching-policy-disk-cleanup-profile-days'),
+      ),
+      KintsugiCheckbox(
+        key: const Key('patching-policy-disk-cleanup-orphans'),
+        label: 'Delete folders under C:\\Users that no profile owns',
+        value: _cleanup.removeOrphanFolders,
+        onChanged: (value) => _setCleanup(state.saving, (c) => WindowsDiskCleanup(
+              enabled: c.enabled,
+              freeSpaceGb: c.freeSpaceGb,
+              deleteProfiles: c.deleteProfiles,
+              profileDays: c.profileDays,
+              removeOrphanFolders: value,
+              deleteOldDownloads: c.deleteOldDownloads,
+              downloadsDays: c.downloadsDays,
+            )),
+      ),
+      KintsugiCheckbox(
+        key: const Key('patching-policy-disk-cleanup-downloads'),
+        label: 'Delete files left untouched in Downloads for the days below',
+        value: _cleanup.deleteOldDownloads,
+        onChanged: (value) => _setCleanup(state.saving, (c) => WindowsDiskCleanup(
+              enabled: c.enabled,
+              freeSpaceGb: c.freeSpaceGb,
+              deleteProfiles: c.deleteProfiles,
+              profileDays: c.profileDays,
+              removeOrphanFolders: c.removeOrphanFolders,
+              deleteOldDownloads: value,
+              downloadsDays: c.downloadsDays,
+            )),
+      ),
+      LabelledField(
+        label: 'Downloads untouched for (days)',
+        child: number(_cleanupDownloadsDays, 'WindowsDiskCleanup.DownloadsDays', 'patching-policy-disk-cleanup-downloads-days'),
+      ),
+    ];
+  }
 }
 
 /// A number beside its unit — `.value-unit-row`.

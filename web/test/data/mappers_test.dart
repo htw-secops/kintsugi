@@ -264,6 +264,31 @@ void main() {
     ))['manageWindowsUpdate'], isTrue);
   });
 
+  test('the Windows disk clean-up is read and written whole, and absent is off with the agreed defaults', () {
+    // Absent is an older server: the clean-up is off, and the numbers are the ones Patching Policy shows first.
+    expect(patchingPolicyFromJson(const {}).windowsDiskCleanup, const WindowsDiskCleanup());
+    expect(const WindowsDiskCleanup().enabled, isFalse);
+
+    const cleanup = WindowsDiskCleanup(
+      enabled: true,
+      freeSpaceGb: 20,
+      deleteProfiles: false,
+      profileDays: 30,
+      removeOrphanFolders: false,
+      deleteOldDownloads: false,
+      downloadsDays: 90,
+    );
+    const policy = PatchingPolicySettings(
+      intervalValue: 7,
+      intervalUnit: PatchingTimeUnit.days,
+      delayValue: 1,
+      delayUnit: PatchingTimeUnit.days,
+      maxDelayCount: 3,
+      windowsDiskCleanup: cleanup,
+    );
+    expect(patchingPolicyFromJson(patchingPolicyToJson(policy)).windowsDiskCleanup, cleanup);
+  });
+
   group('patchingPolicyToJson', () {
     PatchingPolicySettings policy({String? name, Uint8List? logo}) => PatchingPolicySettings(
           intervalValue: 12,
@@ -290,6 +315,15 @@ void main() {
         'organisationLogoPng': 'iVBORw0KGgo=',
         'windowsTargetRelease': null,
         'manageWindowsUpdate': false,
+        'windowsDiskCleanup': {
+          'enabled': false,
+          'freeSpaceGb': 10,
+          'deleteProfiles': true,
+          'profileDays': 15,
+          'removeOrphanFolders': true,
+          'deleteOldDownloads': true,
+          'downloadsDays': 30,
+        },
       });
     });
 

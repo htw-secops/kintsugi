@@ -395,6 +395,9 @@ impl Steps for RealSteps {
         std::fs::create_dir_all(&dir).context("could not create the folder for the package")?;
         let result = fetch_check_and_install(kb, target, &dir);
         let _ = std::fs::remove_dir_all(&dir);
+        if result.as_ref().is_err_and(|err| err.chain().any(|cause| cause.is::<NotEnoughSpace>())) {
+            mark_short_of_space();
+        }
         result
     }
 
@@ -403,7 +406,11 @@ impl Steps for RealSteps {
     }
 
     fn blocked(&mut self) -> Option<String> {
-        repair_blocked()
+        let reason = repair_blocked_reason()?;
+        if reason == crate::update_download::Blocked::LowDisk {
+            mark_short_of_space();
+        }
+        Some(blocked_words(reason).to_string())
     }
 
     fn gave_up(&mut self, failure: &StoreFailure) {
@@ -454,6 +461,17 @@ pub(crate) fn clear_gave_up() {
     if path.exists() {
         let _ = std::fs::remove_file(path);
     }
+    // An install that went through no longer needs the room the repair was short of.
+    let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
+}
+
+/// The repair waited for disk space (the 10 GB check, or too little room for the standalone package). `disk_cleanup` reads
+/// this after the next check-in as a reason to free space, and deletes it when it runs; an install that works deletes it too.
+fn mark_short_of_space() {
+    let path = config::repair_short_of_space_marker_path();
+    if let Err(err) = std::fs::write(&path, b"") {
+        logging::warn(&format!("could not write {}: {err}", path.display()));
+    }
 }
 
 fn now_epoch() -> u64 {
@@ -491,13 +509,16 @@ try {
 /// The same free space, battery and metered rules the pre-download uses, because the repair downloads from Windows Update
 /// and Microsoft too, as SYSTEM, with nobody asked.
 pub(crate) fn repair_blocked() -> Option<String> {
+    repair_blocked_reason().map(|reason| blocked_words(reason).to_string())
+}
+
+fn repair_blocked_reason() -> Option<crate::update_download::Blocked> {
     use crate::update_download as download;
-    let reason = download::blocked_reason(download::free_bytes_on_system_drive(), download::battery()).or_else(|| {
+    download::blocked_reason(download::free_bytes_on_system_drive(), download::battery()).or_else(|| {
         let script = format!("{}{METERED_SCRIPT}", os_update::UTF8_OUTPUT);
         let answered = os_update::run_powershell_within(&script, PAGE_TIMEOUT).map(|output| printed(&String::from_utf8_lossy(&output.stdout), "metered"));
         answered.unwrap_or(false).then_some(download::Blocked::Metered)
-    })?;
-    Some(blocked_words(reason).to_string())
+    })
 }
 
 /// Whether a `wusa.exe` is running. A timeout kills the PowerShell that started one but not the wusa itself (it is started
