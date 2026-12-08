@@ -18,6 +18,7 @@ import '../../presentation/baselines/baseline_host_screen.dart';
 import '../../presentation/baselines/baseline_people_screen.dart';
 import '../../presentation/baselines/baseline_screen.dart';
 import '../../presentation/baselines/baselines_screen.dart';
+import '../../presentation/printers/printers_screen.dart';
 import '../../presentation/host_activity/host_activity_screen.dart';
 import '../../presentation/overview/overview_screen.dart';
 import '../../presentation/patch_health/patch_health_screen.dart';
@@ -138,6 +139,9 @@ abstract final class Routes {
   /// Software titles: what to install, offer or remove, and on which hosts.
   static const applicationsSoftware = '/applications/software';
   static const clients = '/clients';
+
+  /// Office printers on Windows PCs, their driver library and the NinjaOne import (IP-1089).
+  static const printers = '/printers';
 
   /// The Vulnerabilities menu's two screens. Top-level rather than under Applications: the
   /// question they answer is about the fleet, not about one application's update state.
@@ -329,6 +333,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(path: Routes.patchHealth, builder: (_, _) => const PatchHealthScreen()),
           GoRoute(path: Routes.autonomy, builder: (_, _) => const AutonomyScreen()),
           GoRoute(path: Routes.baselines, builder: (_, _) => const BaselinesScreen()),
+          GoRoute(path: Routes.printers, builder: (_, _) => const PrintersScreen()),
           GoRoute(
             path: '/baselines/:baselineId',
             builder: (context, state) => BaselineScreen(baselineId: state.pathParameters['baselineId']!),

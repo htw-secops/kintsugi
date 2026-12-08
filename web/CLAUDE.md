@@ -667,6 +667,48 @@ assignment widget exists, replace both with it. A mode the client does not recog
 `null` rather than a guess, and Save stays disabled until one is chosen: guessing "Required" and then
 saving would make the guess true.
 
+## Printers: a top-level screen (IP-1089)
+
+`/printers`, in the sidebar after Baselines: like a baseline, it is something Kintsugi puts on a device.
+The server's half (who a printer is served to, the signed text, the import's rules) is "Printers" in
+`src/CLAUDE.md`; the Windows agent's is `clients/windows-agent/src/printers.rs`. The shapes are mirrored in
+`data/models/printer_mapper.dart`, pinned by `test/data/printer_mapper_test.dart`. Five things belong here.
+
+**Every write answers with the whole screen, `{printers, driverPackages}`, as on Software.** The bloc adopts
+it, `PrinterRepositoryImpl` falls back to a `GET` when an answer is not that shape, and one `busy` flag covers
+the screen. No polling: counts move only as PCs check in, hourly, so there is a Reload button. The import is
+the exception: it answers with its own rows, so the dialog tells the screen to reload once it has imported.
+
+**The add and edit dialog stays open until the server accepts.** It sends `PrinterSaved` to the screen's
+bloc and closes when `PrintersState.savedCount` moves, so a refusal leaves every field as typed.
+`printerFieldOf` maps the server's error keys (FluentValidation's `DriverName`, model binding's `$.duplex`,
+`HostNames[0]`) to their boxes; anything else, and the 409 and 404 messages, show above the fields. The
+entity's own rules (an address that is not one, a PC that is not a Windows PC) are a 400 with no field, so
+they land there too. `PrinterEditorOpened` clears the last refusal, so a dialog never opens showing errors
+from one that was cancelled. A duplex or secure-print name this client does not know reads as null, and
+Save stays disabled until one is chosen: both are in the signed text, so a guess would be signed into
+every PC's queue.
+
+**A driver package is uploaded under its own file name, and that name is load-bearing.** The import matches
+NinjaOne's `driver_package` against the library by file name, so the screen asks for the zip itself
+(`FilePicker.pickNamed`, which keeps the name) rather than `pick`, and sends it as multipart field `file`
+(`ApiClient.postFile`; `file` is the controller action's `IFormFile` parameter, which model binding reads
+by name). The whole zip is read into the browser, up to the server's 200 MB, and checked against that
+before it is read.
+
+**The import is dry run first, and Import is enabled only for exactly what the dry run was for.**
+`PrinterImportCubit` keeps the input its last answer was for (`PrinterImportInput`: the trimmed text and the
+test PCs), and editing either after the dry run disables Import until the dry run is run again, so Import
+never brings in something the administrator did not see. A refusal (not JSON, an unknown test PC) clears
+the dry run as well.
+
+**Networks start switched off, and the screen says so wherever printers are added**
+(`printerNetworksOffNote`: the section, the dialog and the import). A printer with its networks off reaches
+only the PCs on its list, which is the rollout control: try it on one PC before the office gets it. The host
+page's panel (`HostPrintersPanel`, on the Overview of a Windows host only) loads itself and shows only
+when `GetHostPrinters` is registered, so a test that pumps the host page alone gets no panel rather than a
+locator error.
+
 ## The remote-control viewer
 
 The rest of remote control — consent, the relay, and the three agents' capture and input — is in

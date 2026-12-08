@@ -44,6 +44,9 @@ class _FakeFilePicker implements FilePicker {
   @override
   Future<PickedTextFile?> pickText({required int maxBytes, String accept = '.csv,text/csv'}) =>
       throw UnimplementedError();
+
+  @override
+  Future<PickedFile?> pickNamed({required String accept, required int maxBytes}) async => null;
 }
 
 class _FakePatchingPolicySettingsRepository implements PatchingPolicySettingsRepository {

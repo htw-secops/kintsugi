@@ -8,6 +8,14 @@ class PickedTextFile {
   final String text;
 }
 
+/// A file the administrator chose, read whole, with the name it had on their disk.
+class PickedFile {
+  const PickedFile({required this.name, required this.bytes});
+
+  final String name;
+  final Uint8List bytes;
+}
+
 /// The browser's "choose a file" dialog, behind an interface.
 ///
 /// An interface for the same reason [PageNavigator] and [FileSaver] are: `package:web` is
@@ -28,6 +36,10 @@ class PickedTextFile {
 abstract interface class FilePicker {
   /// Asks the person for one file and returns its bytes, or null if they cancelled.
   Future<Uint8List?> pick({required String accept, required int maxBytes});
+
+  /// Asks the person for one file and returns its name and its bytes, or null if they cancelled. For
+  /// an upload whose name matters on the server (a printer driver package is matched by file name).
+  Future<PickedFile?> pickNamed({required String accept, required int maxBytes});
 
   /// Asks the person for one file and returns its name and its text decoded as UTF-8, or null if
   /// they cancelled.

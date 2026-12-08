@@ -57,8 +57,21 @@ class ApiClient {
     return response.bodyBytes;
   }
 
-  Future<Object?> _send(String method, String path, {Object? body, Map<String, String?>? query}) async {
-    final response = await _request(method, path, body: body, query: query);
+  /// A POST of one file as `multipart/form-data`, read as JSON like [postJson]. For the routes that
+  /// take an ASP.NET `IFormFile` (the printer driver library): [field] is the action's parameter name,
+  /// and [fileName] travels as the part's filename, which the server keeps. The same 401 and 403
+  /// announcements and error messages as every other call, because it goes through [_request].
+  Future<Object?> postFile(String path, {required String field, required String fileName, required Uint8List bytes}) =>
+      _send('POST', path, file: http.MultipartFile.fromBytes(field, bytes, filename: fileName));
+
+  Future<Object?> _send(
+    String method,
+    String path, {
+    Object? body,
+    Map<String, String?>? query,
+    http.MultipartFile? file,
+  }) async {
+    final response = await _request(method, path, body: body, query: query, file: file);
 
     if (response.body.isEmpty) return null;
 
@@ -83,6 +96,7 @@ class ApiClient {
     Object? body,
     Map<String, String?>? query,
     String accept = 'application/json',
+    http.MultipartFile? file,
   }) async {
     final uri = Uri.parse(path).replace(
       queryParameters: query == null
@@ -93,12 +107,19 @@ class ApiClient {
             },
     );
 
-    final request = http.Request(method, uri)
-      ..headers['Accept'] = accept;
-    if (body != null) {
-      request.headers['Content-Type'] = 'application/json';
-      request.body = jsonEncode(body);
+    final http.BaseRequest request;
+    if (file != null) {
+      // The multipart request sets its own Content-Type, boundary included.
+      request = http.MultipartRequest(method, uri)..files.add(file);
+    } else {
+      final plain = http.Request(method, uri);
+      if (body != null) {
+        plain.headers['Content-Type'] = 'application/json';
+        plain.body = jsonEncode(body);
+      }
+      request = plain;
     }
+    request.headers['Accept'] = accept;
 
     final http.Response response;
     try {

@@ -19,6 +19,13 @@ class BrowserFilePicker implements FilePicker {
         (file) async => (await file.arrayBuffer().toDart).toDart.asUint8List(),
       );
 
+  @override
+  Future<PickedFile?> pickNamed({required String accept, required int maxBytes}) => _pickFile<PickedFile>(
+        accept,
+        maxBytes,
+        (file) async => PickedFile(name: file.name, bytes: (await file.arrayBuffer().toDart).toDart.asUint8List()),
+      );
+
   /// Read with `Blob.text()`, which decodes UTF-8 the way the browser does (a leading byte-order
   /// mark dropped, a malformed sequence replaced rather than thrown), as a spreadsheet's CSV export
   /// needs.

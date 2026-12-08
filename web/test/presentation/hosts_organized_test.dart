@@ -80,6 +80,9 @@ class _Picker implements FilePicker {
 
   @override
   Future<Uint8List?> pick({required String accept, required int maxBytes}) => throw UnimplementedError();
+
+  @override
+  Future<PickedFile?> pickNamed({required String accept, required int maxBytes}) async => null;
 }
 
 String _ago(Duration d) => DateTime.now().toUtc().subtract(d).toIso8601String();

@@ -27,6 +27,9 @@ class _FakePicker implements FilePicker {
 
   @override
   Future<PickedTextFile?> pickText({required int maxBytes, String accept = ''}) async => null;
+
+  @override
+  Future<PickedFile?> pickNamed({required String accept, required int maxBytes}) async => null;
 }
 
 void main() {
