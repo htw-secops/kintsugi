@@ -1075,6 +1075,53 @@ public class UpgradeScriptTests
     }
 
     /// <summary>
+    /// An MSI that the manifest ships inside a zip is unpacked and re-cached. DisplayLink Graphics 11.3.5139.0's winget
+    /// installer is Synaptics' -MSI.zip holding "PublicSoftware - Displaylink\DisplayLink_Win10RS.msi", and winget's
+    /// download leaves the zip as it is, so the re-cache reported "holds no .msi" on every cycle.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ReCachesAnMsiShippedInsideAZip()
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            $AppName = 'DisplayLink Graphics'
+            $AppId = 'DisplayLink.GraphicsDriver'
+            $script:installed = @([pscustomobject]@{ ProductCode = '{B066E7ED-6FC5-443E-A3B1-CE8696428E38}'; DisplayVersion = '11.3.5139.0' })
+            $script:msiProductCode = '{B066E7ED-6FC5-443E-A3B1-CE8696428E38}'
+            $script:registeredName = 'DisplayLink_Win10RS.msi'
+            function FakeWinget {
+                if ($args[0] -eq 'download') {
+                    $script:downloads += ($args -join ' ')
+                    $script:downloadDir = $args[[array]::IndexOf($args, '--download-directory') + 1]
+                    $stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+                    New-Item -ItemType Directory -Path (Join-Path $stage 'PublicSoftware - Displaylink') -Force | Out-Null
+                    Set-Content -LiteralPath (Join-Path $stage 'PublicSoftware - Displaylink/DisplayLink_Win10RS.msi') -Value 'msi'
+                    Set-Content -LiteralPath (Join-Path $stage 'readme.txt') -Value 'text'
+                    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $script:downloadDir 'DisplayLink USB Graphics Software for Windows11.3 M0-MSI.zip')
+                    Remove-Item -LiteralPath $stage -Recurse -Force
+                    $global:LASTEXITCODE = 0
+                    'Installer downloaded'
+                }
+            }
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|')"
+            "leftover=$(Test-Path -LiteralPath $script:downloadDir)"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        var output = result.Value.Output;
+        Assert.Contains("code=0 upgrades=1 msiexec=/fv ", output);
+        Assert.Contains(@"DisplayLink_Win10RS.msi"" /qn /norestart ", output);
+        Assert.DoesNotContain("renamed", output);
+        Assert.DoesNotContain("holds no .msi", output);
+        Assert.Contains("leftover=False", output);
+    }
+
+    /// <summary>
     /// A re-cache that msiexec refuses says why: msiexec writes a verbose log, and its errors go to stderr ahead of the
     /// summary. Three PCs' LibreOffice 7.6.7.2 reported a bare "msiexec /fv exited with 1603" on every cycle, which
     /// nobody could act on. The upgrade is not retried, and the download folder (the log with it) is still deleted.

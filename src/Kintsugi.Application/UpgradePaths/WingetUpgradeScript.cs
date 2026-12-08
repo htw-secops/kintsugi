@@ -365,6 +365,14 @@ public static class WingetUpgradeScript
                         [Console]::Out.WriteLine("$why, so Kintsugi is asked where that version's MSI can still be fetched")
                         if (-not (Save-RetiredMsiFromKintsugi -Folder $work -Installed $installed -Why $why)) { return $false }
                     }
+                    # Some manifests ship the MSI inside a zip, which winget's download leaves as it is: DisplayLink Graphics
+                    # 11.3.5139.0 is "PublicSoftware - Displaylink\DisplayLink_Win10RS.msi" in Synaptics' -MSI.zip, and was
+                    # reported as holding no .msi. Each zip is unpacked into a folder of its own; ExtractToDirectory refuses an
+                    # entry that would land outside it.
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    foreach ($zip in @(Get-ChildItem -LiteralPath $work -File -Filter '*.zip' -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.zip' })) {
+                        [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, (Join-Path $work ('unzipped-' + [IO.Path]::GetFileNameWithoutExtension($zip.Name))))
+                    }
                     # -Filter '*.msi' alone would also match .msix: a three-letter wildcard matches longer extensions.
                     $msis = @(Get-ChildItem -LiteralPath $work -Recurse -File -Filter '*.msi' -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.msi' })
                     if ($msis.Count -eq 0) {
