@@ -1302,7 +1302,7 @@ fn run_shell_command(command: &str) -> Result<()> {
         anyhow::bail!(
             "exited with {}: {}",
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            failure_output(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
         );
     }
 
@@ -1419,6 +1419,19 @@ fn run_script(application_name: &str, script: &str, args: &[&str], env: &[(Strin
     finish_script(application_name, &invocation, result?, env, timeout)
 }
 
+/// What a failed script or command said, for its error and so for Failed Updates: its stderr, or its stdout when
+/// stderr is empty. Every server-written script gives its reason on stderr, but one ended before it could (121 winget
+/// failures from 25 Nov to 8 Dec 2026, most of them DisplayLink) or a researched one that reports on stdout reached the
+/// server as "exited with exit code: 1:" and nothing more, which no person, rule or AI repair can act on. Kept
+/// identical in the other two agents.
+fn failure_output(stdout: &str, stderr: &str) -> String {
+    let said = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+    if said.is_empty() { NOTHING_PRINTED.to_string() } else { said.to_string() }
+}
+
+/// What a failure says when the script printed nothing at all, so that it reads as a fact rather than a blank.
+const NOTHING_PRINTED: &str = "it printed nothing, on stdout or stderr";
+
 /// The half of `run_script` after the script has stopped: redact, log, and turn the outcome into
 /// the result. Split out so the redaction and the timeout's wording are testable without staging
 /// a script. Kept identical in the other two agents.
@@ -1437,13 +1450,13 @@ fn finish_script(
     let Some(status) = finished.status else {
         let minutes = timeout.map_or(0, |timeout| timeout.as_secs() / 60);
         log_output(&format!("script for {application_name}"), invocation, "killed at the timeout", &stdout, &stderr);
-        anyhow::bail!("killed after running for {minutes} minutes without finishing: {}", stderr.trim());
+        anyhow::bail!("killed after running for {minutes} minutes without finishing: {}", failure_output(&stdout, &stderr));
     };
 
     log_output(&format!("script for {application_name}"), invocation, &status.to_string(), &stdout, &stderr);
 
     if !status.success() {
-        anyhow::bail!("exited with {status}: {}", stderr.trim());
+        anyhow::bail!("exited with {status}: {}", failure_output(&stdout, &stderr));
     }
 
     Ok(stdout)
@@ -1627,6 +1640,14 @@ mod tests {
         // SAFETY: `geteuid` cannot fail and touches nothing — the same call `script_staging_dir` makes.
         let expected_parent = if unsafe { libc::geteuid() } == 0 { config::config_dir() } else { config::user_state_dir().unwrap() };
         assert_eq!(dir, expected_parent.join("scripts"));
+    }
+
+    /// A script that says why only on stdout, or ends saying nothing, still says something on Failed Updates.
+    #[test]
+    fn a_failure_reports_stdout_when_stderr_is_empty_and_says_so_when_both_are() {
+        assert_eq!(failure_output("progress\n", "  the real reason \n"), "the real reason");
+        assert_eq!(failure_output("  step 1\nstep 2 failed  ", " \r\n"), "step 1\nstep 2 failed");
+        assert_eq!(failure_output("", ""), NOTHING_PRINTED);
     }
 
     #[test]

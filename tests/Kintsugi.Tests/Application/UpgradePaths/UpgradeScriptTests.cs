@@ -1347,6 +1347,15 @@ public class UpgradeScriptTests
                 $script:downloadDir = $args[[array]::IndexOf($args, '--download-directory') + 1]
                 if ($script:downloadedName) { Set-Content -LiteralPath (Join-Path $script:downloadDir $script:downloadedName) -Value 'exe' }
                 Set-Content -LiteralPath (Join-Path $script:downloadDir 'pdfforge.PDFArchitect_9.1.102.23129.yaml') -Value 'manifest'
+                # A dependency, delivered as winget delivers one: a .zip holding the package, under Dependencies.
+                if ($script:dependencyInside) {
+                    $staging = Join-Path $script:downloadDir 'staging'
+                    New-Item -ItemType Directory -Path $staging -Force | Out-Null
+                    Set-Content -LiteralPath (Join-Path $staging $script:dependencyInside) -Value 'dependency'
+                    $dependencies = New-Item -ItemType Directory -Path (Join-Path $script:downloadDir 'Dependencies') -Force
+                    Compress-Archive -Path (Join-Path $staging '*') -DestinationPath (Join-Path $dependencies 'VC UWP Runtime_X64_msix_en-US.zip')
+                    Remove-Item -LiteralPath $staging -Recurse -Force
+                }
                 $global:LASTEXITCODE = $script:downloadCode
                 'Installer downloaded'
             }
@@ -1357,7 +1366,13 @@ public class UpgradeScriptTests
         }
         $winget = 'FakeWinget'
         $script:signatureStatus = 'Valid'
-        function Get-AuthenticodeSignature { [CmdletBinding()] param([string] $FilePath) [pscustomobject]@{ Status = $script:signatureStatus } }
+        $script:dependencyInside = $null
+        $script:insideStatus = 'Valid'
+        # A .zip answers as Windows answers for one: it carries no signature.
+        function Get-AuthenticodeSignature { [CmdletBinding()] param([string] $FilePath)
+            $status = if ($FilePath -like '*.zip') { 'UnknownError' } elseif ($FilePath -like '*.contents*') { $script:insideStatus } else { $script:signatureStatus }
+            [pscustomobject]@{ Status = $status }
+        }
         $script:answers = @{ uninstall = @(0); install = @(0) }
         $script:calls = @()
         function Invoke-WingetWithin {
@@ -1392,6 +1407,14 @@ public class UpgradeScriptTests
     [InlineData(-1978334956, "$script:downloadCode = -1978335209", "could not download the new version (0x8A150017), so the installed one was kept")]
     [InlineData(-1978334956, "$script:signatureStatus = 'NotSigned'", "has no valid signature (status NotSigned), so the installed one was kept")]
     [InlineData(-1978334956, "$script:downloadedName = $null", "holds no installer, so the installed one was kept")]
+    // Never removed, whatever the code: Edge and the Google Credential Provider both reached the uninstall in Dec 2026.
+    [InlineData(-1978335090, "$AppId = 'Microsoft.Edge'", "code=-1978335090 calls= slept=0 downloads=0")]
+    [InlineData(-1978335090, "$AppId = 'Microsoft.Edge.Beta'", "code=-1978335090 calls= slept=0 downloads=0")]
+    [InlineData(-1978335090, "$AppId = 'Google.CredentialProviderForWindows'", "and Kintsugi never uninstalls PDF Architect 9, which updates itself")]
+    // A dependency .zip has no signature of its own: the installer inside it is what is checked (HP Support Assistant 9).
+    [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'; $script:insideStatus = 'NotSigned'", "the downloaded Runtime.msix has no valid signature (status NotSigned), so the installed one was kept")]
+    [InlineData(-1978335090, "$script:dependencyInside = 'readme.txt'; $script:downloadedName = $null", "holds no installer, so the installed one was kept")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(1603)", "code=1603 calls=uninstall/20 slept=0")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(1603)", "summary=not reinstalled: the installer cannot upgrade the installed PDF Architect 9 in place (0x8A150114), and winget uninstall exited with 0x00000643")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(-1978335212)", "code=0 calls=uninstall/20|install/25 slept=0")]
