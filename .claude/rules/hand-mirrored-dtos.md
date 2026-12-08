@@ -201,6 +201,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
   The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
   in `host_mapper.dart`.
+- **The download report is mirrored by hand with the Windows agent.** `ReportUpdateDownloadsCommand` /
+  `UpdateDownloadInput` (`Kintsugi.Application/UpdateDownloads/`, `POST /api/update-downloads`, camelCase) against
+  `ReportUpdateDownloadsRequest` / `UpdateDownloadInput` in `clients/windows-agent/src/update_download.rs`. The state and
+  detail words are a closed list in `ReportUpdateDownloadsCommandValidator`. `systemDriveFreeBytes` is optional on both
+  ends (0.81.0 on): the agent leaves it out when the reading fails, never sends 0, and the server retries a disk-space
+  failure on it, so a 0 would read as a disk that later freed everything.
 - **The priority update list is mirrored by hand with the Windows agent.** `PriorityUpdatesDto`
   (`Kintsugi.Application/VulnerabilitySources/Queries/KevQueries.cs`, `GET /api/priority-updates`: `{"kbs":["KB5132061"]}`)
   against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200

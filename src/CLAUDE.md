@@ -1195,6 +1195,8 @@ the flasher refuses with 1602), and an alert for a PC that never comes back from
 something it did not ask for.** The Installed Applications screen's "Patch now" raises one
 `ForcedPatchRun` per host: run this application's upgrade script at your next opportunity, rather
 than at your own next scheduled cycle. Five things about it are decisions rather than mechanics.
+One is raised with nobody pressing anything: the Windows update retried once the disk has room again
+(see "Windows updates downloaded ahead of the install").
 
 **The server still never pushes.** Nothing here opens a connection to a host — the one standing
 socket in the system (remote control) is held by the per-user process, so it is absent on exactly
@@ -1466,8 +1468,9 @@ current state: `InstalledApplication` keeps the version it has now, `PatchFailur
 application with a counter, and a forced run did not say who asked for it.
 
 **Written in the same transaction as the change it describes.** `IHostEventRecorder` only adds to
-the unit of work; the calling handler saves. Six places write: `RequestForcedPatchRunsCommandHandler`
-(Patch now, with the administrator), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
+the unit of work; the calling handler saves. Seven places write: `RequestForcedPatchRunsCommandHandler`
+(Patch now, with the administrator), `ReportUpdateDownloadsCommandHandler` (Patch now once the disk has room,
+by `DiskFreedRequester`), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
 `ReportPatchResultCommandHandler`, `ReportOperatingSystemPatchedCommandHandler`,
 `ReportPatchFailureCommandHandler` and `DismissPatchFailureCommandHandler`. A new place that changes
 patch state should record an event too, or the page tells a story with a hole in it.
@@ -1580,6 +1583,26 @@ regex, `[RequireAgentIdentity]`), and `host_update_downloads` holds one row per 
   agent DTOs (`.claude/rules/hand-mirrored-dtos.md`). Windows only; the other two agents never send it.
 - **Additive.** An older agent never sends the report and a host that has not reported has no rows, so nothing
   reads an absence as a problem. Nothing in the admin UI shows these rows yet.
+- **A disk that has room again retries a Windows update that failed for lack of it.** When the host's outstanding
+  `Windows` failure is the disk-space one (`OperatingSystemUpdateFailure.IsDiskSpace`, so the card the screen shows),
+  either of two signals raises the same `ForcedPatchRun` as the host page's Patch now, on the timeline as
+  `DiskFreedRequester`:
+  - **`low_disk` cleared**: the stored rows held a `BLOCKED low_disk` and the new report holds none and shows room.
+    Room is a state the agent writes only after its free-space check passed (`update_download.rs` checks the disk
+    first): Downloading, Failed, or Blocked for battery or a metered network. Ready alone says nothing, since a file
+    already downloaded is Ready on any disk. Every agent that reports downloads gives this one.
+  - **5 GB freed** (`RetryAfterFreedBytes`): the report's `systemDriveFreeBytes` (Windows agent 0.81.0) is that much
+    above `PatchFailure.LeastFreeBytesSinceFailure`. This is what covers a disk already past the agent's 10 GB line
+    when the install failed, which never says `low_disk`. The least, not the first or the last, so space freed a
+    little at a time adds up and space Windows took back lowers the bar. The first report after a failure only sets
+    it, and `RecordAnotherFailure` clears it, because space measured before a try says nothing about what that try
+    needed. Kept even while the host is in maintenance.
+
+  **Only on a change**, never on every report with room: a disk with room to download and not to install would
+  otherwise get a forced update, and its warning, every hour. Sending a retry starts the count again
+  (`PatchFailure.ForgetFreeSpace`), so the next needs another 5 GB freed after it, and a retry that reports nothing
+  back (the update no longer offered) is not sent again each day as its run expires. Not for a host in maintenance, and not while a Windows run is still waiting or one was sent since the
+  failure (a person's Patch now). The clean-up (`disk_cleanup.rs`) and a person freeing space both lead here.
 
 ## The device report and log collection: one device, what happened and why
 

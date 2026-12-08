@@ -260,6 +260,11 @@ struct UpdateDownloadInput {
 struct ReportUpdateDownloadsRequest<'a> {
     serial_number: &'a str,
     updates: Vec<UpdateDownloadInput>,
+    /// Free space on the system drive as the report is sent. The server keeps the least since a Windows update failed
+    /// for disk space and retries it once this is 5 GB above that (`ReportUpdateDownloadsCommandHandler`), which the
+    /// `low_disk` word alone cannot show for a disk that was already past `MIN_FREE_BYTES` when the install failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_drive_free_bytes: Option<u64>,
 }
 
 /// `0x` and 1 to 16 hex digits, the only form the server accepts for a failure.
@@ -287,8 +292,12 @@ fn to_wire(update: &UpdateDownload) -> UpdateDownloadInput {
     }
 }
 
-fn report_body<'a>(serial_number: &'a str, updates: &[UpdateDownload]) -> ReportUpdateDownloadsRequest<'a> {
-    ReportUpdateDownloadsRequest { serial_number, updates: updates.iter().take(MAX_REPORTED_UPDATES).map(to_wire).collect() }
+fn report_body<'a>(serial_number: &'a str, updates: &[UpdateDownload], free_bytes: Option<u64>) -> ReportUpdateDownloadsRequest<'a> {
+    ReportUpdateDownloadsRequest {
+        serial_number,
+        updates: updates.iter().take(MAX_REPORTED_UPDATES).map(to_wire).collect(),
+        system_drive_free_bytes: free_bytes,
+    }
 }
 
 /// Tells the server the whole current list, which is how it knows an update that is gone was installed. An
@@ -296,7 +305,8 @@ fn report_body<'a>(serial_number: &'a str, updates: &[UpdateDownload]) -> Report
 fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, updates: &[UpdateDownload]) -> Result<()> {
     let response = client
         .post(config.update_downloads_url())
-        .json(&report_body(serial_number, updates))
+        // Read now, after the pass's downloads took their space.
+        .json(&report_body(serial_number, updates, free_bytes_on_system_drive()))
         .send()
         .context("the report could not be sent")?;
     if !response.status().is_success() {
@@ -449,9 +459,12 @@ mod tests {
             update(DownloadState::Blocked(Blocked::LowDisk), "KB4"),
         ];
 
-        let json = serde_json::to_value(report_body("S1", &updates)).unwrap();
+        let json = serde_json::to_value(report_body("S1", &updates, Some(12 * GB))).unwrap();
 
         assert_eq!(json["serialNumber"], "S1");
+        assert_eq!(json["systemDriveFreeBytes"], 12 * GB);
+        let unread = serde_json::to_value(report_body("S1", &updates, None)).unwrap();
+        assert!(unread.get("systemDriveFreeBytes").is_none(), "a reading that failed is left out, never sent as 0");
         let sent = json["updates"].as_array().unwrap();
         assert_eq!(sent[0], serde_json::json!({ "updateId": ID, "title": "KB1", "state": "READY" }));
         assert_eq!(sent[1]["state"], "DOWNLOADING");
@@ -475,11 +488,11 @@ mod tests {
         assert_eq!(to_wire(&update(DownloadState::Ready, &"é".repeat(400))).title.len() <= MAX_TITLE_BYTES, true);
 
         let many: Vec<UpdateDownload> = (0..MAX_REPORTED_UPDATES + 20).map(|i| update(DownloadState::Ready, &format!("KB{i}"))).collect();
-        let body = report_body("S1", &many);
+        let body = report_body("S1", &many, None);
         assert_eq!(body.updates.len(), MAX_REPORTED_UPDATES);
         assert_eq!(body.updates[0].title, "KB0", "the first, security updates, are the ones kept");
 
-        assert!(report_body("S1", &[]).updates.is_empty(), "an empty list is sent: it clears what was reported");
+        assert!(report_body("S1", &[], None).updates.is_empty(), "an empty list is sent: it clears what was reported");
     }
 
     #[test]
