@@ -112,7 +112,7 @@ Both halves of this are invisible from the C# you are editing, and each has ship
 
 **Agent authentication is two layers, and adding a route needs both.** nginx requires a client
 certificate signed by the fleet CA on an *exact-match*, case-insensitive regex —
-`~* ^/api/(host|applications|patching-policy|upgrade-paths|patch-results|os-patch-results|patch-failures|forced-patch-runs|restart-reports|host-health-events|update-downloads|security-agents|security-agent-providers|security-agent-install/(next|claim|installer|report)|priority-updates|browser-updates|log-collection-requests|log-collection-results|log-collection-failures|host-removed|baseline|baseline-people|baseline-results)/?$`
+`~* ^/api/(host|applications|patching-policy|upgrade-paths|patch-results|os-patch-results|patch-failures|forced-patch-runs|restart-reports|host-health-events|update-downloads|security-agents|security-agent-providers|security-agent-install/(next|claim|installer|report)|priority-updates|browser-updates|log-collection-requests|log-collection-results|log-collection-failures|host-removed|baseline|baseline-people|baseline-results|printers|printer-results)/?$`
 — and forwards the verified Subject CN as `X-Agent-Cert-Cn` and `$ssl_client_verify` as
 `X-Agent-Cert-Verified`. `[RequireAgentIdentity]` then requires `Verified == SUCCESS` and compares
 that CN against the `serialNumber` the request body claims (via `IAgentScopedRequest`), so a valid

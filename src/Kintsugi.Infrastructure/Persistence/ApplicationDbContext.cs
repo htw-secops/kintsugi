@@ -62,6 +62,9 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<ManagedOwner> ManagedOwners => Set<ManagedOwner>();
     public DbSet<SoftwareTitle> SoftwareTitles => Set<SoftwareTitle>();
     public DbSet<ScriptSecret> ScriptSecrets => Set<ScriptSecret>();
+    public DbSet<Printer> Printers => Set<Printer>();
+    public DbSet<PrinterDriverPackage> PrinterDriverPackages => Set<PrinterDriverPackage>();
+    public DbSet<HostPrinterState> HostPrinterStates => Set<HostPrinterState>();
     public DbSet<GitHubSettings> GitHubSettings => Set<GitHubSettings>();
     public DbSet<VantaSettings> VantaSettings => Set<VantaSettings>();
     public DbSet<WarrantySettings> WarrantySettings => Set<WarrantySettings>();

@@ -222,3 +222,14 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `installer.signature` is the server's signature over `SecurityAgentInstallSigning.SignedText` (provider, version, kind,
   SHA-256), and each agent rebuilds that text in `install_security_agent::signed_text`: byte for byte, or every Linux deb is
   refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.
+- **The printer list is mirrored by hand with the Windows agent, and its signed text byte for byte** (IP-1089).
+  `AgentPrintersDto` (`printers[]`, `defaultPrinter`) and `AgentPrinterDto` (`id`, `name`, `address`, `driverName`,
+  `driverSha256`, `driverSizeBytes`, `color`, `duplex`, `paper`, `securePrint`, `replaces`, `signature`;
+  `Kintsugi.Application/Printers/PrinterDtos.cs`, `GET /api/printers`) and `ReportPrinterResultsCommand`
+  (`results[]` of `printerId`, `state` `Installed|Failed`, `detail`; `POST /api/printer-results`) against
+  `clients/windows-agent/src/printers.rs`. `duplex` (`OneSided|TwoSidedLongEdge|TwoSidedShortEdge`) and `securePrint`
+  (`None|Canon|Fujifilm`) cross as names. `Printer.CanonicalTextFor` against the agent's rebuild, pinned by
+  `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`; the name, address and driver-name patterns
+  on `Printer` are checked again by the agent before they reach PowerShell. The admin UI mirrors `PrintersScreenDto`,
+  `PrinterDto`, `PrinterDriverPackageDto`, `PrinterHostDto`, `HostPrinterDto` and `PrinterImportDto` in
+  `web/lib/data/models/`.
