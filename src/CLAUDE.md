@@ -1354,8 +1354,11 @@ upgrade that removed the old version and then failed leaves the app absent too, 
 an `ARP\...` id winget could not match), or its own package manager reports `UpdateAvailable == false` (a winget
 package that shares its name with another, like Node.js 24 against Node.js Current: see
 `.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
-quietly instead of refusing it and reporting a failure each cycle. Action and operating-system failures are never
-closed by an absence. The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
+quietly instead of refusing it and reporting a failure each cycle. Install and operating-system failures are never
+closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name detects
+anything on the host (`SoftwareTitle.IsInstalledOn`, the Software screen's own rule), the work list never serves the
+removal again, so no success report can come, and it closes as `NoLongerApplicable` (without that, an Office 2010
+removed by hand stayed on Failed Updates for good). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.

@@ -53,7 +53,8 @@ public enum PatchFailureResolution
     /// The host's inventory says Kintsugi will never run this patch again: the application is no
     /// longer installed, or it is still there but the agent no longer reports an identifier the
     /// script could be given (a per-user MSI the service cannot reach, an <c>ARP\</c> id winget could
-    /// not match to a package). See <c>PatchFailureReconciler</c>.
+    /// not match to a package), or a Prohibited title's removal failed and the software has since gone
+    /// anyway. See <c>PatchFailureReconciler</c>.
     /// </summary>
     /// <remarks>
     /// Not <see cref="FalsePositiveAutoResolved"/>: nothing proves the failure was a false alarm, only
