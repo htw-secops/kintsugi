@@ -504,7 +504,10 @@ decision (1 Dec 2026).
   say "no Windows ISO for en-US", which sent an administrator to add an ISO Kintsugi already had.
   The report of the next broken-servicing failure, which goes out before `tick` looks for an ISO, leads with the same
   reason (`record_failure`, 0.80.2): "...is scheduled" there was filed as "Kintsugi is reinstalling Windows over itself".
-  A repair install that takes, or an update that installs, clears it.
+  A repair install that takes, or an update that installs, clears it. When the logs gave nothing at the restart (setup
+  may not have copied them yet), only the bare "Windows rolled it back" is saved, and the logs are read again while only
+  tried media are left (`reason_to_give`). `setup-logs` is emptied before each setup run, so an earlier run's logs are
+  never read as this one's.
 - **The first real run rolled back because of CrowdStrike Falcon** (an HP ProBook 440 G9, en-US 25H2 to the 26300
   ISO, 3 to 4 Dec 2026). Setup staged under `/noreboot` and the restart went ahead with the ISO already deleted, but
   setup could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003), the new Windows did not

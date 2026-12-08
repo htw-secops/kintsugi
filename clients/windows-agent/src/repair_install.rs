@@ -215,6 +215,19 @@ fn nothing_to_try(media: &[Medium], language: &str, build: u32, because: impl Fn
     ))
 }
 
+/// What `tick` saves as the reason when setup's logs give none: setup may not have copied them yet in the first minutes
+/// after the restart that rolled it back, so `reason_to_give` reads them again rather than keep this.
+const ROLLED_BACK: &str = "Windows rolled it back";
+
+/// The reason to give while only tried media are left: the saved one, unless it is the bare `ROLLED_BACK` or there is
+/// none (a state saved before `tried_because` existed). Then setup's logs are read again (`read_logs`).
+fn reason_to_give(saved: Option<String>, read_logs: impl FnOnce() -> Option<String>) -> Option<String> {
+    match saved {
+        Some(reason) if reason != ROLLED_BACK => Some(reason),
+        saved => read_logs().or(saved),
+    }
+}
+
 /// How much of the end of a setup log is read. Setup's own log ran to 190 MB on the first PC to roll back, and what went
 /// wrong is at its end: there the failed copy was 80 seconds before the last line. A failure further back is not named.
 const LOG_TAIL_BYTES: u64 = 32 << 20;
@@ -358,7 +371,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
                 state.broken_in_boots.clear();
                 state.tried_because = None;
             } else {
-                let because = rollback_reason(&config::repair_media_dir().join("setup-logs")).unwrap_or_else(|| "Windows rolled it back".into());
+                let because = rollback_reason(&config::repair_media_dir().join("setup-logs")).unwrap_or_else(|| ROLLED_BACK.into());
                 crate::logging::warn(&format!("the in-place repair install did not take: {because}"));
                 state.note = Some(format!("an in-place repair install was tried and did not take ({because}); it is not tried again with the same ISO"));
                 state.tried.push(sha256);
@@ -461,9 +474,15 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome>
     }
     let offer: Offer = response.json().context("could not read Kintsugi's repair media")?;
     let Some(medium) = choose(&offer.media, &language, build, &tried).cloned() else {
-        // A state saved before `tried_because` existed has only setup's logs, which stay until the next setup runs.
         return Ok(nothing_to_try(&offer.media, &language, build, || {
-            tried_because.or_else(|| rollback_reason(&config::repair_media_dir().join("setup-logs")))
+            let because = reason_to_give(tried_because.clone(), || rollback_reason(&config::repair_media_dir().join("setup-logs")));
+            if because != tried_because {
+                // Saved, so the next broken-servicing report (`record_failure`) gives it too.
+                let mut state = State::load();
+                state.tried_because = because.clone();
+                state.save();
+            }
+            because
         }));
     };
     if !is_media_file_name(&medium.file_name) {
@@ -513,6 +532,8 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome>
     state.save();
 
     let logs = folder.join("setup-logs");
+    // Emptied first, so `rollback_reason` never reads an earlier run's logs as this one's.
+    let _ = fs::remove_dir_all(&logs);
     let _ = fs::create_dir_all(&logs);
     let output = match crate::os_update::run_powershell_within(&setup_script(&iso, build, &language, &logs)?, SETUP_BUDGET) {
         Ok(output) => output,
@@ -859,6 +880,19 @@ mod tests {
 2026-12-03 14:39:19, Info SP pSPCopyFile: Failed to open destination file \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\example.dll. Error: 0x80070003
 2026-12-03 14:39:19, Info SP pSPCopyFile: Failed to open destination file \\?\C:\x.sys\drivers\example. Error: 0x80070003";
         assert_eq!(uncopied_drivers(panther), vec![r"CrowdStrike\CSBoot.sys".to_string()]);
+    }
+
+    #[test]
+    fn a_rollback_saved_without_a_reason_reads_setups_logs_again() {
+        let found = "Windows rolled it back after the restart, setup result 0xC1900101-0x20017";
+        // A reason the logs gave, or setup's own words for a refusal, is kept and the logs are not read.
+        assert_eq!(reason_to_give(Some(found.into()), || panic!("read")).as_deref(), Some(found));
+        // The bare text `tick` saves when the logs were not there yet, or none at all: read them again.
+        assert_eq!(reason_to_give(Some(ROLLED_BACK.into()), || Some(found.into())).as_deref(), Some(found));
+        assert_eq!(reason_to_give(None, || Some(found.into())).as_deref(), Some(found));
+        // Still nothing in them: keep what was saved.
+        assert_eq!(reason_to_give(Some(ROLLED_BACK.into()), || None).as_deref(), Some(ROLLED_BACK));
+        assert_eq!(reason_to_give(None, || None), None);
     }
 
     #[test]
