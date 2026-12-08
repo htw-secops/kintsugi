@@ -290,6 +290,12 @@ fn restrict_identity_permissions(dir: &Path) {
     restrict_directory(dir, None, "SYSTEM and Administrators");
 }
 
+/// Locks a folder of the service's own to SYSTEM and Administrators, as the identity directory is: where it keeps
+/// what it installs from (`printers`' driver packages), which a standard user must not be able to swap.
+pub fn restrict_to_system_and_administrators(dir: &Path) {
+    restrict_directory(dir, None, "SYSTEM and Administrators");
+}
+
 /// Locks the state directory (`config::config_dir`) the same way, except that `Users` keep read.
 ///
 /// Left alone it inherits `%ProgramData%`'s ACL, whose `BUILTIN\Users:(CI)(WD,AD)` entry lets any

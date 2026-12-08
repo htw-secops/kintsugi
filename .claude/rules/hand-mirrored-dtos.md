@@ -240,7 +240,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `clients/windows-agent/src/printers.rs`. `duplex` (`OneSided|TwoSidedLongEdge|TwoSidedShortEdge`) and `securePrint`
   (`None|Canon|Fujifilm`) cross as names. `Printer.CanonicalTextFor` against the agent's rebuild, pinned by
   `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`; the name, address and driver-name patterns
-  on `Printer` are checked again by the agent before they reach PowerShell. The admin UI mirrors `PrintersScreenDto`,
+  on `Printer` are checked again by the agent before they reach PowerShell (`is_name`, `is_address`, `is_driver_name`,
+  by hand), and `Printer.PaperSizes` and both enums' names are repeated there as closed lists (`PAPER_SIZES`,
+  `DUPLEX_MODES`, `SECURE_PRINT`), so a new size or member needs the agent first or that printer is refused. The agent
+  acts on at most `MaxResults` (200) printers and cuts each detail to 2000 characters, under `MaxDetailLength`. The
+  driver package's 200 MB cap (`PrinterDriverPackage.MaxBytes`) is `printers::MAX_PACKAGE_BYTES`. The admin UI mirrors `PrintersScreenDto`,
   `PrinterDto`, `PrinterDriverPackageDto`, `PrinterHostDto`, `HostPrinterDto` and `PrinterImportDto` in
   `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
   `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`).
