@@ -321,6 +321,43 @@ sequenceDiagram
 
 ---
 
+### Printers: placed and kept on Windows PCs
+
+The Printers screen adds a fetch of its own to the Windows agent's hourly check-in, after baselines and before the
+software-title pass, so in one check-in a PC's printers are in place before any uninstall row runs.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Admin as Administrator
+    participant Api as API
+    participant Root as Agent - root (Windows)
+    participant Tray as Agent - per-user (tray)
+
+    Admin->>Api: POST /api/admin/printer-drivers (zip), stored as printer-drivers/<sha256>.zip
+    Admin->>Api: POST /api/admin/printers {name, address, driver, settings, replaces, networks, hostNames}
+    Api->>Api: sign the canonical printer text (networks and PCs are not signed)
+    Note over Root: hourly timer check-in only, never Windows Server
+    Root->>Api: GET /api/printers?serialNumber=...
+    Api->>Api: PrinterAssignment.ServedTo: office network (when switched on),<br/>the printer's PC list, or installed here before
+    Api-->>Root: {printers[...signature], defaultPrinter}
+    Root->>Root: verify each signature and re-check each field's pattern
+    Root->>Api: GET /api/agent-packages/printer-drivers/<sha256> (fleet certificate)
+    Root->>Root: printers.ps1: install or adopt, re-point, switch driver,<br/>remove only queues it manages or a signed printer replaces
+    Root->>Api: POST /api/printer-results {printerId, Installed | Failed, detail}
+    Api->>Api: keep results only for printers served now; drop rows for the rest
+    Note over Tray: at each sign-in
+    Tray->>Tray: SetDefaultPrinterW(the default the service wrote to the state directory)
+```
+
+- **The report feeds the screen and the PIC gate.** `HostPrinterState` is what the Printers screen counts and what a
+  Prohibited title with "Wait until the PC's printers are in place" reads before it serves its uninstall row.
+- Why the printer is signed and who gets it is not, why "installed here before" keeps a visited office's printer on
+  a laptop, and why a report is trusted only for printers served now: `src/CLAUDE.md`, "Printers". The agent's side
+  (the script, what it may remove, the default printer): `clients/windows-agent/CLAUDE.md`.
+
+---
+
 ## 4. Client updates: getting a new agent build onto the fleet
 
 Two halves that meet at `agent_packages`. CI publishes to GitHub Releases and never touches the
