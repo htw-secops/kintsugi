@@ -986,6 +986,8 @@ public class UpgradeScriptTests
         function Get-MsiProductCode { param([string] $Path) $script:msiProductCode }
         $script:msiexec = @()
         function Invoke-Msiexec { param([string[]] $Arguments) $script:msiexec += ($Arguments -join ' '); 0 }
+        $script:registeredName = $script:downloadedName
+        function Get-RegisteredMsiPackageName { param([string] $ProductCode) $script:registeredName }
         """;
 
     /// <summary>
@@ -1040,6 +1042,36 @@ public class UpgradeScriptTests
             Assert.Contains("upgrades=0", output);
             Assert.Contains("msiexec= ", output);
         }
+    }
+
+    /// <summary>
+    /// The MSI is re-cached under the file name Windows Installer registered for the product, or /fv fails with 1603.
+    /// Three PCs' LibreOffice 7.6.7.2 came from a provisioning package as LibreOffice_7.6.7_Win_x86-64.msi, while the
+    /// archive's copy is LibreOffice_7.6.7.2_Win_x86-64.msi; on a test PC the first failed exactly so and the renamed
+    /// copy re-cached. The upgrade is then retried, and the download folder is still deleted.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ReCachesUnderTheRegisteredPackageName()
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            $script:registeredName = 'LibreOffice_7.6.7_Win_x86-64.msi'
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|')"
+            "leftover=$(Test-Path -LiteralPath $script:downloadDir)"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        var output = result.Value.Output;
+        Assert.Contains("code=0 upgrades=1 msiexec=/fv ", output);
+        Assert.Contains("renamed LibreOffice_7.6.7.2_Win_x86-64.msi to LibreOffice_7.6.7_Win_x86-64.msi", output);
+        Assert.Contains(@"registered-name", output);
+        Assert.Contains(@"LibreOffice_7.6.7_Win_x86-64.msi"" /qn /norestart ", output);
+        Assert.Contains("leftover=False", output);
     }
 
     /// <summary>

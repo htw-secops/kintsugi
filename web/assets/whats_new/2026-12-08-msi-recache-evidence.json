@@ -1,8 +1,12 @@
 {
   "changes": [
     {
+      "kind": "fixed",
+      "text": "Updates that failed every cycle with \"the old MSI was not re-cached: msiexec /fv exited with 1603\" (LibreOffice 7.6.7.2 on PCs set up with a provisioning package) now go through: Kintsugi puts the old installer back under the file name Windows registered for it."
+    },
+    {
       "kind": "improved",
-      "text": "When a Windows update fails because the installed version's MSI is missing from Windows' cache, and Kintsugi's attempt to put it back is refused, Failed Updates now shows Windows Installer's own reason (for example the error number and the step that failed) instead of only \"msiexec /fv exited with 1603\"."
+      "text": "When putting an old installer back fails for any other reason, Failed Updates now shows Windows Installer's own error lines instead of only the exit code."
     }
   ]
 }

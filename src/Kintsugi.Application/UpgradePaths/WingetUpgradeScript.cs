@@ -200,7 +200,8 @@ public static class WingetUpgradeScript
         // the manifest winget-pkgs held before the removal (RetiredWingetInstallerLookup), checked here
         // against that manifest's SHA-256. Either way it is re-cached only when its signature is
         // valid and its ProductCode is the installed product's uninstall key, so a different product (or
-        // a different build under the same version) is never pushed into the cache. Store ids are left
+        // a different build under the same version) is never pushed into the cache, and under the file name
+        // Windows Installer registered for it, without which /fv fails with 1603. Store ids are left
         // alone: they are not MSIs and not in the winget source. Every step is said on stdout, every
         // skip on stderr, so a failure that was not repaired says why.
         const string missingMsiCache = """
@@ -243,6 +244,20 @@ public static class WingetUpgradeScript
                     if ($view) { [void] $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) }
                     foreach ($com in @($record, $view, $database, $installer)) { if ($com) { [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($com) } }
                 }
+            }
+
+            # The file name Windows Installer registered for a product's MSI (its source list's PackageName), or $null when none
+            # is registered or it is not a plain .msi file name. /fv from a file under any other name fails: Windows Installer
+            # looks for the registered name beside the file it was given, notes 2203 and 1316 in its log, and exits 1603.
+            function Get-RegisteredMsiPackageName {
+                param([string] $ProductCode)
+                $packed = ConvertTo-PackedProductCode $ProductCode
+                if (-not $packed) { return $null }
+                $key = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Classes\Installer\Products\$packed\SourceList" -ErrorAction SilentlyContinue
+                $property = if ($key) { $key.PSObject.Properties['PackageName'] } else { $null }
+                $name = if ($property) { ([string] $property.Value).Trim() } else { '' }
+                if ($name -notmatch '^[^\\/:*?"<>|]+\.msi$') { return $null }
+                return $name
             }
 
             # Runs msiexec and waits for it. The caller quotes any path in $Arguments.
@@ -367,6 +382,17 @@ public static class WingetUpgradeScript
                             [Console]::Error.WriteLine("the old MSI was not re-cached: $($msi.Name) is product '$productCode', not the installed $($installed.ProductCode)")
                             continue
                         }
+                        # Under the name Windows Installer registered, or /fv fails with 1603. Three PCs' LibreOffice 7.6.7.2,
+                        # installed by a provisioning package as LibreOffice_7.6.7_Win_x86-64.msi, failed here on every cycle from
+                        # Nov 2026 because the archive's copy is LibreOffice_7.6.7.2_Win_x86-64.msi; renamed, it re-cached (test PC).
+                        $packageName = Get-RegisteredMsiPackageName -ProductCode $installed.ProductCode
+                        if ($packageName -and $packageName -ine $msi.Name) {
+                            $named = Join-Path $work 'registered-name'
+                            New-Item -ItemType Directory -Path $named -Force | Out-Null
+                            Move-Item -LiteralPath $msi.FullName -Destination (Join-Path $named $packageName)
+                            [Console]::Out.WriteLine("renamed $($msi.Name) to $packageName, the name Windows Installer registered for it")
+                            $msi = Get-Item -LiteralPath (Join-Path $named $packageName)
+                        }
                         [Console]::Out.WriteLine("re-caching $($msi.Name) ($productCode) with msiexec /fv")
                         $recacheLog = Join-Path $work 'recache.log'
                         $exitCode = Invoke-Msiexec -Arguments @('/fv', ('"' + $msi.FullName + '"'), '/qn', '/norestart', '/l*v', ('"' + $recacheLog + '"'))
@@ -374,8 +400,7 @@ public static class WingetUpgradeScript
                             [Console]::Out.WriteLine("re-cached $AppName $($installed.DisplayVersion) (msiexec exited with $exitCode)")
                             return $true
                         }
-                        # Windows Installer's own reason first. Three PCs' LibreOffice 7.6.7.2 reported a bare 1603 here on every
-                        # cycle from Nov 2026, while the same /fv of the same MSI re-cached cleanly as SYSTEM on a test PC.
+                        # Windows Installer's own reason first, so a refusal for any other cause says what it was.
                         foreach ($line in @(Select-InstallerLogErrors -Path $recacheLog)) { [Console]::Error.WriteLine($line) }
                         [Console]::Error.WriteLine("the old MSI was not re-cached: msiexec /fv exited with $exitCode")
                         return $false
