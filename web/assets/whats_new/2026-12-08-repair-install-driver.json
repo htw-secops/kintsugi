@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Failed Updates: when Windows could not repair itself, the suggested fix now says what to do if the output names a driver Windows setup could not copy, such as CrowdStrike Falcon's CSBoot.sys. With Windows agent 0.81.1, the first report after a repair install that did not take also shows it as \"Windows could not repair itself\" instead of \"Kintsugi is reinstalling Windows over itself\"."
+    }
+  ]
+}

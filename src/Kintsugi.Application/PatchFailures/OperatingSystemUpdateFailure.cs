@@ -151,8 +151,13 @@ public static class OperatingSystemUpdateFailure
         new(Windows, ["in-place repair install failed and is not tried again", "in-place repair install was tried and did not take"],
             new Cause("Windows could not repair itself",
                 "Windows' update store is damaged. Kintsugi ran DISM and then reinstalled Windows over itself from Microsoft's ISO, "
-                + "and neither fixed it.",
-                "Reset or reimage the PC: Kintsugi has nothing left to try. A newer Windows ISO on the Clients screen gets it one more repair install.")),
+                + "and neither fixed it: setup failed, or Windows rolled the reinstall back at the restart. For a rollback the output "
+                + "below gives setup's result and any driver setup could not copy into the new Windows.",
+                // CSBoot.sys: the first rollback in the fleet (4 Dec 2026), named by repair_install.rs's rollback_reason.
+                "If the output names a driver, the software it belongs to stopped the reinstall (CrowdStrike\\CSBoot.sys is "
+                + "CrowdStrike Falcon's): ask its vendor how to upgrade Windows in place with it installed, then add a newer Windows "
+                + "ISO on the Clients screen, which gets the PC one more repair install. Otherwise reset or reimage the PC: Kintsugi "
+                + "has nothing left to try.")),
         // Between those two ends the repair install is under way, and the failure text leads with its stage:
         // repair_install.rs's notes while it is wanted, and os_update.rs's refusal to install while setup runs or waits for
         // its restart. Before the NEEDS_REPAIR and damaged-store rows, whose codes the same text holds, so the longer grace
