@@ -502,6 +502,9 @@ decision (1 Dec 2026).
   While every ISO on offer for the PC has been tried, each report says so with that reason (`nothing_to_try`, marker
   "in-place repair install was tried and did not take", the server's "Windows could not repair itself"). It used to
   say "no Windows ISO for en-US", which sent an administrator to add an ISO Kintsugi already had.
+  The report of the next broken-servicing failure, which goes out before `tick` looks for an ISO, leads with the same
+  reason (`record_failure`, 0.80.2): "...is scheduled" there was filed as "Kintsugi is reinstalling Windows over itself".
+  A repair install that takes, or an update that installs, clears it.
 - **The first real run rolled back because of CrowdStrike Falcon** (an HP ProBook 440 G9, en-US 25H2 to the 26300
   ISO, 3 to 4 Dec 2026). Setup staged under `/noreboot` and the restart went ahead with the ISO already deleted, but
   setup could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003), the new Windows did not

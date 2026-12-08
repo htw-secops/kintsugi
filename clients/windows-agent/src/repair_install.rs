@@ -165,9 +165,15 @@ impl State {
         self.broken_in_boots = self.broken_in_boots.split_off(keep_from);
         if self.stage == Stage::Idle && self.broken_in_boots.len() >= 2 {
             self.stage = Stage::Wanted;
-            self.note = Some(
-                "Windows Update failed on broken servicing before and after a restart, so an in-place repair install is scheduled".into(),
-            );
+            self.note = Some(match &self.tried_because {
+                // After one did not take, that is the news, and this failure's report goes out before `tick` looks for
+                // an untried ISO. "...is scheduled" here filed it as "Kintsugi is reinstalling Windows over itself".
+                Some(because) => format!(
+                    "an in-place repair install was tried and did not take ({because}); Windows Update still fails on broken \
+                     servicing, so another is wanted with an ISO this PC has not tried"
+                ),
+                None => "Windows Update failed on broken servicing before and after a restart, so an in-place repair install is scheduled".into(),
+            });
         }
         true
     }
@@ -302,9 +308,10 @@ pub fn request() -> std::result::Result<(), &'static str> {
 /// Called by `os_update::install` after a successful install: the servicing is evidently not broken.
 pub fn note_success() {
     let mut state = State::load();
-    if state.stage == Stage::Idle && (!state.broken_in_boots.is_empty() || state.note.is_some()) {
+    if state.stage == Stage::Idle && (!state.broken_in_boots.is_empty() || state.note.is_some() || state.tried_because.is_some()) {
         state.broken_in_boots.clear();
         state.note = None;
+        state.tried_because = None;
         state.save();
     }
 }
@@ -349,6 +356,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
                 crate::logging::info("the in-place repair install finished: Windows was reinstalled over itself");
                 state.note = Some("an in-place repair install reinstalled Windows over itself; updates are being tried again".into());
                 state.broken_in_boots.clear();
+                state.tried_because = None;
             } else {
                 let because = rollback_reason(&config::repair_media_dir().join("setup-logs")).unwrap_or_else(|| "Windows rolled it back".into());
                 crate::logging::warn(&format!("the in-place repair install did not take: {because}"));
@@ -775,6 +783,19 @@ mod tests {
             state.record_failure(&failure, boot);
         }
         assert_eq!(state.broken_in_boots, vec![3_000_000, 4_000_000, 5_000_000]);
+    }
+
+    #[test]
+    fn after_a_repair_install_that_did_not_take_the_next_report_leads_with_why() {
+        let failure = line("0x800F081F");
+        let because = "Windows rolled it back after the restart, setup result 0xC1900101-0x20017";
+        let mut state = State { broken_in_boots: vec![1_000_000], tried_because: Some(because.into()), ..State::default() };
+
+        assert!(state.record_failure(&failure, 2_000_000));
+        assert_eq!(state.stage, Stage::Wanted);
+        let note = state.note.clone().unwrap();
+        assert!(note.starts_with(&format!("an in-place repair install was tried and did not take ({because}); ")), "{note}");
+        assert!(!note.contains("is scheduled"), "OperatingSystemUpdateFailure.cs reads that as Kintsugi's to fix: {note}");
     }
 
     #[test]
