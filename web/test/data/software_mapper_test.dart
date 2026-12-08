@@ -58,6 +58,29 @@ void main() {
     expect(title.operatingSystem, 'Linux');
   });
 
+  test('waitForPrinters is read when sent, and false from a server that predates it', () {
+    final waits = softwareTitleFromJson(
+        {'id': 'x', 'name': 'x', 'platform': 'Windows', 'mode': 'Prohibited', 'scriptState': 'Ready', 'waitForPrinters': true});
+    final older = softwareTitleFromJson({'id': 'x', 'name': 'x', 'platform': 'Windows', 'mode': 'Prohibited', 'scriptState': 'Ready'});
+
+    expect(waits.waitForPrinters, isTrue);
+    expect(older.waitForPrinters, isFalse);
+  });
+
+  test('a draft always sends waitForPrinters', () {
+    const draft = SoftwareTitleDraft(name: 'x', platform: 'Windows', mode: SoftwareMode.prohibited, waitForPrinters: true);
+    expect(draft.toJson()['waitForPrinters'], isTrue);
+    expect(const SoftwareTitleDraft(name: 'x', platform: 'Windows', mode: SoftwareMode.required).toJson()['waitForPrinters'], isFalse);
+  });
+
+  test('waiting for printers is offered only on a Prohibited Windows title', () {
+    expect(canWaitForPrinters(SoftwareMode.prohibited, 'Windows'), isTrue);
+    expect(canWaitForPrinters(SoftwareMode.required, 'Windows'), isFalse);
+    expect(canWaitForPrinters(SoftwareMode.selfService, 'Windows'), isFalse);
+    expect(canWaitForPrinters(SoftwareMode.prohibited, 'macOS'), isFalse);
+    expect(canWaitForPrinters(null, 'Windows'), isFalse);
+  });
+
   test('every mode and script state round-trips through its wire name', () {
     for (final mode in SoftwareMode.values) {
       expect(softwareModeFromJson(mode.wireName), mode);

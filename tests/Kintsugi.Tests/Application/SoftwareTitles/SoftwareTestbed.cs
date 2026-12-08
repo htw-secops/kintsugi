@@ -36,6 +36,29 @@ internal sealed class SoftwareTestbed
     public ScriptSecretRepository Secrets => new(Context);
     public PatchFailureRepository Failures => new(Context);
     public ForcedPatchRunRepository ForcedRuns => new(Context);
+    public PrinterRepository Printers => new(Context);
+
+    /// <summary>A signed printer on the testbed host's list, so <c>PrinterAssignment.ServedTo</c> serves it. Made-up name
+    /// and a documentation address: the repository is public.</summary>
+    public Printer Printer(string name = "EXAMPLE-COPIER")
+    {
+        var package = Context.PrinterDriverPackages.Local.FirstOrDefault()
+            ?? Context.PrinterDriverPackages.Add(PrinterDriverPackage.Create("example-pcl6.zip", new string('a', 64), 1024, "admin")).Entity;
+        var printer = Kintsugi.Domain.Entities.Printer.Create(
+            name, "192.0.2.10", package, "Example PCL6 Driver", false, PrinterDuplex.OneSided, "A4", PrinterSecurePrint.None, [],
+            "Example office", [], networksActive: false, [Host.Id], "admin");
+        printer.SetSignature("printer-sig");
+        Context.Printers.Add(printer);
+        Context.SaveChanges();
+        return printer;
+    }
+
+    /// <summary>What the testbed host's agent last reported for <paramref name="printer"/>.</summary>
+    public void PrinterReport(Printer printer, PrinterInstallState state)
+    {
+        Context.HostPrinterStates.Add(HostPrinterState.Record(Host.Id, printer.Id, state, null, DateTimeOffset.UtcNow));
+        Context.SaveChanges();
+    }
 
     /// <summary>A forced run for <paramref name="name"/> on the testbed's host, as the host page's Install
     /// software leaves one: collected by the agent or not, and live or already expired.</summary>

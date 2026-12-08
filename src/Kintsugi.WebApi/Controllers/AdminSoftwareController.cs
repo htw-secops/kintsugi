@@ -56,7 +56,8 @@ public class AdminSoftwareController : ControllerBase
         Ok(await _sender.Send(
             new CreateSoftwareTitleCommand(
                 request.Name ?? string.Empty, request.PackageManager, request.Platform, request.PackageId, request.DetectAs,
-                request.Mode, request.SecretNames ?? Array.Empty<string>(), AdminIdentity.SignerOf(User)),
+                request.Mode, request.SecretNames ?? Array.Empty<string>(), AdminIdentity.SignerOf(User),
+                request.WaitForPrinters ?? false),
             cancellationToken));
 
     [HttpPut("{id:guid}")]
@@ -65,7 +66,8 @@ public class AdminSoftwareController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<SoftwareScreenDto>> Update(Guid id, UpdateSoftwareTitleRequest request, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(
-            new UpdateSoftwareTitleCommand(id, request.Mode, request.DetectAs, request.SecretNames ?? Array.Empty<string>()),
+            new UpdateSoftwareTitleCommand(
+                id, request.Mode, request.DetectAs, request.SecretNames ?? Array.Empty<string>(), request.WaitForPrinters ?? false),
             cancellationToken));
 
     [HttpPut("{id:guid}/assignment")]
@@ -134,10 +136,11 @@ public record CreateSoftwareTitleRequest(
     string? PackageId,
     string? DetectAs,
     SoftwareMode Mode,
-    IReadOnlyList<string>? SecretNames);
+    IReadOnlyList<string>? SecretNames,
+    bool? WaitForPrinters = null);
 
 /// <summary>The body of <c>PUT /api/admin/software/{id}</c>. Name, package id and source cannot change.</summary>
-public record UpdateSoftwareTitleRequest(SoftwareMode Mode, string? DetectAs, IReadOnlyList<string>? SecretNames);
+public record UpdateSoftwareTitleRequest(SoftwareMode Mode, string? DetectAs, IReadOnlyList<string>? SecretNames, bool? WaitForPrinters = null);
 
 /// <summary>The body of <c>PUT /api/admin/software/{id}/assignment</c>.</summary>
 public record AssignSoftwareTitleRequest(bool AllHosts, IReadOnlyList<string>? HostNames);

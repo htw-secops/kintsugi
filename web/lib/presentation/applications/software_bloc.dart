@@ -45,15 +45,22 @@ final class SoftwareTitleAdded extends SoftwareEvent {
 }
 
 final class SoftwareTitleSaved extends SoftwareEvent {
-  const SoftwareTitleSaved(this.id, {required this.mode, this.detectAs, required this.secretNames});
+  const SoftwareTitleSaved(
+    this.id, {
+    required this.mode,
+    this.detectAs,
+    required this.secretNames,
+    this.waitForPrinters = false,
+  });
 
   final String id;
   final SoftwareMode mode;
   final String? detectAs;
   final List<String> secretNames;
+  final bool waitForPrinters;
 
   @override
-  List<Object?> get props => [id, mode, detectAs, secretNames];
+  List<Object?> get props => [id, mode, detectAs, secretNames, waitForPrinters];
 }
 
 final class SoftwareAssignmentSaved extends SoftwareEvent {
@@ -206,7 +213,13 @@ class SoftwareBloc extends Bloc<SoftwareEvent, SoftwareState> {
     on<SoftwareTitleSaved>(
       (event, emit) => _write(
         emit,
-        () => _updateTitle(event.id, mode: event.mode, detectAs: event.detectAs, secretNames: event.secretNames),
+        () => _updateTitle(
+          event.id,
+          mode: event.mode,
+          detectAs: event.detectAs,
+          secretNames: event.secretNames,
+          waitForPrinters: event.waitForPrinters,
+        ),
         'Saved ${_nameOf(event.id)}.',
       ),
     );

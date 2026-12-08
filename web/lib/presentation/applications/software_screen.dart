@@ -563,6 +563,7 @@ class _SettingsFormState extends State<_SettingsForm> {
   late SoftwareMode? _mode = widget.title.mode;
   late final _detectAs = TextEditingController(text: widget.title.detectAs ?? '');
   late Set<String> _secretNames = {...widget.title.secretNames};
+  late bool _waitForPrinters = widget.title.waitForPrinters;
 
   @override
   void didUpdateWidget(_SettingsForm oldWidget) {
@@ -572,6 +573,7 @@ class _SettingsFormState extends State<_SettingsForm> {
       _mode = widget.title.mode;
       if (_detectAs.text != (widget.title.detectAs ?? '')) _detectAs.text = widget.title.detectAs ?? '';
       _secretNames = {...widget.title.secretNames};
+      _waitForPrinters = widget.title.waitForPrinters;
     }
   }
 
@@ -617,6 +619,13 @@ class _SettingsFormState extends State<_SettingsForm> {
             ],
             child: KintsugiTextField(controller: _detectAs, enabled: !widget.busy),
           ),
+          if (canWaitForPrinters(_mode, widget.title.operatingSystem)) ...[
+            const SizedBox(height: 12),
+            _WaitForPrintersBox(
+              value: _waitForPrinters,
+              onChanged: widget.busy ? null : (value) => setState(() => _waitForPrinters = value),
+            ),
+          ],
           const SizedBox(height: 12),
           LabelledField(
             label: 'Secrets',
@@ -643,6 +652,10 @@ class _SettingsFormState extends State<_SettingsForm> {
                           mode: _mode!,
                           detectAs: detectAs.isEmpty ? null : detectAs,
                           secretNames: _secretNames.toList()..sort(),
+                          // Sent only where the server allows it, so changing the mode away from
+                          // Prohibited clears it rather than being refused.
+                          waitForPrinters:
+                              _waitForPrinters && canWaitForPrinters(_mode, widget.title.operatingSystem),
                         ));
                   },
           ),
@@ -650,6 +663,37 @@ class _SettingsFormState extends State<_SettingsForm> {
       ),
     );
   }
+}
+
+/// "Wait until the PC's printers are in place", with the one line saying what it does. Offered only
+/// on a Prohibited Windows title (`canWaitForPrinters`); see "Software titles" in `src/CLAUDE.md`.
+class _WaitForPrintersBox extends StatelessWidget {
+  const _WaitForPrintersBox({required this.value, required this.onChanged});
+
+  final bool value;
+
+  /// Null while a save is in flight.
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => LabelledField(
+        label: 'Printers',
+        hints: const [
+          HintText(
+            'Removes it from a PC only once every printer Kintsugi gives that PC is installed. '
+            'A PC with no printers is not held.',
+          ),
+        ],
+        child: IgnorePointer(
+          ignoring: onChanged == null,
+          child: KintsugiCheckbox(
+            key: const ValueKey('wait-for-printers'),
+            label: "Wait until the PC's printers are in place",
+            value: value,
+            onChanged: (next) => onChanged?.call(next),
+          ),
+        ),
+      );
 }
 
 class _SecretPicker extends StatelessWidget {
@@ -892,6 +936,7 @@ class _AddSoftwareDialogState extends State<AddSoftwareDialog> {
   String _platform = softwareOperatingSystems.first;
   SoftwareMode _mode = SoftwareMode.required;
   Set<String> _secretNames = {};
+  bool _waitForPrinters = false;
 
   @override
   void initState() {
@@ -910,6 +955,9 @@ class _AddSoftwareDialogState extends State<AddSoftwareDialog> {
 
   bool get _isCustom => _source == _custom;
 
+  /// The OS the title will be for: the manager's own, or the custom title's platform.
+  String? get _operatingSystem => _isCustom ? _platform : softwarePackageManagers[_source];
+
   bool get _complete => _name.text.trim().isNotEmpty && (_isCustom || _packageId.text.trim().isNotEmpty);
 
   SoftwareTitleDraft _draft() {
@@ -922,6 +970,7 @@ class _AddSoftwareDialogState extends State<AddSoftwareDialog> {
       detectAs: detectAs.isEmpty ? null : detectAs,
       mode: _mode,
       secretNames: _secretNames.toList()..sort(),
+      waitForPrinters: _waitForPrinters && canWaitForPrinters(_mode, _operatingSystem),
     );
   }
 
@@ -1006,6 +1055,13 @@ class _AddSoftwareDialogState extends State<AddSoftwareDialog> {
                     onChanged: (mode) => setState(() => _mode = mode),
                   ),
                 ),
+                if (canWaitForPrinters(_mode, _operatingSystem)) ...[
+                  const SizedBox(height: 12),
+                  _WaitForPrintersBox(
+                    value: _waitForPrinters,
+                    onChanged: (value) => setState(() => _waitForPrinters = value),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 LabelledField(
                   label: 'Secrets',
