@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "On an ARM64 PC (a Surface Pro 9, say) that has the x64 build of an application installed, an update to the ARM64 build that kept failing with Error 1723 (DisplayLink Graphics 10.1) now goes through. Kintsugi removes the old build and installs the new one, but only after the new ARM64 version has downloaded and its signature checks out, so the PC never loses a version it could get back. The updated Windows package-manager script needs signing on Upgrade Scripts before PCs use it."
+    }
+  ]
+}
