@@ -764,6 +764,22 @@ mod tests {
         assert_eq!(store_failure(text).unwrap().hresult, "0x800F0831");
     }
 
+    /// Fleet PCs' failures on Patch Tuesday, 9 Dec 2026, as the service reported them. Each went to a person until these
+    /// codes joined the ladder; the .NET line beside it is only "not processed" and must not be what the ladder repairs.
+    #[test]
+    fn a_patch_tuesday_cumulative_update_failure_goes_up_the_ladder() {
+        for code in ["0x80070306", "0x800F0993", "0x800F0989", "0x800736B3"] {
+            let text = format!(
+                "the Windows Update install exited with exit code: 1: install result code 4, {code}: 2026-12 Security Update (KB5135566) (26300.10248)\r\n\
+                 install result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137299)\r\nfailed 2 of 2 update(s)"
+            );
+            let failure = store_failure(&text).unwrap_or_else(|| panic!("{code} is not on the ladder"));
+            assert_eq!(failure.hresult, code);
+            assert_eq!(failure.kb.as_deref(), Some("KB5135566"));
+            assert!(crate::repair_install::is_servicing_broken(&text), "{code}: the repair install takes it too");
+        }
+    }
+
     #[test]
     fn a_failure_with_no_damaged_store_code_does_not_use_the_ladder() {
         assert_eq!(store_failure("install result code 4, 0x80070070: not enough space (KB5132061)"), None);

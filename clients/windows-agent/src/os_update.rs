@@ -812,7 +812,15 @@ exit 0
 /// case as there, plus 0x800f0922 (CBS_E_INSTALLERS_FAILED, servicing failing part-way), which the
 /// server does not classify yet. Its 0x80070bc9 is left out on purpose: that is ERROR_FAIL_REBOOT_REQUIRED,
 /// which a restart clears and DISM does not, and each DISM run holds the service for up to its budget.
-pub(crate) const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
+///
+/// The last four are the same damage met by a cumulative update, which went to a person until December 2026: 0x800f0993
+/// (Microsoft's "rebase hydration" failure on PCs upgraded in place, beside 0x80073712 in its own advisory) and 0x80070306,
+/// which it prints with it; 0x800f0989 (PSFX_E_MATCHING_BINARY_MISSING), which Microsoft fixes with an in-place upgrade; and
+/// 0x800736b3 (ERROR_SXS_ASSEMBLY_NOT_FOUND). On Patch Tuesday, 9 Dec 2026, 13 PCs failed KB5135566 with one of them. The
+/// ladder's standalone package (checkpoint included) is the fix the server already suggested by hand, and its last rung, the
+/// repair install, is Microsoft's.
+pub(crate) const DAMAGED_STORE_CODES: [&str; 8] =
+    ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3"];
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
