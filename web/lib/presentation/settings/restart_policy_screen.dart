@@ -60,6 +60,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
   final _busyHours = TextEditingController();
   final _finalWarning = TextEditingController();
   final _countdown = TextEditingController();
+  final _maxUptimeDays = TextEditingController();
 
   final Set<String> _snoozes = {};
   final List<_RuleDraft> _rules = [];
@@ -68,7 +69,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
 
   @override
   void dispose() {
-    for (final controller in [_deadlineHours, _quietHours, _busyHours, _finalWarning, _countdown]) {
+    for (final controller in [_deadlineHours, _quietHours, _busyHours, _finalWarning, _countdown, _maxUptimeDays]) {
       controller.dispose();
     }
     for (final rule in _rules) {
@@ -87,6 +88,7 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
     _busyHours.text = settings.busyExtensionHours.toString();
     _finalWarning.text = settings.finalWarningMinutes.toString();
     _countdown.text = settings.countdownMinutes.toString();
+    _maxUptimeDays.text = settings.maxUptimeDays.toString();
     for (final rule in _rules) {
       rule.dispose();
     }
@@ -146,6 +148,8 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
           countdownMinutes: int.tryParse(_countdown.text) ?? 5,
           deferDuringCalls: true,
           rollout: _rollout,
+          // Blank is off, never a guess at a number of days.
+          maxUptimeDays: int.tryParse(_maxUptimeDays.text) ?? 0,
           departmentRules: [
             for (final rule in _rules)
               RestartDepartmentRule(
@@ -182,8 +186,8 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
         listener: (context, state) => _hydrate(state.value!),
         builder: (context, state) => PageScaffold(
           title: 'Restart Policy',
-          subtitle: 'When a Windows PC that has installed updates is asked to restart: a reminder first, then a final '
-              'warning and a restart at the deadline. Departments can be treated differently, for example developers '
+          subtitle: 'When a Windows PC that has installed updates, or has gone too long without a restart, is asked to '
+              'restart: a reminder first, then a final warning and a restart at the deadline. Departments can be treated differently, for example developers '
               'and IT, whose long-running work a surprise restart can undo.',
           children: [
             if (state.error != null) AlertBox.error(state.error!),
@@ -217,8 +221,17 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
                 const SubHeadingTight('For everyone'),
                 LabelledField(
                   label: 'Deadline',
-                  hints: const [HintText('Hours after updates are installed until the restart, for example 8, or 72 for three days. The final warning comes just before it, and the reminder repeats every hour until then.')],
+                  hints: const [HintText('Hours from when a restart is needed until the restart, for example 8, or 72 for three days. The final warning comes just before it, and the reminder repeats every hour until then.')],
                   child: _number(_deadlineHours, state, 'DeadlineHours'),
+                ),
+                LabelledField(
+                  label: 'Days without a restart',
+                  hints: const [
+                    HintText('A PC that has not restarted in this many days needs a restart even with no updates waiting, '
+                        'for example 7. The reminders, deadline and restart above follow. 0 is off. Shutting down does '
+                        'not count when Windows Fast Startup is on: only a restart does.'),
+                  ],
+                  child: _number(_maxUptimeDays, state, 'MaxUptimeDays'),
                 ),
                 LabelledField(
                   label: 'Quiet hours',

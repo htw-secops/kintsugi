@@ -45,6 +45,7 @@ public static class RestartPolicyResolver
                 RestartRollout.Enforce => RolloutEnforce,
                 _ => RolloutOff,
             },
-            deadlineHours);
+            deadlineHours,
+            settings.MaxUptimeDays);
     }
 }

@@ -940,6 +940,7 @@ class RestartPolicySettings extends Equatable {
     this.departmentRules = const [],
     this.knownDepartments = const [],
     this.rollout = RestartRollout.off,
+    this.maxUptimeDays = 0,
   });
 
   /// `RestartPolicySettings.AllowedSnoozeOptions` on the server, in the words the agent reads.
@@ -963,6 +964,9 @@ class RestartPolicySettings extends Equatable {
   /// Whether the policy shows anything or restarts anything, for every Windows PC. Off until an administrator chooses.
   final RestartRollout rollout;
 
+  /// A PC up this many days needs a restart as if it had installed updates. 0 is off.
+  final int maxUptimeDays;
+
   @override
   List<Object?> get props => [
         deadlineHours,
@@ -975,5 +979,6 @@ class RestartPolicySettings extends Equatable {
         departmentRules,
         knownDepartments,
         rollout,
+        maxUptimeDays,
       ];
 }

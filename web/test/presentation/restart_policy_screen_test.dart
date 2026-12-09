@@ -39,11 +39,12 @@ void main() {
             department: 'IT', treatment: RestartTreatment.advanceNotice, deadlineHours: 7, advanceNoticeHours: 999),
       ],
       knownDepartments: ['IT', 'Sales'],
+      maxUptimeDays: 7,
     ));
     locator
       ..registerSingleton(GetRestartPolicySettings(repository))
       ..registerSingleton(UpdateRestartPolicySettings(repository));
-    tester.view.physicalSize = const Size(1400, 2400);
+    tester.view.physicalSize = const Size(1400, 3000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: RestartPolicySettingsScreen())));
@@ -56,6 +57,7 @@ void main() {
     await tester.tap(find.text('Save Restart Policy'));
     await tester.pumpAndSettle();
 
+    expect(repository.saved!.maxUptimeDays, 7, reason: 'the saved days without a restart go back as they were');
     final rule = repository.saved!.departmentRules.single;
     expect(rule.treatment, RestartTreatment.exempt);
     expect(rule.deadlineHours, isNull);
