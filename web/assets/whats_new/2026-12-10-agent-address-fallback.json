@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Agents now follow the server address set in AGENT_API_BASE_URL, so the fleet can be moved to another port without visiting each machine. An agent moves only if the new address works from where it is, and keeps the old one to fall back on. This needs the next macOS, Windows and Linux agents."
+    }
+  ]
+}

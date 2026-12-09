@@ -226,7 +226,7 @@ impl ActiveSession {
 /// Holds the control socket open for the life of this process, reconnecting when it drops.
 ///
 /// Never returns. Intended to be given a thread of its own by `run_ui_agent`.
-pub fn run(config: Config, serial_number: String, end_session_requested: Arc<AtomicBool>) {
+pub fn run(serial_number: String, end_session_requested: Arc<AtomicBool>) {
     let active = ActiveSession::default();
     let mut backoff = INITIAL_RECONNECT_BACKOFF;
 
@@ -241,6 +241,9 @@ pub fn run(config: Config, serial_number: String, end_session_requested: Arc<Ato
             continue;
         };
 
+        // The address is re-read too: a check-in that moves this agent to another of the server's addresses
+        // (`api_address`) rewrites config.toml, and the next connection should follow it.
+        let config = Config::load();
         match hold_control_socket(&config, &serial_number, &identity, &active, &end_session_requested) {
             Ok(()) => {
                 logging::info("the remote control socket was closed by the server; reconnecting");
@@ -1148,7 +1151,7 @@ mod tests {
     }
 
     fn config_with(api_base_url: &str) -> Config {
-        Config { api_base_url: api_base_url.to_string(), enrollment_token: None }
+        Config { api_base_url: api_base_url.to_string(), fallback_api_base_url: None, api_base_url_from_env: false, enrollment_token: None }
     }
 
     #[test]

@@ -93,4 +93,13 @@ public record CreateHostCommand(
 public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedCheckInMinute, Kintsugi.Application.RestartPolicy.HostRestartPolicyDto? RestartPolicy = null)
 {
     public bool RemovalRequested => Host.RemovalRequested;
+
+    /// <summary>
+    /// The address this server wants its agents to call (<see cref="Common.Interfaces.IAgentApiOptions"/>, from
+    /// <c>AGENT_API_BASE_URL</c>), or null when that is unset. Set by <c>HostsController.Create</c>, never derived from
+    /// the request. Each agent's <c>api_address::follow</c> tries a check-in there and moves only if it answers, keeping
+    /// the address it came from as a fallback; it ignores a different host or a non-https address, so this can move the
+    /// fleet between the server's own ports (8443 to 443, IP-1110) and nowhere else.
+    /// </summary>
+    public string? AgentApiBaseUrl { get; init; }
 }

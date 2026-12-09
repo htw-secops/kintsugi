@@ -1,3 +1,4 @@
+mod api_address;
 mod branding;
 // UPDATER_ARGS and a few helpers are the Windows half of a file the three agents share byte for byte.
 #[allow(dead_code)]
@@ -146,6 +147,10 @@ struct RegisterHostResponse {
     /// below it. See `self_removal::run`.
     #[serde(default)]
     removal_requested: bool,
+    /// The address the server wants its agents to use (`CreateHostResult.AgentApiBaseUrl`), followed by `api_address::follow`.
+    /// Absent from a server that predates it, or that has no `AGENT_API_BASE_URL`, which leaves the address alone.
+    #[serde(default)]
+    agent_api_base_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -419,8 +424,22 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
         logged_in_user: self_removal::console_username(),
         disk_encryption: Some(disk_encryption.to_string()),
     };
-    let host_response: RegisterHostResponse = post_with_retry(&client, &config.register_host_url(), &host_request)
-        .context("failed to register host")?;
+    // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
+    // if it names another. Everything after this uses whichever answered. See `api_address`.
+    let config_path = config::default_config_path();
+    let send = |base: &str, retry: bool| -> Result<RegisterHostResponse> {
+        post_with_attempts(&client, &config.at(base).register_host_url(), &host_request, if retry { MAX_ATTEMPTS } else { 1 })
+    };
+    let (host_response, failed_over) = api_address::register(config, &config_path, send).context("failed to register host")?;
+    let current = failed_over.unwrap_or_else(|| config.clone());
+    let current = api_address::follow(&current, &config_path, host_response.agent_api_base_url.as_deref(), |base| {
+        send(base, false).map(|_| ())
+    })
+    .unwrap_or(current);
+    if current.api_base_url != config.api_base_url {
+        config::write_server_file(&current.api_base_url);
+    }
+    let config = &current;
 
     if host_response.removal_requested {
         logging::info("the server has marked this host for removal — uninstalling instead of continuing this check-in");
@@ -990,10 +1009,9 @@ fn run_ui_agent() -> Result<()> {
     // Everything else — check-in, policy, patch results — is a request the agent makes when it has
     // something to say. Remote control is the one case where the server needs to reach the host,
     // and an hourly check-in cannot carry "somebody would like to see your screen now".
-    let remote_control_config = config.clone();
     let remote_control_serial = serial_number.clone();
     let remote_control_flag = end_remote_session.clone();
-    std::thread::spawn(move || remote_control::run(remote_control_config, remote_control_serial, remote_control_flag));
+    std::thread::spawn(move || remote_control::run(remote_control_serial, remote_control_flag));
 
     // The policy wait runs here, behind the menu bar icon, rather than ahead of `tray_menu::run`
     // — see `wait_for_policy` for what it cost when it did not. Its reports cannot be lost to an
@@ -1692,10 +1710,21 @@ pub(crate) fn get_with_retry(
 }
 
 fn post_with_retry<T: Serialize, R: serde::de::DeserializeOwned>(client: &reqwest::blocking::Client, url: &str, body: &T) -> Result<R> {
+    post_with_attempts(client, url, body, MAX_ATTEMPTS)
+}
+
+/// `post_with_retry` with its own number of attempts: one, for a check-in sent to a second address (`api_address`),
+/// which should say quickly whether that address works rather than spend the whole backoff finding out.
+fn post_with_attempts<T: Serialize, R: serde::de::DeserializeOwned>(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    body: &T,
+    attempts: u32,
+) -> Result<R> {
     let mut backoff = INITIAL_BACKOFF;
     let mut last_error = None;
 
-    for attempt in 1..=MAX_ATTEMPTS {
+    for attempt in 1..=attempts {
         match client.post(url).json(body).send() {
             Ok(response) if response.status().is_success() => {
                 let status = response.status();
@@ -1719,19 +1748,19 @@ fn post_with_retry<T: Serialize, R: serde::de::DeserializeOwned>(client: &reqwes
                 // where "invalid peer certificate: UnknownIssuer" lives, and without it a server
                 // presenting an untrusted certificate is indistinguishable in this log from a
                 // network outage. That cost real time to diagnose once; don't drop the `#`.
-                logging::warn(&format!("attempt {attempt}/{MAX_ATTEMPTS} to {url} failed: {err:#}"));
+                logging::warn(&format!("attempt {attempt}/{attempts} to {url} failed: {err:#}"));
                 last_error = Some(err);
             }
         }
 
-        if attempt < MAX_ATTEMPTS {
+        if attempt < attempts {
             std::thread::sleep(backoff);
             backoff *= 2;
         }
     }
 
     Err(anyhow::anyhow!(
-        "failed after {MAX_ATTEMPTS} attempts: {}",
+        "failed after {attempts} attempts: {}",
         last_error.map(|e| e.to_string()).unwrap_or_default()
     ))
 }

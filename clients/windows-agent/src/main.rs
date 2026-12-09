@@ -6,6 +6,7 @@
 // whose harness reports through the console.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod api_address;
 mod baseline;
 mod branding;
 mod browser_probe;
