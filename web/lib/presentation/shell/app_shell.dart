@@ -347,6 +347,11 @@ class _Sidebar extends StatelessWidget {
                       selected: location == Routes.settingsAuthentication,
                     ),
                     _SubNavLink(
+                      label: 'CrowdStrike',
+                      path: Routes.settingsFalcon,
+                      selected: location == Routes.settingsFalcon,
+                    ),
+                    _SubNavLink(
                       label: 'Device Investigation',
                       path: Routes.settingsDeviceInvestigation,
                       selected: location == Routes.settingsDeviceInvestigation,

@@ -601,6 +601,23 @@ abstract interface class VantaSettingsRepository {
   Future<VantaSyncStatus> startSync();
 }
 
+/// Settings > CrowdStrike: the Falcon API client for known-exploited findings. The secret is write-only.
+abstract interface class FalconSettingsRepository {
+  Future<FalconSettings> read();
+
+  /// A blank client secret means "keep the stored one"; [clearClientSecret] removes it. A null [apiBaseUrl] keeps the
+  /// stored address and an empty one returns it to the default. A null [browserUpdateApps] keeps the choice.
+  Future<FalconSettings> update({
+    required bool enabled,
+    required String? clientId,
+    required String? clientSecret,
+    required bool clearClientSecret,
+    required String? apiBaseUrl,
+    required int? graceHours,
+    required List<String>? browserUpdateApps,
+  });
+}
+
 /// Settings > Device Investigation: whether Kintsugi investigates an Unstable device by itself, and the
 /// Slack webhook it reports to.
 abstract interface class DeviceInvestigationSettingsRepository {
