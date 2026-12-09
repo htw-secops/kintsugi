@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -353,8 +353,9 @@ const ACTION_TIMEOUT_SECS: u64 = 90 * 60;
 /// How long the per-user half waits for the privileged half to answer an action request: the
 /// script's own bound plus a margin for the fetch, the verification and the inventory upload that
 /// follow it. Longer than the wait for an upgrade on purpose — waiting less than the script may
-/// run means giving up on an answer that is still coming.
-pub const ACTION_WAIT: Duration = Duration::from_secs(ACTION_TIMEOUT_SECS + 10 * 60);
+/// run means giving up on an answer that is still coming. On Windows it also covers
+/// `wait_for_windows_installer`, which may hold the script back before it starts.
+pub const ACTION_WAIT: Duration = Duration::from_secs(ACTION_TIMEOUT_SECS + INSTALLER_WAIT_SECS + 10 * 60);
 
 /// What an action row asks for. Parsed from `UpgradeStatus::action` rather than deserialized into,
 /// for the reason given on that field.
@@ -1295,6 +1296,81 @@ fn truncate_for_log(text: &str) -> String {
 /// guarantee that of a generated one.
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
+/// How long `wait_for_windows_installer` waits for another installation to let go of Windows Installer,
+/// and how often it looks: the server-written winget script's own wait (`WingetUpgradeScript.cs`), done
+/// once here so every script gets it, signed or AI-written, with no script re-signed.
+pub(crate) const INSTALLER_WAIT_SECS: u64 = 10 * 60;
+const INSTALLER_POLL_SECS: u64 = 15;
+
+/// When a wait last ran out with Windows Installer still busy, in seconds since the epoch (0 is never).
+/// For `INSTALLER_GIVE_UP_SECS` after that, scripts run without waiting: an `msiexec` that hangs holds the
+/// lock until it finishes or the PC restarts (the known limit in `clients/CLAUDE.md`), and waiting ten
+/// minutes before every script in every check-in would hold up `self_update` behind it for hours.
+static INSTALLER_WAIT_GAVE_UP: AtomicU64 = AtomicU64::new(0);
+const INSTALLER_GIVE_UP_SECS: u64 = 60 * 60;
+
+/// Whether Windows Installer is in the middle of another installation: its `Global\_MSIExecute` mutex
+/// exists only while one runs. One that exists but cannot be opened is busy too, as in the winget
+/// script's `Test-InstallerBusy`; any other failure to open it is read as free, so a broken check costs
+/// nothing rather than ten minutes before every script.
+fn installer_busy() -> bool {
+    mutex_exists("Global\\_MSIExecute")
+}
+
+fn mutex_exists(name: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; a handle we get is closed straight away.
+    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide.as_ptr()) };
+    if !handle.is_null() {
+        unsafe { CloseHandle(handle) };
+        return true;
+    }
+    let error = unsafe { GetLastError() };
+    error == ERROR_ACCESS_DENIED
+}
+
+/// Looks at `busy` until it says no, calling `sleep` between looks, at most `max_sleeps` times. Returns how
+/// many times it slept and whether the last look still found it busy.
+fn wait_while(busy: impl Fn() -> bool, max_sleeps: u64, mut sleep: impl FnMut()) -> (u64, bool) {
+    let mut sleeps = 0;
+    while busy() {
+        if sleeps == max_sleeps {
+            return (sleeps, true);
+        }
+        sleep();
+        sleeps += 1;
+    }
+    (sleeps, false)
+}
+
+/// Holds a script back while another installation has Windows Installer, so an `msiexec` it runs is not
+/// refused with 1618 ("another installation is in progress") and filed on Failed Updates for a lock that
+/// is gone a few minutes later: a PC coming online at 9am often has an updater of its own running (three
+/// Printer Installer Client removals met one on 10 Dec 2026). Past the wait the script runs anyway, so a
+/// lock that never goes still reaches Failed Updates for a person to look at, not a quiet hold.
+fn wait_for_windows_installer(application_name: &str) {
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    if now().saturating_sub(INSTALLER_WAIT_GAVE_UP.load(Ordering::Relaxed)) < INSTALLER_GIVE_UP_SECS {
+        return;
+    }
+    let poll = Duration::from_secs(INSTALLER_POLL_SECS);
+    let (sleeps, still_busy) = wait_while(installer_busy, INSTALLER_WAIT_SECS / INSTALLER_POLL_SECS, || std::thread::sleep(poll));
+    if still_busy {
+        INSTALLER_WAIT_GAVE_UP.store(now(), Ordering::Relaxed);
+        logging::warn(&format!(
+            "Windows Installer was still busy with another installation after {} minutes; running the script for {application_name} anyway, and not waiting again for an hour",
+            INSTALLER_WAIT_SECS / 60
+        ));
+    } else if sleeps > 0 {
+        logging::info(&format!(
+            "waited about {} seconds for another installation to finish before running the script for {application_name}",
+            sleeps * INSTALLER_POLL_SECS
+        ));
+    }
+}
+
 /// Writes `script` to a private temp file, runs it with `args` under Windows PowerShell, and removes
 /// it afterward regardless of outcome — an AI-generated script left lying around is unnecessary
 /// exposure once it's done running. Returns captured stdout on success.
@@ -1315,6 +1391,7 @@ fn run_script(application_name: &str, script: &str, args: &[&str], env: &[(Strin
     fs::write(&script_path, contents).context("failed to write script to a temp file")?;
 
     let invocation = format!("{} {}", script_path.display(), args.join(" "));
+    wait_for_windows_installer(application_name);
     logging::info(&format!("running script for {application_name}: {invocation}"));
 
     // -ExecutionPolicy Bypass because the script is signed by *this system's* artifact-signing key,
@@ -1381,6 +1458,46 @@ fn finish_script(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_free_installer_is_not_waited_for() {
+        let mut slept = 0;
+        assert_eq!(wait_while(|| false, 40, || slept += 1), (0, false));
+        assert_eq!(slept, 0);
+    }
+
+    #[test]
+    fn a_busy_installer_is_waited_for_until_it_is_free() {
+        let looks = std::cell::Cell::new(0);
+        let busy = || {
+            looks.set(looks.get() + 1);
+            looks.get() <= 3
+        };
+        assert_eq!(wait_while(busy, 40, || {}), (3, false));
+    }
+
+    #[test]
+    fn an_installer_that_stays_busy_is_waited_for_no_longer_than_the_limit() {
+        let mut slept = 0;
+        assert_eq!(wait_while(|| true, 40, || slept += 1), (40, true));
+        assert_eq!(slept, 40);
+    }
+
+    // The real Win32 call, on a mutex of our own: `Global\_MSIExecute` itself must never be created
+    // here, since holding it would refuse every installation on the PC running the tests.
+    #[test]
+    fn a_named_mutex_is_seen_only_while_it_exists() {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name = format!("Local\\kintsugi-installer-wait-test-{}", std::process::id());
+        assert!(!mutex_exists(&name), "not created yet");
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        assert!(!handle.is_null());
+        assert!(mutex_exists(&name), "while it exists");
+        unsafe { CloseHandle(handle) };
+        assert!(!mutex_exists(&name), "once closed");
+    }
 
     #[test]
     fn a_script_argument_that_could_be_a_path_is_refused() {
