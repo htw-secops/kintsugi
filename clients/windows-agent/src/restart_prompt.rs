@@ -126,6 +126,11 @@ pub struct Reply {
     /// next restart" (`hardware_check::take_notice`). Answered whether or not the restart prompts are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Notice>,
+    /// Kintsugi is installing Windows updates, which a shutdown would cancel (`restart_watch::installing_windows`), so the
+    /// tray holds a shutdown on Windows' own warning meanwhile (`tray_menu::set_installing`). Answered whether or not the
+    /// restart prompts are on, like `notice`; an older service never sends it, which reads as not installing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installing: bool,
 }
 
 /// A balloon's title and text.
@@ -355,7 +360,7 @@ fn ask(command: Command, presenting: bool) -> anyhow::Result<Reply> {
         anyhow::bail!("the service could not answer the restart prompt request: {}", result.output);
     }
     if result.output.trim().is_empty() {
-        return Ok(Reply { view: PromptView::None, message: None, notice: None });
+        return Ok(Reply { view: PromptView::None, message: None, notice: None, installing: false });
     }
     Ok(serde_json::from_str(&result.output)?)
 }
@@ -454,6 +459,7 @@ pub(crate) fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, 
 fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Result<()> {
     let presenting = presenting_now();
     let reply = ask(Command::Poll, presenting)?;
+    tray_menu::set_installing(reply.installing);
     if let Some(notice) = &reply.notice {
         logging::info(&format!("showing a notice from the service: {}", notice.title));
         tray_menu::notify(&notice.title, &notice.text);
@@ -490,12 +496,15 @@ pub fn spawn_ui() {
             std::thread::sleep(POLL_INTERVAL);
             match poll(&mut held, &to_ui) {
                 Ok(()) => failing = false,
-                // Once per outage: a stopped service would otherwise fill the log every 30 seconds.
-                Err(err) if !failing => {
-                    failing = true;
-                    logging::warn(&format!("the restart prompt poll failed: {err:#}"));
+                Err(err) => {
+                    // Nothing says an install is still running, so a stopped service leaves no shutdown warning behind.
+                    tray_menu::set_installing(false);
+                    // Once per outage: a stopped service would otherwise fill the log every 30 seconds.
+                    if !failing {
+                        failing = true;
+                        logging::warn(&format!("the restart prompt poll failed: {err:#}"));
+                    }
                 }
-                Err(_) => {}
             }
         }
     });
@@ -524,13 +533,15 @@ mod tests {
             view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true, extension_hours: 12 },
             message: Some("ok".to_string()),
             notice: Some(Notice { title: "t".to_string(), text: "x".to_string() }),
+            installing: true,
         };
 
         let json = serde_json::to_string(&reply).unwrap();
 
         assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), reply);
         assert_eq!(serde_json::to_value(PromptView::None).unwrap(), serde_json::json!({ "view": "none" }));
-        assert_eq!(serde_json::from_str::<Reply>(r#"{"view":{"view":"none"}}"#).unwrap().message, None);
+        let from_an_older_service = serde_json::from_str::<Reply>(r#"{"view":{"view":"none"}}"#).unwrap();
+        assert_eq!((from_an_older_service.message, from_an_older_service.installing), (None, false));
     }
 
     #[test]

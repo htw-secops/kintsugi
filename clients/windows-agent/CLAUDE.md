@@ -491,6 +491,18 @@ and call grace, the times as RFC 3339 UTC) and sets `report_sent` once the serve
 the next check-in, and the server keeps one report per cycle, so a repeat is harmless. A cycle with no recorded ending is
 dropped. Best-effort: it never fails the check-in. The server stores it as history and nothing acts on it.
 
+**A person's own shutdown is warned, not stopped, while Kintsugi installs Windows updates.** On Patch Tuesday, 9 Dec 2026,
+two people shut down from the Start menu partway through Kintsugi's install, and both installs were cancelled (0x800704C7,
+0x800F0820) and ran again, with another restart. The service cannot show anything in a session, and holding the shutdown
+in the service would not help: Windows Update cancels its install as soon as shutdown starts. So the tray does it. Every
+restart-prompt poll answers `Reply::installing` (`restart_watch::installing_windows`: the install mark, a feature upgrade,
+a repair install; not the download, which Windows keeps, nor the wusa check, which runs PowerShell), whether or not the
+prompts are on. While it is true the tray registers `ShutdownBlockReasonCreate` on its window and answers
+`WM_QUERYENDSESSION` with FALSE, so Windows stops a Shut down or Restart on its own "apps are preventing shutdown" page
+with `tray_menu::SHUTDOWN_WARNING` and "Shut down anyway". A sign-out (`ENDSESSION_LOGOFF`) goes through, since the
+service's install carries on with nobody signed in. A failed poll withdraws it, so a stopped service leaves nothing
+behind. It lags the install by up to a poll (30 seconds) at each end, and a held power button or a flat battery still wins.
+
 ## The in-place repair install (`repair_install.rs`)
 
 The last rung for a PC whose Windows Update cannot repair itself: Windows setup from Microsoft's own ISO, run over the

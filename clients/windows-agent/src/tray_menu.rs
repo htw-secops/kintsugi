@@ -15,6 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXSMICON, SM_CYSMICON, WM_APP, WM_DESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_OVERLAPPED,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST};
+use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
+use windows_sys::Win32::UI::WindowsAndMessaging::{ENDSESSION_LOGOFF, WM_QUERYENDSESSION};
 use windows_sys::Win32::Foundation::POINT;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 use winreg::RegKey;
@@ -49,6 +51,16 @@ const WM_NOTIFY_REQUESTED: u32 = WM_APP + 3;
 /// Posted (from any thread) when something the popup shows has changed — a check-in starting or
 /// ending, or a self-service install moving on — so an open popup redraws (see `tray_popup`).
 const WM_POPUP_REFRESH: u32 = WM_APP + 4;
+/// Posted (from any thread) when Kintsugi starts or stops installing Windows updates, so the UI thread registers or
+/// withdraws the shutdown warning: Windows takes it only from the thread that created the window (see `set_installing`).
+const WM_INSTALLING_CHANGED: u32 = WM_APP + 5;
+
+/// What Windows shows on its "apps are preventing shutdown" page, beside "Shut down anyway", while Kintsugi installs
+/// Windows updates. Short, because that page cuts a long reason off.
+const SHUTDOWN_WARNING: &str = "Installing Windows security updates. Shutting down now cancels them, and they will have to install again.";
+
+/// Whether Kintsugi is installing Windows updates, as the service last said (`restart_prompt::Reply::installing`).
+static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 const ICON_ID: u32 = 1;
 
@@ -360,6 +372,29 @@ pub fn notify(title: &str, message: &str) {
         pending.push((title.to_string(), message.to_string()));
     }
     post_to_ui_thread(WM_NOTIFY_REQUESTED);
+}
+
+/// Called from the restart prompt's poll thread every 30 seconds. While Kintsugi installs Windows updates, a Shut down or
+/// Restart stops on Windows' own page with [`SHUTDOWN_WARNING`]: on Patch Tuesday, 9 Dec 2026, two people shut down from
+/// the Start menu partway through Kintsugi's install, and both installs were cancelled and had to run again. A warning,
+/// never a lock: the page always offers "Shut down anyway", and a held power button always wins.
+pub fn set_installing(installing: bool) {
+    if INSTALLING.swap(installing, Ordering::SeqCst) != installing {
+        post_to_ui_thread(WM_INSTALLING_CHANGED);
+    }
+}
+
+/// Registers or withdraws the shutdown warning to match [`INSTALLING`]. UI thread only.
+fn apply_shutdown_warning(hwnd: HWND) {
+    let installing = INSTALLING.load(Ordering::SeqCst);
+    let text = wide(SHUTDOWN_WARNING);
+    // SAFETY: the window is live and was created by this thread, and `text` is a live NUL-terminated buffer.
+    let ok = unsafe { if installing { ShutdownBlockReasonCreate(hwnd, text.as_ptr()) } else { ShutdownBlockReasonDestroy(hwnd) } };
+    match (ok != 0, installing) {
+        (true, true) => logging::info("Kintsugi is installing Windows updates: a shutdown now shows Windows' warning first"),
+        (true, false) => logging::info("Windows updates have finished installing: the shutdown warning is withdrawn"),
+        (false, _) => logging::warn(&format!("could not change the shutdown warning: {}", std::io::Error::last_os_error())),
+    }
 }
 
 fn post_to_ui_thread(message: u32) {
@@ -682,6 +717,16 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             refresh_popup();
             0
         }
+        WM_INSTALLING_CHANGED => {
+            apply_shutdown_warning(hwnd);
+            0
+        }
+        // FALSE holds a shutdown or restart on Windows' page, which shows the registered warning. A sign-out alone goes
+        // through: the service's install carries on with nobody signed in.
+        WM_QUERYENDSESSION if INSTALLING.load(Ordering::SeqCst) && (lparam as u32) & ENDSESSION_LOGOFF == 0 => {
+            logging::info("a shutdown or restart was asked for while Kintsugi is installing Windows updates; Windows is showing the warning");
+            0
+        }
         WM_NOTIFY_REQUESTED => {
             let queued = PENDING_NOTIFICATIONS
                 .lock()
@@ -833,12 +878,13 @@ mod tests {
         assert!(WM_STATUS_CHANGED >= WM_APP);
         assert!(WM_NOTIFY_REQUESTED >= WM_APP);
         assert!(WM_POPUP_REFRESH >= WM_APP);
+        assert!(WM_INSTALLING_CHANGED >= WM_APP);
         assert!(WM_APP > WM_USER);
     }
 
     #[test]
     fn the_posted_messages_are_distinct() {
-        let messages = [WM_TRAY_ICON, WM_STATUS_CHANGED, WM_NOTIFY_REQUESTED, WM_POPUP_REFRESH];
+        let messages = [WM_TRAY_ICON, WM_STATUS_CHANGED, WM_NOTIFY_REQUESTED, WM_POPUP_REFRESH, WM_INSTALLING_CHANGED];
         for (index, message) in messages.iter().enumerate() {
             assert!(!messages[index + 1..].contains(message));
         }
