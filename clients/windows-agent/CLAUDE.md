@@ -443,7 +443,12 @@ Windows counts down; **neither the policy's restart nor the reminder's Restart n
 installing Windows updates** (`servicing_under_way`: the install mark, a feature upgrade, a repair install, a `wusa`).
 Both run on the restart worker beside the service thread, and on Patch Tuesday, 9 Dec 2026, PCs were restarted under their
 own install and ten filed "A system shutdown is in progress"; the policy's restart is ordered at the next tick after the
-install, and Restart now tells the person to restart once it has finished. The other order is held too: no install starts
+install, and Restart now tells the person to restart once it has finished. **Nor is any card or Windows message shown
+meanwhile** (`Snapshot::servicing`, read only while a restart is pending): later that morning a person restarted from the
+Start menu sixteen minutes into Kintsugi's install and cut it short, so while one runs the policy is not stepped at all, a
+reminder that falls due is raised after it, and a warning seen before it no longer counts (a deadline passed meanwhile is
+a fresh countdown afterwards). A countdown already on screen when an install begins stays up until its time; the tray
+holds it, not the service. The other order is held too: no install starts
 while a restart the service ordered counts down (`os_update::restart_under_way`), because Windows refuses an update
 search for the whole countdown, not only once it goes off; that refusal is not filed as a failed update. And the report credits the policy (`Method::Quiet` / `Forced`) when the restart follows an order. A
 host whose tray is not running gets the same reminder and warnings as a plain `msg.exe * /TIME:300` message from System32
