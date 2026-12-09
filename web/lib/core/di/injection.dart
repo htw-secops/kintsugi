@@ -24,7 +24,6 @@ import '../../data/repositories/software_repository_impl.dart';
 import '../../data/repositories/upgrade_path_repository_impl.dart';
 import '../../data/repositories/upgrade_script_repository_impl.dart';
 import '../../domain/repositories/repositories.dart';
-import '../../data/repositories/falcon_settings_repository_impl.dart';
 import '../../data/repositories/vulnerability_repository_impl.dart';
 import '../../data/repositories/windows_repair_media_repository_impl.dart';
 import '../../domain/usecases/ai_usage_usecases.dart';
@@ -47,7 +46,6 @@ import '../../domain/usecases/settings_usecases.dart';
 import '../../domain/usecases/software_usecases.dart';
 import '../../domain/usecases/upgrade_path_usecases.dart';
 import '../../domain/usecases/upgrade_script_usecases.dart';
-import '../../domain/usecases/falcon_usecases.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../diagnostics/diagnostics_store.dart';
@@ -114,7 +112,6 @@ Future<void> configureDependencies() async {
     ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
     ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
-    ..registerSingleton<FalconSettingsRepository>(FalconSettingsRepositoryImpl(api))
     ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
     ..registerSingleton<ApplicationRepository>(ApplicationRepositoryImpl(api))
@@ -196,9 +193,6 @@ void _registerUseCases() {
     ..registerSingleton(GetHosts(hosts))
     ..registerSingleton(RequestHostRemoval(hosts))
     ..registerSingleton(GetHostKevFindings(locator<KevFindingRepository>()))
-    ..registerSingleton(GetFalconSettings(locator<FalconSettingsRepository>()))
-    ..registerSingleton(UpdateFalconSettings(locator<FalconSettingsRepository>()))
-    ..registerSingleton(SyncFalconNow(locator<FalconSettingsRepository>()))
     ..registerSingleton(GetHostSecurityAgentInstalls(locator<SecurityAgentInstallRepository>()))
     ..registerSingleton(RevealAssignedPerson(hosts))
     ..registerSingleton(ClearAssignedPerson(hosts))

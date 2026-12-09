@@ -2594,14 +2594,8 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   close a finding after a reboot, so a short grace period floods the list with false alarms.
 - Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
   blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
-  for the old address) and never returned, logged or put into an error message. The Falcon card on Settings >
-  Vulnerabilities edits it. The one API client also installs the sensor and tags devices, so it needs Vulnerabilities and
-  Hosts: Read, Sensor Download: Read and Hosts: Write.
-- **"Sync now" (`POST /api/admin/falcon-settings/sync`) runs the sync inside the request, one at a time.** `KevSyncGate`
-  is shared with the hourly timer: a press while a sync runs is a 409 (like Vanta's), and the timer skips its tick. Two at
-  once would both insert the same new finding and break the unique index. The route has its own nginx location with a
-  180 s read timeout (the general `/api` block's 60 s equals Falcon's client timeout, so a hung Falcon was a bare 504), and
-  the controller ends the run at 170 s with a 504 that says CrowdStrike did not answer.
+  for the old address) and never returned, logged or put into an error message. There is no settings screen in
+  the admin UI yet; set it through the API.
 - The host page's `falconState` is `ok`, `not_set_up`, `not_synced_yet` (set up, first sync not run) or `failed`.
 
 

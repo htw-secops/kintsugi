@@ -33,7 +33,6 @@ import '../entities/settings.dart';
 import '../entities/software_title.dart';
 import '../entities/upgrade_path.dart';
 import '../entities/upgrade_script.dart';
-import '../entities/falcon_settings.dart';
 import '../entities/vulnerability.dart';
 import '../entities/whats_new.dart';
 import '../entities/windows_repair_media.dart';
@@ -769,18 +768,4 @@ abstract interface class PrinterRepository {
 
   /// Imports NinjaOne's `printer-config.json`, or says what it would do when [dryRun].
   Future<PrinterImportResult> import({required String json, required List<String> hostNames, required bool dryRun});
-}
-
-/// The CrowdStrike Falcon API link behind the known-exploited findings.
-abstract interface class FalconSettingsRepository {
-  Future<FalconSettings> read();
-
-  Future<FalconSettings> update({
-    required bool enabled,
-    required String clientId,
-    required String clientSecret,
-    required bool clearClientSecret,
-  });
-
-  Future<FalconSettings> syncNow();
 }

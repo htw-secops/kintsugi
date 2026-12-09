@@ -11,8 +11,6 @@ import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
-import '../../domain/usecases/falcon_usecases.dart';
-import 'falcon_card.dart';
 import 'vulnerabilities_bloc.dart';
 
 /// Configures the assessment of this fleet's installed versions against published CVE data.
@@ -153,10 +151,6 @@ class _VulnerabilitiesFormState extends State<_VulnerabilitiesForm> {
               if (state.settings.saved) const AlertBox.success('Vulnerability settings saved.'),
               _RunPanel(state: state),
               const SizedBox(height: 20),
-              if (locator.isRegistered<GetFalconSettings>()) ...[
-                const FalconCard(),
-                const SizedBox(height: 20),
-              ],
               SettingsColumns(
                 form: SettingsFormPanel(
                   maxWidth: double.infinity,

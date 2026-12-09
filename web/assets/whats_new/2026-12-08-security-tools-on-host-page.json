@@ -1,5 +1,4 @@
 {"changes": [
   {"kind": "new", "text": "A host's page now lists each security tool on the device with its status, sensor version and when it was last checked."},
-  {"kind": "new", "text": "Settings > Vulnerabilities has a CrowdStrike Falcon card: enter the API client, save, and press Sync now to test it. The client needs Vulnerabilities and Hosts read access, Sensor Download read access and Hosts write access."},
   {"kind": "improved", "text": "When CrowdStrike findings are unknown, the host page now says whether CrowdStrike is not set up, has not synced yet, or the last sync failed, and why."}
 ]}
