@@ -2058,6 +2058,13 @@ whether a call or presentation holds a restart back once. The values and their l
 `AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
 its department rules in one request. The agent can read none of it and write nothing.
 
+**`MaxUptimeDays` makes a PC up too long need a restart** (0, the default and the migration's value, is off; at most 90).
+It is set apart from the numbers (`SetMaxUptimeDays`, like `SetRollout`), because it decides what starts a restart rather
+than how one goes, and is off until set because on the day it is switched on most of the fleet is already past a week. It
+reaches every Windows host, exempt departments included (their treatment is what keeps them alone), as
+`HostRestartPolicyDto.maxUptimeDays`; the agent's half is "A PC up too long needs a restart too" in
+`clients/windows-agent/CLAUDE.md`. A `PUT` without it turns it off, as one without `Rollout` does.
+
 **A department can have a rule, and one hosts get the rest.** `RestartDepartmentRule` (`restart_department_rules`) names a
 department **exactly as the inventory spells it, compared ignoring case and surrounding spaces**, and gives it a
 `RestartTreatment`: `AdvanceNotice` (restarted like everyone, but told early and exactly when, so people who deploy software

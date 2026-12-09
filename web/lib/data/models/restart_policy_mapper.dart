@@ -36,6 +36,7 @@ RestartPolicySettings restartPolicyFromJson(Map<String, dynamic> json) => Restar
         [for (final r in RestartRollout.values) r.wireName],
         RestartRollout.off,
       ),
+      maxUptimeDays: (json['maxUptimeDays'] as num?)?.toInt() ?? 0,
     );
 
 /// Writes an `UpdateRestartPolicySettingsCommand`. `knownDepartments` is not sent: it is the server's list.
@@ -48,6 +49,7 @@ Map<String, Object?> restartPolicyToJson(RestartPolicySettings settings) => {
       'countdownMinutes': settings.countdownMinutes,
       'deferDuringCalls': settings.deferDuringCalls,
       'rollout': settings.rollout.wireName,
+      'maxUptimeDays': settings.maxUptimeDays,
       'departmentRules': [
         for (final rule in settings.departmentRules)
           {

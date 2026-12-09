@@ -90,13 +90,16 @@ pub fn parse_request(body: &str) -> Option<(Command, bool)> {
 pub enum PromptView {
     None,
     /// The reminder, with the snooze choices the policy offers (`"1h"`, `"4h"`, `"tonight"`). For an advance-notice host
-    /// `restart_at` is when the restart will happen, and `heads_up` marks the one early notice.
+    /// `restart_at` is when the restart will happen, and `heads_up` marks the one early notice. `up_days` is set when the
+    /// restart is needed only because the host has been up that many days (the policy's `maxUptimeDays`), not for updates.
     Notify {
         snoozes: Vec<String>,
         #[serde(default)]
         restart_at: Option<i64>,
         #[serde(default)]
         heads_up: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        up_days: Option<u32>,
     },
     FinalWarning {
         restart_at: i64,
@@ -139,6 +142,7 @@ pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, n
             snoozes: policy.snooze_options.iter().map(|s| s.as_str().to_string()).collect(),
             restart_at: policy.shows_restart_time().then(|| policy.restart_time(state)),
             heads_up: *action == Action::HeadsUp,
+            up_days: None,
         },
         Action::FinalWarning { restart_at } => PromptView::FinalWarning {
             restart_at: *restart_at,
@@ -147,6 +151,16 @@ pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, n
         },
         Action::Countdown { restart_at } => PromptView::Countdown { restart_at: *restart_at },
         Action::Nothing | Action::RestartQuietly | Action::ForceRestart => PromptView::None,
+    }
+}
+
+impl PromptView {
+    /// The same view, with a reminder saying the restart is for `up_days` days without one rather than for updates.
+    pub fn up_for(self, up_days: Option<u32>) -> PromptView {
+        match self {
+            PromptView::Notify { snoozes, restart_at, heads_up, .. } => PromptView::Notify { snoozes, restart_at, heads_up, up_days },
+            other => other,
+        }
     }
 }
 
@@ -161,8 +175,9 @@ pub fn minutes_phrase(minutes: i64) -> String {
 
 /// The reminder. Restart now is first and filled, but the keyboard focus is on the first snooze: Return should postpone,
 /// not close somebody's work. `restart_time` is the exact time, already in words, for a host that is told it
-/// ("Fri 5 Dec at 14:35"); `heads_up` is the one early notice, which leads with it.
-pub fn notify_card(snoozes: &[Snooze], restart_time: Option<&str>, heads_up: bool) -> Card {
+/// ("Fri 5 Dec at 14:35"); `heads_up` is the one early notice, which leads with it. `up_days` says the restart is for that
+/// many days without one, not for updates, which would be untrue then.
+pub fn notify_card(snoozes: &[Snooze], restart_time: Option<&str>, heads_up: bool, up_days: Option<u32>) -> Card {
     let mut buttons = vec![Button { label: "Restart now".to_string(), style: ButtonStyle::Primary }];
     buttons.extend(snoozes.iter().map(|choice| Button {
         label: match choice {
@@ -176,12 +191,18 @@ pub fn notify_card(snoozes: &[Snooze], restart_time: Option<&str>, heads_up: boo
     let (title, body, note) = match restart_time {
         Some(time) => (
             if heads_up { format!("Heads-up: restart on {time}") } else { format!("Your computer will restart on {time}") },
-            format!("Security updates are installed, and this computer will restart on {time} to finish them, whether or not you restart it yourself. If you are deploying software or running a long job, plan around that time, or restart when it suits you before then."),
+            match up_days {
+                Some(days) => format!("This computer has not restarted in {days} days, so it will restart on {time}, whether or not you restart it yourself. If you are deploying software or running a long job, plan around that time, or restart when it suits you before then."),
+                None => format!("Security updates are installed, and this computer will restart on {time} to finish them, whether or not you restart it yourself. If you are deploying software or running a long job, plan around that time, or restart when it suits you before then."),
+            },
             "You will be reminded as the time gets closer, and warned again shortly before.".to_string(),
         ),
         None => (
             "Please restart your computer".to_string(),
-            "Security updates are installed, but they only protect this computer after a restart. Save your work, then restart, or choose a time that suits you.".to_string(),
+            match up_days {
+                Some(days) => format!("This computer has not restarted in {days} days. Updates and fixes only take effect after a restart. Save your work, then restart, or choose a time that suits you."),
+                None => "Security updates are installed, but they only protect this computer after a restart. Save your work, then restart, or choose a time that suits you.".to_string(),
+            },
             "Restarting when you are away, overnight, is quietest. You will be reminded again.".to_string(),
         ),
     };
@@ -218,7 +239,7 @@ pub fn final_warning_card(minutes_left: i64, can_extend: bool, extension_hours: 
     Card {
         eyebrow: EYEBROW.to_string(),
         title: format!("Your computer will restart in {}", minutes_phrase(minutes_left)),
-        body: Some("These updates have waited as long as they can.".to_string()),
+        body: Some("This restart has waited as long as it can.".to_string()),
         rows: Vec::new(),
         more: 0,
         callout: Some(Callout { tone: Tone::Warning, title: Some("Save your work now".to_string()), text: CLOSES_LONG_RUNNING.to_string() }),
@@ -374,11 +395,11 @@ fn show(view: PromptView) -> anyhow::Result<()> {
     let branding = Branding::current();
     match view {
         PromptView::None => {}
-        PromptView::Notify { snoozes, restart_at, heads_up } => {
+        PromptView::Notify { snoozes, restart_at, heads_up, up_days } => {
             let snoozes: Vec<Snooze> = snoozes.iter().filter_map(|word| Snooze::parse(word)).collect();
             logging::info(if heads_up { "showing the restart heads-up" } else { "showing the restart reminder" });
             let time = restart_at.map(format_local);
-            let card = notify_card(&snoozes, time.as_deref(), heads_up);
+            let card = notify_card(&snoozes, time.as_deref(), heads_up, up_days);
             if let Some(command) = popup::run_modal(card, REMINDER_TIMEOUT_SECS, &branding)?.and_then(|index| notify_choice(index, &snoozes)) {
                 act(command);
             }
@@ -521,7 +542,7 @@ mod tests {
         assert_eq!(view_for(&Action::Nothing, &policy, &state, now), PromptView::None);
         assert_eq!(view_for(&Action::RestartQuietly, &policy, &state, now), PromptView::None);
         assert_eq!(view_for(&Action::ForceRestart, &policy, &state, now), PromptView::None);
-        assert_eq!(view_for(&Action::Notify, &policy, &state, now), PromptView::Notify { snoozes: vec!["1h".into(), "4h".into(), "tonight".into()], restart_at: None, heads_up: false });
+        assert_eq!(view_for(&Action::Notify, &policy, &state, now), PromptView::Notify { snoozes: vec!["1h".into(), "4h".into(), "tonight".into()], restart_at: None, heads_up: false, up_days: None });
         assert_eq!(view_for(&Action::Countdown { restart_at: 9 }, &policy, &state, now), PromptView::Countdown { restart_at: 9 });
     }
 
@@ -556,7 +577,7 @@ mod tests {
     fn the_reminder_has_a_button_per_choice_and_focuses_a_postpone_not_the_restart() {
         let snoozes = [Snooze::OneHour, Snooze::FourHours, Snooze::Tonight];
 
-        let card = notify_card(&snoozes, None, false);
+        let card = notify_card(&snoozes, None, false, None);
 
         assert_eq!(card.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Restart now", "In 1 hour", "In 4 hours", "Tonight"]);
         assert_eq!(card.buttons[0].style, ButtonStyle::Primary);
@@ -564,7 +585,7 @@ mod tests {
         assert_eq!(notify_choice(0, &snoozes), Some(Command::RestartNow));
         assert_eq!(notify_choice(2, &snoozes), Some(Command::Snooze(Snooze::FourHours)));
         assert_eq!(notify_choice(4, &snoozes), None);
-        assert_eq!(notify_card(&[], None, false).buttons.len(), 1, "no snoozes offered: only Restart now");
+        assert_eq!(notify_card(&[], None, false, None).buttons.len(), 1, "no snoozes offered: only Restart now");
     }
 
     /// Goal 6: the final warning says what will close. So does the countdown, which is the last thing seen.
@@ -635,7 +656,7 @@ mod tests {
 
     #[test]
     fn a_reminder_and_a_final_warning_are_held_while_presenting_and_shown_when_it_ends() {
-        let reminder = PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false };
+        let reminder = PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false, up_days: None };
         let warning = PromptView::FinalWarning { restart_at: 10_000, can_extend: true, extension_hours: 24 };
         let mut held = None;
 
@@ -657,7 +678,7 @@ mod tests {
         assert_eq!(next_to_show(&mut held, countdown.clone(), true, 4_000), Some(countdown));
 
         let mut held = Some(PromptView::Countdown { restart_at: 5_000 });
-        let softer = PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false };
+        let softer = PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None };
         assert_eq!(next_to_show(&mut held, softer, true, 4_000), Some(PromptView::Countdown { restart_at: 5_000 }), "nothing replaces a countdown");
     }
 
@@ -665,8 +686,8 @@ mod tests {
     fn a_reminder_for_a_host_that_is_told_the_time_leads_with_it_and_the_heads_up_says_so() {
         let snoozes = [Snooze::OneHour];
 
-        let reminder = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false);
-        let heads_up = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true);
+        let reminder = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false, None);
+        let heads_up = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true, None);
 
         assert_eq!(reminder.title, "Your computer will restart on Fri 5 Dec at 02:00");
         assert_eq!(heads_up.title, "Heads-up: restart on Fri 5 Dec at 02:00");
@@ -675,7 +696,24 @@ mod tests {
             assert!(card.body.as_ref().unwrap().contains("Fri 5 Dec at 02:00"));
             assert_eq!(card.buttons.len(), 2, "still Restart now and the snooze");
         }
-        assert_eq!(notify_card(&snoozes, None, false).title, "Please restart your computer", "a standard host is not told a time");
+        assert_eq!(notify_card(&snoozes, None, false, None).title, "Please restart your computer", "a standard host is not told a time");
+    }
+
+    #[test]
+    fn a_restart_needed_only_for_uptime_says_so_and_never_claims_updates() {
+        let snoozes = [Snooze::OneHour];
+        for card in [notify_card(&snoozes, None, false, Some(9)), notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false, Some(9))] {
+            let body = card.body.unwrap();
+            assert!(body.contains("has not restarted in 9 days"), "{body}");
+            assert!(!body.contains("Security updates"), "{body}");
+        }
+        assert!(notify_card(&snoozes, None, false, None).body.unwrap().starts_with("Security updates"));
+
+        let reminder = PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None };
+        assert_eq!(reminder.clone().up_for(Some(9)), PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(9) });
+        assert_eq!(PromptView::Countdown { restart_at: 5 }.up_for(Some(9)), PromptView::Countdown { restart_at: 5 });
+        // Absent on the wire when not set, so an older tray reads exactly what it did.
+        assert!(!serde_json::to_string(&reminder).unwrap().contains("up_days"));
     }
 
     #[test]
@@ -707,7 +745,7 @@ mod tests {
     #[test]
     fn a_reply_from_an_older_service_without_the_new_fields_still_reads() {
         let reply: Reply = serde_json::from_str(r#"{"view":{"view":"notify","snoozes":["1h"]}}"#).unwrap();
-        assert_eq!(reply.view, PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false });
+        assert_eq!(reply.view, PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false, up_days: None });
         let warning: Reply = serde_json::from_str(r#"{"view":{"view":"final_warning","restart_at":9,"can_extend":true}}"#).unwrap();
         assert_eq!(warning.view, PromptView::FinalWarning { restart_at: 9, can_extend: true, extension_hours: 24 });
     }

@@ -29,6 +29,8 @@ public class RestartPolicySettings : BaseEntity
     /// <summary>The last countdown cannot be dismissed, so it must leave time to save work.</summary>
     public const int MinCountdownMinutes = 5;
     public const int MaxCountdownMinutes = 30;
+    /// <summary>The longest <see cref="MaxUptimeDays"/> an administrator may set: past three months the limit would never bite.</summary>
+    public const int MaxMaxUptimeDays = 90;
 
     /// <summary>Quiet hours are when an idle PC may be restarted silently, so the window must be a night, not a lunch break:
     /// it starts between <see cref="QuietStartEarliestHour"/>:00 and <see cref="QuietStartLatestHour"/>:00 the next morning, and
@@ -69,6 +71,12 @@ public class RestartPolicySettings : BaseEntity
     /// <summary>How far the policy is switched on across the fleet. <see cref="RestartRollout.Off"/> until an administrator
     /// chooses otherwise, because turning it on starts restarting people's computers.</summary>
     public RestartRollout Rollout { get; private set; }
+
+    /// <summary>A host up for this many days counts as needing a restart, as if Windows had asked for one: the same reminders,
+    /// deadline and forced restart follow. 0 is off, which it is until an administrator sets it, because a PC nobody has restarted
+    /// in a week is most of the fleet on the day it is turned on. Uptime is Windows' own, which a shutdown with Fast Startup does
+    /// not reset, so a PC switched off every night still reaches the limit: only a restart starts the count again.</summary>
+    public int MaxUptimeDays { get; private set; }
 
     private RestartPolicySettings()
     {
@@ -145,6 +153,21 @@ public class RestartPolicySettings : BaseEntity
         Rollout = rollout;
         MarkUpdated();
     }
+
+    /// <summary>Kept apart from <see cref="Update"/>, like <see cref="SetRollout"/>: it decides what starts a restart, not how
+    /// the restart then goes.</summary>
+    public void SetMaxUptimeDays(int days)
+    {
+        if (days is < 0 or > MaxMaxUptimeDays)
+        {
+            throw new DomainException(MaxUptimeDaysMessage);
+        }
+
+        MaxUptimeDays = days;
+        MarkUpdated();
+    }
+
+    public static readonly string MaxUptimeDaysMessage = $"The days before a restart must be between 0 (off) and {MaxMaxUptimeDays}.";
 
     public static readonly string DeadlineMessage = $"The deadline must be between {MinDeadlineHours} and {MaxDeadlineHours} hours.";
 

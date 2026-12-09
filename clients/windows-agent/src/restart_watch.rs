@@ -27,7 +27,10 @@
 //! restart the host, so the engine lives here. The tray will be the display and the buttons.
 //!
 //! What it reads, once a minute ([`TICK_SECONDS`]):
-//! - **A restart is needed**: [`os_update::reboot_pending`], the registry keys Windows itself sets.
+//! - **A restart is needed**: [`os_update::reboot_pending`], the registry keys Windows itself sets, or the host has been up
+//!   for the policy's `maxUptimeDays` ([`up_too_long`]; off at 0). Uptime is `GetTickCount64`, which counts sleep and is
+//!   not reset by a shutdown with Fast Startup, so only a real restart ends that cycle. The reminder then says how many
+//!   days, not that updates are installed (`PromptView::Notify::up_days`).
 //! - **Idle**: no keyboard or mouse for [`IDLE_AFTER_SECS`] in any session, read per session from Windows
 //!   (`presence::idle_seconds`). Nobody logged on is idle. Unreadable counts as busy.
 //! - **A call**: the camera or microphone in use, from each signed-in person's own privacy settings
@@ -298,6 +301,8 @@ pub struct Snapshot {
     pub now: i64,
     pub local_minute_of_day: u32,
     pub restart_pending: bool,
+    /// Days up, when the restart is pending only because of them: Windows itself asks for none. For the reminder's words.
+    pub up_days: Option<u32>,
     pub idle: bool,
     pub in_call: bool,
     pub tray_running: bool,
@@ -450,7 +455,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
     }
 
     let shown = Decision { action: action.clone(), surface: decision.surface };
-    let view = restart_prompt::view_for(&action, policy, state, now);
+    let view = restart_prompt::view_for(&action, policy, state, now).up_for(snapshot.up_days);
 
     // A host whose tray is not running gets the same schedule as a plain Windows message, but only where the policy is
     // enforcing too (the prompts switch alone shows nothing outside the tray), and never in the middle of a call.
@@ -495,15 +500,22 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
 /// What a plain Windows message says for a host whose tray is not running. The warnings are the same ones, in words.
 fn notice_text(view: &PromptView, now: i64) -> String {
     match view {
+        PromptView::Notify { restart_at: Some(restart_at), up_days: Some(days), .. } => format!(
+            "This computer has not restarted in {days} days, and it will restart on {}. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
+            restart_prompt::format_local(*restart_at)
+        ),
         PromptView::Notify { restart_at: Some(restart_at), .. } => format!(
             "Security updates are installed on this computer, and it will restart on {} to finish them. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
             restart_prompt::format_local(*restart_at)
         ),
+        PromptView::Notify { up_days: Some(days), .. } => {
+            format!("This computer has not restarted in {days} days and needs a restart. Please save your work and restart it when you can.")
+        }
         PromptView::Notify { .. } => {
             "Security updates are installed on this computer and need a restart. Please save your work and restart it when you can.".to_string()
         }
         PromptView::FinalWarning { restart_at, .. } => format!(
-            "This computer will restart in {} to finish installing security updates. Save your work now. {}",
+            "This computer will restart in {}. Save your work now. {}",
             restart_prompt::minutes_phrase(restart_prompt::minutes_until(*restart_at, now)),
             restart_prompt::CLOSES_LONG_RUNNING
         ),
@@ -777,17 +789,32 @@ fn judge_idle(idle: anyhow::Result<Option<i64>>, sessions: anyhow::Result<Vec<pr
     }
 }
 
+/// Days this host has been up, when that has reached the policy's `maxUptimeDays` (see `restart_config::days_up_past_limit`).
+fn up_too_long() -> Option<u32> {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_secs = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    restart_config::days_up_past_limit(uptime_secs, restart_config::current_max_uptime_days())
+}
+
+/// Windows asks for a restart, or the host has been up too long.
+fn restart_needed() -> bool {
+    os_update::reboot_pending() || up_too_long().is_some()
+}
+
 fn snapshot() -> Snapshot {
     let now = now_epoch();
+    let windows_asks = os_update::reboot_pending();
+    let up_days = if windows_asks { None } else { up_too_long() };
     let groups = match crate::system_info::operating_system() {
         Ok(os) if os.contains("Server") => vec!["servers".to_string()],
         _ => vec![],
     };
-    let restart_pending = os_update::reboot_pending();
+    let restart_pending = windows_asks || up_days.is_some();
     Snapshot {
         now,
         local_minute_of_day: local_minute_of_day(),
         restart_pending,
+        up_days,
         idle: judge_idle(presence::idle_seconds(), presence::logged_on_sessions()),
         in_call: call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now,
         tray_running: presence::console_tray_running().unwrap_or(false),
@@ -800,9 +827,9 @@ fn snapshot() -> Snapshot {
 }
 
 /// Carries out a restart the policy decided on. Re-checks both things that could have changed since the decision:
-/// enforcement is still on (the kill switch) and Windows still says a restart is needed.
+/// enforcement is still on (the kill switch) and a restart is still needed ([`restart_needed`]).
 fn carry_out(method: Method, saved: &mut Saved) {
-    if !enforcement_enabled() || !os_update::reboot_pending() {
+    if !enforcement_enabled() || !restart_needed() {
         logging::info("restart policy: not restarting after all: enforcement was switched off, or no restart is needed any more");
         forget_order(saved);
         return;
@@ -913,7 +940,7 @@ mod tests {
     const NIGHT: u32 = 23 * 60;
 
     fn snap(now: i64, minute: u32, pending: bool, idle: bool, in_call: bool) -> Snapshot {
-        Snapshot { now, local_minute_of_day: minute, restart_pending: pending, idle, in_call, tray_running: true, groups: vec![], enforce: false, prompts_on: false, servicing: None }
+        Snapshot { now, local_minute_of_day: minute, restart_pending: pending, up_days: None, idle, in_call, tray_running: true, groups: vec![], enforce: false, prompts_on: false, servicing: None }
     }
 
     /// The same, with enforcement on, and prompts on or off, and the tray running or not.
@@ -1124,6 +1151,24 @@ mod tests {
 
     fn due_pending(saved: &mut Saved, minute: u32) {
         advance(&policy(), saved, &snap(START, minute, true, false, false));
+    }
+
+    /// Up past the limit opens the same cycle as a restart Windows asks for, with the days in the reminder, and a restart
+    /// (uptime back to nothing) ends it like any other.
+    #[test]
+    fn a_host_up_past_the_limit_gets_the_same_cycle_with_the_days_in_the_reminder() {
+        let mut saved = Saved::default();
+        let up = |now| Snapshot { up_days: Some(9), ..snap(now, DAYTIME, true, false, false) };
+
+        advance(&policy(), &mut saved, &up(START));
+        let reply = answer_with(&policy(), &mut saved, Command::Poll, START + 10, DAYTIME, &mut || unreachable!());
+
+        assert_eq!(saved.state.as_ref().unwrap().required_at, START, "the deadline counts from the first tick past the limit");
+        assert!(matches!(reply.view, PromptView::Notify { up_days: Some(9), .. }), "{reply:?}");
+        for now in [START + 60, START + 120] {
+            advance(&policy(), &mut saved, &snap(now, DAYTIME, false, false, false));
+        }
+        assert!(saved.state.is_none() && saved.last_report.is_some(), "restarted: the cycle is over");
     }
 
     #[test]
@@ -1516,9 +1561,11 @@ mod tests {
 
     #[test]
     fn the_notice_for_a_host_with_no_tray_names_the_time_when_it_is_told_one() {
-        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false }, START);
+        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false, up_days: None }, START);
         assert!(notice.contains("will restart on") && notice.contains("plan around that time"), "{notice}");
-        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false }, START).contains("need a restart"));
+        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None }, START).contains("need a restart"));
+        let up = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(8) }, START);
+        assert!(up.contains("has not restarted in 8 days") && !up.contains("updates"), "{up}");
     }
 
     fn finished(method: Option<Method>) -> Saved {

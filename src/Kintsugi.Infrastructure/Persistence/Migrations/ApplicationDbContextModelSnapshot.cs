@@ -2960,6 +2960,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<int>("FinalWarningMinutes")
                         .HasColumnType("integer");
 
+                    b.Property<int>("MaxUptimeDays")
+                        .HasColumnType("integer");
+
                     b.Property<string>("QuietHours")
                         .IsRequired()
                         .HasMaxLength(11)

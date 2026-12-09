@@ -392,7 +392,8 @@ edits nothing shared. There is no version in it: the server's is stamped at buil
 **Write what an administrator will notice, in the screens' own words**, one or two sentences per
 change, never which file changed: `new` for a page, a field or a button, `improved` for something that
 works or reads better, `fixed` for a bug. An agent change needs no entry (its notes are on the Clients
-screen), but one an administrator sees on a server screen can have one.
+screen), but one an administrator sees on a server screen can have one. It says "the next Windows
+agent", never a number: CI picks an agent's version only after the merge (root `CLAUDE.md`, Commands).
 
 **Seen is per browser, by entry id, not by date.** `WhatsNewCubit` keeps the ids under
 `flutter.kintsugi-whats-new-seen`. A PR written on Monday can merge after one written on Tuesday that a

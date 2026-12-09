@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Restart Policy: Days without a restart. A Windows PC that has not restarted in that many days, for example 7, now gets the same reminders, deadline and restart as one waiting to finish updates, and the reminder says how long it has gone without one. 0, the starting value, is off. Windows PCs need agent 0.84.0."
+    }
+  ]
+}
