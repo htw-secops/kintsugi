@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "The server now refuses any integration feed that has no caller list of its own, instead of falling back to the host-health callers."
+    }
+  ]
+}
