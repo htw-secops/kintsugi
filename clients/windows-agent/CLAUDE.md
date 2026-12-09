@@ -1156,7 +1156,7 @@ impersonates the test process's own user and round-trips the person's folder, hi
 ## The repair ladder for a damaged component store
 
 `update_repair.rs`. When `os_update::install` fails with one of `DAMAGED_STORE_CODES` (0x800F081F, 0x800F0831, 0x80073712,
-0x800F0922) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
+0x800F0922, and since December 2026 0x800F0993, 0x80070306, 0x800F0989, 0x800736B3) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
 through: **1** a second install, **2** `DISM /RestoreHealth` and install again, **3** the update's standalone `.msu` from the
 Microsoft Update Catalog, installed with `wusa`, and install again (what is left pending), **4** fail with
 `NEEDS_REPAIR: <KB>, <code> still fails after ...`, the original failure inside it. Step 4 goes to the server as the failed
