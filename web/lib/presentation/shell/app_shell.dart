@@ -280,6 +280,11 @@ class _Sidebar extends StatelessWidget {
                       path: Routes.vulnerabilitiesExposed,
                       selected: location == Routes.vulnerabilitiesExposed,
                     ),
+                    _SubNavLink(
+                      label: 'CrowdStrike',
+                      path: Routes.vulnerabilitiesFalcon,
+                      selected: location == Routes.vulnerabilitiesFalcon,
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),

@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Vulnerabilities has a new CrowdStrike page. It shows when Falcon last synced, how many known-exploited findings are open, how many devices they sit on and how many are past 14 days, plus the most widespread CVEs."
+    }
+  ]
+}

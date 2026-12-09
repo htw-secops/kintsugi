@@ -12,4 +12,8 @@ class KevFindingRepositoryImpl implements KevFindingRepository {
   Future<HostKevFindings> forHost(String hostId) async => hostKevFindingsFromJson(
         await _api.getJson('/api/hosts/${Uri.encodeComponent(hostId)}/kev-findings') as Map<String, dynamic>,
       );
+
+  @override
+  Future<FalconSummary> summary() async =>
+      falconSummaryFromJson(await _api.getJson('/api/admin/falcon-settings/summary') as Map<String, dynamic>);
 }

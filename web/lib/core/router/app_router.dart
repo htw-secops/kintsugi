@@ -48,6 +48,7 @@ import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
 import '../../presentation/vulnerabilities/exposed_applications_screen.dart';
+import '../../presentation/vulnerabilities/falcon_summary_screen.dart';
 import '../../presentation/whats_new/whats_new_screen.dart';
 import '../di/locator.dart';
 import '../diagnostics/diagnostics_log.dart';
@@ -152,6 +153,7 @@ abstract final class Routes {
   static const vulnerabilities = '/vulnerabilities';
   static const vulnerabilitiesMapping = '/vulnerabilities/mapping';
   static const vulnerabilitiesExposed = '/vulnerabilities/exposed';
+  static const vulnerabilitiesFalcon = '/vulnerabilities/falcon';
 
   static const upgradeScripts = '/upgrade-scripts';
   static const diagnostics = '/diagnostics';
@@ -464,6 +466,10 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.vulnerabilitiesExposed,
             builder: (_, _) => const ExposedApplicationsScreen(),
+          ),
+          GoRoute(
+            path: Routes.vulnerabilitiesFalcon,
+            builder: (_, _) => const FalconSummaryScreen(),
           ),
         ],
       ),

@@ -16,11 +16,17 @@ class _Repo implements KevFindingRepository {
 
   @override
   Future<HostKevFindings> forHost(String hostId) async => result;
+
+  @override
+  Future<FalconSummary> summary() => throw UnimplementedError();
 }
 
 class _Fails implements KevFindingRepository {
   @override
   Future<HostKevFindings> forHost(String hostId) => Future.error(StateError('down'));
+
+  @override
+  Future<FalconSummary> summary() => throw UnimplementedError();
 }
 
 Future<void> _open(WidgetTester tester) async {

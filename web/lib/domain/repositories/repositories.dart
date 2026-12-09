@@ -736,6 +736,9 @@ abstract interface class RestartPolicySettingsRepository {
 /// Known-exploited findings from CrowdStrike, for one device's page.
 abstract interface class KevFindingRepository {
   Future<HostKevFindings> forHost(String hostId);
+
+  /// The fleet-wide Falcon summary (admin session).
+  Future<FalconSummary> summary();
 }
 
 /// The security agent install attempts for one device's page, as the admin API lists them.
