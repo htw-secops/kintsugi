@@ -54,8 +54,9 @@ public class HostEventRepository : IHostEventRepository
             .Where(e => e.OccurredUtc >= sinceUtc
                 && (e.Kind == HostEventKind.ApplicationPatched
                     || e.Kind == HostEventKind.OperatingSystemPatched
-                    || e.Kind == HostEventKind.PatchNowPickedUp))
-            .Select(e => new PatchActivityRecord(e.HostId, e.Kind, e.Subject, e.OccurredUtc))
+                    || e.Kind == HostEventKind.PatchNowPickedUp
+                    || e.Kind == HostEventKind.PatchNowRequested))
+            .Select(e => new PatchActivityRecord(e.HostId, e.Kind, e.Subject, e.OccurredUtc, e.Actor))
             .ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<HostEvent>> GetEventsSinceAsync(DateTimeOffset sinceUtc, int take, CancellationToken cancellationToken) =>
