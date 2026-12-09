@@ -639,14 +639,16 @@ say the rest; what is easy to break:
   component-store repair waited for space or `os_update::install` failed for it), at most once a day.
   Requested: the server's `disk-cleanup` action on a log-collection request (`hardware_check::DISK_CLEANUP`), from the
   device report's "Free up space now". It runs whatever the switch says and is not held by the day's limit, but stamps it.
-- **An automatic run empties the warned person's Downloads, an hour after a tray balloon** (`disk_cleanup::step`). With
+- **An automatic run empties the warned person's Downloads, an hour after a popup warning** (`disk_cleanup::step`). With
   Downloads in the policy, a run that is due first leaves the warning in `disk-cleanup.json`; the tray's restart-prompt
   poll takes it (`take_notice`, chained after `hardware_check`'s in `restart_watch::answer`) and stamps it shown, and the
   first check-in 50 minutes or more after that runs with `$emptyDownloadsOf` set to that one profile folder. Only a PC with
-  exactly one person signed in, at the console, with a tray running, can be warned: with two, the balloon could reach the
+  exactly one person signed in, at the console, with a tray running, can be warned: with two, the warning could reach the
   other one. Anyone else's Downloads, and every Downloads when nobody could be warned or the tray never took it, keep the
   days rule. A warning over two hours old is given again. Both threads write the file, so every write goes through
-  `update_state` under its lock. The balloon is only a balloon: Focus Assist can hide it, and the run still goes ahead.
+  `update_state` under its lock. The warning is a card like the restart prompts (`Notice.popup`, `restart_prompt::notice_card`),
+  on a thread of its own so it never waits behind an unanswered restart prompt and is never held while the person
+  presents; it stays up 50 minutes. A tray too old for the card ignores `popup` and shows the balloon (`Notice.text`).
 - **Held, both ways**: on Windows Server, in maintenance, while a feature upgrade, a repair install, a Windows update or a
   `wusa` runs. A requested run held for a reason that passes reports `deferred`, so the action is asked again; a server
   reports `skipped`. Setup's folders are kept while a restart is pending or an upgrade or repair install is staged.

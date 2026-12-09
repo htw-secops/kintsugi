@@ -118,9 +118,10 @@ pub struct Reply {
     pub view: PromptView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// A one-off balloon on the tray icon that has nothing to do with restarting for updates, carried on this poll
-    /// because it is the tray's one regular conversation with the service: today only "a memory test will run at the
-    /// next restart" (`hardware_check::take_notice`). Answered whether or not the restart prompts are on.
+    /// A one-off notice that has nothing to do with restarting for updates, carried on this poll because it is the tray's
+    /// one regular conversation with the service: "a memory test will run at the next restart" as a balloon
+    /// (`hardware_check::take_notice`), and "your Downloads will be emptied in the next hour" as a card
+    /// (`disk_cleanup::take_notice`). Answered whether or not the restart prompts are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Notice>,
 }
@@ -130,6 +131,58 @@ pub struct Reply {
 pub struct Notice {
     pub title: String,
     pub text: String,
+    /// Set for a notice the person must not miss: shown as a popup card like the restart prompts instead of the balloon.
+    /// An older tray ignores it and shows the balloon, so the notice still arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup: Option<NoticePopup>,
+}
+
+/// What a notice's card says beyond its title ([`notice_card`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticePopup {
+    pub eyebrow: String,
+    pub body: String,
+    pub warning_title: String,
+    /// What the person should do, in the card's warning panel.
+    pub warning: String,
+}
+
+/// How long a notice's card stays up unanswered: until the disk clean-up's warned run is due
+/// (`disk_cleanup::WARNING_LEAD_SECS`), so somebody away from their desk still finds it when they come back.
+const NOTICE_POPUP_TIMEOUT_SECS: u64 = 50 * 60;
+
+/// A notice as a card: its title, the body, the warning panel, and one button that closes it.
+pub fn notice_card(title: &str, popup: &NoticePopup) -> Card {
+    Card {
+        eyebrow: popup.eyebrow.clone(),
+        title: title.to_string(),
+        body: Some(popup.body.clone()),
+        rows: Vec::new(),
+        more: 0,
+        callout: Some(Callout { tone: Tone::Warning, title: Some(popup.warning_title.clone()), text: popup.warning.clone() }),
+        progress: None,
+        note: None,
+        footer_note: None,
+        buttons: vec![Button { label: "OK".to_string(), style: ButtonStyle::Primary }],
+        focused: 0,
+    }
+}
+
+/// Shows a notice: its card on a thread of its own, so it is never queued behind a restart prompt the person has not
+/// answered and is never held while they present (the time it warns of is already running), or else the balloon. A
+/// card that cannot be drawn falls back to the balloon.
+fn show_notice(notice: Notice) {
+    let Some(popup) = notice.popup.clone() else {
+        tray_menu::notify(&notice.title, &notice.text);
+        return;
+    };
+    std::thread::spawn(move || {
+        popup::enable_dpi_awareness();
+        if let Err(err) = popup::run_modal(notice_card(&notice.title, &popup), NOTICE_POPUP_TIMEOUT_SECS, &Branding::current()) {
+            logging::warn(&format!("could not show the notice as a card, showing it as a balloon: {err:#}"));
+            tray_menu::notify(&notice.title, &notice.text);
+        }
+    });
 }
 
 /// The screen an engine decision calls for. The quiet and forced restarts are not screens at all.
@@ -432,10 +485,10 @@ pub(crate) fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, 
 /// "presenting" is reported while a card is up.
 fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Result<()> {
     let presenting = presenting_now();
-    let reply = ask(Command::Poll, presenting)?;
-    if let Some(notice) = &reply.notice {
+    let mut reply = ask(Command::Poll, presenting)?;
+    if let Some(notice) = reply.notice.take() {
         logging::info(&format!("showing a notice from the service: {}", notice.title));
-        tray_menu::notify(&notice.title, &notice.text);
+        show_notice(notice);
     }
     if let Some(view) = next_to_show(held, reply.view, presenting, now_epoch()) {
         if CARD_UP.swap(true, Ordering::SeqCst) {
@@ -502,7 +555,7 @@ mod tests {
         let reply = Reply {
             view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true, extension_hours: 12 },
             message: Some("ok".to_string()),
-            notice: Some(Notice { title: "t".to_string(), text: "x".to_string() }),
+            notice: Some(Notice { title: "t".to_string(), text: "x".to_string(), popup: None }),
         };
 
         let json = serde_json::to_string(&reply).unwrap();

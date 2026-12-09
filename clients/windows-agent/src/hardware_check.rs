@@ -926,7 +926,7 @@ pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
     state.notified = true;
     state.save(&path);
     logging::info("hardware check: telling the person a memory test will run at the next restart");
-    Some(crate::restart_prompt::Notice { title: NOTICE_TITLE.to_string(), text: NOTICE_TEXT.to_string() })
+    Some(crate::restart_prompt::Notice { title: NOTICE_TITLE.to_string(), text: NOTICE_TEXT.to_string(), popup: None })
 }
 
 fn now_epoch() -> i64 {

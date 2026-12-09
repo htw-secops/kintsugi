@@ -12,9 +12,9 @@
 //!   `repair-short-of-space`). At most once in [`MIN_GAP_SECS`] (24 hours), whatever the trigger.
 //!
 //! **An automatic run empties the Downloads of the person it warned, an hour after the warning** ([`step`]). When it is due
-//! and Downloads is in the policy, it first leaves a tray balloon ([`take_notice`]) telling the one person signed in that
+//! and Downloads is in the policy, it first leaves a popup card like the restart prompts ([`take_notice`]) telling the one person signed in that
 //! their Downloads will be emptied in the next hour and to move what they need to Google Drive, and runs at the first
-//! check-in at least [`WARNING_LEAD_SECS`] after the balloon was shown, deleting everything in that one profile's
+//! check-in at least [`WARNING_LEAD_SECS`] after the tray showed it, deleting everything in that one profile's
 //! Downloads rather than only what is older than the policy's days. Only one person signed in, at the console, with a tray
 //! running, can be warned: on a PC with two people signed in, or nobody, or no tray, the run goes ahead at once with the
 //! days rule alone, because emptying a Downloads nobody was told about is the one thing this must not do. A requested run
@@ -80,7 +80,7 @@ const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
 
 /// How long after the warning was shown an automatic run may empty Downloads. Under an hour, because the check-ins that
-/// run it are an hour apart and the balloon is shown seconds after one: a full hour would make every warning wait two.
+/// run it are an hour apart and the warning is shown seconds after one: a full hour would make every warning wait two.
 pub(crate) const WARNING_LEAD_SECS: u64 = 50 * 60;
 
 /// A warning older than this no longer covers emptying Downloads (the run was held since, or space came back), and a new
@@ -88,6 +88,9 @@ pub(crate) const WARNING_LEAD_SECS: u64 = 50 * 60;
 const WARNING_STALE_SECS: u64 = 2 * 60 * 60;
 
 const NOTICE_TITLE: &str = "Your Downloads folder will be emptied";
+/// The card's words ([`notice`]). [`NOTICE_TEXT`] says the same in one balloon, for a tray too old to draw the card.
+const NOTICE_BODY: &str = "This computer is running out of disk space. In the next hour, Kintsugi will delete everything in your Downloads folder to make room.";
+const NOTICE_WARNING: &str = "Move any files you need to Google Drive now. Anything still in Downloads will be deleted.";
 const NOTICE_TEXT: &str = "This computer is running out of disk space. In the next hour, Kintsugi will delete everything in your Downloads folder. If you need to keep any of those files, move them to Google Drive now.";
 
 /// Why a clean-up ran, as the timeline's source says it.
@@ -214,7 +217,7 @@ pub(crate) struct Warning {
     /// The profile folder of the person warned, whose Downloads alone is emptied.
     pub profile: String,
     pub queued_at: u64,
-    /// When the tray took the balloon to show it. `None` until then.
+    /// When the tray took the warning to show it. `None` until then.
     pub shown_at: Option<u64>,
 }
 
@@ -230,7 +233,7 @@ pub(crate) enum Step {
 }
 
 /// The Downloads warning's decision, once [`due`] says run. `can_warn`: exactly one person is signed in, at the console,
-/// with a tray to show the balloon. A warning stamped later than now was written while the clock was ahead, and counts
+/// with a tray to show the warning. A warning stamped later than now was written while the clock was ahead, and counts
 /// as stale rather than as an hour that never ends.
 pub(crate) fn step(downloads_on: bool, warning: Option<&Warning>, can_warn: bool, now: u64) -> Step {
     if !downloads_on {
@@ -519,7 +522,7 @@ pub(crate) fn tick(context: &Context) {
 }
 
 /// The profile folder of the one person who can be warned: the only person signed in, at the console, with a tray
-/// running to show the balloon. With two people signed in, the balloon could reach the wrong one, and the other's
+/// running to show the warning. With two people signed in, the warning could reach the wrong one, and the other's
 /// Downloads would be emptied unwarned.
 fn who_to_warn() -> Option<String> {
     let sessions = crate::presence::user_sessions().ok()?;
@@ -554,7 +557,21 @@ pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
     warning.shown_at = Some(now_epoch());
     logging::info(&format!("disk clean-up: the tray is showing {} that their Downloads will be emptied in the next hour", warning.profile));
     state.save();
-    Some(crate::restart_prompt::Notice { title: NOTICE_TITLE.to_string(), text: NOTICE_TEXT.to_string() })
+    Some(notice())
+}
+
+/// The warning as the tray shows it: a card like the restart prompts, or the balloon on a tray too old for the card.
+fn notice() -> crate::restart_prompt::Notice {
+    crate::restart_prompt::Notice {
+        title: NOTICE_TITLE.to_string(),
+        text: NOTICE_TEXT.to_string(),
+        popup: Some(crate::restart_prompt::NoticePopup {
+            eyebrow: "Disk space".to_string(),
+            body: NOTICE_BODY.to_string(),
+            warning_title: "Keep what you need".to_string(),
+            warning: NOTICE_WARNING.to_string(),
+        }),
+    }
 }
 
 /// An administrator's "Free up space now", from log collection: the outcome word and its detail, in `hardware_check`'s
@@ -889,6 +906,23 @@ mod tests {
     fn an_older_agents_state_reads_with_no_warning() {
         let state: State = serde_json::from_str(r#"{"last_run":5,"unsent":null}"#).unwrap();
         assert_eq!(state, State { last_run: Some(5), ..State::default() });
+    }
+
+    #[test]
+    fn the_warning_is_a_card_like_the_restart_prompt_with_one_button() {
+        let notice = notice();
+        let card = crate::restart_prompt::notice_card(&notice.title, notice.popup.as_ref().unwrap());
+        assert_eq!(card.title, "Your Downloads folder will be emptied");
+        assert!(card.body.unwrap().contains("In the next hour") && card.callout.as_ref().unwrap().text.contains("Google Drive"));
+        assert_eq!(card.callout.unwrap().tone, crate::popup::Tone::Warning);
+        assert_eq!(card.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["OK"]);
+        // An older tray reads the reply without the card and shows the balloon.
+        let json = serde_json::to_string(&notice).unwrap();
+        let older: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!((older["title"].as_str(), older["text"].as_str()), (Some(NOTICE_TITLE), Some(NOTICE_TEXT)));
+        assert_eq!(serde_json::from_str::<crate::restart_prompt::Notice>(&json).unwrap(), notice);
+        let balloon: crate::restart_prompt::Notice = serde_json::from_str(r#"{"title":"t","text":"x"}"#).unwrap();
+        assert_eq!(balloon.popup, None);
     }
 
     #[test]
