@@ -13,9 +13,11 @@
 //!
 //! **An automatic run empties the Downloads of the person it warned, an hour after the warning** ([`step`]). When it is due
 //! and Downloads is in the policy, it first leaves a popup card like the restart prompts ([`take_notice`]) telling the one person signed in that
-//! their Downloads will be emptied in the next hour and to move what they need to Google Drive, and runs at the first
-//! check-in at least [`WARNING_LEAD_SECS`] after the tray showed it, deleting everything in that one profile's
-//! Downloads rather than only what is older than the policy's days. Only one person signed in, at the console, with a tray
+//! their Downloads will be emptied in the next hour and to move what they need somewhere safe, and runs at the first
+//! check-in at least [`WARNING_LEAD_SECS`] after they answered it ([`note_answered`]), deleting everything in that one
+//! profile's Downloads rather than only what is older than the policy's days. The hour runs from the answer, not from
+//! when the card went up: a card on a locked screen overnight was never read, so a card nobody answers (it times out,
+//! or is closed with its close box) leaves the run to the days rule alone. Only one person signed in, at the console, with a tray
 //! running, can be warned: on a PC with two people signed in, or nobody, or no tray, the run goes ahead at once with the
 //! days rule alone, because emptying a Downloads nobody was told about is the one thing this must not do. A requested run
 //! never warns and never empties.
@@ -79,8 +81,9 @@ const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// How long after the warning was shown an automatic run may empty Downloads. Under an hour, because the check-ins that
-/// run it are an hour apart and the warning is shown seconds after one: a full hour would make every warning wait two.
+/// How long after the person answered the warning an automatic run may empty Downloads, and how long the card waits for
+/// that answer (`restart_prompt::NOTICE_POPUP_TIMEOUT_SECS`). Under an hour, because the check-ins that run it are an
+/// hour apart: a full hour would make a warning answered at once wait two.
 pub(crate) const WARNING_LEAD_SECS: u64 = 50 * 60;
 
 /// A warning older than this no longer covers emptying Downloads (the run was held since, or space came back), and a new
@@ -90,8 +93,8 @@ const WARNING_STALE_SECS: u64 = 2 * 60 * 60;
 const NOTICE_TITLE: &str = "Your Downloads folder will be emptied";
 /// The card's words ([`notice`]). [`NOTICE_TEXT`] says the same in one balloon, for a tray too old to draw the card.
 const NOTICE_BODY: &str = "This computer is running out of disk space. In the next hour, Kintsugi will delete everything in your Downloads folder to make room.";
-const NOTICE_WARNING: &str = "Move any files you need to Google Drive now. Anything still in Downloads will be deleted.";
-const NOTICE_TEXT: &str = "This computer is running out of disk space. In the next hour, Kintsugi will delete everything in your Downloads folder. If you need to keep any of those files, move them to Google Drive now.";
+const NOTICE_WARNING: &str = "Move any files you need to keep somewhere safe now, such as your cloud storage. Anything still in Downloads will be deleted.";
+const NOTICE_TEXT: &str = "This computer is running out of disk space. In the next hour, Kintsugi will delete everything in your Downloads folder. Move any files you need to keep somewhere safe now, such as your cloud storage.";
 
 /// Why a clean-up ran, as the timeline's source says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +222,10 @@ pub(crate) struct Warning {
     pub queued_at: u64,
     /// When the tray took the warning to show it. `None` until then.
     pub shown_at: Option<u64>,
+    /// When the person answered the card, with OK or Open Downloads: the hour runs from here. `None` until then, and for
+    /// good if the card times out, is closed with its close box, or was shown as a balloon by a tray too old for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<u64>,
 }
 
 /// What an automatic run that is due does about Downloads.
@@ -240,11 +247,12 @@ pub(crate) fn step(downloads_on: bool, warning: Option<&Warning>, can_warn: bool
         return Step::Run(None);
     }
     if let Some(warning) = warning {
-        let since = warning.shown_at.unwrap_or(warning.queued_at);
+        let since = warning.answered_at.or(warning.shown_at).unwrap_or(warning.queued_at);
         if since <= now && now - since < WARNING_STALE_SECS {
-            return match warning.shown_at {
+            return match warning.answered_at {
+                // An hour since the answer, or the card is still up waiting for one.
                 _ if now - since < WARNING_LEAD_SECS => Step::Wait,
-                // The tray never took it, so nobody was told: the days rule alone.
+                // Nobody answered it (or the tray never took it), so nobody is known to have read it: the days rule alone.
                 None => Step::Run(None),
                 Some(_) => Step::Run(Some(warning.profile.clone())),
             };
@@ -510,7 +518,7 @@ pub(crate) fn tick(context: &Context) {
         Step::Warn => {
             let profile = profile.unwrap_or_default();
             logging::info(&format!("disk clean-up: due ({trigger:?}); warning {profile} that their Downloads will be emptied in the next hour"));
-            update_state(|state| state.warning = Some(Warning { profile, queued_at: now, shown_at: None }));
+            update_state(|state| state.warning = Some(Warning { profile, queued_at: now, shown_at: None, answered_at: None }));
         }
         Step::Run(empty_downloads_of) => {
             logging::info(&format!("disk clean-up: starting ({:?}, {} free)", trigger, free_bytes.map_or_else(|| "unknown".to_string(), gb)));
@@ -549,7 +557,8 @@ fn session_profile(session: u32) -> Option<String> {
     profile.map(|path| path.to_string_lossy().into_owned())
 }
 
-/// The Downloads warning for the tray's poll (`restart_watch::answer`), once: stamps it shown, which starts its hour.
+/// The Downloads warning for the tray's poll (`restart_watch::answer`), once: stamps it shown. Its hour starts only when
+/// the person answers the card ([`note_answered`]).
 pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
     let _guard = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut state = State::load();
@@ -558,6 +567,19 @@ pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
     logging::info(&format!("disk clean-up: the tray is showing {} that their Downloads will be emptied in the next hour", warning.profile));
     state.save();
     Some(notice())
+}
+
+/// The person answered the warning's card (`restart_prompt::show_notice`, by way of `restart_watch::answer`): stamps it,
+/// which starts its hour. Only a warning shown and not yet answered: a late answer to one the run already gave up on
+/// stamps nothing.
+pub fn note_answered() {
+    let now = now_epoch();
+    update_state(|state| {
+        if let Some(warning) = state.warning.as_mut().filter(|warning| warning.shown_at.is_some() && warning.answered_at.is_none()) {
+            warning.answered_at = Some(now);
+            logging::info(&format!("disk clean-up: {} answered the warning; their Downloads will be emptied in the next hour", warning.profile));
+        }
+    });
 }
 
 /// The warning as the tray shows it: a card like the restart prompts, or the balloon on a tray too old for the card.
@@ -614,7 +636,7 @@ fn run_live(policy: &DiskCleanupPolicy, trigger: Trigger, empty_downloads_of: Op
         Err(err) => format!("The clean-up did not finish: {err:#}"),
     };
     if let (Some(profile), Ok(_)) = (empty_downloads_of, &outcome) {
-        detail = format!("Emptied the Downloads folder in {profile}, except files in use, after warning the person signed in an hour before. {detail}");
+        detail = format!("Emptied the Downloads folder in {profile}, except files in use, an hour after the person signed in answered the warning. {detail}");
     }
     let detail = cut(&detail, MAX_DETAIL_CHARS);
     logging::info(&format!("disk clean-up: {detail}"));
@@ -867,17 +889,34 @@ mod tests {
     }
 
     fn shown(ago: u64) -> Warning {
-        Warning { profile: r"C:\Users\pat".to_string(), queued_at: NOW - ago - 20, shown_at: Some(NOW - ago) }
+        Warning { profile: r"C:\Users\pat".to_string(), queued_at: NOW - ago - 20, shown_at: Some(NOW - ago), answered_at: None }
+    }
+
+    /// Shown a few minutes before it was answered, `ago` seconds before now.
+    fn answered(ago: u64) -> Warning {
+        Warning { answered_at: Some(NOW - ago), ..shown(ago + 300) }
     }
 
     #[test]
     fn a_due_run_warns_first_and_empties_downloads_after_the_hour() {
         assert_eq!(step(true, None, true, NOW), Step::Warn);
-        assert_eq!(step(true, Some(&shown(60)), true, NOW), Step::Wait);
-        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS - 1)), true, NOW), Step::Wait);
-        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS)), true, NOW), Step::Run(Some(r"C:\Users\pat".to_string())));
+        assert_eq!(step(true, Some(&answered(60)), true, NOW), Step::Wait);
+        assert_eq!(step(true, Some(&answered(WARNING_LEAD_SECS - 1)), true, NOW), Step::Wait);
+        assert_eq!(step(true, Some(&answered(WARNING_LEAD_SECS)), true, NOW), Step::Run(Some(r"C:\Users\pat".to_string())));
         // Whoever is signed in by then: the person warned is the one emptied.
-        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS)), false, NOW), Step::Run(Some(r"C:\Users\pat".to_string())));
+        assert_eq!(step(true, Some(&answered(WARNING_LEAD_SECS)), false, NOW), Step::Run(Some(r"C:\Users\pat".to_string())));
+        // Answered late in the card's time: the hour runs from the answer, not from when it went up.
+        let late = Warning { answered_at: Some(NOW - 600), ..shown(WARNING_LEAD_SECS) };
+        assert_eq!(step(true, Some(&late), true, NOW), Step::Wait);
+    }
+
+    #[test]
+    fn a_card_nobody_answered_empties_nothing() {
+        // Still up, waiting for an answer.
+        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS - 1)), true, NOW), Step::Wait);
+        // It timed out on a locked screen, or was closed with its close box: the days rule alone, never the empty-all.
+        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS)), true, NOW), Step::Run(None));
+        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS)), false, NOW), Step::Run(None));
     }
 
     #[test]
@@ -885,21 +924,21 @@ mod tests {
         assert_eq!(step(true, None, false, NOW), Step::Run(None));
         // Downloads switched off: nothing in it is deleted, so nothing to warn of.
         assert_eq!(step(false, None, true, NOW), Step::Run(None));
-        assert_eq!(step(false, Some(&shown(WARNING_LEAD_SECS)), true, NOW), Step::Run(None));
+        assert_eq!(step(false, Some(&answered(WARNING_LEAD_SECS)), true, NOW), Step::Run(None));
     }
 
     #[test]
     fn a_warning_the_tray_never_showed_empties_nothing() {
-        let queued = |ago: u64| Warning { profile: "p".to_string(), queued_at: NOW - ago, shown_at: None };
+        let queued = |ago: u64| Warning { profile: "p".to_string(), queued_at: NOW - ago, shown_at: None, answered_at: None };
         assert_eq!(step(true, Some(&queued(60)), true, NOW), Step::Wait, "the tray polls every 30 seconds");
         assert_eq!(step(true, Some(&queued(WARNING_LEAD_SECS)), true, NOW), Step::Run(None));
     }
 
     #[test]
     fn a_stale_warning_is_given_again_and_a_future_one_counts_as_stale() {
-        assert_eq!(step(true, Some(&shown(WARNING_STALE_SECS)), true, NOW), Step::Warn);
-        assert_eq!(step(true, Some(&shown(WARNING_STALE_SECS)), false, NOW), Step::Run(None));
-        let ahead = Warning { profile: "p".to_string(), queued_at: NOW + 3600, shown_at: Some(NOW + 3600) };
+        assert_eq!(step(true, Some(&answered(WARNING_STALE_SECS)), true, NOW), Step::Warn);
+        assert_eq!(step(true, Some(&answered(WARNING_STALE_SECS)), false, NOW), Step::Run(None));
+        let ahead = Warning { answered_at: Some(NOW + 3600), ..shown(0) };
         assert_eq!(step(true, Some(&ahead), true, NOW), Step::Warn);
     }
 
@@ -907,20 +946,23 @@ mod tests {
     fn an_older_agents_state_reads_with_no_warning() {
         let state: State = serde_json::from_str(r#"{"last_run":5,"unsent":null}"#).unwrap();
         assert_eq!(state, State { last_run: Some(5), ..State::default() });
+        // A warning written before answers were counted reads as unanswered, so it can only fall back to the days rule.
+        let state: State = serde_json::from_str(r#"{"last_run":5,"unsent":null,"warning":{"profile":"p","queued_at":1,"shown_at":2}}"#).unwrap();
+        assert_eq!(state.warning.unwrap().answered_at, None);
     }
 
     #[test]
-    fn the_warning_is_a_card_like_the_restart_prompt_with_one_button() {
+    fn the_warning_is_a_card_like_the_restart_prompt_that_return_cannot_answer() {
         let notice = notice();
         let card = crate::restart_prompt::notice_card(&notice.title, notice.popup.as_ref().unwrap());
         assert_eq!(card.title, "Your Downloads folder will be emptied");
-        assert!(card.body.unwrap().contains("In the next hour") && card.callout.as_ref().unwrap().text.contains("Google Drive"));
+        assert!(card.body.unwrap().contains("In the next hour") && card.callout.as_ref().unwrap().text.contains("somewhere safe"));
         assert_eq!(card.callout.unwrap().tone, crate::popup::Tone::Warning);
         assert_eq!(card.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["Open Downloads", "OK"]);
         assert_eq!(card.buttons[crate::restart_prompt::OPEN_DOWNLOADS_BUTTON].label, "Open Downloads");
         assert_eq!(card.buttons[crate::restart_prompt::OPEN_DOWNLOADS_BUTTON].style, crate::popup::ButtonStyle::Primary);
-        // Return presses OK, which only closes the card.
-        assert_eq!(card.buttons[card.focused].label, "OK");
+        // Answering starts the hour, so a stray Return or Space as the card takes the foreground must not answer it.
+        assert_eq!(card.focused, crate::popup::NO_FOCUS);
         // An older tray reads the reply without the card and shows the balloon.
         let json = serde_json::to_string(&notice).unwrap();
         let older: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -935,7 +977,7 @@ mod tests {
         // NOTIFYICONDATAW's szInfoTitle and szInfo hold 64 and 256 UTF-16 units, with the NUL.
         assert!(NOTICE_TITLE.encode_utf16().count() < 64);
         assert!(NOTICE_TEXT.encode_utf16().count() < 256);
-        assert!(NOTICE_TEXT.contains("Google Drive") && NOTICE_TEXT.contains("next hour"));
+        assert!(NOTICE_TEXT.contains("somewhere safe") && NOTICE_TEXT.contains("next hour"));
     }
 
     #[test]

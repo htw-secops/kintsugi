@@ -426,9 +426,10 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
       ),
       const HintText(
         'With this ticked, a clean-up that starts by itself first warns the person signed in that their Downloads folder will '
-        'be emptied in the next hour, and to move anything they need to Google Drive. An hour later everything in their '
-        'Downloads is deleted, not only old files. If nobody can be warned (nobody signed in, more than one person signed in, '
-        'or no Kintsugi icon running), only files untouched for the days above are deleted, as "Free up space now" always does.',
+        'be emptied in the next hour, and to move anything they need somewhere safe. An hour after they answer the warning, '
+        'everything in their Downloads is deleted, not only old files. If nobody can be warned (nobody signed in, more than '
+        'one person signed in, or no Kintsugi icon running), or nobody answers the warning, only files untouched for the days '
+        'above are deleted, as "Free up space now" always does.',
       ),
     ];
   }

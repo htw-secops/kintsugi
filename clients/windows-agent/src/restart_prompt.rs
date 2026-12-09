@@ -44,6 +44,8 @@ pub enum Command {
     Snooze(Snooze),
     /// "I'm busy": the once-per-cycle extension.
     Busy,
+    /// The person answered a notice's card, which starts the disk clean-up's hour (`disk_cleanup::note_answered`).
+    NoticeAnswered,
 }
 
 impl Command {
@@ -53,6 +55,7 @@ impl Command {
             Command::RestartNow => "restart-now".to_string(),
             Command::Snooze(choice) => format!("snooze-{}", choice.as_str()),
             Command::Busy => "busy".to_string(),
+            Command::NoticeAnswered => "notice-answered".to_string(),
         }
     }
 }
@@ -74,6 +77,7 @@ pub fn parse_request(body: &str) -> Option<(Command, bool)> {
         "poll" => Command::Poll,
         "restart-now" => Command::RestartNow,
         "busy" => Command::Busy,
+        "notice-answered" => Command::NoticeAnswered,
         other => Command::Snooze(Snooze::parse(other.strip_prefix("snooze-")?)?),
     };
     let presenting = match words.next() {
@@ -151,22 +155,22 @@ pub struct NoticePopup {
     pub open_downloads: bool,
 }
 
-/// How long a notice's card stays up unanswered: until the disk clean-up's warned run is due
-/// (`disk_cleanup::WARNING_LEAD_SECS`), so somebody away from their desk still finds it when they come back.
-const NOTICE_POPUP_TIMEOUT_SECS: u64 = 50 * 60;
+/// How long a notice's card stays up unanswered: as long as the disk clean-up waits for the answer before it gives up
+/// and runs with the days rule alone, so somebody away from their desk still finds it if they come back in time.
+const NOTICE_POPUP_TIMEOUT_SECS: u64 = crate::disk_cleanup::WARNING_LEAD_SECS;
 
 /// The button on a notice's card that opens Downloads, when [`NoticePopup::open_downloads`] puts it there.
 pub const OPEN_DOWNLOADS_BUTTON: usize = 0;
 
 /// A notice as a card: its title, the body, the warning panel, and OK, after "Open Downloads" when it has one. Laid out
-/// like the restart prompts: the action filled on the left, the safe button on the right with the focus, so a stray
-/// Return only closes the card.
+/// like the restart prompts, the action filled on the left. No button has the focus: answering is what tells the service
+/// the person read it, so a Return or Space typed as the card takes the foreground must not answer it for them.
 pub fn notice_card(title: &str, popup: &NoticePopup) -> Card {
     let ok = Button { label: "OK".to_string(), style: ButtonStyle::Primary };
-    let (buttons, focused) = if popup.open_downloads {
-        (vec![Button { label: "Open Downloads".to_string(), style: ButtonStyle::Primary }, Button { style: ButtonStyle::Neutral, ..ok }], 1)
+    let buttons = if popup.open_downloads {
+        vec![Button { label: "Open Downloads".to_string(), style: ButtonStyle::Primary }, Button { style: ButtonStyle::Neutral, ..ok }]
     } else {
-        (vec![ok], 0)
+        vec![ok]
     };
     Card {
         eyebrow: popup.eyebrow.clone(),
@@ -179,7 +183,7 @@ pub fn notice_card(title: &str, popup: &NoticePopup) -> Card {
         note: None,
         footer_note: None,
         buttons,
-        focused,
+        focused: NO_FOCUS,
     }
 }
 
@@ -202,8 +206,9 @@ fn open_downloads() {
 }
 
 /// Shows a notice: its card on a thread of its own, so it is never queued behind a restart prompt the person has not
-/// answered and is never held while they present (the time it warns of is already running), or else the balloon. A
-/// card that cannot be drawn falls back to the balloon.
+/// answered and is never held while they present, or else the balloon. A button pressed tells the service the person
+/// read it ([`Command::NoticeAnswered`]); a timeout or the close box tells it nothing. A card that cannot be drawn falls
+/// back to the balloon, which answers nothing either.
 fn show_notice(notice: Notice) {
     let Some(popup) = notice.popup.clone() else {
         tray_menu::notify(&notice.title, &notice.text);
@@ -212,8 +217,15 @@ fn show_notice(notice: Notice) {
     std::thread::spawn(move || {
         popup::enable_dpi_awareness();
         match popup::run_modal(notice_card(&notice.title, &popup), NOTICE_POPUP_TIMEOUT_SECS, &Branding::current()) {
-            Ok(Some(OPEN_DOWNLOADS_BUTTON)) if popup.open_downloads => open_downloads(),
-            Ok(_) => {}
+            Ok(Some(button)) => {
+                if let Err(err) = with_retries(CHOICE_ATTEMPTS, Duration::from_secs(2), || ask(Command::NoticeAnswered, presenting_now())) {
+                    logging::warn(&format!("could not tell the service the notice was answered: {err:#}"));
+                }
+                if button == OPEN_DOWNLOADS_BUTTON && popup.open_downloads {
+                    open_downloads();
+                }
+            }
+            Ok(None) => logging::info("the notice's card closed unanswered"),
             Err(err) => {
                 logging::warn(&format!("could not show the notice as a card, showing it as a balloon: {err:#}"));
                 tray_menu::notify(&notice.title, &notice.text);
@@ -583,10 +595,10 @@ mod tests {
     fn a_notice_card_has_ok_alone_unless_it_opens_downloads() {
         let plain = notice_card("T", &popup(false));
         assert_eq!(plain.buttons, [Button { label: "OK".to_string(), style: ButtonStyle::Primary }]);
-        assert_eq!(plain.focused, 0);
+        assert_eq!(plain.focused, NO_FOCUS);
         let card = notice_card("T", &popup(true));
         assert_eq!(card.buttons.iter().map(|b| (b.label.as_str(), b.style)).collect::<Vec<_>>(), [("Open Downloads", ButtonStyle::Primary), ("OK", ButtonStyle::Neutral)]);
-        assert_eq!((card.buttons[OPEN_DOWNLOADS_BUTTON].label.as_str(), card.buttons[card.focused].label.as_str()), ("Open Downloads", "OK"));
+        assert_eq!((card.buttons[OPEN_DOWNLOADS_BUTTON].label.as_str(), card.focused), ("Open Downloads", NO_FOCUS));
         // A popup from before the button reads as one without it.
         let older: NoticePopup = serde_json::from_str(r#"{"eyebrow":"E","body":"B","warning_title":"W","warning":"w"}"#).unwrap();
         assert!(!older.open_downloads);

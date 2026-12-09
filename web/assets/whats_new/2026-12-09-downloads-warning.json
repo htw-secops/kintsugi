@@ -6,7 +6,7 @@
     },
     {
       "kind": "improved",
-      "text": "With Downloads ticked under Settings > Patching Policy > Disk clean-up (Windows), a clean-up that starts by itself now warns the person signed in, with a popup like the restart reminder, that their Downloads folder will be emptied in the next hour and that anything they need should go to Google Drive. An hour later everything in their Downloads is deleted, not only files older than the days you set. If nobody can be warned (nobody signed in, more than one person, or no Kintsugi icon), only the old files go, as before. The device's Activity timeline says when a Downloads folder was emptied. Free up space now never empties Downloads. It needs the Windows agent release that carries it (see the Clients screen)."
+      "text": "With Downloads ticked under Settings > Patching Policy > Disk clean-up (Windows), a clean-up that starts by itself now warns the person signed in, with a popup like the restart reminder, that their Downloads folder will be emptied in the next hour and that anything they need should be moved somewhere safe. An hour after they answer the warning, everything in their Downloads is deleted, not only files older than the days you set. If nobody can be warned (nobody signed in, more than one person, or no Kintsugi icon), or nobody answers the warning, only the old files go, as before. The device's Activity timeline says when a Downloads folder was emptied. Free up space now never empties Downloads. It needs the Windows agent release that carries it (see the Clients screen)."
     }
   ]
 }
