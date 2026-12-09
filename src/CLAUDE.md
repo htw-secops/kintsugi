@@ -2469,6 +2469,15 @@ and reported as reinstalled. A failed install is run once more after a minute; i
 line says the host no longer has the application, and `ApplicationUpdateFailure` titles it "Removed to reinstall, and
 the new version did not install". Every other retry is the agent's own schedule (`retry_state.rs`).
 
+**A third case reinstalls too (owner, 9 Dec 2026): an x64 or x86 MSI on an ARM64 PC that the ARM64 upgrade cannot
+remove.** winget takes an ARM64 PC to the ARM64 build, whose RemoveExistingProducts runs the old package's uninstall,
+and a DLL custom action there cannot run (Error 1723, `0x8A150049`: DisplayLink 10.1's x64 package on a Surface Pro 9,
+every cycle, with every VC++ runtime present). `Get-ForeignArchitectureBlock` reads it as this case only when the
+installer log has Error 1723 *and* RemoveExistingProducts failing, WMI says Windows is ARM64 (this script can run
+under x64 emulation, where `PROCESSOR_ARCHITECTURE` is AMD64), exactly one product has the name, and its cached MSI's
+Template is another platform. The reinstall then also requires an ARM64 MSI in winget's download before it removes
+anything. Same safeguards as the two codes; it is a third trigger, not a second path.
+
 **When winget no longer lists the installed version**, its `winget download` fails (`0x8A150017`: winget-pkgs prunes
 old versions, and LibreOffice 7.6.7.2 had been gone since July 2024), so `Save-RetiredMsiFromKintsugi` asks
 `GET /api/agent-packages/retired-winget-installer?id=&version=&productCode=` instead and the same signature and
