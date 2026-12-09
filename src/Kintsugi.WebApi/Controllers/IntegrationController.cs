@@ -38,7 +38,7 @@ public class IntegrationController : ControllerBase
 
     /// <summary>Every host's agent and OS-update state, keyed by serial, with a deep link to each.</summary>
     [HttpGet("host-health")]
-    [RequireIntegrationCaller]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HostHealth)]
     [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
     [ProducesResponseType(typeof(IntegrationHostHealthResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -51,10 +51,10 @@ public class IntegrationController : ControllerBase
     /// <summary>
     /// One row per device for the Horizon board report: serial, hostname, the full running build, the patch verdict,
     /// whether a restart is pending and the last check-in. The same rows as <c>GET /api/admin/horizon/compliance</c>,
-    /// which needs an administrator's session; this one is for Horizon's own service account.
+    /// which needs an administrator's session; this one is for Horizon's own service account, on its own caller list.
     /// </summary>
     [HttpGet("horizon-compliance")]
-    [RequireIntegrationCaller]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HorizonCompliance)]
     [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
     [ProducesResponseType(typeof(IReadOnlyList<HorizonComplianceRow>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

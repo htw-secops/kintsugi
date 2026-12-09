@@ -754,6 +754,7 @@ class AssetRegisterSettings extends Equatable {
     this.endpointUrl,
     this.healthAudience,
     this.healthCallers = const [],
+    this.horizonCallers = const [],
     this.lastPullUtc,
     this.lastPullStatus,
     this.lastPullCount,
@@ -772,6 +773,10 @@ class AssetRegisterSettings extends Equatable {
   /// Service-account emails allowed to read host health. Empty refuses everyone.
   final List<String> healthCallers;
 
+  /// Service-account emails allowed to read the Horizon compliance feed. A list of its own: a host-health caller
+  /// is not one by being on the other. Empty refuses everyone.
+  final List<String> horizonCallers;
+
   /// Null until the first pull has run.
   final DateTime? lastPullUtc;
 
@@ -789,6 +794,7 @@ class AssetRegisterSettings extends Equatable {
         endpointUrl,
         healthAudience,
         healthCallers,
+        horizonCallers,
         lastPullUtc,
         lastPullStatus,
         lastPullCount,

@@ -36,6 +36,9 @@ public class AssetRegisterSettings : BaseEntity
     /// <summary>Service accounts allowed to read host health. A handful in practice; the cap bounds the column.</summary>
     public const int MaxHealthCallers = 20;
 
+    /// <summary>Service accounts allowed to read the Horizon compliance feed. Its own cap, like its own list.</summary>
+    public const int MaxHorizonCallers = 20;
+
     /// <summary>The longest an email address can be (RFC 5321).</summary>
     public const int MaxEmailLength = 254;
 
@@ -61,6 +64,12 @@ public class AssetRegisterSettings : BaseEntity
     /// <summary>The caller emails allowed to read host health, lower-cased, one per line. Empty refuses every caller.</summary>
     public string HealthCallers { get; private set; } = string.Empty;
 
+    /// <summary>The caller emails allowed to read the Horizon compliance feed, lower-cased, one per line. A list of its
+    /// own, not <see cref="HealthCallers"/>: host health names every device's last signed-in user and disk encryption, which the
+    /// compliance feed does not, so one shared list would let Horizon read host health. Being allowed the one never allows the other. Empty refuses every caller. The audience is
+    /// shared (<see cref="HealthAudience"/>); the list is what says who may ask.</summary>
+    public string HorizonCallers { get; private set; } = string.Empty;
+
     public DateTimeOffset? LastPullUtc { get; private set; }
 
     /// <summary><see cref="StatusOk"/>, <see cref="StatusDisabled"/> or <see cref="StatusError"/>; null until the first pull.</summary>
@@ -78,27 +87,41 @@ public class AssetRegisterSettings : BaseEntity
     {
     }
 
-    public static AssetRegisterSettings Create(bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers)
+    public static AssetRegisterSettings Create(
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null)
     {
         var settings = new AssetRegisterSettings();
-        settings.Apply(enabled, endpointUrl, healthAudience, healthCallers);
+        settings.Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers);
         return settings;
     }
 
-    public void Update(bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers)
+    /// <param name="horizonCallers">Null keeps the stored list, so a settings page that predates the list cannot clear it by
+    /// saving; an empty list clears it on purpose.</param>
+    public void Update(
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null)
     {
-        Apply(enabled, endpointUrl, healthAudience, healthCallers);
+        Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers ?? HorizonCallerList);
         MarkUpdated();
     }
 
     public bool IsConfigured => EndpointUrl is not null;
 
-    public IReadOnlyList<string> HealthCallerList =>
-        HealthCallers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    public IReadOnlyList<string> HealthCallerList => Lines(HealthCallers);
+
+    public IReadOnlyList<string> HorizonCallerList => Lines(HorizonCallers);
 
     /// <summary>Whether <paramref name="email"/> may read host health. Case-insensitive; an empty list allows nobody.</summary>
-    public bool IsHealthCaller(string? email) =>
-        !string.IsNullOrWhiteSpace(email) && HealthCallerList.Contains(email.Trim().ToLowerInvariant(), StringComparer.Ordinal);
+    public bool IsHealthCaller(string? email) => IsListed(HealthCallerList, email);
+
+    /// <summary>Whether <paramref name="email"/> may read the Horizon compliance feed. Case-insensitive; an empty list
+    /// allows nobody, and being a host-health caller does not count.</summary>
+    public bool IsHorizonCaller(string? email) => IsListed(HorizonCallerList, email);
+
+    private static IReadOnlyList<string> Lines(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static bool IsListed(IReadOnlyList<string> list, string? email) =>
+        !string.IsNullOrWhiteSpace(email) && list.Contains(email.Trim().ToLowerInvariant(), StringComparer.Ordinal);
 
     public void RecordPull(string status, int count, DateTimeOffset at)
     {
@@ -130,7 +153,29 @@ public class AssetRegisterSettings : BaseEntity
     public static bool IsValidEmail(string? value) =>
         value is not null && value.Trim().Length <= MaxEmailLength && EmailPattern.IsMatch(value.Trim());
 
-    private void Apply(bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers)
+    /// <summary>One caller list, cleaned: trimmed, lower-cased, de-duplicated, capped, every entry an email address.</summary>
+    private static List<string> NormalizeCallers(IEnumerable<string>? callers, int max, string what)
+    {
+        var list = (callers ?? [])
+            .Select(c => c.Trim().ToLowerInvariant())
+            .Where(c => c.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (list.Count > max)
+        {
+            throw new DomainException($"At most {max} {what} callers.");
+        }
+
+        if (list.FirstOrDefault(c => !IsValidEmail(c)) is { } bad)
+        {
+            throw new DomainException($"'{bad}' is not an email address.");
+        }
+
+        return list;
+    }
+
+    private void Apply(
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers)
     {
         var url = Normalize(endpointUrl);
         if (url is not null && (url.Length > MaxUrlLength || !IsHttpsUrl(url)))
@@ -144,24 +189,13 @@ public class AssetRegisterSettings : BaseEntity
             throw new DomainException($"The host-health audience is longer than {MaxUrlLength} characters.");
         }
 
-        var callers = (healthCallers ?? [])
-            .Select(c => c.Trim().ToLowerInvariant())
-            .Where(c => c.Length > 0)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-        if (callers.Count > MaxHealthCallers)
-        {
-            throw new DomainException($"At most {MaxHealthCallers} host-health callers.");
-        }
-
-        if (callers.FirstOrDefault(c => !IsValidEmail(c)) is { } bad)
-        {
-            throw new DomainException($"'{bad}' is not an email address.");
-        }
+        var callers = NormalizeCallers(healthCallers, MaxHealthCallers, "host-health");
+        var horizon = NormalizeCallers(horizonCallers, MaxHorizonCallers, "Horizon-compliance");
 
         EndpointUrl = url;
         HealthAudience = audience;
         HealthCallers = string.Join('\n', callers);
+        HorizonCallers = string.Join('\n', horizon);
         Enabled = enabled;
         if (Enabled && !IsConfigured)
         {

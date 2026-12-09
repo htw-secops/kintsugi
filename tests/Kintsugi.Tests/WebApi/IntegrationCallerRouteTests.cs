@@ -36,6 +36,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
 {
     public const string Audience = "https://kintsugi.example.com/api/integration/v1/host-health";
     public const string Caller = "register-reader@project.iam.gserviceaccount.com";
+    public const string HorizonCaller = "horizon-reader@project.iam.gserviceaccount.com";
     private const string Path = "/api/integration/v1/host-health";
     private const string HorizonPath = "/api/integration/v1/horizon-compliance";
 
@@ -144,7 +145,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     [Fact]
     public async Task TheHorizonFeed_AnswersAListedCaller_WithTheDocumentedFields()
     {
-        var response = await Get(HorizonPath, Factory.Token());
+        var response = await Get(HorizonPath, Factory.Token(email: HorizonCaller));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -162,6 +163,15 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     public async Task TheHorizonFeed_RefusesEverythingElse_WithABare401(string why, string? token)
     {
         Assert.True((await Get(HorizonPath, token)).StatusCode == HttpStatusCode.Unauthorized, why);
+    }
+
+    [Fact]
+    public async Task EachFeed_RefusesTheOtherFeedsCaller()
+    {
+        // Being on one list never opens the other route: Horizon's account cannot read host health, and the host-health
+        // reader cannot read the compliance feed.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(Path, Factory.Token(email: HorizonCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(HorizonPath, Factory.Token())).StatusCode);
     }
 
     [Fact]
@@ -271,7 +281,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 db.AuthenticationSettings.Add(
                     AuthenticationSettings.Create(AuthProvider.GoogleWorkspace, "client-id", "secret", null, null, null, true, ["admin@example.com"]));
-                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()]));
+                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [HorizonCaller]));
                 var pc = new Kintsugi.Domain.Entities.Host("PC-1", " 5cg4123abc ", "Windows 11 Pro", agentVersion: "0.44.0");
                 pc.RecordHeartbeat(HostStatus.Online);
                 pc.RecordDiskEncryption("on");

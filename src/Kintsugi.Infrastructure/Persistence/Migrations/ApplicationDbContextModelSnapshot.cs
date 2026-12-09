@@ -523,6 +523,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(5100)")
                         .HasDefaultValue("");
 
+                    b.Property<string>("HorizonCallers")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(5100)
+                        .HasColumnType("character varying(5100)")
+                        .HasDefaultValue("");
+
                     b.Property<string>("LastError")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");

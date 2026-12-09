@@ -1909,10 +1909,11 @@ not Windows. `build` is the running build with its revision, the value the serve
 for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **The admin route is not
 callable by a script**: it needs an administrator's session. Horizon pulls the same rows unattended from
 `GET /api/integration/v1/horizon-compliance` (`IntegrationController.HorizonCompliance`, same `GetHorizonComplianceQuery`,
-so the two cannot drift): `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named
-on Settings > Asset Register, no new kind of credential (see the next section). Two things follow from sharing that setting:
-Horizon's token is minted for the saved audience, byte for byte, which is the host-health URL, and its service account sits
-on the same caller list, so it can also read host health. A separate list would be a new setting; nobody has asked for one.
+so the two cannot drift): `[RequireIntegrationCaller(CallerList.HorizonCompliance)]`, its own `=` location in nginx, a Google
+ID token from a caller named on Settings > Asset Register, no new kind of credential (see the next section). **It has its own
+caller list** (`AssetRegisterSettings.HorizonCallers`), because host health carries what the compliance feed does not (each
+device's last signed-in user and disk encryption): one shared list would have let Horizon's account read host health for every
+device, and the register's reader read the compliance feed. Only the token audience is shared (the saved `HealthAudience`, byte for byte, which is the host-health URL).
 The serial is sent as the host holds it, not upper-cased and trimmed as host health does, so the caller normalises.
 
 ## The asset register: pulled in, and host health read back (IP-1011)

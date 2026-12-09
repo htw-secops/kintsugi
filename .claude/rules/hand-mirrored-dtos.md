@@ -47,7 +47,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   reads; `snipe_url` lands in `AssetUrl`) and `IntegrationHostHealthResponse` (what host health answers). Nothing
   cross-checks them with the register. The admin UI mirrors `HostAssetDto` in `hostAssetFromJson` and
   `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
-  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`) are what put a field error under its box.
+  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`) are what put a field error under its box.
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
   `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),

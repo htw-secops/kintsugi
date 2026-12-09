@@ -52,6 +52,22 @@ public class AssetRegisterRulesTests
         Assert.False(settings.IsHealthCaller(null));
     }
 
+    [Fact]
+    public void TheHorizonList_IsItsOwn_AndANullSaveKeepsIt()
+    {
+        var settings = AssetRegisterSettings.Create(false, null, "aud", ["health@example.com"], ["Horizon@Example.com"]);
+
+        Assert.True(settings.IsHorizonCaller("horizon@example.com"));
+        Assert.False(settings.IsHorizonCaller("health@example.com"));
+        Assert.False(settings.IsHealthCaller("horizon@example.com"));
+
+        settings.Update(false, null, "aud", ["health@example.com"], null);
+        Assert.Equal(["horizon@example.com"], settings.HorizonCallerList);
+
+        settings.Update(false, null, "aud", ["health@example.com"], []);
+        Assert.Empty(settings.HorizonCallerList);
+    }
+
     [Theory]
     [InlineData(true, null, "needs a URL")]
     [InlineData(false, "http://register.example.com/feed", "https")]
