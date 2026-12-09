@@ -21,7 +21,8 @@ public record RestartPolicySettingsDto(
     bool DeferDuringCalls,
     IReadOnlyList<RestartDepartmentRuleDto> DepartmentRules,
     IReadOnlyList<string> KnownDepartments,
-    RestartRollout Rollout = RestartRollout.Off)
+    RestartRollout Rollout = RestartRollout.Off,
+    int MaxUptimeDays = 0)
 {
     public static RestartPolicySettingsDto From(
         RestartPolicySettings settings, IEnumerable<RestartDepartmentRule> rules, IEnumerable<string> knownDepartments) =>
@@ -35,7 +36,8 @@ public record RestartPolicySettingsDto(
             settings.DeferDuringCalls,
             rules.OrderBy(r => r.Department, StringComparer.OrdinalIgnoreCase).Select(RestartDepartmentRuleDto.FromEntity).ToList(),
             knownDepartments.ToList(),
-            settings.Rollout);
+            settings.Rollout,
+            settings.MaxUptimeDays);
 }
 
 /// <summary>
@@ -49,6 +51,8 @@ public record RestartPolicySettingsDto(
 /// <param name="DeadlineHours">The deadline itself, which 0.78.0 and later read in place of the days.</param>
 /// <param name="Rollout"><c>off</c>, <c>prompts</c> or <c>enforce</c>: the fleet's <see cref="RestartPolicySettings.Rollout"/>, which
 /// the agent adds to its own switch files. An agent that predates it ignores it and keeps using the files alone.</param>
+/// <param name="MaxUptimeDays"><see cref="RestartPolicySettings.MaxUptimeDays"/>: up this many days counts as a restart needed,
+/// 0 for off. The Windows agent reads it from 0.84.0; an older one ignores it.</param>
 public record HostRestartPolicyDto(
     int DeadlineDays,
     string QuietHours,
@@ -60,4 +64,5 @@ public record HostRestartPolicyDto(
     string Treatment,
     int AdvanceNoticeHours,
     string Rollout = RestartPolicyResolver.RolloutOff,
-    int DeadlineHours = 0);
+    int DeadlineHours = 0,
+    int MaxUptimeDays = 0);

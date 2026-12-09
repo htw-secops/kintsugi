@@ -405,7 +405,7 @@ patch cycle installs Windows updates and never restarts (`patch_cycle::execute`'
 with NinjaOne's patching off it is this policy's deadline that restarts a PC; without the rollout on, a PC that installed
 an update waits for its user. The
 engine lives in the service, not the tray, because the deadline is enforced with no tray running and only the service
-can restart the host. It reads: a restart needed (`os_update::reboot_pending`); idle, from each session's last input
+can restart the host. It reads: a restart needed (`os_update::reboot_pending`, or up for the policy's `maxUptimeDays`); idle, from each session's last input
 (`presence::idle_seconds`, `WTSINFOEX_LEVEL1.LastInputTime`; nobody logged on is idle, unreadable is busy); a call, from
 each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\...\CapabilityAccessManager\ConsentStore`
 (started, not stopped, and under 12 hours old, so a crashed program's leftover is not a call); device local time
@@ -473,6 +473,16 @@ time of the restart in the device's own clock ("Fri 5 Dec at 02:00", the deadlin
 goes out `advanceNoticeHours` before the deadline whether or not the reminders are snoozed, the department may have a
 deadline of its own, and **it is never restarted silently before that time**, so the announced time is the time. The
 warning, the countdown and the forced restart at the deadline are as for everyone.
+
+**A PC up too long needs a restart too** (0.84.0). The server's `maxUptimeDays` (Settings > Restart Policy, "Days without a
+restart"; 0, the default, is off, at most 90) makes a host up that many days count as needing a restart even when Windows asks
+for none (`restart_watch::up_too_long`, `restart_config::days_up_past_limit`). It opens the same cycle, with the same deadline,
+reminders, warning and forced restart, and a real restart (uptime back to nothing) ends it. Uptime is `GetTickCount64`, which
+counts sleep and survives a shutdown with Fast Startup, on purpose: a PC switched off every night has still not restarted.
+`carry_out` re-checks it with the registry keys right before restarting. Only the reminder's words differ: when Windows asks
+for no restart, the view carries `up_days` and the card says how many days instead of "Security updates are installed", which
+would be untrue. The final warning, the countdown, the plain-message notices and `shutdown.exe`'s own message no longer
+mention updates at all, so they are true for both. The cycle's report to the server does not say which it was.
 
 **A finished restart cycle is reported to the server** (`restart_watch::report_to_server`, called from the check-in beside the
 health report). When a cycle ends, `Saved::last_report` is kept and `report_sent` set false; the next check-in posts it to

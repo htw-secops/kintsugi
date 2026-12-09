@@ -1012,7 +1012,7 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
     let shutdown = std::path::Path::new(&system_root).join("System32").join("shutdown.exe");
 
-    crate::logging::info(&format!("restarting this host in {delay_seconds} second(s) to finish the Windows update"));
+    crate::logging::info(&format!("restarting this host in {delay_seconds} second(s)"));
 
     let output = Command::new(&shutdown)
         .args([
@@ -1020,7 +1020,8 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
             "/t",
             &delay_seconds.to_string(),
             "/c",
-            "Kintsugi is restarting this computer to finish installing Windows updates. Please save your work.",
+            // Not "to finish installing updates": the restart policy also restarts a host for having been up too long.
+            "Kintsugi is restarting this computer. Please save your work.",
         ])
         .output()
         .with_context(|| format!("could not run {}", shutdown.display()))?;

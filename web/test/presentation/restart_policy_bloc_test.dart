@@ -79,6 +79,23 @@ void main() {
     expect(restartPolicyFromJson({'rollout': 'EverywhereAtOnce'}).rollout, RestartRollout.off);
   });
 
+  test('the mapper sends the days without a restart, and reads a missing one as off', () {
+    const weekly = RestartPolicySettings(
+      deadlineHours: 8,
+      quietHours: '22:00-05:00',
+      snoozeOptions: ['1h'],
+      busyExtensionHours: 0,
+      finalWarningMinutes: 30,
+      countdownMinutes: 5,
+      deferDuringCalls: true,
+      maxUptimeDays: 7,
+    );
+    final json = restartPolicyToJson(weekly);
+    expect(json['maxUptimeDays'], 7);
+    expect(restartPolicyFromJson(json).maxUptimeDays, 7);
+    expect(restartPolicyFromJson(const {}).maxUptimeDays, 0);
+  });
+
   test('the mapper reads an unknown treatment as advance notice and a missing deadline as null', () {
     final read = restartPolicyFromJson({
       'departmentRules': [

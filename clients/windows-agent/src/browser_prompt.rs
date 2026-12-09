@@ -60,7 +60,7 @@ fn cve_callout(reply: &BrowserReply) -> Option<Callout> {
 /// The reminder. Built on the restart reminder's card, so the layout and the safe default focus are the same.
 pub fn notify_card(reply: &BrowserReply, snoozes: &[Snooze]) -> Card {
     let apps = apps_phrase(&apps_of(reply));
-    let mut card = restart_prompt::notify_card(&snoozes.iter().filter_map(|s| crate::restart_policy::Snooze::parse(s.as_str())).collect::<Vec<_>>(), None, false);
+    let mut card = restart_prompt::notify_card(&snoozes.iter().filter_map(|s| crate::restart_policy::Snooze::parse(s.as_str())).collect::<Vec<_>>(), None, false, None);
     card.eyebrow = TITLE.to_string();
     card.title = format!("Please restart {apps}");
     card.body = Some(format!("A security update for {apps} is ready, and it only protects you after the browser restarts. {TABS_NOTE} Finish anything you are typing on a web page first."));
