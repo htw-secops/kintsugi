@@ -7,8 +7,18 @@
 //!
 //! **Two ways in, and the fleet switch gates only the first.**
 //! - *Automatic*, after the hourly check-in ([`tick`]): when the patching policy's `windowsDiskCleanup.enabled` is on and
-//!   either the system drive has less free than `freeSpaceGb`, or the component-store repair last waited for disk space
-//!   (`update_repair` leaves `repair-short-of-space`). At most once in [`MIN_GAP_SECS`] (24 hours), whatever the trigger.
+//!   the system drive has less free than `freeSpaceGb`, or 10% of its size or less, or a Windows update needs more room:
+//!   under the 10 GB `update_download` needs, or an install or the component-store repair failed for space (both leave
+//!   `repair-short-of-space`). At most once in [`MIN_GAP_SECS`] (24 hours), whatever the trigger.
+//!
+//! **An automatic run empties the Downloads of the person it warned, an hour after the warning** ([`step`]). When it is due
+//! and Downloads is in the policy, it first leaves a tray balloon ([`take_notice`]) telling the one person signed in that
+//! their Downloads will be emptied in the next hour and to move what they need to Google Drive, and runs at the first
+//! check-in at least [`WARNING_LEAD_SECS`] after the balloon was shown, deleting everything in that one profile's
+//! Downloads rather than only what is older than the policy's days. Only one person signed in, at the console, with a tray
+//! running, can be warned: on a PC with two people signed in, or nobody, or no tray, the run goes ahead at once with the
+//! days rule alone, because emptying a Downloads nobody was told about is the one thing this must not do. A requested run
+//! never warns and never empties.
 //! - *Requested*: an administrator's "Free up space now" on a device's report (Autonomy), which reaches the agent as the action
 //!   `disk-cleanup` on a log-collection request (`hardware_check::DISK_CLEANUP`, [`run_requested`]). It runs whatever the
 //!   switch says, with the policy's settings, so one PC can be tried before the fleet. It is not held by the 24-hour limit:
@@ -69,11 +79,23 @@ const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
+/// How long after the warning was shown an automatic run may empty Downloads. Under an hour, because the check-ins that
+/// run it are an hour apart and the balloon is shown seconds after one: a full hour would make every warning wait two.
+pub(crate) const WARNING_LEAD_SECS: u64 = 50 * 60;
+
+/// A warning older than this no longer covers emptying Downloads (the run was held since, or space came back), and a new
+/// one is given: long enough for one held check-in, short enough that "in the next hour" stays roughly true.
+const WARNING_STALE_SECS: u64 = 2 * 60 * 60;
+
+const NOTICE_TITLE: &str = "Your Downloads folder will be emptied";
+const NOTICE_TEXT: &str = "This computer is running out of disk space. In the next hour, Kintsugi will delete everything in your Downloads folder. If you need to keep any of those files, move them to Google Drive now.";
+
 /// Why a clean-up ran, as the timeline's source says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Trigger {
     LowSpace,
-    RepairShortOfSpace,
+    TenPercentFree,
+    UpdateShortOfSpace,
     Requested,
 }
 
@@ -81,7 +103,8 @@ impl Trigger {
     fn source(self) -> &'static str {
         match self {
             Trigger::LowSpace => "Kintsugi disk clean-up: the system drive was below the free-space threshold",
-            Trigger::RepairShortOfSpace => "Kintsugi disk clean-up: a Windows update repair was waiting for disk space",
+            Trigger::TenPercentFree => "Kintsugi disk clean-up: the system drive had 10% of its space free or less",
+            Trigger::UpdateShortOfSpace => "Kintsugi disk clean-up: a Windows update needed more disk space",
             Trigger::Requested => "Kintsugi disk clean-up: requested by an administrator",
         }
     }
@@ -116,6 +139,7 @@ pub(crate) struct Facts {
     pub enabled: bool,
     pub free_space_gb: u32,
     pub free_bytes: Option<u64>,
+    pub size_bytes: Option<u64>,
     pub repair_short_of_space: bool,
     pub last_run: Option<u64>,
     pub now: u64,
@@ -133,15 +157,18 @@ pub(crate) enum Due {
     Run(Trigger),
 }
 
-/// What sets the automatic clean-up off, if anything. Free space that could not be read is not low.
-pub(crate) fn trigger(enabled: bool, free_space_gb: u32, free_bytes: Option<u64>, repair_short_of_space: bool) -> Option<Trigger> {
+/// What sets the automatic clean-up off, if anything. Free space that could not be read is not low. `short_of_space` is
+/// the `repair-short-of-space` marker: an install or the repair failed for room.
+pub(crate) fn trigger(enabled: bool, free_space_gb: u32, free_bytes: Option<u64>, size_bytes: Option<u64>, short_of_space: bool) -> Option<Trigger> {
     if !enabled {
         return None;
     }
     if free_bytes.is_some_and(|free| free < u64::from(free_space_gb) * GIB) {
         Some(Trigger::LowSpace)
-    } else if repair_short_of_space {
-        Some(Trigger::RepairShortOfSpace)
+    } else if free_bytes.zip(size_bytes).is_some_and(|(free, size)| size > 0 && free.saturating_mul(10) <= size) {
+        Some(Trigger::TenPercentFree)
+    } else if short_of_space || free_bytes.is_some_and(|free| free < crate::update_download::MIN_FREE_BYTES) {
+        Some(Trigger::UpdateShortOfSpace)
     } else {
         None
     }
@@ -166,7 +193,7 @@ pub(crate) fn held(facts: &Facts) -> Option<Hold> {
 
 /// The automatic clean-up's decision.
 pub(crate) fn due(facts: &Facts) -> Due {
-    let Some(trigger) = trigger(facts.enabled, facts.free_space_gb, facts.free_bytes, facts.repair_short_of_space) else {
+    let Some(trigger) = trigger(facts.enabled, facts.free_space_gb, facts.free_bytes, facts.size_bytes, facts.repair_short_of_space) else {
         return Due::No;
     };
     if ran_recently(facts.last_run, facts.now) {
@@ -181,12 +208,73 @@ pub(crate) fn due(facts: &Facts) -> Due {
     Due::Run(trigger)
 }
 
+/// The warning that one person's Downloads is about to be emptied, from when it is left for the tray until the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Warning {
+    /// The profile folder of the person warned, whose Downloads alone is emptied.
+    pub profile: String,
+    pub queued_at: u64,
+    /// When the tray took the balloon to show it. `None` until then.
+    pub shown_at: Option<u64>,
+}
+
+/// What an automatic run that is due does about Downloads.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Leave the warning for the tray and run nothing yet.
+    Warn,
+    /// A warning is out and its hour is not up.
+    Wait,
+    /// Run now, emptying this profile's Downloads when it is named.
+    Run(Option<String>),
+}
+
+/// The Downloads warning's decision, once [`due`] says run. `can_warn`: exactly one person is signed in, at the console,
+/// with a tray to show the balloon. A warning stamped later than now was written while the clock was ahead, and counts
+/// as stale rather than as an hour that never ends.
+pub(crate) fn step(downloads_on: bool, warning: Option<&Warning>, can_warn: bool, now: u64) -> Step {
+    if !downloads_on {
+        return Step::Run(None);
+    }
+    if let Some(warning) = warning {
+        let since = warning.shown_at.unwrap_or(warning.queued_at);
+        if since <= now && now - since < WARNING_STALE_SECS {
+            return match warning.shown_at {
+                _ if now - since < WARNING_LEAD_SECS => Step::Wait,
+                // The tray never took it, so nobody was told: the days rule alone.
+                None => Step::Run(None),
+                Some(_) => Step::Run(Some(warning.profile.clone())),
+            };
+        }
+    }
+    if can_warn {
+        Step::Warn
+    } else {
+        Step::Run(None)
+    }
+}
+
+/// `text` as a PowerShell single-quoted string. PowerShell ends one at any of four quote characters besides `'`, and
+/// reads each doubled as itself, so a profile named with a curly apostrophe cannot end the string early.
+fn ps_quote(text: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
 /// The script as it is run: the settings as PowerShell variables, then the embedded file. Only booleans and numbers the
-/// policy has already held to their limits reach it.
-pub(crate) fn script_text(policy: &DiskCleanupPolicy, dry_run: bool, keep_setup_folders: bool) -> String {
+/// policy has already held to their limits reach it, and the warned profile's path, which Windows gave and [`ps_quote`]
+/// quotes.
+pub(crate) fn script_text(policy: &DiskCleanupPolicy, dry_run: bool, keep_setup_folders: bool, empty_downloads_of: Option<&str>) -> String {
     let flag = |on: bool| if on { "$true" } else { "$false" };
     format!(
-        "{}$DryRun = {}\n$keepSetupFolders = {}\n$deleteProfiles = {}\n$profileDays = {}\n$removeOrphanFolders = {}\n$deleteOldDownloads = {}\n$downloadsDays = {}\n{SCRIPT}",
+        "{}$DryRun = {}\n$keepSetupFolders = {}\n$deleteProfiles = {}\n$profileDays = {}\n$removeOrphanFolders = {}\n$deleteOldDownloads = {}\n$downloadsDays = {}\n$emptyDownloadsOf = {}\n{SCRIPT}",
         os_update::UTF8_OUTPUT,
         flag(dry_run),
         flag(keep_setup_folders),
@@ -195,6 +283,7 @@ pub(crate) fn script_text(policy: &DiskCleanupPolicy, dry_run: bool, keep_setup_
         flag(policy.remove_orphan_folders),
         flag(policy.delete_old_downloads),
         policy.downloads_days,
+        ps_quote(empty_downloads_of.unwrap_or_default()),
     )
 }
 
@@ -325,6 +414,27 @@ struct State {
     last_run: Option<u64>,
     /// The last run's timeline event, until the server has taken it.
     unsent: Option<Unsent>,
+    /// The Downloads warning, until the run it announced.
+    warning: Option<Warning>,
+}
+
+/// Guards `disk-cleanup.json`: the tray's poll stamps the warning shown (`take_notice`, on the restart worker) while the
+/// service thread runs the clean-up.
+static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The state, read under [`STATE_LOCK`]: a read beside a write could see half a file, which reads as no state at all.
+fn read_state() -> State {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    State::load()
+}
+
+/// Loads the state, changes it and saves it, under [`STATE_LOCK`], so neither thread saves over what the other wrote.
+fn update_state<T>(change: impl FnOnce(&mut State) -> T) -> T {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = State::load();
+    let out = change(&mut state);
+    state.save();
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,11 +474,12 @@ pub(crate) fn tick(context: &Context) {
     let Some(policy) = policy::load_cached(&config::policy_cache_path()).map(|cached| cached.windows_disk_cleanup.sanitised()) else {
         return;
     };
-    let free_bytes = crate::update_download::free_bytes_on_system_drive();
+    let space = crate::update_download::system_drive_space();
+    let (free_bytes, size_bytes) = (space.map(|(free, _)| free), space.map(|(_, size)| size));
     let short_of_space = config::repair_short_of_space_marker_path().exists();
     let now = now_epoch();
-    let last_run = State::load().last_run;
-    if trigger(policy.enabled, policy.free_space_gb, free_bytes, short_of_space).is_none() || ran_recently(last_run, now) {
+    let state = read_state();
+    if trigger(policy.enabled, policy.free_space_gb, free_bytes, size_bytes, short_of_space).is_none() || ran_recently(state.last_run, now) {
         return;
     }
 
@@ -376,23 +487,74 @@ pub(crate) fn tick(context: &Context) {
         enabled: policy.enabled,
         free_space_gb: policy.free_space_gb,
         free_bytes,
+        size_bytes,
         repair_short_of_space: short_of_space,
-        last_run,
+        last_run: state.last_run,
         now,
         is_server: is_server(),
         in_maintenance: context.in_maintenance,
         busy: busy(),
         has_identity: context.has_identity,
     };
-    match due(&facts) {
-        Due::No => {}
-        Due::Held(why) => logging::info(&format!("disk clean-up is due but held: {why}")),
-        Due::Run(trigger) => {
+    let trigger = match due(&facts) {
+        Due::No => return,
+        Due::Held(why) => return logging::info(&format!("disk clean-up is due but held: {why}")),
+        Due::Run(trigger) => trigger,
+    };
+    let profile = if policy.delete_old_downloads { who_to_warn() } else { None };
+    match step(policy.delete_old_downloads, state.warning.as_ref(), profile.is_some(), now) {
+        Step::Wait => {}
+        Step::Warn => {
+            let profile = profile.unwrap_or_default();
+            logging::info(&format!("disk clean-up: due ({trigger:?}); warning {profile} that their Downloads will be emptied in the next hour"));
+            update_state(|state| state.warning = Some(Warning { profile, queued_at: now, shown_at: None }));
+        }
+        Step::Run(empty_downloads_of) => {
             logging::info(&format!("disk clean-up: starting ({:?}, {} free)", trigger, free_bytes.map_or_else(|| "unknown".to_string(), gb)));
-            let _ = run_live(&policy, trigger);
+            update_state(|state| state.warning = None);
+            let _ = run_live(&policy, trigger, empty_downloads_of.as_deref());
             send_unsent(context);
         }
     }
+}
+
+/// The profile folder of the one person who can be warned: the only person signed in, at the console, with a tray
+/// running to show the balloon. With two people signed in, the balloon could reach the wrong one, and the other's
+/// Downloads would be emptied unwarned.
+fn who_to_warn() -> Option<String> {
+    let sessions = crate::presence::user_sessions().ok()?;
+    let [(session, _)] = sessions.as_slice() else { return None };
+    if crate::presence::console_session_id() != Some(*session) || crate::presence::console_tray_running() != Some(true) {
+        return None;
+    }
+    session_profile(*session)
+}
+
+/// The profile folder of whoever is signed in to `session`, from their token.
+fn session_profile(session: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::RemoteDesktop::WTSQueryUserToken;
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: a valid out-pointer; needs SE_TCB_NAME, which the service has as SYSTEM.
+    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
+        return None;
+    }
+    let profile = crate::browser_probe::token_profile(token);
+    // SAFETY: handed to us by WTSQueryUserToken and not used again.
+    unsafe { CloseHandle(token) };
+    profile.map(|path| path.to_string_lossy().into_owned())
+}
+
+/// The Downloads warning for the tray's poll (`restart_watch::answer`), once: stamps it shown, which starts its hour.
+pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = State::load();
+    let warning = state.warning.as_mut().filter(|warning| warning.shown_at.is_none())?;
+    warning.shown_at = Some(now_epoch());
+    logging::info(&format!("disk clean-up: the tray is showing {} that their Downloads will be emptied in the next hour", warning.profile));
+    state.save();
+    Some(crate::restart_prompt::Notice { title: NOTICE_TITLE.to_string(), text: NOTICE_TEXT.to_string() })
 }
 
 /// An administrator's "Free up space now", from log collection: the outcome word and its detail, in `hardware_check`'s
@@ -403,6 +565,7 @@ pub(crate) fn run_requested(in_maintenance: bool) -> (&'static str, String) {
         enabled: true,
         free_space_gb: policy.free_space_gb,
         free_bytes: None,
+        size_bytes: None,
         repair_short_of_space: false,
         last_run: None,
         now: now_epoch(),
@@ -414,38 +577,39 @@ pub(crate) fn run_requested(in_maintenance: bool) -> (&'static str, String) {
     if let Some(hold) = held(&facts) {
         return (if hold.passes() { "deferred" } else { "skipped" }, hold.words());
     }
-    match run_live(&policy, Trigger::Requested) {
+    match run_live(&policy, Trigger::Requested, None) {
         Ok(result) => ("done", summary(&result)),
         Err(err) => ("failed", format!("The clean-up did not finish: {err:#}")),
     }
 }
 
 /// Runs the clean-up for real and records it: the time first, so a run that is killed half way still counts against the
-/// 24 hours, then the event to send.
-fn run_live(policy: &DiskCleanupPolicy, trigger: Trigger) -> Result<CleanupResult> {
-    let mut state = State::load();
-    state.last_run = Some(now_epoch());
-    state.save();
-    // The repair's reason to clean is spent; it leaves the marker again if it is still short.
+/// 24 hours, then the event to send. `empty_downloads_of`: the warned profile, whose Downloads is emptied.
+fn run_live(policy: &DiskCleanupPolicy, trigger: Trigger, empty_downloads_of: Option<&str>) -> Result<CleanupResult> {
+    update_state(|state| state.last_run = Some(now_epoch()));
+    // The update's reason to clean is spent; the marker is left again if it is still short.
     let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
 
-    let outcome = execute(policy, false, &config::disk_cleanup_script_path(), Some(&config::disk_cleanup_log_path()));
-    let detail = match &outcome {
+    let outcome = execute(policy, false, empty_downloads_of, &config::disk_cleanup_script_path(), Some(&config::disk_cleanup_log_path()));
+    let mut detail = match &outcome {
         Ok(result) => summary(result),
-        Err(err) => cut(&format!("The clean-up did not finish: {err:#}"), MAX_DETAIL_CHARS),
+        Err(err) => format!("The clean-up did not finish: {err:#}"),
     };
+    if let (Some(profile), Ok(_)) = (empty_downloads_of, &outcome) {
+        detail = format!("Emptied the Downloads folder in {profile}, except files in use, after warning the person signed in an hour before. {detail}");
+    }
+    let detail = cut(&detail, MAX_DETAIL_CHARS);
     logging::info(&format!("disk clean-up: {detail}"));
-    state.unsent = Some(Unsent { at: now_epoch(), source: trigger.source().to_string(), detail });
-    state.save();
+    update_state(|state| state.unsent = Some(Unsent { at: now_epoch(), source: trigger.source().to_string(), detail }));
     outcome
 }
 
 /// Writes the script with a BOM to `script_path`, runs it with `-File` (its 30 KB is near `-Command`'s limit), deletes it
 /// and reads the result. The output goes to `log_path` when there is one.
-fn execute(policy: &DiskCleanupPolicy, dry_run: bool, script_path: &Path, log_path: Option<&Path>) -> Result<CleanupResult> {
+fn execute(policy: &DiskCleanupPolicy, dry_run: bool, empty_downloads_of: Option<&str>, script_path: &Path, log_path: Option<&Path>) -> Result<CleanupResult> {
     let keep_setup_folders = os_update::reboot_pending() || crate::repair_install::busy() || crate::feature_update::running();
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend_from_slice(script_text(&policy.sanitised(), dry_run, keep_setup_folders).as_bytes());
+    bytes.extend_from_slice(script_text(&policy.sanitised(), dry_run, keep_setup_folders, empty_downloads_of).as_bytes());
     std::fs::write(script_path, bytes).with_context(|| format!("could not write {}", script_path.display()))?;
 
     let mut command = Command::new(os_update::POWERSHELL);
@@ -488,11 +652,9 @@ fn execute(policy: &DiskCleanupPolicy, dry_run: bool, script_path: &Path, log_pa
 
 /// Sends the last run's event if the server has not taken it; drops one too old for the server to accept.
 fn send_unsent(context: &Context) {
-    let mut state = State::load();
-    let Some(unsent) = state.unsent.clone() else { return };
+    let Some(unsent) = read_state().unsent else { return };
     if now_epoch().saturating_sub(unsent.at) > UNSENT_FOR_SECS {
-        state.unsent = None;
-        state.save();
+        update_state(|state| state.unsent = None);
         return;
     }
     if !context.has_identity {
@@ -501,10 +663,7 @@ fn send_unsent(context: &Context) {
     let Some(occurred_utc) = format_utc(unsent.at) else { return };
     let event = HealthEvent { occurred_utc, kind: EVENT_KIND, source: unsent.source.clone(), detail: Some(unsent.detail.clone()) };
     match health::post_events(context.client, context.config, context.serial_number, &[event]) {
-        Ok(()) => {
-            state.unsent = None;
-            state.save();
-        }
+        Ok(()) => update_state(|state| state.unsent = None),
         Err(err) => logging::warn(&format!("disk clean-up: could not report the last run, trying again next hour: {err:#}")),
     }
 }
@@ -523,7 +682,7 @@ pub fn preview() -> Result<()> {
         policy.delete_old_downloads,
     );
     let script_path = std::env::temp_dir().join(format!("kintsugi-disk-cleanup-preview-{}.ps1", std::process::id()));
-    let result = execute(&policy, true, &script_path, None)?;
+    let result = execute(&policy, true, None, &script_path, None)?;
     println!("\n{}", summary(&result));
     Ok(())
 }
@@ -567,6 +726,7 @@ mod tests {
             enabled: true,
             free_space_gb: 10,
             free_bytes: Some(4 * GIB),
+            size_bytes: None,
             repair_short_of_space: false,
             last_run: None,
             now: NOW,
@@ -583,7 +743,27 @@ mod tests {
         assert_eq!(due(&Facts { free_bytes: Some(10 * GIB), ..low_on_space() }), Due::No);
         assert_eq!(due(&Facts { free_bytes: Some(10 * GIB - 1), ..low_on_space() }), Due::Run(Trigger::LowSpace));
         // The threshold is the policy's, in GB.
-        assert_eq!(due(&Facts { free_space_gb: 3, ..low_on_space() }), Due::No);
+        assert_eq!(due(&Facts { free_space_gb: 3, free_bytes: Some(12 * GIB), ..low_on_space() }), Due::No);
+    }
+
+    #[test]
+    fn a_drive_with_a_tenth_of_its_size_free_or_less_runs_over_the_threshold() {
+        let drive = |free: u64, size: u64| Facts { free_bytes: Some(free), size_bytes: Some(size), ..low_on_space() };
+        assert_eq!(due(&drive(25 * GIB, 250 * GIB)), Due::Run(Trigger::TenPercentFree));
+        assert_eq!(due(&drive(25 * GIB + 1, 250 * GIB)), Due::No);
+        assert_eq!(due(&drive(30 * GIB, 1000 * GIB)), Due::Run(Trigger::TenPercentFree));
+        // Under the policy's threshold, that is the reason given.
+        assert_eq!(due(&drive(4 * GIB, 250 * GIB)), Due::Run(Trigger::LowSpace));
+        // A size that could not be read, or reads as nothing, sets nothing off.
+        assert_eq!(due(&Facts { free_bytes: Some(25 * GIB), ..low_on_space() }), Due::No);
+        assert_eq!(due(&drive(25 * GIB, 0)), Due::No);
+    }
+
+    #[test]
+    fn under_the_room_windows_updates_need_it_runs_whatever_the_threshold() {
+        let facts = Facts { free_space_gb: 3, ..low_on_space() };
+        assert_eq!(due(&Facts { free_bytes: Some(crate::update_download::MIN_FREE_BYTES - 1), ..facts.clone() }), Due::Run(Trigger::UpdateShortOfSpace));
+        assert_eq!(due(&Facts { free_bytes: Some(crate::update_download::MIN_FREE_BYTES), ..facts }), Due::No);
     }
 
     #[test]
@@ -592,10 +772,10 @@ mod tests {
     }
 
     #[test]
-    fn a_repair_that_waited_for_space_runs_it_on_a_drive_over_the_threshold() {
+    fn an_update_that_failed_for_space_runs_it_on_a_drive_over_the_threshold() {
         let facts = Facts { free_bytes: Some(14 * GIB), repair_short_of_space: true, ..low_on_space() };
-        assert_eq!(due(&facts), Due::Run(Trigger::RepairShortOfSpace));
-        assert_eq!(due(&Facts { free_bytes: None, ..facts }), Due::Run(Trigger::RepairShortOfSpace));
+        assert_eq!(due(&facts), Due::Run(Trigger::UpdateShortOfSpace));
+        assert_eq!(due(&Facts { free_bytes: None, ..facts }), Due::Run(Trigger::UpdateShortOfSpace));
     }
 
     #[test]
@@ -638,9 +818,9 @@ mod tests {
     #[test]
     fn the_settings_reach_the_script_as_variables_ahead_of_it() {
         let policy = DiskCleanupPolicy { profile_days: 30, delete_old_downloads: false, ..DiskCleanupPolicy::default() };
-        let text = script_text(&policy, true, false);
+        let text = script_text(&policy, true, false, None);
         assert!(text.starts_with(os_update::UTF8_OUTPUT));
-        let head: Vec<&str> = text.lines().skip(1).take(7).collect();
+        let head: Vec<&str> = text.lines().skip(1).take(8).collect();
         assert_eq!(
             head,
             [
@@ -651,14 +831,77 @@ mod tests {
                 "$removeOrphanFolders = $true",
                 "$deleteOldDownloads = $false",
                 "$downloadsDays = 30",
+                "$emptyDownloadsOf = ''",
             ]
         );
         assert!(text.ends_with(SCRIPT));
+        let warned = script_text(&policy, false, false, Some(r"C:\Users\pat"));
+        assert!(warned.contains("\n$emptyDownloadsOf = 'C:\\Users\\pat'\n"));
+    }
+
+    #[test]
+    fn a_profile_path_cannot_end_its_string_early() {
+        assert_eq!(ps_quote(r"C:\Users\o'brien"), r"'C:\Users\o''brien'");
+        // PowerShell ends a single-quoted string at the curly quotes too.
+        assert_eq!(ps_quote("C:\\Users\\o\u{2019}brien"), "'C:\\Users\\o\u{2019}\u{2019}brien'");
+        assert_eq!(ps_quote("\u{2018}\u{201A}\u{201B}"), "'\u{2018}\u{2018}\u{201A}\u{201A}\u{201B}\u{201B}'");
+        assert_eq!(ps_quote(""), "''");
+    }
+
+    fn shown(ago: u64) -> Warning {
+        Warning { profile: r"C:\Users\pat".to_string(), queued_at: NOW - ago - 20, shown_at: Some(NOW - ago) }
+    }
+
+    #[test]
+    fn a_due_run_warns_first_and_empties_downloads_after_the_hour() {
+        assert_eq!(step(true, None, true, NOW), Step::Warn);
+        assert_eq!(step(true, Some(&shown(60)), true, NOW), Step::Wait);
+        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS - 1)), true, NOW), Step::Wait);
+        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS)), true, NOW), Step::Run(Some(r"C:\Users\pat".to_string())));
+        // Whoever is signed in by then: the person warned is the one emptied.
+        assert_eq!(step(true, Some(&shown(WARNING_LEAD_SECS)), false, NOW), Step::Run(Some(r"C:\Users\pat".to_string())));
+    }
+
+    #[test]
+    fn nobody_to_warn_runs_at_once_with_the_days_rule_alone() {
+        assert_eq!(step(true, None, false, NOW), Step::Run(None));
+        // Downloads switched off: nothing in it is deleted, so nothing to warn of.
+        assert_eq!(step(false, None, true, NOW), Step::Run(None));
+        assert_eq!(step(false, Some(&shown(WARNING_LEAD_SECS)), true, NOW), Step::Run(None));
+    }
+
+    #[test]
+    fn a_warning_the_tray_never_showed_empties_nothing() {
+        let queued = |ago: u64| Warning { profile: "p".to_string(), queued_at: NOW - ago, shown_at: None };
+        assert_eq!(step(true, Some(&queued(60)), true, NOW), Step::Wait, "the tray polls every 30 seconds");
+        assert_eq!(step(true, Some(&queued(WARNING_LEAD_SECS)), true, NOW), Step::Run(None));
+    }
+
+    #[test]
+    fn a_stale_warning_is_given_again_and_a_future_one_counts_as_stale() {
+        assert_eq!(step(true, Some(&shown(WARNING_STALE_SECS)), true, NOW), Step::Warn);
+        assert_eq!(step(true, Some(&shown(WARNING_STALE_SECS)), false, NOW), Step::Run(None));
+        let ahead = Warning { profile: "p".to_string(), queued_at: NOW + 3600, shown_at: Some(NOW + 3600) };
+        assert_eq!(step(true, Some(&ahead), true, NOW), Step::Warn);
+    }
+
+    #[test]
+    fn an_older_agents_state_reads_with_no_warning() {
+        let state: State = serde_json::from_str(r#"{"last_run":5,"unsent":null}"#).unwrap();
+        assert_eq!(state, State { last_run: Some(5), ..State::default() });
+    }
+
+    #[test]
+    fn the_notice_fits_a_tray_balloon() {
+        // NOTIFYICONDATAW's szInfoTitle and szInfo hold 64 and 256 UTF-16 units, with the NUL.
+        assert!(NOTICE_TITLE.encode_utf16().count() < 64);
+        assert!(NOTICE_TEXT.encode_utf16().count() < 256);
+        assert!(NOTICE_TEXT.contains("Google Drive") && NOTICE_TEXT.contains("next hour"));
     }
 
     #[test]
     fn the_script_names_every_variable_the_agent_sets_and_prints_a_result() {
-        for name in ["$DryRun", "$keepSetupFolders", "$deleteProfiles", "$profileDays", "$removeOrphanFolders", "$deleteOldDownloads", "$downloadsDays"] {
+        for name in ["$DryRun", "$keepSetupFolders", "$deleteProfiles", "$profileDays", "$removeOrphanFolders", "$deleteOldDownloads", "$downloadsDays", "$emptyDownloadsOf"] {
             assert!(SCRIPT.matches(name).count() > 1, "{name} is set but never read");
         }
         assert!(SCRIPT.contains("RESULT="));
@@ -713,7 +956,7 @@ mod tests {
 
     #[test]
     fn the_state_reads_back_and_an_unreadable_file_is_empty() {
-        let state = State { last_run: Some(NOW), unsent: Some(Unsent { at: NOW, source: "s".into(), detail: "d".into() }) };
+        let state = State { last_run: Some(NOW), unsent: Some(Unsent { at: NOW, source: "s".into(), detail: "d".into() }), warning: Some(shown(60)) };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());

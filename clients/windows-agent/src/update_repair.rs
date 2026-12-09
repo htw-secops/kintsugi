@@ -465,9 +465,10 @@ pub(crate) fn clear_gave_up() {
     let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
 }
 
-/// The repair waited for disk space (the 10 GB check, or too little room for the standalone package). `disk_cleanup` reads
-/// this after the next check-in as a reason to free space, and deletes it when it runs; an install that works deletes it too.
-fn mark_short_of_space() {
+/// The repair waited for disk space (the 10 GB check, or too little room for the standalone package), or an install failed
+/// for it (`os_update::install`). `disk_cleanup` reads this after the next check-in as a reason to free space, and deletes
+/// it when it runs; an install that works deletes it too.
+pub(crate) fn mark_short_of_space() {
     let path = config::repair_short_of_space_marker_path();
     if let Err(err) = std::fs::write(&path, b"") {
         logging::warn(&format!("could not write {}: {err}", path.display()));

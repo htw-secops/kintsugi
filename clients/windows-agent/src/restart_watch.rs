@@ -658,9 +658,10 @@ pub fn answer(body: &str) -> String {
         reply = answer_with(&restart_config::current_policy(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
         saved.save(&path);
     }
-    // Whatever the prompts are doing: a memory test the investigation scheduled is told about once, on a poll.
+    // Whatever the prompts are doing: a memory test the investigation scheduled, and Downloads about to be emptied by the
+    // disk clean-up, are each told about once, on a poll. One a poll; the other waits the 30 seconds to the next.
     if command == Command::Poll {
-        reply.notice = crate::hardware_check::take_notice();
+        reply.notice = crate::hardware_check::take_notice().or_else(crate::disk_cleanup::take_notice);
     }
     serde_json::to_string(&reply).unwrap_or_else(|_| nothing())
 }

@@ -650,11 +650,25 @@ pub fn install() -> Result<InstallOutcome> {
             crate::repair_install::note_success();
             Ok(outcome)
         }
-        Err(failure) => Err(match crate::repair_install::note_failure(&format!("{failure:#}")) {
-            Some(note) => failure.context(note),
-            None => failure,
-        }),
+        Err(failure) => {
+            let text = format!("{failure:#}");
+            // A reason for the disk clean-up to free space after the next check-in (`disk_cleanup::trigger`).
+            if out_of_space(&text) {
+                crate::update_repair::mark_short_of_space();
+            }
+            Err(match crate::repair_install::note_failure(&text) {
+                Some(note) => failure.context(note),
+                None => failure,
+            })
+        }
     }
+}
+
+/// Whether an install failed for disk space: the words the server's "Not enough disk space" explanation matches for
+/// Windows (`OperatingSystemUpdateFailure`), so the clean-up starts for the failures that screen blames on space.
+pub(crate) fn out_of_space(failure: &str) -> bool {
+    let text = failure.to_ascii_lowercase();
+    ["0x80070070", "not enough space", "not enough storage", "gb free on the system drive"].iter().any(|words| text.contains(words))
 }
 
 fn install_and_repair() -> Result<InstallOutcome> {
@@ -1370,6 +1384,14 @@ mod tests {
         }
         assert!(crate::update_repair::store_failure(&format!("{failure}\ninstall result code 4, 0x800F081F: B")).is_some(), "the ladder takes it first");
         assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800706BE: B")), Some(&RESTART_SERVICES));
+    }
+
+    #[test]
+    fn an_install_that_ran_out_of_room_is_told_apart() {
+        assert!(out_of_space("install result code 4, 0x80070070: Cumulative Update"));
+        assert!(out_of_space("There is NOT ENOUGH SPACE on the disk."));
+        assert!(out_of_space("it needs 25 GB free on the system drive and there are 8 GB"));
+        assert!(!out_of_space("install result code 4, 0x800f0922: Cumulative Update"));
     }
 
     #[test]

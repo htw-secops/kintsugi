@@ -556,8 +556,9 @@ pub fn disk_cleanup_log_path() -> PathBuf {
     program_data_root().join("disk-cleanup.log")
 }
 
-/// Written by `update_repair` when the component store repair waited for disk space (`REPAIR_BLOCKED`), and removed when an
-/// install goes through or the disk clean-up runs: one of the clean-up's two triggers. Service only.
+/// Written by `update_repair` when the component store repair waited for disk space (`REPAIR_BLOCKED`) and by
+/// `os_update::install` when an install failed for it, and removed when an install goes through or the disk clean-up runs:
+/// one of the clean-up's triggers. Service only.
 pub fn repair_short_of_space_marker_path() -> PathBuf {
     program_data_root().join("repair-short-of-space")
 }
