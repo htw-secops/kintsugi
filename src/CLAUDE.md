@@ -2012,6 +2012,9 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
 ride on `PatchingPolicySettingsDto.WindowsDiskCleanup` to the Windows agent, which runs the clean-up (`disk_cleanup.rs`,
 see `clients/windows-agent/CLAUDE.md`). **It deletes stale user profiles and orphaned `C:\Users` folders**, which is why
 the switch is off after the migration and Settings > Patching Policy and the What's new entry both say so in words.
+**`deleteOldDownloads` means more on the agent than its name**: from the Windows agent release with `disk_cleanup::step`, an automatic run warns the one
+person signed in and an hour later empties their whole Downloads, and `downloadsDays` governs only everyone else and
+"Free up space now". Nothing on the server carries that difference, so the Patching Policy hint under the box says it.
 
 - **Limits live in the entity** (`SetWindowsDiskCleanup`, GB 1 to 500, days 7 to 3650), and the validator repeats them
   under `WindowsDiskCleanup.FreeSpaceGb` and the other keys so an error lands under its box. Seven days is the floor so
@@ -2315,7 +2318,8 @@ values never go there.
 The Printers screen (`AdminPrintersController`, `Kintsugi.Application/Printers/`) puts office printers on Windows PCs
 and keeps them right, replacing the NinjaOne printer script and Printer Installer Client (Vasion). A `Printer` is a
 queue name, the device's address, a Windows driver name in a `PrinterDriverPackage` (a zip an administrator uploads),
-the queue's defaults (colour, duplex, paper, secure print) and the queues it replaces. The Windows agent fetches its
+the queue's defaults (colour, duplex, paper, secure print, and optionally a captured print ticket) and the queues it
+replaces. The Windows agent fetches its
 printers on each hourly check-in (`GET /api/printers`), creates, adopts or corrects each queue, and reports
 (`POST /api/printer-results`); its half is in `clients/windows-agent/CLAUDE.md`. Real printers, addresses and offices
 are entered through the screen and live in the database only: this repository is public, so tests and fixtures use
@@ -2329,6 +2333,19 @@ make PCs delete a queue. `PrinterTests.TheSignedTextIsFixed` and the agent's `th
 same bytes. Networks and the PC list are not signed: the worst an edit there does is put an approved printer on
 another PC. The name, address and driver-name patterns on `Printer` are the boundary for the agent's PowerShell, which
 checks them again; widen one only with the agent.
+
+**Print defaults are a captured print ticket, signed on their own.** `Printer.PrintDefaults` is what
+`(Get-PrintConfiguration -PrinterName X).PrintTicketXML` prints for a queue an administrator set up by hand on the same
+driver. It carries the driver's whole DEVMODE in `ns0000:PageDevmodeSnapshot`, which is the only way to reach an option
+a driver keeps to itself. Fujifilm's Output Colour and Job Type are two: its drivers ignore the Windows colour flag that
+`Set-PrintConfiguration -Color` writes, which is how a Fujifilm queue reached PCs in colour and without Secure Print
+(December 2026). `PrintDefaultsSignature` covers `Printer.PrintDefaultsCanonicalTextFor` (name, driver name, the
+ticket's SHA-256), apart from `Signature`, so the printer's own text is unchanged and an agent that predates print
+defaults still verifies the printer and ignores both fields. Saving checks the ticket before anything changes
+(well-formed, a Print Schema `PrintTicket`, no DTD, at most 64 KB) and strips the BOM PowerShell's clipboard leaves; a
+blank box clears it. `PrinterTests.TheSignedDefaultsTextIsFixed` and the agent's `the_defaults_text_is_the_servers` pin
+the bytes. Secure print `Fujifilm` is now the ticket's Job Type plus each person's User ID, which the agent's tray fills;
+the `AccountMode` value the agent used to write, carried over from the NinjaOne script, was never read by those drivers.
 
 **Who gets a printer is one function, `PrinterAssignment.ServedTo`,** read by the agent's fetch, the screen's counts,
 the per-printer PC list and the host panel, so they cannot disagree. A Windows PC (never Windows Server, never a removed

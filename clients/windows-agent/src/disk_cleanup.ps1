@@ -2,7 +2,8 @@
 # Kintsugi's disk clean-up for Windows, run by the agent's service as SYSTEM (see disk_cleanup.rs).
 # Ported from HTW-Infra/ninja-scripts "Windows clean up.ps1". What changed from that script:
 #   - The settings arrive as variables the agent writes above this header: $DryRun, $keepSetupFolders,
-#     $deleteProfiles, $profileDays, $removeOrphanFolders, $deleteOldDownloads, $downloadsDays. Nothing is
+#     $deleteProfiles, $profileDays, $removeOrphanFolders, $deleteOldDownloads, $downloadsDays, and
+#     $emptyDownloadsOf: the profile folder whose owner the agent warned an hour ago, or ''. Nothing is
 #     read from the environment and there is no one-shot live flag: the agent decides when to run.
 #   - Each phase runs in its own try/catch, so one that fails is named in the result and the rest still run.
 #     Every warning the old script raised as an alert is a "failed" entry here.
@@ -388,7 +389,9 @@ try {
     # Removes top-level items in each user's Downloads that nothing has touched in $downloadsDays days. A
     # folder only goes if NOTHING inside it was created or modified in that window: extracting a zip keeps
     # the archive's old dates on every file, so judging files one by one would gut a folder unpacked
-    # yesterday. CreationTime is checked beside LastWriteTime for the same reason.
+    # yesterday. CreationTime is checked beside LastWriteTime for the same reason. The one profile in
+    # $emptyDownloadsOf loses everything in Downloads, whatever its age: its owner was warned an hour ago
+    # (disk_cleanup.rs, step).
     Write-Output "`n--- Phase 1f: Downloads Older Than $downloadsDays Days ---"
     try {
         if (-not $deleteOldDownloads) {
@@ -425,12 +428,14 @@ try {
                     continue
                 }
 
+                $emptying = $emptyDownloadsOf -and ($user.FullName -eq $emptyDownloadsOf)
+
                 # desktop.ini gives the folder its icon and name. Reparse points (junctions, cloud
                 # placeholders) are left alone.
                 $stale = @(Get-ChildItem -LiteralPath $downloads -Force -ErrorAction SilentlyContinue | Where-Object {
                     $_.Name -ne 'desktop.ini' -and
                     -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and
-                    -not (Test-TouchedSince -Item $_ -Since $downloadsCutoff)
+                    ($emptying -or -not (Test-TouchedSince -Item $_ -Since $downloadsCutoff))
                 })
                 if (-not $stale.Count) { continue }
 
@@ -443,7 +448,9 @@ try {
                     if (Test-Path -LiteralPath $item.FullName) { $locked++ }
                 }
 
-                if ($DryRun) {
+                if ($emptying -and -not $DryRun) {
+                    Write-Output ("{0}: emptied Downloads as warned: deleted {1} of {2} item(s) ({3:N2} GB); {4} locked or in use." -f $user.Name, ($stale.Count - $locked), $stale.Count, ($staleBytes / 1GB), $locked)
+                } elseif ($DryRun) {
                     Write-Output ("[DRY-RUN] {0}: would delete {1} item(s) older than {2} days from Downloads ({3:N2} GB)." -f $user.Name, $stale.Count, $downloadsDays, ($staleBytes / 1GB))
                 } else {
                     Write-Output ("{0}: deleted {1} of {2} item(s) older than {3} days from Downloads; {4} locked or in use." -f $user.Name, ($stale.Count - $locked), $stale.Count, $downloadsDays, $locked)

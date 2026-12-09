@@ -662,10 +662,28 @@ say the rest; what is easy to break:
 - **Settings come from the patching policy** (`windowsDiskCleanup` on `GET /api/patching-policy`, `policy::DiskCleanupPolicy`,
   an `Option` so an older server's policy and an older agent's cache both read as off). The script takes them as
   `$deleteProfiles`, `$profileDays` and the rest, set by `disk_cleanup.rs` from validated numbers only, never text.
-- **Two ways in, and the switch gates only the first.** Automatic after the hourly check-in (below `freeSpaceGb`, or
-  `update_repair` left `repair-short-of-space` because the component-store repair waited for space), at most once a day.
+- **Two ways in, and the switch gates only the first.** Automatic after the hourly check-in (below `freeSpaceGb`, at 10% of
+  the drive's size free or less, under the 10 GB `update_download` needs, or `repair-short-of-space` left because the
+  component-store repair waited for space or `os_update::install` failed for it), at most once a day.
   Requested: the server's `disk-cleanup` action on a log-collection request (`hardware_check::DISK_CLEANUP`), from the
   device report's "Free up space now". It runs whatever the switch says and is not held by the day's limit, but stamps it.
+- **An automatic run empties the warned person's Downloads, an hour after they answer a popup warning**
+  (`disk_cleanup::step`). With Downloads in the policy, a run that is due first leaves the warning in `disk-cleanup.json`;
+  the tray's restart-prompt poll takes it (`take_notice`, chained after `hardware_check`'s in `restart_watch::answer`) and
+  stamps it shown. Pressing either of the card's buttons sends `notice-answered` (`Command::NoticeAnswered`, handled in
+  `restart_watch::answer` before the restart prompts), which stamps it answered (`note_answered`), and the first check-in
+  50 minutes or more after the *answer* runs with `$emptyDownloadsOf` set to that one profile folder. The hour runs from
+  the answer and not from the card going up, because a card on a PC left locked overnight was never read (review
+  of #255): a card that times out after its 50 minutes, or is closed with its close box, leaves the run to the days rule.
+  For the same reason no button has the focus, so a Return typed as the card takes the foreground cannot answer it. Only a PC with
+  exactly one person signed in, at the console, with a tray running, can be warned: with two, the warning could reach the
+  other one. Anyone else's Downloads, and every Downloads when nobody could be warned or the tray never took it, keep the
+  days rule. A warning over two hours old is given again. Both threads write the file, so every write goes through
+  `update_state` under its lock. The warning is a card like the restart prompts (`Notice.popup`, `restart_prompt::notice_card`),
+  on a thread of its own so it never waits behind an unanswered restart prompt and is never held while the person
+  presents; it stays up 50 minutes. A tray too old for the card ignores `popup` and shows the balloon (`Notice.text`),
+  which can never be answered, so it only ever leads to the days rule. The text names no storage product ("somewhere
+  safe, such as your cloud storage"): the card goes to every customer's fleet.
 - **Held, both ways**: on Windows Server, in maintenance, while a feature upgrade, a repair install, a Windows update or a
   `wusa` runs. A requested run held for a reason that passes reports `deferred`, so the action is asked again; a server
   reports `skipped`. Setup's folders are kept while a restart is pending or an upgrade or repair install is staged.
@@ -1312,7 +1330,8 @@ is easy to break:
 - **What the script kept from NinjaOne's**: adoption by queue name, pnputil then `Add-PrinterDriver` by name then by the
   INF in the driver store that declares the model, the ARM64 fallback to `Microsoft PCL6 Class Driver`, the
   `IP_<address>` Standard TCP/IP port with WMI's `Win32_TCPIPPrinterPort` as the fallback, `Set-PrintConfiguration` only
-  where a setting differs, Canon `SecurePrintEnable` / Fujifilm `AccountMode`, and verification (queue there, on that
+  where a setting differs, Canon `SecurePrintEnable` (Fujifilm's `AccountMode` is no longer written: its drivers never
+  read it), and verification (queue there, on that
   driver and that port) before `Installed`. **Added**: an adopted queue on another port is re-pointed to
   `IP_<address>`, and one on another driver is moved to the configured one, unless it is on the ARM64 fallback and the
   configured driver still cannot be had. **A port already named `IP_<address>` that points at another host fails that
@@ -1331,6 +1350,24 @@ is easy to break:
   records the sign-in (the token's logon id plus the boot) in its own `default-printer-set.json`, so a tray restarted
   by a self-update does not set it again. A file naming none does nothing. The script unregisters NinjaOne's
   `HTW-SetDefaultPrinter` logon task whenever it is served at least one printer.
+- **Print defaults and the Fujifilm Secure Print User ID (9 Dec 2026).** A printer's captured print ticket
+  (`printDefaults`, signed apart over `defaults_canonical_text`; one that fails its check refuses the whole printer) is
+  applied with `Set-PrintConfiguration -PrintTicketXml` in place of colour, duplex and paper, and only while the queue
+  is on the configured driver: on the ARM64 fallback it would be another driver's DEVMODE. A Fujifilm driver rewrites
+  part of its private DEVMODE on every apply, so what reads back never equals the ticket. The script therefore keeps
+  `KintsugiPrintDefaults` (`<ticket SHA-256> <read-back SHA-256>`) in the queue's `PrinterDriverData`, gone with the
+  queue, and applies again only when either changes. The User ID is per person, in HKCU under the key the queue's
+  `PrinterDriverData\UserEntrySubPath` names (`Software\FUJIFILM\Print Driver Data\<driver>:<GUID>`, different for every
+  install), so it is the tray's: the service lists the Fujifilm secure print queues in `default-printer.json`
+  (`fujifilmSecurePrint`), and `fill_fujifilm_user_ids`, a thread of its own, fills an empty `UserInfo\SecurePrintUserID`
+  once a minute with the person's Google email before the `@`. The email is GCPW's (`outlook_signature::own_gcpw_email`;
+  `HKLM\SOFTWARE\Google\GCPW\Users` is readable by Users), because HTW's accounts are GCPW local accounts, for which
+  `GetUserNameExW(NameUserPrincipal)` has nothing. The driver ignores a value in a key it did not set up itself unless the
+  key's (default) value is its marker, REG_BINARY `40 00 00 00`, which the tray writes when it is absent. A User ID the
+  person set is never changed, and nobody's saved preferences (`HKCU\Printers\DevModePerUser`) are touched, so a person
+  who saved colour keeps it. Tested on the HP: the script as SYSTEM twice (applied, then left alone) and
+  `live_fujifilm_user_id_is_filled_once_and_marked` on a fresh key. Not tested here: a job released at a Fujifilm device
+  under a User ID with a dot in it.
 - **Tested on the HP test laptop as SYSTEM (8 Dec 2026)**, with `printers.ps1` byte for byte as `script_text` builds
   it, made-up queues on 192.0.2.x, and a package zipped from the laptop's own driver store (Canon Generic Plus PCL6,
   taken out of the spooler first): a fresh install from the package (pnputil, then `Add-PrinterDriver`), adoption,

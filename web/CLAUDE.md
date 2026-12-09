@@ -673,7 +673,7 @@ saving would make the guess true.
 `/printers`, in the sidebar after Baselines: like a baseline, it is something Kintsugi puts on a device.
 The server's half (who a printer is served to, the signed text, the import's rules) is "Printers" in
 `src/CLAUDE.md`; the Windows agent's is `clients/windows-agent/src/printers.rs`. The shapes are mirrored in
-`data/models/printer_mapper.dart`, pinned by `test/data/printer_mapper_test.dart`. Five things belong here.
+`data/models/printer_mapper.dart`, pinned by `test/data/printer_mapper_test.dart`. Seven things belong here.
 
 **Every write answers with the whole screen, `{printers, driverPackages, officePublicAddresses}`, as on Software.** The bloc adopts
 it, `PrinterRepositoryImpl` falls back to a `GET` when an answer is not that shape, and one `busy` flag covers
@@ -689,6 +689,12 @@ they land there too. `PrinterEditorOpened` clears the last refusal, so a dialog 
 from one that was cancelled. A duplex or secure-print name this client does not know reads as null, and
 Save stays disabled until one is chosen: both are in the signed text, so a guess would be signed into
 every PC's queue.
+
+**Print defaults are a paste box, and its hint is the capture command.** The dialog's "Print defaults" box sends
+`printDefaults`, trimmed, or null when blank, which clears it. Its hint names the queue as typed in the Name box, so the
+command can be copied as it stands. A ticket replaces duplex, paper and colour on PCs that have the driver, but those
+boxes are still required: they are what a PC on the ARM64 fallback driver gets, and they are in the signed text. The
+server checks the ticket (`printdefaults` is its field key), so the client does not.
 
 **The office addresses dialog closes on Save, unlike the printer dialog.** A refusal (one line that is not an
 address or network) is a 400 with no field, shown on the page as any write's error, and nothing is saved. It is a
