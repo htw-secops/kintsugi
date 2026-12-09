@@ -7,6 +7,9 @@ public interface IKevFindingRepository
     /// <summary>Every row, tracked, so a sync can update and remove them in place.</summary>
     Task<IReadOnlyList<HostKevFinding>> GetAllAsync(CancellationToken cancellationToken);
 
+    /// <summary>Every row, untracked, for a read-only feed.</summary>
+    Task<IReadOnlyList<HostKevFinding>> GetAllReadOnlyAsync(CancellationToken cancellationToken);
+
     Task<IReadOnlyList<HostKevFinding>> GetForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
     /// <summary>The KBs of findings counted against a device (state Open), upper case, sorted.</summary>

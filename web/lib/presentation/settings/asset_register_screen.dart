@@ -13,7 +13,7 @@ import '../../domain/usecases/settings_usecases.dart';
 import 'asset_register_bloc.dart';
 import 'settings_state.dart';
 
-/// Where the asset register is pulled from, who may read host health back from Kintsugi, and whether the
+/// Where the asset register is pulled from, who may read host health and the Horizon feed back from Kintsugi, and whether the
 /// hourly pull is working. Modelled on Outlook Signatures, which binds its token audience to its endpoint
 /// URL for the same reason this does: a separate audience setting would let an administrator mint a token
 /// for any other service and replay it there.
@@ -42,6 +42,8 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
   final _endpointUrl = TextEditingController();
   final _healthAudience = TextEditingController();
   final _healthCallers = TextEditingController();
+  final _horizonCallers = TextEditingController();
+  final _kevCallers = TextEditingController();
   bool _enabled = false;
 
   @override
@@ -49,6 +51,8 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
     _endpointUrl.dispose();
     _healthAudience.dispose();
     _healthCallers.dispose();
+    _horizonCallers.dispose();
+    _kevCallers.dispose();
     super.dispose();
   }
 
@@ -56,20 +60,26 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
     _endpointUrl.text = settings.endpointUrl ?? '';
     _healthAudience.text = settings.healthAudience ?? '';
     _healthCallers.text = settings.healthCallers.join('\n');
+    _horizonCallers.text = settings.horizonCallers.join('\n');
+    _kevCallers.text = settings.kevCallers.join('\n');
     setState(() => _enabled = settings.enabled);
   }
 
   void _edited() => context.read<AssetRegisterBloc>().add(const AssetRegisterEdited());
+
+  static List<String> _lines(TextEditingController c) => [
+        for (final caller in c.text.split(RegExp(r'[\n,;]')))
+          if (caller.trim().isNotEmpty) caller.trim(),
+      ];
 
   void _save() => context.read<AssetRegisterBloc>().add(AssetRegisterSaveRequested(
         enabled: _enabled,
         endpointUrl: _endpointUrl.text.trim(),
         healthAudience: _healthAudience.text.trim(),
         // One per line; a pasted comma- or semicolon-separated list works too.
-        healthCallers: [
-          for (final caller in _healthCallers.text.split(RegExp(r'[\n,;]')))
-            if (caller.trim().isNotEmpty) caller.trim(),
-        ],
+        healthCallers: _lines(_healthCallers),
+        horizonCallers: _lines(_horizonCallers),
+        kevCallers: _lines(_kevCallers),
       ));
 
   /// The callers' error, whether the server keyed it on the list or on one entry of it (`HealthCallers[1]`).
@@ -78,6 +88,20 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
       [
         for (final entry in state.fieldErrors.entries)
           if (entry.key.toLowerCase().startsWith('healthcallers[') && entry.value.isNotEmpty) entry.value.first,
+      ].firstOrNull;
+
+  static String? _horizonCallersError(SettingsState<AssetRegisterSettings> state) =>
+      state.errorFor('HorizonCallers') ??
+      [
+        for (final entry in state.fieldErrors.entries)
+          if (entry.key.toLowerCase().startsWith('horizoncallers[') && entry.value.isNotEmpty) entry.value.first,
+      ].firstOrNull;
+
+  static String? _kevCallersError(SettingsState<AssetRegisterSettings> state) =>
+      state.errorFor('KevCallers') ??
+      [
+        for (final entry in state.fieldErrors.entries)
+          if (entry.key.toLowerCase().startsWith('kevcallers[') && entry.value.isNotEmpty) entry.value.first,
       ].firstOrNull;
 
   Widget _text(TextEditingController controller, SettingsState<AssetRegisterSettings> state, String property,
@@ -130,17 +154,17 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
                       child: _text(_endpointUrl, settings, 'EndpointUrl', hintText: 'https://register.example.com/v1/register'),
                     ),
                     LabelledField(
-                      label: 'Host-health audience',
+                      label: 'Audience for callers',
                       hints: const [
                         HintText(
-                          "The audience a caller's ID token must carry to read host health from Kintsugi. This is what "
-                          'Kintsugi accepts, not what it sends.',
+                          "The audience a caller's ID token must carry to read from Kintsugi, for host health and for the "
+                          'Horizon compliance feed alike. This is what Kintsugi accepts, not what it sends.',
                         ),
                       ],
                       child: _text(_healthAudience, settings, 'HealthAudience'),
                     ),
                     LabelledField(
-                      label: 'Allowed callers',
+                      label: 'Host-health callers',
                       hints: const [
                         HintText(
                           'Service-account emails allowed to read host health, one per line. Empty refuses everyone.',
@@ -153,6 +177,44 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
                         keyboardType: TextInputType.multiline,
                         hintText: 'reader@project.example.com',
                         errorText: _callersError(settings),
+                        onChanged: (_) => _edited(),
+                      ),
+                    ),
+                    LabelledField(
+                      label: 'Horizon compliance feed callers',
+                      hints: const [
+                        HintText(
+                          'Service-account emails allowed to read the Horizon compliance feed, one per line. '
+                          'A separate list from the one above: being allowed host health does not allow this. '
+                          'With none listed, nobody can read it.',
+                        ),
+                      ],
+                      child: KintsugiTextField(
+                        controller: _horizonCallers,
+                        minLines: 3,
+                        maxLines: 8,
+                        keyboardType: TextInputType.multiline,
+                        hintText: 'reader@project.example.com',
+                        errorText: _horizonCallersError(settings),
+                        onChanged: (_) => _edited(),
+                      ),
+                    ),
+                    LabelledField(
+                      label: 'Known-exploited findings callers',
+                      hints: const [
+                        HintText(
+                          'Service-account emails allowed to read the known-exploited findings feed, one per line. '
+                          'A separate list from the one above: being allowed host health does not allow this. '
+                          'With none listed, nobody can read it.',
+                        ),
+                      ],
+                      child: KintsugiTextField(
+                        controller: _kevCallers,
+                        minLines: 3,
+                        maxLines: 8,
+                        keyboardType: TextInputType.multiline,
+                        hintText: 'reader@project.example.com',
+                        errorText: _kevCallersError(settings),
                         onChanged: (_) => _edited(),
                       ),
                     ),
@@ -178,7 +240,9 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
       a.enabled == b.enabled &&
       a.endpointUrl == b.endpointUrl &&
       a.healthAudience == b.healthAudience &&
-      a.healthCallers.join('\n') == b.healthCallers.join('\n');
+      a.healthCallers.join('\n') == b.healthCallers.join('\n') &&
+      a.horizonCallers.join('\n') == b.horizonCallers.join('\n') &&
+      a.kevCallers.join('\n') == b.kevCallers.join('\n');
 }
 
 /// The last pull, read-only, and "Pull now". A pull that fails keeps every record, so "Error" beside a

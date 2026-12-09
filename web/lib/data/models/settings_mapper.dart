@@ -237,6 +237,8 @@ AssetRegisterSettings assetRegisterSettingsFromJson(Map<String, dynamic> json) =
       endpointUrl: json['endpointUrl'] as String?,
       healthAudience: json['healthAudience'] as String?,
       healthCallers: stringListFromJson(json['healthCallers']),
+      horizonCallers: stringListFromJson(json['horizonCallers']),
+      kevCallers: stringListFromJson(json['kevCallers']),
       lastPullUtc: dateTimeFromJson(json['lastPullUtc']),
       lastPullStatus: json['lastPullStatus'] as String?,
       lastPullCount: (json['lastPullCount'] as num?)?.toInt(),

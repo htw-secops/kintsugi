@@ -17,6 +17,7 @@ public class HostKevFindingConfiguration : IEntityTypeConfiguration<HostKevFindi
         builder.Property(f => f.Remediation).HasMaxLength(HostKevFinding.MaxTextLength);
         builder.Property(f => f.DeviceId).HasMaxLength(HostKevFinding.MaxFieldLength);
         builder.Property(f => f.SourceHostname).HasMaxLength(HostKevFinding.MaxFieldLength);
+        builder.Property(f => f.FoundUtc);
         builder.Property(f => f.Product).HasMaxLength(HostKevFinding.MaxFieldLength);
         builder.Property(f => f.InstalledVersion).HasMaxLength(64);
         builder.Property(f => f.FixedVersion).HasMaxLength(64);
@@ -41,6 +42,7 @@ public class FalconSettingsConfiguration : IEntityTypeConfiguration<FalconSettin
         builder.Property(s => s.BrowserUpdateAppKeys).HasMaxLength(64).HasDefaultValue("");
         builder.Ignore(s => s.BrowserUpdateApps);
         builder.Property(s => s.LastSyncStatus).HasMaxLength(16);
+        // LastSuccessUtc needs no mapping: a nullable timestamp by convention.
         builder.Property(s => s.LastError).HasMaxLength(FalconSettings.MaxErrorLength);
         builder.Ignore(s => s.IsConfigured);
     }

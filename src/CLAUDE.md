@@ -1909,10 +1909,15 @@ report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_statu
 snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
 verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
 not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
-for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **It is not callable by a
-script**: it needs an administrator's session. If Horizon is ever to pull it unattended, the way in is an integration route (below:
-`/api/integration/v1/`, `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named on
-Settings > Asset Register), not a new kind of credential; that is a decision about who may read the fleet, not something to add here.
+for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **The admin route is not
+callable by a script**: it needs an administrator's session. Horizon pulls the same rows unattended from
+`GET /api/integration/v1/horizon-compliance` (`IntegrationController.HorizonCompliance`, same `GetHorizonComplianceQuery`,
+so the two cannot drift): `[RequireIntegrationCaller(CallerList.HorizonCompliance)]`, its own `=` location in nginx, a Google
+ID token from a caller named on Settings > Asset Register, no new kind of credential (see the next section). **It has its own
+caller list** (`AssetRegisterSettings.HorizonCallers`), because host health carries what the compliance feed does not (each
+device's last signed-in user and disk encryption): one shared list would have let Horizon's account read host health for every
+device, and the register's reader read the compliance feed. Only the token audience is shared (the saved `HealthAudience`, byte for byte, which is the host-health URL).
+The serial is sent as the host holds it, not upper-cased and trimmed as host health does, so the caller normalises.
 
 ## The asset register: pulled in, and host health read back (IP-1011)
 
@@ -1973,6 +1978,20 @@ property, because they are the register's documented contract and nothing cross-
    other path under `/api/integration`, in any case, with 404. A new integration route needs both its attribute and
    its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
 3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
+
+**Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by an integration caller (the board report's collector): every
+`HostKevFinding` as `source`, `cve`, `serial` (null when no host matched), `hostname`, product and versions, `kb`,
+`found_at`, `first_seen_at`, `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
+`source_ok`. **`synced_at` is the last *successful* read** (`FalconSettings.LastSuccessUtc`; a failed sync moves
+`LastSyncUtc` and leaves it), and **`source_ok` is true only when the last sync worked and that read was under 3 hours ago**
+(`MaxSyncAge`, the sync being hourly). False means the rows may be old or the source is off: a caller must not read an empty
+list as "nothing open". It has **its own caller list** (`AssetRegisterSettings.KevCallers`, `IsKevCaller`), same audience as host
+health, because which hosts are exploitable is more sensitive than whether an agent is installed: being on one list never
+opens the other route (`RequireIntegrationCaller(CallerList.KevFindings)`, tested both ways; the list argument is required, so a new route must name one and cannot quietly get the host-health callers). `UpdateAssetRegisterSettingsCommand.KevCallers`
+null keeps the stored list, so an older settings page cannot clear it. **Age must be read from `found_at`**, the source's own
+first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not `first_seen_at`, which is only when this server's
+sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
+until the next sync fills it.
 
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
@@ -2615,8 +2634,14 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
 - The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
   delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
-- **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
-  have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
+- **Partly checked against a live tenant (2026-12-09):** the supported facets are `cve`, `remediation`, `host_info` and
+  `evaluation_logic` (asking for `app` is a 400), `apps` is a list that comes back unasked, and `created_timestamp` is top
+  level. A finding's `host_info` carries **no `serial_number`**, so `FalconVulnerabilitySource.WithSerialsAsync` asks the Hosts API
+  (`/devices/entities/devices/v2`, "Hosts: Read", 100 ids a call) for each sensor id's serial and fills it in. That lookup is best effort: a
+  failure keeps the findings without serials rather than stopping the sync. Whether that endpoint's `serial_number` is filled on the live tenant is
+  unchecked (`falcon_kev.py --probe-hosts` does it). Still not
+  run: the full `Filter` (including `exploit_status:'90'`) and the `remediation` shape. The first real sync must compare the
+  number of KEV hosts with the console.
 - `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
   `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
   duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the

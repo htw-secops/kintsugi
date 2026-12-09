@@ -16,11 +16,21 @@ public class AssetRegisterSettingsConfiguration : IEntityTypeConfiguration<Asset
             .HasMaxLength(AssetRegisterSettings.MaxHealthCallers * (AssetRegisterSettings.MaxEmailLength + 1))
             .IsRequired()
             .HasDefaultValue(string.Empty);
+        builder.Property(s => s.HorizonCallers)
+            .HasMaxLength(AssetRegisterSettings.MaxHorizonCallers * (AssetRegisterSettings.MaxEmailLength + 1))
+            .IsRequired()
+            .HasDefaultValue(string.Empty);
+        builder.Property(s => s.KevCallers)
+            .HasMaxLength(AssetRegisterSettings.MaxKevCallers * (AssetRegisterSettings.MaxEmailLength + 1))
+            .IsRequired()
+            .HasDefaultValue(string.Empty);
         builder.Property(s => s.LastPullStatus).HasMaxLength(20);
         builder.Property(s => s.LastError).HasMaxLength(AssetRegisterSettings.MaxErrorLength);
         builder.Ignore(s => s.IsConfigured);
         builder.Ignore(s => s.TokenAudience);
         builder.Ignore(s => s.HealthCallerList);
+        builder.Ignore(s => s.HorizonCallerList);
+        builder.Ignore(s => s.KevCallerList);
     }
 }
 
