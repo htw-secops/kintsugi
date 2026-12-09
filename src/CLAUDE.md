@@ -1429,8 +1429,9 @@ decide which failures get a draft, and each is there for a reason:
   the AI-researched scripts; a package manager's script is one text for every application it manages, and
   the AI refuses Linux. The prompt query answers "no prompt" for a managed-elsewhere application and when
   the AI is not configured, and the pass keeps that answer.
-- **Not `NetworkOrCertificate`, `FileInUse` or `DiskSpace`.** A repaired script fails the same way on the
-  next flaky network, open application or full disk; the agents retry those themselves.
+- **Not `NetworkOrCertificate`, `FileInUse`, `DiskSpace` or `BlockedByPolicy`.** A repaired script fails the
+  same way on the next flaky network, open application or full disk; the agents retry those themselves.
+  A policy block (MSI 1625, Smart App Control) is the PC refusing the installer, and no script gets past it.
 - **Failed at least twice, or on at least two hosts**, which separates a broken script from a bad afternoon.
 - **No draft yet, or a failure that *first* happened after the draft.** `FirstFailedUtc`, not
   `LastFailedUtc`: the signed script keeps failing every cycle until the draft is signed, so comparing the
