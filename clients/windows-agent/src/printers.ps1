@@ -6,10 +6,13 @@
 #   - on an ARM64 PC, Microsoft's inbox PCL6 class driver when the vendor's driver has no ARM64 build;
 #   - a Standard TCP/IP port named IP_<address>, with WMI's Win32_TCPIPPrinterPort as the fallback;
 #   - colour, duplex and paper through Set-PrintConfiguration, set only where they differ;
-#   - secure print in the queue's PrinterDriverData (Canon SecurePrintEnable, Fujifilm AccountMode);
+#   - Canon secure print in the queue's PrinterDriverData (SecurePrintEnable);
 #   - verification before success, and a replaced queue removed only once the new one is verified.
 # Added: a queue on another port is re-pointed to IP_<address>, and a queue on another driver is moved to the
-# configured one (not when it is on the ARM64 fallback and the configured driver cannot be had).
+# configured one (not when it is on the ARM64 fallback and the configured driver cannot be had). A printer's
+# captured print ticket, when it has one, is applied in place of colour, duplex and paper. Fujifilm's AccountMode
+# is no longer written: its drivers never read it. Fujifilm secure print is the ticket's Job Type and the User ID
+# the tray fills for each person.
 # Dropped: GitHub and GCS downloads, the PAT, subnet detection and the port-9100 scan. The agent fetched and
 # checked everything (printers.rs), and the server decides which PC gets which printer.
 #
@@ -139,25 +142,54 @@ function Ensure-Port([string]$portName, [string]$address, $notes) {
     }
 }
 
-function Set-Defaults($p, $notes) {
-    $wantColor = [bool]$p.color
+function Get-TicketHash([string]$xml) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml.TrimStart([char]0xFEFF).Trim())) | ForEach-Object { $_.ToString('x2') }) -join '') }
+    finally { $sha.Dispose() }
+}
+
+function Set-Defaults($p, [string]$driver, $notes) {
     $cur = Get-PrintConfiguration -PrinterName $p.name -ErrorAction SilentlyContinue
-    if (-not $cur -or $cur.Color -ne $wantColor) {
-        try { Set-PrintConfiguration -PrinterName $p.name -Color $wantColor -ErrorAction Stop } catch { $notes.Add("colour not set: $(Short $_.Exception.Message)") }
+    $driverData = "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers\$($p.name)\PrinterDriverData"
+    # The ticket is the configured driver's whole DEVMODE, private settings included (Fujifilm's Output Colour and
+    # Job Type), so it is applied only while the queue is on that driver, not on the ARM64 fallback. A Fujifilm
+    # driver rewrites part of its private DEVMODE on every apply, so what reads back never equals the ticket (found
+    # on the HP test laptop). So the hash of the ticket and of what read back straight after applying it are kept
+    # on the queue, in KintsugiPrintDefaults (gone with the queue), and it is applied again only when either
+    # changes: a new ticket from the server, or a default somebody changed on this PC since.
+    if ($p.printTicket -and $driver -eq $p.driverName) {
+        $ticket = ([string]$p.printTicket).TrimStart([char]0xFEFF).Trim()
+        $want = Get-TicketHash $ticket
+        $record = (Get-ItemProperty -LiteralPath $driverData -Name KintsugiPrintDefaults -ErrorAction SilentlyContinue).KintsugiPrintDefaults
+        $now = if ($cur) { Get-TicketHash ([string]$cur.PrintTicketXML) } else { '' }
+        if ("$record" -ne "$want $now") {
+            try {
+                Set-PrintConfiguration -PrinterName $p.name -PrintTicketXml $ticket -ErrorAction Stop
+                $notes.Add('print defaults applied')
+                try {
+                    $after = Get-TicketHash ([string](Get-PrintConfiguration -PrinterName $p.name -ErrorAction Stop).PrintTicketXML)
+                    if (-not (Test-Path -LiteralPath $driverData)) { New-Item -Path $driverData -Force -ErrorAction Stop | Out-Null }
+                    Set-ItemProperty -LiteralPath $driverData -Name KintsugiPrintDefaults -Value "$want $after" -Type String -Force -ErrorAction Stop
+                } catch { Say "$($p.name): print defaults applied, but not recorded, so they are applied again next hour: $(Short $_.Exception.Message)" }
+            } catch { $notes.Add("print defaults not applied: $(Short $_.Exception.Message)") }
+        }
+    } else {
+        $wantColor = [bool]$p.color
+        if (-not $cur -or $cur.Color -ne $wantColor) {
+            try { Set-PrintConfiguration -PrinterName $p.name -Color $wantColor -ErrorAction Stop } catch { $notes.Add("colour not set: $(Short $_.Exception.Message)") }
+        }
+        if (-not $cur -or "$($cur.DuplexingMode)" -ne $p.duplex) {
+            try { Set-PrintConfiguration -PrinterName $p.name -DuplexingMode $p.duplex -ErrorAction Stop } catch { $notes.Add("duplex not set: $(Short $_.Exception.Message)") }
+        }
+        if (-not $cur -or "$($cur.PaperSize)" -ne $p.paper) {
+            try { Set-PrintConfiguration -PrinterName $p.name -PaperSize $p.paper -ErrorAction Stop } catch { $notes.Add("paper not set (some drivers refuse it here): $(Short $_.Exception.Message)") }
+        }
     }
-    if (-not $cur -or "$($cur.DuplexingMode)" -ne $p.duplex) {
-        try { Set-PrintConfiguration -PrinterName $p.name -DuplexingMode $p.duplex -ErrorAction Stop } catch { $notes.Add("duplex not set: $(Short $_.Exception.Message)") }
-    }
-    if (-not $cur -or "$($cur.PaperSize)" -ne $p.paper) {
-        try { Set-PrintConfiguration -PrinterName $p.name -PaperSize $p.paper -ErrorAction Stop } catch { $notes.Add("paper not set (some drivers refuse it here): $(Short $_.Exception.Message)") }
-    }
-    if ($p.securePrint -eq 'Canon' -or $p.securePrint -eq 'Fujifilm') {
-        $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers\$($p.name)\PrinterDriverData"
-        $value = if ($p.securePrint -eq 'Canon') { 'SecurePrintEnable' } else { 'AccountMode' }
+    if ($p.securePrint -eq 'Canon') {
         try {
-            if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force -ErrorAction Stop | Out-Null }
-            Set-ItemProperty -LiteralPath $key -Name $value -Value 1 -Type DWord -Force -ErrorAction Stop
-        } catch { $notes.Add("secure print ($value) not set: $(Short $_.Exception.Message)") }
+            if (-not (Test-Path -LiteralPath $driverData)) { New-Item -Path $driverData -Force -ErrorAction Stop | Out-Null }
+            Set-ItemProperty -LiteralPath $driverData -Name 'SecurePrintEnable' -Value 1 -Type DWord -Force -ErrorAction Stop
+        } catch { $notes.Add("secure print (SecurePrintEnable) not set: $(Short $_.Exception.Message)") }
     }
 }
 
@@ -200,7 +232,7 @@ function Install-OnePrinter($p, [bool]$arm64) {
             if (-not ($_.Exception.Message -like '*already exists*' -or $_.Exception.Message -like '*0x800700b7*')) { throw }
         }
     }
-    Set-Defaults $p $notes
+    Set-Defaults $p $driver $notes
 
     $verify = Get-Printer -Name $p.name -ErrorAction SilentlyContinue
     if (-not $verify) { throw "the queue is not there after installing it" }

@@ -60,7 +60,7 @@ public class GetPrintersQueryHandler : IRequestHandler<GetPrintersQuery, Printer
                     p.DriverName, p.Color, p.Duplex, p.Paper, p.SecurePrint, p.Replaces, p.Office, p.Networks, p.NetworksActive,
                     p.AssignedHostIds.Where(names.ContainsKey).Select(id => names[id]).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
                     appliesTo.GetValueOrDefault(p.Id), installed.GetValueOrDefault(p.Id), failed.GetValueOrDefault(p.Id),
-                    p.CreatedAtUtc, p.UpdatedAtUtc, p.UpdatedBy ?? p.CreatedBy))
+                    p.CreatedAtUtc, p.UpdatedAtUtc, p.UpdatedBy ?? p.CreatedBy, p.PrintDefaults))
                 .ToList(),
             packages.Select(k => new PrinterDriverPackageDto(
                     k.Id, k.FileName, k.Sha256, k.SizeBytes, k.UploadedBy, k.CreatedAtUtc, printers.Count(p => p.DriverPackageId == k.Id)))

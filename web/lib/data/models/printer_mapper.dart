@@ -52,6 +52,7 @@ Printer printerFromJson(Map<String, dynamic> json) => Printer(
       createdAtUtc: dateTimeFromJson(json['createdAtUtc']),
       updatedAtUtc: dateTimeFromJson(json['updatedAtUtc']),
       updatedBy: _text(json['updatedBy']),
+      printDefaults: _text(json['printDefaults']),
     );
 
 PrinterDriverPackage printerDriverPackageFromJson(Map<String, dynamic> json) => PrinterDriverPackage(

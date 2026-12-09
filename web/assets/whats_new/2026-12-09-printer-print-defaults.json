@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A printer can now carry print defaults: settings copied from a queue you set up by hand on a PC, pasted into the new Print defaults box in the printer's dialog. They reach a setting the other boxes cannot, such as a Fujifilm printer's Black and White output and Secure Print Job Type, and take effect once PCs have the next Windows agent."
+    },
+    {
+      "kind": "fixed",
+      "text": "A Fujifilm printer with secure print set now fills in each person's Secure Print User ID with their name, so their jobs are held at the printer without anyone typing a shared ID. One a person set themselves is left alone."
+    }
+  ]
+}

@@ -379,6 +379,22 @@ void main() {
       expect(sent.networks, ['192.0.2.0/24']);
       expect(sent.networksActive, isFalse, reason: 'networks start switched off');
       expect(sent.hostNames, ['TEST-PC-01', 'TEST-PC-02']);
+      expect(sent.printDefaults, isNull, reason: 'a blank box sends none');
+    });
+
+    testWidgets('the print defaults box names the queue in its capture command and sends what is pasted, trimmed',
+        (tester) async {
+      await pump(tester);
+
+      await tester.tap(find.byKey(const ValueKey('edit-p1')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining("(Get-PrintConfiguration -PrinterName 'Example Level 1')"), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('printer-print-defaults')), '  <psf:PrintTicket/>\n');
+      await tester.tap(find.byKey(const ValueKey('printer-save')));
+      await tester.pumpAndSettle();
+
+      expect(repository.drafts.last.printDefaults, '<psf:PrintTicket/>');
     });
 
     testWidgets('editing sends the printer\'s id, and a 409 shows above the fields', (tester) async {
