@@ -375,7 +375,7 @@ sequenceDiagram
     participant Store as Package storage
     participant Agent as Agent - root
 
-    Note over Ci: A merge to main whose Cargo.toml version<br/>is not already released.
+    Note over Ci: A merge to main whose stamped agent version<br/>is not already released.
     Ci->>Ci: build per platform, notes from agent-release-notes.sh
     Ci->>Gh: tag and upload macos-agent-v0.5.0.tar.gz etc.
 
@@ -417,9 +417,9 @@ sequenceDiagram
   start, restoring the old one if the copy fails.
 - `/api/admin/clients/windows/bootstrap-script` renders a live `AGENT_ENROLLMENT_TOKEN` into a
   silent installer, which is exactly why it sits under `/api/admin/` behind `[RequireAdminSession]`.
-- A version bump is half a `Cargo.toml` edit and half a regenerated `Cargo.lock`; CI passes
-  `--locked` everywhere, so a bump missing the lock dies before compiling and the tag is silently
-  never cut. See `clients/CLAUDE.md`.
+- An agent's version is stamped by CI from the commit (`.github/scripts/agent-version.sh`), into
+  `Cargo.toml` and `Cargo.lock` both because CI passes `--locked` everywhere; no pull request edits
+  it. See `clients/CLAUDE.md`.
 
 ---
 

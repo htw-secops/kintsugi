@@ -295,10 +295,10 @@ cd clients/linux-agent   && cargo test
 `dotnet ef` resolves its connection string from `appsettings.json`, whose value only resolves inside
 compose — override `ConnectionStrings__Database` when running it from the host.
 
-Agents are released by CI: bump `version` in the agent's `Cargo.toml`, **regenerate its
-`Cargo.lock`** (CI passes `--locked` and a stale lock file fails before the tests even run), and
-merge to `main`. CI tags a GitHub Release per agent whose version is not already released; the
-server pulls it from the Clients screen.
+Agents are released by CI: merge a change to the agent into `main`. A pull request never edits an
+agent's version; CI stamps it, `<major>.<minor>` from the agent's `Cargo.toml` plus a commit count
+(`.github/scripts/agent-version.sh`), and tags a GitHub Release per agent whose version is not
+already released. The server pulls it from the Clients screen.
 
 The server's version — the one the admin UI's sidebar shows, and the only way to tell a current
 deployment from a stale one — is stamped by the image build, never edited by hand. Pass it as
