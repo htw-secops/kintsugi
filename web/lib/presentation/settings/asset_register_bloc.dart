@@ -25,6 +25,7 @@ final class AssetRegisterSaveRequested extends AssetRegisterEvent {
     required this.healthAudience,
     required this.healthCallers,
     required this.horizonCallers,
+    required this.kevCallers,
   });
 
   final bool enabled;
@@ -32,9 +33,10 @@ final class AssetRegisterSaveRequested extends AssetRegisterEvent {
   final String? healthAudience;
   final List<String> healthCallers;
   final List<String> horizonCallers;
+  final List<String> kevCallers;
 
   @override
-  List<Object?> get props => [enabled, endpointUrl, healthAudience, healthCallers, horizonCallers];
+  List<Object?> get props => [enabled, endpointUrl, healthAudience, healthCallers, horizonCallers, kevCallers];
 }
 
 final class AssetRegisterEdited extends AssetRegisterEvent {
@@ -123,6 +125,7 @@ class AssetRegisterBloc extends Bloc<AssetRegisterEvent, AssetRegisterState> {
         healthAudience: event.healthAudience,
         healthCallers: event.healthCallers,
         horizonCallers: event.horizonCallers,
+        kevCallers: event.kevCallers,
       );
       emit(state.copyWith(settings: state.settings.copyWith(value: saved, saving: false, saved: true)));
     } on ApiException catch (error) {

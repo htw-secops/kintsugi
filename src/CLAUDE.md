@@ -1354,8 +1354,11 @@ upgrade that removed the old version and then failed leaves the app absent too, 
 an `ARP\...` id winget could not match), or its own package manager reports `UpdateAvailable == false` (a winget
 package that shares its name with another, like Node.js 24 against Node.js Current: see
 `.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
-quietly instead of refusing it and reporting a failure each cycle. Action and operating-system failures are never
-closed by an absence. The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
+quietly instead of refusing it and reporting a failure each cycle. Install and operating-system failures are never
+closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name detects
+anything on the host (`SoftwareTitle.IsInstalledOn`, the Software screen's own rule), the work list never serves the
+removal again, so no success report can come, and it closes as `NoLongerApplicable` (without that, an Office 2010
+removed by hand stayed on Failed Updates for good). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.
@@ -1976,6 +1979,20 @@ property, because they are the register's documented contract and nothing cross-
    its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
 3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
 
+**Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by an integration caller (the board report's collector): every
+`HostKevFinding` as `source`, `cve`, `serial` (null when no host matched), `hostname`, product and versions, `kb`,
+`found_at`, `first_seen_at`, `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
+`source_ok`. **`synced_at` is the last *successful* read** (`FalconSettings.LastSuccessUtc`; a failed sync moves
+`LastSyncUtc` and leaves it), and **`source_ok` is true only when the last sync worked and that read was under 3 hours ago**
+(`MaxSyncAge`, the sync being hourly). False means the rows may be old or the source is off: a caller must not read an empty
+list as "nothing open". It has **its own caller list** (`AssetRegisterSettings.KevCallers`, `IsKevCaller`), same audience as host
+health, because which hosts are exploitable is more sensitive than whether an agent is installed: being on one list never
+opens the other route (`RequireIntegrationCaller(CallerList.KevFindings)`, tested both ways; the list argument is required, so a new route must name one and cannot quietly get the host-health callers). `UpdateAssetRegisterSettingsCommand.KevCallers`
+null keeps the stored list, so an older settings page cannot clear it. **Age must be read from `found_at`**, the source's own
+first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not `first_seen_at`, which is only when this server's
+sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
+until the next sync fills it.
+
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
 That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").
@@ -2327,12 +2344,24 @@ checks them again; widen one only with the agent.
 
 **Who gets a printer is one function, `PrinterAssignment.ServedTo`,** read by the agent's fetch, the screen's counts,
 the per-printer PC list and the host panel, so they cannot disagree. A Windows PC (never Windows Server, never a removed
-host) gets a printer when its last reported address (`Host.IpAddress`) is in one of the printer's networks and
-`NetworksActive` is on, when it is on the printer's list, or when it has had it installed before
+host) gets a printer when its last reported address (`Host.IpAddress`) is in one of the printer's networks,
+`NetworksActive` is on and the PC is in an office (below), when it is on the printer's list, or when it has had it installed before
 (`HostPrinterState.EverInstalled`). That last rule is what keeps a visited office's printer on a laptop, as the
 NinjaOne script, which never removed one, did. It ends when the printer is deleted or the PC is taken off its list
 (`SavePrinterCommandHandler` deletes those rows). The default is the network match with the longest prefix, and none
 when the PC is in no printer's office, so a PC at home keeps its default.
+
+**A network match also needs the PC to be checking in from one of HTW's own internet addresses** (`PrinterSettings`,
+the Printers page's "Office internet addresses"). A printer's network is an office's private subnet, and a home router
+can hand out the same range: the day networks were switched on, four PCs at home were being served an office's printer
+as their default. `Host.PublicIpAddress` is what the server saw the last check-in come from, never what the agent says:
+`HostsController.Create` sets it from `Connection.RemoteIpAddress`, which `UseForwardedHeaders` has taken from nginx's
+`X-Forwarded-For`, and `CreateHostCommand.PublicIpAddress` is `[JsonIgnore]` so a body cannot. An empty list turns the
+check off, which is how it deployed. Once addresses are set, a PC with no `PublicIpAddress` yet (no check-in since this
+shipped) is not admitted until its next check-in, an hour at most. The list (IPv4, as `Printer.NormaliseNetwork` takes)
+goes in through the UI only: this repository is public. It gates only the network match: a PC on a printer's list gets it
+anywhere, and one that already had it keeps it ("kept", above). The way to take a wrongly kept printer off one PC is to
+put that PC on the printer's list, save, and take it off again.
 
 **Networks start off.** `NetworksActive` is what lets a printer be tried on a test PC (by list) before its office gets
 it, and the NinjaOne import (`ImportPrintersCommand`) brings every printer in with its office's network and networks
@@ -2459,6 +2488,15 @@ and reported as reinstalled. A failed install is run once more after a minute; i
 line says the host no longer has the application, and `ApplicationUpdateFailure` titles it "Removed to reinstall, and
 the new version did not install". Every other retry is the agent's own schedule (`retry_state.rs`).
 
+**A third case reinstalls too (owner, 9 Dec 2026): an x64 or x86 MSI on an ARM64 PC that the ARM64 upgrade cannot
+remove.** winget takes an ARM64 PC to the ARM64 build, whose RemoveExistingProducts runs the old package's uninstall,
+and a DLL custom action there cannot run (Error 1723, `0x8A150049`: DisplayLink 10.1's x64 package on a Surface Pro 9,
+every cycle, with every VC++ runtime present). `Get-ForeignArchitectureBlock` reads it as this case only when the
+installer log has Error 1723 *and* RemoveExistingProducts failing, WMI says Windows is ARM64 (this script can run
+under x64 emulation, where `PROCESSOR_ARCHITECTURE` is AMD64), exactly one product has the name, and its cached MSI's
+Template is another platform. The reinstall then also requires an ARM64 MSI in winget's download before it removes
+anything. Same safeguards as the two codes; it is a third trigger, not a second path.
+
 **When winget no longer lists the installed version**, its `winget download` fails (`0x8A150017`: winget-pkgs prunes
 old versions, and LibreOffice 7.6.7.2 had been gone since July 2024), so `Save-RetiredMsiFromKintsugi` asks
 `GET /api/agent-packages/retired-winget-installer?id=&version=&productCode=` instead and the same signature and
@@ -2572,8 +2610,14 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
 - The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
   delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
-- **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
-  have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
+- **Partly checked against a live tenant (2026-12-09):** the supported facets are `cve`, `remediation`, `host_info` and
+  `evaluation_logic` (asking for `app` is a 400), `apps` is a list that comes back unasked, and `created_timestamp` is top
+  level. A finding's `host_info` carries **no `serial_number`**, so `FalconVulnerabilitySource.WithSerialsAsync` asks the Hosts API
+  (`/devices/entities/devices/v2`, "Hosts: Read", 100 ids a call) for each sensor id's serial and fills it in. That lookup is best effort: a
+  failure keeps the findings without serials rather than stopping the sync. Whether that endpoint's `serial_number` is filled on the live tenant is
+  unchecked (`falcon_kev.py --probe-hosts` does it). Still not
+  run: the full `Filter` (including `exploit_status:'90'`) and the `remediation` shape. The first real sync must compare the
+  number of KEV hosts with the console.
 - `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
   `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
   duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the

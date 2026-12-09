@@ -39,6 +39,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     public const string HorizonCaller = "horizon-reader@project.iam.gserviceaccount.com";
     private const string Path = "/api/integration/v1/host-health";
     private const string HorizonPath = "/api/integration/v1/horizon-compliance";
+    private const string KevPath = "/api/integration/v1/kev-findings";
+    public const string KevCaller = "kev-reader@project.iam.gserviceaccount.com";
 
     private readonly Factory _factory;
 
@@ -76,6 +78,41 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         // Less than the Hosts list, on purpose: no inventory, no person.
         Assert.False(host.TryGetProperty("assignedShortName", out _));
         Assert.False(host.TryGetProperty("location", out _));
+    }
+
+    [Fact]
+    public async Task AKevCaller_ReadsTheFindings_WithTheSourcesOwnFoundDate()
+    {
+        var response = await Get(KevPath, Factory.Token(email: KevCaller));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var finding = body.RootElement.GetProperty("findings").EnumerateArray().Single();
+        Assert.Equal("5CG4123ABC", finding.GetProperty("serial").GetString());
+        Assert.Equal("CVE-2099-0001", finding.GetProperty("cve").GetString());
+        Assert.Equal("open", finding.GetProperty("state").GetString());
+        Assert.Equal("test_source", finding.GetProperty("source").GetString());
+        Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), finding.GetProperty("found_at").GetDateTimeOffset());
+        // No Falcon settings saved, so the feed says the source is not known to be current.
+        Assert.False(body.RootElement.GetProperty("source_ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task EachRouteHasItsOwnCallerList()
+    {
+        // A host-health caller is not a KEV caller, and the other way round.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(KevPath, Factory.Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(Path, Factory.Token(email: KevCaller))).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("no token", null)]
+    [InlineData("garbage", "not-a-token")]
+    public async Task TheKevRoute_RefusesWithABare401(string why, string? token)
+    {
+        var response = await Get(KevPath, token);
+
+        Assert.True(response.StatusCode == HttpStatusCode.Unauthorized, why);
     }
 
     public static IEnumerable<object?[]> Refused() =>
@@ -172,6 +209,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         // reader cannot read the compliance feed.
         Assert.Equal(HttpStatusCode.Unauthorized, (await Get(Path, Factory.Token(email: HorizonCaller))).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Get(HorizonPath, Factory.Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(KevPath, Factory.Token(email: HorizonCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(HorizonPath, Factory.Token(email: KevCaller))).StatusCode);
     }
 
     [Fact]
@@ -181,43 +220,40 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     }
 
     [Fact]
-    public void OnlyTheTwoIntegrationRoutes_CarryTheAttribute_AndAreRateLimited()
+    public void OnlyTheIntegrationRoutes_CarryTheAttribute_AndAreRateLimited()
     {
         var endpoints = _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
             .Where(e => e.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null)
             .ToList();
 
         Assert.Equal(
-            new[] { "api/integration/v1/host-health", "api/integration/v1/horizon-compliance" }.Order(),
-            endpoints.Select(e => e.RoutePattern.RawText!).Order());
-        foreach (var endpoint in endpoints)
+            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/kev-findings"],
+            endpoints.Select(e => e.RoutePattern.RawText!).Order().ToArray());
+        foreach (var only in endpoints)
         {
-            Assert.Equal(["GET"], endpoint.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
-            Assert.Equal(IntegrationRateLimit.PolicyName, endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
-            Assert.Null(endpoint.Metadata.GetMetadata<RequireAdminSessionAttribute>());
+            Assert.Equal(["GET"], only.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
+            Assert.Equal(IntegrationRateLimit.PolicyName, only.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
+            Assert.Null(only.Metadata.GetMetadata<RequireAdminSessionAttribute>());
         }
     }
 
-    [Fact]
-    public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest()
+    [Theory]
+    [InlineData("host-health")]
+    [InlineData("horizon-compliance")]
+    [InlineData("kev-findings")]
+    public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest(string route)
     {
         var config = NginxConfig.Read();
-        AssertOwnLocation(config, Path);
-        AssertOwnLocation(config, HorizonPath);
-        Assert.Contains("location ~* ^/api/integration(/|$) {\n        return 404;", config);
-    }
-
-    private static void AssertOwnLocation(string config, string path)
-    {
-        var start = config.IndexOf($"location = {path} {{", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{path} needs its own = location in nginx/default.conf");
+        var start = config.IndexOf($"location = /api/integration/v1/{route} {{", StringComparison.Ordinal);
+        Assert.True(start >= 0, "the route needs its own = location in nginx/default.conf");
         var block = config[start..config.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
 
         Assert.Contains("limit_except GET", block);
         Assert.Contains("proxy_set_header Cookie \"\";", block);
         Assert.Contains("proxy_set_header X-Agent-Cert-Cn \"\";", block);
         Assert.Contains("proxy_set_header X-Agent-Cert-Verified \"\";", block);
-        Assert.DoesNotMatch(NginxConfig.AgentRegex(config), path);
+        Assert.Contains("location ~* ^/api/integration(/|$) {\n        return 404;", config);
+        Assert.DoesNotMatch(NginxConfig.AgentRegex(config), "/api/integration/v1/" + route);
         Assert.True(start < config.LastIndexOf("location / {", StringComparison.Ordinal), "above the SPA fallback");
     }
 
@@ -281,11 +317,15 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 db.AuthenticationSettings.Add(
                     AuthenticationSettings.Create(AuthProvider.GoogleWorkspace, "client-id", "secret", null, null, null, true, ["admin@example.com"]));
-                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [HorizonCaller]));
+                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [HorizonCaller], [KevCaller]));
                 var pc = new Kintsugi.Domain.Entities.Host("PC-1", " 5cg4123abc ", "Windows 11 Pro", agentVersion: "0.44.0");
                 pc.RecordHeartbeat(HostStatus.Online);
                 pc.RecordDiskEncryption("on");
                 db.Hosts.Add(pc);
+                var finding = HostKevFinding.Create("test_source", "f-1", DateTimeOffset.UtcNow);
+                finding.Refresh(pc.Id, KevFindingState.Open, "CVE-2099-0001", null, null, null, "PC-1", DateTimeOffset.UtcNow,
+                    "Example App", "1.0", "1.1", null, new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+                db.HostKevFindings.Add(finding);
                 db.SaveChanges();
                 _seeded = true;
             }

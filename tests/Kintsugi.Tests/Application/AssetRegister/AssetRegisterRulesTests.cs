@@ -33,6 +33,32 @@ public class AssetRegisterRulesTests
     // ---- who may read host health ----
 
     [Fact]
+    public void KevCallers_AreTheirOwnList_AndNullKeepsIt()
+    {
+        var settings = AssetRegisterSettings.Create(false, null, "https://x.example.com/", ["health@example.com"], kevCallers: [" KEV@Example.com ", "kev@example.com"]);
+
+        Assert.Equal(["kev@example.com"], settings.KevCallerList);
+        Assert.True(settings.IsKevCaller("Kev@example.com"));
+        Assert.False(settings.IsKevCaller("health@example.com"));
+        Assert.False(settings.IsHealthCaller("kev@example.com"));
+
+        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], kevCallers: null);
+        Assert.Equal(["kev@example.com"], settings.KevCallerList);
+
+        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], kevCallers: []);
+        Assert.Empty(settings.KevCallerList);
+        Assert.False(settings.IsKevCaller("kev@example.com"));
+    }
+
+    [Fact]
+    public void KevCallers_MustBeEmailAddresses_AndAtMostTheCap()
+    {
+        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], kevCallers: ["not-an-email"]));
+        var tooMany = Enumerable.Range(0, AssetRegisterSettings.MaxKevCallers + 1).Select(i => $"u{i}@example.com").ToList();
+        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], kevCallers: tooMany));
+    }
+
+    [Fact]
     public void NoCallersOrNoSettings_RefuseEveryone()
     {
         var empty = AssetRegisterSettings.Create(false, null, "https://kintsugi.example.com/x", null);

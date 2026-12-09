@@ -12,6 +12,7 @@ void main() {
       'healthAudience': 'https://kintsugi.example.com/api/integration/v1/host-health',
       'healthCallers': ['reader@project.example.com', 'other@project.example.com'],
       'horizonCallers': ['horizon@project.example.com'],
+      'kevCallers': ['kev@project.example.com'],
       'lastPullUtc': '2026-12-01T00:40:00+00:00',
       'lastPullStatus': 'error',
       'lastPullCount': 0,
@@ -24,6 +25,7 @@ void main() {
     expect(settings.healthAudience, 'https://kintsugi.example.com/api/integration/v1/host-health');
     expect(settings.healthCallers, ['reader@project.example.com', 'other@project.example.com']);
     expect(settings.horizonCallers, ['horizon@project.example.com']);
+    expect(settings.kevCallers, ['kev@project.example.com']);
     // dateTimeFromJson converts to local time for display; the instant is what must survive.
     expect(settings.lastPullUtc!.toUtc(), DateTime.utc(2026, 12, 1, 0, 40));
     expect(settings.lastPullStatus, 'error');
@@ -48,6 +50,7 @@ void main() {
     expect(settings, const AssetRegisterSettings(enabled: false));
     expect(settings.healthCallers, isEmpty);
     expect(settings.horizonCallers, isEmpty);
+    expect(settings.kevCallers, isEmpty);
   });
 
   test('reads a pull result, and a null body as "not enabled"', () {

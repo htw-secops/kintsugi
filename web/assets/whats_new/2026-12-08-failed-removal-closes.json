@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "A failed removal of Prohibited software no longer stays on Failed Updates once the software has gone from the device by other means, such as being removed by hand. It now closes at the device's next check-in as No Longer Patched, matching the Software screen, which already counts that device as compliant."
+    }
+  ]
+}

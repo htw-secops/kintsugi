@@ -245,6 +245,7 @@ class UpdateAssetRegisterSettings {
     required String? healthAudience,
     required List<String> healthCallers,
     required List<String> horizonCallers,
+    required List<String> kevCallers,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -252,6 +253,7 @@ class UpdateAssetRegisterSettings {
         healthAudience: healthAudience,
         healthCallers: healthCallers,
         horizonCallers: horizonCallers,
+        kevCallers: kevCallers,
       );
 }
 

@@ -66,6 +66,15 @@ class DeletePrinterDriverPackage {
   Future<PrintersOverview> call(String id) => _repository.deleteDriverPackage(id);
 }
 
+/// Replaces HTW's own internet addresses, which a PC must check in from for a printer's network to match.
+class SaveOfficeAddresses {
+  const SaveOfficeAddresses(this._repository);
+
+  final PrinterRepository _repository;
+
+  Future<PrintersOverview> call(List<String> addresses) => _repository.saveOfficeAddresses(addresses);
+}
+
 /// Imports NinjaOne's `printer-config.json`, or dry-runs it.
 class ImportPrinters {
   const ImportPrinters(this._repository);

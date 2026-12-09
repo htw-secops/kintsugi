@@ -339,7 +339,7 @@ sequenceDiagram
     Api->>Api: sign the canonical printer text (networks and PCs are not signed)
     Note over Root: hourly timer check-in only, never Windows Server
     Root->>Api: GET /api/printers?serialNumber=...
-    Api->>Api: PrinterAssignment.ServedTo: office network (when switched on),<br/>the printer's PC list, or installed here before
+    Api->>Api: PrinterAssignment.ServedTo: office network (when switched on,<br/>checking in from an office address), the printer's PC list, or installed here before
     Api-->>Root: {printers[...signature], defaultPrinter}
     Root->>Root: verify each signature and re-check each field's pattern
     Root->>Api: GET /api/agent-packages/printer-drivers/<sha256> (fleet certificate)

@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "When a winget update can only be applied by reinstalling, Kintsugi no longer uninstalls Microsoft Edge, Edge WebView2, Google Chrome, the Google Credential Provider or Microsoft Office: those update themselves, and the failure stays on Failed Updates instead. This reaches PCs once you take the newer winget script on Upgrade Scripts and sign it."
+    },
+    {
+      "kind": "fixed",
+      "text": "A winget reinstall whose download includes a .zip of dependencies (HP Support Assistant, for one) is no longer refused as unsigned: the installers inside the .zip are checked instead. This also arrives with the newer winget script."
+    },
+    {
+      "kind": "improved",
+      "text": "Failed Updates now shows what a failed script printed on its standard output when it printed nothing on its error output, and says so when it printed nothing at all, rather than an empty box. This comes with the new agent releases."
+    },
+    {
+      "kind": "fixed",
+      "text": "Microsoft Store apps installed for one person, such as Teams and Claude, are no longer patched by the Windows agent's service, which failed on them every cycle with 0x80070057. Those failures close by themselves once PCs run the new Windows agent."
+    }
+  ]
+}

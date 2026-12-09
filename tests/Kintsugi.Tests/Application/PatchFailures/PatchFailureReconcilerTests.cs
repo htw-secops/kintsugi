@@ -13,9 +13,19 @@ public class PatchFailureReconcilerTests
     private readonly Mock<IPatchFailureRepository> _failures = new();
     private readonly Mock<IInstalledApplicationRepository> _installed = new();
     private readonly Mock<IUpgradePathRepository> _paths = new();
+    private readonly Mock<ISoftwareTitleRepository> _titles = new();
     private readonly Guid _hostId = Guid.NewGuid();
 
-    private PatchFailureReconciler Create() => new(_failures.Object, _installed.Object, _paths.Object);
+    public PatchFailureReconcilerTests() =>
+        _titles.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+
+    private PatchFailureReconciler Create() => new(_failures.Object, _installed.Object, _paths.Object, _titles.Object);
+
+    private void Titles(params SoftwareTitle[] titles) =>
+        _titles.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(titles);
+
+    private static SoftwareTitle Prohibited(string name, string? detectAs = null) =>
+        SoftwareTitle.Create(name, "Windows", null, "Windows", null, detectAs, SoftwareMode.Prohibited, [], "admin@example.com");
 
     private PatchFailure Failure(string app, string? attempted) =>
         PatchFailure.Open(_hostId, app, "Homebrew", "1.0", attempted, "exit 1", Now.AddDays(-2));
@@ -243,6 +253,67 @@ public class PatchFailureReconcilerTests
         Assert.Equal(new ReconcileResult(1, 0), result);
         Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
         Assert.Equal(Now, failure.LastVerifiedUtc);
+    }
+
+    /// <summary>
+    /// A Prohibited title's removal failed, then the software went anyway (removed by hand, here). The work list
+    /// serves the removal only while the title detects the app, so no success report will ever close the row; the
+    /// inventory has to.
+    /// </summary>
+    [Fact]
+    public async Task AFailedRemoval_TheSoftwareHasGone_ClosesAsNoLongerApplicable()
+    {
+        var failure = PatchFailure.Open(_hostId, "Microsoft Office Standard 2010", "Windows", "14.0.7015.1000", "removed", "exit code 1612", Now.AddHours(-1));
+        Inventory(new InstalledApplication(_hostId, "Microsoft 365 Apps for business - en-us", "16.0.19328.20190"));
+        Titles(Prohibited("Microsoft Office Standard 2010"));
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    /// The failure carries the title's name, but the title detects by prefix: the app is still there under a longer
+    /// name, the work list still serves the removal, and the row must stay.
+    [Fact]
+    public async Task AFailedRemoval_TheTitleStillDetectsTheApp_StaysOutstanding()
+    {
+        var failure = PatchFailure.Open(_hostId, "Zoho Assist", "Windows", null, "removed", "uninstaller exited 1603", Now.AddHours(-1));
+        Inventory(new InstalledApplication(_hostId, "Zoho Assist Unattended Agent", "5.0.1"));
+        Titles(Prohibited("Zoho Assist", detectAs: "Zoho Assist"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// An empty inventory is a scan that failed, not a host without the software.
+    [Fact]
+    public async Task AFailedRemoval_AnEmptyInventory_StaysOutstanding()
+    {
+        var failure = PatchFailure.Open(_hostId, "Zoho Assist", "Windows", null, "removed", "uninstaller exited 1603", Now.AddHours(-1));
+        Inventory();
+        Titles(Prohibited("Zoho Assist"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// A failed install's app is absent by definition, so absence proves nothing about it.
+    [Fact]
+    public async Task AFailedInstall_TheAppIsAbsent_StaysOutstanding()
+    {
+        var failure = PatchFailure.Open(_hostId, "Zoho Assist", "Windows", null, "installed", "installer exited 1603", Now.AddDays(-30));
+        Inventory(new InstalledApplication(_hostId, "Google Chrome", "143.0"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
     }
 
     [Theory]

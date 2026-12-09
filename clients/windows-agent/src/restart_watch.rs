@@ -17,6 +17,9 @@
 //! - **Both are re-checked right before the restart**: the switch still exists and Windows still says one is needed.
 //!   The kill switch is the rollout set back to Off (reaching each host at its next check-in) and, on a host switched on
 //!   by hand, deleting `restart-enforcement-enabled`.
+//! - **Never under Kintsugi's own servicing**: while it downloads or installs Windows updates (a feature upgrade, a repair
+//!   install and a `wusa` package included) the restart waits, and the next tick orders it ([`servicing_under_way`]). The tray's
+//!   Restart now waits for the same thing, and no reminder, warning or countdown is shown meanwhile (`Snapshot::servicing`).
 //! - **Once per ten minutes**: an order is not repeated while Windows' own countdown runs.
 //! - A host whose tray is not running gets the same schedule as a plain Windows message ([`fallback_notice`]).
 //!
@@ -303,6 +306,9 @@ pub struct Snapshot {
     pub enforce: bool,
     /// [`prompts_enabled`]: whether anybody is being shown the warnings. A forced restart needs it.
     pub prompts_on: bool,
+    /// [`servicing_under_way`], read only while a restart is pending: Kintsugi's own Windows servicing, while which the
+    /// policy shows and decides nothing.
+    pub servicing: Option<&'static str>,
 }
 
 impl Snapshot {
@@ -378,6 +384,23 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
         log.push(format!("{tag}: a restart is needed"));
         RestartState::new(snapshot.now)
     });
+
+    // While Kintsugi installs Windows updates the policy waits: no reminder, warning or countdown, no Windows message, no
+    // order, and the policy is not stepped, so a reminder that falls due is raised after the install instead of being used
+    // up. On Patch Tuesday, 9 Dec 2026, a person restarted from the Start menu sixteen minutes into Kintsugi's install and
+    // cut it short (0x800704C7); the policy's own restart already waited, its cards did not. A warning seen before the install
+    // no longer counts, so a deadline that passes meanwhile is a fresh countdown afterwards, not a restart.
+    if let Some(what) = snapshot.servicing {
+        saved.view = None;
+        saved.warned_since = None;
+        let key = format!("{tag}: holding the restart prompts: {what}");
+        if saved.last_logged.as_deref() != Some(key.as_str()) {
+            log.push(key.clone());
+            saved.last_logged = Some(key);
+        }
+        return log;
+    }
+
     let decision = policy.step(state, &snapshot.inputs());
     let now = snapshot.now;
 
@@ -617,8 +640,13 @@ pub fn answer_with(
 
 /// What "Restart now" does in the service: the same safeguards as any restart (`queue::restart_decision`: everybody at
 /// their desk gets Windows' own five-minute countdown, nobody logged on a short one, and a locked or disconnected session
-/// on a shared machine defers it), after a person asked for it and a restart is pending.
+/// on a shared machine defers it), after a person asked for it and a restart is pending. Not while Kintsugi is installing
+/// Windows updates ([`servicing_under_way`]): the person is asked to restart once they finish, and the reminders go on.
 fn restart_now() -> String {
+    if let Some(what) = servicing_under_way() {
+        logging::info(&format!("restart policy: Restart now waits: {what}"));
+        return "Windows updates are still installing, so your computer is not restarting yet. Please restart in a few minutes, once they have finished.".to_string();
+    }
     match queue::restart_decision(true, &presence::logged_on_sessions()) {
         RestartDecision::RestartIn(seconds) => match os_update::restart(seconds) {
             Ok(()) => format!("Your computer will restart in {} minute(s). Save your work.", (seconds / 60).max(1)),
@@ -755,16 +783,19 @@ fn snapshot() -> Snapshot {
         Ok(os) if os.contains("Server") => vec!["servers".to_string()],
         _ => vec![],
     };
+    let restart_pending = os_update::reboot_pending();
     Snapshot {
         now,
         local_minute_of_day: local_minute_of_day(),
-        restart_pending: os_update::reboot_pending(),
+        restart_pending,
         idle: judge_idle(presence::idle_seconds(), presence::logged_on_sessions()),
         in_call: call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now,
         tray_running: presence::console_tray_running().unwrap_or(false),
         groups,
         enforce: enforcement_enabled(),
         prompts_on: prompts_enabled(),
+        // Only then: the wusa check runs PowerShell, and with nothing pending there is nothing to hold.
+        servicing: if restart_pending { servicing_under_way() } else { None },
     }
 }
 
@@ -773,10 +804,12 @@ fn snapshot() -> Snapshot {
 fn carry_out(method: Method, saved: &mut Saved) {
     if !enforcement_enabled() || !os_update::reboot_pending() {
         logging::info("restart policy: not restarting after all: enforcement was switched off, or no restart is needed any more");
-        saved.restart_ordered_at = None;
-        if let Some(state) = saved.state.as_mut() {
-            state.restart_issued = None;
-        }
+        forget_order(saved);
+        return;
+    }
+    if let Some(what) = servicing_under_way() {
+        logging::info(&format!("restart policy: not restarting yet: {what}; the next tick asks again"));
+        forget_order(saved);
         return;
     }
     logging::info(&format!("restart policy: restarting this host ({method:?})"));
@@ -785,11 +818,40 @@ fn carry_out(method: Method, saved: &mut Saved) {
         Err(err) => {
             logging::warn(&format!("restart policy: the restart could not be started: {err:#}"));
             // Tried again next tick.
-            saved.restart_ordered_at = None;
-            if let Some(state) = saved.state.as_mut() {
-                state.restart_issued = None;
-            }
+            forget_order(saved);
         }
+    }
+}
+
+/// An order not carried out: the next tick decides again.
+fn forget_order(saved: &mut Saved) {
+    saved.restart_ordered_at = None;
+    if let Some(state) = saved.state.as_mut() {
+        state.restart_issued = None;
+    }
+}
+
+/// What of Kintsugi's own Windows servicing is under way, if any. This worker runs beside the service thread, and a
+/// restart ordered under an install cuts it short. On Patch Tuesday, 9 Dec 2026, ten PCs filed "A system shutdown is in
+/// progress" (0x8007045B) or 0x8024001E within two hours, and the two event logs read show Kintsugi's own `shutdown.exe`
+/// ordered while Windows Update was still downloading, minutes before the install failed: Windows' restart flag is set by
+/// whatever installed before, or early in the same batch, so "a restart is needed" alone says nothing about whether one
+/// can happen now. The restart waits; the next tick orders it once the install is done. The hourly pre-download counts
+/// too: on the same morning one PC's flag was raised five minutes into one, and Restart now on the reminder cut
+/// it short and restarted for nothing. The atomics first: the wusa check runs PowerShell.
+fn servicing_under_way() -> Option<&'static str> {
+    if os_update::install_running() {
+        Some("Kintsugi is installing Windows updates")
+    } else if crate::update_download::running() {
+        Some("Kintsugi is downloading Windows updates")
+    } else if crate::feature_update::running() {
+        Some("Kintsugi is installing a Windows feature upgrade")
+    } else if crate::repair_install::busy() {
+        Some("Windows setup is running an in-place repair install")
+    } else if crate::update_repair::package_install_running() {
+        Some("a standalone update package (wusa) is installing")
+    } else {
+        None
     }
 }
 
@@ -851,7 +913,7 @@ mod tests {
     const NIGHT: u32 = 23 * 60;
 
     fn snap(now: i64, minute: u32, pending: bool, idle: bool, in_call: bool) -> Snapshot {
-        Snapshot { now, local_minute_of_day: minute, restart_pending: pending, idle, in_call, tray_running: true, groups: vec![], enforce: false, prompts_on: false }
+        Snapshot { now, local_minute_of_day: minute, restart_pending: pending, idle, in_call, tray_running: true, groups: vec![], enforce: false, prompts_on: false, servicing: None }
     }
 
     /// The same, with enforcement on, and prompts on or off, and the tray running or not.
@@ -875,6 +937,57 @@ mod tests {
             advance(&policy(), saved, &snap_on(now, DAYTIME, false, false, true, true));
             now += 60;
         }
+    }
+
+    #[test]
+    fn a_restart_waits_while_kintsugi_installs_windows_updates() {
+        let _lock = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _installing = crate::os_update::InstallRunning::start();
+        assert_eq!(servicing_under_way(), Some("Kintsugi is installing Windows updates"));
+    }
+
+    #[test]
+    fn a_restart_waits_while_kintsugi_downloads_windows_updates() {
+        let _lock = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let _downloading = crate::update_download::Running::start();
+            assert_eq!(servicing_under_way(), Some("Kintsugi is downloading Windows updates"));
+        }
+        assert!(!crate::update_download::running());
+    }
+
+    /// Patch Tuesday, 9 Dec 2026: a person restarted from the Start menu during Kintsugi's install. Nothing asks them to
+    /// while one runs, and what was due is shown once it has finished.
+    #[test]
+    fn the_prompts_wait_while_kintsugi_installs_windows_updates() {
+        let installing = |now, tray_running| Snapshot { servicing: Some("Kintsugi is installing Windows updates"), ..snap_on(now, DAYTIME, false, false, true, tray_running) };
+        let mut saved = Saved::default();
+
+        let log = advance(&policy(), &mut saved, &installing(START, true));
+        assert!(log.iter().any(|line| line.contains("holding the restart prompts")), "{log:?}");
+        assert_eq!((saved.view.clone(), saved.pending_notice.clone(), saved.pending_order), (None, None, None));
+        advance(&policy(), &mut saved, &installing(START + 60, false));
+        assert_eq!(saved.pending_notice, None, "no Windows message for a host with no tray either");
+
+        advance(&policy(), &mut saved, &snap_on(START + 120, DAYTIME, false, false, true, true));
+        assert!(matches!(saved.view, Some(PromptView::Notify { .. })), "the reminder was not used up: {:?}", saved.view);
+
+        // The final warning was seen, then an install ran past the deadline: no restart, and a fresh countdown afterwards.
+        let due = START + 3 * DAY;
+        advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
+        deliver(&mut saved, due - 600);
+        assert_eq!(saved.warned_since, Some(due - 600));
+        let mut now = due - 540;
+        while now <= due + 600 {
+            advance(&policy(), &mut saved, &installing(now, true));
+            assert_eq!((saved.view.clone(), saved.pending_order), (None, None), "at {now}");
+            now += 60;
+        }
+        assert_eq!(saved.warned_since, None);
+        let done = due + 660;
+        advance(&policy(), &mut saved, &snap_on(done, DAYTIME, false, false, true, true));
+        assert_eq!(saved.pending_order, None, "not restarted the moment the install ends");
+        assert!(matches!(saved.view, Some(PromptView::Countdown { restart_at }) if restart_at == done + 300), "{:?}", saved.view);
     }
 
     #[test]

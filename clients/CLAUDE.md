@@ -393,7 +393,10 @@ agents:
 - **The silent pass, after each hourly check-in.** `patch_cycle::run_silent` on macOS and Linux,
   `service::Agent::patch_shut_applications_silently` on Windows. No dialog, no notification, no
   progress window; failures are reported to the server exactly as a prompted cycle's are, and shown
-  nowhere. It never installs an OS update that restarts (a restart, and on Apple silicon a
+  nowhere. Windows alone stops, and reports nothing, once a restart has been asked for since boot
+  (`upgrade::shutting_down`, which `patch_one` and `report_failure` also ask): its service checks in at
+  boot, often just as a Windows Update begins its second restart, which killed scripts with nothing
+  printed and left blank failures on Failed Updates. It never installs an OS update that restarts (a restart, and on Apple silicon a
   password, is never "won't affect anybody" — that was put to the owner and decided). The ones
   that never restart it does install, on Windows and macOS only, because the owner decided that
   too. Windows keeps updates whose `RebootBehavior` is 0 (`os_update::install_without_restart`),

@@ -1230,7 +1230,8 @@ fn scan_winget() -> PackageManagerScan {
     }];
 
     let mut managed_keys = ManagedKeys::default();
-    let per_user_msis = per_user_msi_names();
+    let mut per_user = per_user_msi_names();
+    per_user.extend(appx_package_names());
 
     // --accept-source-agreements so a never-used winget doesn't block forever on a first-run
     // prompt; --disable-interactivity for the same reason. The listing is asked for in the fixed
@@ -1240,7 +1241,7 @@ fn scan_winget() -> PackageManagerScan {
         &winget,
         &["list", "--accept-source-agreements", "--disable-interactivity"],
     ) {
-        let rows = winget_rows(parse_winget_list(&listing), &per_user_msis);
+        let rows = winget_rows(parse_winget_list(&listing), &per_user);
         apps.extend(rows.apps);
         managed_keys.extend(rows.managed_keys);
     }
@@ -1272,12 +1273,15 @@ fn is_arp_id(winget_id: &str) -> bool {
 /// The exception is an `ARP\` row that Windows Installer holds for one user. The registry scan
 /// would report it as machine-wide *with* an id, and a script running as SYSTEM cannot upgrade
 /// another user's MSI (see [`per_user_msi_names`]), so it keeps the id-less winget row it had.
-fn winget_rows(packages: Vec<WingetPackage>, per_user_msis: &HashSet<String>) -> PackageManagerScan {
+///
+/// `per_user` holds the lowercased names of what is installed for users one at a time: per-user
+/// MSIs and MSIX packages ([`appx_package_names`]). Such a row is reported without an id.
+fn winget_rows(packages: Vec<WingetPackage>, per_user: &HashSet<String>) -> PackageManagerScan {
     let mut apps = Vec::new();
     let mut managed_keys = ManagedKeys::default();
 
     for package in packages {
-        let per_user = per_user_msis.contains(&package.name.trim().to_lowercase());
+        let per_user = per_user.contains(&package.name.trim().to_lowercase());
         if is_arp_id(&package.id) && !per_user {
             continue;
         }
@@ -1291,11 +1295,11 @@ fn winget_rows(packages: Vec<WingetPackage>, per_user_msis: &HashSet<String>) ->
         managed_keys.insert(strip_arp_prefix(&package.id));
         managed_keys.insert(&package.name);
 
-        // A per-user MSI cannot be upgraded by this SYSTEM service, so it is reported without an id,
-        // which keeps it out of every patch cycle (see `per_user_msi_names`).
+        // A per-user MSI or an MSIX package cannot be upgraded by this SYSTEM service, so it is reported
+        // without an id, which keeps it out of every patch cycle (see `per_user_msi_names`, `appx_package_names`).
         if per_user {
             crate::logging::info(&format!(
-                "winget lists {} as {}, but Windows Installer holds it for one user only; reported without an id, so it is not patched",
+                "winget lists {} as {}, but it is installed per user (an MSI held for one user, or an MSIX package); reported without an id, so it is not patched",
                 package.name, package.id
             ));
         }
@@ -1375,6 +1379,30 @@ fn per_user_msi_names() -> HashSet<String> {
 
     per_user.retain(|name| !other.contains(name));
     per_user
+}
+
+/// Where Windows lists every MSIX/AppX package installed for any user, one subkey per package full name.
+const APPX_ALL_USER_APPLICATIONS_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications";
+
+/// Lowercased names of the MSIX/AppX packages installed on this PC (`MSTeams`, `Claude`).
+///
+/// An MSIX package is registered per user, and winget run as SYSTEM, as this service upgrades, cannot
+/// upgrade it: the new Teams client (8 hosts) and the Claude desktop app (2) failed every cycle with
+/// 0x80070057 in Dec 2026. Both update themselves. As SYSTEM, `winget list` names such a row by its package
+/// name, which is the part of the full name before the first `_`, so that is what is matched. Best
+/// effort: an unreadable key leaves nothing out, which is the behaviour before this existed.
+fn appx_package_names() -> HashSet<String> {
+    let Ok(applications) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(APPX_ALL_USER_APPLICATIONS_KEY, KEY_READ | KEY_WOW64_64KEY) else {
+        return HashSet::new();
+    };
+    applications.enum_keys().flatten().filter_map(|full_name| appx_package_name(&full_name)).collect()
+}
+
+/// The package name in an MSIX/AppX package full name (`<name>_<version>_<arch>_<resource>_<publisher id>`),
+/// lowercased. `None` for a key that is not shaped like one.
+fn appx_package_name(full_name: &str) -> Option<String> {
+    let (name, rest) = full_name.split_once('_')?;
+    (!name.is_empty() && rest.contains('_')).then(|| name.to_lowercase())
 }
 
 /// Whether Windows Installer holds a product for users only: registered under at least one SID and
@@ -2193,6 +2221,39 @@ mod tests {
         assert_eq!(scan.apps.len(), 1);
         assert_eq!(scan.apps[0].package_manager.as_deref(), Some(WINGET_NAME));
         assert!(scan.managed_keys.claims("anything", "Windows Terminal"));
+    }
+
+    #[test]
+    fn an_msix_package_is_named_by_what_comes_before_its_version() {
+        assert_eq!(appx_package_name("MSTeams_26304.1207.5384.858_x64__8wekyb3d8bbwe").as_deref(), Some("msteams"));
+        assert_eq!(appx_package_name("Claude_18.19841.1.0_x64__pzs8sxrjxfjjc").as_deref(), Some("claude"));
+        assert_eq!(
+            appx_package_name("Microsoft.WindowsTerminal_3001.25.3131.0_neutral_~_8wekyb3d8bbwe").as_deref(),
+            Some("microsoft.windowsterminal")
+        );
+        assert_eq!(appx_package_name("NotAPackage"), None);
+        assert_eq!(appx_package_name("_1.0_x64__abc"), None);
+        assert_eq!(appx_package_name("Name_only"), None);
+    }
+
+    #[test]
+    fn an_msix_package_winget_matched_to_a_catalog_id_is_reported_without_one() {
+        // As SYSTEM, winget names the new Teams client by its package name and pins the catalog id on it;
+        // upgrading it there fails 0x80070057 every cycle.
+        let listing = concat!(
+            "Name     Id               Version              Available            Source\n",
+            "--------------------------------------------------------------------------\n",
+            "MSTeams  Microsoft.Teams  25255.703.3978.7153  26304.1207.5384.858  winget\n",
+            "Git      Git.Git          2.50.0               2.51.0               winget\n",
+        );
+        let per_user = HashSet::from(["msteams".to_string()]);
+        let scan = winget_rows(parse_winget_list(listing), &per_user);
+
+        let teams = scan.apps.iter().find(|app| app.name == "MSTeams").expect("kept as a winget row");
+        assert_eq!(teams.application_identifier, None);
+        assert_eq!(teams.per_user_only, Some(true));
+        let git = scan.apps.iter().find(|app| app.name == "Git").expect("kept as a winget row");
+        assert_eq!(git.application_identifier.as_deref(), Some("Git.Git"));
     }
 
     #[test]

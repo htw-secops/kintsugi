@@ -55,6 +55,10 @@ class PrinterRepositoryImpl implements PrinterRepository {
       _overviewOr(await _api.deleteJson('$_drivers/${Uri.encodeComponent(id)}'));
 
   @override
+  Future<PrintersOverview> saveOfficeAddresses(List<String> addresses) async =>
+      _overviewOr(await _api.putJson('$_base/office-addresses', body: {'addresses': addresses}));
+
+  @override
   Future<PrinterImportResult> import({
     required String json,
     required List<String> hostNames,

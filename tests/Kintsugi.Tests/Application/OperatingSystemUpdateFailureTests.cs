@@ -113,6 +113,14 @@ public class OperatingSystemUpdateFailureTests
     [InlineData("an in-place repair install is scheduled and waiting: Kintsugi has no Windows ISO for en-US at build 26300 or newer yet (Clients screen, Windows repair media): NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Waiting for a Windows ISO", false)]
     [InlineData("an in-place repair install failed and is not tried again with the same ISO: setup.exe exited 1: NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Windows could not repair itself", false)]
     [InlineData("install result code 4, 0x80070643: Update for Microsoft Office 2010 (KB2883019) 32-Bit Edition", "The installer reported a fatal error", false)]
+    // Patch Tuesday, 9 Dec 2026: the search, then the downloads, cut short by a shutdown.
+    [InlineData("the Windows Update install exited with exit code: 1: A system shutdown is in progress.\r\nAt line:28 char:1\r\n+ $result = $searcher.Search($criteria)", "Windows was shutting down", true)]
+    [InlineData("the Windows Update install exited with exit code: 1: download result code 4, 0x8024001E: 2026-12 Security Update (KB5135566) (26200.10248)\r\ndownload result code 4, 0x8007045B: Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)\r\nfailed 3 of 3 update(s)", "Windows was shutting down", true)]
+    [InlineData("install result code 4, 0x800F081F: A\r\ndownload result code 4, 0x8007045B: B", "Windows' update files are damaged", true)]
+    // The same morning: installs already running when the restart came, cancelled by Windows, the rest not processed.
+    [InlineData("the Windows Update install exited with exit code: 1: install result code 4, 0x800704C7: 2026-12 Security Update (KB5135566) (26200.10248)\r\ninstall result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137282)\r\nfailed 2 of 3 update(s)", "Windows was shutting down", true)]
+    [InlineData("the Windows Update install exited with exit code: 1: install result code 4, 0x800F0820: 2026-12 .NET Framework Security Update (KB5137299)\r\ninstall result code 4, 0x80240035: 2026-12 Security Update (KB5135566) (26300.10248)\r\nfailed 2 of 4 update(s)", "Windows was shutting down", true)]
+    [InlineData("the Windows Update install exited with exit code: 1: install result code 2, 0x00000000: A\r\ninstall result code 5, 0x8024000B: Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)\r\na reboot is required to finish\r\nfailed 1 of 2 update(s)", "Windows was shutting down", true)]
     public void AWindowsFailureIsAPersonsOnlyOnceTheAgentHasNoRepairLeft(string details, string title, bool kintsugiRepairs)
     {
         var cause = OperatingSystemUpdateFailure.Explain("Windows", details);
@@ -130,6 +138,16 @@ public class OperatingSystemUpdateFailureTests
         Assert.True(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(6)));
         Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(7)));
         Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Slack", details, first, first));
+    }
+
+    [Fact]
+    public void AShutdownThatKeepsInterruptingGoesBackToAPersonAfterTwoDays()
+    {
+        const string details = "the Windows Update install exited with exit code: 1: A system shutdown is in progress.";
+        var first = new DateTimeOffset(2026, 12, 8, 18, 21, 0, TimeSpan.Zero);
+
+        Assert.True(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(1)));
+        Assert.False(OperatingSystemUpdateFailure.IsKintsugiRepairing("Windows", details, first, first.AddDays(2)));
     }
 
     [Fact]

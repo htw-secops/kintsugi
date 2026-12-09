@@ -9,7 +9,8 @@ namespace Kintsugi.Application.Printers;
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum PrinterMatch
 {
-    /// <summary>The PC's last reported address is in one of the printer's networks: it is in that office now.</summary>
+    /// <summary>The PC's last reported address is in one of the printer's networks, and its last check-in came from one
+    /// of HTW's own internet addresses: it is in that office now.</summary>
     Network,
 
     /// <summary>The PC is on the printer's list.</summary>
@@ -39,14 +40,19 @@ public static class PrinterAssignment
     /// those whose list names it, and those it has had installed before (<see cref="HostPrinterState.EverInstalled"/>).
     /// A printer without a signature is never served: the agent would refuse it anyway.
     /// </summary>
-    public static IReadOnlyList<ServedPrinter> ServedTo(Host host, IEnumerable<Printer> printers, IEnumerable<HostPrinterState> states)
+    /// <param name="settings">HTW's own internet addresses. A network match also needs the PC's last check-in to have come
+    /// from one of them (<see cref="PrinterSettings.Admits"/>), because a home router hands out the same private ranges an
+    /// office does. Null, or no addresses saved, leaves the network match on the subnet alone.</param>
+    public static IReadOnlyList<ServedPrinter> ServedTo(
+        Host host, IEnumerable<Printer> printers, IEnumerable<HostPrinterState> states, PrinterSettings? settings)
     {
         if (!IsEligible(host))
         {
             return [];
         }
 
-        var address = IPAddress.TryParse(host.IpAddress, out var parsed) ? parsed : null;
+        var inAnOffice = settings?.Admits(host.PublicIpAddress) ?? true;
+        var address = inAnOffice && IPAddress.TryParse(host.IpAddress, out var parsed) ? parsed : null;
         var kept = states.Where(s => s.HostId == host.Id && s.EverInstalled).Select(s => s.PrinterId).ToHashSet();
         var served = new List<ServedPrinter>();
         foreach (var printer in printers.Where(p => p.Signature is not null))

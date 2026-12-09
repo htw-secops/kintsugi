@@ -67,6 +67,9 @@ public class HostsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<CreateHostResult>> Create(CreateHostCommand command, CancellationToken cancellationToken)
     {
+        // The real client address: UseForwardedHeaders has already taken it from nginx's X-Forwarded-For (Program.cs).
+        var from = HttpContext.Connection.RemoteIpAddress;
+        command = command with { PublicIpAddress = (from is { IsIPv4MappedToIPv6: true } ? from.MapToIPv4() : from)?.ToString() };
         var result = await _sender.Send(command, cancellationToken);
         return result.WasCreated
             ? CreatedAtAction(nameof(GetById), new { id = result.Host.Id }, result)

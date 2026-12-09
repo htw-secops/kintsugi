@@ -31,6 +31,7 @@ class _FakeRegister implements AssetRegisterRepository {
     required String? healthAudience,
     required List<String> healthCallers,
     required List<String> horizonCallers,
+    required List<String> kevCallers,
   }) async {
     if (refuseSave != null) throw refuseSave!;
     saved = {
@@ -39,6 +40,7 @@ class _FakeRegister implements AssetRegisterRepository {
       'healthAudience': healthAudience,
       'healthCallers': healthCallers,
       'horizonCallers': horizonCallers,
+      'kevCallers': kevCallers,
     };
     stored = AssetRegisterSettings(
       enabled: enabled,
@@ -46,6 +48,7 @@ class _FakeRegister implements AssetRegisterRepository {
       healthAudience: healthAudience,
       healthCallers: healthCallers,
       horizonCallers: horizonCallers,
+      kevCallers: kevCallers,
     );
     return stored;
   }
@@ -90,6 +93,7 @@ void main() {
         healthAudience: 'https://kintsugi.example.com/health',
         healthCallers: const ['reader@project.example.com', 'other@project.example.com'],
         horizonCallers: const [],
+        kevCallers: const [],
         lastPullUtc: DateTime.utc(2026, 12, 1, 0, 40),
         lastPullStatus: 'error',
         lastPullCount: 0,
@@ -102,6 +106,7 @@ void main() {
       'https://register.example.com/v1/register',
       'https://kintsugi.example.com/health',
       'reader@project.example.com\nother@project.example.com',
+      '',
       '',
     ]);
     expect(find.text('ERROR'), findsOneWidget);
@@ -129,6 +134,7 @@ void main() {
     await tester.enterText(fields.at(1), 'https://kintsugi.example.com/health');
     await tester.enterText(fields.at(2), 'reader@project.example.com\n\n other@project.example.com \n');
     await tester.enterText(fields.at(3), ' horizon@project.example.com ');
+    await tester.enterText(fields.at(4), ' kev@project.example.com ');
     await tester.tap(find.text('Pull from the asset register'));
     await tester.tap(find.text('Save Settings'));
     await tester.pumpAndSettle();
@@ -139,6 +145,7 @@ void main() {
       'healthAudience': 'https://kintsugi.example.com/health',
       'healthCallers': ['reader@project.example.com', 'other@project.example.com'],
       'horizonCallers': ['horizon@project.example.com'],
+      'kevCallers': ['kev@project.example.com'],
     });
     expect(find.text('Settings saved.'), findsOneWidget);
   });

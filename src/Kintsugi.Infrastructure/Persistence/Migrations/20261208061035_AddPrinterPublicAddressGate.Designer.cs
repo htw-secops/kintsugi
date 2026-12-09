@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Kintsugi.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(ApplicationDbContext))]
-    [Migration("20261209052017_AddHorizonCallers")]
-    partial class AddHorizonCallers
+    [Migration("20261208061035_AddPrinterPublicAddressGate")]
+    partial class AddPrinterPublicAddressGate
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -520,13 +520,6 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(512)");
 
                     b.Property<string>("HealthCallers")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(5100)
-                        .HasColumnType("character varying(5100)")
-                        .HasDefaultValue("");
-
-                    b.Property<string>("HorizonCallers")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasMaxLength(5100)
@@ -1295,6 +1288,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("Organization")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<string>("PublicIpAddress")
+                        .HasMaxLength(45)
+                        .HasColumnType("character varying(45)");
 
                     b.Property<bool>("RemovalRequested")
                         .HasColumnType("boolean");
@@ -2811,6 +2808,27 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("printer_driver_packages", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.PrinterSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<List<string>>("OfficePublicAddresses")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("printer_settings", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.RemoteControlSession", b =>

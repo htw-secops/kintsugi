@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationHostHealth;
 using Kintsugi.Application.Horizon.Queries.GetHorizonCompliance;
+using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
 using Kintsugi.WebApi.Filters;
 using Kintsugi.WebApi.Security;
 
@@ -61,4 +62,14 @@ public class IntegrationController : ControllerBase
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<IReadOnlyList<HorizonComplianceRow>>> HorizonCompliance(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetHorizonComplianceQuery(), cancellationToken));
+    /// <summary>Every known-exploited finding the vulnerability source holds, one row per device and CVE. Its own caller
+    /// list: being allowed host health does not allow this.</summary>
+    [HttpGet("kev-findings")]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.KevFindings)]
+    [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
+    [ProducesResponseType(typeof(IntegrationKevFindingsResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<IntegrationKevFindingsResponse>> KevFindings(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetIntegrationKevFindingsQuery(), cancellationToken));
 }

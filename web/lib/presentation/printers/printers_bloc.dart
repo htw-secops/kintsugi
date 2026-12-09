@@ -82,6 +82,15 @@ final class PrinterDriverDeleted extends PrintersEvent {
   List<Object?> get props => [id];
 }
 
+final class PrinterOfficeAddressesSaved extends PrintersEvent {
+  const PrinterOfficeAddressesSaved(this.addresses);
+
+  final List<String> addresses;
+
+  @override
+  List<Object?> get props => [addresses];
+}
+
 /// The import dialog imported something: the screen re-reads, and says how many.
 final class PrintersImported extends PrintersEvent {
   const PrintersImported(this.count);
@@ -169,6 +178,7 @@ class PrintersState extends Equatable {
 
   List<Printer> get printers => overview?.printers ?? const [];
   List<PrinterDriverPackage> get driverPackages => overview?.driverPackages ?? const [];
+  List<String> get officeAddresses => overview?.officePublicAddresses ?? const [];
 
   PrintersState copyWith({
     bool? loading,
@@ -232,12 +242,14 @@ class PrintersBloc extends Bloc<PrintersEvent, PrintersState> {
     required GetPrinterHosts getPrinterHosts,
     required UploadPrinterDriverPackage uploadDriverPackage,
     required DeletePrinterDriverPackage deleteDriverPackage,
+    required SaveOfficeAddresses saveOfficeAddresses,
   })  : _getPrinters = getPrinters,
         _savePrinter = savePrinter,
         _deletePrinter = deletePrinter,
         _getPrinterHosts = getPrinterHosts,
         _uploadDriverPackage = uploadDriverPackage,
         _deleteDriverPackage = deleteDriverPackage,
+        _saveOfficeAddresses = saveOfficeAddresses,
         super(const PrintersState()) {
     on<PrintersRequested>(_onRequested);
     on<PrinterRowToggled>(_onToggled);
@@ -264,6 +276,15 @@ class PrintersBloc extends Bloc<PrintersEvent, PrintersState> {
       final name = matching.isEmpty ? 'the package' : matching.first.fileName;
       await _write(emit, () => _deleteDriverPackage(event.id), 'Deleted $name from the driver library.');
     });
+    on<PrinterOfficeAddressesSaved>(
+      (event, emit) => _write(
+        emit,
+        () => _saveOfficeAddresses(event.addresses),
+        event.addresses.isEmpty
+            ? 'Cleared the office addresses. A printer\'s network now matches on the PC\'s own address alone.'
+            : 'Saved the office addresses. PCs follow at their next hourly check-in.',
+      ),
+    );
     on<PrintersImported>((event, emit) async {
       await _onRequested(const PrintersRequested(showSpinner: false), emit);
       emit(state.copyWith(
@@ -279,6 +300,7 @@ class PrintersBloc extends Bloc<PrintersEvent, PrintersState> {
   final GetPrinterHosts _getPrinterHosts;
   final UploadPrinterDriverPackage _uploadDriverPackage;
   final DeletePrinterDriverPackage _deleteDriverPackage;
+  final SaveOfficeAddresses _saveOfficeAddresses;
 
   String _nameOf(String id) {
     final matching = state.printers.where((p) => p.id == id);

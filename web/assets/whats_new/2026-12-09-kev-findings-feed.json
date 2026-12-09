@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Asset Register has a new list, \"Known-exploited findings callers\". It names the service accounts allowed to read which devices have an open known-exploited vulnerability, for example the reporting platform. It is separate from \"Allowed callers\", and empty refuses everyone."
+    }
+  ]
+}

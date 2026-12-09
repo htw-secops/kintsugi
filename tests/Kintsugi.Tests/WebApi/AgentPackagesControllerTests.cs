@@ -87,9 +87,10 @@ public class AgentPackagesControllerTests
                 $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}",
                 $"{nameof(IntegrationController)}.{nameof(IntegrationController.HorizonCompliance)}",
                 $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostHealth)}",
+                $"{nameof(IntegrationController)}.{nameof(IntegrationController.KevFindings)}",
             },
             limited.Order());
-        foreach (var action in new[] { nameof(IntegrationController.HostHealth), nameof(IntegrationController.HorizonCompliance) })
+        foreach (var action in new[] { nameof(IntegrationController.HostHealth), nameof(IntegrationController.HorizonCompliance), nameof(IntegrationController.KevFindings) })
         {
             Assert.Equal(
                 IntegrationRateLimit.PolicyName,

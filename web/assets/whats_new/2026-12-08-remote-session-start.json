@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "A remote control or remote shell session could occasionally end the moment it started, just after the host user allowed it, most often when the server was busy. Sessions now start reliably once both ends have connected."
+    }
+  ]
+}

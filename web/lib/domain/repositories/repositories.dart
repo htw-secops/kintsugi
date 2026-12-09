@@ -336,6 +336,7 @@ abstract interface class AssetRegisterRepository {
     required String? healthAudience,
     required List<String> healthCallers,
     required List<String> horizonCallers,
+    required List<String> kevCallers,
   });
 
   /// Pulls now rather than at the next hour. Null when the pull is not enabled.
@@ -766,6 +767,10 @@ abstract interface class PrinterRepository {
 
   /// Deletes a driver package. The server refuses (409) while a printer uses it.
   Future<PrintersOverview> deleteDriverPackage(String id);
+
+  /// Replaces HTW's own internet addresses. The server refuses (400), saving none, if one is not an
+  /// address or network.
+  Future<PrintersOverview> saveOfficeAddresses(List<String> addresses);
 
   /// Imports NinjaOne's `printer-config.json`, or says what it would do when [dryRun].
   Future<PrinterImportResult> import({required String json, required List<String> hostNames, required bool dryRun});

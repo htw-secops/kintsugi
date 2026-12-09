@@ -10,6 +10,16 @@ public class Host : BaseEntity
     public string SerialNumber { get; private set; } = default!;
     public string? OperatingSystem { get; private set; }
     public string? IpAddress { get; private set; }
+
+    /// <summary>
+    /// The address the host's last check-in reached the server from: its office's internet address when it is in an
+    /// office, a home or mobile one when it is not. Seen by the server rather than reported by the agent, so an agent
+    /// cannot claim one. <see cref="IpAddress"/> says which office subnet a PC is on; this says whether that subnet is
+    /// HTW's at all, which a home router that happens to use an office's range cannot fake (see
+    /// <see cref="PrinterSettings.Admits"/>). Null until the host's first check-in after it was added.
+    /// </summary>
+    public string? PublicIpAddress { get; private set; }
+
     public HostStatus Status { get; private set; } = HostStatus.Unknown;
     public DateTimeOffset? LastSeenUtc { get; private set; }
 
@@ -435,6 +445,16 @@ public class Host : BaseEntity
 
         RestartRequiredSinceUtc = null;
         RestartRequiredBecause = null;
+    }
+
+    /// <summary>Records the address this check-in came from. Null (a check-in the server saw no address for) keeps the
+    /// last one rather than forgetting it.</summary>
+    public void RecordPublicIpAddress(string? publicIpAddress)
+    {
+        if (!string.IsNullOrWhiteSpace(publicIpAddress))
+        {
+            PublicIpAddress = Truncate(publicIpAddress.Trim(), 45);
+        }
     }
 
     /// <summary>
