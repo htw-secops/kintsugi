@@ -91,6 +91,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.Equal("open", finding.GetProperty("state").GetString());
         Assert.Equal("test_source", finding.GetProperty("source").GetString());
         Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), finding.GetProperty("found_at").GetDateTimeOffset());
+        // Facts as received: the rating upper-cased, and CISA's due date from the CVE row. Neither is a fix-by date.
+        Assert.Equal("CRITICAL", finding.GetProperty("exprt_rating").GetString());
+        Assert.Equal(new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), finding.GetProperty("kev_due_at").GetDateTimeOffset());
         // No Falcon settings saved, so the feed says the source is not known to be current.
         Assert.False(body.RootElement.GetProperty("source_ok").GetBoolean());
     }
@@ -281,7 +284,10 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 db.Hosts.Add(pc);
                 var finding = HostKevFinding.Create("test_source", "f-1", DateTimeOffset.UtcNow);
                 finding.Refresh(pc.Id, KevFindingState.Open, "CVE-2099-0001", null, null, null, "PC-1", DateTimeOffset.UtcNow,
-                    "Example App", "1.0", "1.1", null, new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+                    "Example App", "1.0", "1.1", null, new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), " critical ");
+                var cve = Vulnerability.Create("CVE-2099-0001");
+                cve.ApplyKevEntry(null, new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), false, null, null);
+                db.Vulnerabilities.Add(cve);
                 db.HostKevFindings.Add(finding);
                 db.SaveChanges();
                 _seeded = true;

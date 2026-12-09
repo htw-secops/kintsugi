@@ -27,7 +27,9 @@ public sealed record IntegrationKevFindingsResponse(
 /// One open finding. <c>serial</c> is upper-cased and trimmed like host health's, and null when no Kintsugi host matched
 /// (then only <c>hostname</c>, as the source names it, identifies the device). <c>found_at</c> is when the source first
 /// found it on the device, null for a row synced before that was kept; <c>first_seen_at</c> is only when this server's sync
-/// first saw it, so an age rule must use <c>found_at</c>.
+/// first saw it, so an age rule must use <c>found_at</c>. <c>exprt_rating</c> is the source's own risk word for the CVE (Falcon's
+/// ExPRT: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN), and <c>kev_due_at</c> is CISA's due date for it. Both are facts as received, null when
+/// unknown, and neither is a fix-by date: the caller works that out. Null means unknown, never "not overdue".
 /// </summary>
 public sealed record IntegrationKevFinding(
     [property: JsonPropertyName("source")] string Source,
@@ -40,6 +42,8 @@ public sealed record IntegrationKevFinding(
     [property: JsonPropertyName("kb")] string? Kb,
     [property: JsonPropertyName("found_at")] DateTimeOffset? FoundAt,
     [property: JsonPropertyName("first_seen_at")] DateTimeOffset FirstSeenAt,
+    [property: JsonPropertyName("exprt_rating")] string? ExprtRating,
+    [property: JsonPropertyName("kev_due_at")] DateTimeOffset? KevDueAt,
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("mismatch")] bool Mismatch)
 {
@@ -53,11 +57,14 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
     private readonly IKevFindingRepository _findings;
     private readonly IFalconSettingsRepository _settings;
     private readonly IHostRepository _hosts;
+    private readonly IVulnerabilityRepository _vulnerabilities;
     private readonly TimeProvider _time;
 
     public GetIntegrationKevFindingsQueryHandler(
-        IKevFindingRepository findings, IFalconSettingsRepository settings, IHostRepository hosts, TimeProvider time)
+        IKevFindingRepository findings, IFalconSettingsRepository settings, IHostRepository hosts,
+        IVulnerabilityRepository vulnerabilities, TimeProvider time)
     {
+        _vulnerabilities = vulnerabilities;
         _findings = findings;
         _settings = settings;
         _hosts = hosts;
@@ -76,11 +83,15 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
         var serials = (await _hosts.GetByIdsAsync(hostIds, cancellationToken))
             .ToDictionary(h => h.Id, h => AssetRecord.NormalizeSerial(h.SerialNumber));
 
+        var dueDates = (await _vulnerabilities.GetVulnerabilitiesByCveIdAsync(rows.Select(r => r.Cve).ToHashSet(), cancellationToken))
+            .ToDictionary(v => v.Key, v => v.Value.KevDueDateUtc, StringComparer.OrdinalIgnoreCase);
+
         var findings = rows
             .Select(f => new IntegrationKevFinding(
                 f.Source, f.Cve,
                 f.HostId is { } id && serials.TryGetValue(id, out var serial) ? serial : null,
                 f.SourceHostname, f.Product, f.InstalledVersion, f.FixedVersion, f.Kb, f.FoundUtc, f.FirstSeenUtc,
+                f.ExprtRating, dueDates.GetValueOrDefault(f.Cve),
                 f.State switch
                 {
                     KevFindingState.Open => IntegrationKevFinding.Open,
