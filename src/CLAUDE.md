@@ -2666,6 +2666,7 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
   for the old address) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
+- The host page's `falconState` is `ok`, `not_set_up`, `not_synced_yet` (set up, first sync not run) or `failed`.
 
 
 ## Installing a missing security agent

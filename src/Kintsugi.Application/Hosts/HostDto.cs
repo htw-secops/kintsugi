@@ -4,6 +4,12 @@ using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Hosts;
 
+/// <summary>What the device's agent last found for one security tool. Vendor-neutral: <c>Provider</c> is a plain id such as
+/// <c>crowdstrike_falcon</c>, so a new brand is a new value. <c>CheckedAtUtc</c> is when the agent ran the check (up to an hour
+/// old); it is not the vendor's own "last seen".</summary>
+public record SecurityToolDto(
+    string Provider, string Status, string? StatusReason, string? Version, DateTimeOffset CheckedAtUtc, DateTimeOffset LastReportedUtc);
+
 public record HostDto(
     Guid Id,
     string Hostname,
@@ -48,7 +54,8 @@ public record HostDto(
     DateTimeOffset? WarrantyCheckedUtc = null,
     string? SecurityAgents = null,
     string? SecurityAgentsReason = null,
-    bool SecurityAgentDeviceIdChanged = false)
+    bool SecurityAgentDeviceIdChanged = false,
+    IReadOnlyList<SecurityToolDto>? SecurityTools = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column

@@ -228,12 +228,16 @@ class HostSummary extends Equatable {
     this.securityAgents,
     this.securityAgentsReason,
     this.securityAgentDeviceIdChanged = false,
+    this.securityTools = const [],
     this.diskEncryption,
     this.asset,
     this.warrantyEndsUtc,
     this.warrantySource,
     this.warrantyCheckedUtc,
   });
+
+  /// What the device's agent last found for each security tool (CrowdStrike today, any brand tomorrow).
+  final List<SecurityTool> securityTools;
 
   final String id;
   final String hostname;
@@ -408,4 +412,24 @@ class HostSummary extends Equatable {
         warrantySource,
         warrantyCheckedUtc,
       ];
+}
+
+
+/// One security tool on a device, as its agent last reported it. [provider] is a plain id such as
+/// `crowdstrike_falcon`; [status] is `ok`, `stopped`, `missing`, `degraded` or `unknown`. [checkedUtc] is when the agent
+/// ran the check (up to an hour old), not the vendor's own "last seen".
+class SecurityTool {
+  const SecurityTool({
+    required this.provider,
+    required this.status,
+    this.statusReason,
+    this.version,
+    this.checkedUtc,
+  });
+
+  final String provider;
+  final String status;
+  final String? statusReason;
+  final String? version;
+  final DateTime? checkedUtc;
 }
