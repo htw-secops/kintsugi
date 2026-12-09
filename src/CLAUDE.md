@@ -2012,7 +2012,7 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
 ride on `PatchingPolicySettingsDto.WindowsDiskCleanup` to the Windows agent, which runs the clean-up (`disk_cleanup.rs`,
 see `clients/windows-agent/CLAUDE.md`). **It deletes stale user profiles and orphaned `C:\Users` folders**, which is why
 the switch is off after the migration and Settings > Patching Policy and the What's new entry both say so in words.
-**`deleteOldDownloads` means more on the agent than its name**: from Windows agent 0.84.0 an automatic run warns the one
+**`deleteOldDownloads` means more on the agent than its name**: from the Windows agent release with `disk_cleanup::step`, an automatic run warns the one
 person signed in and an hour later empties their whole Downloads, and `downloadsDays` governs only everyone else and
 "Free up space now". Nothing on the server carries that difference, so the Patching Policy hint under the box says it.
 
