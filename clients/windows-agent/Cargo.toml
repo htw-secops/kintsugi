@@ -99,6 +99,9 @@ features = [
     # whether the console display is on, which is what tells `presence` a patching prompt would be
     # seen. GUID_CONSOLE_DISPLAY_STATE itself lives under SystemServices.
     "Win32_System_Power",
+    # ShutdownBlockReasonCreate: the tray shows Windows' shutdown warning while Kintsugi installs Windows updates — see
+    # tray_menu::set_installing.
+    "Win32_System_Shutdown",
     # RegOpenCurrentUser: the signed-in person's own hive, opened while impersonating them, for their
     # managed Outlook signature's defaults — see outlook_signature.rs.
     "Win32_System_Registry",
