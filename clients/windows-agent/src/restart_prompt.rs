@@ -145,14 +145,29 @@ pub struct NoticePopup {
     pub warning_title: String,
     /// What the person should do, in the card's warning panel.
     pub warning: String,
+    /// Adds an "Open Downloads" button, which opens the person's own Downloads folder ([`open_downloads`]). An older tray
+    /// ignores it and shows the card with OK alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_downloads: bool,
 }
 
 /// How long a notice's card stays up unanswered: until the disk clean-up's warned run is due
 /// (`disk_cleanup::WARNING_LEAD_SECS`), so somebody away from their desk still finds it when they come back.
 const NOTICE_POPUP_TIMEOUT_SECS: u64 = 50 * 60;
 
-/// A notice as a card: its title, the body, the warning panel, and one button that closes it.
+/// The button on a notice's card that opens Downloads, when [`NoticePopup::open_downloads`] puts it there.
+pub const OPEN_DOWNLOADS_BUTTON: usize = 0;
+
+/// A notice as a card: its title, the body, the warning panel, and OK, after "Open Downloads" when it has one. Laid out
+/// like the restart prompts: the action filled on the left, the safe button on the right with the focus, so a stray
+/// Return only closes the card.
 pub fn notice_card(title: &str, popup: &NoticePopup) -> Card {
+    let ok = Button { label: "OK".to_string(), style: ButtonStyle::Primary };
+    let (buttons, focused) = if popup.open_downloads {
+        (vec![Button { label: "Open Downloads".to_string(), style: ButtonStyle::Primary }, Button { style: ButtonStyle::Neutral, ..ok }], 1)
+    } else {
+        (vec![ok], 0)
+    };
     Card {
         eyebrow: popup.eyebrow.clone(),
         title: title.to_string(),
@@ -163,8 +178,26 @@ pub fn notice_card(title: &str, popup: &NoticePopup) -> Card {
         progress: None,
         note: None,
         footer_note: None,
-        buttons: vec![Button { label: "OK".to_string(), style: ButtonStyle::Primary }],
-        focused: 0,
+        buttons,
+        focused,
+    }
+}
+
+/// `explorer.exe <profile>\Downloads`, from the Windows folder by full path: the folder the disk clean-up empties, which is
+/// the profile's own `Downloads` rather than wherever the person may have moved theirs to.
+fn open_downloads_command(system_root: &str, profile: &std::ffi::OsStr) -> (std::path::PathBuf, std::path::PathBuf) {
+    (std::path::Path::new(system_root).join("explorer.exe"), std::path::Path::new(profile).join("Downloads"))
+}
+
+/// Opens this person's Downloads folder in File Explorer. The tray runs as them, so `USERPROFILE` is their profile.
+fn open_downloads() {
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return logging::warn("could not open Downloads: USERPROFILE is not set");
+    };
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let (explorer, folder) = open_downloads_command(&system_root, &profile);
+    if let Err(err) = std::process::Command::new(explorer).arg(&folder).spawn() {
+        logging::warn(&format!("could not open {}: {err}", folder.display()));
     }
 }
 
@@ -178,9 +211,13 @@ fn show_notice(notice: Notice) {
     };
     std::thread::spawn(move || {
         popup::enable_dpi_awareness();
-        if let Err(err) = popup::run_modal(notice_card(&notice.title, &popup), NOTICE_POPUP_TIMEOUT_SECS, &Branding::current()) {
-            logging::warn(&format!("could not show the notice as a card, showing it as a balloon: {err:#}"));
-            tray_menu::notify(&notice.title, &notice.text);
+        match popup::run_modal(notice_card(&notice.title, &popup), NOTICE_POPUP_TIMEOUT_SECS, &Branding::current()) {
+            Ok(Some(OPEN_DOWNLOADS_BUTTON)) if popup.open_downloads => open_downloads(),
+            Ok(_) => {}
+            Err(err) => {
+                logging::warn(&format!("could not show the notice as a card, showing it as a balloon: {err:#}"));
+                tray_menu::notify(&notice.title, &notice.text);
+            }
         }
     });
 }
@@ -537,6 +574,30 @@ pub fn spawn_ui() {
 mod tests {
     use super::*;
     use crate::restart_policy::RestartPolicy;
+
+    fn popup(open_downloads: bool) -> NoticePopup {
+        NoticePopup { eyebrow: "E".to_string(), body: "B".to_string(), warning_title: "W".to_string(), warning: "w".to_string(), open_downloads }
+    }
+
+    #[test]
+    fn a_notice_card_has_ok_alone_unless_it_opens_downloads() {
+        let plain = notice_card("T", &popup(false));
+        assert_eq!(plain.buttons, [Button { label: "OK".to_string(), style: ButtonStyle::Primary }]);
+        assert_eq!(plain.focused, 0);
+        let card = notice_card("T", &popup(true));
+        assert_eq!(card.buttons.iter().map(|b| (b.label.as_str(), b.style)).collect::<Vec<_>>(), [("Open Downloads", ButtonStyle::Primary), ("OK", ButtonStyle::Neutral)]);
+        assert_eq!((card.buttons[OPEN_DOWNLOADS_BUTTON].label.as_str(), card.buttons[card.focused].label.as_str()), ("Open Downloads", "OK"));
+        // A popup from before the button reads as one without it.
+        let older: NoticePopup = serde_json::from_str(r#"{"eyebrow":"E","body":"B","warning_title":"W","warning":"w"}"#).unwrap();
+        assert!(!older.open_downloads);
+    }
+
+    #[test]
+    fn open_downloads_opens_the_profiles_own_downloads_in_explorer_by_full_path() {
+        let (program, folder) = open_downloads_command(r"C:\Windows", std::ffi::OsStr::new(r"C:\Users\pat"));
+        assert_eq!(program, std::path::PathBuf::from(r"C:\Windows\explorer.exe"));
+        assert_eq!(folder, std::path::PathBuf::from(r"C:\Users\pat\Downloads"));
+    }
 
     #[test]
     fn a_request_body_round_trips_and_nothing_else_is_read() {

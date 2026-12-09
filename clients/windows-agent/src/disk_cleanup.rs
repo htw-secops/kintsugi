@@ -570,6 +570,7 @@ fn notice() -> crate::restart_prompt::Notice {
             body: NOTICE_BODY.to_string(),
             warning_title: "Keep what you need".to_string(),
             warning: NOTICE_WARNING.to_string(),
+            open_downloads: true,
         }),
     }
 }
@@ -915,7 +916,11 @@ mod tests {
         assert_eq!(card.title, "Your Downloads folder will be emptied");
         assert!(card.body.unwrap().contains("In the next hour") && card.callout.as_ref().unwrap().text.contains("Google Drive"));
         assert_eq!(card.callout.unwrap().tone, crate::popup::Tone::Warning);
-        assert_eq!(card.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["OK"]);
+        assert_eq!(card.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["Open Downloads", "OK"]);
+        assert_eq!(card.buttons[crate::restart_prompt::OPEN_DOWNLOADS_BUTTON].label, "Open Downloads");
+        assert_eq!(card.buttons[crate::restart_prompt::OPEN_DOWNLOADS_BUTTON].style, crate::popup::ButtonStyle::Primary);
+        // Return presses OK, which only closes the card.
+        assert_eq!(card.buttons[card.focused].label, "OK");
         // An older tray reads the reply without the card and shows the balloon.
         let json = serde_json::to_string(&notice).unwrap();
         let older: serde_json::Value = serde_json::from_str(&json).unwrap();
