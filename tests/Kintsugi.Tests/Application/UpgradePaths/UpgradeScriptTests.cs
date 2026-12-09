@@ -1338,7 +1338,9 @@ public class UpgradeScriptTests
         Assert.Equal(-1978334956, unchecked((int)0x8A150114));
         Assert.Equal(-1978335090, unchecked((int)0x8A15008E));
         var function = script.IndexOf("function Invoke-ReinstallForUpgrade", StringComparison.Ordinal);
-        var gate = script.IndexOf("if ($Code -ne -1978334956 -and $Code -ne -1978335090) { return $Code }", function, StringComparison.Ordinal);
+        var foreign = script.IndexOf("$foreign = Get-ForeignArchitectureBlock -Code $Code", function, StringComparison.Ordinal);
+        var gate = script.IndexOf("if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign) { return $Code }", function, StringComparison.Ordinal);
+        Assert.True(foreign > function && gate > foreign, "the third trigger is decided before the gate, inside the reinstall");
         var download = script.IndexOf("& $winget download --exact --id $AppId --source winget", function, StringComparison.Ordinal);
         var signature = script.IndexOf("Get-AuthenticodeSignature -FilePath $file.FullName", function, StringComparison.Ordinal);
         var uninstall = script.IndexOf("@('uninstall', ", function, StringComparison.Ordinal);
@@ -1502,6 +1504,79 @@ public class UpgradeScriptTests
         {
             Assert.Contains("download=download --exact --id pdfforge.PDFArchitect --source winget --download-directory ", output);
         }
+    }
+
+    // What a Surface Pro 9 showed on 9 Dec 2026, on top of ReinstallHarness: DisplayLink 10.1's x64 package installed, the
+    // ARM64 12.3 package's upgrade stopping in RemoveExistingProducts with Error 1723, and winget's download of 12.3
+    // holding the ARM64 MSI. WMI and Windows Installer's COM object are Windows-only, so they answer from variables.
+    private const string ForeignArchitectureHarness = """
+        $AppName = 'DisplayLink Graphics'
+        $AppId = 'DisplayLink.GraphicsDriver'
+        $script:downloadedName = 'DisplayLink_arm64.msi'
+        $script:logLines = @(
+            'MSI (s) (68:88) [09:42:35:568]: Product: DisplayLink Graphics -- Error 1723. There is a problem with this Windows Installer package. A DLL required for this install to complete could not be run.',
+            'Action ended 9:42:35: InstallExecute. Return value 3.',
+            'Action ended 9:42:35: RemoveExistingProducts. Return value 3.')
+        $script:arm64 = $true
+        $script:installedPlatform = 'x64'
+        $script:installedEntries = @([pscustomobject]@{ ProductCode = '{4268BABA-3245-4D33-A663-BED34A61BCAD}'; DisplayVersion = '10.1.2762.0' })
+        function Test-Arm64Windows { $script:arm64 }
+        function Get-InstalledMsiEntry { param([string] $Name) $script:installedEntries }
+        function Get-InstalledMsiPlatform { param([string] $ProductCode) $script:installedPlatform }
+        function Get-MsiPlatform { param([string] $Path) if ($Path -like '*arm64*') { 'Arm64' } else { 'x64' } }
+        """;
+
+    /// <summary>
+    /// An ARM64 PC holding the x64 build of DisplayLink 10.1 failed its upgrade to the ARM64 12.3 build on every cycle:
+    /// the ARM64 package's RemoveExistingProducts could not run the old package's x64 custom action (Error 1723,
+    /// 0x8A150049). The owner decided on 9 Dec 2026 that this is reinstalled like 0x8A150114 and 0x8A15008E, and only
+    /// when every part of it holds: the log's 1723 and RemoveExistingProducts, ARM64 Windows, one installed product built
+    /// for another platform, and an ARM64 MSI in winget's download. Anything short of that keeps the installed version.
+    /// </summary>
+    [Theory]
+    // what differs from the Surface Pro 9, expected in the output
+    [InlineData("", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData("", "the installed DisplayLink Graphics is its x64 build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723)")]
+    [InlineData("$script:installedPlatform = 'Intel'", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData("$script:arm64 = $false", "code=-1978335159 calls= slept=0 downloads=0")]
+    [InlineData("$script:installedPlatform = 'Arm64'", "code=-1978335159 calls= slept=0 downloads=0")]
+    [InlineData("$script:installedPlatform = $null", "code=-1978335159 calls= slept=0 downloads=0")]
+    [InlineData("$script:installedEntries = @()", "code=-1978335159 calls= slept=0 downloads=0")]
+    [InlineData("$script:installedEntries = @($script:installedEntries[0], $script:installedEntries[0])", "code=-1978335159 calls= slept=0 downloads=0")]
+    // 1723 somewhere else, or RemoveExistingProducts failing for another reason, is not this.
+    [InlineData("$script:logLines = @($script:logLines[0], 'Action ended 9:42:35: InstallFinalize. Return value 3.')", "code=-1978335159 calls= slept=0 downloads=0")]
+    [InlineData("$script:logLines = @($script:logLines[1], $script:logLines[2])", "code=-1978335159 calls= slept=0 downloads=0")]
+    [InlineData("$script:logLines = @()", "code=-1978335159 calls= slept=0 downloads=0")]
+    // Only on 0x8A150049, the code an MSI's own failure reaches winget as.
+    [InlineData("$code = 1603", "code=1603 calls= slept=0 downloads=0")]
+    // Nothing is removed unless what replaces it is the ARM64 build, and the usual checks still apply.
+    [InlineData("$script:downloadedName = 'DisplayLink_Win10RS.msi'", "holds no ARM64 MSI, so the installed one was kept")]
+    [InlineData("$script:downloadedName = 'DisplayLink_Win10RS.msi'", "code=-1978335159 calls= slept=0 downloads=1")]
+    [InlineData("$script:signatureStatus = 'NotSigned'", "has no valid signature (status NotSigned), so the installed one was kept")]
+    [InlineData("$AppId = 'Microsoft.Edge'", "code=-1978335159 calls= slept=0 downloads=0")]
+    [InlineData("$script:answers.uninstall = @(1603)", "summary=not reinstalled: the installed DisplayLink Graphics is its x64 build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723), and winget uninstall exited with 0x00000643")]
+    public void WingetScript_ReinstallsAnX64BuildAnArm64UpgradeCannotRemove_OnlyWhenEveryPartHolds(string mischief, string expected)
+    {
+        var result = WingetFunctions($$"""
+            {{ReinstallHarness}}
+            {{ForeignArchitectureHarness}}
+            $code = -1978335159
+            {{mischief}}
+            Set-Content -LiteralPath $installerLog -Value $script:logLines
+            $code = Invoke-ReinstallForUpgrade -Code $code
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            "code=$code calls=$($script:calls -join '|') slept=$($script:slept) downloads=$($script:downloads.Count)"
+            "summary=$($script:FailureSummary)"
+            "leftover=$(if ($script:downloadDir) { Test-Path -LiteralPath $script:downloadDir } else { 'none' })"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Contains(expected, result.Value.Output);
+        Assert.DoesNotContain("leftover=True", result.Value.Output);
     }
 
     private const string AppInstallerOfferHarness = """
