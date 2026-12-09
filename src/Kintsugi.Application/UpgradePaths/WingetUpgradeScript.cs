@@ -458,6 +458,19 @@ public static class WingetUpgradeScript
         // 0x8A15008E, and only their own uninstallers refusing kept them. Every other path in this script
         // still never uninstalls.
         //
+        // A third case, added by the owner on 9 Dec 2026: an ARM64 PC holding the x64 (or x86) build of an
+        // MSI, whose upgrade winget rightly takes to the ARM64 build. The ARM64 package's
+        // RemoveExistingProducts runs the old package's own uninstall, and a DLL custom action in it cannot
+        // be run there (Error 1723, 0x8A150049). A Surface Pro 9 failed DisplayLink 10.1 to 12.3 that way on
+        // every cycle: the old package's custom-action DLL is x64 (machine 0x8664), every VC++ runtime was
+        // present and nothing blocked it. That is read as this case only when all of it holds: Error 1723
+        // and RemoveExistingProducts failing in the installer log, Windows itself on ARM64 (asked of WMI,
+        // because this script may run under x64 emulation, where PROCESSOR_ARCHITECTURE says AMD64), one
+        // installed product of that name whose cached MSI is built for another platform, and an ARM64 MSI
+        // among what winget downloads for the new version. Removed in a session of its own, the old
+        // package runs its uninstall the way it ran its install. The x64 build's drivers never loaded on
+        // ARM64 anyway, so removing it costs the PC nothing that worked.
+        //
         // A .zip carries no signature of its own, and winget delivers dependency packages as one (HP
         // Support Assistant 9's VC++ UWP runtime, which stopped its reinstall on 3 hosts), so for a .zip
         // the installers inside it are what must be signed.
@@ -496,13 +509,70 @@ public static class WingetUpgradeScript
                 return $false
             }
 
-            # Removes the installed version and installs the new one, for 0x8A150114 and 0x8A15008E alone. Returns 0 once
-            # the new version is installed, otherwise the code that stopped it. Nothing is removed before the new
-            # version has been downloaded and its signature checked.
+            # Whether Windows itself runs on ARM64. WMI answers for the machine, where $env:PROCESSOR_ARCHITECTURE answers for
+            # this process, which says AMD64 under x64 emulation.
+            function Test-Arm64Windows {
+                $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+                return [bool] ($system -and "$($system.SystemType)" -like 'ARM64*')
+            }
+
+            # The platform an MSI was built for, from its summary's Template ('x64;2057' is x64, an empty platform is
+            # Intel), or $null when it cannot be read. The COM objects are released, so the file is not held open.
+            function Get-MsiPlatform {
+                param([string] $Path)
+                $installer = New-Object -ComObject WindowsInstaller.Installer
+                $summary = $null
+                try {
+                    $summary = $installer.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $installer, @($Path, 0))
+                    $template = [string] $summary.GetType().InvokeMember('Property', 'GetProperty', $null, $summary, @(7))
+                    $platform = ($template -split ';')[0].Trim()
+                    if (-not $platform) { return 'Intel' }
+                    return $platform
+                } catch {
+                    return $null
+                } finally {
+                    foreach ($com in @($summary, $installer)) { if ($com) { [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($com) } }
+                }
+            }
+
+            # The platform of an installed product's cached MSI (Windows Installer's copy, per machine), or $null.
+            function Get-InstalledMsiPlatform {
+                param([string] $ProductCode)
+                $packed = ConvertTo-PackedProductCode $ProductCode
+                if (-not $packed) { return $null }
+                $properties = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\$packed\InstallProperties" -ErrorAction SilentlyContinue
+                $local = if ($properties) { $properties.PSObject.Properties['LocalPackage'] } else { $null }
+                $package = if ($local) { ([string] $local.Value).Trim() } else { '' }
+                if (-not $package -or -not (Test-Path -LiteralPath $package -PathType Leaf)) { return $null }
+                return Get-MsiPlatform -Path $package
+            }
+
+            # The installed product's platform when an upgrade on an ARM64 PC failed because it could not remove an x64 or x86
+            # build (0x8A150049 with Error 1723 and RemoveExistingProducts failing in the installer log), otherwise $null.
+            function Get-ForeignArchitectureBlock {
+                param([int] $Code)
+                if ($Code -ne -1978335159) { return $null }
+                $lines = @(@($script:WingetOutput) | ForEach-Object { "$_" })
+                if (Test-Path -LiteralPath $installerLog -PathType Leaf) { $lines += @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue) }
+                if (-not @($lines | Where-Object { $_ -match '(?i)\bError 1723\b' })) { return $null }
+                if (-not @($lines | Where-Object { $_ -match '(?i)\bRemoveExistingProducts\.\s*Return value 3\b' })) { return $null }
+                if (-not (Test-Arm64Windows)) { return $null }
+                $entries = @(Get-InstalledMsiEntry -Name $AppName)
+                if ($entries.Count -ne 1) { return $null }
+                $platform = Get-InstalledMsiPlatform -ProductCode $entries[0].ProductCode
+                if (-not $platform -or $platform -match '(?i)arm64') { return $null }
+                return $platform
+            }
+
+            # Removes the installed version and installs the new one, for 0x8A150114, 0x8A15008E and an x64 or x86 build an
+            # ARM64 upgrade cannot remove (Get-ForeignArchitectureBlock) alone. Returns 0 once the new version is installed,
+            # otherwise the code that stopped it. Nothing is removed before the new version has been downloaded and its
+            # signature checked.
             function Invoke-ReinstallForUpgrade {
                 param([int] $Code)
-                if ($Code -ne -1978334956 -and $Code -ne -1978335090) { return $Code }
-                $why = if ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
+                $foreign = Get-ForeignArchitectureBlock -Code $Code
+                if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign) { return $Code }
+                $why = if ($foreign) { "the installed $AppName is its $foreign build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723)" } elseif ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
                 if ($source -ne 'winget') {
                     [Console]::Error.WriteLine("not reinstalled: $why, and $AppId is not a winget-source package")
                     return $Code
@@ -541,6 +611,11 @@ public static class WingetUpgradeScript
                             [Console]::Error.WriteLine("not reinstalled: $why, and the downloaded $($file.Name) has no valid signature (status $($signature.Status)), so the installed one was kept")
                             return $Code
                         }
+                    }
+                    # Only worth removing the old build for if what replaces it is the ARM64 one.
+                    if ($foreign -and -not @($files | Where-Object { $_.Extension -ieq '.msi' -and (Get-MsiPlatform -Path $_.FullName) -match '(?i)^arm64$' })) {
+                        [Console]::Error.WriteLine("not reinstalled: $why, and winget's download of the new version holds no ARM64 MSI, so the installed one was kept")
+                        return $Code
                     }
 
                     [Console]::Out.WriteLine("the new version is downloaded and signed, so the installed $AppName is removed")
@@ -675,7 +750,8 @@ public static class WingetUpgradeScript
             }
             # Error 1714 / System Error 1612, the old version's cached MSI is gone: see Repair-MissingMsiCache.
             $code = Invoke-UpgradeAfterMsiRecache -Code $code
-            # 0x8A150114 or 0x8A15008E, never upgradable in place: see Invoke-ReinstallForUpgrade.
+            # 0x8A150114 or 0x8A15008E, never upgradable in place, or an x64/x86 build an ARM64 upgrade cannot remove: see
+            # Invoke-ReinstallForUpgrade.
             $code = Invoke-ReinstallForUpgrade -Code $code
             """;
 

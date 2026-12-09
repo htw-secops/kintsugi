@@ -440,7 +440,8 @@ What stands in the way instead: **a forced restart needs the prompts on** (nobod
 never ordered before the person has had a whole countdown**, so a laptop that slept past its deadline wakes to a fresh
 five minutes (`Saved::warned_since`) and not to an instant restart; an order is not repeated for ten minutes while
 Windows counts down; **neither the policy's restart nor the reminder's Restart now happens while Kintsugi itself is
-installing Windows updates** (`servicing_under_way`: the install mark, a feature upgrade, a repair install, a `wusa`).
+downloading or installing Windows updates** (`servicing_under_way`: the install mark, the hourly pre-download's mark
+`update_download::running`, a feature upgrade, a repair install, a `wusa`).
 Both run on the restart worker beside the service thread, and on Patch Tuesday, 9 Dec 2026, PCs were restarted under their
 own install and ten filed "A system shutdown is in progress"; the policy's restart is ordered at the next tick after the
 install, and Restart now tells the person to restart once it has finished. **Nor is any card or Windows message shown

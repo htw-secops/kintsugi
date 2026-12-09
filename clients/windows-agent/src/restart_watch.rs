@@ -17,8 +17,8 @@
 //! - **Both are re-checked right before the restart**: the switch still exists and Windows still says one is needed.
 //!   The kill switch is the rollout set back to Off (reaching each host at its next check-in) and, on a host switched on
 //!   by hand, deleting `restart-enforcement-enabled`.
-//! - **Never under Kintsugi's own servicing**: while it installs Windows updates (a feature upgrade, a repair install and
-//!   a `wusa` package included) the restart waits, and the next tick orders it ([`servicing_under_way`]). The tray's
+//! - **Never under Kintsugi's own servicing**: while it downloads or installs Windows updates (a feature upgrade, a repair
+//!   install and a `wusa` package included) the restart waits, and the next tick orders it ([`servicing_under_way`]). The tray's
 //!   Restart now waits for the same thing, and no reminder, warning or countdown is shown meanwhile (`Snapshot::servicing`).
 //! - **Once per ten minutes**: an order is not repeated while Windows' own countdown runs.
 //! - A host whose tray is not running gets the same schedule as a plain Windows message ([`fallback_notice`]).
@@ -844,11 +844,14 @@ fn forget_order(saved: &mut Saved) {
 /// progress" (0x8007045B) or 0x8024001E within two hours, and the two event logs read show Kintsugi's own `shutdown.exe`
 /// ordered while Windows Update was still downloading, minutes before the install failed: Windows' restart flag is set by
 /// whatever installed before, or early in the same batch, so "a restart is needed" alone says nothing about whether one
-/// can happen now. The restart waits; the next tick orders it once the install is done. The atomics first: the wusa check
-/// runs PowerShell.
+/// can happen now. The restart waits; the next tick orders it once the install is done. The hourly pre-download counts
+/// too: on the same morning one PC's flag was raised five minutes into one, and Restart now on the reminder cut
+/// it short and restarted for nothing. The atomics first: the wusa check runs PowerShell.
 fn servicing_under_way() -> Option<&'static str> {
     if os_update::install_running() {
         Some("Kintsugi is installing Windows updates")
+    } else if crate::update_download::running() {
+        Some("Kintsugi is downloading Windows updates")
     } else if crate::feature_update::running() {
         Some("Kintsugi is installing a Windows feature upgrade")
     } else if crate::repair_install::busy() {
@@ -949,6 +952,16 @@ mod tests {
         let _lock = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _installing = crate::os_update::InstallRunning::start();
         assert_eq!(servicing_under_way(), Some("Kintsugi is installing Windows updates"));
+    }
+
+    #[test]
+    fn a_restart_waits_while_kintsugi_downloads_windows_updates() {
+        let _lock = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let _downloading = crate::update_download::Running::start();
+            assert_eq!(servicing_under_way(), Some("Kintsugi is downloading Windows updates"));
+        }
+        assert!(!crate::update_download::running());
     }
 
     /// Patch Tuesday, 9 Dec 2026: a person restarted from the Start menu during Kintsugi's install. Nothing asks them to

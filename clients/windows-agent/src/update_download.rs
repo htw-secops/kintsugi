@@ -223,8 +223,36 @@ fn parse_output(stdout: &str) -> Vec<UpdateDownload> {
     updates
 }
 
+/// Whether a pass is running. The restart worker runs beside the service thread and holds the restart and its cards while
+/// it does (`restart_watch::servicing_under_way`): on 9 Dec 2026 Windows raised its restart flag five minutes into a pass,
+/// the reminder said the updates were installed, and Restart now cut the download short, so the person was restarted
+/// once for nothing and again after the real install.
+static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn running() -> bool {
+    RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Marks a pass as running until it is dropped, on every way out, a panic included. Passes never nest: the service
+/// thread runs them one at a time.
+pub(crate) struct Running;
+
+impl Running {
+    pub(crate) fn start() -> Self {
+        RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// One pass: checks disk and battery, then lets the script search, check the network and download.
 pub fn predownload(priority_kbs: &[String]) -> Result<Vec<UpdateDownload>> {
+    let _running = Running::start();
     let blocked = blocked_reason(free_bytes_on_system_drive(), battery());
     let output = run_powershell_within(&script(blocked, priority_kbs), BUDGET).context("the update pre-download did not run")?;
     if !output.status.success() {
