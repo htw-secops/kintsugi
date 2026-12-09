@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Windows patch compliance is now judged against December 2026's update (KB5135566, build revision 10248 on Windows 11 24H2, 25H2 and 26H2) instead of November's. A PC still on November's update reads as due until 22 December, then as out of compliance, and without this change every Windows PC would have read as unknown from 22 December."
+    }
+  ]
+}
