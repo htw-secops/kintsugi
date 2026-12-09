@@ -2605,7 +2605,10 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
 - **Partly checked against a live US-2 tenant (2026-12-09):** the supported facets are `cve`, `remediation`, `host_info` and
   `evaluation_logic` (asking for `app` is a 400), `apps` is a list that comes back unasked, and `created_timestamp` is top
-  level. A finding's `host_info` carried **no `serial_number`**, so matching may rest on the device id and hostname. Still not
+  level. A finding's `host_info` carries **no `serial_number`**, so `FalconVulnerabilitySource.WithSerialsAsync` asks the Hosts API
+  (`/devices/entities/devices/v2`, "Hosts: Read", 100 ids a call) for each sensor id's serial and fills it in. That lookup is best effort: a
+  failure keeps the findings without serials rather than stopping the sync. Whether that endpoint's `serial_number` is filled on the live tenant is
+  unchecked (`falcon_kev.py --probe-hosts` does it). Still not
   run: the full `Filter` (including `exploit_status:'90'`) and the `remediation` shape. The first real sync must compare the
   number of KEV hosts with the console.
 - `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
