@@ -335,6 +335,7 @@ abstract interface class AssetRegisterRepository {
     required String? endpointUrl,
     required String? healthAudience,
     required List<String> healthCallers,
+    required List<String> kevCallers,
   });
 
   /// Pulls now rather than at the next hour. Null when the pull is not enabled.

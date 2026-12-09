@@ -17,6 +17,9 @@ public class KevFindingRepository : IKevFindingRepository
     public async Task<IReadOnlyList<HostKevFinding>> GetAllAsync(CancellationToken cancellationToken) =>
         await _context.HostKevFindings.ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<HostKevFinding>> GetAllReadOnlyAsync(CancellationToken cancellationToken) =>
+        await _context.HostKevFindings.AsNoTracking().ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<HostKevFinding>> GetForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
         await _context.HostKevFindings.AsNoTracking().Where(f => f.HostId == hostId).ToListAsync(cancellationToken);
 

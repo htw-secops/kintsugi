@@ -12,7 +12,10 @@ namespace Kintsugi.Application.AssetRegister.Commands.UpdateAssetRegisterSetting
 /// (trimmed) as its audience. There is no separate audience for the pull.</param>
 /// <param name="HealthAudience">The audience a host-health caller's token must carry.</param>
 /// <param name="HealthCallers">Caller emails allowed to read host health; empty refuses everyone.</param>
-public record UpdateAssetRegisterSettingsCommand(bool Enabled, string? EndpointUrl, string? HealthAudience, IReadOnlyList<string>? HealthCallers)
+/// <param name="KevCallers">Caller emails allowed to read the known-exploited findings feed. <b>Null keeps the stored list</b>, so a
+/// settings page built before the list existed cannot clear it by saving; an empty list clears it on purpose.</param>
+public record UpdateAssetRegisterSettingsCommand(
+    bool Enabled, string? EndpointUrl, string? HealthAudience, IReadOnlyList<string>? HealthCallers, IReadOnlyList<string>? KevCallers = null)
     : IRequest<AssetRegisterSettingsDto>;
 
 public class UpdateAssetRegisterSettingsCommandValidator : AbstractValidator<UpdateAssetRegisterSettingsCommand>
@@ -38,6 +41,14 @@ public class UpdateAssetRegisterSettingsCommandValidator : AbstractValidator<Upd
         RuleForEach(c => c.HealthCallers)
             .Must(e => string.IsNullOrWhiteSpace(e) || AssetRegisterSettings.IsValidEmail(e))
             .WithMessage("'{PropertyValue}' is not an email address.");
+
+        RuleFor(c => c.KevCallers)
+            .Must(c => c is null || c.Count(e => !string.IsNullOrWhiteSpace(e)) <= AssetRegisterSettings.MaxKevCallers)
+            .WithMessage($"At most {AssetRegisterSettings.MaxKevCallers} callers.");
+
+        RuleForEach(c => c.KevCallers)
+            .Must(e => string.IsNullOrWhiteSpace(e) || AssetRegisterSettings.IsValidEmail(e))
+            .WithMessage("'{PropertyValue}' is not an email address.");
     }
 }
 
@@ -59,12 +70,12 @@ public class UpdateAssetRegisterSettingsCommandHandler : IRequestHandler<UpdateA
         var settings = await _repository.GetAsync(cancellationToken);
         if (settings is null)
         {
-            settings = AssetRegisterSettings.Create(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers);
+            settings = AssetRegisterSettings.Create(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers, request.KevCallers);
             await _repository.AddAsync(settings, cancellationToken);
         }
         else
         {
-            settings.Update(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers);
+            settings.Update(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers, request.KevCallers);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);

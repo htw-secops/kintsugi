@@ -82,7 +82,7 @@ public class AgentPackagesControllerTests
             .ToList();
 
         Assert.Equal(
-            new[] { $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}", $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostHealth)}" },
+            new[] { $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}", $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostHealth)}", $"{nameof(IntegrationController)}.{nameof(IntegrationController.KevFindings)}" },
             limited.Order());
         Assert.Equal(
             IntegrationRateLimit.PolicyName,

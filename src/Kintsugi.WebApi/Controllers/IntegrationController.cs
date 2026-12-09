@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationHostHealth;
+using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
 using Kintsugi.WebApi.Filters;
 using Kintsugi.WebApi.Security;
 
@@ -46,4 +47,15 @@ public class IntegrationController : ControllerBase
         // The caller reached this server through nginx, so after UseForwardedHeaders this is the public address the
         // deep links must name, not the container's own.
         Ok(await _sender.Send(new GetIntegrationHostHealthQuery($"{Request.Scheme}://{Request.Host}/hosts"), cancellationToken));
+
+    /// <summary>Every known-exploited finding the vulnerability source holds, one row per device and CVE. Its own caller
+    /// list: being allowed host health does not allow this.</summary>
+    [HttpGet("kev-findings")]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.KevFindings)]
+    [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
+    [ProducesResponseType(typeof(IntegrationKevFindingsResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<IntegrationKevFindingsResponse>> KevFindings(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetIntegrationKevFindingsQuery(), cancellationToken));
 }

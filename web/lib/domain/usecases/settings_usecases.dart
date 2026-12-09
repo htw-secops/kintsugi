@@ -244,12 +244,14 @@ class UpdateAssetRegisterSettings {
     required String? endpointUrl,
     required String? healthAudience,
     required List<String> healthCallers,
+    required List<String> kevCallers,
   }) =>
       _repository.update(
         enabled: enabled,
         endpointUrl: endpointUrl,
         healthAudience: healthAudience,
         healthCallers: healthCallers,
+        kevCallers: kevCallers,
       );
 }
 

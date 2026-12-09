@@ -8,12 +8,15 @@ namespace Kintsugi.Application.AssetRegister;
 /// <param name="EndpointUrl">The register's feed. The pull's ID token is minted with exactly this string as its audience.</param>
 /// <param name="HealthAudience">The audience a host-health caller's token must carry. Null refuses everyone.</param>
 /// <param name="HealthCallers">Caller emails allowed to read host health. Empty refuses everyone.</param>
+/// <param name="KevCallers">Caller emails allowed to read the known-exploited findings feed. A list of its own, so a host-health
+/// caller is not one by being on the other. Empty refuses everyone.</param>
 /// <param name="HeldCount">How many asset records this server holds now.</param>
 public record AssetRegisterSettingsDto(
     bool Enabled,
     string? EndpointUrl,
     string? HealthAudience,
     IReadOnlyList<string> HealthCallers,
+    IReadOnlyList<string> KevCallers,
     DateTimeOffset? LastPullUtc,
     string? LastPullStatus,
     int? LastPullCount,

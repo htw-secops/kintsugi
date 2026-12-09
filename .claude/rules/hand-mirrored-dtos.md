@@ -48,6 +48,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   cross-checks them with the register. The admin UI mirrors `HostAssetDto` in `hostAssetFromJson` and
   `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
   (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`) are what put a field error under its box.
+- **`IntegrationKevFindingsResponse` (`GET /api/integration/v1/kev-findings`) is mirrored by hand by Horizon's collector**, snake_case, pinned
+  per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) and `found_at` may be null.
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
   `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),

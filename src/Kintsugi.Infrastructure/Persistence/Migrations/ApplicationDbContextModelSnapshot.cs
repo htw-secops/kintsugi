@@ -523,6 +523,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(5100)")
                         .HasDefaultValue("");
 
+                    b.Property<string>("KevCallers")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(5100)
+                        .HasColumnType("character varying(5100)")
+                        .HasDefaultValue("");
+
                     b.Property<string>("LastError")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
@@ -1620,6 +1627,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("FixedVersion")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("FoundUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("HostId")
                         .HasColumnType("uuid");

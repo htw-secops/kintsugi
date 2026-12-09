@@ -17,6 +17,7 @@ public class HostKevFindingConfiguration : IEntityTypeConfiguration<HostKevFindi
         builder.Property(f => f.Remediation).HasMaxLength(HostKevFinding.MaxTextLength);
         builder.Property(f => f.DeviceId).HasMaxLength(HostKevFinding.MaxFieldLength);
         builder.Property(f => f.SourceHostname).HasMaxLength(HostKevFinding.MaxFieldLength);
+        builder.Property(f => f.FoundUtc);
         builder.Property(f => f.Product).HasMaxLength(HostKevFinding.MaxFieldLength);
         builder.Property(f => f.InstalledVersion).HasMaxLength(64);
         builder.Property(f => f.FixedVersion).HasMaxLength(64);

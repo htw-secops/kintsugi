@@ -42,6 +42,7 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
   final _endpointUrl = TextEditingController();
   final _healthAudience = TextEditingController();
   final _healthCallers = TextEditingController();
+  final _kevCallers = TextEditingController();
   bool _enabled = false;
 
   @override
@@ -49,6 +50,7 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
     _endpointUrl.dispose();
     _healthAudience.dispose();
     _healthCallers.dispose();
+    _kevCallers.dispose();
     super.dispose();
   }
 
@@ -56,20 +58,24 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
     _endpointUrl.text = settings.endpointUrl ?? '';
     _healthAudience.text = settings.healthAudience ?? '';
     _healthCallers.text = settings.healthCallers.join('\n');
+    _kevCallers.text = settings.kevCallers.join('\n');
     setState(() => _enabled = settings.enabled);
   }
 
   void _edited() => context.read<AssetRegisterBloc>().add(const AssetRegisterEdited());
+
+  static List<String> _lines(TextEditingController c) => [
+        for (final caller in c.text.split(RegExp(r'[\n,;]')))
+          if (caller.trim().isNotEmpty) caller.trim(),
+      ];
 
   void _save() => context.read<AssetRegisterBloc>().add(AssetRegisterSaveRequested(
         enabled: _enabled,
         endpointUrl: _endpointUrl.text.trim(),
         healthAudience: _healthAudience.text.trim(),
         // One per line; a pasted comma- or semicolon-separated list works too.
-        healthCallers: [
-          for (final caller in _healthCallers.text.split(RegExp(r'[\n,;]')))
-            if (caller.trim().isNotEmpty) caller.trim(),
-        ],
+        healthCallers: _lines(_healthCallers),
+        kevCallers: _lines(_kevCallers),
       ));
 
   /// The callers' error, whether the server keyed it on the list or on one entry of it (`HealthCallers[1]`).
@@ -78,6 +84,13 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
       [
         for (final entry in state.fieldErrors.entries)
           if (entry.key.toLowerCase().startsWith('healthcallers[') && entry.value.isNotEmpty) entry.value.first,
+      ].firstOrNull;
+
+  static String? _kevCallersError(SettingsState<AssetRegisterSettings> state) =>
+      state.errorFor('KevCallers') ??
+      [
+        for (final entry in state.fieldErrors.entries)
+          if (entry.key.toLowerCase().startsWith('kevcallers[') && entry.value.isNotEmpty) entry.value.first,
       ].firstOrNull;
 
   Widget _text(TextEditingController controller, SettingsState<AssetRegisterSettings> state, String property,
@@ -156,6 +169,25 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
                         onChanged: (_) => _edited(),
                       ),
                     ),
+                    LabelledField(
+                      label: 'Known-exploited findings callers',
+                      hints: const [
+                        HintText(
+                          'Service-account emails allowed to read the known-exploited findings feed, one per line. '
+                          'A separate list from the one above: being allowed host health does not allow this. '
+                          'With none listed, nobody can read it.',
+                        ),
+                      ],
+                      child: KintsugiTextField(
+                        controller: _kevCallers,
+                        minLines: 3,
+                        maxLines: 8,
+                        keyboardType: TextInputType.multiline,
+                        hintText: 'reader@project.example.com',
+                        errorText: _kevCallersError(settings),
+                        onChanged: (_) => _edited(),
+                      ),
+                    ),
                     Align(
                       alignment: Alignment.centerLeft,
                       child: PrimaryButton(
@@ -178,7 +210,8 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
       a.enabled == b.enabled &&
       a.endpointUrl == b.endpointUrl &&
       a.healthAudience == b.healthAudience &&
-      a.healthCallers.join('\n') == b.healthCallers.join('\n');
+      a.healthCallers.join('\n') == b.healthCallers.join('\n') &&
+      a.kevCallers.join('\n') == b.kevCallers.join('\n');
 }
 
 /// The last pull, read-only, and "Pull now". A pull that fails keeps every record, so "Error" beside a

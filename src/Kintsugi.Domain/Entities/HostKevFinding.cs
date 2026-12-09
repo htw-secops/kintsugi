@@ -40,6 +40,9 @@ public class HostKevFinding : BaseEntity
     public string? AppKey { get; private set; }
     public string? SourceHostname { get; private set; }
     public KevFindingState State { get; private set; }
+    /// <summary>When the source says it first found this on the device. Unlike <see cref="FirstSeenUtc"/>, which is only when
+    /// this server's sync first saw it, this is the age a "open more than 14 days" rule needs. Null for rows synced before it was kept.</summary>
+    public DateTimeOffset? FoundUtc { get; private set; }
     public DateTimeOffset FirstSeenUtc { get; private set; }
     public DateTimeOffset LastSeenUtc { get; private set; }
     public DateTimeOffset? CompliantSinceUtc { get; private set; }
@@ -57,8 +60,10 @@ public class HostKevFinding : BaseEntity
     public void Refresh(
         Guid? hostId, KevFindingState state, string cve, string? kb, string? remediation,
         string? deviceId, string? sourceHostname, DateTimeOffset now,
-        string? product = null, string? installedVersion = null, string? fixedVersion = null, string? appKey = null)
+        string? product = null, string? installedVersion = null, string? fixedVersion = null, string? appKey = null,
+        DateTimeOffset? foundUtc = null)
     {
+        FoundUtc = foundUtc ?? FoundUtc;
         HostId = hostId;
         State = state;
         Cve = Cut(cve, MaxFieldLength)!;

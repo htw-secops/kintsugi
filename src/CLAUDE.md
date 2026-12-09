@@ -1974,6 +1974,18 @@ property, because they are the register's documented contract and nothing cross-
    its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
 3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
 
+**Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by Horizon: every
+`HostKevFinding` as `source`, `cve`, `serial` (null when no host matched), `hostname`, product and versions, `kb`,
+`found_at`, `first_seen_at`, `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
+`source_ok`. **`source_ok` false means the rows may be old or the source is off: a caller must not read an empty list as
+"nothing open".** It has **its own caller list** (`AssetRegisterSettings.KevCallers`, `IsKevCaller`), same audience as host
+health, because which hosts are exploitable is more sensitive than whether an agent is installed: being on one list never
+opens the other route (`RequireIntegrationCaller(CallerList.KevFindings)`, tested both ways). `UpdateAssetRegisterSettingsCommand.KevCallers`
+null keeps the stored list, so an older settings page cannot clear it. **Age must be read from `found_at`**, the source's own
+first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not `first_seen_at`, which is only when this server's
+sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
+until the next sync fills it.
+
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
 That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").
