@@ -105,7 +105,9 @@ class _FalconCardState extends State<FalconCard> {
         LabelledField(
           label: 'API client ID',
           hints: const [
-            HintText('Create an API client in CrowdStrike with read access to "Vulnerabilities" and "Hosts". Nothing is written to CrowdStrike.'),
+            HintText('Create an API client in CrowdStrike with read access to "Vulnerabilities" and "Hosts". '
+                'The same client also installs the CrowdStrike sensor and tags devices, so give it "Sensor Download: Read" '
+                'and "Hosts: Write" as well. Kintsugi writes only the device tag.'),
           ],
           child: KintsugiTextField(controller: _clientId, hintText: 'Client ID'),
         ),

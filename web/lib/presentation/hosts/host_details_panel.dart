@@ -803,6 +803,7 @@ class _KevSectionState extends State<_KevSection> {
             if (data.open.isEmpty)
               HintText(switch (data.falconState) {
                 'not_set_up' => 'Nothing is known yet: CrowdStrike is not set up. Add its API client in Settings > Vulnerabilities.',
+                'not_synced_yet' => 'Nothing is known yet: CrowdStrike has not been synced yet. The first sync runs within the hour, or use Sync now in Settings > Vulnerabilities.',
                 'failed' => 'Nothing is known yet: the last CrowdStrike sync failed'
                     '${data.falconLastSyncUtc == null ? '' : ' ${hostRelativeAgo(data.falconLastSyncUtc)}'}'
                     '${data.falconError == null ? '' : ' (${data.falconError})'}. Check Settings > Vulnerabilities.',
