@@ -650,10 +650,28 @@ say the rest; what is easy to break:
 - **Settings come from the patching policy** (`windowsDiskCleanup` on `GET /api/patching-policy`, `policy::DiskCleanupPolicy`,
   an `Option` so an older server's policy and an older agent's cache both read as off). The script takes them as
   `$deleteProfiles`, `$profileDays` and the rest, set by `disk_cleanup.rs` from validated numbers only, never text.
-- **Two ways in, and the switch gates only the first.** Automatic after the hourly check-in (below `freeSpaceGb`, or
-  `update_repair` left `repair-short-of-space` because the component-store repair waited for space), at most once a day.
+- **Two ways in, and the switch gates only the first.** Automatic after the hourly check-in (below `freeSpaceGb`, at 10% of
+  the drive's size free or less, under the 10 GB `update_download` needs, or `repair-short-of-space` left because the
+  component-store repair waited for space or `os_update::install` failed for it), at most once a day.
   Requested: the server's `disk-cleanup` action on a log-collection request (`hardware_check::DISK_CLEANUP`), from the
   device report's "Free up space now". It runs whatever the switch says and is not held by the day's limit, but stamps it.
+- **An automatic run empties the warned person's Downloads, an hour after they answer a popup warning**
+  (`disk_cleanup::step`). With Downloads in the policy, a run that is due first leaves the warning in `disk-cleanup.json`;
+  the tray's restart-prompt poll takes it (`take_notice`, chained after `hardware_check`'s in `restart_watch::answer`) and
+  stamps it shown. Pressing either of the card's buttons sends `notice-answered` (`Command::NoticeAnswered`, handled in
+  `restart_watch::answer` before the restart prompts), which stamps it answered (`note_answered`), and the first check-in
+  50 minutes or more after the *answer* runs with `$emptyDownloadsOf` set to that one profile folder. The hour runs from
+  the answer and not from the card going up, because a card on a PC left locked overnight was never read (review
+  of #255): a card that times out after its 50 minutes, or is closed with its close box, leaves the run to the days rule.
+  For the same reason no button has the focus, so a Return typed as the card takes the foreground cannot answer it. Only a PC with
+  exactly one person signed in, at the console, with a tray running, can be warned: with two, the warning could reach the
+  other one. Anyone else's Downloads, and every Downloads when nobody could be warned or the tray never took it, keep the
+  days rule. A warning over two hours old is given again. Both threads write the file, so every write goes through
+  `update_state` under its lock. The warning is a card like the restart prompts (`Notice.popup`, `restart_prompt::notice_card`),
+  on a thread of its own so it never waits behind an unanswered restart prompt and is never held while the person
+  presents; it stays up 50 minutes. A tray too old for the card ignores `popup` and shows the balloon (`Notice.text`),
+  which can never be answered, so it only ever leads to the days rule. The text names no storage product ("somewhere
+  safe, such as your cloud storage"): the card goes to every customer's fleet.
 - **Held, both ways**: on Windows Server, in maintenance, while a feature upgrade, a repair install, a Windows update or a
   `wusa` runs. A requested run held for a reason that passes reports `deferred`, so the action is asked again; a server
   reports `skipped`. Setup's folders are kept while a restart is pending or an upgrade or repair install is staged.

@@ -44,6 +44,8 @@ pub enum Command {
     Snooze(Snooze),
     /// "I'm busy": the once-per-cycle extension.
     Busy,
+    /// The person answered a notice's card, which starts the disk clean-up's hour (`disk_cleanup::note_answered`).
+    NoticeAnswered,
 }
 
 impl Command {
@@ -53,6 +55,7 @@ impl Command {
             Command::RestartNow => "restart-now".to_string(),
             Command::Snooze(choice) => format!("snooze-{}", choice.as_str()),
             Command::Busy => "busy".to_string(),
+            Command::NoticeAnswered => "notice-answered".to_string(),
         }
     }
 }
@@ -74,6 +77,7 @@ pub fn parse_request(body: &str) -> Option<(Command, bool)> {
         "poll" => Command::Poll,
         "restart-now" => Command::RestartNow,
         "busy" => Command::Busy,
+        "notice-answered" => Command::NoticeAnswered,
         other => Command::Snooze(Snooze::parse(other.strip_prefix("snooze-")?)?),
     };
     let presenting = match words.next() {
@@ -121,9 +125,10 @@ pub struct Reply {
     pub view: PromptView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// A one-off balloon on the tray icon that has nothing to do with restarting for updates, carried on this poll
-    /// because it is the tray's one regular conversation with the service: today only "a memory test will run at the
-    /// next restart" (`hardware_check::take_notice`). Answered whether or not the restart prompts are on.
+    /// A one-off notice that has nothing to do with restarting for updates, carried on this poll because it is the tray's
+    /// one regular conversation with the service: "a memory test will run at the next restart" as a balloon
+    /// (`hardware_check::take_notice`), and "your Downloads will be emptied in the next hour" as a card
+    /// (`disk_cleanup::take_notice`). Answered whether or not the restart prompts are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Notice>,
 }
@@ -133,6 +138,103 @@ pub struct Reply {
 pub struct Notice {
     pub title: String,
     pub text: String,
+    /// Set for a notice the person must not miss: shown as a popup card like the restart prompts instead of the balloon.
+    /// An older tray ignores it and shows the balloon, so the notice still arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup: Option<NoticePopup>,
+}
+
+/// What a notice's card says beyond its title ([`notice_card`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticePopup {
+    pub eyebrow: String,
+    pub body: String,
+    pub warning_title: String,
+    /// What the person should do, in the card's warning panel.
+    pub warning: String,
+    /// Adds an "Open Downloads" button, which opens the person's own Downloads folder ([`open_downloads`]). An older tray
+    /// ignores it and shows the card with OK alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_downloads: bool,
+}
+
+/// How long a notice's card stays up unanswered: as long as the disk clean-up waits for the answer before it gives up
+/// and runs with the days rule alone, so somebody away from their desk still finds it if they come back in time.
+const NOTICE_POPUP_TIMEOUT_SECS: u64 = crate::disk_cleanup::WARNING_LEAD_SECS;
+
+/// The button on a notice's card that opens Downloads, when [`NoticePopup::open_downloads`] puts it there.
+pub const OPEN_DOWNLOADS_BUTTON: usize = 0;
+
+/// A notice as a card: its title, the body, the warning panel, and OK, after "Open Downloads" when it has one. Laid out
+/// like the restart prompts, the action filled on the left. No button has the focus: answering is what tells the service
+/// the person read it, so a Return or Space typed as the card takes the foreground must not answer it for them.
+pub fn notice_card(title: &str, popup: &NoticePopup) -> Card {
+    let ok = Button { label: "OK".to_string(), style: ButtonStyle::Primary };
+    let buttons = if popup.open_downloads {
+        vec![Button { label: "Open Downloads".to_string(), style: ButtonStyle::Primary }, Button { style: ButtonStyle::Neutral, ..ok }]
+    } else {
+        vec![ok]
+    };
+    Card {
+        eyebrow: popup.eyebrow.clone(),
+        title: title.to_string(),
+        body: Some(popup.body.clone()),
+        rows: Vec::new(),
+        more: 0,
+        callout: Some(Callout { tone: Tone::Warning, title: Some(popup.warning_title.clone()), text: popup.warning.clone() }),
+        progress: None,
+        note: None,
+        footer_note: None,
+        buttons,
+        focused: NO_FOCUS,
+    }
+}
+
+/// `explorer.exe <profile>\Downloads`, from the Windows folder by full path: the folder the disk clean-up empties, which is
+/// the profile's own `Downloads` rather than wherever the person may have moved theirs to.
+fn open_downloads_command(system_root: &str, profile: &std::ffi::OsStr) -> (std::path::PathBuf, std::path::PathBuf) {
+    (std::path::Path::new(system_root).join("explorer.exe"), std::path::Path::new(profile).join("Downloads"))
+}
+
+/// Opens this person's Downloads folder in File Explorer. The tray runs as them, so `USERPROFILE` is their profile.
+fn open_downloads() {
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return logging::warn("could not open Downloads: USERPROFILE is not set");
+    };
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let (explorer, folder) = open_downloads_command(&system_root, &profile);
+    if let Err(err) = std::process::Command::new(explorer).arg(&folder).spawn() {
+        logging::warn(&format!("could not open {}: {err}", folder.display()));
+    }
+}
+
+/// Shows a notice: its card on a thread of its own, so it is never queued behind a restart prompt the person has not
+/// answered and is never held while they present, or else the balloon. A button pressed tells the service the person
+/// read it ([`Command::NoticeAnswered`]); a timeout or the close box tells it nothing. A card that cannot be drawn falls
+/// back to the balloon, which answers nothing either.
+fn show_notice(notice: Notice) {
+    let Some(popup) = notice.popup.clone() else {
+        tray_menu::notify(&notice.title, &notice.text);
+        return;
+    };
+    std::thread::spawn(move || {
+        popup::enable_dpi_awareness();
+        match popup::run_modal(notice_card(&notice.title, &popup), NOTICE_POPUP_TIMEOUT_SECS, &Branding::current()) {
+            Ok(Some(button)) => {
+                if let Err(err) = with_retries(CHOICE_ATTEMPTS, Duration::from_secs(2), || ask(Command::NoticeAnswered, presenting_now())) {
+                    logging::warn(&format!("could not tell the service the notice was answered: {err:#}"));
+                }
+                if button == OPEN_DOWNLOADS_BUTTON && popup.open_downloads {
+                    open_downloads();
+                }
+            }
+            Ok(None) => logging::info("the notice's card closed unanswered"),
+            Err(err) => {
+                logging::warn(&format!("could not show the notice as a card, showing it as a balloon: {err:#}"));
+                tray_menu::notify(&notice.title, &notice.text);
+            }
+        }
+    });
 }
 
 /// The screen an engine decision calls for. The quiet and forced restarts are not screens at all.
@@ -453,10 +555,10 @@ pub(crate) fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, 
 /// "presenting" is reported while a card is up.
 fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Result<()> {
     let presenting = presenting_now();
-    let reply = ask(Command::Poll, presenting)?;
-    if let Some(notice) = &reply.notice {
+    let mut reply = ask(Command::Poll, presenting)?;
+    if let Some(notice) = reply.notice.take() {
         logging::info(&format!("showing a notice from the service: {}", notice.title));
-        tray_menu::notify(&notice.title, &notice.text);
+        show_notice(notice);
     }
     if let Some(view) = next_to_show(held, reply.view, presenting, now_epoch()) {
         if CARD_UP.swap(true, Ordering::SeqCst) {
@@ -506,6 +608,30 @@ mod tests {
     use super::*;
     use crate::restart_policy::RestartPolicy;
 
+    fn popup(open_downloads: bool) -> NoticePopup {
+        NoticePopup { eyebrow: "E".to_string(), body: "B".to_string(), warning_title: "W".to_string(), warning: "w".to_string(), open_downloads }
+    }
+
+    #[test]
+    fn a_notice_card_has_ok_alone_unless_it_opens_downloads() {
+        let plain = notice_card("T", &popup(false));
+        assert_eq!(plain.buttons, [Button { label: "OK".to_string(), style: ButtonStyle::Primary }]);
+        assert_eq!(plain.focused, NO_FOCUS);
+        let card = notice_card("T", &popup(true));
+        assert_eq!(card.buttons.iter().map(|b| (b.label.as_str(), b.style)).collect::<Vec<_>>(), [("Open Downloads", ButtonStyle::Primary), ("OK", ButtonStyle::Neutral)]);
+        assert_eq!((card.buttons[OPEN_DOWNLOADS_BUTTON].label.as_str(), card.focused), ("Open Downloads", NO_FOCUS));
+        // A popup from before the button reads as one without it.
+        let older: NoticePopup = serde_json::from_str(r#"{"eyebrow":"E","body":"B","warning_title":"W","warning":"w"}"#).unwrap();
+        assert!(!older.open_downloads);
+    }
+
+    #[test]
+    fn open_downloads_opens_the_profiles_own_downloads_in_explorer_by_full_path() {
+        let (program, folder) = open_downloads_command(r"C:\Windows", std::ffi::OsStr::new(r"C:\Users\pat"));
+        assert_eq!(program, std::path::PathBuf::from(r"C:\Windows\explorer.exe"));
+        assert_eq!(folder, std::path::PathBuf::from(r"C:\Users\pat\Downloads"));
+    }
+
     #[test]
     fn a_request_body_round_trips_and_nothing_else_is_read() {
         for command in [Command::Poll, Command::RestartNow, Command::Busy, Command::Snooze(Snooze::OneHour), Command::Snooze(Snooze::FourHours), Command::Snooze(Snooze::Tonight)] {
@@ -523,7 +649,7 @@ mod tests {
         let reply = Reply {
             view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true, extension_hours: 12 },
             message: Some("ok".to_string()),
-            notice: Some(Notice { title: "t".to_string(), text: "x".to_string() }),
+            notice: Some(Notice { title: "t".to_string(), text: "x".to_string(), popup: None }),
         };
 
         let json = serde_json::to_string(&reply).unwrap();

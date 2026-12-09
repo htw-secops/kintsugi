@@ -277,7 +277,7 @@ fn start_as_user(profile: &Path, exe: &Path) -> Result<bool> {
 }
 
 /// The profile folder of the person a token belongs to.
-fn token_profile(token: windows_sys::Win32::Foundation::HANDLE) -> Option<PathBuf> {
+pub(crate) fn token_profile(token: windows_sys::Win32::Foundation::HANDLE) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
 
     let mut buffer = [0u16; 520];

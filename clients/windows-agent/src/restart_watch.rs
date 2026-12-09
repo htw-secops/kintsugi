@@ -632,6 +632,8 @@ pub fn answer_with(
             };
             Reply { view: PromptView::None, message: Some(format!("OK. We will remind you {when}.")), notice: None }
         }
+        // Handled by `answer` before it gets here.
+        Command::NoticeAnswered => nothing,
         Command::Busy => {
             let state = saved.state.as_mut().expect("a cycle is open (checked above)");
             let message = match policy.request_busy_extension(state, now) {
@@ -680,6 +682,11 @@ pub fn answer(body: &str) -> String {
     let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None }).unwrap_or_default();
     let Some((command, presenting)) = restart_prompt::parse_request(body) else { return nothing() };
+    // Not a restart choice: the person answered the Downloads warning's card, whatever the restart prompts are doing.
+    if command == Command::NoticeAnswered {
+        crate::disk_cleanup::note_answered();
+        return nothing();
+    }
     let mut reply = Reply { view: PromptView::None, message: None, notice: None };
     if prompts_enabled() {
         let now = now_epoch();
@@ -690,9 +697,10 @@ pub fn answer(body: &str) -> String {
         reply = answer_with(&restart_config::current_policy(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
         saved.save(&path);
     }
-    // Whatever the prompts are doing: a memory test the investigation scheduled is told about once, on a poll.
+    // Whatever the prompts are doing: a memory test the investigation scheduled, and Downloads about to be emptied by the
+    // disk clean-up, are each told about once, on a poll. One a poll; the other waits the 30 seconds to the next.
     if command == Command::Poll {
-        reply.notice = crate::hardware_check::take_notice();
+        reply.notice = crate::hardware_check::take_notice().or_else(crate::disk_cleanup::take_notice);
     }
     serde_json::to_string(&reply).unwrap_or_else(|_| nothing())
 }
