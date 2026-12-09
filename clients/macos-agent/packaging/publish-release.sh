@@ -38,7 +38,9 @@
 # what it produces is a package for one server, and the person reading the warning can decide.
 # CI, where nobody is reading, fails instead. --ad-hoc says you meant it.
 #
-# The version published is always this crate's own Cargo.toml version — bump that first. Run from
+# The version published is this crate's own Cargo.toml version, which CI stamps before calling this.
+# By hand, stamp it the same way first (`.github/scripts/agent-version.sh macos --write`, and do not
+# commit the result), or the archive is named <major>.<minor>.0. Run from
 # a plain (non-root) shell; unlike install.sh this never needs sudo, since it's talking to the
 # server over the network, not touching this machine's launchd/filesystem.
 #

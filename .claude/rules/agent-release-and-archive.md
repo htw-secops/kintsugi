@@ -12,10 +12,15 @@ paths:
 The published archive's entry names, the release tags, the signing identity and the pinned hashes
 are agreed between the packaging scripts, CI and code that never opens either.
 
-**The lock file is half a version bump.** Every cargo invocation in CI passes `--locked`, so a bump
-that touches only `Cargo.toml` dies before compiling anything — and because it stops at the test
-step, the release job never fires and the tag is silently never cut. Verify with the same invocation
-CI uses: `cd clients/<platform>-agent && cargo test --locked`.
+**An agent's version is stamped by CI, never bumped in a pull request.**
+`.github/scripts/agent-version.sh` appends a commit count to `Cargo.toml`'s `<major>.<minor>` and,
+with `--write`, stamps it into `Cargo.toml` and the crate's entry in `Cargo.lock` (both, because
+every cargo invocation in CI passes `--locked`). The tests, the PR test build and each release build
+run on the stamped tree, and each `publish-release` script names the archive from that `Cargo.toml`.
+The script's release paths must cover everything compiled into the binary — `include_bytes!` reaches
+`../assets`, `../packaging` and the Linux agent's `../keys` — or a change there alters the build
+without raising the number, and `plan-release` skips it as already released. `plan-release` also
+refuses a version below the highest tag, since the server never offers a host a lower one.
 
 - The installer tarball's top-level entry names are load-bearing: `self_update.rs` extracts
   `kintsugi-agent` / `kintsugi-agent.exe` by name out of the same archive a human downloads for a

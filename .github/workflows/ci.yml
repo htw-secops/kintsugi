@@ -152,7 +152,10 @@ jobs:
             runner: ubuntu-latest
             apt: libpipewire-0.3-dev
     steps:
+      # Full history, because the stamp below counts commits.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
 
       # The Windows agent builds natively here, so none of the mingw/Wine cross-compilation setup
       # CLAUDE.md describes is needed — that's a workaround for developing it from a Mac.
@@ -172,6 +175,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ${{ matrix.apt }}
 
+      # The version this tree would release under, written in before anything compiles, as each
+      # release job does. Here so that every pull request proves the stamped tree still passes
+      # `--locked`, rather than the first release after a break finding out, and so the test build
+      # below carries the number too. The Wayland backend has no version of its own to stamp.
+      - name: Stamp the release version
+        if: matrix.agent != 'linux-agent-wayland'
+        shell: bash
+        env:
+          AGENT: ${{ matrix.agent }}
+        run: .github/scripts/agent-version.sh "${AGENT%-agent}" --write
+
       - name: Test
         working-directory: clients/${{ matrix.agent }}
         run: cargo test --locked
@@ -180,8 +194,10 @@ jobs:
       # tried on a real PC before it merges — the tests above cannot tell whether a dialog looks
       # right. Not a release: it is never published to a server, and only main cuts those. Copy it
       # over C:\Program Files\Kintsugi\kintsugi-agent.exe by hand, with the service and the tray
-      # stopped. A PR build carries the version it will release under, so self-update will not
-      # replace it when that version ships: reinstall from the Clients screen once it has.
+      # stopped. A PR build carries the version it would release under if it merged now. If other
+      # Windows agent changes merge first, the release gets a higher number and self-update replaces
+      # the test build by itself; if not, the numbers match and self-update leaves it, so reinstall
+      # from the Clients screen once that version ships.
       - name: Build for testing
         if: matrix.agent == 'windows-agent' && github.event_name == 'pull_request'
         working-directory: clients/windows-agent
@@ -199,7 +215,14 @@ jobs:
   # Which agents actually need a release. The server rejects re-publishing different bytes under a
   # (platform, version) pair that's already out, and `gh release create` fails outright on an
   # existing tag — so without this check every push to main after a release would fail the job
-  # rather than no-op. Bumping an agent's Cargo.toml version is what makes it release again.
+  # rather than no-op. The version is .github/scripts/agent-version.sh's, never a hand bump: a merge
+  # that changes what goes into an agent's build raises its patch number, and that is what makes it
+  # release again. A merge that touches only docs leaves the number where it was, so it skips.
+  #
+  # Two runs on main cannot race to one tag with different bytes. The concurrency group above
+  # cancels the older run, and even without it the number is a function of the commit: two runs
+  # computing the same version are building the same release paths, and the second finds the first's
+  # release and skips.
   # web-tests is deliberately absent from `needs` below. The agent releases are gated on the whole
   # agent matrix because the three agents are kept in step with each other, but the admin UI is not
   # an agent and CI does not publish it anywhere — the nginx image compiles it from source at
@@ -224,7 +247,10 @@ jobs:
       linux-version: ${{ steps.plan.outputs.linux-version }}
       linux-needed: ${{ steps.plan.outputs.linux-needed }}
     steps:
+      # Full history and tags: the version counts commits, and the check below reads the tags.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
 
       - id: plan
         env:
@@ -232,8 +258,7 @@ jobs:
         run: |
           set -euo pipefail
           for platform in macos windows linux; do
-              version="$(grep -m1 '^version' "clients/${platform}-agent/Cargo.toml" | sed -E 's/version *= *"([^"]+)"/\1/')"
-              [[ -n "$version" ]] || { echo "Could not read the ${platform} agent version" >&2; exit 1; }
+              version="$(.github/scripts/agent-version.sh "$platform")"
 
               if gh release view "${platform}-agent-v${version}" >/dev/null 2>&1; then
                   needed=false
@@ -241,6 +266,15 @@ jobs:
               else
                   needed=true
                   echo "${platform}-agent v${version} is not released yet."
+                  # Never below a version already out: the server offers hosts only a higher one,
+                  # so it would publish and reach nobody. Only Cargo.toml's minor moving backwards
+                  # does that, e.g. a hand bump in an old PR winning a conflict it should have lost.
+                  highest="$(git tag -l "${platform}-agent-v*" --sort=-v:refname | head -n 1)"
+                  highest="${highest#"${platform}-agent-v"}"
+                  if [[ -n $highest && "$(printf '%s\n%s\n' "$highest" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+                      echo "::error::${platform}-agent v${version} is lower than v${highest}, already released. Raise <major>.<minor> in clients/${platform}-agent/Cargo.toml."
+                      exit 1
+                  fi
               fi
 
               {
@@ -262,6 +296,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+
+      # The version plan-release chose, written into Cargo.toml and Cargo.lock before anything is
+      # built, since the binary reports CARGO_PKG_VERSION and the publish script names the archive
+      # from Cargo.toml. Checked against the plan so the tag and the binary cannot disagree.
+      - name: Stamp the release version
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan-release.outputs.macos-version }}
+        run: |
+          stamped="$(.github/scripts/agent-version.sh macos --write)"
+          [[ $stamped == "$VERSION" ]] || { echo "::error::stamped $stamped, but plan-release chose $VERSION"; exit 1; }
 
       # A universal binary, so one published package runs natively on both Apple Silicon and Intel
       # Macs. The Clients page holds exactly one "macos" package, so a single-architecture build
@@ -394,6 +439,17 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The version plan-release chose, written into Cargo.toml and Cargo.lock before anything is
+      # built, since the binary reports CARGO_PKG_VERSION and the publish script names the archive
+      # from Cargo.toml. Checked against the plan so the tag and the binary cannot disagree.
+      - name: Stamp the release version
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan-release.outputs.windows-version }}
+        run: |
+          stamped="$(.github/scripts/agent-version.sh windows --write)"
+          [[ $stamped == "$VERSION" ]] || { echo "::error::stamped $stamped, but plan-release chose $VERSION"; exit 1; }
+
       - name: Build
         working-directory: clients/windows-agent
         run: cargo build --release --locked
@@ -431,6 +487,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+
+      # The version plan-release chose, written into Cargo.toml and Cargo.lock before anything is
+      # built, since the binary reports CARGO_PKG_VERSION and the publish script names the archive
+      # from Cargo.toml. Checked against the plan so the tag and the binary cannot disagree.
+      - name: Stamp the release version
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan-release.outputs.linux-version }}
+        run: |
+          stamped="$(.github/scripts/agent-version.sh linux --write)"
+          [[ $stamped == "$VERSION" ]] || { echo "::error::stamped $stamped, but plan-release chose $VERSION"; exit 1; }
 
       # Statically linked against musl, not the runner's glibc. A glibc binary only starts on a
       # glibc at least as new as the one it was linked against, and this runner's is far newer than

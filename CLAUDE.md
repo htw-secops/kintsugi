@@ -183,11 +183,18 @@ too that the API no longer serves any UI: `dotnet run` would answer `/api`, `/sw
 `nginx/Dockerfile` compiles. `cd web && flutter run -d chrome` is the way to work on the UI alone,
 and it needs a running `docker compose` for its API calls to go anywhere.
 
-Releasing an agent: bump `version` in that agent's `Cargo.toml` **and regenerate its `Cargo.lock`**,
-then merge to `main`. CI (`.github/workflows/ci.yml`) runs every test suite, then builds and tags a
-GitHub Release per agent whose version isn't already released — `macos-agent-v0.5.0` and so on, one
-`.tar.gz` asset each. It releases only from `main`: a manual run on another branch tests a bumped
-version but never tags it. It never POSTs to a server; the server pulls, via the Clients screen's
+Releasing an agent: merge a change to it into `main`, and nothing else. CI
+(`.github/workflows/ci.yml`) runs every test suite, then builds and tags a GitHub Release per agent
+whose version isn't already released — `macos-agent-v0.41.150` and so on, one `.tar.gz` asset each.
+**The version is CI's, never a hand bump.** `.github/scripts/agent-version.sh <platform>` takes
+`<major>.<minor>` from the agent's `Cargo.toml` and appends the number of commits in `HEAD`'s history
+that changed what goes into its build, and every build stamps that into `Cargo.toml` and `Cargo.lock`
+before compiling. So no pull request edits an agent's version line: when they did, any two open PRs
+on one agent conflicted on it (four Windows ones on 2026-12-09), and resolving that dismissed the
+approval. A merge that touches only an agent's docs releases nothing. Edit `<major>.<minor>` only to
+move it on purpose; the patch number written there is ignored. And because the number exists only
+after the merge, a PR or a What's new entry says "the next Windows agent", never a version. It
+releases only from `main`: a manual run on another branch tests but never tags. It never POSTs to a server; the server pulls, via the Clients screen's
 "Refresh clients" (see web/CLAUDE.md). The release body is written by
 `.github/scripts/agent-release-notes.sh`: one line per commit since that platform's previous
 release tag that touched the agent's own tree
@@ -218,9 +225,9 @@ honest but made it the one line every PR edited, so any two open PRs conflicted 
 that day, on that line alone — and since `main` dismisses stale approvals, resolving the conflict
 after a review cost the PR a fresh one. Before that it was bumped "on a release", which meant
 nothing bumped it: thirteen server commits shipped under 1.2.1 and a change already live on
-production was hunted through Docker images because the number had not moved. Each agent's own
-`Cargo.toml` version is a different thing and is still bumped by hand, because that bump is what
-tells CI to release it (see Commands).
+production was hunted through Docker images because the number had not moved. Each agent's version
+went the same way on 2026-12-09, for the same reason: CI stamps it from the commit (see Commands,
+"Releasing an agent").
 
 **Every PR that changes `src/` or `web/lib/` adds a What's new entry** (IP-1022, as the ATS does): a
 new file `web/assets/whats_new/YYYY-MM-DD-<slug>.json` saying, in an administrator's words, what

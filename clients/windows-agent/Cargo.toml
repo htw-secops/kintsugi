@@ -1,6 +1,9 @@
+# Only <major>.<minor> is read from the version below: CI appends the patch number when it builds
+# (.github/scripts/agent-version.sh), so a pull request never edits that line. Change it only to
+# move the minor or major version on purpose.
 [package]
 name = "kintsugi-agent"
-version = "0.83.0"
+version = "0.84.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Background agent that registers this PC with the patching system's host inventory."

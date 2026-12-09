@@ -7,10 +7,8 @@ Read the macOS one first — it's the original — then the others for what each
 differ.
 
 Two rules from the root `CLAUDE.md` bite hardest here. A new agent-facing route is un-gated until
-`nginx/default.conf` is edited too, and nothing in the C# will tell you. And a version bump is half
-a `Cargo.toml` edit and half a regenerated `Cargo.lock`: CI passes `--locked` everywhere, so a bump
-missing the lock file dies before compiling, the release job never fires, and the tag is silently
-never cut. Verify with `cargo test --locked`, which is the invocation CI uses.
+`nginx/default.conf` is edited too, and nothing in the C# will tell you. And an agent's version is
+CI's: a pull request never edits the version line (see "Versions are stamped by CI" below).
 
 ## Building and testing
 
@@ -41,22 +39,29 @@ cd clients/linux-agent && cargo test
 cd clients/linux-agent-wayland && cargo test
 ```
 
-**The lock file is half the bump, and forgetting it fails after the merge rather than before it.**
-A crate's own version is recorded in its `Cargo.lock` as well as its `Cargo.toml`, and every cargo
-invocation in CI passes `--locked` (`ci.yml:122`, `190-191`, `228`, `275`) — which exists precisely
-to refuse a lock file that doesn't match. So a bump that touches only `Cargo.toml` dies at
-`error: cannot update the lock file ... because --locked was passed`, *before compiling anything*.
-The failure reads as "the agent tests failed" when the tests never ran, and because it stops at the
-test step the release job never fires, so the tag is silently never cut. A bare `cargo test` will
-not reproduce it — the flag is the whole difference — so verify a bump with the same invocation CI
-uses:
+**Versions are stamped by CI, so a pull request never edits one.** `.github/scripts/agent-version.sh
+<platform>` prints `<major>.<minor>` from the crate's `Cargo.toml` plus the number of non-merge
+commits in `HEAD`'s history that touched the crate's release paths (`src`, `Cargo.toml`,
+`Cargo.lock`, `packaging`, `assets`, `keys`; for Linux, the Wayland backend's crate too). With
+`--write` it stamps that into `Cargo.toml` *and* the crate's own entry in `Cargo.lock`: a crate's
+version is recorded in both, and every cargo invocation in CI passes `--locked`, which refuses a lock
+file that doesn't match — the trap a hand bump that forgot the lock used to fall into, dying before
+it compiled anything. CI stamps before `cargo test` on every run, so a pull request proves the
+stamped tree still builds, and again in each release job. To see the number a tree would release
+under, or to build it by hand:
 
 ```bash
-cd clients/<platform>-agent && cargo test --locked
+.github/scripts/agent-version.sh windows           # prints e.g. 0.84.233
+.github/scripts/agent-version.sh windows --write   # stamps both files; don't commit that
 ```
 
-Running any ordinary `cargo build`/`test`/`check` after editing the version updates the lock file in
-passing; the trap is doing that in a scratch copy of the tree and committing only from the original.
+The count, not a hand bump, is what lets two PRs on one agent merge without touching the same line,
+and it rises only when the build can have changed, so a docs-only merge releases nothing. A file
+compiled into the binary from outside those paths would change the build without changing the
+number, and `plan-release` would skip it as already released: add its directory to the script.
+Change `<major>.<minor>` only on purpose, in `Cargo.toml` and `Cargo.lock` together. Moving it
+backwards would release a version below one already out, which the server never offers a host, so
+`plan-release` fails instead.
 
 Each publish script still works by hand and is still the only place the archive's layout is
 defined; CI calls the same script with `--binary`/`--output-dir` (`-Binary`/`-OutputDir` on
