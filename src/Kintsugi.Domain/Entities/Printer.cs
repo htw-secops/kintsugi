@@ -36,6 +36,11 @@ public class Printer : BaseEntity
     public const int MaxReplaces = 20;
     public const int MaxNetworks = 20;
 
+    /// <summary>A captured print ticket is about 6 KB, most of it the base64 DEVMODE. The agent refuses anything longer.</summary>
+    public const int MaxPrintDefaultsLength = 64 * 1024;
+
+    private const string PrintSchemaFramework = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
+
     /// <summary>The paper sizes a queue may default to: Windows' own <c>-PaperSize</c> names, as the agent passes them on.</summary>
     public static readonly IReadOnlyList<string> PaperSizes = ["A4", "A3", "A5", "Letter", "Legal"];
 
@@ -89,6 +94,21 @@ public class Printer : BaseEntity
 
     /// <summary>The server's signature over <see cref="CanonicalText"/>, set on every save.</summary>
     public string? Signature { get; private set; }
+
+    /// <summary>
+    /// The queue's defaults as a print ticket captured from a queue set up by hand on the same driver
+    /// (<c>(Get-PrintConfiguration -PrinterName X).PrintTicketXML</c>), or null to set only <see cref="Color"/>,
+    /// <see cref="Duplex"/> and <see cref="Paper"/>. The ticket carries the driver's whole DEVMODE in
+    /// <c>ns0000:PageDevmodeSnapshot</c>, which is the only way to reach a setting a driver keeps to itself: Fujifilm's
+    /// Output Colour and Job Type (Secure Print) live there, and its drivers ignore the Windows colour flag that
+    /// <c>Set-PrintConfiguration -Color</c> writes. The agent applies it with <c>Set-PrintConfiguration -PrintTicketXml</c>.
+    /// </summary>
+    public string? PrintDefaults { get; private set; }
+
+    /// <summary>The server's signature over <see cref="PrintDefaultsCanonicalText"/>, or null with no
+    /// <see cref="PrintDefaults"/>. Separate from <see cref="Signature"/> so that text stays the one every agent already
+    /// checks: an agent that predates print defaults ignores both fields and keeps the printer.</summary>
+    public string? PrintDefaultsSignature { get; private set; }
 
     public string? CreatedBy { get; private set; }
 
@@ -152,6 +172,69 @@ public class Printer : BaseEntity
     public void SetSignature(string? signature)
     {
         Signature = signature;
+    }
+
+    /// <summary>Sets or clears <see cref="PrintDefaults"/>. The caller re-signs.</summary>
+    public void SetPrintDefaults(string? printTicket)
+    {
+        PrintDefaults = NormalisePrintDefaults(printTicket);
+    }
+
+    public void SetPrintDefaultsSignature(string? signature)
+    {
+        PrintDefaultsSignature = signature;
+    }
+
+    /// <summary>The text <see cref="PrintDefaultsSignature"/> covers; null with no <see cref="PrintDefaults"/>.</summary>
+    public string? PrintDefaultsCanonicalText() =>
+        PrintDefaults is null ? null : PrintDefaultsCanonicalTextFor(Name, DriverName, PrintDefaults);
+
+    /// <summary>
+    /// The exact text a printer's print-defaults signature covers, which the Windows agent rebuilds byte for byte
+    /// (<c>printers::defaults_canonical_text</c>). The ticket goes in as the SHA-256 of its UTF-8 bytes; the name and driver
+    /// bind it to this printer, so a database edit cannot move one printer's ticket onto another.
+    /// </summary>
+    public static string PrintDefaultsCanonicalTextFor(string name, string driverName, string printTicket) =>
+        "kintsugi-printer-defaults-v1\n" + name + "\n" + driverName + "\n"
+        + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(printTicket))).ToLowerInvariant();
+
+    /// <summary>
+    /// A print ticket as it is stored: trimmed, without a byte-order mark (PowerShell's clipboard keeps one, and
+    /// <c>Set-PrintConfiguration</c> refuses it), and only a Print Schema <c>PrintTicket</c> element. Blank is none.
+    /// </summary>
+    public static string? NormalisePrintDefaults(string? printTicket)
+    {
+        var text = printTicket?.Trim().TrimStart('﻿').Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            return null;
+        }
+
+        if (text.Length > MaxPrintDefaultsLength)
+        {
+            throw new DomainException($"The print defaults are at most {MaxPrintDefaultsLength / 1024} KB; a captured print ticket is about 6 KB.");
+        }
+
+        try
+        {
+            using var reader = System.Xml.XmlReader.Create(
+                new StringReader(text), new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null });
+            reader.MoveToContent();
+            if (reader.LocalName != "PrintTicket" || reader.NamespaceURI != PrintSchemaFramework)
+            {
+                throw new DomainException("The print defaults must be a print ticket: paste what (Get-PrintConfiguration -PrinterName <queue>).PrintTicketXML prints.");
+            }
+
+            while (reader.Read())
+            {
+            }
+        }
+        catch (System.Xml.XmlException ex)
+        {
+            throw new DomainException($"The print defaults are not well-formed XML: {ex.Message}");
+        }
+
+        return text;
     }
 
     /// <summary>The text <see cref="Signature"/> covers, given the SHA-256 of this printer's driver package.</summary>

@@ -24,11 +24,12 @@ enum PrinterDuplex {
 }
 
 /// Whether the queue holds jobs at the device until the person releases them, and which maker's
-/// driver switch says so.
+/// driver says so. Canon is a driver switch. Fujifilm is the Job Type in the print defaults, plus
+/// each person's User ID, which the agent fills with their name.
 enum PrinterSecurePrint {
   none('None', 'Off'),
   canon('Canon', 'Canon (SecurePrintEnable)'),
-  fujifilm('Fujifilm', 'Fujifilm or Xerox (AccountMode)');
+  fujifilm('Fujifilm', 'Fujifilm (fills each person\'s User ID)');
 
   const PrinterSecurePrint(this.wireName, this.label);
 
@@ -112,6 +113,7 @@ class Printer extends Equatable {
     this.createdAtUtc,
     this.updatedAtUtc,
     this.updatedBy,
+    this.printDefaults,
   });
 
   final String id;
@@ -140,6 +142,10 @@ class Printer extends Equatable {
   final DateTime? createdAtUtc;
   final DateTime? updatedAtUtc;
   final String? updatedBy;
+
+  /// A print ticket captured from a queue set up by hand, applied in place of [duplex], [paper] and
+  /// [color]; null for none.
+  final String? printDefaults;
 
   /// The PCs it is served to that have not reported it either way yet.
   int get pending {
@@ -170,6 +176,7 @@ class Printer extends Equatable {
         createdAtUtc,
         updatedAtUtc,
         updatedBy,
+        printDefaults,
       ];
 }
 
@@ -216,6 +223,7 @@ class PrinterDraft extends Equatable {
     this.networks = const [],
     this.networksActive = false,
     this.hostNames = const [],
+    this.printDefaults,
   });
 
   final String name;
@@ -231,6 +239,7 @@ class PrinterDraft extends Equatable {
   final List<String> networks;
   final bool networksActive;
   final List<String> hostNames;
+  final String? printDefaults;
 
   Map<String, dynamic> toJson() => {
         'name': name,
@@ -246,6 +255,7 @@ class PrinterDraft extends Equatable {
         'networks': networks,
         'networksActive': networksActive,
         'hostNames': hostNames,
+        'printDefaults': printDefaults,
       };
 
   @override
@@ -263,6 +273,7 @@ class PrinterDraft extends Equatable {
         networks,
         networksActive,
         hostNames,
+        printDefaults,
       ];
 }
 

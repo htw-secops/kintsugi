@@ -24,6 +24,17 @@
 //! SYSTEM and Administrators write); the tray calls `SetDefaultPrinterW` once per sign-in when that names a printer
 //! that exists ([`set_default_for_this_sign_in`]), and does nothing when it names none, so a PC at home keeps its own.
 //!
+//! **Print defaults** (a printer's captured print ticket, `Printer.PrintDefaults`) are signed apart from the printer, over
+//! [`defaults_canonical_text`], so an agent from before them still verifies the printer. A ticket that fails its own check
+//! refuses the whole printer. `printers.ps1` applies it with `Set-PrintConfiguration -PrintTicketXml`, in place of colour,
+//! duplex and paper, while the queue is on the configured driver: the ticket holds that driver's whole DEVMODE, which is
+//! the only way to reach a setting such as Fujifilm's Output Colour and Job Type.
+//!
+//! **The Fujifilm Secure Print User ID is the tray's too**, because it is per person: the driver keeps it in HKCU, under
+//! the key its queue's `UserEntrySubPath` names, and refuses to send a Secure Print job without one. The service lists
+//! the Fujifilm secure print queues in `default-printer.json`; the tray fills each one's empty User ID with the part of the
+//! person's Google email before the `@` ([`fill_fujifilm_user_ids`]), and never changes one the person set.
+//!
 //! **When.** The timer check-in only, after the baselines and before the software-title pass, so in the same check-in
 //! the printers are adopted before a Printer Installer Client removal row runs. Never on Windows Server. Reported every
 //! run, even with nothing served, so the server knows the PC checked.
@@ -76,6 +87,9 @@ const PAPER_SIZES: [&str; 5] = ["A4", "A3", "A5", "Letter", "Legal"];
 /// `PrinterSecurePrint`'s member names.
 const SECURE_PRINT: [&str; 3] = ["None", "Canon", "Fujifilm"];
 
+/// `Printer.MaxPrintDefaultsLength`. A captured print ticket is about 6 KB.
+const MAX_PRINT_DEFAULTS_CHARS: usize = 64 * 1024;
+
 /// `GET /api/printers`: `AgentPrintersDto`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +118,12 @@ struct ServedPrinter {
     #[serde(default, deserialize_with = "null_as_empty")]
     replaces: Vec<String>,
     signature: String,
+    /// The captured print ticket and the server's signature over [`defaults_canonical_text`], both absent from a server
+    /// that predates them.
+    #[serde(default)]
+    print_defaults: Option<String>,
+    #[serde(default)]
+    print_defaults_signature: Option<String>,
 }
 
 fn null_as_empty<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<String>, D::Error> {
@@ -170,12 +190,16 @@ impl State {
     }
 }
 
-/// `default-printer.json`: the queue to make the default, or none. Read by the tray.
+/// `default-printer.json`: the queue to make the default, or none, and the Fujifilm secure print queues. Read by the tray.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DefaultPrinter {
     #[serde(default)]
     pub printer: Option<String>,
+    /// Verified printers whose secure print is `Fujifilm`, by queue name: the tray fills each one's Secure Print User ID
+    /// ([`fill_fujifilm_user_ids`]).
+    #[serde(default)]
+    pub fujifilm_secure_print: Vec<String>,
 }
 
 /// The text a printer's signature covers, byte for byte `Printer.CanonicalTextFor` on the server; `PrinterTests`
@@ -200,6 +224,15 @@ fn canonical_text(
         if color { "color" } else { "grayscale" },
         sorted.join(",")
     )
+}
+
+/// The text a printer's print defaults' signature covers, byte for byte `Printer.PrintDefaultsCanonicalTextFor`;
+/// `PrinterTests.TheSignedDefaultsTextIsFixed` and [`tests::the_defaults_text_is_the_servers`] pin the same vector. The
+/// name and driver tie the ticket to its printer, so one printer's ticket cannot be served as another's.
+fn defaults_canonical_text(name: &str, driver_name: &str, print_ticket: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(print_ticket.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("kintsugi-printer-defaults-v1\n{name}\n{driver_name}\n{hash}")
 }
 
 /// `Printer.NamePattern`: `^[A-Za-z0-9][A-Za-z0-9 ._()+&-]{0,63}$`.
@@ -255,15 +288,26 @@ fn check_fields(p: &ServedPrinter) -> std::result::Result<(), String> {
     if p.replaces.len() > MAX_REPLACES || p.replaces.iter().any(|r| !is_name(r) || r.eq_ignore_ascii_case(&p.name)) {
         return Err("refused: a queue it replaces is not a name Kintsugi accepts".into());
     }
+    if let Some(ticket) = &p.print_defaults {
+        // PowerShell parses it as XML and the spooler checks it against the driver; this is only the shape.
+        if ticket.chars().count() > MAX_PRINT_DEFAULTS_CHARS || !ticket.starts_with('<') || p.print_defaults_signature.is_none() {
+            return Err("refused: the print defaults are not a signed print ticket".into());
+        }
+    }
     Ok(())
 }
 
-/// The patterns, then the signature against the pinned key.
+/// The patterns, then the signatures against the pinned key: the printer's, and its print defaults' when it has some.
 fn verify(identity: &AgentIdentity, p: &ServedPrinter) -> std::result::Result<(), String> {
     check_fields(p)?;
     let text = canonical_text(&p.name, &p.address, &p.driver_name, &p.driver_sha256, p.color, &p.duplex, &p.paper, &p.secure_print, &p.replaces);
     crate::identity::verify_artifact_signature(identity, &text, &p.signature)
-        .map_err(|err| format!("refused: the printer's signature does not match what Kintsugi signed ({err:#})"))
+        .map_err(|err| format!("refused: the printer's signature does not match what Kintsugi signed ({err:#})"))?;
+    if let (Some(ticket), Some(signature)) = (&p.print_defaults, &p.print_defaults_signature) {
+        crate::identity::verify_artifact_signature(identity, &defaults_canonical_text(&p.name, &p.driver_name, ticket), signature)
+            .map_err(|err| format!("refused: the print defaults' signature does not match what Kintsugi signed ({err:#})"))?;
+    }
+    Ok(())
 }
 
 /// One printer as `printers.ps1` reads it from its input file.
@@ -284,6 +328,9 @@ struct ScriptPrinter {
     paper: String,
     secure_print: String,
     replaces: Vec<String>,
+    /// The verified print ticket, applied in place of colour, duplex and paper.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    print_ticket: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -372,7 +419,7 @@ fn try_run(client: &reqwest::blocking::Client, config: &Config, identity: &Agent
 
     // The default is written whatever happens below: it names a verified printer or none, and the tray checks the
     // printer exists before it acts.
-    write_default(plan.default_printer.as_deref());
+    write_default(&DefaultPrinter { printer: plan.default_printer.clone(), fujifilm_secure_print: plan.fujifilm_secure_print.clone() });
 
     if !plan.printers.is_empty() || !plan.remove.is_empty() {
         let installed_drivers = if plan.printers.is_empty() { Vec::new() } else { installed_drivers() };
@@ -390,6 +437,7 @@ fn try_run(client: &reqwest::blocking::Client, config: &Config, identity: &Agent
                 paper: p.paper.clone(),
                 secure_print: p.secure_print.clone(),
                 replaces: p.replaces.clone(),
+                print_ticket: p.print_defaults.clone(),
             };
             if !installed_drivers.iter().any(|d| d.eq_ignore_ascii_case(&p.driver_name)) {
                 match ensure_package(config, identity, &p.driver_sha256, p.driver_size_bytes) {
@@ -444,6 +492,8 @@ struct Plan {
     /// Managed queues no longer served.
     remove: Vec<String>,
     default_printer: Option<String>,
+    /// Verified printers whose secure print is `Fujifilm`.
+    fujifilm_secure_print: Vec<String>,
 }
 
 fn plan(served: &ServedPrinters, state: &State, verify: impl Fn(&ServedPrinter) -> std::result::Result<(), String>) -> Plan {
@@ -471,6 +521,7 @@ fn plan(served: &ServedPrinters, state: &State, verify: impl Fn(&ServedPrinter) 
         .as_ref()
         .filter(|name| plan.printers.iter().any(|p| p.name == **name))
         .cloned();
+    plan.fujifilm_secure_print = plan.printers.iter().filter(|p| p.secure_print == "Fujifilm").map(|p| p.name.clone()).collect();
     plan
 }
 
@@ -592,10 +643,9 @@ fn execute(input: &ScriptInput) -> Result<ScriptResult> {
     Ok(result)
 }
 
-fn write_default(printer: Option<&str>) {
+fn write_default(file: &DefaultPrinter) {
     let path = config::default_printer_path();
-    let file = DefaultPrinter { printer: printer.map(str::to_string) };
-    if let Err(err) = serde_json::to_string(&file).map_err(anyhow::Error::from).and_then(|text| fs::write(&path, text).map_err(Into::into)) {
+    if let Err(err) = serde_json::to_string(file).map_err(anyhow::Error::from).and_then(|text| fs::write(&path, text).map_err(Into::into)) {
         logging::warn(&format!("printers: could not write {}: {err:#}", path.display()));
     }
 }
@@ -655,8 +705,7 @@ pub fn set_default_for_this_sign_in() {
         if done {
             return;
         }
-        let file = fs::read_to_string(config::default_printer_path()).ok().and_then(|text| serde_json::from_str::<DefaultPrinter>(&text).ok());
-        if let Some(name) = default_to_set(file.as_ref(), false) {
+        if let Some(name) = default_to_set(read_default_file().as_ref(), false) {
             if printer_exists(&name) {
                 if set_default(&name) {
                     logging::info(&format!("printers: made {name} the default printer for this sign-in"));
@@ -672,6 +721,100 @@ pub fn set_default_for_this_sign_in() {
         }
         std::thread::sleep(Duration::from_secs(60));
     }
+}
+
+/// `default-printer.json` as the service last wrote it, or `None` before it has.
+fn read_default_file() -> Option<DefaultPrinter> {
+    fs::read_to_string(config::default_printer_path()).ok().and_then(|text| serde_json::from_str(&text).ok())
+}
+
+// ---- The tray's half: the Fujifilm Secure Print User ID, once per queue. ----
+
+/// Where the spooler keeps each queue's settings. A Fujifilm queue's `PrinterDriverData\UserEntrySubPath` names the
+/// person's own key for it under HKCU, `Software\FUJIFILM\Print Driver Data\<driver>:<GUID>`, different on every install.
+const PRINTERS_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Print\Printers";
+
+/// The (default) value the Fujifilm driver writes on a person's key once it has set it up. Without it the driver takes the
+/// key for a new one and ignores a User ID already in it (found on the HP test laptop, December 2026).
+const FUJIFILM_KEY_MARKER: [u8; 4] = [0x40, 0, 0, 0];
+
+/// A `UserEntrySubPath` this agent will write under: the driver's own folder, so the value cannot steer the tray's writes
+/// anywhere else in the person's hive.
+fn is_fujifilm_user_key(sub_path: &str) -> bool {
+    const PREFIX: &str = r"Software\FUJIFILM\";
+    sub_path.len() > PREFIX.len()
+        && sub_path.len() <= 255
+        && sub_path.is_char_boundary(PREFIX.len())
+        && sub_path[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
+        && !sub_path.chars().any(char::is_control)
+}
+
+/// The User ID for a person: their Google email before the `@`, the name HTW has always told people to type there. Only
+/// letters, digits and `. _ -`, so nothing odd reaches the printer.
+fn secure_print_user_id(email: &str) -> Option<String> {
+    let local = email.split_once('@')?.0.trim();
+    (!local.is_empty() && local.len() <= 64 && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))).then(|| local.to_string())
+}
+
+/// What became of one queue's User ID this time round.
+#[derive(Debug, PartialEq, Eq)]
+enum UserIdFill {
+    Wrote,
+    AlreadySet,
+    /// The queue, or the driver's settings for it, are not there yet.
+    NotYet,
+}
+
+/// Run by the tray on a thread of its own, for as long as it runs. Once a minute, each queue `default-printer.json` lists
+/// under `fujifilmSecurePrint` gets this person's Secure Print User ID if it has none; one the person set is never
+/// changed. Each queue is done once per tray process, whatever the outcome, so a refusal is not retried every minute.
+pub fn fill_fujifilm_user_ids() {
+    let Some(user_id) = crate::outlook_signature::own_gcpw_email().as_deref().and_then(secure_print_user_id) else {
+        logging::info("printers: this account has no Google sign-in, so a Fujifilm Secure Print User ID is left to the person");
+        return;
+    };
+    let mut done: Vec<String> = Vec::new();
+    loop {
+        let queues = read_default_file().map(|f| f.fujifilm_secure_print).unwrap_or_default();
+        for queue in queues.iter().filter(|q| is_name(q)) {
+            if done.iter().any(|d| d.eq_ignore_ascii_case(queue)) {
+                continue;
+            }
+            match fill_user_id(queue, &user_id) {
+                Ok(UserIdFill::NotYet) => continue,
+                Ok(UserIdFill::AlreadySet) => {}
+                Ok(UserIdFill::Wrote) => logging::info(&format!("printers: filled the Secure Print User ID on {queue}")),
+                Err(err) => logging::warn(&format!("printers: could not fill the Secure Print User ID on {queue}: {err}")),
+            }
+            done.push(queue.clone());
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// One queue: the driver's key for this person, marked as set up, with `UserInfo\SecurePrintUserID` filled when empty.
+fn fill_user_id(queue: &str, user_id: &str) -> std::io::Result<UserIdFill> {
+    use winreg::enums::{RegType, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::{RegKey, RegValue};
+    let Ok(driver_data) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(format!(r"{PRINTERS_KEY}\{queue}\PrinterDriverData"), KEY_READ) else {
+        return Ok(UserIdFill::NotYet);
+    };
+    let Ok(sub_path) = driver_data.get_value::<String, _>("UserEntrySubPath") else {
+        return Ok(UserIdFill::NotYet);
+    };
+    if !is_fujifilm_user_key(&sub_path) {
+        return Err(std::io::Error::other("its UserEntrySubPath is not under Software\\FUJIFILM, so it is not a Fujifilm driver's"));
+    }
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub_path)?;
+    let (info, _) = key.create_subkey("UserInfo")?;
+    if info.get_value::<String, _>("SecurePrintUserID").is_ok_and(|id| !id.trim().is_empty()) {
+        return Ok(UserIdFill::AlreadySet);
+    }
+    if key.get_raw_value("").is_err() {
+        key.set_raw_value("", &RegValue { bytes: FUJIFILM_KEY_MARKER.to_vec(), vtype: RegType::REG_BINARY })?;
+    }
+    info.set_value("SecurePrintUserID", &user_id)?;
+    Ok(UserIdFill::Wrote)
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -790,6 +933,8 @@ mod tests {
             secure_print: "None".into(),
             replaces: vec![],
             signature: "c2ln".into(),
+            print_defaults: None,
+            print_defaults_signature: None,
         }
     }
 
@@ -931,6 +1076,7 @@ mod tests {
                 paper: "A4".into(),
                 secure_print: "Canon".into(),
                 replaces: vec!["OLD".into()],
+                print_ticket: None,
             }],
             remove: vec!["GONE".into()],
         };
@@ -939,19 +1085,21 @@ mod tests {
             assert!(json["printers"][0].get(key).is_some(), "{key}");
             assert!(SCRIPT.contains(&format!("$p.{key}")), "printers.ps1 reads {key}");
         }
-        assert!(json["printers"][0].get("driverZip").is_none());
+        assert!(json["printers"][0].get("driverZip").is_none() && json["printers"][0].get("printTicket").is_none());
+        assert!(SCRIPT.contains("$p.printTicket"));
         assert!(SCRIPT.contains("$p.driverZip") && SCRIPT.contains("$p.driverDir") && SCRIPT.contains("$in.remove"));
         assert_eq!(json["remove"], serde_json::json!(["GONE"]));
     }
 
     #[test]
     fn the_default_is_set_once_per_sign_in_and_only_when_named() {
-        let named = DefaultPrinter { printer: Some("OFFICE-COPIER".into()) };
+        let named = DefaultPrinter { printer: Some("OFFICE-COPIER".into()), ..Default::default() };
         assert_eq!(default_to_set(Some(&named), false).as_deref(), Some("OFFICE-COPIER"));
         assert_eq!(default_to_set(Some(&named), true), None);
         assert_eq!(default_to_set(Some(&DefaultPrinter::default()), false), None);
         assert_eq!(default_to_set(None, false), None);
-        assert_eq!(default_to_set(Some(&DefaultPrinter { printer: Some("bad\\name".into()) }), false), None);
+        assert_eq!(default_to_set(Some(&DefaultPrinter { printer: Some("bad\\name".into()), ..Default::default() }), false), None);
+        // A file written before the Fujifilm list reads as none.
         assert_eq!(serde_json::from_str::<DefaultPrinter>(r#"{"printer":null}"#).unwrap(), DefaultPrinter::default());
 
         let sign_in = SignIn { boot: 1000, logon_id: 42 };
@@ -960,13 +1108,77 @@ mod tests {
         assert!(!sign_in.same_as(&SignIn { boot: 90_000, logon_id: 42 }), "a logon id is reused after a restart");
     }
 
-    fn signed(p: &ServedPrinter) -> ServedPrinter {
+    fn sign_text(text: &str) -> String {
         use base64::Engine;
         use p256::ecdsa::signature::Signer;
         let key = p256::ecdsa::SigningKey::from_bytes(&[0x11; 32].into()).unwrap();
-        let text = canonical_text(&p.name, &p.address, &p.driver_name, &p.driver_sha256, p.color, &p.duplex, &p.paper, &p.secure_print, &p.replaces);
         let signature: p256::ecdsa::Signature = key.sign(text.as_bytes());
-        ServedPrinter { signature: base64::engine::general_purpose::STANDARD.encode(signature.to_der().as_bytes()), ..p.clone() }
+        base64::engine::general_purpose::STANDARD.encode(signature.to_der().as_bytes())
+    }
+
+    fn signed(p: &ServedPrinter) -> ServedPrinter {
+        let text = canonical_text(&p.name, &p.address, &p.driver_name, &p.driver_sha256, p.color, &p.duplex, &p.paper, &p.secure_print, &p.replaces);
+        ServedPrinter { signature: sign_text(&text), ..p.clone() }
+    }
+
+    const TICKET: &str =
+        r#"<psf:PrintTicket xmlns:psf="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework" version="1"/>"#;
+
+    /// Pinned on both ends: `PrinterTests.TheSignedDefaultsTextIsFixed` holds the same bytes, the ticket's SHA-256 included.
+    #[test]
+    fn the_defaults_text_is_the_servers() {
+        assert_eq!(
+            defaults_canonical_text("OFFICE-COPIER", "Example PCL6 Driver", TICKET),
+            "kintsugi-printer-defaults-v1\nOFFICE-COPIER\nExample PCL6 Driver\na03476d109f6336490b53dfd335e3ca8c88d3040f3fa820f3590716006e76bf3"
+        );
+    }
+
+    /// The defaults carry their own signature: checked when present, and a printer without them verifies as before.
+    #[test]
+    fn print_defaults_are_checked_against_their_own_signature() {
+        let good = signed(&served("OFFICE-COPIER"));
+        assert_eq!(verify(&identity(), &good), Ok(()), "a server that sends no print defaults");
+        let with = ServedPrinter {
+            print_defaults: Some(TICKET.into()),
+            print_defaults_signature: Some(sign_text(&defaults_canonical_text("OFFICE-COPIER", "Example PCL6 Driver", TICKET))),
+            ..good.clone()
+        };
+        assert_eq!(verify(&identity(), &with), Ok(()));
+
+        let refused = [
+            ServedPrinter { print_defaults: Some(TICKET.replace("version=\"1\"", "version=\"2\"")), ..with.clone() },
+            ServedPrinter { print_defaults_signature: None, ..with.clone() },
+            ServedPrinter { print_defaults_signature: Some(sign_text(&defaults_canonical_text("OTHER-COPIER", "Example PCL6 Driver", TICKET))), ..with.clone() },
+            ServedPrinter { print_defaults: Some(format!("<{}", "x".repeat(MAX_PRINT_DEFAULTS_CHARS))), ..with.clone() },
+            ServedPrinter { print_defaults: Some("not a ticket".into()), ..with.clone() },
+        ];
+        for printer in refused {
+            let reason = verify(&identity(), &printer).unwrap_err();
+            assert!(reason.starts_with("refused:") && reason.contains("print defaults"), "{reason}");
+        }
+
+        // A verified ticket reaches the script; only Fujifilm secure print queues reach the tray's list.
+        let fujifilm = signed(&ServedPrinter { id: "1b9f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4".into(), secure_print: "Fujifilm".into(), ..served("SECURE-COPIER") });
+        let plan = plan(&ServedPrinters { printers: vec![with, fujifilm], default_printer: None }, &State::default(), |p| verify(&identity(), p));
+        assert_eq!(plan.printers[0].print_defaults.as_deref(), Some(TICKET));
+        assert_eq!(plan.fujifilm_secure_print, vec!["SECURE-COPIER".to_string()]);
+    }
+
+    #[test]
+    fn the_secure_print_user_id_is_the_email_before_the_at_and_only_under_fujifilms_key() {
+        assert_eq!(secure_print_user_id("jo.citizen@example.com").as_deref(), Some("jo.citizen"));
+        assert_eq!(secure_print_user_id(" jo_c-1@example.com").as_deref(), Some("jo_c-1"));
+        for bad in ["no-at-sign", "@example.com", "jo citizen@example.com", "jo'c@example.com", "jö@example.com"] {
+            assert_eq!(secure_print_user_id(bad), None, "{bad}");
+        }
+
+        assert!(is_fujifilm_user_key(r"Software\FUJIFILM\Print Driver Data\FF Apeos C4571 PCL 6:{0B9F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4}"));
+        assert!(is_fujifilm_user_key(r"SOFTWARE\fujifilm\x"));
+        for bad in [r"Software\FUJIFILM\", r"Software\Microsoft\Windows\CurrentVersion\Run", r"Software\FUJIFILMX\y", "Software\\FUJIFILM\\a\nb", ""] {
+            assert!(!is_fujifilm_user_key(bad), "{bad:?}");
+        }
+        // The script no longer writes Fujifilm's AccountMode, which its drivers never read.
+        assert!(!SCRIPT.contains("'AccountMode'"));
     }
 
     fn identity() -> AgentIdentity {
@@ -1037,6 +1249,28 @@ mod tests {
         assert!(written.same_as(&current_sign_in().unwrap()));
         // The second call in the same sign-in returns at once without touching the default.
         set_default_for_this_sign_in();
+    }
+
+    /// The tray's Fujifilm half on a real PC, as the signed-in person, with the queue named:
+    /// `KINTSUGI_TEST_FUJIFILM_QUEUE=<queue> cargo test -- --ignored live_fujifilm`. It deletes that person's driver key
+    /// for the queue, as somebody who never printed to it has none, then fills it. Run it on a test PC.
+    #[test]
+    #[ignore]
+    fn live_fujifilm_user_id_is_filled_once_and_marked() {
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        use winreg::RegKey;
+        let queue = std::env::var("KINTSUGI_TEST_FUJIFILM_QUEUE").expect("name a Fujifilm queue installed on this PC");
+        let user_id = crate::outlook_signature::own_gcpw_email().as_deref().and_then(secure_print_user_id).expect("an account signed in with Google");
+        let driver_data = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(r"{PRINTERS_KEY}\{queue}\PrinterDriverData")).unwrap();
+        let sub_path: String = driver_data.get_value("UserEntrySubPath").unwrap();
+        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&sub_path);
+
+        assert_eq!(fill_user_id(&queue, &user_id).unwrap(), UserIdFill::Wrote);
+        assert_eq!(fill_user_id(&queue, &user_id).unwrap(), UserIdFill::AlreadySet);
+        let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(&sub_path).unwrap();
+        assert_eq!(key.get_raw_value("").unwrap().bytes, FUJIFILM_KEY_MARKER);
+        assert_eq!(key.open_subkey("UserInfo").unwrap().get_value::<String, _>("SecurePrintUserID").unwrap(), user_id);
+        assert_eq!(fill_user_id("KINTSUGI-NO-SUCH-QUEUE", &user_id).unwrap(), UserIdFill::NotYet);
     }
 
     /// A server that keeps sending, slowly, fails at the deadline rather than holding the service thread; one that
