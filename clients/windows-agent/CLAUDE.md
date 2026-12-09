@@ -1318,7 +1318,8 @@ is easy to break:
 - **What the script kept from NinjaOne's**: adoption by queue name, pnputil then `Add-PrinterDriver` by name then by the
   INF in the driver store that declares the model, the ARM64 fallback to `Microsoft PCL6 Class Driver`, the
   `IP_<address>` Standard TCP/IP port with WMI's `Win32_TCPIPPrinterPort` as the fallback, `Set-PrintConfiguration` only
-  where a setting differs, Canon `SecurePrintEnable` / Fujifilm `AccountMode`, and verification (queue there, on that
+  where a setting differs, Canon `SecurePrintEnable` (Fujifilm's `AccountMode` is no longer written: its drivers never
+  read it), and verification (queue there, on that
   driver and that port) before `Installed`. **Added**: an adopted queue on another port is re-pointed to
   `IP_<address>`, and one on another driver is moved to the configured one, unless it is on the ARM64 fallback and the
   configured driver still cannot be had. **A port already named `IP_<address>` that points at another host fails that
@@ -1337,6 +1338,24 @@ is easy to break:
   records the sign-in (the token's logon id plus the boot) in its own `default-printer-set.json`, so a tray restarted
   by a self-update does not set it again. A file naming none does nothing. The script unregisters NinjaOne's
   `HTW-SetDefaultPrinter` logon task whenever it is served at least one printer.
+- **Print defaults and the Fujifilm Secure Print User ID (9 Dec 2026).** A printer's captured print ticket
+  (`printDefaults`, signed apart over `defaults_canonical_text`; one that fails its check refuses the whole printer) is
+  applied with `Set-PrintConfiguration -PrintTicketXml` in place of colour, duplex and paper, and only while the queue
+  is on the configured driver: on the ARM64 fallback it would be another driver's DEVMODE. A Fujifilm driver rewrites
+  part of its private DEVMODE on every apply, so what reads back never equals the ticket. The script therefore keeps
+  `KintsugiPrintDefaults` (`<ticket SHA-256> <read-back SHA-256>`) in the queue's `PrinterDriverData`, gone with the
+  queue, and applies again only when either changes. The User ID is per person, in HKCU under the key the queue's
+  `PrinterDriverData\UserEntrySubPath` names (`Software\FUJIFILM\Print Driver Data\<driver>:<GUID>`, different for every
+  install), so it is the tray's: the service lists the Fujifilm secure print queues in `default-printer.json`
+  (`fujifilmSecurePrint`), and `fill_fujifilm_user_ids`, a thread of its own, fills an empty `UserInfo\SecurePrintUserID`
+  once a minute with the person's Google email before the `@`. The email is GCPW's (`outlook_signature::own_gcpw_email`;
+  `HKLM\SOFTWARE\Google\GCPW\Users` is readable by Users), because HTW's accounts are GCPW local accounts, for which
+  `GetUserNameExW(NameUserPrincipal)` has nothing. The driver ignores a value in a key it did not set up itself unless the
+  key's (default) value is its marker, REG_BINARY `40 00 00 00`, which the tray writes when it is absent. A User ID the
+  person set is never changed, and nobody's saved preferences (`HKCU\Printers\DevModePerUser`) are touched, so a person
+  who saved colour keeps it. Tested on the HP: the script as SYSTEM twice (applied, then left alone) and
+  `live_fujifilm_user_id_is_filled_once_and_marked` on a fresh key. Not tested here: a job released at a Fujifilm device
+  under a User ID with a dot in it.
 - **Tested on the HP test laptop as SYSTEM (8 Dec 2026)**, with `printers.ps1` byte for byte as `script_text` builds
   it, made-up queues on 192.0.2.x, and a package zipped from the laptop's own driver store (Canon Generic Plus PCL6,
   taken out of the spooler first): a fresh install from the package (pnputil, then `Add-PrinterDriver`), adoption,

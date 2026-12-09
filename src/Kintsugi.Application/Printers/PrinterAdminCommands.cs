@@ -15,6 +15,8 @@ namespace Kintsugi.Application.Printers;
 /// </summary>
 /// <param name="HostNames">The PCs on the printer's list, by host name. All of them must be registered Windows PCs, or
 /// nothing is saved.</param>
+/// <param name="PrintDefaults">A print ticket captured from a queue set up by hand (<see cref="Printer.PrintDefaults"/>), or
+/// null for none.</param>
 public record SavePrinterCommand(
     Guid? Id,
     string Name,
@@ -30,7 +32,8 @@ public record SavePrinterCommand(
     IReadOnlyList<string> Networks,
     bool NetworksActive,
     IReadOnlyList<string> HostNames,
-    string? SavedBy) : IRequest<PrintersScreenDto>;
+    string? SavedBy,
+    string? PrintDefaults = null) : IRequest<PrintersScreenDto>;
 
 /// <summary>Deletes a printer. Every PC that has it removes the queue at its next check-in, because the agent removes any
 /// queue it manages that it is no longer served.</summary>
@@ -72,6 +75,7 @@ public class SavePrinterCommandValidator : AbstractValidator<SavePrinterCommand>
             .WithMessage($"A printer can have at most {Printer.MaxNetworks} networks.");
         RuleFor(c => c.HostNames).NotNull().Must(h => h is null || h.Count <= 5000)
             .WithMessage("At most 5000 PCs can be on a printer's list.");
+        RuleFor(c => c.PrintDefaults).MaximumLength(Printer.MaxPrintDefaultsLength);
     }
 }
 
@@ -155,9 +159,13 @@ internal static class PrinterRules
         return problems.Count > 0 ? throw new DomainException(string.Join(" ", problems) + " Nothing was saved.") : ids;
     }
 
-    /// <summary>Signs the printer's canonical text. Only ever called from an administrator's save or import.</summary>
-    public static void Sign(Printer printer, PrinterDriverPackage package, IArtifactSigningService signing) =>
+    /// <summary>Signs the printer's canonical text, and its print defaults when it has some. Only ever called from an
+    /// administrator's save or import.</summary>
+    public static void Sign(Printer printer, PrinterDriverPackage package, IArtifactSigningService signing)
+    {
         printer.SetSignature(signing.Sign(printer.CanonicalText(package.Sha256)));
+        printer.SetPrintDefaultsSignature(printer.PrintDefaultsCanonicalText() is { } text ? signing.Sign(text) : null);
+    }
 }
 
 public class SavePrinterCommandHandler : IRequestHandler<SavePrinterCommand, PrintersScreenDto>
@@ -182,6 +190,9 @@ public class SavePrinterCommandHandler : IRequestHandler<SavePrinterCommand, Pri
     {
         var package = await _printers.GetPackageAsync(request.DriverPackageId, cancellationToken)
             ?? throw new NotFoundException($"No driver package with id '{request.DriverPackageId}'.");
+
+        // Checked before anything changes, so a bad ticket saves nothing.
+        var printDefaults = Printer.NormalisePrintDefaults(request.PrintDefaults);
 
         var existing = request.Id is { } id
             ? await _printers.GetAsync(id, cancellationToken) ?? throw new NotFoundException($"No printer with id '{id}'.")
@@ -219,6 +230,7 @@ public class SavePrinterCommandHandler : IRequestHandler<SavePrinterCommand, Pri
             }
         }
 
+        printer.SetPrintDefaults(printDefaults);
         PrinterRules.Sign(printer, package, _signing);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return await _sender.Send(new GetPrintersQuery(), cancellationToken);

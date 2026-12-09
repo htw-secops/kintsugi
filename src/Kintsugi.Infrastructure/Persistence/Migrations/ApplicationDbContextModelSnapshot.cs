@@ -2740,6 +2740,14 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("PrintDefaults")
+                        .HasMaxLength(65536)
+                        .HasColumnType("character varying(65536)");
+
+                    b.Property<string>("PrintDefaultsSignature")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
                     b.Property<List<string>>("Replaces")
                         .IsRequired()
                         .HasColumnType("text[]");

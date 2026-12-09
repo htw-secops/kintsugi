@@ -237,12 +237,15 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.
 - **The printer list is mirrored by hand with the Windows agent, and its signed text byte for byte** (IP-1089).
   `AgentPrintersDto` (`printers[]`, `defaultPrinter`) and `AgentPrinterDto` (`id`, `name`, `address`, `driverName`,
-  `driverSha256`, `driverSizeBytes`, `color`, `duplex`, `paper`, `securePrint`, `replaces`, `signature`;
+  `driverSha256`, `driverSizeBytes`, `color`, `duplex`, `paper`, `securePrint`, `replaces`, `signature`,
+  `printDefaults`, `printDefaultsSignature`;
   `Kintsugi.Application/Printers/PrinterDtos.cs`, `GET /api/printers`) and `ReportPrinterResultsCommand`
   (`results[]` of `printerId`, `state` `Installed|Failed`, `detail`; `POST /api/printer-results`) against
   `clients/windows-agent/src/printers.rs`. `duplex` (`OneSided|TwoSidedLongEdge|TwoSidedShortEdge`) and `securePrint`
   (`None|Canon|Fujifilm`) cross as names. `Printer.CanonicalTextFor` against the agent's rebuild, pinned by
-  `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`; the name, address and driver-name patterns
+  `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`, and `Printer.PrintDefaultsCanonicalTextFor`
+  against `defaults_canonical_text`, pinned by `PrinterTests.TheSignedDefaultsTextIsFixed` and
+  `the_defaults_text_is_the_servers` (`Printer.MaxPrintDefaultsLength` is `MAX_PRINT_DEFAULTS_CHARS`); the name, address and driver-name patterns
   on `Printer` are checked again by the agent before they reach PowerShell (`is_name`, `is_address`, `is_driver_name`,
   by hand), and `Printer.PaperSizes` and both enums' names are repeated there as closed lists (`PAPER_SIZES`,
   `DUPLEX_MODES`, `SECURE_PRINT`), so a new size or member needs the agent first or that printer is refused. The agent
