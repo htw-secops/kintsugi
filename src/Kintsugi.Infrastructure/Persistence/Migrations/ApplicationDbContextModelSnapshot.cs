@@ -1036,6 +1036,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<DateTimeOffset?>("LastSuccessUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int?>("LastSyncFindings")
                         .HasColumnType("integer");
 

@@ -1974,13 +1974,15 @@ property, because they are the register's documented contract and nothing cross-
    its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
 3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
 
-**Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by Horizon: every
+**Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by an integration caller (the board report's collector): every
 `HostKevFinding` as `source`, `cve`, `serial` (null when no host matched), `hostname`, product and versions, `kb`,
 `found_at`, `first_seen_at`, `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
-`source_ok`. **`source_ok` false means the rows may be old or the source is off: a caller must not read an empty list as
-"nothing open".** It has **its own caller list** (`AssetRegisterSettings.KevCallers`, `IsKevCaller`), same audience as host
+`source_ok`. **`synced_at` is the last *successful* read** (`FalconSettings.LastSuccessUtc`; a failed sync moves
+`LastSyncUtc` and leaves it), and **`source_ok` is true only when the last sync worked and that read was under 3 hours ago**
+(`MaxSyncAge`, the sync being hourly). False means the rows may be old or the source is off: a caller must not read an empty
+list as "nothing open". It has **its own caller list** (`AssetRegisterSettings.KevCallers`, `IsKevCaller`), same audience as host
 health, because which hosts are exploitable is more sensitive than whether an agent is installed: being on one list never
-opens the other route (`RequireIntegrationCaller(CallerList.KevFindings)`, tested both ways). `UpdateAssetRegisterSettingsCommand.KevCallers`
+opens the other route (`RequireIntegrationCaller(CallerList.KevFindings)`, tested both ways; the list argument is required, so a new route must name one and cannot quietly get the host-health callers). `UpdateAssetRegisterSettingsCommand.KevCallers`
 null keeps the stored list, so an older settings page cannot clear it. **Age must be read from `found_at`**, the source's own
 first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not `first_seen_at`, which is only when this server's
 sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
@@ -2603,7 +2605,7 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
 - The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
   delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
-- **Partly checked against a live US-2 tenant (2026-12-09):** the supported facets are `cve`, `remediation`, `host_info` and
+- **Partly checked against a live tenant (2026-12-09):** the supported facets are `cve`, `remediation`, `host_info` and
   `evaluation_logic` (asking for `app` is a 400), `apps` is a list that comes back unasked, and `created_timestamp` is top
   level. A finding's `host_info` carries **no `serial_number`**, so `FalconVulnerabilitySource.WithSerialsAsync` asks the Hosts API
   (`/devices/entities/devices/v2`, "Hosts: Read", 100 ids a call) for each sensor id's serial and fills it in. That lookup is best effort: a

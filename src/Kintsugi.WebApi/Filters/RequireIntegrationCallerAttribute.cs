@@ -38,14 +38,14 @@ namespace Kintsugi.WebApi.Filters;
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
 {
-    /// <summary>Which caller list a route checks. Each route names one, so being on one list never opens the other route.</summary>
+    /// <summary>Which caller list a route checks. Each route must name one (no default, so a new route cannot quietly get the host-health callers), so being on one list never opens the other route.</summary>
     public enum CallerList
     {
         HostHealth,
         KevFindings,
     }
 
-    public RequireIntegrationCallerAttribute(CallerList list = CallerList.HostHealth)
+    public RequireIntegrationCallerAttribute(CallerList list)
     {
         List = list;
     }

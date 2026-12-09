@@ -7,13 +7,14 @@ using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
 
-/// <summary>Known-exploited findings for an integration caller (<c>GET /api/integration/v1/kev-findings</c>), read by Horizon.</summary>
+/// <summary>Known-exploited findings for an integration caller (<c>GET /api/integration/v1/kev-findings</c>), read by an integration caller.</summary>
 public record GetIntegrationKevFindingsQuery : IRequest<IntegrationKevFindingsResponse>;
 
 /// <summary>
 /// The answer, snake_case and pinned per property, mirrored by hand on the caller's side (see
 /// <c>.claude/rules/hand-mirrored-dtos.md</c>). Vendor-neutral: each finding names its <c>source</c>, so a second scanner adds
-/// rows and not fields. <c>synced_at</c> is when the source was last read successfully; with <c>source_ok</c> false the
+/// rows and not fields. <c>synced_at</c> is when the source was last read <em>successfully</em> (a failed sync does not move it), and
+/// <c>source_ok</c> is true only when that was within <see cref="FalconSettings.MaxSyncAge"/>; with it false the
 /// rows may be out of date, and a caller must not read an empty list as "nothing open".
 /// </summary>
 public sealed record IntegrationKevFindingsResponse(
@@ -68,7 +69,7 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
         var now = _time.GetUtcNow();
         var settings = await _settings.GetAsync(cancellationToken);
         var grace = settings?.GraceHours ?? FalconSettings.DefaultGraceHours;
-        var sourceOk = settings is { Enabled: true, IsConfigured: true } && settings.LastSyncStatus == FalconSettings.StatusOk;
+        var sourceOk = settings?.IsCurrent(now) == true;
 
         var rows = await _findings.GetAllReadOnlyAsync(cancellationToken);
         var hostIds = rows.Where(r => r.HostId is not null).Select(r => r.HostId!.Value).ToHashSet();
@@ -91,6 +92,6 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
             .ThenBy(f => f.Cve, StringComparer.Ordinal)
             .ToList();
 
-        return new IntegrationKevFindingsResponse(now, settings?.LastSyncUtc, sourceOk, findings);
+        return new IntegrationKevFindingsResponse(now, settings?.LastSuccessUtc, sourceOk, findings);
     }
 }

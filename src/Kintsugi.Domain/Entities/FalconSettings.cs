@@ -9,8 +9,8 @@ namespace Kintsugi.Domain.Entities;
 /// and the secret is never returned to a browser.
 /// </summary>
 /// <remarks>
-/// The API client behind <see cref="ClientId"/> needs only the read scopes "Vulnerabilities: Read" (Spotlight)
-/// and "Hosts: Read". Nothing may capture these values at construction: an administrator can rotate the
+/// The API client behind <see cref="ClientId"/> needs the read scopes "Vulnerabilities: Read" (Spotlight) and
+/// "Hosts: Read" for this sync, and more for the sensor install and the device tag (see src/CLAUDE.md). Nothing may capture these values at construction: an administrator can rotate the
 /// secret while the process runs (see <c>VantaSettingsProvider</c> for the same rule).
 /// </remarks>
 public class FalconSettings : BaseEntity
@@ -20,6 +20,9 @@ public class FalconSettings : BaseEntity
     /// <summary>CrowdStrike can take hours to close a finding after a reboot. Too short a wait floods the mismatch list
     /// with false alarms, so the default is two days.</summary>
     public const int DefaultGraceHours = 48;
+
+    /// <summary>The sync runs hourly; findings last read longer ago than this are not called current by the integration feed.</summary>
+    public static readonly TimeSpan MaxSyncAge = TimeSpan.FromHours(3);
 
     public const int MaxErrorLength = 1000;
     public const string StatusOk = "ok";
@@ -38,7 +41,13 @@ public class FalconSettings : BaseEntity
 
     public IReadOnlyList<string> BrowserUpdateApps => BrowserUpdateAppKeys.Length == 0 ? [] : BrowserUpdateAppKeys.Split(',');
 
+    /// <summary>When the last sync <em>ran</em>, whether it worked or not (<see cref="LastSyncStatus"/> says which).</summary>
     public DateTimeOffset? LastSyncUtc { get; private set; }
+
+    /// <summary>When Falcon was last read successfully. Unlike <see cref="LastSyncUtc"/> a failed sync leaves it alone, so it
+    /// says how old the held findings are. Null until a sync has worked (and for a row from before this was kept, until the
+    /// next one).</summary>
+    public DateTimeOffset? LastSuccessUtc { get; private set; }
     public string? LastSyncStatus { get; private set; }
     public int? LastSyncFindings { get; private set; }
     public int? LastSyncUnmatched { get; private set; }
@@ -75,9 +84,15 @@ public class FalconSettings : BaseEntity
         MarkUpdated();
     }
 
+    /// <summary>Whether the held findings were read successfully and recently: set up, the last sync worked, and it was less than
+    /// <see cref="MaxSyncAge"/> ago.</summary>
+    public bool IsCurrent(DateTimeOffset now) =>
+        Enabled && IsConfigured && LastSyncStatus == StatusOk && LastSuccessUtc is { } at && now - at <= MaxSyncAge;
+
     public void RecordSync(int findings, int unmatched, int stale, DateTimeOffset at)
     {
         LastSyncUtc = at;
+        LastSuccessUtc = at;
         LastSyncStatus = StatusOk;
         LastSyncFindings = findings;
         LastSyncUnmatched = unmatched;

@@ -38,7 +38,7 @@ public class IntegrationController : ControllerBase
 
     /// <summary>Every host's agent and OS-update state, keyed by serial, with a deep link to each.</summary>
     [HttpGet("host-health")]
-    [RequireIntegrationCaller]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HostHealth)]
     [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
     [ProducesResponseType(typeof(IntegrationHostHealthResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
