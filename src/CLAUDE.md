@@ -2603,8 +2603,11 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
 - The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
   delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
-- **The filter and the response field names in `FalconVulnerabilitySource` were written from Falcon's documentation and
-  have not been run against a live tenant.** The first real run must compare the number of KEV hosts with the console.
+- **Partly checked against a live US-2 tenant (2026-12-09):** the supported facets are `cve`, `remediation`, `host_info` and
+  `evaluation_logic` (asking for `app` is a 400), `apps` is a list that comes back unasked, and `created_timestamp` is top
+  level. A finding's `host_info` carried **no `serial_number`**, so matching may rest on the device id and hostname. Still not
+  run: the full `Filter` (including `exploit_status:'90'`) and the `remediation` shape. The first real sync must compare the
+  number of KEV hosts with the console.
 - `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
   `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
   duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the
