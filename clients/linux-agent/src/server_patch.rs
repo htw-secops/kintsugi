@@ -17,7 +17,9 @@
 //! has booted since that order, the flag outlived the reboot (a leftover CBS or Windows Update key, a Debian kernel GRUB
 //! does not boot), and another restart would not clear it: the run logs it and leaves it to an administrator, who sees
 //! Restart Needed on the host. One still needed with no boot since is a restart already under way: no second order.
-//! The guard clears once the OS stops asking. See [`restart_decision`].
+//! The guard clears once the OS stops asking, checked first thing in every run, before the installs, so a guard whose
+//! need a reboot met never outlives it into a later Do now. It is saved before the order and removed if the OS refuses
+//! it. See [`restart_decision`].
 //!
 //! **The finish time** is kept in the state directory and sent as `serverRunFinishedUtc` in every later registration
 //! (`CreateHostCommand.ServerRunFinishedUtc`). It is how the server clears a Do now (a finish after the request) and shows
@@ -122,6 +124,13 @@ pub fn run(steps: &mut impl Steps, now: impl Fn() -> i64) -> Outcome {
     if let Some(reason) = steps.hold() {
         return Outcome::Held(reason);
     }
+    // Before the installs (review 2, finding 1): a guard whose need a reboot already met must not outlive it. In Manual or
+    // Window mode no run may come between that reboot and the next Do now, and a guard left from the last order would
+    // read as "still needed after our restart" and skip a restart the new updates really need. A flag that survived the
+    // reboot still reads true here, so the loop protection holds.
+    if steps.restart_ordered_at().is_some() && !steps.restart_needed() {
+        steps.set_restart_ordered_at(None);
+    }
     steps.install_os_updates();
     steps.patch_applications();
     if steps.cut_short() {
@@ -138,9 +147,11 @@ pub fn run(steps: &mut impl Steps, now: impl Fn() -> i64) -> Outcome {
     match restart {
         Restart::NotNeeded if ordered_at.is_some() => steps.set_restart_ordered_at(None),
         Restart::Order => {
-            let ordered = now();
-            if steps.restart() {
-                steps.set_restart_ordered_at(Some(ordered));
+            // Saved before the order (review 2, finding 2): `systemctl reboot` can have systemd stop this process before a
+            // write after it lands. Removed again if the OS refused the order, so it is still kept only for an accepted one.
+            steps.set_restart_ordered_at(Some(now()));
+            if !steps.restart() {
+                steps.set_restart_ordered_at(None);
             }
         }
         _ => {}
@@ -208,6 +219,9 @@ mod tests {
         hold: Option<String>,
         cut_short: bool,
         restart_needed: bool,
+        /// What the OS says before the installs, when it differs from after them; `None` is the same as after.
+        needed_before_installs: Option<bool>,
+        restart_fails: bool,
         last_boot: Option<i64>,
         ordered_at: Option<i64>,
         calls: Vec<String>,
@@ -228,7 +242,8 @@ mod tests {
         }
         fn restart_needed(&mut self) -> bool {
             self.calls.push("restart-needed?".into());
-            self.restart_needed
+            let installed = self.calls.iter().any(|call| call == "os");
+            if installed { self.restart_needed } else { self.needed_before_installs.unwrap_or(self.restart_needed) }
         }
         fn record_finished(&mut self, finished_utc: &str) {
             self.calls.push(format!("finished:{finished_utc}"));
@@ -245,7 +260,7 @@ mod tests {
         }
         fn restart(&mut self) -> bool {
             self.calls.push("restart".into());
-            true
+            !self.restart_fails
         }
     }
 
@@ -281,7 +296,7 @@ mod tests {
     fn a_run_installs_the_os_then_the_applications_then_restarts_only_when_needed() {
         let mut steps = Recorder { restart_needed: true, ..Default::default() };
         assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::Order });
-        assert_eq!(steps.calls, ["os", "apps", "finished:2026-12-10T06:00:00Z", "restart-needed?", "restart", "guard:Some(1796882400)"]);
+        assert_eq!(steps.calls, ["os", "apps", "finished:2026-12-10T06:00:00Z", "restart-needed?", "guard:Some(1796882400)", "restart"]);
     }
 
     #[test]
@@ -325,11 +340,38 @@ mod tests {
         assert!(steps.calls.contains(&"guard:None".to_string()));
     }
 
+    // Review 2, finding 1: a guard whose need a reboot met is cleared before the installs, so a restart the new updates
+    // need is ordered (Manual mode: no run came between the reboot and this Do now).
+    #[test]
+    fn an_earlier_guard_not_needed_before_the_installs_but_needed_after_them_orders_a_restart() {
+        let mut steps = Recorder {
+            needed_before_installs: Some(false),
+            restart_needed: true,
+            ordered_at: Some(NOW - 30 * 86_400),
+            last_boot: Some(NOW - 30 * 86_400 + 120),
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::Order });
+        assert_eq!(steps.calls.first().map(String::as_str), Some("restart-needed?"));
+        assert!(steps.calls.contains(&"restart".to_string()));
+        assert_eq!(steps.ordered_at, Some(NOW));
+    }
+
+    // Review 2, finding 2: the guard is saved before the order and removed if the OS refuses it.
+    #[test]
+    fn the_guard_is_saved_before_the_order_and_removed_when_the_order_fails() {
+        let mut steps = Recorder { restart_needed: true, restart_fails: true, ..Default::default() };
+        assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::Order });
+        let tail: Vec<&str> = steps.calls.iter().rev().take(3).rev().map(String::as_str).collect();
+        assert_eq!(tail, ["guard:Some(1796882400)", "restart", "guard:None"]);
+        assert_eq!(steps.ordered_at, None, "a refused order leaves no guard, so the next run orders it again");
+    }
+
     #[test]
     fn a_run_cut_short_records_no_finish_and_leaves_the_restart_and_its_guard_alone() {
         let mut steps = Recorder { cut_short: true, restart_needed: true, ordered_at: Some(NOW - 60), ..Default::default() };
         assert_eq!(run(&mut steps, || NOW), Outcome::CutShort);
-        assert_eq!(steps.calls, ["os", "apps"]);
+        assert_eq!(steps.calls, ["restart-needed?", "os", "apps"]);
         assert_eq!(steps.ordered_at, Some(NOW - 60));
     }
 

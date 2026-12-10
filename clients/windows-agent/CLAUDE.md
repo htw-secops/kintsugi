@@ -188,7 +188,10 @@ up long before a run ends) is `server_patch::run`, one pure sequence shared byte
 **One restart per need, never one per run** (review finding 1): a run that orders a restart keeps the time it did in
 `server-run-restart-ordered` beside the finish time, and `server_patch::restart_decision` orders no second restart while
 the OS still asks for one, whether the host has booted since (the flag outlived the reboot: logged, and left to an
-administrator, who sees Restart Needed) or not (one is already under way). It clears once the OS stops asking. Without it a
+administrator, who sees Restart Needed) or not (one is already under way). The guard is saved before the order (a `systemctl reboot` can stop the agent before a
+later write) and removed if the order is refused, and it clears as soon as a run finds no restart needed, checked
+**before** the installs: in Manual or Window mode no run may come between the reboot that met the need and the next Do
+now, and a guard left over would skip the restart that run's updates really need. Without it a
 server in Anytime mode, or inside its window, would restart every hour on a flag a restart cannot clear: a CBS or Windows Update key left by a failed or rolled-back update, which `reboot_pending` reads with no boot-time check.
 
 Failures are reported exactly as on every other path, and a failed step does not stop the next. It keeps the service's
