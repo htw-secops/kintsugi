@@ -877,6 +877,44 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("cpe_mappings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.CveNotAffected", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CpeMappingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CveId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("DecidedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CpeMappingId", "CveId")
+                        .IsUnique();
+
+                    b.ToTable("cve_not_affected", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.DeviceInvestigation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3818,6 +3856,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.CpeAssessment", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.CpeMapping", null)
+                        .WithMany()
+                        .HasForeignKey("CpeMappingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.CveNotAffected", b =>
                 {
                     b.HasOne("Kintsugi.Domain.Entities.CpeMapping", null)
                         .WithMany()

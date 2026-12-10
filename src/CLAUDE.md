@@ -717,6 +717,21 @@ configurations actually cover it — verified against the live API: Firefox answ
 second, divergent opinion about which versions a CVE affects, against a source that already has
 one.
 
+**The one exception is an administrator's "not affected", and it is per product, never per version.**
+NVD's API does not always keep to its own record. CVE-2011-0609 (Flash Player, 2011) lists Acrobat 9.0–9.4.2,
+10.0 and 10.0.1, yet `virtualMatchString` returned it for every Acrobat version asked, 1.0 and 26.003.22210 alike,
+while CVE-2021-28550 answered 0 for the same CPE (checked 10 Dec 2026). It was the fleet's only known-exploited
+finding, so it forced Acrobat patch runs on hundreds of hosts that no update could clear. `CveNotAffected`
+(mapping, CVE, reason, who) is a person saying so from the CVE Reporting detail panel, with a reason required. It
+covers every version because the decision is about the product: a per-version one would have to be made again at
+every release. Two places enforce it, and both are needed. `MarkCveNotAffectedCommandHandler` deletes the existing
+`vulnerability_matches` rows and lowers each assessment's counts in the same save, and the assessment stage drops the
+CVE from NVD's answer before `ReplaceMatchesAsync`, so the next run does not bring it back. Every reader downstream
+(the findings, the KEV backlog, `PatchKnownExploitedCommand`, the repair drafter) reads `vulnerability_matches`, so
+none of them needs to know. Undo deletes the decision and puts every version of the product at the head of the queue
+(`CpeAssessment.MarkDue`), because only NVD can put the matches back. Packages have no such override: OSV answers per
+distribution and has not misfired this way. The name on a decision comes from the session, never the body.
+
 **What is left is name → CPE, and it is a human decision.** NVD's own dictionary keyword-search
 ranks Slackware Linux first for "slack" and ZoomText first for "zoom", and the inventory carries a
 display name, not a vendor. So a `CpeMapping` is proposed by machine and **confirmed by a person**,
