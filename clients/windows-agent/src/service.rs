@@ -310,12 +310,13 @@ struct RegisterHostRequest {
     /// `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
-    /// Whether this is Windows Server (`system_info::is_server`) — mirrors `CreateHostCommand.IsServer`, kept as
-    /// `Host.Role` (IP-1128). Always sent by this build, `true` or `false`; an older agent's request lacks it, which the
-    /// server reads as "keep the stored role". The agent has already acted on it: a server's tray and silent pass patch
-    /// nothing by themselves.
-    #[serde(rename = "isServer")]
-    is_server: bool,
+    /// Whether this is Windows Server (`system_info::server_answer`) — mirrors `CreateHostCommand.IsServer`, kept as
+    /// `Host.Role` (IP-1128). `true` or `false` when `ProductType` was read; **omitted when it could not be**, as an older
+    /// agent's request omits it, which the server reads as "keep the stored role". Sending `false` for a failed read
+    /// would turn a known server back into an end-user device. The agent has already acted on it: a server's tray and
+    /// silent pass patch nothing by themselves.
+    #[serde(rename = "isServer", skip_serializing_if = "Option::is_none")]
+    is_server: Option<bool>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -538,7 +539,7 @@ impl Agent {
             restart_required: restart.required,
             restart_because: restart.because,
             disk_encryption: Some(disk_encryption.to_string()),
-            is_server: system_info::is_server(),
+            is_server: system_info::server_answer(),
         };
         // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
         // if it names another. See `api_address`.
@@ -1531,7 +1532,7 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: None,
-            is_server: false,
+            is_server: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1562,7 +1563,7 @@ mod tests {
             restart_required,
             restart_because: restart_because.map(str::to_string),
             disk_encryption: None,
-            is_server: false,
+            is_server: None,
         };
 
         let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
@@ -1598,7 +1599,7 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: disk_encryption.map(str::to_string),
-            is_server: false,
+            is_server: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
@@ -1607,7 +1608,7 @@ mod tests {
         assert!(json(None).get("diskEncryption").is_none());
     }
 
-    /// IP-1128: the server's own field name, sent both ways.
+    /// IP-1128: the server's own field name, sent both ways, and left off when the read failed.
     #[test]
     fn whether_this_is_a_server_is_sent_as_is_server() {
         let request = |is_server| RegisterHostRequest {
@@ -1629,8 +1630,10 @@ mod tests {
             disk_encryption: None,
             is_server,
         };
-        assert_eq!(serde_json::to_value(request(true)).unwrap()["isServer"], serde_json::json!(true));
-        assert_eq!(serde_json::to_value(request(false)).unwrap()["isServer"], serde_json::json!(false));
+        assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
+        assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
+        // A ProductType that could not be read: omitted, so the server keeps the role it has.
+        assert!(serde_json::to_value(request(None)).unwrap().get("isServer").is_none());
     }
 
     /// IP-1128: a server's silent pass returns before anything, and does not even look for a waiting self-update.

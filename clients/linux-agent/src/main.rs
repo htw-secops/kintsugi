@@ -141,12 +141,13 @@ struct RegisterHostRequest {
     /// "keep the last answer". See `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
-    /// Whether this host is a server (`system_info::is_server`: the default target is not `graphical.target`) —
-    /// mirrors `CreateHostCommand.IsServer`, kept as `Host.Role` (IP-1128). Always sent by this build; an older agent's
-    /// request lacks it, which the server reads as "keep the stored role". The agent has already acted on it: see
-    /// `UnattendedPlan`.
-    #[serde(rename = "isServer")]
-    is_server: bool,
+    /// Whether this host is a server (`system_info::server_answer`: the default target is not `graphical.target`) —
+    /// mirrors `CreateHostCommand.IsServer`, kept as `Host.Role` (IP-1128). `true` or `false` when `systemctl` answered;
+    /// **omitted when it could not**, as an older agent's request omits it, which the server reads as "keep the stored
+    /// role". Sending `false` for a failed read would turn a known server back into an end-user device. The agent has
+    /// already acted on it: see `UnattendedPlan`.
+    #[serde(rename = "isServer", skip_serializing_if = "Option::is_none")]
+    is_server: Option<bool>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -535,8 +536,10 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     let pending_packages = os_update_status.as_ref().and_then(|s| s.pending_package_names.clone());
     let restart = os_update::restart_state();
     let logged_in: Vec<String> = self_update::logged_in_users().into_iter().map(|(_, name)| name).collect();
-    // Once per check-in: sent to the server below, and what `patch_unattended_if_nobody_is_logged_in` acts on.
-    let is_server = system_info::is_server();
+    // Once per check-in: the answer is sent to the server below (omitted when systemctl could not say), and what
+    // `patch_unattended_if_nobody_is_logged_in` acts on, where no answer counts as a desktop, as `is_server` does.
+    let server_answer = system_info::server_answer();
+    let is_server = server_answer.unwrap_or(false);
 
     let host_request = RegisterHostRequest {
         hostname,
@@ -553,7 +556,7 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         restart_because: restart.and_then(|r| r.because),
         logged_in_user: (!logged_in.is_empty()).then(|| logged_in.join(", ")),
         disk_encryption: Some(disk_encryption.to_string()),
-        is_server,
+        is_server: server_answer,
     };
     // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
     // if it names another. Everything after this uses whichever answered. See `api_address`.
@@ -1704,7 +1707,7 @@ mod tests {
             restart_because: None,
             logged_in_user: None,
             disk_encryption: disk_encryption.map(str::to_string),
-            is_server: false,
+            is_server: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
@@ -1713,7 +1716,7 @@ mod tests {
         assert!(json(None).get("diskEncryption").is_none());
     }
 
-    /// IP-1128: the server's own field name, sent both ways.
+    /// IP-1128: the server's own field name, sent both ways, and left off when the read failed.
     #[test]
     fn whether_this_is_a_server_is_sent_as_is_server() {
         let request = |is_server| RegisterHostRequest {
@@ -1733,8 +1736,10 @@ mod tests {
             disk_encryption: None,
             is_server,
         };
-        assert_eq!(serde_json::to_value(request(true)).unwrap()["isServer"], serde_json::json!(true));
-        assert_eq!(serde_json::to_value(request(false)).unwrap()["isServer"], serde_json::json!(false));
+        assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
+        assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
+        // `systemctl get-default` could not answer: omitted, so the server keeps the role it has.
+        assert!(serde_json::to_value(request(None)).unwrap().get("isServer").is_none());
     }
 
     /// IP-1128: on a server the unattended check-in stops after the forced runs, with the reason to log.
