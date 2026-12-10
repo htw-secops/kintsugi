@@ -1243,9 +1243,18 @@ unseen for a day (it gets one within the hour of checking in);
 one run per (host, application) a day, collected or not, which is also the daily retry; and not while an
 AI-written script's own failure is outstanding for that (host, application). That last one hands the problem to
 the repair drafter, which takes KEV applications first, and signing the repair clears the failure, so the next
-pass forces the fixed script. A passing cause and a package manager's failure are still forced. Applications
-only: an OS update is never forced from a KEV, because a forced Windows run installs and restarts, and that is
-a decision about restarts, not about this list.
+pass forces the fixed script. A passing cause and a package manager's failure are still forced.
+
+**The operating system too, on Windows PCs and Macs** (Shane, 10 Dec 2026, knowing it restarts them). A host whose
+build matches a due KEV (`GetKnownExploitedOperatingSystemCveMatchesAsync` against `OperatingSystemSubject.Derive`,
+the Hosts list's own pairing) and reports `OperatingSystemUpdateAvailable == true` gets a run named `Windows` or
+`macOS`: the name Patch Health's Patch now sends and each agent's `run_forced` reads as "install the OS update". On
+Windows it installs and the restart follows the restart policy, as that button's does. On a Mac it installs only
+with somebody at the screen (`patch_cycle::forced_work`, macOS agent): on Apple silicon the install waits for the
+volume owner's password, and that prompt has no timeout. An older macOS agent drops the OS from every forced run,
+so there the run does nothing. Never Windows Server (the Windows agent never updates one unattended either), never
+Linux (its root service installs OS updates unattended already), and not while the host's outstanding OS failure
+is a full disk.
 
 The agents' half — the third `patch_cycle` entry point, why it keeps the five-minute warning that
 `run_now` skips, and why it does not register a completed cycle — is in `clients/CLAUDE.md`.
