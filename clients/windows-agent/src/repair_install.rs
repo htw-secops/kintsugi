@@ -128,6 +128,40 @@ impl Gate<'_> {
     }
 }
 
+/// Whether a wanted upgrade may leave Wanted now.
+#[derive(Debug, PartialEq, Eq)]
+enum UpgradeGo {
+    Proceed,
+    /// Not now, for this reason; it stays Wanted.
+    Wait(&'static str),
+    /// Not at all: back to Idle, for this reason.
+    CallOff(&'static str),
+}
+
+/// The check before an upgrade leaves Wanted, made by [`tick`] and again right before setup starts (the ISO's download
+/// can take hours). Shane, 10 Dec 2026: no ISO upgrade on a PC with CrowdStrike Falcon, since the one ISO run so far rolled
+/// back on its CSBoot.sys. `feature_repair` calls a wanted one off when it sees Falcon, but it runs after this each hour,
+/// and Kintsugi's own security install can put Falcon on between the two, so this checks the hour's security agent
+/// check itself and calls the upgrade off unless Falcon is Absent. Unknown counts as not Absent: `feature_repair` asks
+/// again once it is.
+fn upgrade_may_leave_wanted(gate: &Gate, falcon: crate::feature_repair::Falcon) -> UpgradeGo {
+    use crate::feature_repair::Falcon;
+    match falcon {
+        Falcon::Present => return UpgradeGo::CallOff(crate::feature_repair::FALCON_ISO_SKIP),
+        Falcon::Unknown => return UpgradeGo::CallOff("the security agent check could not say whether CrowdStrike Falcon is present"),
+        Falcon::Absent => {}
+    }
+    match gate.holds_upgrade() {
+        Some(reason) => UpgradeGo::Wait(reason),
+        None => UpgradeGo::Proceed,
+    }
+}
+
+/// Falcon as the hour's security agent check last saw it, without running one (`security_agents::cached`).
+fn falcon_now() -> crate::feature_repair::Falcon {
+    crate::feature_repair::falcon_from(crate::security_agents::cached().as_deref())
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Stage {
@@ -236,6 +270,17 @@ impl State {
                 None => "Windows Update failed on broken servicing before and after a restart, so an in-place repair install is scheduled".into(),
             });
         }
+        true
+    }
+
+    /// Calls off an upgrade that is still only wanted, for `reason`. True when it did.
+    fn call_off_upgrade(&mut self, reason: &str) -> bool {
+        if self.stage != Stage::Wanted || self.purpose != Purpose::Upgrade {
+            return false;
+        }
+        self.stage = Stage::Idle;
+        self.purpose = Purpose::Repair;
+        self.upgrade_note = Some(format!("the in-place upgrade from Kintsugi's Windows ISO was called off: {reason}"));
         true
     }
 
@@ -524,9 +569,19 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
         }
         Stage::Wanted => {
             if state.purpose == Purpose::Upgrade {
-                if let Some(reason) = gate.holds_upgrade() {
-                    crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO waits: {reason}"));
-                    return;
+                match upgrade_may_leave_wanted(&gate, falcon_now()) {
+                    UpgradeGo::Proceed => {}
+                    UpgradeGo::Wait(reason) => {
+                        crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO waits: {reason}"));
+                        return;
+                    }
+                    UpgradeGo::CallOff(reason) => {
+                        if state.call_off_upgrade(reason) {
+                            crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO is called off: {reason}"));
+                            state.save();
+                        }
+                        return;
+                    }
                 }
             }
             // Not while an update install (the repair ladder's too) runs: two installs of Windows must not overlap.
@@ -575,6 +630,8 @@ enum Outcome {
     Refused { sha256: String, reason: String },
     /// Setup was still running when this agent stopped waiting; a later tick settles it.
     StillRunning,
+    /// An upgrade called off right before setup, for this reason ([`upgrade_may_leave_wanted`]).
+    CalledOff(&'static str),
 }
 
 fn finish(result: Result<Outcome>) {
@@ -608,6 +665,8 @@ fn finish(result: Result<Outcome>) {
             remove_media();
         }
         Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
+        // Only an upgrade is called off; a repair never gets this.
+        Ok(Outcome::CalledOff(_)) => {}
         Err(err) => {
             crate::logging::warn(&format!("could not prepare the in-place repair install; the next check-in tries again: {err:#}"));
             state.note = Some(format!("an in-place repair install is scheduled; preparing it failed and is retried hourly: {err:#}"));
@@ -645,6 +704,12 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
             remove_media();
         }
         Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
+        Ok(Outcome::CalledOff(reason)) => {
+            if state.call_off_upgrade(reason) {
+                crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO is called off before setup: {reason}"));
+            }
+            remove_media();
+        }
         Err(err) => state.upgrade_note = say(format!("could not prepare the in-place upgrade from Kintsugi's Windows ISO; the next check-in tries again: {err:#}")),
     }
 }
@@ -724,6 +789,12 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     // meanwhile (Wanted does not block them) must finish first: two installs of Windows must not overlap.
     if update_install_busy() {
         return Ok(Outcome::Waiting("a Windows update install is running; setup starts after it".into()));
+    }
+    // Falcon may have been installed during the download: the last look before setup.
+    if purpose == Purpose::Upgrade {
+        if let UpgradeGo::CallOff(reason) = upgrade_may_leave_wanted(gate, falcon_now()) {
+            return Ok(Outcome::CalledOff(reason));
+        }
     }
 
     let started = now_epoch();
@@ -1067,6 +1138,77 @@ mod tests {
         assert_eq!(gate(Some("26H2")).cap(26100), Some(26300));
         assert_eq!(gate(Some("25H2")).cap(26300), Some(26300), "a PC past the target is repaired at its own build, never moved on");
         assert_eq!(gate(Some("27H1")).cap(26100), Some(26100), "a target this agent cannot place moves nothing");
+    }
+
+    fn security_check(falcon: crate::security_agents::Status) -> Vec<crate::security_agents::Entry> {
+        vec![crate::security_agents::Entry {
+            provider: crate::install_security_agent::PROVIDER.into(),
+            status: falcon,
+            status_reason: None,
+            version: None,
+            device_id: None,
+            cloud_connected: None,
+            checked_at: "2026-12-10T00:00:00Z".into(),
+            detail: Default::default(),
+        }]
+    }
+
+    /// The round-two review's case: an unserviced PC with Falcon missing gets the ISO upgrade asked for; Kintsugi's own
+    /// security install puts Falcon on in the same hour; the next hour moves the install along (`tick_repair_install`)
+    /// before `feature_repair` runs. The upgrade must be called off there, not started.
+    #[test]
+    fn an_upgrade_asked_for_before_falcon_was_installed_is_called_off_before_it_leaves_wanted() {
+        use crate::feature_repair::{falcon_from, Falcon};
+        use crate::security_agents::Status;
+        let gate = Gate { target_release: Some("26H2"), ..Gate::default() };
+
+        // Hour 1: Falcon missing, so feature_repair asked for the upgrade.
+        let before = falcon_from(Some(&security_check(Status::Missing)));
+        assert_eq!(before, Falcon::Absent);
+        let mut state = State::default();
+        state.stage = Stage::Wanted;
+        state.purpose = Purpose::Upgrade;
+        assert_eq!(upgrade_may_leave_wanted(&gate, before), UpgradeGo::Proceed, "it would have started then");
+
+        // Later that hour, Kintsugi's security install puts Falcon on and the check is refreshed.
+        let after = falcon_from(Some(&security_check(Status::Ok)));
+
+        // Hour 2: the install is moved along first. It is called off, not started.
+        match upgrade_may_leave_wanted(&gate, after) {
+            UpgradeGo::CallOff(reason) => {
+                assert_eq!(reason, crate::feature_repair::FALCON_ISO_SKIP);
+                assert!(state.call_off_upgrade(reason));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(state.stage, Stage::Idle);
+        assert_eq!(state.purpose, Purpose::Repair);
+        assert_eq!(state.upgrade_failure, None, "nothing ran, so nothing failed");
+        assert!(state.upgrade_note.as_deref().unwrap().contains("CrowdStrike Falcon"));
+        assert!(state.blocks_updates().is_none() && !matches!(state.stage, Stage::Running { .. }));
+
+        // The same check right before setup: Falcon installed during the download calls it off there too.
+        let mut downloading = State { stage: Stage::Wanted, purpose: Purpose::Upgrade, ..State::default() };
+        finish_upgrade(&mut downloading, Ok(Outcome::CalledOff(crate::feature_repair::FALCON_ISO_SKIP)));
+        assert_eq!(downloading.stage, Stage::Idle);
+        assert_eq!(downloading.upgrade_failure, None);
+    }
+
+    #[test]
+    fn only_falcon_absent_lets_an_upgrade_leave_wanted() {
+        use crate::feature_repair::Falcon;
+        let gate = Gate { target_release: Some("26H2"), ..Gate::default() };
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Present), UpgradeGo::CallOff(_)));
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Unknown), UpgradeGo::CallOff(_)), "no check yet since the service started");
+        assert_eq!(upgrade_may_leave_wanted(&gate, Falcon::Absent), UpgradeGo::Proceed);
+        // The existing holds still wait rather than call off.
+        assert!(matches!(upgrade_may_leave_wanted(&Gate { in_maintenance: true, ..gate }, Falcon::Absent), UpgradeGo::Wait(_)));
+        // Calling off touches only a wanted upgrade: never a repair install, nor one already running.
+        let mut repair = State { stage: Stage::Wanted, ..State::default() };
+        assert!(!repair.call_off_upgrade("x"));
+        assert_eq!(repair.stage, Stage::Wanted);
+        let mut running = State { stage: Stage::Running { sha256: "a".into(), started: 1, install_date_before: 1 }, purpose: Purpose::Upgrade, ..State::default() };
+        assert!(!running.call_off_upgrade("x"));
     }
 
     #[test]

@@ -667,7 +667,10 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   from `security_agents::run`): Ok, Stopped and Degraded are present, Missing is absent, and Unknown or no check yet since the
   service started holds the rung for the hour. Only that rung: the appraiser repair, DISM/SFC and Windows Update's own offer
   run on Falcon PCs as on any other. A skipped rung is `isoSkipped: "crowdstrikeFalcon"` in the report, `FALCON_ISO_SKIP` in
-  the log and in a failed repair's Failed Updates text, and an ISO upgrade still only wanted is called off. **The rung can
+  the log and in a failed repair's Failed Updates text, and an ISO upgrade still only wanted is called off. **`repair_install`
+  checks Falcon again itself** (`upgrade_may_leave_wanted`), before an upgrade leaves Wanted and right before setup starts,
+  and calls it off unless Falcon is Absent: each hour moves the install along *before* `feature_repair` runs, and Kintsugi's
+  own security install can put Falcon on in between, so `feature_repair`'s call-off alone could come an hour late. **The rung can
   come back once the CSBoot.sys rollback is understood**: drop the `Falcon::Present` arm in `next_step`.
 - **Two DISM runs never overlap.** The investigation's `system-repair` action is deferred while `feature_update::running()`
   (an upgrade, or this repair, holds the worker), and marks itself running (`hardware_check::system_repair_running`), which
