@@ -33,4 +33,8 @@ class SnipeItSettingsRepositoryImpl implements SnipeItSettingsRepository {
   @override
   Future<SnipeItSyncStatus> syncStatus() async =>
       snipeItSyncStatusFromJson(await _api.getJson('$_path/sync-status') as Map<String, dynamic>);
+
+  @override
+  Future<SnipeItOfficeNetworkPaste> parseOfficeNetworks(String text) async => snipeItOfficeNetworkPasteFromJson(
+      await _api.postJson('$_path/office-networks/parse', body: {'text': text}) as Map<String, dynamic>);
 }

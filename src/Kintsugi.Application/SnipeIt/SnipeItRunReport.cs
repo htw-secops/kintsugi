@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Kintsugi.Application.SnipeIt.Commands.SyncSnipeItAssets;
 
 namespace Kintsugi.Application.SnipeIt;
 
@@ -17,7 +18,11 @@ namespace Kintsugi.Application.SnipeIt;
 /// <param name="Failures">Writes that failed or did not read back as written.</param>
 /// <param name="Warnings">Things the run could not do for a host it otherwise updated (a model it could not create).</param>
 /// <param name="Plan">Per asset, what was (or would be) written, old value to new. Capped at
-/// <see cref="SnipeItSync.MaxPlanEntries"/>; <paramref name="PlanTruncated"/> says when it was cut.</param>
+/// <see cref="SnipeItSync.MaxPlanEntries"/>; <paramref name="PlanTruncated"/> says when it was cut. Monitors are in it
+/// too, as <c>Kind</c> <c>monitor</c>.</param>
+/// <param name="Monitors">The monitor half (IP-1137): which PCs were in an office and what it did to their monitors.
+/// <see cref="Matched"/>, <see cref="Created"/>, <see cref="Updated"/> and <see cref="Unchanged"/> count PCs only;
+/// <see cref="Failed"/> and the breaker count both.</param>
 public sealed record SnipeItRunReport(
     DateTimeOffset AtUtc,
     bool DryRun,
@@ -34,7 +39,8 @@ public sealed record SnipeItRunReport(
     IReadOnlyList<string> Failures,
     IReadOnlyList<string> Warnings,
     IReadOnlyList<SnipeItPlannedAsset> Plan,
-    bool PlanTruncated)
+    bool PlanTruncated,
+    SnipeItMonitorSummary? Monitors = null)
 {
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -61,8 +67,27 @@ public sealed record SnipeItRunReport(
         new(at, dryRun, false, error, hosts, 0, 0, 0, 0, 0, null, [], [], [], [], false);
 }
 
-/// <summary>A host the run left alone, and why.</summary>
-public sealed record SnipeItSkip(string Hostname, string Serial, string Reason);
+/// <summary>A host, or one of its monitors (<see cref="Kind"/> <c>monitor</c>, <see cref="Serial"/> the monitor's), the run
+/// left alone, and why.</summary>
+public sealed record SnipeItSkip(string Hostname, string Serial, string Reason, string Kind = SnipeItSync.PcKind);
+
+/// <summary>The monitor half of a run (IP-1137). In a dry run the created, updated and checked-out counts are what a real
+/// run would do.</summary>
+/// <param name="Note">Why no monitor was looked at, when none was: monitors are not configured, or no office internet
+/// addresses are saved.</param>
+/// <param name="HostsInOffice">PCs the server placed in an office this run.</param>
+/// <param name="HostsNotInOffice">PCs not in an office, whose monitors were left alone.</param>
+/// <param name="Monitors">Monitors reported by PCs in an office, counted once each by serial.</param>
+public sealed record SnipeItMonitorSummary(
+    string? Note,
+    int HostsInOffice,
+    int HostsNotInOffice,
+    int Monitors,
+    int Matched,
+    int Created,
+    int Updated,
+    int CheckedOut,
+    int Unchanged);
 
 /// <summary>The change breaker's verdict (<c>SnipeItSync.Trips</c>). <see cref="Changed"/> counts matched assets with a
 /// change to anything but last synced, <see cref="Creating"/> the assets the run would create; it trips past
@@ -71,8 +96,10 @@ public sealed record SnipeItSkip(string Hostname, string Serial, string Reason);
 public sealed record SnipeItBreakerVerdict(
     int Changed, int Matched, int LimitPercent, bool Tripped, bool Overridden, int Creating = 0, int Hosts = 0);
 
-/// <summary>One asset in the plan: an <c>update</c> of asset <see cref="AssetId"/>, or a <c>create</c>.</summary>
-public sealed record SnipeItPlannedAsset(string Hostname, string Serial, int? AssetId, string Action, IReadOnlyList<SnipeItFieldChange> Changes);
+/// <summary>One asset in the plan: an <c>update</c> of asset <see cref="AssetId"/>, or a <c>create</c>. A monitor's
+/// (<see cref="Kind"/> <c>monitor</c>) carries the monitor's serial and the hostname of the PC it was seen on.</summary>
+public sealed record SnipeItPlannedAsset(
+    string Hostname, string Serial, int? AssetId, string Action, IReadOnlyList<SnipeItFieldChange> Changes, string Kind = SnipeItSync.PcKind);
 
 /// <summary>One field: its label, what Snipe holds and what the run writes.</summary>
 public sealed record SnipeItFieldChange(string Field, string? Old, string? New);

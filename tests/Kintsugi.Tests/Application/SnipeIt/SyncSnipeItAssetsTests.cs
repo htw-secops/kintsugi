@@ -13,7 +13,7 @@ namespace Kintsugi.Tests.Application.SnipeIt;
 /// One Snipe-IT sync run over the real repositories with Snipe faked (IP-1136). Every value is made up: the repo is
 /// public, so no real serial, field id or host appears here.
 /// </summary>
-public class SyncSnipeItAssetsTests : IAsyncLifetime
+public partial class SyncSnipeItAssetsTests : IAsyncLifetime
 {
     private const string RamColumn = "_snipeit_memory_901";
     private const string CpuColumn = "_snipeit_cpu_902";
@@ -98,7 +98,7 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
     }
 
     private Task<SnipeItRunReport> Run() =>
-        new SyncSnipeItAssetsCommandHandler(_settings, new HostRepository(_context), _snipe, _context)
+        new SyncSnipeItAssetsCommandHandler(_settings, new HostRepository(_context), _snipe, _context, new PrinterRepository(_context))
             .Handle(new SyncSnipeItAssetsCommand(), CancellationToken.None);
 
     [Fact]
@@ -438,6 +438,16 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
 
         public List<(string Name, int CategoryId, int ManufacturerId, int FieldsetId)> CreatedModels { get; } = new();
 
+        public List<string?> CreatedModelNumbers { get; } = new();
+
+        public List<(int AssetId, int LocationId)> Checkouts { get; } = new();
+
+        /// <summary>Answers a checkout with success and keeps nothing, as a Snipe that refused it quietly would.</summary>
+        public bool IgnoreCheckouts { get; set; }
+
+        /// <summary>The category each model is in, so an asset created on a model reads back in that category.</summary>
+        public Dictionary<int, int> ModelCategories { get; } = new();
+
         public List<string> CreatedManufacturers { get; } = new();
 
         /// <summary>Columns this fake Snipe accepts and silently drops.</summary>
@@ -503,12 +513,26 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
         }
 
         public Task<int> CreateModelAsync(
-            SnipeItConnection connection, string name, int categoryId, int manufacturerId, int fieldsetId, CancellationToken cancellationToken)
+            SnipeItConnection connection, string name, int categoryId, int manufacturerId, int fieldsetId, CancellationToken cancellationToken,
+            string? modelNumber = null)
         {
             CreatedModels.Add((name, categoryId, manufacturerId, fieldsetId));
+            CreatedModelNumbers.Add(modelNumber);
             var id = _nextId++;
             Models.Add(new SnipeItItem(id, name));
+            ModelCategories[id] = categoryId;
             return Task.FromResult(id);
+        }
+
+        public Task CheckoutToLocationAsync(SnipeItConnection connection, int assetId, int locationId, CancellationToken cancellationToken)
+        {
+            Checkouts.Add((assetId, locationId));
+            if (!IgnoreCheckouts)
+            {
+                Assets[assetId] = Assets[assetId] with { AssignedTo = new SnipeItAssignment("location", locationId, null) };
+            }
+
+            return Task.CompletedTask;
         }
 
         private SnipeItAsset Apply(SnipeItAsset asset, IReadOnlyDictionary<string, object> values)
@@ -519,10 +543,15 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
                 fields[key] = value.ToString();
             }
 
+            var modelId = values.TryGetValue("model_id", out var model) ? (int)model : asset.ModelId;
             return asset with
             {
                 Name = values.TryGetValue("name", out var name) ? (string)name : asset.Name,
-                ModelId = values.TryGetValue("model_id", out var model) ? (int)model : asset.ModelId,
+                AssetTag = values.TryGetValue("asset_tag", out var tag) ? (string)tag : asset.AssetTag,
+                ModelId = modelId,
+                ModelName = modelId is { } m && Models.FirstOrDefault(x => x.Id == m) is { } known ? known.Name : asset.ModelName,
+                CategoryId = modelId is { } c && ModelCategories.TryGetValue(c, out var category) ? category : asset.CategoryId,
+                RtdLocationId = values.TryGetValue("rtd_location_id", out var location) ? (int)location : asset.RtdLocationId,
                 CustomFields = fields,
             };
         }

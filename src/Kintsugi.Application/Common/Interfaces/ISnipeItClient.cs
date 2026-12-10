@@ -50,8 +50,15 @@ public interface ISnipeItClient
 
     Task<int> CreateManufacturerAsync(SnipeItConnection connection, string name, CancellationToken cancellationToken);
 
+    /// <summary>Creates a model. <paramref name="modelNumber"/> is sent only when given: a monitor's model carries the
+    /// monitor's friendly name there, as the NinjaOne script set it (IP-1137).</summary>
     Task<int> CreateModelAsync(
-        SnipeItConnection connection, string name, int categoryId, int manufacturerId, int fieldsetId, CancellationToken cancellationToken);
+        SnipeItConnection connection, string name, int categoryId, int manufacturerId, int fieldsetId, CancellationToken cancellationToken,
+        string? modelNumber = null);
+
+    /// <summary>Checks an asset out to a location (<c>POST hardware/{id}/checkout</c>). Only the monitor half of the sync
+    /// calls it (IP-1137): a PC's checkout belongs to people. Retried on a 429 only.</summary>
+    Task CheckoutToLocationAsync(SnipeItConnection connection, int assetId, int locationId, CancellationToken cancellationToken);
 }
 
 public enum SnipeItList
@@ -61,10 +68,13 @@ public enum SnipeItList
     StatusLabels,
     Categories,
     Fieldsets,
+    Locations,
 }
 
 /// <summary>One Snipe asset as the sync reads it. <see cref="CustomFields"/> is keyed by <c>db_column_name</c> (Snipe
-/// keys its own JSON by the field's label, which an administrator can rename).</summary>
+/// keys its own JSON by the field's label, which an administrator can rename). <see cref="CategoryId"/> (the model's
+/// category), <see cref="RtdLocationId"/> (the default location) and <see cref="AssignedTo"/> (what it is checked out
+/// to, if anything) are read for the monitor half (IP-1137).</summary>
 public sealed record SnipeItAsset(
     int Id,
     string? Serial,
@@ -72,7 +82,14 @@ public sealed record SnipeItAsset(
     string? AssetTag,
     int? ModelId,
     string? ModelName,
-    IReadOnlyDictionary<string, string?> CustomFields);
+    IReadOnlyDictionary<string, string?> CustomFields,
+    int? CategoryId = null,
+    int? RtdLocationId = null,
+    SnipeItAssignment? AssignedTo = null);
+
+/// <summary>What an asset is checked out to: Snipe's <c>assigned_to</c>, whose <see cref="Type"/> is <c>location</c>,
+/// <c>user</c> or <c>asset</c>.</summary>
+public sealed record SnipeItAssignment(string Type, int Id, string? Name);
 
 public sealed record SnipeItItem(int Id, string Name);
 

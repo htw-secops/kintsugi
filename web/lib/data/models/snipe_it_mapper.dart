@@ -1,7 +1,9 @@
 import '../../domain/entities/snipe_it.dart';
 
-/// Reads Settings > Snipe-IT's wire shapes (IP-1136), mirrored by hand from `SnipeItSettingsDto`, `SnipeItRunReport`,
-/// `SnipeItOptionsDto` and `SnipeItSyncStatusDto` (`src/Kintsugi.Application/SnipeIt/`), camelCase. Every field
+/// Reads Settings > Snipe-IT's wire shapes (IP-1136, IP-1137), mirrored by hand from `SnipeItSettingsDto`,
+/// `SnipeItRunReport` (with `SnipeItMonitorSummary`), `SnipeItOptionsDto`, `SnipeItSyncStatusDto` and
+/// `SnipeItOfficeNetworkPaste` (`src/Kintsugi.Application/SnipeIt/`, `src/Kintsugi.Domain/Entities/SnipeItOfficeNetwork.cs`),
+/// camelCase. Every field
 /// defaults when absent, so an older server's answer reads as "nothing yet" rather than throwing.
 
 SnipeItSettings snipeItSettingsFromJson(Map<String, dynamic> json) => SnipeItSettings(
@@ -28,7 +30,36 @@ SnipeItSettings snipeItSettingsFromJson(Map<String, dynamic> json) => SnipeItSet
       ],
       lastRunUtc: _date(json['lastRunUtc']),
       lastRun: json['lastRun'] is Map<String, dynamic> ? snipeItRunReportFromJson(json['lastRun'] as Map<String, dynamic>) : null,
+      monitorCategoryId: _int(json['monitorCategoryId']),
+      monitorFieldsetId: _int(json['monitorFieldsetId']),
+      monitorStatusId: _int(json['monitorStatusId']),
+      monitorTagPrefix: json['monitorTagPrefix'] as String?,
+      monitorUserColumn: json['monitorUserColumn'] as String?,
+      officeNetworks: _networks(json['officeNetworks']),
+      officeAddressesSaved: json['officeAddressesSaved'] as bool? ?? false,
     );
+
+/// The answer to `POST …/office-networks/parse`.
+SnipeItOfficeNetworkPaste snipeItOfficeNetworkPasteFromJson(Map<String, dynamic> json) => SnipeItOfficeNetworkPaste(
+      _networks(json['networks']),
+      [
+        for (final line in (json['refused'] as List<dynamic>?) ?? const [])
+          SnipeItRefusedLine(
+            _int((line as Map<String, dynamic>)['lineNumber']) ?? 0,
+            line['line'] as String? ?? '',
+            line['reason'] as String? ?? '',
+          ),
+      ],
+    );
+
+List<SnipeItOfficeNetwork> _networks(Object? json) => [
+      for (final entry in (json as List<dynamic>?) ?? const [])
+        if (entry is Map<String, dynamic> && entry['network'] is String && _int(entry['locationId']) != null)
+          SnipeItOfficeNetwork(entry['network'] as String, _int(entry['locationId'])!, entry['locationName'] as String?),
+    ];
+
+Map<String, dynamic> _networkToJson(SnipeItOfficeNetwork n) =>
+    {'network': n.network, 'locationId': n.locationId, 'locationName': n.locationName};
 
 SnipeItRunReport snipeItRunReportFromJson(Map<String, dynamic> json) => SnipeItRunReport(
       atUtc: _date(json['atUtc']),
@@ -48,6 +79,7 @@ SnipeItRunReport snipeItRunReportFromJson(Map<String, dynamic> json) => SnipeItR
             (skip as Map<String, dynamic>)['hostname'] as String? ?? '',
             skip['serial'] as String? ?? '',
             skip['reason'] as String? ?? '',
+            skip['kind'] as String? ?? 'pc',
           ),
       ],
       failures: _strings(json['failures']),
@@ -59,6 +91,7 @@ SnipeItRunReport snipeItRunReportFromJson(Map<String, dynamic> json) => SnipeItR
             serial: entry['serial'] as String? ?? '',
             assetId: _int(entry['assetId']),
             action: entry['action'] as String? ?? 'update',
+            kind: entry['kind'] as String? ?? 'pc',
             changes: [
               for (final change in (entry['changes'] as List<dynamic>?) ?? const [])
                 SnipeItFieldChange(
@@ -70,6 +103,19 @@ SnipeItRunReport snipeItRunReportFromJson(Map<String, dynamic> json) => SnipeItR
           ),
       ],
       planTruncated: json['planTruncated'] as bool? ?? false,
+      monitors: json['monitors'] is Map<String, dynamic> ? _monitors(json['monitors'] as Map<String, dynamic>) : null,
+    );
+
+SnipeItMonitorSummary _monitors(Map<String, dynamic> json) => SnipeItMonitorSummary(
+      note: json['note'] as String?,
+      hostsInOffice: _int(json['hostsInOffice']) ?? 0,
+      hostsNotInOffice: _int(json['hostsNotInOffice']) ?? 0,
+      monitors: _int(json['monitors']) ?? 0,
+      matched: _int(json['matched']) ?? 0,
+      created: _int(json['created']) ?? 0,
+      updated: _int(json['updated']) ?? 0,
+      checkedOut: _int(json['checkedOut']) ?? 0,
+      unchanged: _int(json['unchanged']) ?? 0,
     );
 
 SnipeItOptions snipeItOptionsFromJson(Map<String, dynamic> json) => SnipeItOptions(
@@ -84,6 +130,7 @@ SnipeItOptions snipeItOptionsFromJson(Map<String, dynamic> json) => SnipeItOptio
       statusLabels: _choices(json['statusLabels']),
       categories: _choices(json['categories']),
       fieldsets: _choices(json['fieldsets']),
+      locations: _choices(json['locations']),
     );
 
 SnipeItSyncStatus snipeItSyncStatusFromJson(Map<String, dynamic> json) => SnipeItSyncStatus(
@@ -107,6 +154,12 @@ Map<String, dynamic> snipeItSettingsUpdateToJson(SnipeItSettingsUpdate update) =
       'fieldsetId': update.fieldsetId,
       'fieldMap': update.fieldMap,
       'tabletPatterns': update.tabletPatterns,
+      'monitorCategoryId': update.monitorCategoryId,
+      'monitorFieldsetId': update.monitorFieldsetId,
+      'monitorStatusId': update.monitorStatusId,
+      'monitorTagPrefix': update.monitorTagPrefix,
+      'monitorUserColumn': update.monitorUserColumn,
+      'officeNetworks': [for (final n in update.officeNetworks) _networkToJson(n)],
     };
 
 SnipeItBreaker _breaker(Map<String, dynamic> json) => SnipeItBreaker(

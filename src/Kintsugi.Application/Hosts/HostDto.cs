@@ -59,7 +59,8 @@ public record HostDto(
     string? WindowsUpgrade = null,
     bool WindowsNoLongerServiced = false,
     HardwareInventory? HardwareInventory = null,
-    DateTimeOffset? HardwareInventoryReportedUtc = null)
+    DateTimeOffset? HardwareInventoryReportedUtc = null,
+    SnipeIt.SnipeItOfficePlacement? Office = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -73,7 +74,8 @@ public record HostDto(
     /// id) gets the part that comes from the host itself: its agent and when it was last seen. <c>HardwareInventory</c> is
     /// filled only with <paramref name="includeHardware"/>, which the single-host read passes and the list does not: up to
     /// sixteen monitors and a cellular block per PC is the host page's detail, not something every poll of the Hosts list
-    /// should carry for the whole fleet.
+    /// should carry for the whole fleet. <c>Office</c> (where the server placed the PC for its monitors' Snipe-IT location,
+    /// IP-1137) is set by the single-host read only, with <c>with</c>, for the same reason.
     /// </remarks>
     public static HostDto FromEntity(
         Host host,

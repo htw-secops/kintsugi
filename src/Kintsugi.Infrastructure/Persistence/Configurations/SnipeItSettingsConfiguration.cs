@@ -16,7 +16,12 @@ public class SnipeItSettingsConfiguration : IEntityTypeConfiguration<SnipeItSett
         builder.Property(s => s.TabletPatternsJson).HasColumnType("text").IsRequired();
         // The last run's report, plan included: bounded by SnipeItSync's caps, not by the column.
         builder.Property(s => s.LastRunJson).HasColumnType("text");
+        builder.Property(s => s.MonitorTagPrefix).HasMaxLength(SnipeItSettings.MaxMonitorTagPrefixLength);
+        builder.Property(s => s.MonitorUserColumn).HasMaxLength(SnipeItSettings.MaxColumnLength);
+        builder.Property(s => s.OfficeNetworksJson).HasColumnType("text").IsRequired().HasDefaultValue("[]");
         builder.Ignore(s => s.IsConnected);
+        builder.Ignore(s => s.OfficeNetworks);
+        builder.Ignore(s => s.MonitorsConfigured);
         builder.Ignore(s => s.FieldMap);
         builder.Ignore(s => s.TabletPatterns);
     }

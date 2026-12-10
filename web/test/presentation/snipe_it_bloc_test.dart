@@ -91,6 +91,17 @@ class _FakeRepository implements SnipeItSettingsRepository {
 
   @override
   Future<SnipeItSyncStatus> syncStatus() async => status;
+
+  String? pasted;
+
+  @override
+  Future<SnipeItOfficeNetworkPaste> parseOfficeNetworks(String text) async {
+    pasted = text;
+    return const SnipeItOfficeNetworkPaste(
+      [SnipeItOfficeNetwork('192.0.2.0/24', 71, 'Office A')],
+      [SnipeItRefusedLine(2, '10.1 = 5', 'not an IPv4 network')],
+    );
+  }
 }
 
 SnipeItBloc _bloc(_FakeRepository r) => SnipeItBloc(
@@ -100,6 +111,7 @@ SnipeItBloc _bloc(_FakeRepository r) => SnipeItBloc(
       allowNextRun: AllowNextSnipeItRun(r),
       startSync: StartSnipeItSync(r),
       getSyncStatus: GetSnipeItSyncStatus(r),
+      parseOfficeNetworks: ParseSnipeItOfficeNetworks(r),
     );
 
 void main() {
@@ -253,5 +265,43 @@ void main() {
     expect(repository.saved!.token, isNull);
     expect(repository.saved!.newAssetStatusId, 2);
     expect(repository.saved!.tabletPatterns, ['Surface Pro']);
+  });
+
+  testWidgets('a paste adds its networks to the table, lists the refused lines, and Save sends the table (IP-1137)',
+      (tester) async {
+    repository.stored = _settings();
+    tester.view.physicalSize = const Size(1600, 4000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: BlocProvider(
+          create: (_) => _bloc(repository)..add(const SnipeItRequested()),
+          child: const SnipeItForm(),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('No office internet addresses are saved'), findsWidgets);
+    expect(find.text('No office networks yet.'), findsOneWidget);
+
+    final pasteBox = find.ancestor(of: find.text('PASTE NETWORKS (NETWORK = LOCATION ID, ONE PER LINE)'), matching: find.byType(Column)).first;
+    await tester.enterText(find.descendant(of: pasteBox, matching: find.byType(TextField)), '192.0.2.0/24 = 71\n10.1 = 5');
+    await tester.ensureVisible(find.text('Add Pasted Lines'));
+    await tester.tap(find.text('Add Pasted Lines'));
+    await tester.pumpAndSettle();
+
+    expect(repository.pasted, '192.0.2.0/24 = 71\n10.1 = 5');
+    expect(find.text('No office networks yet.'), findsNothing);
+    expect(find.text('Office A (id 71)'), findsOneWidget);
+    expect(find.textContaining('Line 2: 10.1 = 5: not an IPv4 network'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Save Settings'));
+    await tester.tap(find.text('Save Settings'));
+    await tester.pumpAndSettle();
+    expect(repository.saved!.officeNetworks, const [SnipeItOfficeNetwork('192.0.2.0/24', 71, 'Office A')]);
   });
 }

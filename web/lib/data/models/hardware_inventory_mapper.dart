@@ -1,7 +1,7 @@
 import '../../core/network/json_reader.dart';
 import '../../domain/entities/hardware_inventory.dart';
 
-/// Reads `HostDto.hardwareInventory` and `hardwareInventoryReportedUtc` from the single-host read
+/// Reads `HostDto.hardwareInventory`, `hardwareInventoryReportedUtc` and `office` (IP-1137) from the single-host read
 /// (`GET /api/hosts/{id}`; the list never carries them). Hand-mirrored from the server's `HardwareInventory`
 /// record (`src/Kintsugi.Application/Hosts/HardwareInventory.cs`), which mirrors the Windows agent's
 /// `hardware_inventory.rs`; see `.claude/rules/hand-mirrored-dtos.md`. Pinned by
@@ -11,6 +11,16 @@ HostHardware hostHardwareFromJson(Map<String, dynamic> host) {
   final inventory = host['hardwareInventory'];
   final json = inventory is Map<String, dynamic> ? inventory : const <String, dynamic>{};
   return HostHardware(
+    office: switch (host['office']) {
+      final Map<String, dynamic> o when o['status'] is String => HostOffice(
+          status: o['status'] as String,
+          reason: _text(o['reason']) ?? '',
+          locationId: _number(o['locationId']),
+          network: _text(o['network']),
+          locationName: _text(o['locationName']),
+        ),
+      _ => null,
+    },
     machine: switch (json['machine']) {
       final Map<String, dynamic> m => HardwareMachine(
           manufacturer: _text(m['manufacturer']),
