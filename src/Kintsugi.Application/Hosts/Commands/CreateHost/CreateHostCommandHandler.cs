@@ -16,11 +16,13 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     private readonly ICheckInLoadBalancer _loadBalancer;
     private readonly IPatchFailureRepository _failures;
     private readonly IRestartPolicyRepository _restartPolicy;
+    private readonly IWindowsPatchBaselineRepository _baselines;
 
     public CreateHostCommandHandler(
         IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer, IPatchFailureRepository failures,
-        IRestartPolicyRepository restartPolicy)
+        IRestartPolicyRepository restartPolicy, IWindowsPatchBaselineRepository baselines)
     {
+        _baselines = baselines;
         _restartPolicy = restartPolicy;
         _hostRepository = hostRepository;
         _unitOfWork = unitOfWork;
@@ -64,7 +66,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             }
 
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-            return new CreateHostResult(ForAgent(HostDto.FromEntity(existing)), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken));
+            return new CreateHostResult(await ForAgentAsync(existing, cancellationToken), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken));
         }
 
         await ReclaimHostnameAsync(request.Hostname, selfId: null, cancellationToken);
@@ -92,7 +94,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         await _hostRepository.AddAsync(host, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return new CreateHostResult(ForAgent(HostDto.FromEntity(host)), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken));
+        return new CreateHostResult(await ForAgentAsync(host, cancellationToken), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken));
     }
 
     /// <summary>The restart policy this host's agent is to follow, resolved here from its department, which never leaves the
@@ -125,11 +127,33 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     {
         foreach (var failure in await _failures.GetOutstandingForHostAsync(hostId, cancellationToken))
         {
-            if (OperatingSystemUpdateFailure.IsOperatingSystem(failure.ApplicationName))
+            // Not the agent's feature-upgrade repair: no ordinary update waiting says nothing about an upgrade Windows Update
+            // will not offer. Those close when the agent next installs a Windows update (ReportOperatingSystemPatched).
+            if (OperatingSystemUpdateFailure.IsOperatingSystem(failure.ApplicationName)
+                && !OperatingSystemUpdateFailure.IsFeatureUpgradeRepair(failure.ApplicationName, failure.Details))
             {
                 failure.Resolve(PatchFailureResolution.FalsePositiveAutoResolved);
             }
         }
+    }
+
+    /// <summary>
+    /// The check-in answer for this host's agent. A Windows host also hears whether its build is no longer serviced
+    /// (<see cref="WindowsPatchCompliance.UnsupportedOs"/>), which is what lets the Windows agent upgrade it from Kintsugi's
+    /// ISO when Windows Update will not (<c>feature_repair.rs</c>, IP-1125): the rule stays here, in one place. Judged as of
+    /// now, since the host is checking in: the stale rule does not apply.
+    /// </summary>
+    private async Task<HostDto> ForAgentAsync(Host host, CancellationToken cancellationToken)
+    {
+        var dto = ForAgent(HostDto.FromEntity(host));
+        if (PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows)
+        {
+            return dto;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var verdict = WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, now, await _baselines.GetAllAsync(cancellationToken), now);
+        return dto with { WindowsNoLongerServiced = verdict?.State == WindowsPatchCompliance.UnsupportedOs };
     }
 
     /// <summary>The check-in answer without the inventory details: they are set by administrators for the Hosts page,
@@ -143,6 +167,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         AssignedShortName = null,
         HasAssignedPerson = false,
         WindowsUpdateState = null,
+        WindowsUpgrade = null,
         Asset = null,
     };
 

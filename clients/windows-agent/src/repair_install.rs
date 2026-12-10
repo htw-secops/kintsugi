@@ -20,6 +20,15 @@
 //! restarts underneath anyone: once setup has staged the repair, `reboot_pending` (via `awaiting_restart`) says a restart
 //! is needed and the restart prompts take it from there. Windows updates and self-update wait while setup runs or is
 //! staged. After the restart `InstallDate` tells whether it took: an in-place install resets it.
+//!
+//! **The same install, as an upgrade (IP-1125).** `feature_repair` asks for one with [`request_upgrade`] for a PC on a
+//! build Microsoft no longer services whose Windows Update will not offer the target release. Everything above is the
+//! same (signed media, a Microsoft-signed setup, mains power, `/noreboot`, the restart policy, `InstallDate`, `tried`);
+//! the differences are the medium (newer than this PC's build, never newer than the patching policy's
+//! `windowsTargetRelease`: [`Gate::cap`]), that it waits in maintenance mode and never runs on Windows Server, and that
+//! what becomes of it goes to `feature_repair`'s report and, on failure, to Failed Updates through `feature_update`
+//! ([`take_upgrade_failure`]), never ahead of an unrelated update failure. **The cap applies to repair installs too**: no
+//! ISO newer than the target or this PC's own build, whichever is newer, is ever used.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -66,6 +75,91 @@ struct State {
     /// What to tell an administrator: it leads the next Windows update failure this host reports.
     #[serde(default)]
     note: Option<String>,
+    /// Whether the install under way repairs this PC's Windows or upgrades it (`request_upgrade`).
+    #[serde(default)]
+    purpose: Purpose,
+    /// Where an upgrade stands, in words, for the log. An upgrade never writes `note`, which leads unrelated failures.
+    #[serde(default)]
+    upgrade_note: Option<String>,
+    /// An upgrade that failed or rolled back, waiting for `feature_update` to report it (`take_upgrade_failure`).
+    #[serde(default)]
+    upgrade_failure: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Purpose {
+    #[default]
+    Repair,
+    Upgrade,
+}
+
+/// What [`tick`] needs from the patching policy and the check-in answer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Gate<'a> {
+    /// The patching policy's `windowsTargetRelease`, blank or absent for none.
+    pub target_release: Option<&'a str>,
+    pub in_maintenance: bool,
+    pub is_server: bool,
+}
+
+impl Gate<'_> {
+    /// The newest build an ISO may install on a PC on `build`. With no target, any (a repair install, as before; an
+    /// upgrade is never started without one). With a target, the target's build or this PC's own, whichever is newer, so
+    /// a PC already past the target can still be repaired at its own build and is never moved further. A target whose
+    /// build this agent does not know caps at this PC's own build.
+    fn cap(&self, build: u32) -> Option<u32> {
+        let target = self.target_release.map(str::trim).filter(|t| !t.is_empty())?;
+        let target_build = crate::feature_update::parse_release(target).and_then(crate::feature_repair::release_build);
+        Some(target_build.map_or(build, |target_build| target_build.max(build)))
+    }
+
+    /// Why an upgrade must not start now, if it must not.
+    fn holds_upgrade(&self) -> Option<&'static str> {
+        if self.is_server {
+            Some("this is a Windows Server, which is upgraded by its owner")
+        } else if self.in_maintenance {
+            Some("this host is in maintenance mode")
+        } else if self.target_release.is_none_or(|t| t.trim().is_empty()) {
+            Some("the patching policy names no target release")
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether a wanted upgrade may leave Wanted now.
+#[derive(Debug, PartialEq, Eq)]
+enum UpgradeGo {
+    Proceed,
+    /// Not now, for this reason; it stays Wanted.
+    Wait(&'static str),
+    /// Not at all: back to Idle, for this reason.
+    CallOff(&'static str),
+}
+
+/// The check before an upgrade leaves Wanted, made by [`tick`] and again right before setup starts (the ISO's download
+/// can take hours). Shane, 10 Dec 2026: no ISO upgrade on a PC with CrowdStrike Falcon, since the one ISO run so far rolled
+/// back on its CSBoot.sys. `feature_repair` calls a wanted one off when it sees Falcon, but it runs after this each hour,
+/// and Kintsugi's own security install can put Falcon on between the two, so this checks the hour's security agent
+/// check itself and calls the upgrade off unless Falcon is Absent. Unknown counts as not Absent: `feature_repair` asks
+/// again once it is.
+fn upgrade_may_leave_wanted(gate: &Gate, falcon: crate::feature_repair::Falcon) -> UpgradeGo {
+    use crate::feature_repair::Falcon;
+    match falcon {
+        Falcon::Present => return UpgradeGo::CallOff(crate::feature_repair::FALCON_ISO_SKIP),
+        Falcon::Unknown => return UpgradeGo::CallOff("the security agent check could not say whether CrowdStrike Falcon is present"),
+        Falcon::Absent => {}
+    }
+    match gate.holds_upgrade() {
+        Some(reason) => UpgradeGo::Wait(reason),
+        None => UpgradeGo::Proceed,
+    }
+}
+
+/// Falcon as the hour's security agent check last saw it, without running one (`security_agents::cached`).
+fn falcon_now() -> crate::feature_repair::Falcon {
+    crate::feature_repair::falcon_from(crate::security_agents::cached().as_deref())
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +259,7 @@ impl State {
         self.broken_in_boots = self.broken_in_boots.split_off(keep_from);
         if self.stage == Stage::Idle && self.broken_in_boots.len() >= 2 {
             self.stage = Stage::Wanted;
+            self.purpose = Purpose::Repair;
             self.note = Some(match &self.tried_because {
                 // After one did not take, that is the news, and this failure's report goes out before `tick` looks for
                 // an untried ISO. "...is scheduled" here filed it as "Kintsugi is reinstalling Windows over itself".
@@ -178,6 +273,17 @@ impl State {
         true
     }
 
+    /// Calls off an upgrade that is still only wanted, for `reason`. True when it did.
+    fn call_off_upgrade(&mut self, reason: &str) -> bool {
+        if self.stage != Stage::Wanted || self.purpose != Purpose::Upgrade {
+            return false;
+        }
+        self.stage = Stage::Idle;
+        self.purpose = Purpose::Repair;
+        self.upgrade_note = Some(format!("the in-place upgrade from Kintsugi's Windows ISO was called off: {reason}"));
+        true
+    }
+
     /// What a Windows update install has to wait for, if anything.
     fn blocks_updates(&self) -> Option<&'static str> {
         match self.stage {
@@ -188,24 +294,30 @@ impl State {
     }
 }
 
-/// Picks the medium for a PC in `language` on `build`: its own language, its build or newer, not tried before, newest first.
-fn choose<'a>(media: &'a [Medium], language: &str, build: u32, tried: &[String]) -> Option<&'a Medium> {
+/// Picks the medium for a PC in `language`: its own language, a build from `min` up to `cap`, not tried before, newest
+/// first. A repair takes `min` as this PC's build; an upgrade takes the build after it.
+fn choose<'a>(media: &'a [Medium], language: &str, min: u32, cap: Option<u32>, tried: &[String]) -> Option<&'a Medium> {
     media
         .iter()
-        .filter(|m| m.language.eq_ignore_ascii_case(language) && m.build >= build && !tried.contains(&m.sha256))
+        .filter(|m| m.language.eq_ignore_ascii_case(language) && m.build >= min && cap.is_none_or(|cap| m.build <= cap) && !tried.contains(&m.sha256))
         .max_by_key(|m| m.build)
 }
 
 /// Why `choose` found nothing: no ISO in this PC's language at its build or newer, or only ones already tried here. The
 /// second leads with the marker OperatingSystemUpdateFailure.cs reads as "Windows could not repair itself" and says why
 /// the last one did not take, rather than "no Windows ISO", which sent an administrator to add an ISO already there.
-fn nothing_to_try(media: &[Medium], language: &str, build: u32, because: impl FnOnce() -> Option<String>) -> Outcome {
-    let builds: Vec<String> =
-        media.iter().filter(|m| m.language.eq_ignore_ascii_case(language) && m.build >= build).map(|m| m.build.to_string()).collect();
+fn nothing_to_try(media: &[Medium], language: &str, build: u32, cap: Option<u32>, because: impl FnOnce() -> Option<String>) -> Outcome {
+    let builds: Vec<String> = media
+        .iter()
+        .filter(|m| m.language.eq_ignore_ascii_case(language) && m.build >= build && cap.is_none_or(|cap| m.build <= cap))
+        .map(|m| m.build.to_string())
+        .collect();
     if builds.is_empty() {
-        return Outcome::Waiting(format!(
-            "Kintsugi has no Windows ISO for {language} at build {build} or newer yet (Clients screen, Windows repair media)"
-        ));
+        let range = match cap {
+            Some(cap) => format!("from build {build} up to {cap}"),
+            None => format!("at build {build} or newer"),
+        };
+        return Outcome::Waiting(format!("Kintsugi has no Windows ISO for {language} {range} yet (Clients screen, Windows repair media)"));
     }
     let because = because().map(|b| format!(": {b}")).unwrap_or_default();
     Outcome::Spent(format!(
@@ -308,6 +420,7 @@ pub fn request() -> std::result::Result<(), &'static str> {
     match state.stage {
         Stage::Idle => {
             state.stage = Stage::Wanted;
+            state.purpose = Purpose::Repair;
             state.note = Some("an unstable-device investigation asked for an in-place repair install".into());
             state.save();
             Ok(())
@@ -315,6 +428,66 @@ pub fn request() -> std::result::Result<(), &'static str> {
         Stage::Wanted => Err("An in-place repair install is already scheduled."),
         Stage::Running { .. } => Err("An in-place repair install is already running."),
         Stage::Staged { .. } => Err("An in-place repair install is already waiting for a restart."),
+    }
+}
+
+/// Asked for by `feature_repair` for a PC on a build Microsoft no longer services that Windows Update will not upgrade:
+/// the same install from Kintsugi's ISO, as an upgrade to a build newer than this PC's and no newer than the target.
+/// Refused while a repair install or another upgrade is under way.
+pub fn request_upgrade() -> std::result::Result<(), &'static str> {
+    let mut state = State::load();
+    match state.stage {
+        Stage::Idle => {
+            state.stage = Stage::Wanted;
+            state.purpose = Purpose::Upgrade;
+            state.upgrade_note = Some("an in-place upgrade from Kintsugi's Windows ISO is scheduled".into());
+            state.save();
+            Ok(())
+        }
+        Stage::Wanted => Err("An in-place install from Kintsugi's ISO is already scheduled."),
+        Stage::Running { .. } => Err("An in-place install from Kintsugi's ISO is already running."),
+        Stage::Staged { .. } => Err("An in-place install from Kintsugi's ISO is already waiting for a restart."),
+    }
+}
+
+/// Calls off an upgrade that is still only wanted: the PC reached the target, Windows Update offers the upgrade itself
+/// now, or the target was cleared. One already running or staged is left to finish.
+pub fn cancel_upgrade() {
+    let mut state = State::load();
+    if state.stage == Stage::Wanted && state.purpose == Purpose::Upgrade {
+        state.stage = Stage::Idle;
+        state.purpose = Purpose::Repair;
+        state.upgrade_note = None;
+        state.save();
+        crate::logging::info("the in-place upgrade from Kintsugi's Windows ISO is no longer needed");
+    }
+}
+
+/// An upgrade that failed or rolled back since the last call, for `feature_update` to report to Failed Updates.
+pub fn take_upgrade_failure() -> Option<String> {
+    let mut state = State::load();
+    let failure = state.upgrade_failure.take()?;
+    state.save();
+    Some(failure)
+}
+
+/// Whether an install from the ISO, of either purpose, is wanted, running or staged.
+pub fn under_way() -> bool {
+    State::load().stage != Stage::Idle
+}
+
+/// Where an upgrade from the ISO stands, for `feature_repair`'s report: `scheduled`, `running` or `staged`; `None` when
+/// none is under way.
+pub fn upgrade_stage() -> Option<&'static str> {
+    let state = State::load();
+    if state.purpose != Purpose::Upgrade {
+        return None;
+    }
+    match state.stage {
+        Stage::Idle => None,
+        Stage::Wanted => Some("scheduled"),
+        Stage::Running { .. } => Some("running"),
+        Stage::Staged { .. } => Some("staged"),
     }
 }
 
@@ -347,7 +520,7 @@ pub fn busy() -> bool {
 
 /// Moves a repair install on: settles one a restart has finished, and starts the worker for one that is wanted. Run
 /// after each hourly check-in; cheap when there is nothing to do.
-pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
+pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
     let mut state = State::load();
     match state.stage.clone() {
         Stage::Idle => {}
@@ -365,23 +538,52 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
                 return;
             }
             let install_date = install_date().unwrap_or(0);
+            let upgrade = state.purpose == Purpose::Upgrade;
             if install_date > install_date_before {
-                crate::logging::info("the in-place repair install finished: Windows was reinstalled over itself");
-                state.note = Some("an in-place repair install reinstalled Windows over itself; updates are being tried again".into());
-                state.broken_in_boots.clear();
-                state.tried_because = None;
+                if upgrade {
+                    crate::logging::info("the in-place upgrade from Kintsugi's Windows ISO finished");
+                    state.upgrade_note = Some("the in-place upgrade from Kintsugi's Windows ISO finished".into());
+                } else {
+                    crate::logging::info("the in-place repair install finished: Windows was reinstalled over itself");
+                    state.note = Some("an in-place repair install reinstalled Windows over itself; updates are being tried again".into());
+                    state.broken_in_boots.clear();
+                    state.tried_because = None;
+                }
             } else {
                 let because = rollback_reason(&config::repair_media_dir().join("setup-logs")).unwrap_or_else(|| ROLLED_BACK.into());
-                crate::logging::warn(&format!("the in-place repair install did not take: {because}"));
-                state.note = Some(format!("an in-place repair install was tried and did not take ({because}); it is not tried again with the same ISO"));
                 state.tried.push(sha256);
-                state.tried_because = Some(because);
+                if upgrade {
+                    crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO did not take: {because}"));
+                    state.upgrade_failure = Some(format!("{UPGRADE_FAILURE_MARKER} ({because}); it is not tried again with the same ISO"));
+                    state.upgrade_note = state.upgrade_failure.clone();
+                } else {
+                    crate::logging::warn(&format!("the in-place repair install did not take: {because}"));
+                    state.note = Some(format!("an in-place repair install was tried and did not take ({because}); it is not tried again with the same ISO"));
+                    state.tried_because = Some(because);
+                }
             }
             state.stage = Stage::Idle;
+            state.purpose = Purpose::Repair;
             state.save();
             remove_media();
         }
         Stage::Wanted => {
+            if state.purpose == Purpose::Upgrade {
+                match upgrade_may_leave_wanted(&gate, falcon_now()) {
+                    UpgradeGo::Proceed => {}
+                    UpgradeGo::Wait(reason) => {
+                        crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO waits: {reason}"));
+                        return;
+                    }
+                    UpgradeGo::CallOff(reason) => {
+                        if state.call_off_upgrade(reason) {
+                            crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO is called off: {reason}"));
+                            state.save();
+                        }
+                        return;
+                    }
+                }
+            }
             // Not while an update install (the repair ladder's too) runs: two installs of Windows must not overlap.
             // The stage stays Wanted, so the next tick tries again.
             if !may_start(update_install_busy()) {
@@ -394,8 +596,10 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>) {
                 return;
             }
             let config = config.clone();
+            let target_release = gate.target_release.map(str::to_string);
             std::thread::spawn(move || {
-                let result = prepare_and_run(&config, &identity);
+                let gate = Gate { target_release: target_release.as_deref(), ..Gate::default() };
+                let result = prepare_and_run(&config, &identity, &gate);
                 finish(result);
                 WORKER.store(false, Ordering::SeqCst);
             });
@@ -426,10 +630,17 @@ enum Outcome {
     Refused { sha256: String, reason: String },
     /// Setup was still running when this agent stopped waiting; a later tick settles it.
     StillRunning,
+    /// An upgrade called off right before setup, for this reason ([`upgrade_may_leave_wanted`]).
+    CalledOff(&'static str),
 }
 
 fn finish(result: Result<Outcome>) {
     let mut state = State::load();
+    if state.purpose == Purpose::Upgrade {
+        finish_upgrade(&mut state, result);
+        state.save();
+        return;
+    }
     match result {
         Ok(Outcome::Waiting(reason)) => {
             crate::logging::info(&format!("the in-place repair install is waiting: {reason}"));
@@ -454,6 +665,8 @@ fn finish(result: Result<Outcome>) {
             remove_media();
         }
         Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
+        // Only an upgrade is called off; a repair never gets this.
+        Ok(Outcome::CalledOff(_)) => {}
         Err(err) => {
             crate::logging::warn(&format!("could not prepare the in-place repair install; the next check-in tries again: {err:#}"));
             state.note = Some(format!("an in-place repair install is scheduled; preparing it failed and is retried hourly: {err:#}"));
@@ -462,10 +675,64 @@ fn finish(result: Result<Outcome>) {
     state.save();
 }
 
-fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome> {
+/// What one go at an upgrade came to, kept apart from the repair's `note` so it never leads an unrelated failure.
+fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
+    let say = |text: String| {
+        crate::logging::info(&text);
+        Some(text)
+    };
+    match result {
+        Ok(Outcome::Waiting(reason)) => state.upgrade_note = say(format!("the in-place upgrade from Kintsugi's Windows ISO is waiting: {reason}")),
+        Ok(Outcome::Spent(reason)) => {
+            // Back to idle: `feature_repair` asks again in three days, by when a newer ISO may be on the Clients screen.
+            state.stage = Stage::Idle;
+            state.purpose = Purpose::Repair;
+            state.upgrade_note = say(format!("the in-place upgrade from Kintsugi's Windows ISO has no untried ISO: {reason}"));
+        }
+        Ok(Outcome::Staged { sha256, started, install_date_before }) => {
+            state.stage = Stage::Staged { sha256, started, install_date_before };
+            state.upgrade_note = say("the in-place upgrade from Kintsugi's Windows ISO is staged; a restart finishes it".into());
+            remove_media();
+        }
+        Ok(Outcome::Refused { sha256, reason }) => {
+            crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO failed: {reason}"));
+            state.stage = Stage::Idle;
+            state.purpose = Purpose::Repair;
+            state.tried.push(sha256);
+            state.upgrade_failure = Some(format!("{UPGRADE_FAILURE_MARKER} (setup failed: {reason}); it is not tried again with the same ISO"));
+            state.upgrade_note = state.upgrade_failure.clone();
+            remove_media();
+        }
+        Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
+        Ok(Outcome::CalledOff(reason)) => {
+            if state.call_off_upgrade(reason) {
+                crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO is called off before setup: {reason}"));
+            }
+            remove_media();
+        }
+        Err(err) => state.upgrade_note = say(format!("could not prepare the in-place upgrade from Kintsugi's Windows ISO; the next check-in tries again: {err:#}")),
+    }
+}
+
+/// What a failed upgrade's report to Failed Updates starts with. `OperatingSystemUpdateFailure.cs` matches it ("Windows
+/// could not be upgraded from Kintsugi's ISO").
+pub const UPGRADE_FAILURE_MARKER: &str = "the in-place upgrade from Kintsugi's Windows ISO did not take";
+
+fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Result<Outcome> {
     let build = current_build().context("could not read this PC's Windows build")?;
     let language = install_language().context("could not read the language Windows was installed in")?;
-    let State { tried, tried_because, .. } = State::load();
+    let State { tried, tried_because, purpose, .. } = State::load();
+    let cap = gate.cap(build);
+    // An upgrade needs a build above this PC's and a target to cap it; a repair takes this PC's build or newer.
+    let min = match purpose {
+        Purpose::Repair => build,
+        Purpose::Upgrade => {
+            if cap.is_none_or(|cap| cap <= build) {
+                return Ok(Outcome::Spent(format!("the target release allows no build newer than this PC's {build}")));
+            }
+            build + 1
+        }
+    };
 
     let client = crate::identity::build_client(std::time::Duration::from_secs(30), Some(identity))?;
     let response = client.get(config.repair_media_url()).send().context("could not ask Kintsugi for repair media")?;
@@ -473,8 +740,8 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome>
         anyhow::bail!("Kintsugi refused the repair media request (HTTP {})", response.status());
     }
     let offer: Offer = response.json().context("could not read Kintsugi's repair media")?;
-    let Some(medium) = choose(&offer.media, &language, build, &tried).cloned() else {
-        return Ok(nothing_to_try(&offer.media, &language, build, || {
+    let Some(medium) = choose(&offer.media, &language, min, cap, &tried).cloned() else {
+        return Ok(nothing_to_try(&offer.media, &language, min, cap, || {
             let because = reason_to_give(tried_because.clone(), || rollback_reason(&config::repair_media_dir().join("setup-logs")));
             if because != tried_because {
                 // Saved, so the next broken-servicing report (`record_failure`) gives it too.
@@ -523,12 +790,21 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity) -> Result<Outcome>
     if update_install_busy() {
         return Ok(Outcome::Waiting("a Windows update install is running; setup starts after it".into()));
     }
+    // Falcon may have been installed during the download: the last look before setup.
+    if purpose == Purpose::Upgrade {
+        if let UpgradeGo::CallOff(reason) = upgrade_may_leave_wanted(gate, falcon_now()) {
+            return Ok(Outcome::CalledOff(reason));
+        }
+    }
 
     let started = now_epoch();
     let install_date_before = install_date().unwrap_or(0);
     let mut state = State::load();
     state.stage = Stage::Running { sha256: medium.sha256.clone(), started, install_date_before };
-    state.note = Some("an in-place repair install of Windows is running".into());
+    match state.purpose {
+        Purpose::Repair => state.note = Some("an in-place repair install of Windows is running".into()),
+        Purpose::Upgrade => state.upgrade_note = Some(format!("an in-place upgrade to build {} from Kintsugi's Windows ISO is running", medium.build)),
+    }
     state.save();
 
     let logs = folder.join("setup-logs");
@@ -837,18 +1113,140 @@ mod tests {
     fn the_medium_is_this_pcs_language_at_its_build_or_newer_and_not_tried_before() {
         let media = [medium(26200, "en-GB", "old"), medium(26300, "en-GB", "new"), medium(26300, "en-US", "us")];
 
-        assert_eq!(choose(&media, "en-GB", 26200, &[]).unwrap().sha256, "new");
-        assert_eq!(choose(&media, "EN-gb", 26300, &[]).unwrap().sha256, "new");
-        assert_eq!(choose(&media, "en-GB", 26200, &["new".into()]).unwrap().sha256, "old");
-        assert!(choose(&media, "en-GB", 26300, &["new".into()]).is_none());
-        assert!(choose(&media, "en-GB", 26400, &[]).is_none());
-        assert!(choose(&media, "fr-FR", 26300, &[]).is_none());
+        assert_eq!(choose(&media, "en-GB", 26200, None, &[]).unwrap().sha256, "new");
+        assert_eq!(choose(&media, "EN-gb", 26300, None, &[]).unwrap().sha256, "new");
+        assert_eq!(choose(&media, "en-GB", 26200, None, &["new".into()]).unwrap().sha256, "old");
+        assert!(choose(&media, "en-GB", 26300, None, &["new".into()]).is_none());
+        assert!(choose(&media, "en-GB", 26400, None, &[]).is_none());
+        assert!(choose(&media, "fr-FR", 26300, None, &[]).is_none());
+    }
+
+    #[test]
+    fn no_iso_newer_than_the_cap_is_ever_chosen() {
+        let media = [medium(26100, "en-GB", "24h2"), medium(26200, "en-GB", "25h2"), medium(26300, "en-GB", "26h2")];
+        assert_eq!(choose(&media, "en-GB", 26100, Some(26200), &[]).unwrap().sha256, "25h2", "the target is 25H2");
+        assert_eq!(choose(&media, "en-GB", 26101, Some(26300), &[]).unwrap().sha256, "26h2", "an upgrade from 24H2");
+        assert!(choose(&media, "en-GB", 26101, Some(26100), &[]).is_none(), "an upgrade with nothing allowed above the PC");
+        assert!(matches!(nothing_to_try(&media, "en-GB", 26301, Some(26300), || panic!("read")), Outcome::Waiting(text) if text.contains("from build 26301 up to 26300")));
+    }
+
+    #[test]
+    fn the_cap_is_the_target_or_this_pcs_own_build_whichever_is_newer() {
+        let gate = |target: Option<&'static str>| Gate { target_release: target, ..Gate::default() };
+        assert_eq!(gate(None).cap(26100), None, "no target: a repair install as before");
+        assert_eq!(gate(Some("  ")).cap(26100), None);
+        assert_eq!(gate(Some("26H2")).cap(26100), Some(26300));
+        assert_eq!(gate(Some("25H2")).cap(26300), Some(26300), "a PC past the target is repaired at its own build, never moved on");
+        assert_eq!(gate(Some("27H1")).cap(26100), Some(26100), "a target this agent cannot place moves nothing");
+    }
+
+    fn security_check(falcon: crate::security_agents::Status) -> Vec<crate::security_agents::Entry> {
+        vec![crate::security_agents::Entry {
+            provider: crate::install_security_agent::PROVIDER.into(),
+            status: falcon,
+            status_reason: None,
+            version: None,
+            device_id: None,
+            cloud_connected: None,
+            checked_at: "2026-12-10T00:00:00Z".into(),
+            detail: Default::default(),
+        }]
+    }
+
+    /// The round-two review's case: an unserviced PC with Falcon missing gets the ISO upgrade asked for; Kintsugi's own
+    /// security install puts Falcon on in the same hour; the next hour moves the install along (`tick_repair_install`)
+    /// before `feature_repair` runs. The upgrade must be called off there, not started.
+    #[test]
+    fn an_upgrade_asked_for_before_falcon_was_installed_is_called_off_before_it_leaves_wanted() {
+        use crate::feature_repair::{falcon_from, Falcon};
+        use crate::security_agents::Status;
+        let gate = Gate { target_release: Some("26H2"), ..Gate::default() };
+
+        // Hour 1: Falcon missing, so feature_repair asked for the upgrade.
+        let before = falcon_from(Some(&security_check(Status::Missing)));
+        assert_eq!(before, Falcon::Absent);
+        let mut state = State::default();
+        state.stage = Stage::Wanted;
+        state.purpose = Purpose::Upgrade;
+        assert_eq!(upgrade_may_leave_wanted(&gate, before), UpgradeGo::Proceed, "it would have started then");
+
+        // Later that hour, Kintsugi's security install puts Falcon on and the check is refreshed.
+        let after = falcon_from(Some(&security_check(Status::Ok)));
+
+        // Hour 2: the install is moved along first. It is called off, not started.
+        match upgrade_may_leave_wanted(&gate, after) {
+            UpgradeGo::CallOff(reason) => {
+                assert_eq!(reason, crate::feature_repair::FALCON_ISO_SKIP);
+                assert!(state.call_off_upgrade(reason));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(state.stage, Stage::Idle);
+        assert_eq!(state.purpose, Purpose::Repair);
+        assert_eq!(state.upgrade_failure, None, "nothing ran, so nothing failed");
+        assert!(state.upgrade_note.as_deref().unwrap().contains("CrowdStrike Falcon"));
+        assert!(state.blocks_updates().is_none() && !matches!(state.stage, Stage::Running { .. }));
+
+        // The same check right before setup: Falcon installed during the download calls it off there too.
+        let mut downloading = State { stage: Stage::Wanted, purpose: Purpose::Upgrade, ..State::default() };
+        finish_upgrade(&mut downloading, Ok(Outcome::CalledOff(crate::feature_repair::FALCON_ISO_SKIP)));
+        assert_eq!(downloading.stage, Stage::Idle);
+        assert_eq!(downloading.upgrade_failure, None);
+    }
+
+    #[test]
+    fn only_falcon_absent_lets_an_upgrade_leave_wanted() {
+        use crate::feature_repair::Falcon;
+        let gate = Gate { target_release: Some("26H2"), ..Gate::default() };
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Present), UpgradeGo::CallOff(_)));
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Unknown), UpgradeGo::CallOff(_)), "no check yet since the service started");
+        assert_eq!(upgrade_may_leave_wanted(&gate, Falcon::Absent), UpgradeGo::Proceed);
+        // The existing holds still wait rather than call off.
+        assert!(matches!(upgrade_may_leave_wanted(&Gate { in_maintenance: true, ..gate }, Falcon::Absent), UpgradeGo::Wait(_)));
+        // Calling off touches only a wanted upgrade: never a repair install, nor one already running.
+        let mut repair = State { stage: Stage::Wanted, ..State::default() };
+        assert!(!repair.call_off_upgrade("x"));
+        assert_eq!(repair.stage, Stage::Wanted);
+        let mut running = State { stage: Stage::Running { sha256: "a".into(), started: 1, install_date_before: 1 }, purpose: Purpose::Upgrade, ..State::default() };
+        assert!(!running.call_off_upgrade("x"));
+    }
+
+    #[test]
+    fn an_upgrade_waits_in_maintenance_on_a_server_and_without_a_target() {
+        let open = Gate { target_release: Some("26H2"), ..Gate::default() };
+        assert_eq!(open.holds_upgrade(), None);
+        assert!(Gate { in_maintenance: true, ..open }.holds_upgrade().is_some());
+        assert!(Gate { is_server: true, ..open }.holds_upgrade().is_some());
+        assert!(Gate { target_release: None, ..open }.holds_upgrade().is_some());
+        assert!(Gate { target_release: Some(""), ..open }.holds_upgrade().is_some());
+    }
+
+    #[test]
+    fn an_upgrades_outcome_never_leads_an_unrelated_failure_and_a_failure_is_kept_for_its_report() {
+        let mut state = State { stage: Stage::Wanted, purpose: Purpose::Upgrade, ..State::default() };
+        finish_upgrade(&mut state, Ok(Outcome::Waiting("it starts Windows setup only on mains power".into())));
+        assert_eq!(state.stage, Stage::Wanted);
+        assert_eq!(state.note, None);
+        assert!(state.upgrade_note.as_deref().unwrap().contains("mains power"));
+
+        finish_upgrade(&mut state, Ok(Outcome::Refused { sha256: "a".into(), reason: "setup exit code 0xC1900208".into() }));
+        assert_eq!(state.stage, Stage::Idle);
+        assert_eq!(state.purpose, Purpose::Repair);
+        assert_eq!(state.tried, vec!["a".to_string()]);
+        assert_eq!(state.note, None);
+        let failure = state.upgrade_failure.clone().unwrap();
+        assert!(failure.starts_with(UPGRADE_FAILURE_MARKER) && failure.contains("0xC1900208"), "{failure}");
+
+        let mut spent = State { stage: Stage::Wanted, purpose: Purpose::Upgrade, ..State::default() };
+        finish_upgrade(&mut spent, Ok(Outcome::Spent("every ISO was tried".into())));
+        assert_eq!(spent.stage, Stage::Idle, "asked for again by feature_repair in three days");
+        assert_eq!(spent.upgrade_failure, None);
     }
 
     #[test]
     fn with_only_tried_media_left_the_report_says_the_repair_did_not_take_and_why_not_that_there_is_no_iso() {
         let media = [medium(26300, "en-US", "us"), medium(26300, "en-GB", "gb")];
-        match nothing_to_try(&media, "en-US", 26200, || Some("Windows rolled it back after the restart".into())) {
+        match nothing_to_try(&media, "en-US", 26200, None, || Some("Windows rolled it back after the restart".into())) {
             Outcome::Spent(text) => {
                 // OperatingSystemUpdateFailure.cs reads this marker as "Windows could not repair itself", and checks "has no
                 // windows iso for" ("Waiting for a Windows ISO") before it.
@@ -858,10 +1256,10 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(matches!(nothing_to_try(&media, "en-US", 26200, || None), Outcome::Spent(text) if text.contains("at build 26300. It is not")));
+        assert!(matches!(nothing_to_try(&media, "en-US", 26200, None, || None), Outcome::Spent(text) if text.contains("at build 26300. It is not")));
         // None in this language at this build or newer is what "no Windows ISO" is for, and setup's logs are not read.
-        assert!(matches!(nothing_to_try(&media, "de-DE", 26200, || panic!("read")), Outcome::Waiting(text) if text.contains("has no Windows ISO for de-DE at build 26200")));
-        assert!(matches!(nothing_to_try(&media, "en-US", 26400, || panic!("read")), Outcome::Waiting(_)));
+        assert!(matches!(nothing_to_try(&media, "de-DE", 26200, None, || panic!("read")), Outcome::Waiting(text) if text.contains("has no Windows ISO for de-DE at build 26200")));
+        assert!(matches!(nothing_to_try(&media, "en-US", 26400, None, || panic!("read")), Outcome::Waiting(_)));
     }
 
     /// Lines from the first PC to roll back (3 and 4 Dec 2026), among neighbours that must not match.
@@ -925,6 +1323,9 @@ mod tests {
             tried: vec!["def".into()],
             tried_because: Some("w".into()),
             note: Some("n".into()),
+            purpose: Purpose::Upgrade,
+            upgrade_note: Some("u".into()),
+            upgrade_failure: Some("f".into()),
         };
         let text = serde_json::to_string(&state).unwrap();
         assert!(text.contains(r#""kind":"staged""#), "{text}");

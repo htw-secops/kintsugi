@@ -56,6 +56,8 @@ public record HostDto(
     string? SecurityAgentsReason = null,
     bool SecurityAgentDeviceIdChanged = false,
     IReadOnlyList<SecurityToolDto>? SecurityTools = null,
+    string? WindowsUpgrade = null,
+    bool WindowsNoLongerServiced = false,
     HostRole Role = HostRole.EndUserDevice)
 {
     /// <summary>
@@ -86,6 +88,13 @@ public record HostDto(
         var compliance = windowsBaselines is null
             ? null
             : WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, host.LastSeenUtc, windowsBaselines, now, host.RestartRequiredSinceUtc is not null, host.WuScanUpdatesFound, host.WuScanAtUtc);
+        // Why a PC is stuck below the target release, and what the agent is doing about it (IP-1125). For a build that is no
+        // longer serviced it is the next thing an administrator asks, so it rides on that reason too.
+        var upgrade = FeatureUpgradeStatus.Describe(host.WindowsUpdateStateJson, host.OperatingSystem);
+        if (upgrade is not null && compliance is { State: WindowsPatchCompliance.UnsupportedOs } unsupported)
+        {
+            compliance = unsupported with { Reason = $"{unsupported.Reason}. {upgrade}" };
+        }
         var standing = HostStanding.Of(failedPatchCount, agentUpdateState, host.LastSeenUtc, now, compliance, host.TrayRunning);
 
         return new(
@@ -130,10 +139,11 @@ public record HostDto(
             HostAssetDto.From(asset),
             host.WarrantyEndsUtc,
             host.WarrantySource,
-            host.WarrantyCheckedUtc)
+            host.WarrantyCheckedUtc,
+            WindowsUpgrade: upgrade)
         {
             // Last in the record and set by name, so the positional list above needs no placeholder for the
-            // security-tool fields between them. On the wire by name (HostRole's converter), read by host_mapper.dart.
+            // fields between them. On the wire by name (HostRole's converter), read by host_mapper.dart.
             Role = host.Role,
         };
     }

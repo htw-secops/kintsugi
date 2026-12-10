@@ -73,7 +73,7 @@ public class HostRoleTests
             .Callback<Host, CancellationToken>((h, _) => added = h);
         var failures = new Mock<IPatchFailureRepository>();
         failures.Setup(r => r.GetOutstandingForHostAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
-        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object, Mock.Of<IRestartPolicyRepository>());
+        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object, Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines());
 
         var created = await handler.Handle(new CreateHostCommand("h", "S1", IsServer: true), CancellationToken.None);
         hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(added);
@@ -91,7 +91,7 @@ public class HostRoleTests
     public async Task AHostThatNeverSays_IsAnEndUserDevice()
     {
         var hosts = new Mock<IHostRepository>();
-        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(), Mock.Of<IRestartPolicyRepository>());
+        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(), Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines());
 
         var created = await handler.Handle(new CreateHostCommand("mac", "S3", OperatingSystem: "macOS 15.0"), CancellationToken.None);
 

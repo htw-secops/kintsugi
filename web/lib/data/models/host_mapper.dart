@@ -76,6 +76,7 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       warrantyEndsUtc: dateTimeFromJson(json['warrantyEndsUtc']),
       warrantySource: _text(json['warrantySource']),
       warrantyCheckedUtc: dateTimeFromJson(json['warrantyCheckedUtc']),
+      windowsUpgrade: _text(json['windowsUpgrade']),
       // By name. A server older than IP-1128 sends nothing, which is an end-user device, as every host was then.
       role: enumFromJson(
         json['role'],
