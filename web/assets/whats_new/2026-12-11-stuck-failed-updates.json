@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "A failed removal on Failed Updates now closes once its software title no longer applies to that host, for example a title for end-user devices on a server. Before, it stayed for good while the app was still installed, though Kintsugi would never try the removal there again."
+    },
+    {
+      "kind": "fixed",
+      "text": "When a newer version of PowerShell 7, Edge, Chrome, Office or the Google Credential Provider comes only with a different installer type (winget's 0x8A15008E), Kintsugi now installs the newest version the installed type can take, without uninstalling anything. PowerShell 7.4 installed from an MSI goes to 7.6.9, because PowerShell 7.7 is only offered as an MSIX. Kintsugi never swaps PowerShell 7 to the MSIX itself, because scheduled tasks and scripts run it from its install folder."
+    }
+  ]
+}

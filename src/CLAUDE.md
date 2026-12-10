@@ -1445,10 +1445,11 @@ an `ARP\...` id winget could not match), or its own package manager reports `Upd
 package that shares its name with another, like Node.js 24 against Node.js Current: see
 `.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Install and operating-system failures are never
-closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name detects
-anything on the host (`SoftwareTitle.IsInstalledOn`, the Software screen's own rule), the work list never serves the
-removal again, so no success report can come, and it closes as `NoLongerApplicable` (without that, an Office 2010
-removed by hand stayed on Failed Updates for good). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
+closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name both applies
+to the host (`SoftwareTitle.AppliesTo`: assigned to it, for its role and OS) and detects anything on it
+(`SoftwareTitle.IsInstalledOn`), the work list never serves the removal again, so no success report can come, and it
+closes as `NoLongerApplicable` (without that, an Office 2010 removed by hand stayed on Failed Updates for good, and so
+did a server's Splashtop removal once IP-1141 made its title an end-user devices' one, the app still listed). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.
@@ -2744,6 +2745,17 @@ installer log has Error 1723 *and* RemoveExistingProducts failing, WMI says Wind
 under x64 emulation, where `PROCESSOR_ARCHITECTURE` is AMD64), exactly one product has the name, and its cached MSI's
 Template is another platform. The reinstall then also requires an ARM64 MSI in winget's download before it removes
 anything. Same safeguards as the two codes; it is a third trigger, not a second path.
+
+**What `Test-NeverUninstalled` names is never reinstalled, and gets the newest version of its own technology
+instead.** Browsers and WebView2, the Google Credential Provider, Office and (since 11 Dec 2026) PowerShell 7, whose
+MSI is the `pwsh.exe` scheduled tasks and scripts run by its path. For `0x8A15008E`, `Invoke-UpgradeWithinTechnology`
+tries `winget upgrade --version` for the newest versions `winget show --versions` lists, six at most, and stops at the
+first that installs: PowerShell 7.7 ships only as an MSIX, and a server's 7.4.7 MSI failed every run; this takes it to
+7.6.9, the long-term release and the newest version with an MSI. Once nothing newer suits the installed technology the failure says so and
+stays: Kintsugi has no way yet to treat that version as current for the host, so the row is retried on the usual
+backoff (`PatchRetryBackoff`) and left to a person. That is the owner's choice for PowerShell (11 Dec 2026): a server
+stays on the 7.6 long-term release and its "7.6.9 → 7.7.x" row is accepted, rather than building a per-host version
+hold or swapping it to the MSIX by hand. Do not "fix" the row by letting the reinstall swap PowerShell.
 
 **When winget no longer lists the installed version**, its `winget download` fails (`0x8A150017`: winget-pkgs prunes
 old versions, and LibreOffice 7.6.7.2 had been gone since July 2024), so `Save-RetiredMsiFromKintsugi` asks
