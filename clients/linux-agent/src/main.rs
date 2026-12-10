@@ -141,6 +141,13 @@ struct RegisterHostRequest {
     /// "keep the last answer". See `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
+    /// Whether this host is a server (`system_info::server_answer`: the default target is not `graphical.target`) —
+    /// mirrors `CreateHostCommand.IsServer`, kept as `Host.Role` (IP-1128). `true` or `false` when `systemctl` answered;
+    /// **omitted when it could not**, as an older agent's request omits it, which the server reads as "keep the stored
+    /// role". Sending `false` for a failed read would turn a known server back into an end-user device. The agent has
+    /// already acted on it: see `UnattendedPlan`.
+    #[serde(rename = "isServer", skip_serializing_if = "Option::is_none")]
+    is_server: Option<bool>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -349,6 +356,11 @@ fn run_daemon() -> Result<()> {
 /// that. A failed check-in does not stop it: it fetches the work list for itself, and a server that
 /// cannot be reached simply leaves it nothing to do.
 fn patch_shut_applications_silently(config: &Config) {
+    // IP-1128: on a server the pass patches nothing — see `UnattendedPlan`, whose reason it shares.
+    if let Some(reason) = UnattendedPlan::for_host(system_info::is_server()).stand_down {
+        logging::info(&format!("skipping the check-in's silent pass: {reason}"));
+        return;
+    }
     let Some(identity) = identity::load(&config::identity_dir()) else {
         logging::info("skipping the check-in's silent pass: no enrolled agent identity yet");
         return;
@@ -524,6 +536,10 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     let pending_packages = os_update_status.as_ref().and_then(|s| s.pending_package_names.clone());
     let restart = os_update::restart_state();
     let logged_in: Vec<String> = self_update::logged_in_users().into_iter().map(|(_, name)| name).collect();
+    // Once per check-in: the answer is sent to the server below (omitted when systemctl could not say), and what
+    // `patch_unattended_if_nobody_is_logged_in` acts on, where no answer counts as a desktop, as `is_server` does.
+    let server_answer = system_info::server_answer();
+    let is_server = server_answer.unwrap_or(false);
 
     let host_request = RegisterHostRequest {
         hostname,
@@ -540,6 +556,7 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         restart_because: restart.and_then(|r| r.because),
         logged_in_user: (!logged_in.is_empty()).then(|| logged_in.join(", ")),
         disk_encryption: Some(disk_encryption.to_string()),
+        is_server: server_answer,
     };
     // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
     // if it names another. Everything after this uses whichever answered. See `api_address`.
@@ -595,10 +612,10 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // the update is on disk but the old browser is still running. Root half only, with an identity, best-effort: never
     // fails the check-in. See `browser_updates`.
     if agent_identity.is_some() {
-        browser_probe::run(&client, config, &serial_number);
+        browser_probe::run(&client, config, &serial_number, is_server);
     }
 
-    patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref());
+    patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref(), is_server);
 
     // The software-title pass: Required and Prohibited titles acted on silently, and the
     // self-service offers cached for the menu — see `upgrade::act_on_assigned`. The timer's check-in
@@ -655,6 +672,7 @@ fn patch_unattended_if_nobody_is_logged_in(
     serial_number: &str,
     agent_identity: Option<&AgentIdentity>,
     policy: Option<&policy::PatchingPolicy>,
+    is_server: bool,
 ) {
     let queue_dir = config::queue_dir();
     // Named rather than merely noted: deferring is the one decision here that can leave a host
@@ -716,6 +734,12 @@ fn patch_unattended_if_nobody_is_logged_in(
         Err(err) => logging::warn(&format!("could not check for forced patch runs: {err:#}")),
     }
 
+    let plan = UnattendedPlan::for_host(is_server);
+    if let Some(reason) = plan.stand_down {
+        logging::info(&format!("not running the scheduled patch cycle or retries: {reason}"));
+        return;
+    }
+
     patch_cycle::run_unattended(&mut handler, policy, &mut state);
 
     // Failed patches whose backoff is over. On a server this check-in is the only thing that can
@@ -728,6 +752,28 @@ fn patch_unattended_if_nobody_is_logged_in(
         patch_cycle::run_forced_unattended(&mut handler, policy, &mut state, &retries);
     }
 }
+
+/// What the root service's unattended check-in runs once it has collected an administrator's forced runs, which it
+/// always does. Pure, so it is pinned by tests.
+///
+/// **On a server, nothing more** (IP-1128). This check-in used to treat a headless server as "nobody logged in" and run
+/// the whole scheduled cycle — the `apt`/`dnf` upgrade and every application — whenever it fell due, at any hour, and
+/// retry what failed. A server's patching is its administrators' to start from the admin console, and a forced run is
+/// exactly that. A desktop nobody is logged in to is unchanged: `stand_down` is `None` and the cycle runs as before.
+#[derive(Debug, PartialEq, Eq)]
+struct UnattendedPlan {
+    /// Why the scheduled cycle and the retries are skipped, logged once per check-in; `None` runs them.
+    stand_down: Option<&'static str>,
+}
+
+impl UnattendedPlan {
+    fn for_host(is_server: bool) -> UnattendedPlan {
+        UnattendedPlan { stand_down: is_server.then_some(SERVER_STANDS_DOWN) }
+    }
+}
+
+/// The log line's reason, shared by `UnattendedPlan` and the silent pass so both say the same thing.
+const SERVER_STANDS_DOWN: &str = "this is a server (default target is not graphical.target), patched only from the admin console";
 
 /// The queue-draining service's job (`kintsugi-agent-queue.service`, triggered by
 /// `kintsugi-agent-queue.path` the moment a request file appears). Deliberately *not* the same
@@ -1661,11 +1707,50 @@ mod tests {
             restart_because: None,
             logged_in_user: None,
             disk_encryption: disk_encryption.map(str::to_string),
+            is_server: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
         assert_eq!(json(Some("on"))["diskEncryption"], serde_json::json!("on"));
         assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
         assert!(json(None).get("diskEncryption").is_none());
+    }
+
+    /// IP-1128: the server's own field name, sent both ways, and left off when the read failed.
+    #[test]
+    fn whether_this_is_a_server_is_sent_as_is_server() {
+        let request = |is_server| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_id: None,
+            operating_system_version_id: None,
+            restart_required: None,
+            restart_because: None,
+            logged_in_user: None,
+            disk_encryption: None,
+            is_server,
+        };
+        assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
+        assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
+        // `systemctl get-default` could not answer: omitted, so the server keeps the role it has.
+        assert!(serde_json::to_value(request(None)).unwrap().get("isServer").is_none());
+    }
+
+    /// IP-1128: on a server the unattended check-in stops after the forced runs, with the reason to log.
+    #[test]
+    fn a_server_runs_no_scheduled_cycle_or_retries() {
+        assert_eq!(UnattendedPlan::for_host(true).stand_down, Some(SERVER_STANDS_DOWN));
+    }
+
+    /// The unchanged path: a desktop nobody is logged in to runs the cycle and the retries as before.
+    #[test]
+    fn a_desktop_runs_the_unattended_cycle_as_before() {
+        assert_eq!(UnattendedPlan::for_host(false), UnattendedPlan { stand_down: None });
     }
 }

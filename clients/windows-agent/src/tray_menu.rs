@@ -346,14 +346,32 @@ fn panel() -> tray_popup::Panel {
 
     let status = if text.status.is_empty() { "Loading\u{2026}".to_string() } else { text.status };
     let check_in = if text.check_in.is_empty() { "Next check-in: not scheduled yet".to_string() } else { text.check_in };
+    let (status, patch_enabled) = patch_line(
+        crate::system_info::is_server(),
+        status,
+        PATCHING.load(Ordering::SeqCst),
+        actions_enabled && !AWAITING_POLICY.load(Ordering::SeqCst),
+    );
     tray_popup::Panel {
         lines: [status, text.progress, check_in].into_iter().filter(|line| !line.is_empty()).collect(),
         check_in_enabled: actions_enabled,
-        patch_enabled: actions_enabled && !AWAITING_POLICY.load(Ordering::SeqCst),
+        patch_enabled,
         offers: offers.into_iter().map(|offer| {
             let state = state_of(&offer.name);
             (offer, state)
         }).collect(),
+    }
+}
+
+/// The popup's status line and whether "Install updates now" is enabled (IP-1128). On a server the button is always
+/// greyed, because the tray starts no cycle there (`what_to_start` in main.rs), and while nothing is running the status
+/// line says who patches it instead of "Next updates: <time>", a time at which nothing would happen. A forced run an
+/// administrator started still shows its progress here as on any PC. Off a server both pass through untouched.
+fn patch_line(is_server: bool, status: String, patching: bool, patch_enabled: bool) -> (String, bool) {
+    match (is_server, patching) {
+        (false, _) => (status, patch_enabled),
+        (true, false) => (crate::SERVER_PATCHED_FROM_CONSOLE.to_string(), false),
+        (true, true) => (status, false),
     }
 }
 
@@ -837,6 +855,22 @@ fn format_due(epoch: u64) -> String {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_USER;
+
+    #[test]
+    fn a_server_greys_install_updates_now_and_says_who_patches_it() {
+        assert_eq!(patch_line(true, "Next updates: today 14:00".into(), false, true), (crate::SERVER_PATCHED_FROM_CONSOLE.to_string(), false));
+        // A forced run shows its own progress line, and the button stays grey.
+        assert_eq!(patch_line(true, "Updating Chrome".into(), true, false), ("Updating Chrome".to_string(), false));
+    }
+
+    #[test]
+    fn a_pc_keeps_its_status_line_and_button_as_before() {
+        for enabled in [true, false] {
+            for patching in [true, false] {
+                assert_eq!(patch_line(false, "Next updates: today 14:00".into(), patching, enabled), ("Next updates: today 14:00".to_string(), enabled));
+            }
+        }
+    }
 
     #[test]
     fn copy_into_truncates_to_the_buffer_and_always_terminates() {

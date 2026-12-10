@@ -23,6 +23,20 @@ enum AgentUpdateState {
   bool get isBehind => this == behind || this == notUpdating;
 }
 
+/// Mirrors `HostRole` (IP-1128): what the host's own agent detected it to be. A **name** on the wire
+/// (`EndUserDevice`, `Server`), so declaration order here is free; anything unrecognised, or a server too
+/// old to send it, reads as an end-user device, which is what every host was before servers existed.
+enum HostRole {
+  endUserDevice,
+  server;
+
+  /// The C# member's name, which is what arrives.
+  String get wireName => switch (this) {
+        HostRole.endUserDevice => 'EndUserDevice',
+        HostRole.server => 'Server',
+      };
+}
+
 /// Mirrors `HostStatus`. Sent as an ordinal.
 enum HostStatus {
   unknown,

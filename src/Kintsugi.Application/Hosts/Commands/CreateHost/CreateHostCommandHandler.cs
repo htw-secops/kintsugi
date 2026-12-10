@@ -57,6 +57,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
             existing.RecordDiskEncryption(request.DiskEncryption);
+            existing.RecordRole(request.IsServer);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
             existing.RecordPublicIpAddress(request.PublicIpAddress);
             if (request.OperatingSystemUpdateAvailable == false)
@@ -85,6 +86,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
         host.RecordTrayRunning(request.TrayRunning);
         host.RecordDiskEncryption(request.DiskEncryption);
+        host.RecordRole(request.IsServer);
         host.RecordWindowsUpdate(request.WindowsUpdate);
         host.RecordPublicIpAddress(request.PublicIpAddress);
         host.RecordHeartbeat(HostStatus.Online);

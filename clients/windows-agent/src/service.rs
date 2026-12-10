@@ -192,6 +192,36 @@ fn unattended_os(inputs: &UnattendedOsInputs) -> UnattendedOs {
     UnattendedOs::Install
 }
 
+/// Whether the check-in's silent pass runs, and if not, what to log.
+#[derive(Debug, PartialEq, Eq)]
+enum SilentPassHold {
+    Run,
+    /// No identity yet: nothing could be reported, and there is nothing worth logging every hour.
+    Quiet,
+    Skip(&'static str),
+}
+
+/// The silent pass's preconditions, pure so they are pinned by tests (`Agent::patch_shut_applications_silently`).
+///
+/// **On Windows Server the pass does nothing at all** (IP-1128): not the applications nobody has open, and not the
+/// Windows updates that never restart either. It is the one thing this service patched on a server by itself every hour,
+/// and a server's patching is its administrators' to start. Its forced runs are untouched (`run_forced_patch_runs_unattended`).
+/// `self_update_waiting` is a closure because it touches the disk, and only matters once the others have passed.
+fn silent_pass_hold(has_identity: bool, is_server: bool, self_update_waiting: impl FnOnce() -> bool) -> SilentPassHold {
+    if !has_identity {
+        return SilentPassHold::Quiet;
+    }
+    if is_server {
+        return SilentPassHold::Skip("this is Windows Server, patched only from the admin console");
+    }
+    // A self-update has just handed off to `--restart-service`, which is waiting for this
+    // service to stop; patching now would hold that restart up for the length of the pass.
+    if self_update_waiting() {
+        return SilentPassHold::Skip("a self-update is waiting for this service to restart");
+    }
+    SilentPassHold::Run
+}
+
 /// The patching policy's Windows feature release (`windowsTargetRelease`), from the cached policy. See `feature_update`.
 fn cached_target_release() -> Option<String> {
     policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release)
@@ -285,6 +315,13 @@ struct RegisterHostRequest {
     /// `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
+    /// Whether this is Windows Server (`system_info::server_answer`) — mirrors `CreateHostCommand.IsServer`, kept as
+    /// `Host.Role` (IP-1128). `true` or `false` when `ProductType` was read; **omitted when it could not be**, as an older
+    /// agent's request omits it, which the server reads as "keep the stored role". Sending `false` for a failed read
+    /// would turn a known server back into an end-user device. The agent has already acted on it: a server's tray and
+    /// silent pass patch nothing by themselves.
+    #[serde(rename = "isServer", skip_serializing_if = "Option::is_none")]
+    is_server: Option<bool>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -514,6 +551,7 @@ impl Agent {
             restart_required: restart.required,
             restart_because: restart.because,
             disk_encryption: Some(disk_encryption.to_string()),
+            is_server: system_info::server_answer(),
         };
         // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
         // if it names another. See `api_address`.
@@ -633,7 +671,7 @@ impl Agent {
         let gate = crate::repair_install::Gate {
             target_release: target.as_deref(),
             in_maintenance: self.in_maintenance,
-            is_server: system_info::operating_system().is_ok_and(|os| os.contains("Server")),
+            is_server: system_info::is_server(),
         };
         crate::repair_install::tick(&self.config, self.identity.as_ref(), gate);
         // After a restart: whether a maker BIOS the hardware check staged took, and BitLocker back on. No network.
@@ -690,7 +728,7 @@ impl Agent {
     /// most once an hour like the check. Needs an identity. See `browser_updates`.
     pub fn update_browsers(&self) {
         if self.identity.is_some() {
-            crate::browser_probe::run(&self.client, &self.config, &self.serial_number);
+            crate::browser_probe::run(&self.client, &self.config, &self.serial_number, system_info::is_server());
         }
     }
 
@@ -717,14 +755,13 @@ impl Agent {
     /// them all. Kept identical in the other two agents — see "Patching what nobody has open" in
     /// `clients/CLAUDE.md`.
     pub fn patch_shut_applications_silently(&mut self, keep_going: &dyn Fn() -> bool) {
-        if self.identity.is_none() {
-            return;
-        }
-        // A self-update has just handed off to `--restart-service`, which is waiting for this
-        // service to stop; patching now would hold that restart up for the length of the pass.
-        if config::self_update_restart_marker_path().exists() {
-            logging::info("skipping the check-in's silent pass: a self-update is waiting for this service to restart");
-            return;
+        match silent_pass_hold(self.identity.is_some(), system_info::is_server(), || config::self_update_restart_marker_path().exists()) {
+            SilentPassHold::Run => {}
+            SilentPassHold::Quiet => return,
+            SilentPassHold::Skip(reason) => {
+                logging::info(&format!("skipping the check-in's silent pass: {reason}"));
+                return;
+            }
         }
         // First, because it needs no server: the applications below are skipped when it cannot be reached.
         if let Some(no_restart) = self.no_restart_updates.take() {
@@ -922,7 +959,7 @@ impl Agent {
             // Read only when it matters: an update is waiting.
             nobody_logged_on: waiting && nobody_logged_on(&crate::presence::logged_on_sessions()),
             in_maintenance: self.in_maintenance,
-            is_server: system_info::operating_system().is_ok_and(|os| os.contains("Server")),
+            is_server: system_info::is_server(),
             self_update_waiting: config::self_update_restart_marker_path().exists(),
             has_identity: self.identity.is_some(),
             feature_upgrade_running: crate::feature_update::running(),
@@ -1512,6 +1549,7 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: None,
+            is_server: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1542,6 +1580,7 @@ mod tests {
             restart_required,
             restart_because: restart_because.map(str::to_string),
             disk_encryption: None,
+            is_server: None,
         };
 
         let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
@@ -1577,12 +1616,56 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: disk_encryption.map(str::to_string),
+            is_server: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
         assert_eq!(json(Some("suspended"))["diskEncryption"], serde_json::json!("suspended"));
         assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
         assert!(json(None).get("diskEncryption").is_none());
+    }
+
+    /// IP-1128: the server's own field name, sent both ways, and left off when the read failed.
+    #[test]
+    fn whether_this_is_a_server_is_sent_as_is_server() {
+        let request = |is_server| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            windows_update: Default::default(),
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: None,
+            is_server,
+        };
+        assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
+        assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
+        // A ProductType that could not be read: omitted, so the server keeps the role it has.
+        assert!(serde_json::to_value(request(None)).unwrap().get("isServer").is_none());
+    }
+
+    /// IP-1128: a server's silent pass returns before anything, and does not even look for a waiting self-update.
+    #[test]
+    fn the_silent_pass_does_nothing_on_a_server() {
+        assert!(matches!(silent_pass_hold(true, true, || panic!("looked further on a server")), SilentPassHold::Skip(_)));
+        assert_eq!(silent_pass_hold(false, true, || false), SilentPassHold::Quiet);
+    }
+
+    /// The unchanged path: on a PC the pass runs exactly when it did before IP-1128.
+    #[test]
+    fn the_silent_pass_on_a_pc_is_unchanged() {
+        assert_eq!(silent_pass_hold(true, false, || false), SilentPassHold::Run);
+        assert_eq!(silent_pass_hold(false, false, || false), SilentPassHold::Quiet);
+        assert!(matches!(silent_pass_hold(true, false, || true), SilentPassHold::Skip(_)));
     }
 
     fn empty_pc_with_an_update() -> UnattendedOsInputs {

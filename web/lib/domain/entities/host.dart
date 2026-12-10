@@ -235,7 +235,12 @@ class HostSummary extends Equatable {
     this.warrantySource,
     this.warrantyCheckedUtc,
     this.windowsUpgrade,
+    this.role = HostRole.endUserDevice,
   });
+
+  /// Whether the host is an end-user device or a server, as its agent last detected it, mirroring
+  /// `HostDto.Role` (IP-1128). Read only for now: a later change shows servers apart on the Hosts screen.
+  final HostRole role;
 
   /// What the device's agent last found for each security tool (CrowdStrike today, any brand tomorrow).
   final List<SecurityTool> securityTools;
@@ -418,6 +423,7 @@ class HostSummary extends Equatable {
         warrantySource,
         warrantyCheckedUtc,
         windowsUpgrade,
+        role,
       ];
 }
 

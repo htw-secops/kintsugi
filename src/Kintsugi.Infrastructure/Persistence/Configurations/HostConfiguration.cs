@@ -18,6 +18,9 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Property(h => h.IpAddress).HasMaxLength(45);
         builder.Property(h => h.PublicIpAddress).HasMaxLength(45);
         builder.Property(h => h.Status).HasConversion<string>().HasMaxLength(32);
+        // By name, like Status, so a role can be added without renumbering. The AddHostRole migration fills the rows already
+        // there with EndUserDevice: every host is one until its agent says otherwise (IP-1128).
+        builder.Property(h => h.Role).HasConversion<string>().HasMaxLength(32);
         builder.Property(h => h.OperatingSystemLatestVersion).HasMaxLength(64);
         builder.Property(h => h.RestartRequiredBecause).HasMaxLength(Host.MaxRestartBecauseLength);
         builder.Property(h => h.AgentVersion).HasMaxLength(64);

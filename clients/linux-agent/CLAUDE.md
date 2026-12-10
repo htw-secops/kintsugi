@@ -55,6 +55,31 @@ queue-triggered patch can land inside an unattended cycle and two `apt-get` runs
 dpkg lock with no useful error.
 
 
+## A server patches nothing by itself (IP-1128)
+
+**`system_info::is_server` is true when `systemctl get-default` is not `graphical.target`.** A desktop boots to a
+graphical session for somebody to sit at; a server boots to `multi-user.target` with nobody at it. It is the
+machine's own answer, so an SSH login does not change it, and it is read once per check-in (`check_in`) and again by
+the silent pass, never cached: the root service is a new process each hour. The parse
+(`is_server_default_target`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
+is never stood down by a failed read, and its answer is **not reported**: `server_answer` is `None` and
+`RegisterHostRequest.isServer` is omitted, so the server keeps the role it has. **Only the root service asks it.** The per-user process does not: on a
+`multi-user.target` box where somebody starts a desktop session by hand, that session's per-user process could still
+run its prompted cycle. Rare, and that person is at the keyboard to answer the prompt; gate the per-user scheduler on
+`is_server` too if a real server ever runs a desktop.
+
+**Before, a headless server was simply "nobody logged in".** `patch_unattended_if_nobody_is_logged_in` ran the whole
+scheduled cycle (`apt`/`dnf` upgrade plus applications) whenever it fell due, at any hour, retried what failed, and
+the silent pass patched every closed application each hour. On a server it now collects an administrator's forced
+runs exactly as before and then stops (`UnattendedPlan`), logging one line saying why; the silent pass logs the same
+reason and returns, and so does the browser update pass (`browser_probe::server_hold`, which a server's own patch run
+replaces: IP-1131 installs every pending application, browsers included). A desktop nobody is logged in to is
+unchanged. Software titles, inventory, the OS update search, restart-needed reporting and the remote shell are
+untouched. The answer travels as
+`RegisterHostRequest.isServer` and is kept by the server as `Host.Role`; how a server is patched is the server's
+decision in IP-1127's later cards.
+
+
 ## Remote control: a fourth root unit, and two backends
 
 **Linux takes the same split, and two things about it are specific to the platform.**
@@ -283,6 +308,9 @@ collection can only reach as far back as the host's journal retention (a volatil
 `CLAUDE.md` for the contract, the schedule and the rules; never edit it here). `browser_probe.rs` is the root half and
 `browser_prompt.rs` the per-user agent's. After the security agent report in `register_and_report` (root, with an identity,
 best-effort) the service fetches the plan (`POST /api/browser-updates`) and looks at every install of a listed browser.
+**Not on a server** (`server_hold`, IP-1128): the pass returns before fetching anything, because it updates a browser by
+itself and a server is patched only from the admin console. Its own patch run (IP-1131) takes the browsers with
+everything else.
 
 - **Installs found:** the vendor packages `google-chrome-stable` (`/opt/google/chrome`) and `microsoft-edge-stable`
   (`/opt/microsoft/msedge`), asked of the host's own manager (`dpkg-query`, or `rpm -q` on dnf, yum and zypper hosts; pacman

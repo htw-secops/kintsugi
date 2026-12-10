@@ -456,6 +456,66 @@ pub fn operating_system_build() -> Option<String> {
     Some(format!("{}.{ubr}", build.trim()))
 }
 
+/// Whether this Windows is a server edition: `ProductType` is not 1 (a workstation). The one answer every "is this a
+/// server" question in this agent asks (IP-1128), where there used to be three that could disagree — the product name
+/// containing "Server" (a string Microsoft has localised and renamed before), `InstallationType` (`update_repair`) and
+/// WMI's `Win32_OperatingSystem.ProductType` (`hardware_check`, which needs a PowerShell pass).
+///
+/// Read from `HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions\ProductType`, the registry value WMI's number
+/// comes from: `WinNT` is 1 (workstation), `LanmanNT` 2 (domain controller) and `ServerNT` 3 (server). A registry read
+/// rather than WMI because it is the cheapest read this agent already makes (`operating_system` reads the key beside it)
+/// and the tray asks it every time its popup opens. Cached: a machine does not change edition while the agent runs.
+///
+/// A value that cannot be read, or is none of the three, is **not** a server. That keeps an end-user device behaving
+/// exactly as before whatever the registry says (IP-1128's hard limit), at the cost of a server whose key is unreadable
+/// being treated as a PC — which is how every server was treated before this existed, and is logged. The check-in then
+/// sends no `isServer` at all (see [`server_answer`]), so the server keeps the role it has.
+///
+/// Mirrored by the Linux agent's `system_info::is_server`, which asks `systemctl get-default` instead; macOS has no
+/// server edition and never asks. Sent to the server through `server_answer` as `RegisterHostRequest.isServer`, kept as `Host.Role`.
+pub fn is_server() -> bool {
+    server_answer().unwrap_or(false)
+}
+
+/// What [`is_server`] decides from: `Some` when `ProductType` was read and recognised, `None` when it was not (logged
+/// once). This is what the check-in sends as `RegisterHostRequest.isServer`, so a failed read is *omitted* there rather
+/// than sent as `false`: the server keeps a stored role through a missing field, and a `false` would overwrite a known
+/// server with an end-user device because one registry read failed (Roman's review of #290). Locally a failed read
+/// still counts as a PC, through `is_server`.
+pub fn server_answer() -> Option<bool> {
+    static ANSWER: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        let product_type: Option<String> = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Control\ProductOptions", KEY_READ | KEY_WOW64_64KEY)
+            .and_then(|key| key.get_value("ProductType"))
+            .ok();
+        let answer = product_type.as_deref().and_then(product_type_number).map(is_server_product_type);
+        if answer.is_none() {
+            crate::logging::warn(&format!(
+                "could not tell whether this is Windows Server (ProductType {product_type:?}); treating it as a PC, and not reporting a role"
+            ));
+        }
+        answer
+    })
+}
+
+/// `ProductOptions\ProductType` as WMI's `Win32_OperatingSystem.ProductType` number. Case-insensitive and trimmed,
+/// since the value is hand-editable; anything else is `None`.
+fn product_type_number(value: &str) -> Option<u32> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "winnt" => Some(1),
+        "lanmannt" => Some(2),
+        "servernt" => Some(3),
+        _ => None,
+    }
+}
+
+/// The rule itself, on WMI's number: 1 is a workstation, and everything else (2, a domain controller; 3, a server) is a
+/// server. `hardware_check` reads the same number from WMI and asks this rather than repeating it.
+pub fn is_server_product_type(product_type: u32) -> bool {
+    product_type != 1
+}
+
 /// Returns the local IP address this machine would use to route outbound traffic. Uses a UDP
 /// "connect" (no packets are actually sent — it only resolves the local route) so it works the
 /// same whether the target is reachable or not, and needs no extra permissions.
@@ -1609,6 +1669,25 @@ fn parse_choco_outdated(output: &str) -> HashMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// IP-1128: `ProductType` as Windows writes it. Only a workstation is not a server; a value nobody recognises is
+    /// `None`, which `is_server` treats as a PC so an end-user device never changes behaviour on a strange registry.
+    #[test]
+    fn product_type_reads_the_three_registry_words_and_nothing_else() {
+        assert_eq!(super::product_type_number("WinNT"), Some(1));
+        assert_eq!(super::product_type_number("LanmanNT"), Some(2));
+        assert_eq!(super::product_type_number("ServerNT"), Some(3));
+        assert_eq!(super::product_type_number(" servernt "), Some(3));
+        assert_eq!(super::product_type_number(""), None);
+        assert_eq!(super::product_type_number("Server"), None);
+    }
+
+    #[test]
+    fn only_a_workstation_is_not_a_server() {
+        assert!(!super::is_server_product_type(1));
+        assert!(super::is_server_product_type(2));
+        assert!(super::is_server_product_type(3));
+    }
+
     fn app(name: &str, version: &str, id: &str) -> InstalledApp {
         InstalledApp {
             name: name.to_string(),

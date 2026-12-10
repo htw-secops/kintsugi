@@ -57,7 +57,8 @@ public record HostDto(
     bool SecurityAgentDeviceIdChanged = false,
     IReadOnlyList<SecurityToolDto>? SecurityTools = null,
     string? WindowsUpgrade = null,
-    bool WindowsNoLongerServiced = false)
+    bool WindowsNoLongerServiced = false,
+    HostRole Role = HostRole.EndUserDevice)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -139,6 +140,11 @@ public record HostDto(
             host.WarrantyEndsUtc,
             host.WarrantySource,
             host.WarrantyCheckedUtc,
-            WindowsUpgrade: upgrade);
+            WindowsUpgrade: upgrade)
+        {
+            // Last in the record and set by name, so the positional list above needs no placeholder for the
+            // fields between them. On the wire by name (HostRole's converter), read by host_mapper.dart.
+            Role = host.Role,
+        };
     }
 }

@@ -454,6 +454,53 @@ fn ensure_mentions_linux(pretty_name: &str) -> String {
     }
 }
 
+/// Whether this host is a server: the default systemd target is not `graphical.target` (IP-1128). A desktop boots to a
+/// graphical session for somebody to sit at; a server boots to `multi-user.target` (or something rarer) with nobody
+/// at it. That is the same fact the per-user process already depends on — it runs under `graphical-session.target` and
+/// exits without a `DISPLAY` — asked of the machine rather than of whoever happens to be logged in, so an SSH login does
+/// not change the answer.
+///
+/// On a server this agent patches nothing by itself: `patch_unattended_if_nobody_is_logged_in` still collects an
+/// administrator's forced runs but skips `run_unattended` and the retries, and the silent pass does nothing. Mirrored by
+/// the Windows agent's `system_info::is_server`, which asks `ProductType`; sent (through `server_answer`) as `RegisterHostRequest.isServer`.
+///
+/// Asked on every check-in rather than cached: the root service is a fresh process each hour, and an administrator may
+/// `systemctl set-default` in between. When `systemctl` cannot answer (not booted with systemd, a container) this is
+/// **not** a server, so a desktop is never stood down by a failed read — the behaviour every Linux host had before
+/// this existed. That costs a server the same failure in the other direction, and is logged; the check-in then sends no
+/// `isServer` at all (see [`server_answer`]), so the server keeps the role it has.
+pub fn is_server() -> bool {
+    server_answer().unwrap_or(false)
+}
+
+/// What [`is_server`] decides from: `Some` when `systemctl get-default` answered, `None` when it could not (logged).
+/// This is what the check-in sends as `RegisterHostRequest.isServer`, so a failed read is *omitted* there rather than
+/// sent as `false`: the server keeps a stored role through a missing field, and a `false` would overwrite a known server
+/// with an end-user device because one `systemctl` call failed (Roman's review of #290). Locally a failed read still
+/// counts as a desktop, through `is_server`.
+pub fn server_answer() -> Option<bool> {
+    let answer = Command::new("systemctl")
+        .arg("get-default")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| is_server_default_target(&String::from_utf8_lossy(&output.stdout)));
+    if answer.is_none() {
+        crate::logging::warn("could not read the default systemd target; treating this host as a desktop, as before IP-1128, and not reporting a role");
+    }
+    answer
+}
+
+/// `systemctl get-default`'s output, read: `graphical.target` is a desktop, any other unit is a server, and an empty
+/// answer is no answer (`None`).
+fn is_server_default_target(stdout: &str) -> Option<bool> {
+    let target = stdout.trim();
+    if target.is_empty() {
+        return None;
+    }
+    Some(target != "graphical.target")
+}
+
 /// Returns the local IP address this machine would use to route outbound
 /// traffic. Uses a UDP "connect" (no packets are actually sent — it only
 /// resolves the local route) so it works the same whether the target is
@@ -745,6 +792,17 @@ fn run_capturing(program: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IP-1128: only `graphical.target` is a desktop; the rest are servers, and silence is no answer.
+    #[test]
+    fn the_default_target_says_whether_this_is_a_server() {
+        assert_eq!(is_server_default_target("graphical.target\n"), Some(false));
+        assert_eq!(is_server_default_target("  graphical.target  "), Some(false));
+        assert_eq!(is_server_default_target("multi-user.target\n"), Some(true));
+        assert_eq!(is_server_default_target("rescue.target"), Some(true));
+        assert_eq!(is_server_default_target(""), None);
+        assert_eq!(is_server_default_target(" \n"), None);
+    }
 
     #[test]
     fn usable_serial_accepts_a_real_serial() {

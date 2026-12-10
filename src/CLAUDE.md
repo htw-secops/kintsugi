@@ -1925,6 +1925,25 @@ The device report shows the step, the try and whether it ran, then the next step
 `AddRepairLadderSwitchesAndRetries` set both new switches on for a saved settings row and every earlier investigation to
 its first try. Not built here: a newer BIOS from Dell or Lenovo is still named, never installed (HP's is step 2).
 
+## A host's role: end-user device or server (IP-1128)
+
+**`Host.Role` is what the host's own agent detected, never what an administrator set.** The Windows agent asks
+`ProductType` and the Linux agent `systemctl get-default`, each through one `system_info::is_server`, and both send
+`isServer` on every check-in (`CreateHostCommand.IsServer`, `Host.RecordRole`). The agent has already acted on it
+before the server hears: on a server neither agent patches anything by itself — no tray prompt, no silent pass, no
+browser update pass, no Linux unattended cycle — and only a forced run from the admin UI patches it (see the agents' `CLAUDE.md` files). So the
+column is a record of the agent's decision, and nothing on the server changes what an agent does with it yet.
+
+- **Null keeps the stored role**, as `TrayRunning` and `DiskEncryption` do. macOS never sends it (a Mac is never a
+  server) and neither does an agent built before IP-1128. Falling back to `EndUserDevice` instead would flip a server
+  back to a laptop each time an old build checked in.
+- **Every host starts as `EndUserDevice`**, and the `AddHostRole` migration fills existing rows with that word, not the
+  `""` EF generated: the column is stored by name, and `""` is no `HostRole`, so every row would have failed to load.
+- **By name on the wire too** (`HostRole` carries `JsonStringEnumConverter`, unlike `HostStatus`), read by
+  `host_mapper.dart`, where anything unrecognised is an end-user device.
+- **No override**, deliberately (IP-1127): one waits until a real server is detected wrong. How each server is patched
+  (anytime, a weekly window, or only on request) is IP-1127's later cards, decided here and sent in the check-in answer.
+
 ## Host inventory: department, location, model and the assigned person
 
 `Host` has six optional fields no agent ever sets: `Organization`, `Department`, `Location`, `Model`,

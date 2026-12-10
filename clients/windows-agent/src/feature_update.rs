@@ -216,7 +216,7 @@ fn inputs(context: &Context, target: Release, current: Option<Release>) -> Input
         upgrade: current.and_then(|current| choose(context.offered, current, target)).cloned(),
         worker_running: running(),
         in_maintenance: context.in_maintenance,
-        is_server: crate::system_info::operating_system().is_ok_and(|os| os.contains("Server")),
+        is_server: crate::system_info::is_server(),
         has_identity: context.has_identity,
         quality_update_waiting: context.quality_update_waiting,
         restart_pending: os_update::reboot_pending(),
