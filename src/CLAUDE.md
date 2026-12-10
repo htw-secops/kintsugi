@@ -642,7 +642,8 @@ that seeding exists only to carry deployments off variables that used to be ther
 were.
 
 **Two of the spec's thirteen resource types are synced, and the eleven omissions include two that
-look like the obvious fit.** A host becomes a `VulnerableComponent`; each out-of-date application on
+look like the obvious fit.** A host becomes a `VulnerableComponent` (`targetType` `SERVER` for a host whose agent reported
+it is one, `WORKSTATION` otherwise: by `Host.Role`, never by operating system; IP-1129); each out-of-date application on
 it, and each pending OS update, becomes a `PackageVulnerabilityConnectors` record naming that
 component. What is *not* synced is `macos_user_computer` and `windows_user_computer`, and the reason
 is not effort: every one of `drives`, `users`, `systemScreenlockPolicies`, `isManaged` and
@@ -2015,8 +2016,8 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 
 ## The Horizon compliance feed
 
-`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per device for the Horizon board
-report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
+`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per **end-user device** for the
+Horizon board report (a server is not a row: `Hosts/FleetFigures`, IP-1129), keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
 snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
 verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
 not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
@@ -2240,6 +2241,11 @@ to read the check-in answer. Rounding up means an older agent never restarts soo
 there. Drop the days only once no agent before 0.78.0 is left.
 
 ## The Autonomy page: why patching is slow, and who started each patch
+
+**Servers are not in any of it** (IP-1129). `AutonomyInputs.LoadAsync` keeps end-user devices only (`Hosts/FleetFigures`), so
+the page, its daily `KpiSnapshot` rows, a cause's devices and Patch now by cause never count or reach a server, and a server's
+failures, updates and health events go with it. A server is patched on its own terms (IP-1127). The KEV backlog still counts
+every host: it reads `IHostRepository` itself.
 
 `GET /api/admin/autonomy?period=7d|30d|month&month=yyyy-MM` (admin session, under `api/admin`, so outside
 nginx's agent regex) builds the page from `host_events`, the hosts, the open failures and the daily KPI

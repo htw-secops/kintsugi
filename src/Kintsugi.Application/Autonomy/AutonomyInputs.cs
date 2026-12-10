@@ -1,5 +1,6 @@
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.DeviceHealth;
+using Kintsugi.Application.Hosts;
 using Kintsugi.Application.PatchFailures;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -7,7 +8,7 @@ using Kintsugi.Domain.Enums;
 namespace Kintsugi.Application.Autonomy;
 
 /// <summary>What the cause analysis and the KPIs are worked out from, read once and the same way for the
-/// page, the daily snapshot and Patch now by cause.</summary>
+/// page, the daily snapshot and Patch now by cause. Servers are not in it (<see cref="FleetFigures"/>).</summary>
 public record AutonomyInputs(
     IReadOnlyList<Host> Hosts,
     IReadOnlyList<PatchFailureDto> OpenFailures,
@@ -21,7 +22,9 @@ public record AutonomyInputs(
         CancellationToken cancellationToken,
         IHostEventRepository? events = null)
     {
-        var all = await hosts.GetAllAsync(cancellationToken);
+        // End-user devices only (IP-1129): a server is left out of every figure here, so its failures, updates
+        // and health events are too, and Patch now by cause never reaches one. See FleetFigures.
+        var all = FleetFigures.EndUserDevices(await hosts.GetAllAsync(cancellationToken));
         var ids = all.Select(h => h.Id).ToHashSet();
         var open = (await failures.GetAllAsync(cancellationToken))
             .Where(f => f.Resolution == PatchFailureResolution.Outstanding && ids.Contains(f.HostId))

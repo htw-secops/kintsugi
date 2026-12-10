@@ -14,16 +14,28 @@ namespace Kintsugi.Application.Vanta;
 public static class VantaResourceBuilder
 {
     /// <summary>
-    /// Vanta's <c>targetType</c> for every component this server syncs.
+    /// Vanta's <c>targetType</c> for a server: a host whose own agent reported it as one
+    /// (<see cref="HostRole.Server"/>).
     /// </summary>
     /// <remarks>
-    /// Uniformly <c>HOST</c>, never <c>WORKSTATION</c> or <c>SERVER</c>, and that is a decision
-    /// rather than laziness: Kintsugi records an operating system string, not a machine's role.
-    /// Mapping macOS and Windows to WORKSTATION and Linux to SERVER would be a guess — the fleet has
-    /// Windows servers and Linux desktops in it — and a guess that files evidence under the wrong
-    /// category in a compliance tool is worse than the accurate general term.
+    /// This was uniformly <c>HOST</c> until IP-1128, because Kintsugi then recorded only an operating
+    /// system string, and mapping Linux to SERVER and macOS or Windows to WORKSTATION would have been a
+    /// guess (the fleet has Windows servers and Linux desktops in it). The role is now known: each agent
+    /// detects it (Windows from <c>ProductType</c>, Linux from <c>systemctl get-default</c>) and reports it
+    /// at check-in into <see cref="Host.Role"/>. So the type follows that, never the operating system.
+    /// A host whose agent has not said (macOS, or an agent too old to report it) is stored as an end-user
+    /// device and goes as <see cref="WorkstationTargetType"/>, which is what every such host is.
     /// </remarks>
-    public const string HostTargetType = "HOST";
+    public const string ServerTargetType = "SERVER";
+
+    /// <summary>Vanta's <c>targetType</c> for every host that is not a server: a laptop or desktop
+    /// somebody works at. See <see cref="ServerTargetType"/>.</summary>
+    public const string WorkstationTargetType = "WORKSTATION";
+
+    /// <summary>The <c>targetType</c> for <paramref name="host"/>: by its reported role, never by its
+    /// operating system.</summary>
+    public static string TargetTypeOf(Host host) =>
+        host.Role == HostRole.Server ? ServerTargetType : WorkstationTargetType;
 
     /// <summary>Prefix on every <c>uniqueId</c> this server mints, so records it owns are
     /// distinguishable in Vanta from another integration's.</summary>
@@ -125,7 +137,7 @@ public static class VantaResourceBuilder
             host.LastSeenUtc!.Value,
             host.Hostname,
             ComponentDescription(host),
-            HostTargetType);
+            TargetTypeOf(host));
 
     /// <summary>
     /// The component's free-text description. The last logged-in user goes here because

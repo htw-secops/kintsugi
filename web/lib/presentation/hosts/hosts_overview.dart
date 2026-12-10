@@ -4,6 +4,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/panel.dart';
 import '../../core/widgets/text_bits.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
 import 'hosts_bloc.dart';
 import 'hosts_filters.dart';
@@ -12,7 +13,8 @@ import 'hosts_format.dart';
 /// The five numbers across the top: how many hosts are enrolled and how many are in each of the three
 /// states, and how many still have no department or location.
 ///
-/// Counted over the hosts the filters leave, so narrowing the table narrows the tiles with it.
+/// Counted over the hosts the filters leave on the chosen side of the switch, so narrowing the table narrows
+/// the tiles with it. The Servers view has four: a server has no department or location to be missing.
 class HostsTiles extends StatelessWidget {
   const HostsTiles({super.key, required this.state});
 
@@ -22,13 +24,15 @@ class HostsTiles extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final shown = state.visibleHosts.length;
+    final servers = state.role == HostRole.server;
 
     final tiles = <(String, int, Color, String)>[
-      ('Enrolled in Kintsugi', shown, palette.action, state.isNarrowed ? 'of ${state.hosts.length}, after the filters' : 'hosts'),
+      ('Enrolled in Kintsugi', shown, palette.action,
+          state.isNarrowed ? 'of ${state.sideHosts.length}, after the filters' : (servers ? 'servers' : 'hosts')),
       ('Healthy', state.countIn(HostHealthState.healthy), palette.green, 'nothing waiting'),
       ('Pending', state.countIn(HostHealthState.pending), palette.amber, 'agent behind, or not seen for days'),
       ('Problem', state.countIn(HostHealthState.problem), palette.red, 'a patch failed, needs a fix'),
-      ('No department or location', state.withoutPlace, palette.muted, 'set by import or in bulk'),
+      if (!servers) ('No department or location', state.withoutPlace, palette.muted, 'set by import or in bulk'),
     ];
 
     return Wrap(
@@ -105,6 +109,7 @@ class WhereItFails extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   for (final option in HostGroupBy.values)
+                    if (option.appliesTo(state.role))
                     _GroupByButton(
                       option: option,
                       selected: state.groupBy == option,
