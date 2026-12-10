@@ -29,7 +29,10 @@ enum HostEventKind {
 
   /// The Windows agent's disk clean-up ran, or was held back. The subject says what started it and the detail what it
   /// removed, naming each user profile it deleted.
-  diskCleanup;
+  diskCleanup,
+
+  /// An administrator pressed Do now on a server (IP-1130). Appended, as `HostEventKind` is on the server.
+  serverPatchRunRequested;
 
   /// The filter tab it falls under.
   HostEventGroup get group => switch (this) {
@@ -109,6 +112,7 @@ class HostEvent extends Equatable {
       HostEventKind.hostProfileChanged => 'Profile changed',
       HostEventKind.assignedPersonRevealed => 'Assigned person revealed',
       HostEventKind.diskCleanup => subject.isEmpty ? 'Disk clean-up' : subject,
+      HostEventKind.serverPatchRunRequested => 'Do now requested',
     };
   }
 

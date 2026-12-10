@@ -56,6 +56,10 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // (system_info::is_server), `systemctl get-default` on Linux. Neither agent patches a server by itself, so this is the
 // server's record of a decision the agent has already made, kept as Host.Role. The macOS agent never sends it (a Mac is
 // never a server), and neither does an agent built before it; null keeps the stored role — see Host.RecordRole.
+//
+// ServerRunFinishedUtc: when this server's agent last finished a server patch run (IP-1130 stores it; the agents send it from
+// IP-1131). It rides on the next check-in rather than a route of its own, so nginx's agent regex needs no change. Null keeps
+// what is stored. A finish after the pending Do now clears it — see Host.RecordServerRunFinished.
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -74,7 +78,8 @@ public record CreateHostCommand(
     bool? TrayRunning = null,
     string? DiskEncryption = null,
     WindowsUpdateReport? WindowsUpdate = null,
-    bool? IsServer = null) : IRequest<CreateHostResult>, IAgentScopedRequest
+    bool? IsServer = null,
+    DateTimeOffset? ServerRunFinishedUtc = null) : IRequest<CreateHostResult>, IAgentScopedRequest
 {
     /// <summary>The address the check-in reached the server from, set by HostsController from the connection and never
     /// read from the body: an agent cannot vouch for where it is, which is the point of PrinterSettings.Admits.</summary>
@@ -108,4 +113,12 @@ public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedChec
     /// fleet between the server's own ports (8443 to 443, IP-1110) and nowhere else.
     /// </summary>
     public string? AgentApiBaseUrl { get; init; }
+
+    /// <summary>
+    /// For a server only (IP-1130): its patch mode and whether it may patch now, decided here at each check-in by
+    /// <see cref="ServerPatchDecision"/> so the window, its time zone and Do now are judged in one place. Null for an
+    /// end-user device, whose agent runs the end-user cycle and never reads it. Read at the top level, beside
+    /// <see cref="RestartPolicy"/>, by the agents' server patch run (IP-1131). CheckInAnswerShapeTests pins where it lands.
+    /// </summary>
+    public ServerPatchingDto? ServerPatching { get; init; }
 }

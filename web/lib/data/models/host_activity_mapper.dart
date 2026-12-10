@@ -21,6 +21,7 @@ const _kindNames = [
   'HostProfileChanged',
   'AssignedPersonRevealed',
   'DiskCleanup',
+  'ServerPatchRunRequested',
 ];
 
 HostEventKind hostEventKindFromJson(Object? raw) =>

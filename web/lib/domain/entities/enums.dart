@@ -37,6 +37,30 @@ enum HostRole {
       };
 }
 
+/// Mirrors `ServerPatchMode` (IP-1130): when a server may patch itself. By name on the wire; `host_mapper.dart` reads a
+/// name it does not know as [manual], the mode that does nothing by itself.
+enum ServerPatchMode {
+  manual,
+  anytime,
+  window;
+
+  /// The C# member's name, which is what arrives and what the mode route is sent.
+  String get wireName => switch (this) {
+        ServerPatchMode.manual => 'Manual',
+        ServerPatchMode.anytime => 'Anytime',
+        ServerPatchMode.window => 'Window',
+      };
+
+  String get label => switch (this) {
+        ServerPatchMode.manual => 'Manual',
+        ServerPatchMode.anytime => 'Anytime',
+        ServerPatchMode.window => 'Maintenance window',
+      };
+
+  /// Whether Do now means anything: Anytime patches at the next check-in anyway, and the server refuses it there.
+  bool get takesDoNow => this != ServerPatchMode.anytime;
+}
+
 /// Mirrors `HostStatus`. Sent as an ordinal.
 enum HostStatus {
   unknown,

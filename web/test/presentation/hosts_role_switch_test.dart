@@ -188,6 +188,22 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  // IP-1130: the patch mode, with Last patched beneath it, on Servers only.
+  testWidgets('the Servers view shows each server\'s patch mode and when Kintsugi last patched it', (tester) async {
+    await pumpApp(tester, Routes.hostsFor(HostRole.server));
+
+    expect(find.text('MODE'), findsOneWidget);
+    final cell = find.byKey(const Key('patch-mode-s'));
+    expect(find.descendant(of: cell, matching: find.text('Manual')), findsOneWidget);
+    expect(find.descendant(of: cell, matching: find.text('Never patched by Kintsugi')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await pumpApp(tester, Routes.hosts);
+    expect(find.text('MODE'), findsNothing, reason: 'an end-user device has no patch mode');
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a flip from a link keeps its search and filters, in the address and on screen', (tester) async {
     // The asset register's link to a server's serial lands on End-user devices, where it matches nothing.
     final router = await pumpApp(tester, '/hosts?search=SRV1&health=Healthy');

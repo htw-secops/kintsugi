@@ -61,6 +61,13 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `system_info::server_answer`), because absent (a Mac, an older agent, a failed read) keeps the stored role and a `false`
   would overwrite a known server. Locally the agent still treats a failed read as a PC. `HostDto.Role` goes out by name (`EndUserDevice`, `Server`) and is read by
   `host_mapper.dart` against `HostRole.wireName`.
+- **`CreateHostResult.serverPatching` (IP-1130) is `{ mode, patchNow }`, only for a server** (null for an end-user device),
+  at the top level beside `restartPolicy`. `mode` goes by name (`ServerPatchMode`: `Manual`, `Anytime`, `Window`). The
+  agents read it from IP-1131. Read it as absent-means-don't-patch: an older server sends none. **`RegisterHostRequest.serverRunFinishedUtc`**
+  (`CreateHostCommand.ServerRunFinishedUtc`, ISO 8601) is the agent's word that a server run finished; it clears a pending Do now.
+  The admin UI reads `HostDto.patchMode` (unknown is Manual), `patchWindow` (`ServerPatchWindowDto`: `day` by name, `start`
+  as `HH:mm`, `hours`, `timeZone`), `patchRunRequestedUtc`, `patchRunPending` and `lastServerRunFinishedUtc` in
+  `host_mapper.dart`, and writes the same window shape in `serverPatchModeToJson`.
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
   `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),

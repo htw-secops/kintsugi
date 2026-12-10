@@ -154,6 +154,38 @@ public class Host : BaseEntity
     /// what is stored, as <see cref="TrayRunning"/> is kept. See <see cref="RecordRole"/>.</summary>
     public HostRole Role { get; private set; } = HostRole.EndUserDevice;
 
+    /// <summary>When this server may patch itself (IP-1130), set by an administrator. Every host starts in
+    /// <see cref="ServerPatchMode.Manual"/>, so a newly detected server patches nothing until somebody says so. Means nothing
+    /// on an end-user device: the check-in answer carries it only for a server. See <see cref="ServerPatchDecision"/>.</summary>
+    public ServerPatchMode PatchMode { get; private set; } = ServerPatchMode.Manual;
+
+    /// <summary>The weekly window, kept as four columns. All four are set together or all are null; a window saved once
+    /// is kept when the mode moves away from <see cref="ServerPatchMode.Window"/>, so switching back finds it again.</summary>
+    public DayOfWeek? PatchWindowDay { get; private set; }
+    public TimeOnly? PatchWindowStart { get; private set; }
+    public int? PatchWindowHours { get; private set; }
+    public string? PatchWindowTimeZone { get; private set; }
+
+    /// <summary>The window as one value, or null when none has been saved. Also null when the stored zone is one this
+    /// server no longer knows (a tzdata change): the window is then never open, which is the safe way to be wrong, and it is
+    /// read on every check-in, which must not fail over it.</summary>
+    public ServerPatchWindow? PatchWindow =>
+        PatchWindowDay is { } day && PatchWindowStart is { } start && PatchWindowHours is { } hours && PatchWindowTimeZone is { } zone
+            ? ServerPatchWindow.TryCreate(day, start, hours, zone)
+            : null;
+
+    /// <summary>When an administrator last pressed Do now. Pending (<see cref="PatchRunPending"/>) until the agent reports a
+    /// server run that finished after it.</summary>
+    public DateTimeOffset? PatchRunRequestedUtc { get; private set; }
+
+    /// <summary>When this server's agent last finished a server patch run, as it reported on its next check-in
+    /// (<c>RegisterHostRequest.serverRunFinishedUtc</c>, IP-1131). Shown as "Last patched".</summary>
+    public DateTimeOffset? LastServerRunFinishedUtc { get; private set; }
+
+    /// <summary>Whether a Do now is waiting: one was pressed and no run has finished since.</summary>
+    public bool PatchRunPending =>
+        PatchRunRequestedUtc is { } requested && (LastServerRunFinishedUtc is not { } finished || finished <= requested);
+
     /// <summary>The words an agent may send for <see cref="DiskEncryption"/>. <c>suspended</c> is encrypted with
     /// protection suspended (a BitLocker state); <c>unknown</c> is a check that ran and could not tell, which is
     /// different from null, an agent that never looked.</summary>
@@ -541,6 +573,97 @@ public class Host : BaseEntity
         if (isServer is { } server)
         {
             Role = server ? HostRole.Server : HostRole.EndUserDevice;
+        }
+    }
+
+    /// <summary>
+    /// Sets when this server may patch itself. Only a server has a mode: an end-user device is refused, because its
+    /// patching is the end-user cycle's and nothing would read the mode. <see cref="ServerPatchMode.Window"/> needs a
+    /// <paramref name="window"/>; the other modes ignore one and keep the window already saved. Returns whether anything
+    /// changed, so an unchanged save leaves no event.
+    /// </summary>
+    public bool SetPatchMode(ServerPatchMode mode, ServerPatchWindow? window)
+    {
+        if (Role != HostRole.Server)
+        {
+            throw new DomainException("Only a server has a patch mode. This host is an end-user device.");
+        }
+
+        if (!Enum.IsDefined(mode))
+        {
+            throw new DomainException("That is not a patch mode.");
+        }
+
+        if (mode == ServerPatchMode.Window && window is null)
+        {
+            throw new DomainException("Maintenance window mode needs a window: a day, a start time, a length and a time zone.");
+        }
+
+        var changed = mode != PatchMode;
+        PatchMode = mode;
+        if (mode == ServerPatchMode.Window && window != PatchWindow)
+        {
+            PatchWindowDay = window!.Day;
+            PatchWindowStart = window.Start;
+            PatchWindowHours = window.Hours;
+            PatchWindowTimeZone = window.TimeZone;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            MarkUpdated();
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Do now: the server patches, and restarts if it needs to, at its next check-in. Only in
+    /// <see cref="ServerPatchMode.Window"/> or <see cref="ServerPatchMode.Manual"/> (Anytime patches anyway), and not in
+    /// maintenance mode, which holds everything; refused there for the reason Patch now is, so a press is not kept to fire
+    /// unseen when maintenance ends. Pressing it again while one is pending moves the request to now.
+    /// </summary>
+    public void RequestPatchRun(DateTimeOffset now)
+    {
+        if (Role != HostRole.Server)
+        {
+            throw new DomainException("Do now is for servers. This host is an end-user device.");
+        }
+
+        if (PatchMode == ServerPatchMode.Anytime)
+        {
+            throw new DomainException("This server is in Anytime mode: it patches at its next check-in without Do now.");
+        }
+
+        if (IsInMaintenance(now))
+        {
+            throw new DomainException("This server is in maintenance mode. End maintenance mode first.");
+        }
+
+        PatchRunRequestedUtc = now;
+        MarkUpdated();
+    }
+
+    /// <summary>How far ahead of the server's clock a reported finish may be before it is ignored as a wrong agent clock.</summary>
+    public static readonly TimeSpan MaxServerRunClockSkew = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Records the finish time of a server patch run the agent reports on its check-in (IP-1131). Null is an agent that has
+    /// not run one, or does not report it, and changes nothing. Only a later time moves it, and one well in the future is
+    /// ignored: a finish past the next Do now would clear that Do now before it ran. A finish after the pending Do now's
+    /// request clears it (<see cref="PatchRunPending"/>).
+    /// </summary>
+    public void RecordServerRunFinished(DateTimeOffset? finishedUtc, DateTimeOffset now)
+    {
+        if (finishedUtc is not { } finished || finished > now + MaxServerRunClockSkew)
+        {
+            return;
+        }
+
+        if (LastServerRunFinishedUtc is null || finished > LastServerRunFinishedUtc)
+        {
+            LastServerRunFinishedUtc = finished;
         }
     }
 

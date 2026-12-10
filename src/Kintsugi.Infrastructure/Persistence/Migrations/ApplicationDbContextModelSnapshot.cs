@@ -1262,6 +1262,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastSeenUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("LastServerRunFinishedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Location")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -1302,6 +1305,28 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("Organization")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<string>("PatchMode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("PatchRunRequestedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PatchWindowDay")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int?>("PatchWindowHours")
+                        .HasColumnType("integer");
+
+                    b.Property<TimeOnly?>("PatchWindowStart")
+                        .HasColumnType("time without time zone");
+
+                    b.Property<string>("PatchWindowTimeZone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("PublicIpAddress")
                         .HasMaxLength(45)

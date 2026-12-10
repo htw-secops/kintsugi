@@ -1,3 +1,4 @@
+import '../entities/enums.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
 import '../entities/security_agent_install.dart';
@@ -72,6 +73,18 @@ class SetHostMaintenance {
       _repository.startMaintenance(hostId, until: until, reason: reason);
 
   Future<void> end(String hostId) => _repository.endMaintenance(hostId);
+}
+
+/// A server's patch mode and Do now (IP-1130). The Kintsugi server decides at each check-in whether the server may patch.
+class ServerPatching {
+  const ServerPatching(this._repository);
+
+  final ServerPatchingRepository _repository;
+
+  Future<void> setMode(String hostId, ServerPatchMode mode, {ServerPatchWindow? window}) =>
+      _repository.setMode(hostId, mode, window: window);
+
+  Future<void> doNow(String hostId) => _repository.requestRun(hostId);
 }
 
 /// Applies rows read from a Snipe-IT export, by serial number.
