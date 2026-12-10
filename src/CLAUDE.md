@@ -1611,6 +1611,25 @@ clearing, like the branding, so **every writer of that command must send it**: t
 Appearance screen's write-back passes the stored value through (`appearance_cubit.dart`, pinned by
 `appearance_screen_test.dart`). Without it, saving a logo would turn feature upgrades off for the fleet.
 
+**A PC Windows Update offers no upgrade (IP-1125).** The Windows agent then reads Windows' own upgrade verdict and repairs
+what it can (`feature_repair.rs`; the rules are in `clients/windows-agent/CLAUDE.md`). The server's three parts:
+
+- **`HostDto.WindowsNoLongerServiced` on the check-in answer only** (`CreateHostCommandHandler.ForAgentAsync`): true when
+  `WindowsPatchCompliance.Of` says `UNSUPPORTED_OS` for the host as of now. It is the agent's licence to upgrade the PC from
+  Kintsugi's own ISO when Windows Update will not, so the rule stays in `WindowsPatchCompliance` and is not copied into Rust.
+  The handler loads the baselines for Windows hosts only, one small read per check-in. `CheckInAnswerShapeTests` pins where
+  the agent reads it (`host.windowsNoLongerServiced`). False on the Hosts list, which does not need it.
+- **`FeatureUpgradeStatus.Describe`** turns `windowsUpdateState.featureUpgrade` (kept as text, no migration) into the
+  administrator's sentence: "Not eligible for Windows 11: <Windows' reason>", "Microsoft is holding the upgrade back from
+  this model", "Kintsugi is repairing Windows' upgrade check", "Upgrading from Kintsugi's Windows ISO". It is
+  `HostDto.WindowsUpgrade` (the host page's "Windows upgrade" row) and is added after an `UNSUPPORTED_OS` reason, which
+  reaches the Hosts list as the health reason. Anything unreadable is no status, never an error.
+- **Failed Updates.** `OperatingSystemUpdateFailure` has a row for each of the agent's two failures (the appraiser's repair,
+  `KintsugiRepairs` for the usual week; the ISO upgrade, a person's), first among the Windows rows because their text carries
+  exit codes other rows match. **A check-in that finds nothing pending does not close them** (`IsFeatureUpgradeRepair`):
+  no ordinary update waiting says nothing about an upgrade Windows Update will not offer. They close when the agent next
+  reports a Windows install, or by hand.
+
 ## Kintsugi owning Windows Update's own policy
 
 `PatchingPolicySettings.ManageWindowsUpdate` (false after the migration, so nothing changes until an administrator ticks

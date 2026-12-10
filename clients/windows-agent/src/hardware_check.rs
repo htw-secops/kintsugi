@@ -815,6 +815,19 @@ pub(crate) fn system_repair_outcome(stdout: &str) -> (&'static str, String) {
     (outcome, detail)
 }
 
+/// Runs [`SYSTEM_REPAIR_SCRIPT`] under [`SYSTEM_REPAIR_BUDGET`] and returns what it printed.
+fn system_repair_output() -> anyhow::Result<String> {
+    let output = run_powershell_within(&format!("{UTF8_OUTPUT}{SYSTEM_REPAIR_SCRIPT}"), SYSTEM_REPAIR_BUDGET)?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The system repair for another caller, `feature_repair` (a broken compatibility appraiser): the same script, budget and
+/// reading, returning [`system_repair_outcome`]'s `done` or `failed` and its words. The caller holds its own power and
+/// server rules; this only runs it.
+pub(crate) fn run_system_repair() -> anyhow::Result<(&'static str, String)> {
+    Ok(system_repair_outcome(&system_repair_output()?))
+}
+
 fn describe_code(value: &str) -> String {
     match value.parse::<i64>() {
         Ok(0) => "finished".to_string(),
@@ -1003,8 +1016,7 @@ impl Machinery for Host<'_> {
 
     fn repair_system(&self) -> anyhow::Result<String> {
         logging::info("hardware check: running the system repair (DISM, SFC, disk scan)");
-        let output = run_powershell_within(&format!("{UTF8_OUTPUT}{SYSTEM_REPAIR_SCRIPT}"), SYSTEM_REPAIR_BUDGET)?;
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        system_repair_output()
     }
 
     fn request_repair_install(&self) -> Result<(), &'static str> {
