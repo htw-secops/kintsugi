@@ -819,8 +819,12 @@ exit 0
 /// 0x800736b3 (ERROR_SXS_ASSEMBLY_NOT_FOUND). On Patch Tuesday, 9 Dec 2026, 13 PCs failed KB5135566 with one of them. The
 /// ladder's standalone package (checkpoint included) is the fix the server already suggested by hand, and its last rung, the
 /// repair install, is Microsoft's.
-pub(crate) const DAMAGED_STORE_CODES: [&str; 8] =
-    ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3"];
+///
+/// 0x800f0991 is not a documented code. Six PCs failed KB5135566 with it on 10 and 11 Dec 2026, one of them a day after it
+/// failed with 0x80070306, and the fixes reported for it on Microsoft Q&A are this family's: the update's standalone package
+/// from the catalog, or an in-place repair install.
+pub(crate) const DAMAGED_STORE_CODES: [&str; 9] =
+    ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3", "0x800f0991"];
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
