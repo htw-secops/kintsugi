@@ -8,7 +8,8 @@ namespace Kintsugi.Application.Warranties.Commands.LookUpWarranties;
 
 /// <summary>
 /// One warranty run: match every host against Microsoft's Surface export, ask HP about the hosts that are due, then
-/// fill whatever no manufacturer dated from Snipe-IT's asset register.
+/// fill whatever no manufacturer dated from Snipe-IT's asset register, through the one Snipe-IT connection on
+/// <see cref="SnipeItSettings"/> (IP-1136), whether or not its asset sync is switched on.
 /// Run by <c>WarrantyLookupBackgroundService</c>. Returns null when there was nothing to do (no settings, or the
 /// lookup switched off), otherwise what it also wrote to <see cref="WarrantySettings"/>.
 /// </summary>
@@ -35,11 +36,13 @@ public class LookUpWarrantiesCommandHandler : IRequestHandler<LookUpWarrantiesCo
     private readonly ISurfaceWarrantyClient _surface;
     private readonly ISnipeItWarrantyClient _snipeIt;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ISnipeItSettingsRepository _snipeItSettings;
 
     public LookUpWarrantiesCommandHandler(
         IWarrantySettingsRepository settings, IHostRepository hosts, IHpWarrantyClient hp, ISurfaceWarrantyClient surface,
-        ISnipeItWarrantyClient snipeIt, IUnitOfWork unitOfWork)
+        ISnipeItWarrantyClient snipeIt, IUnitOfWork unitOfWork, ISnipeItSettingsRepository snipeItSettings)
     {
+        _snipeItSettings = snipeItSettings;
         _snipeIt = snipeIt;
         _settings = settings;
         _hosts = hosts;
@@ -151,11 +154,11 @@ public class LookUpWarrantiesCommandHandler : IRequestHandler<LookUpWarrantiesCo
             }
         }
 
-        if (settings.IsSnipeItConfigured)
+        if (SnipeItConnection.From(await _snipeItSettings.GetAsync(cancellationToken)) is { } snipe)
         {
             try
             {
-                var register = await _snipeIt.ListWarrantiesAsync(settings.SnipeItUrl!, settings.SnipeItToken!, cancellationToken);
+                var register = await _snipeIt.ListWarrantiesAsync(snipe.BaseUrl, snipe.Token, cancellationToken);
                 var dated = 0;
                 foreach (var host in hosts)
                 {

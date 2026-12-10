@@ -368,8 +368,6 @@ class WarrantySettingsUpdate {
     required this.surfaceClientId,
     required this.surfaceClientSecret,
     required this.surfaceSubscriptionKey,
-    this.snipeItUrl,
-    this.snipeItToken,
   });
 
   final bool enabled;
@@ -379,8 +377,6 @@ class WarrantySettingsUpdate {
   final String? surfaceClientId;
   final String? surfaceClientSecret;
   final String? surfaceSubscriptionKey;
-  final String? snipeItUrl;
-  final String? snipeItToken;
 }
 
 /// The Software screen — reads and writes `/api/admin/software`. Every write answers with the whole

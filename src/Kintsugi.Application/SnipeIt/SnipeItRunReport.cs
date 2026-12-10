@@ -1,0 +1,79 @@
+using System.Text.Json;
+
+namespace Kintsugi.Application.SnipeIt;
+
+/// <summary>
+/// What one Snipe-IT sync run did, or in a dry run would have done. Stored as JSON on
+/// <c>SnipeItSettings.LastRunJson</c> and returned whole by <c>GET /api/admin/snipe-it-settings</c>, so the settings page
+/// can show the plan beside what NinjaOne wrote. Mirrored by hand in <c>web/lib/data/models/snipe_it_mapper.dart</c>.
+/// </summary>
+/// <param name="DryRun">True when nothing was written: <see cref="Created"/> and <see cref="Updated"/> are what a real
+/// run would have done.</param>
+/// <param name="Succeeded">False when the run stopped before its writes: the whole read failed, or the breaker
+/// tripped. <see cref="Error"/> says why.</param>
+/// <param name="Hosts">Windows hosts in scope: not removed, with a hardware inventory.</param>
+/// <param name="Matched">Hosts whose serial is on exactly one Snipe asset.</param>
+/// <param name="Skipped">Hosts left alone, each with the reason.</param>
+/// <param name="Failures">Writes that failed or did not read back as written.</param>
+/// <param name="Warnings">Things the run could not do for a host it otherwise updated (a model it could not create).</param>
+/// <param name="Plan">Per asset, what was (or would be) written, old value to new. Capped at
+/// <see cref="SnipeItSync.MaxPlanEntries"/>; <paramref name="PlanTruncated"/> says when it was cut.</param>
+public sealed record SnipeItRunReport(
+    DateTimeOffset AtUtc,
+    bool DryRun,
+    bool Succeeded,
+    string? Error,
+    int Hosts,
+    int Matched,
+    int Created,
+    int Updated,
+    int Unchanged,
+    int Failed,
+    SnipeItBreakerVerdict? Breaker,
+    IReadOnlyList<SnipeItSkip> Skipped,
+    IReadOnlyList<string> Failures,
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<SnipeItPlannedAsset> Plan,
+    bool PlanTruncated)
+{
+    public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+    public static SnipeItRunReport? FromJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<SnipeItRunReport>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static SnipeItRunReport Failure(DateTimeOffset at, bool dryRun, string error, int hosts = 0) =>
+        new(at, dryRun, false, error, hosts, 0, 0, 0, 0, 0, null, [], [], [], [], false);
+}
+
+/// <summary>A host the run left alone, and why.</summary>
+public sealed record SnipeItSkip(string Hostname, string Serial, string Reason);
+
+/// <summary>The change breaker's verdict. <see cref="Changed"/> counts matched assets with a change to anything but
+/// last synced; it trips past <see cref="LimitPercent"/> of <see cref="Matched"/>.</summary>
+public sealed record SnipeItBreakerVerdict(int Changed, int Matched, int LimitPercent, bool Tripped, bool Overridden);
+
+/// <summary>One asset in the plan: an <c>update</c> of asset <see cref="AssetId"/>, or a <c>create</c>.</summary>
+public sealed record SnipeItPlannedAsset(string Hostname, string Serial, int? AssetId, string Action, IReadOnlyList<SnipeItFieldChange> Changes);
+
+/// <summary>One field: its label, what Snipe holds and what the run writes.</summary>
+public sealed record SnipeItFieldChange(string Field, string? Old, string? New);
+
+/// <summary>What the background sync is doing right now. In memory, like <c>VantaSyncStatusDto</c>; the last run's
+/// outcome is on the settings, so it survives a restart.</summary>
+public sealed record SnipeItSyncStatusDto(bool Running, DateTimeOffset? StartedUtc, DateTimeOffset? CompletedUtc, string? Message);

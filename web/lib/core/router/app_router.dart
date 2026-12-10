@@ -44,6 +44,7 @@ import '../../presentation/settings/falcon_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
+import '../../presentation/settings/snipe_it_screen.dart';
 import '../../presentation/settings/warranty_screen.dart';
 import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
@@ -175,6 +176,7 @@ abstract final class Routes {
   static const settingsFalcon = '/settings/falcon';
   static const settingsVulnerabilities = '/settings/vulnerabilities';
   static const settingsWarranty = '/settings/warranty';
+  static const settingsSnipeIt = '/settings/snipe-it';
   static const signIn = '/login';
 
   /// Signed in, but the account is not on the administrators list.
@@ -451,6 +453,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             builder: (_, _) => const VulnerabilitiesSettingsScreen(),
           ),
           GoRoute(path: Routes.settingsWarranty, builder: (_, _) => const WarrantySettingsScreen()),
+          GoRoute(path: Routes.settingsSnipeIt, builder: (_, _) => const SnipeItSettingsScreen()),
           GoRoute(
             path: Routes.vulnerabilities,
             builder: (_, state) => CveReportingScreen(

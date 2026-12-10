@@ -381,6 +381,11 @@ class _Sidebar extends StatelessWidget {
                       path: Routes.settingsRestartPolicy,
                       selected: location == Routes.settingsRestartPolicy,
                     ),
+                    _SubNavLink(
+                      label: 'Snipe-IT',
+                      path: Routes.settingsSnipeIt,
+                      selected: location == Routes.settingsSnipeIt,
+                    ),
                     // Alphabetical by label, and Warranty lands last. This subnav is a
                     // lookup rather than a workflow, so there is no other order a reader could
                     // predict.

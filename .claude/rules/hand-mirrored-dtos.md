@@ -76,6 +76,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   silently by `HardwareInventory.Read`, which keeps only the names it knows. `simStatus` and `esimProfileState` are closed
   word lists on both ends (`SIM_STATUSES` / `SimStatuses`), so a new word needs the server first; the caps (255 characters,
   16 monitors, 16 disk serials) must stay at or above the agent's (200, 16, 16), which `TheWordsAreTheAgents` checks.
+- **Settings > Snipe-IT's shapes** (IP-1136): `SnipeItSettingsDto` (with `SnipeItRunReport` inside it as `lastRun`),
+  `SnipeItOptionsDto`, `SnipeItSyncStatusDto` and `UpdateSnipeItSettingsCommand` (`Kintsugi.Application/SnipeIt/`) are read
+  and written by `web/lib/data/models/snipe_it_mapper.dart`, camelCase, pinned by `test/data/snipe_it_mapper_test.dart`. The
+  field map's keys are `SnipeItFacts`' and are sent to the page in `facts`, so the client holds no copy of them. Snipe-IT's own
+  JSON is read by hand in `SnipeItClient` (`custom_fields` keyed by label with `field` as the column, `rows`/`total`,
+  `status`/`payload` on a write); nothing checks it against a live Snipe.
 - **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
   every field defaults to 0 or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
