@@ -57,11 +57,17 @@ dpkg lock with no useful error.
 
 ## A server patches nothing by itself (IP-1128)
 
-**`system_info::is_server` is true when `systemctl get-default` is not `graphical.target`.** A desktop boots to a
-graphical session for somebody to sit at; a server boots to `multi-user.target` with nobody at it. It is the
-machine's own answer, so an SSH login does not change it, and it is read once per check-in (`check_in`) and again by
-the silent pass, never cached: the root service is a new process each hour. The parse
-(`is_server_default_target`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
+**A Linux host is a desktop only when its default target is `graphical.target` *and* `display-manager.service`
+exists; everything else is a server** (`system_info::is_server`). The target alone is not enough: `graphical.target`
+is systemd's default and Ubuntu Server's too, so a headless Ubuntu 24.04 VM reports it with no display manager and no X
+or Wayland sessions at all. The first rule (target only) called the real Linux server a PC, which would have run the
+unattended `apt` cycle on it at any hour; it was caught while enrolling it (IP-1132), before the agent went on. Every
+display manager (gdm, sddm, lightdm) installs the `display-manager.service` alias when it is enabled, so "graphical and
+a display manager" is a machine that boots to a login screen. It is read with `systemctl show -p LoadState
+display-manager.service`, only when the target is graphical: `loaded` is a desktop, `not-found` a server, and any other
+state (`masked`, a failed call) unknown. Both are the machine's own answers, so an SSH login does not change them, and
+they are read once per check-in (`check_in`) and again by the silent pass, never cached: the root service is a new
+process each hour. The rule (`server_from`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
 is never stood down by a failed read, and its answer is **not reported**: `server_answer` is `None` and
 `RegisterHostRequest.isServer` is omitted, so the server keeps the role it has. **Only the root service asks it.** The per-user process does not: on a
 `multi-user.target` box where somebody starts a desktop session by hand, that session's per-user process could still

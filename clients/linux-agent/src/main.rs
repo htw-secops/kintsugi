@@ -142,7 +142,7 @@ struct RegisterHostRequest {
     /// "keep the last answer". See `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
-    /// Whether this host is a server (`system_info::server_answer`: the default target is not `graphical.target`) —
+    /// Whether this host is a server (`system_info::server_answer`: no `graphical.target` with a display manager enabled) —
     /// mirrors `CreateHostCommand.IsServer`, kept as `Host.Role` (IP-1128). `true` or `false` when `systemctl` answered;
     /// **omitted when it could not**, as an older agent's request omits it, which the server reads as "keep the stored
     /// role". Sending `false` for a failed read would turn a known server back into an end-user device. The agent has
@@ -804,7 +804,7 @@ impl UnattendedPlan {
 }
 
 /// The log line's reason, shared by `UnattendedPlan` and the silent pass so both say the same thing.
-const SERVER_STANDS_DOWN: &str = "this is a server (default target is not graphical.target), patched only from the admin console";
+const SERVER_STANDS_DOWN: &str = "this is a server (it does not boot to a graphical login: no graphical.target with a display manager), patched only from the admin console";
 
 /// The server patch run (IP-1131): the server said `serverPatching.patchNow` and this host is a server. See
 /// `server_patch` for the order and the restart rule; this supplies the Linux steps. It runs what `run_unattended`
@@ -1859,7 +1859,7 @@ mod tests {
         };
         assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
         assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
-        // `systemctl get-default` could not answer: omitted, so the server keeps the role it has.
+        // `systemctl` could not answer: omitted, so the server keeps the role it has.
         assert!(serde_json::to_value(request(None)).unwrap().get("isServer").is_none());
     }
 
