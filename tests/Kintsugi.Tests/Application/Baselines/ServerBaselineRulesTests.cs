@@ -1,4 +1,5 @@
 using Kintsugi.Application.Baselines;
+using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Baselines.Commands.AssignBaseline;
 using Kintsugi.Application.Baselines.Commands.CreateBaseline;
 using Kintsugi.Application.Baselines.Commands.SignBaselineVersion;
@@ -118,6 +119,24 @@ public class ServerBaselineRulesTests : IAsyncLifetime
         var baseline = (await _baselines.GetAsync(endUser, CancellationToken.None))!;
         Assert.True(baseline.AssignedToAllWindowsHosts);
         Assert.Empty(baseline.AssignedHostIds);
+    }
+
+    [Fact]
+    public async Task ANameTakenOnTheOtherSide_IsRefused_SayingWhichSideHasIt()
+    {
+        await SignedForAllWindowsHosts("Example idle lock", HostRole.EndUserDevice);
+        var create = new CreateBaselineCommandHandler(_baselines, _context);
+
+        var otherSide = await Assert.ThrowsAsync<ConflictException>(() =>
+            create.Handle(new CreateBaselineCommand("Example idle lock", [Setting("idle.lock")], Role: HostRole.Server), CancellationToken.None));
+        Assert.Equal(
+            "A baseline named 'Example idle lock' already exists for end-user devices. Baseline names are shared by both sides, "
+            + "so give this one for servers another name.",
+            otherSide.Message);
+
+        var sameSide = await Assert.ThrowsAsync<ConflictException>(() =>
+            create.Handle(new CreateBaselineCommand("Example idle lock", [Setting("idle.lock")]), CancellationToken.None));
+        Assert.EndsWith("Add a version to it instead.", sameSide.Message);
     }
 
     [Fact]

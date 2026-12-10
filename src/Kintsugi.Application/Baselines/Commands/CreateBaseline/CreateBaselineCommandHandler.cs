@@ -19,9 +19,14 @@ public class CreateBaselineCommandHandler : IRequestHandler<CreateBaselineComman
 
     public async Task<CreatedBaselineVersionDto> Handle(CreateBaselineCommand request, CancellationToken cancellationToken)
     {
-        if (await _baselines.GetByNameAsync(request.Name.Trim(), cancellationToken) is not null)
+        // Names are unique across both roles (BaselineConfiguration), so the one already there may be on the other side of the
+        // switch (IP-1141). Then "add a version to it" would be wrong advice: a version keeps its baseline's role.
+        if (await _baselines.GetByNameAsync(request.Name.Trim(), cancellationToken) is { } existing)
         {
-            throw new ConflictException($"A baseline named '{request.Name.Trim()}' already exists. Add a version to it instead.");
+            throw new ConflictException(existing.Role == request.Role
+                ? $"A baseline named '{request.Name.Trim()}' already exists. Add a version to it instead."
+                : $"A baseline named '{request.Name.Trim()}' already exists for {SoftwareTitle.RoleName(existing.Role)}. "
+                    + $"Baseline names are shared by both sides, so give this one for {SoftwareTitle.RoleName(request.Role)} another name.");
         }
 
         var baseline = Baseline.Create(request.Name, request.CreatedBy, request.Role);

@@ -6,7 +6,7 @@
     },
     {
       "kind": "new",
-      "text": "Software and Baselines have the same End-user devices | Servers switch as Hosts. The Servers side lists the rules for servers, starts empty, and anything you add there acts on servers only. A host of the other kind cannot be named in a rule's hosts."
+      "text": "Software and Baselines have the same End-user devices | Servers switch as Hosts. The Servers side lists the rules for servers, starts empty, and anything you add there acts on servers only. A host of the other kind cannot be named in a rule's hosts. A baseline's name is used on one side only, and Import Baseline says which side already has it."
     }
   ]
 }

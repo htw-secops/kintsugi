@@ -2527,10 +2527,9 @@ values never go there.
 ### Servers have their own rules (IP-1141)
 
 **Every `SoftwareTitle` and `Baseline` carries a `Role` (`HostRole`), and acts only on hosts of that role.** Shane's
-decision (10 Dec 2026), after the Windows licensing server enrolled and picked up every fleet rule aimed at "all
-Windows hosts": a Required USB display driver installed on it, a Prohibited remote-access updater tried to remove
-itself hourly, and two baselines set the laptop idle lock. Rules written for laptops must not act on servers, and a
-Prohibited rule is exactly what removes the remote-access tool a server is run through.
+decision (10 Dec 2026), after a Windows server enrolled and was given every fleet rule aimed at "all Windows hosts".
+Rules written for laptops must not act on servers, and a Prohibited rule is exactly what removes the remote-access
+tool a server is run through.
 
 - **In `Domain`, not the handlers.** `SoftwareTitle.IsAssignedTo`/`AppliesTo`, `WhyNotInstallableOn` and
   `Baseline.AppliesTo` take the host's role and return false (or a refusal) on a mismatch, so "all hosts" / "all
