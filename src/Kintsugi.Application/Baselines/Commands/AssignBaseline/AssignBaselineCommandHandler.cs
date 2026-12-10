@@ -28,6 +28,7 @@ public class AssignBaselineCommandHandler : IRequestHandler<AssignBaselineComman
         var hostIds = new List<Guid>();
         var unknown = new List<string>();
         var notWindows = new List<string>();
+        var wrongRole = new List<string>();
         foreach (var name in request.HostNames.Select(n => n.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var host = await _hosts.GetByHostnameAsync(name, cancellationToken);
@@ -40,6 +41,12 @@ public class AssignBaselineCommandHandler : IRequestHandler<AssignBaselineComman
             else if (!BaselineCompliance.IsWindows(host))
             {
                 notWindows.Add($"{name} ({host.OperatingSystem ?? "unknown OS"})");
+            }
+            // A host of the other role would never be given this baseline (Baseline.AppliesTo checks the role, IP-1141), so
+            // naming one is a mistake to say out loud, not a silent no-op.
+            else if (host.Role != baseline.Role)
+            {
+                wrongRole.Add(name);
             }
             else
             {
@@ -57,6 +64,12 @@ public class AssignBaselineCommandHandler : IRequestHandler<AssignBaselineComman
         if (notWindows.Count > 0)
         {
             problems.Add("Baselines apply to Windows hosts only, and these are not: " + string.Join(", ", notWindows) + ".");
+        }
+
+        if (wrongRole.Count > 0)
+        {
+            problems.Add($"'{baseline.Name}' is a baseline for {SoftwareTitle.RoleName(baseline.Role)}, and these are not: "
+                + string.Join(", ", wrongRole) + ".");
         }
 
         if (problems.Count > 0)

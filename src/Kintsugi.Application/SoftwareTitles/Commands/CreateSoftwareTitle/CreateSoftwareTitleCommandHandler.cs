@@ -67,16 +67,16 @@ public class CreateSoftwareTitleCommandHandler : IRequestHandler<CreateSoftwareT
         }
 
         var name = request.Name.Trim();
-        if (await _titles.FindAsync(name, platform, cancellationToken) is not null)
+        if (await _titles.FindAsync(name, platform, request.Role, cancellationToken) is not null)
         {
-            throw new ConflictException($"'{name}' is already a software title for {platform}.");
+            throw new ConflictException($"'{name}' is already a software title for {platform} on {SoftwareTitle.RoleName(request.Role)}.");
         }
 
         await SoftwareTitleRules.RequireSecretsExistAsync(_secrets, request.SecretNames, cancellationToken);
 
         var title = SoftwareTitle.Create(
             name, platform, manager?.Name, operatingSystem, request.PackageId, request.DetectAs, request.Mode, request.SecretNames, request.CreatedBy,
-            request.WaitForPrinters);
+            request.WaitForPrinters, request.Role);
         SoftwareTitleRules.Sign(title, _signing);
         await _titles.AddAsync(title, cancellationToken);
 

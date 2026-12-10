@@ -711,6 +711,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -3446,6 +3451,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<List<string>>("SecretNames")
                         .IsRequired()
                         .HasColumnType("text[]");
@@ -3458,7 +3468,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Name", "Platform")
+                    b.HasIndex("Name", "Platform", "Role")
                         .IsUnique();
 
                     b.ToTable("software_titles", "patching");
