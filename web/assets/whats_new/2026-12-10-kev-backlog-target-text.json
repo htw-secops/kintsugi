@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "The Autonomy known-exploited backlog now says its 14 days count from the day CISA added the vulnerability, not from when it was found on the device, so it can differ from the CrowdStrike page and other reports."
+    }
+  ]
+}
