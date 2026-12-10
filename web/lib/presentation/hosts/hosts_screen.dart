@@ -25,6 +25,7 @@ import 'host_hostname_cell.dart';
 import 'host_profile_dialogs.dart';
 import 'hosts_bloc.dart';
 import 'hosts_filter_bar.dart';
+import 'hosts_export_dialog.dart';
 import 'hosts_filters.dart';
 import 'hosts_format.dart';
 import 'hosts_overview.dart';
@@ -302,10 +303,21 @@ class _HostsViewState extends State<_HostsView> {
             hosts: state.hosts,
             onSet: (field, values) => bloc.add(HostsFilterValuesSet(field, values)),
             onClear: () => bloc.add(const HostsFiltersCleared()),
-            trailing: SecondaryButton(
-              key: const Key('import-open'),
-              label: 'Import department and location',
-              onPressed: _import,
+            trailing: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                SecondaryButton(
+                  key: const Key('import-open'),
+                  label: 'Import department and location',
+                  onPressed: _import,
+                ),
+                SecondaryButton(
+                  key: const Key('export-open'),
+                  label: 'Export data',
+                  onPressed: () => showHostsExportDialog(context, hosts: visible),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 12),

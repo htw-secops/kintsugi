@@ -1,0 +1,1 @@
+{"changes": [{"kind": "new", "text": "On the Hosts page, Export data saves the hosts the table is showing as CSV, JSON, SQL or PDF. Choose 200, 500 or 1000 rows and tick the information to include, such as hostname, serial number and user. The file is made in your browser, and full names and emails are never included."}]}
