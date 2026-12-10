@@ -58,6 +58,20 @@ final class HostsAgentFilterChanged extends HostsEvent {
   List<Object?> get props => [filter];
 }
 
+/// The "End-user devices | Servers" switch at the top of the page (IP-1129).
+///
+/// Clears the filters and the ticked hosts, and keeps the search: a filter chosen on one side (a department, say)
+/// may mean nothing on the other and would narrow it invisibly, and a ticked host on the other side would be acted on
+/// from a bar that cannot show it. A hostname typed into the search is still worth looking for on the other side.
+final class HostsRoleChanged extends HostsEvent {
+  const HostsRoleChanged(this.role);
+
+  final HostRole role;
+
+  @override
+  List<Object?> get props => [role];
+}
+
 /// Sets one field's filter to exactly [values]; none removes it. Used by the "+ Add filter" menu.
 final class HostsFilterValuesSet extends HostsEvent {
   const HostsFilterValuesSet(this.field, this.values);
@@ -184,6 +198,7 @@ const hostsAgentFilterOptions = <String, String>{
 final class HostsState extends Equatable {
   const HostsState({
     this.hosts = const [],
+    this.role = HostRole.endUserDevice,
     this.search = '',
     this.agentFilter = 'all',
     this.filters = const HostFilters(),
@@ -196,8 +211,18 @@ final class HostsState extends Equatable {
     this.removingId,
   });
 
-  /// Every host the server returned. The table shows [visibleHosts]; the subtitle counts these.
+  /// Every host the server returned, of both sides. Everything on the page reads [sideHosts] instead.
   final List<HostSummary> hosts;
+
+  /// Which side of the "End-user devices | Servers" switch is showing. Everything on the page (the search,
+  /// the filters, the sort, the tiles, "Where it fails", the agent banner) works within it.
+  final HostRole role;
+
+  /// The hosts on the chosen side: what the subtitle counts and everything else starts from.
+  List<HostSummary> get sideHosts => [for (final host in hosts) if (host.role == role) host];
+
+  /// How many hosts each side has, for the switch's labels. Not narrowed by anything.
+  int countOf(HostRole side) => hosts.where((h) => h.role == side).length;
 
   /// The text in the Hostname column's search box. Applied client-side — everything it needs is
   /// already in the response, so there is no round trip, and a poll that arrives mid-typing
@@ -243,7 +268,7 @@ final class HostsState extends Equatable {
   List<HostSummary> _matching(Set<HostFilterField> except) {
     final needle = search.trim().toLowerCase();
     return [
-      for (final host in hosts)
+      for (final host in sideHosts)
         if (_matchesAgent(host) &&
             filters.matches(host, except: except) &&
             (needle.isEmpty ||
@@ -280,13 +305,14 @@ final class HostsState extends Equatable {
       };
 
   /// Hosts behind the newest agent for their platform, and of those the ones that look stuck — the
-  /// banner above the table. Counted over every host, not the filtered ones, so choosing a filter
-  /// never changes the number it was chosen from.
-  int get behindCount => hosts.where((h) => h.agentUpdateState.isBehind).length;
-  int get stuckCount => hosts.where((h) => h.agentUpdateState == AgentUpdateState.notUpdating).length;
+  /// banner above the table. Counted over every host on the chosen side, not the filtered ones, so choosing a
+  /// filter never changes the number it was chosen from, and "Show them" lists exactly the hosts it counted.
+  int get behindCount => sideHosts.where((h) => h.agentUpdateState.isBehind).length;
+  int get stuckCount => sideHosts.where((h) => h.agentUpdateState == AgentUpdateState.notUpdating).length;
 
   HostsState copyWith({
     List<HostSummary>? hosts,
+    HostRole? role,
     String? search,
     String? agentFilter,
     HostFilters? filters,
@@ -303,6 +329,7 @@ final class HostsState extends Equatable {
   }) =>
       HostsState(
         hosts: hosts ?? this.hosts,
+        role: role ?? this.role,
         search: search ?? this.search,
         agentFilter: agentFilter ?? this.agentFilter,
         filters: filters ?? this.filters,
@@ -318,6 +345,7 @@ final class HostsState extends Equatable {
   @override
   List<Object?> get props => [
         hosts,
+        role,
         search,
         agentFilter,
         filters,
@@ -346,16 +374,31 @@ class HostsBloc extends Bloc<HostsEvent, HostsState> with Polling<HostsEvent, Ho
     required UpdateHostProfiles updateHostProfiles,
     HostFilters initialFilters = const HostFilters(),
     String initialSearch = '',
+    HostRole initialRole = HostRole.endUserDevice,
   })  : _getHosts = getHosts,
         _requestHostRemoval = requestHostRemoval,
         _updateHostProfiles = updateHostProfiles,
-        super(HostsState(filters: initialFilters, search: initialSearch)) {
+        super(HostsState(
+          role: initialRole,
+          filters: initialFilters.forRole(initialRole),
+          search: initialSearch,
+          groupBy: HostGroupBy.defaultFor(initialRole),
+        )) {
     on<HostsRequested>(_onRequested);
     on<HostRemovalRequested>(_onRemovalRequested);
     on<HostsMessageDismissed>(
       (_, emit) => emit(state.copyWith(clearError: true, clearNotice: true)),
     );
     on<HostsSearchChanged>((event, emit) => emit(state.copyWith(search: event.search)));
+    on<HostsRoleChanged>((event, emit) {
+      if (event.role == state.role) return;
+      emit(state.copyWith(
+        role: event.role,
+        filters: const HostFilters(),
+        selectedIds: const {},
+        groupBy: state.groupBy.appliesTo(event.role) ? state.groupBy : HostGroupBy.defaultFor(event.role),
+      ));
+    });
     on<HostsAgentFilterChanged>((event, emit) => emit(state.copyWith(agentFilter: event.filter)));
     on<HostsFilterValuesSet>((event, emit) =>
         emit(state.copyWith(filters: state.filters.withValues(event.field, event.values))));

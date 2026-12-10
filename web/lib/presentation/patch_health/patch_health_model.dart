@@ -108,15 +108,22 @@ const windowsPatchNowPlatform = 'Windows';
 ///
 /// An offline host is listed only when it has updates waiting, and not when it is already listed for
 /// an operating system failure — it would be one problem shown twice.
+///
+/// **End-user devices only** (IP-1129): a server, and every failure on one, is left out, as it is of every other
+/// fleet figure (the server's `FleetFigures`). A server is patched on its own terms, so it is not the end-user
+/// patch cycle's failure. Call [endUserDevices] on the host list for the fleet size beside these rows.
 List<HealthItem> buildHealthItems({
   required List<PatchFailure> failures,
   required List<HostSummary> hosts,
 }) {
+  final serverIds = {for (final host in hosts) if (host.role == HostRole.server) host.id};
+  hosts = endUserDevices(hosts);
   final hostsById = {for (final host in hosts) host.id: host};
   final items = <HealthItem>[];
   final hostsWithOsFailure = <String>{};
 
   for (final failure in failures.where((f) => f.isOutstanding)) {
+    if (serverIds.contains(failure.hostId)) continue;
     final host = hostsById[failure.hostId];
     final isOs = failure.isOperatingSystemUpdate;
     if (isOs) hostsWithOsFailure.add(failure.hostId);
@@ -176,6 +183,10 @@ List<HealthItem> buildHealthItems({
 
   return items;
 }
+
+/// [hosts] without the servers: what Patch Health counts as the fleet (IP-1129).
+List<HostSummary> endUserDevices(List<HostSummary> hosts) =>
+    [for (final host in hosts) if (host.role == HostRole.endUserDevice) host];
 
 /// Hosts with at least one row — the headline number, since a host failing twice is one machine to
 /// look at.
@@ -250,7 +261,8 @@ ProblemPriority problemPriority({required int hostCount, required int fleetSize,
 
 /// Groups failing hosts by what is wrong — the same kind, subject and cause — and ranks the groups:
 /// priority first, then the most hosts, then the oldest. An offline host is not a failure, so it is
-/// left out. [fleetSize] is every host Kintsugi knows, which is what "a share of the fleet" means.
+/// left out. [fleetSize] is every end-user device Kintsugi knows (servers are not the fleet here, IP-1129), which is
+/// what "a share of the fleet" means.
 List<ProblemGroup> buildProblemGroups(List<HealthItem> items, {required int fleetSize, required DateTime now}) {
   final byKey = <String, List<HealthItem>>{};
   for (final item in items.where((i) => i.kind != HealthKind.offline)) {
