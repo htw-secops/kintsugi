@@ -111,10 +111,10 @@ public class AdminUpgradeScriptsController : ControllerBase
     /// named content, unsigned.
     /// </summary>
     /// <remarks>
-    /// Human-pressed for the reason <c>RegisterApplicationsCommandHandler</c> no longer does it in
-    /// the background: replacing the content of a signed row is replacing what the fleet's agents
-    /// execute, and that is a decision rather than a side effect of a deployment. Addressed by script
-    /// rather than by row because that is what the screen lists — see <c>LocalScriptDto</c>.
+    /// Since 10 Dec 2026 the server does this itself, and signs, wherever the signed script is one an
+    /// earlier build wrote (<c>SignServerWrittenScriptsCommand</c>). This button is for the rest: a
+    /// script a person edited and signed, which the server never replaces on its own. Addressed by
+    /// script rather than by row because that is what the screen lists — see <c>LocalScriptDto</c>.
     /// </remarks>
     [HttpPost("take-server-script")]
     [ProducesResponseType(typeof(UpgradeScriptsViewDto), StatusCodes.Status200OK)]
