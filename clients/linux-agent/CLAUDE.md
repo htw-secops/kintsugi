@@ -55,6 +55,25 @@ queue-triggered patch can land inside an unattended cycle and two `apt-get` runs
 dpkg lock with no useful error.
 
 
+## A server patches nothing by itself (IP-1128)
+
+**`system_info::is_server` is true when `systemctl get-default` is not `graphical.target`.** A desktop boots to a
+graphical session for somebody to sit at; a server boots to `multi-user.target` with nobody at it. It is the
+machine's own answer, so an SSH login does not change it, and it is read once per check-in (`check_in`) and again by
+the silent pass, never cached: the root service is a new process each hour. The parse
+(`is_server_default_target`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
+is never stood down by a failed read.
+
+**Before, a headless server was simply "nobody logged in".** `patch_unattended_if_nobody_is_logged_in` ran the whole
+scheduled cycle (`apt`/`dnf` upgrade plus applications) whenever it fell due, at any hour, retried what failed, and
+the silent pass patched every closed application each hour. On a server it now collects an administrator's forced
+runs exactly as before and then stops (`UnattendedPlan`), logging one line saying why; the silent pass logs the same
+reason and returns. A desktop nobody is logged in to is unchanged. Software titles, browser updates, inventory, the
+OS update search, restart-needed reporting and the remote shell are untouched. The answer travels as
+`RegisterHostRequest.isServer` and is kept by the server as `Host.Role`; how a server is patched is the server's
+decision in IP-1127's later cards.
+
+
 ## Remote control: a fourth root unit, and two backends
 
 **Linux takes the same split, and two things about it are specific to the platform.**

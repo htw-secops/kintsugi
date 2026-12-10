@@ -79,6 +79,13 @@ void main() {
       expect(uncounted.unpatchedCveCount, 0);
       expect(uncounted.patchedCveCount, 0);
     });
+
+    test('reads role by name, and an older server sending none is an end-user device (IP-1128)', () {
+      expect(hostFromJson({'id': 'a', 'role': 'Server'}).role, HostRole.server);
+      expect(hostFromJson({'id': 'a', 'role': 'EndUserDevice'}).role, HostRole.endUserDevice);
+      expect(hostFromJson({'id': 'a'}).role, HostRole.endUserDevice);
+      expect(hostFromJson({'id': 'a', 'role': 'Appliance'}).role, HostRole.endUserDevice);
+    });
   });
 
   group('upgradePathSummaryFromJson', () {

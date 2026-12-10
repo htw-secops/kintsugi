@@ -149,6 +149,11 @@ public class Host : BaseEntity
     /// that reports it has checked in. Kept when a check-in says nothing, as <see cref="TrayRunning"/> is.</summary>
     public string? DiskEncryption { get; private set; }
 
+    /// <summary>Whether this host is an end-user device or a server, as its agent last detected it (IP-1128). Every host
+    /// starts as <see cref="HostRole.EndUserDevice"/>, and a check-in that says nothing (macOS, an older agent) keeps
+    /// what is stored, as <see cref="TrayRunning"/> is kept. See <see cref="RecordRole"/>.</summary>
+    public HostRole Role { get; private set; } = HostRole.EndUserDevice;
+
     /// <summary>The words an agent may send for <see cref="DiskEncryption"/>. <c>suspended</c> is encrypted with
     /// protection suspended (a BitLocker state); <c>unknown</c> is a check that ran and could not tell, which is
     /// different from null, an agent that never looked.</summary>
@@ -525,6 +530,17 @@ public class Host : BaseEntity
         if (trayRunning is not null)
         {
             TrayRunning = trayRunning;
+        }
+    }
+
+    /// <summary>Records what the agent detected this host to be. Null is an agent that does not report it (macOS, which
+    /// is never a server, and every agent built before IP-1128) and keeps the stored role: falling back to
+    /// <see cref="HostRole.EndUserDevice"/> would turn a server back into a laptop each time an old build checked in.</summary>
+    public void RecordRole(bool? isServer)
+    {
+        if (isServer is { } server)
+        {
+            Role = server ? HostRole.Server : HostRole.EndUserDevice;
         }
     }
 

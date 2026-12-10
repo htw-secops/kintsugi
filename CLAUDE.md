@@ -236,3 +236,10 @@ what that browser has not seen. A file per PR, never one shared list, for the re
 PRs must not edit the same line. CI's `whats-new` job (`.github/scripts/check-whats-new.sh`) fails a
 PR without one; the format and the wording rules are in `web/CLAUDE.md`, "What's new". The repo is
 public, so an entry names no host, person or address.
+
+**On a server, an agent patches nothing by itself** (IP-1128). The Windows and Linux agents each answer "is this a
+server" in one place, `system_info::is_server` (`ProductType` on Windows, `systemctl get-default` on Linux), and on a
+server only an administrator's forced run patches: the Windows tray's prompted cycle, both silent passes and the Linux
+unattended cycle stand down. **A new path that patches or restarts unattended has to ask `is_server` too**; nothing
+else will stop it reaching the servers, which are patched from the admin console. The server records the answer as
+`Host.Role` (see "A host's role" in `src/CLAUDE.md`).
