@@ -2753,7 +2753,9 @@ tries `winget upgrade --version` for the newest versions `winget show --versions
 first that installs: PowerShell 7.7 ships only as an MSIX, and a server's 7.4.7 MSI failed every run; this takes it to
 7.6.9, the long-term release and the newest version with an MSI. Once nothing newer suits the installed technology the failure says so and
 stays: Kintsugi has no way yet to treat that version as current for the host, so the row is retried on the usual
-backoff (`PatchRetryBackoff`) and left to a person.
+backoff (`PatchRetryBackoff`) and left to a person. That is the owner's choice for PowerShell (11 Dec 2026): a server
+stays on the 7.6 long-term release and its "7.6.9 → 7.7.x" row is accepted, rather than building a per-host version
+hold or swapping it to the MSIX by hand. Do not "fix" the row by letting the reinstall swap PowerShell.
 
 **When winget no longer lists the installed version**, its `winget download` fails (`0x8A150017`: winget-pkgs prunes
 old versions, and LibreOffice 7.6.7.2 had been gone since July 2024), so `Save-RetiredMsiFromKintsugi` asks
