@@ -182,6 +182,12 @@ public class Host : BaseEntity
     /// (<c>RegisterHostRequest.serverRunFinishedUtc</c>, IP-1131). Shown as "Last patched".</summary>
     public DateTimeOffset? LastServerRunFinishedUtc { get; private set; }
 
+    /// <summary>When the host last booted, as its agent last reported it (<c>RegisterHostRequest.lastBootUtc</c>, IP-1131):
+    /// <c>GetTickCount64</c> on Windows, <c>btime</c> on Linux. The Servers view shows it as uptime, which is how an
+    /// administrator sees whether a server run's only-if-needed restart happened. Null until an agent that reports it has
+    /// checked in; kept when a check-in says nothing. See <see cref="RecordLastBoot"/>.</summary>
+    public DateTimeOffset? LastBootUtc { get; private set; }
+
     /// <summary>Whether a Do now is waiting: one was pressed and no run has finished since.</summary>
     public bool PatchRunPending =>
         PatchRunRequestedUtc is { } requested && (LastServerRunFinishedUtc is not { } finished || finished <= requested);
@@ -664,6 +670,20 @@ public class Host : BaseEntity
         if (LastServerRunFinishedUtc is null || finished > LastServerRunFinishedUtc)
         {
             LastServerRunFinishedUtc = finished;
+        }
+    }
+
+    /// <summary>
+    /// Records the boot time the agent reports on its check-in (IP-1131). Null (macOS, an older agent, a read that failed)
+    /// keeps what is stored. A boot after <paramref name="now"/>, beyond <see cref="MaxServerRunClockSkew"/>, is a wrong
+    /// agent clock and is ignored rather than shown as negative uptime. An earlier time than the stored one is taken too:
+    /// Windows works the boot out from its clock, so a clock corrected backwards moves it back.
+    /// </summary>
+    public void RecordLastBoot(DateTimeOffset? bootedUtc, DateTimeOffset now)
+    {
+        if (bootedUtc is { } booted && booted <= now + MaxServerRunClockSkew)
+        {
+            LastBootUtc = booted;
         }
     }
 

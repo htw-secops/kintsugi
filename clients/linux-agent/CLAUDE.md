@@ -77,7 +77,28 @@ replaces: IP-1131 installs every pending application, browsers included). A desk
 unchanged. Software titles, inventory, the OS update search, restart-needed reporting and the remote shell are
 untouched. The answer travels as
 `RegisterHostRequest.isServer` and is kept by the server as `Host.Role`; how a server is patched is the server's
-decision in IP-1127's later cards.
+decision: see the next section.
+
+## The server patch run (IP-1131)
+
+**The root service patches a server only when the check-in answer says `serverPatching.patchNow`**, which the Kintsugi
+server decides from the server's mode, window, a waiting Do now and maintenance, and sends only to a server. Absent or
+false is no run; a desktop ignores the field (`server_patch::should_run`). `run_server_patch` is the last step of the
+timer's check-in (after `self_update`, because it may end in a reboot that stops the unit), never of "Check In Now",
+and only with an identity and a policy, so `run_daemon`'s retry, which repeats a check-in only while no policy exists,
+can never repeat one. It is `server_patch::run`, the file shared byte for byte with the Windows agent:
+
+1. the OS upgrade, then every pending application: the plan `run_unattended` would act on (`ServiceHandler::plan`,
+   titles dropped), with no `is_due` gate, no per-user heartbeat check and no schedule change, the OS first as on
+   Windows. Each step reports its own outcome;
+2. the finish time written to `/var/lib/kintsugi-agent/server-run-finished`, before any reboot, and sent as
+   `serverRunFinishedUtc` in every later registration, which clears Do now and is Last patched;
+3. `systemctl reboot`, **only if `os_update::restart_state()` says a restart is required**: `/var/run/reboot-required`
+   (or a newer kernel where nothing writes that flag) on Debian and Ubuntu, `needs-restarting -r` on the RHEL family.
+   A host that cannot say is not restarted. Running at every check-in is harmless for the same reason.
+
+**The root service also sends `lastBootUtc`** (`system_info::last_boot_utc`: `btime` in `/proc/stat`) on every
+registration, which the Servers view shows as uptime.
 
 
 ## Remote control: a fourth root unit, and two backends

@@ -241,6 +241,7 @@ class HostSummary extends Equatable {
     this.patchRunRequestedUtc,
     this.patchRunPending = false,
     this.lastServerRunFinishedUtc,
+    this.lastBootUtc,
   });
 
   /// Whether the host is an end-user device or a server, as its agent last detected it, mirroring
@@ -259,6 +260,10 @@ class HostSummary extends Equatable {
 
   /// When the server's agent last reported a server patch run finished: "Last patched".
   final DateTime? lastServerRunFinishedUtc;
+
+  /// When the host last booted, as its agent last reported it (`HostDto.lastBootUtc`, IP-1131; Windows and Linux agents
+  /// only). The Servers view shows it as uptime ([serverUptimeText]). Null until an agent that reports it checks in.
+  final DateTime? lastBootUtc;
 
   /// What the device's agent last found for each security tool (CrowdStrike today, any brand tomorrow).
   final List<SecurityTool> securityTools;
@@ -447,6 +452,7 @@ class HostSummary extends Equatable {
         patchRunRequestedUtc,
         patchRunPending,
         lastServerRunFinishedUtc,
+        lastBootUtc,
       ];
 }
 

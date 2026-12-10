@@ -454,6 +454,20 @@ fn ensure_mentions_linux(pretty_name: &str) -> String {
     }
 }
 
+/// When the host last booted, RFC 3339 UTC, for `RegisterHostRequest.lastBootUtc` (IP-1131): `btime` in `/proc/stat`,
+/// the kernel's own boot time in epoch seconds. `None` when it cannot be read, so the field is omitted.
+pub fn last_boot_utc() -> Option<String> {
+    crate::server_patch::rfc3339(boot_epoch_from_proc_stat(&std::fs::read_to_string("/proc/stat").ok()?)?)
+}
+
+/// The `btime` line of `/proc/stat`. A missing, non-numeric or zero value is `None`.
+fn boot_epoch_from_proc_stat(text: &str) -> Option<i64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("btime "))
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|epoch| *epoch > 0)
+}
+
 /// Whether this host is a server: the default systemd target is not `graphical.target` (IP-1128). A desktop boots to a
 /// graphical session for somebody to sit at; a server boots to `multi-user.target` (or something rarer) with nobody
 /// at it. That is the same fact the per-user process already depends on — it runs under `graphical-session.target` and
@@ -1140,5 +1154,14 @@ mod tests {
     #[test]
     fn parse_snap_table_returns_nothing_when_everything_is_up_to_date() {
         assert!(parse_snap_table("All snaps up to date.\n").is_empty());
+    }
+
+    #[test]
+    fn the_boot_time_is_read_from_btime_in_proc_stat() {
+        let stat = "cpu  10 0 5 100 0 0 0 0 0 0\nintr 1 2 3\nctxt 42\nbtime 1796882400\nprocesses 7\n";
+        assert_eq!(boot_epoch_from_proc_stat(stat), Some(1_796_882_400));
+        assert_eq!(boot_epoch_from_proc_stat("cpu 1 2 3\n"), None);
+        assert_eq!(boot_epoch_from_proc_stat("btime soon\n"), None);
+        assert_eq!(boot_epoch_from_proc_stat("btime 0\n"), None);
     }
 }

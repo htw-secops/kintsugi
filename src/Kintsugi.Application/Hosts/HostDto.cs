@@ -87,6 +87,11 @@ public record HostDto(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? LastServerRunFinishedUtc { get; init; }
 
+    /// <summary>When the host last booted (IP-1131), which the Servers view shows as uptime. Null (never reported) leaves
+    /// it out of the JSON, and the check-in answer always drops it (ForAgent), so an agent's answer is unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LastBootUtc { get; init; }
+
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
     /// only ever records that the host was online at its last check-in, and the Hosts screen
@@ -177,6 +182,7 @@ public record HostDto(
             PatchRunRequestedUtc = host.PatchRunRequestedUtc,
             PatchRunPending = host.PatchRunPending,
             LastServerRunFinishedUtc = host.LastServerRunFinishedUtc,
+            LastBootUtc = host.LastBootUtc,
         };
     }
 }

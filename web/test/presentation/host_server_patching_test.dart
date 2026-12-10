@@ -10,6 +10,7 @@ import 'package:kintsugi_web/data/repositories/server_patching_repository_impl.d
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/host.dart';
 import 'package:kintsugi_web/domain/entities/host_activity.dart';
+import 'package:kintsugi_web/presentation/hosts/hosts_format.dart';
 import 'package:kintsugi_web/domain/entities/security_agent_install.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/host_usecases.dart';
@@ -130,6 +131,23 @@ void main() {
       expect(host.patchRunPending, isTrue);
       expect(host.patchRunRequestedUtc!.toUtc(), DateTime.utc(2026, 12, 10, 3));
       expect(host.lastServerRunFinishedUtc!.toUtc(), DateTime.utc(2026, 12, 9, 12, 30));
+    });
+
+    // IP-1131: the boot time behind the Servers view's uptime; absent is unknown.
+    test('reads the boot time, and absent is unknown', () {
+      expect(hostFromJson({'id': 'h1', 'lastBootUtc': '2026-12-10T05:00:00Z'}).lastBootUtc!.toUtc(), DateTime.utc(2026, 12, 10, 5));
+      expect(hostFromJson({'id': 'h1'}).lastBootUtc, isNull);
+    });
+
+    test('says uptime in minutes, hours or days, and unknown before a boot time is reported', () {
+      final now = DateTime.utc(2026, 12, 10, 6);
+      expect(serverUptimeText(null, now: now), 'Uptime unknown');
+      expect(serverUptimeText(now.subtract(const Duration(seconds: 20)), now: now), 'Up less than a minute');
+      expect(serverUptimeText(now.subtract(const Duration(minutes: 1)), now: now), 'Up 1 minute');
+      expect(serverUptimeText(now.subtract(const Duration(minutes: 12)), now: now), 'Up 12 minutes');
+      expect(serverUptimeText(now.subtract(const Duration(hours: 5, minutes: 59)), now: now), 'Up 5 hours');
+      expect(serverUptimeText(now.subtract(const Duration(days: 1, hours: 2)), now: now), 'Up 1 day');
+      expect(serverUptimeText(now.subtract(const Duration(days: 40)), now: now), 'Up 40 days');
     });
 
     test('reads a malformed window as none, and an older server as no Do now', () {
