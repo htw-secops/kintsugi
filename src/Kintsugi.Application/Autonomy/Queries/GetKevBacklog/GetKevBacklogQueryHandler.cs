@@ -5,7 +5,7 @@ namespace Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
 
 public class GetKevBacklogQueryHandler : IRequestHandler<GetKevBacklogQuery, KevBacklogDto>
 {
-    public const string TargetText = "A device is overdue when an exploited CVE on it has been on CISA's list for more than 14 days. Counts every device running an affected version, patched or not.";
+    public const string TargetText = "A device is overdue when an exploited CVE on it has been on CISA's list for more than 14 days, counted from the day CISA added it, not from when it was found on the device. Counts every device running an affected version, patched or not.";
 
     private readonly IHostRepository _hosts;
     private readonly IUpgradePathRepository _upgradePaths;

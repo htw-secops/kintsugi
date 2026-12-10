@@ -2195,8 +2195,8 @@ and the read are stable. There is deliberately no machine-to-machine token.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a
-**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14, the "fixed within 14 days" the Horizon report
-states; not CISA's own due date, which differs per entry). The clock is the CVE's, not the device's: Kintsugi does not record when
+**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14; not CISA's own due date, which differs per entry, and
+**not Horizon's rule**: Horizon and the CrowdStrike page count 14 days from the day Falcon first found it on the device, so the numbers can differ). The clock is the CVE's, not the device's: Kintsugi does not record when
 a CVE first became open on a device, so a CVE added long ago is overdue on a device that only just got it. `KevBacklog.Compute` (pure) is the one
 rule; "open" is every live device running an affected version, **patched side included** (`HostCveExposure.LoadOpenExploitedAsync`:
 the Hosts list's per-installation split, with both buckets joined, because a KEV with no vendor fix or a stale `LatestVersion` must not

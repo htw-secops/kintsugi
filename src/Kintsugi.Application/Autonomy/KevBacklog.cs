@@ -21,7 +21,8 @@ public record KevBacklogPoint(
 /// <remarks>
 /// <para>
 /// <b>The target is 14 days from the day CISA added the CVE to its list</b> (<see cref="Vulnerability.KevDateAddedUtc"/>),
-/// the "fixed within 14 days" the Horizon report states. It is not CISA's own due date, which differs per entry. A device
+/// It is neither CISA's own due date (which differs per entry) nor Horizon's rule: Horizon, and the CrowdStrike page, count 14
+/// days from the day Falcon first found the vulnerability on that device, so the two can disagree. A device
 /// is overdue when any open exploited CVE on it is past that, and it is counted once however many it has. The clock is the
 /// CVE's, not the device's: Kintsugi does not record when a CVE first became open on a device, so a CVE added long ago
 /// counts as overdue on a device that only just acquired it. A CVE with no added date never makes a device overdue.
