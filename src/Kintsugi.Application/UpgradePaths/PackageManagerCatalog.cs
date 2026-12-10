@@ -56,6 +56,8 @@ public static class PackageManagerCatalog
             [Snap] = new(Snap, ScriptLanguage.Bash, SnapUpgradeScript.Build, PlatformBucket.Linux, SupportsActions: true)
         };
 
+    public static IEnumerable<RecognizedPackageManager> All => ByName.Values;
+
     public static bool TryGet(string? name, out RecognizedPackageManager manager)
     {
         if (name is not null && ByName.TryGetValue(name, out var found))

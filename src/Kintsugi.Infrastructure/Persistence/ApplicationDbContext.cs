@@ -58,6 +58,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<AuthenticationSettings> AuthenticationSettings => Set<AuthenticationSettings>();
     public DbSet<AuditSettings> AuditSettings => Set<AuditSettings>();
     public DbSet<ApprovedScript> ApprovedScripts => Set<ApprovedScript>();
+    public DbSet<ServerWrittenScript> ServerWrittenScripts => Set<ServerWrittenScript>();
     public DbSet<ManagedApplication> ManagedApplications => Set<ManagedApplication>();
     public DbSet<ManagedOwner> ManagedOwners => Set<ManagedOwner>();
     public DbSet<SoftwareTitle> SoftwareTitles => Set<SoftwareTitle>();

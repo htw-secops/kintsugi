@@ -3281,6 +3281,36 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("security_agent_installers", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.ServerWrittenScript", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Platform")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Sha256")
+                        .IsUnique();
+
+                    b.ToTable("server_written_scripts", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.SoftwareTitle", b =>
                 {
                     b.Property<Guid>("Id")
