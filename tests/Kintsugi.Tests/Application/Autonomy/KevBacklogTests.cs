@@ -102,6 +102,65 @@ public class KevBacklogTests
         Assert.Equal(new KevBacklogPoint(0, 0, 0, 0, 0, null, 0), KevBacklog.Compute([], new Dictionary<Guid, HashSet<string>>(), [], Now));
     }
 
+    /// <summary>The CrowdStrike page's clock: 14 days from when Falcon found the CVE on that device, whatever CISA's date.</summary>
+    [Fact]
+    public void FalconsFoundDateSetsTheClockForThatDevice_OtherDevicesFallBackToCisasDate()
+    {
+        var found = SeenHost("found", Now);
+        var foundLongAgo = SeenHost("old", Now);
+        var notInFalcon = SeenHost("cisa", Now);
+        var unpatched = new Dictionary<Guid, HashSet<string>>
+        {
+            [found.Id] = ["CVE-1"],
+            [foundLongAgo.Id] = ["CVE-2"],
+            [notInFalcon.Id] = ["CVE-1"],
+        };
+        // CVE-1 has been on CISA's list for 30 days but Falcon found it on "found" 8 days ago; CVE-2 is new to CISA (2 days)
+        // but Falcon has seen it on "old" for 20.
+        var falcon = KevBacklog.FoundDates(new[]
+        {
+            Finding(found.Id, "cve-1", Now.AddDays(-8)),
+            Finding(foundLongAgo.Id, "CVE-2", Now.AddDays(-20)),
+            Finding(foundLongAgo.Id, "CVE-2", Now.AddDays(-3)),          // a second row: the earliest counts
+            Finding(notInFalcon.Id, "CVE-1", Now.AddDays(-1), KevFindingState.StaleDuplicate),   // not an open finding
+        });
+
+        var p = KevBacklog.Compute([found, foundLongAgo, notInFalcon], unpatched, [Kev("CVE-1", 30), Kev("CVE-2", 2)], Now, falcon);
+
+        Assert.Equal((3, 2, 1), (p.DevicesOpen, p.Overdue, p.WithinTarget));   // "old" by Falcon's date, "cisa" by CISA's
+        Assert.Equal(1, p.DueWithin7Days);   // "found" is due in 6 days by Falcon's date, not long overdue by CISA's
+    }
+
+    [Fact]
+    public void TheFourteenthDayFromFalconsFoundDateIsStillWithinTarget_TheFifteenthIsOverdue()
+    {
+        var host = SeenHost("pc", Now);
+        var unpatched = new Dictionary<Guid, HashSet<string>> { [host.Id] = ["CVE-1"] };
+
+        var dueToday = KevBacklog.Compute([host], unpatched, [Kev("CVE-1", null)], Now, KevBacklog.FoundDates([Finding(host.Id, "CVE-1", Now.AddDays(-14))]));
+        var dueYesterday = KevBacklog.Compute([host], unpatched, [Kev("CVE-1", null)], Now, KevBacklog.FoundDates([Finding(host.Id, "CVE-1", Now.AddDays(-15))]));
+
+        Assert.Equal(0, dueToday.Overdue);
+        Assert.Equal(1, dueYesterday.Overdue);
+    }
+
+    [Fact]
+    public async Task TheHandlersReadFalconsFoundDates()
+    {
+        var host = SeenHost("pc", DateTimeOffset.UtcNow);
+        var (hosts, upgradePaths, vulnerabilities, packages) = Sources(host);   // CISA added CVE-1 20 days ago: overdue by CISA
+        var falcon = new Mock<IKevFindingRepository>();
+        falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Finding(host.Id, "CVE-1", DateTimeOffset.UtcNow.AddDays(-2)) });
+        var snapshots = new Mock<IKevBacklogSnapshotRepository>();
+        snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<KevBacklogSnapshot>());
+
+        var result = await new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, falcon.Object)
+            .Handle(new GetKevBacklogQuery(), CancellationToken.None);
+
+        Assert.Equal((1, 0, 1), (result.Today.DevicesOpen, result.Today.Overdue, result.Today.WithinTarget));
+    }
+
     [Fact]
     public async Task ARecordedDayKeepsItsCounts_AndIsNotRecordedTwiceInADay()
     {
@@ -111,7 +170,7 @@ public class KevBacklogTests
         KevBacklogSnapshot? written = null;
         snapshots.Setup(r => r.AddAsync(It.IsAny<KevBacklogSnapshot>(), It.IsAny<CancellationToken>())).Callback<KevBacklogSnapshot, CancellationToken>((s, _) => written = s).Returns(Task.CompletedTask);
         snapshots.SetupSequence(r => r.ExistsForDateAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(false).ReturnsAsync(true);
-        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object);
+        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object, NoFalcon());
 
         Assert.True(await handler.Handle(new RecordKevBacklogSnapshotCommand(), CancellationToken.None));
         Assert.False(await handler.Handle(new RecordKevBacklogSnapshotCommand(), CancellationToken.None));
@@ -132,7 +191,7 @@ public class KevBacklogTests
             KevBacklogSnapshot.Record(today.AddDays(-1), 5, 3, 2, 1, 1, "CVE-1", 4),
             KevBacklogSnapshot.Record(today, 9, 9, 0, 0, 0, null, 0),   // today's stored row is replaced by the live point
         });
-        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object);
+        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, NoFalcon());
 
         var result = await handler.Handle(new GetKevBacklogQuery(), CancellationToken.None);
 
@@ -140,6 +199,7 @@ public class KevBacklogTests
         Assert.Equal(today.AddDays(-1), result.Series[0].DateUtc);
         Assert.Equal(1, result.Today.DevicesOpen);
         Assert.Equal(today, result.Today.DateUtc);
+        Assert.Contains("CrowdStrike found it", result.Target);
         Assert.Contains("CISA", result.Target);
     }
 
@@ -156,7 +216,7 @@ public class KevBacklogTests
 
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();
         snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<KevBacklogSnapshot>());
-        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object);
+        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, NoFalcon());
 
         var result = await handler.Handle(new GetKevBacklogQuery(), CancellationToken.None);
 
@@ -170,12 +230,27 @@ public class KevBacklogTests
         hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<Host>());
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();
         snapshots.Setup(r => r.ExistsForDateAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
-        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object);
+        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object, NoFalcon());
 
         Assert.False(await handler.Handle(new RecordKevBacklogSnapshotCommand(), CancellationToken.None));
 
         snapshots.Verify(r => r.AddAsync(It.IsAny<KevBacklogSnapshot>(), It.IsAny<CancellationToken>()), Times.Never);
         vulnerabilities.Verify(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static HostKevFinding Finding(Guid hostId, string cve, DateTimeOffset found, KevFindingState state = KevFindingState.Open)
+    {
+        var finding = HostKevFinding.Create("falcon", Guid.NewGuid().ToString(), found);
+        finding.Refresh(hostId, state, cve, null, null, null, null, found, foundUtc: found);
+        return finding;
+    }
+
+    /// <summary>Falcon not configured: no rows, so every device runs on CISA's date.</summary>
+    private static IKevFindingRepository NoFalcon()
+    {
+        var falcon = new Mock<IKevFindingRepository>();
+        falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<HostKevFinding>());
+        return falcon.Object;
     }
 
     /// <summary>One host with one overdue exploited CVE, through the real per-host exposure logic.</summary>

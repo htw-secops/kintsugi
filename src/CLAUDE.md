@@ -2268,9 +2268,13 @@ and the read are stable. There is deliberately no machine-to-machine token.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a
-**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14; not CISA's own due date, which differs per entry, and
-**not Horizon's rule**: Horizon and the CrowdStrike page count 14 days from the day Falcon first found it on the device, so the numbers can differ). The clock is the CVE's, not the device's: Kintsugi does not record when
-a CVE first became open on a device, so a CVE added long ago is overdue on a device that only just got it. `KevBacklog.Compute` (pure) is the one
+**14-day target counted from the day Falcon found the CVE on that device** (`HostKevFinding.FoundUtc`, or the sync's first sight of it,
+the earliest open row per device and CVE: `KevBacklog.FoundDates`), which is Horizon's and the CrowdStrike page's rule, so the pages
+agree (Shane, 10 Dec 2026; it counted from CISA's date until then). Where Falcon has not reported that CVE on that device, the clock
+falls back to the day CISA added the CVE (`KevDateAddedUtc` + 14; never CISA's own due date, which differs per entry). For those the
+clock is the CVE's, not the device's: Kintsugi does not record when a CVE first became open on a device, so a CVE added long ago is
+overdue on a device that only just got it. The days are whole UTC days, so on the boundary day the backlog can be a day behind the
+CrowdStrike page, which compares exact times. `KevBacklog.Compute` (pure) is the one
 rule; "open" is every live device running an affected version, **patched side included** (`HostCveExposure.LoadOpenExploitedAsync`:
 the Hosts list's per-installation split, with both buckets joined, because a KEV with no vendor fix or a stale `LatestVersion` must not
 vanish; the Vulnerabilities screen counts the same way). The match reads are narrowed to exploited CVEs in SQL so a call is cheap on the
@@ -2279,7 +2283,8 @@ however many CVEs it has; the 14th day itself is still within target. `KpiSnapsh
 `kev_backlog_snapshots` (unique per day), with the within/overdue split **decided that day and stored**, so nothing later
 recolours history. **Never back-filled**: which devices a CVE affects is worked out when asked and the inventory is rebuilt on
 every report, so a past day cannot be reconstructed, and the chart starts the day it is first recorded. The response adds
-today's point worked out live, and drops today's stored row in its favour. A CVE with no added date never makes a device overdue.
+today's point worked out live, and drops today's stored row in its favour. A CVE with neither date never makes a device overdue.
+Days already recorded keep the split they were stored with, so the chart steps on the day the rule changed.
 
 **KPI band history (change it here, every time).** A snapshot stores only the value, so changing a band recolours all
 of history: the trend charts (`autonomy_screen.dart`, `autonomy_report.dart`) draw today's green as the target line across
