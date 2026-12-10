@@ -69,7 +69,7 @@ enum HostExportColumn {
 enum HostExportFormat {
   csv('CSV', 'csv', 'text/csv', 'Opens in Excel or Google Sheets.'),
   json('JSON', 'json', 'application/json', 'One object per host, for scripts and other tools.'),
-  sql('SQL', 'sql', 'text/plain', 'INSERT statements for a table called hosts.'),
+  sql('SQL', 'sql', 'text/plain', 'INSERT statements for a table called hosts. Standard SQL (PostgreSQL, SQLite, SQL Server). For MySQL or MariaDB, turn on NO_BACKSLASH_ESCAPES first.'),
   pdf('PDF', 'pdf', 'application/pdf', 'A printable table. More than $_pdfColumnsPerPage columns continue on further pages.');
 
   const HostExportFormat(this.label, this.extension, this.mimeType, this.hint);
@@ -126,7 +126,8 @@ String hostsToJson(List<HostSummary> hosts, List<HostExportColumn> columns) => c
 
 /// One `INSERT INTO hosts (...) VALUES (...);` per host. Strings are single-quoted with a quote doubled, a
 /// missing value is NULL and a count is bare. It writes the data and not a `CREATE TABLE`: the types are the
-/// reader's to choose.
+/// reader's to choose. Only the quote is escaped, which is right for standard SQL; MySQL and MariaDB also
+/// read a backslash as an escape unless `NO_BACKSLASH_ESCAPES` is on, so the dialog's hint says so.
 String hostsToSql(List<HostSummary> hosts, List<HostExportColumn> columns) {
   String literal(Object? value) => switch (value) {
         null => 'NULL',

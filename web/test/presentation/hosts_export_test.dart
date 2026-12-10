@@ -70,6 +70,12 @@ void main() {
       expect(sql, "INSERT INTO hosts (hostname, department, updates) VALUES ('o''neil', NULL, 2);\n");
     });
 
+    test('SQL leaves a backslash as it is: standard SQL, so MySQL needs NO_BACKSLASH_ESCAPES (the dialog says so)', () {
+      final sql = hostsToSql([_host(r'a\')], cols);
+      expect(sql, startsWith(r"INSERT INTO hosts (hostname, department, updates) VALUES ('a\', NULL"));
+      expect(HostExportFormat.sql.hint, contains('NO_BACKSLASH_ESCAPES'));
+    });
+
     test('the last uptime is an ISO time, and the user is the short name only', () {
       final host = _host('a', user: 'J. Smith', seen: DateTime.utc(2026, 12, 10, 8, 30));
       expect(HostExportColumn.lastUptime.valueOf(host), '2026-12-10T08:30:00.000Z');
