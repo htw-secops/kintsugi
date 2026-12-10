@@ -89,6 +89,29 @@ public class CveNotAffectedTests
             handler.Handle(new MarkCveNotAffectedCommand(mapping.Id, Flash, "again", "someone else"), CancellationToken.None));
     }
 
+    /// <summary>A double click, or two administrators at once: both pass the "already exists" check and the unique index
+    /// refuses the second save. That is the same 409, not a 500; any other failed save still fails as itself.</summary>
+    [Fact]
+    public async Task Two_marks_at_once_answer_409_not_500()
+    {
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, "adobe acrobat (64-bit)", "Adobe Acrobat (64-bit)");
+        var repository = new Mock<IVulnerabilityRepository> { DefaultValue = DefaultValue.Empty };
+        repository.Setup(r => r.GetMappingAsync(mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(mapping);
+        repository.SetupSequence(r => r.IsNotAffectedAsync(mapping.Id, Flash, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false)    // the check: the other administrator's decision is not saved yet
+            .ReturnsAsync(true)     // after the refused save: it is now
+            .ReturnsAsync(false)
+            .ReturnsAsync(false);
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("unique index"));
+        var handler = new MarkCveNotAffectedCommandHandler(repository.Object, unitOfWork.Object);
+        var command = new MarkCveNotAffectedCommand(mapping.Id, Flash, "Flash Player bug", "admin");
+
+        await Assert.ThrowsAsync<ConflictException>(() => handler.Handle(command, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => handler.Handle(command, CancellationToken.None));
+        unitOfWork.Verify(u => u.DiscardChanges(), Times.Exactly(2));
+    }
+
     [Fact]
     public async Task Marking_an_unknown_product_is_not_found()
     {
@@ -144,7 +167,10 @@ public class CveNotAffectedTests
             .ReturnsAsync(new Dictionary<string, OsvAdvisory>(StringComparer.OrdinalIgnoreCase));
         repository.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { mapping });
         repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { assessment });
-        repository.Setup(r => r.GetNotAffectedPairsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { (mapping.Id, Flash) });
+        // Decided while NVD was being asked, as an administrator can during an hour-long run: the run must still drop it.
+        var decided = false;
+        repository.Setup(r => r.GetNotAffectedCveIdsAsync(mapping.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => decided ? new HashSet<string> { Flash } : new HashSet<string>());
         repository.Setup(r => r.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<string, Vulnerability>(StringComparer.OrdinalIgnoreCase));
         var added = new List<Vulnerability>();
@@ -154,6 +180,7 @@ public class CveNotAffectedTests
         repository.Setup(r => r.ReplaceMatchesAsync(assessment.Id, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
             .Callback<Guid, IReadOnlyCollection<Guid>, CancellationToken>((_, ids, _) => stored = ids).Returns(Task.CompletedTask);
         nvd.Setup(n => n.GetCvesForCpeAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Callback(() => decided = true)
             .ReturnsAsync(new[]
             {
                 new NvdCveRecord(Flash, null, 9.3, null, null, null, null, null),

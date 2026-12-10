@@ -726,7 +726,9 @@ finding, so it forced Acrobat patch runs on hundreds of hosts that no update cou
 covers every version because the decision is about the product: a per-version one would have to be made again at
 every release. Two places enforce it, and both are needed. `MarkCveNotAffectedCommandHandler` deletes the existing
 `vulnerability_matches` rows and lowers each assessment's counts in the same save, and the assessment stage drops the
-CVE from NVD's answer before `ReplaceMatchesAsync`, so the next run does not bring it back. Every reader downstream
+CVE from NVD's answer before `ReplaceMatchesAsync`, so the next run does not bring it back. It reads the decisions per version, after NVD
+has answered, not once per run, so one made during an hour-long run holds for the versions still to come. Two marks at once both pass the
+"already exists" check; the unique index refuses the second, and the handler answers that with the same 409. Every reader downstream
 (the findings, the KEV backlog, `PatchKnownExploitedCommand`, the repair drafter) reads `vulnerability_matches`, so
 none of them needs to know. Undo deletes the decision and puts every version of the product at the head of the queue
 (`CpeAssessment.MarkDue`), because only NVD can put the matches back. Packages have no such override: OSV answers per

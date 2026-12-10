@@ -32,7 +32,24 @@ public class MarkCveNotAffectedCommandHandler : IRequestHandler<MarkCveNotAffect
         // At once rather than at the next run: until NVD is asked again, which can be days for a large fleet, the
         // KEV backlog and the known-exploited pass would go on acting on the match this decision says is wrong.
         await _repository.RemoveMatchesForCveAsync(mapping.Id, decision.CveId, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Two marks at once (a double click, two administrators) both pass the check above, and the unique index
+            // refuses the second. Asked again rather than by reading the database's error, which this layer cannot
+            // name: if the decision is there now, it is the other one's, and the answer is the check's 409.
+            _unitOfWork.DiscardChanges();
+            if (await _repository.IsNotAffectedAsync(mapping.Id, decision.CveId, cancellationToken))
+            {
+                throw new ConflictException($"{decision.CveId} is already marked as not affecting {mapping.DisplayName}.");
+            }
+
+            throw;
+        }
+
         return Unit.Value;
     }
 }
