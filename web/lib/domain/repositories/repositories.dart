@@ -96,6 +96,16 @@ abstract interface class HostRepository {
   Future<HostProfileImportResult> importProfiles(List<HostProfileImportRow> rows);
 }
 
+/// A server's patch mode and Do now (IP-1130). Apart from [HostRepository] so that the Hosts screen's test doubles need
+/// nothing new.
+abstract interface class ServerPatchingRepository {
+  /// Sets the mode. [window] is sent, and needed, only for [ServerPatchMode.window].
+  Future<void> setMode(String hostId, ServerPatchMode mode, {ServerPatchWindow? window});
+
+  /// Do now: the server patches, and restarts if it needs to, at its next check-in.
+  Future<void> requestRun(String hostId);
+}
+
 abstract interface class RemoteControlRepository {
   /// Opens a session of the given kind. A screen session asks the host's user first; a shell
   /// session asks nobody. Returns at once either way — the answer arrives through [session], which

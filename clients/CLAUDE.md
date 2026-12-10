@@ -92,7 +92,8 @@ original — then the others for what each platform forced to differ. The differ
 | OS updates | `softwareupdate` | Windows Update Agent COM API, via PowerShell | apt / dnf / yum / zypper / pacman / apk |
 | Host identity | hardware serial, always present | SMBIOS serial, **often a placeholder** | DMI serial, **often a placeholder** |
 | Nobody logged in | nothing patches | the service's silent pass patches applications nobody has open, installs the waiting Windows update itself (not on Windows Server, not in maintenance) and runs "Patch now" itself; no prompted cycle | root service patches unattended — see below — except on a server |
-| On a server (IP-1128) | never one: sends no `isServer` | `ProductType` is not 1: the tray starts no cycle and greys "Install updates now", the silent pass and the browser update pass do nothing; forced runs only | default target is not `graphical.target`: no unattended cycle, no retries, no silent pass, no browser update pass; forced runs only |
+| On a server (IP-1128) | never one: sends no `isServer` | `ProductType` is not 1: the tray starts no cycle and greys "Install updates now", the silent pass and the browser update pass do nothing; forced runs, and the server patch run below | default target is not `graphical.target`, or it is but no `display-manager.service` exists (headless Ubuntu Server): no unattended cycle, no retries, no silent pass, no browser update pass; forced runs, and the server patch run below |
+| Server patch run (IP-1131) | none | when the check-in answer says `serverPatching.patchNow`: Windows quality updates, every pending application, then `shutdown /r /t 60` only if `reboot_pending()`, and never twice for one need (`server_patch::restart_decision`: a flag that outlives the reboot would otherwise restart the server every hour) | the same, with the package manager's upgrade, then `systemctl reboot` only if `restart_state()` says so, with the same guard |
 | Silent pass (see "Patching what nobody has open") | per-user process, `SILENT_PASS_DELAY` after each predicted check-in | the service's hourly loop, after `check_in` | the timer's `run_daemon`, after `check_in`, under the lock |
 | "Is it open?" | executable inside the row's bundle, keg or cask bundle | image under the uninstall entry's `InstallLocation` / `DisplayIcon` folder | `/.flatpak-info` in the process's root; `snap.<name>.` cgroup or `/snap/<name>/` |
 | Remote control | per-user process, consent + capture + input | service holds the socket, a **SYSTEM session helper** does the rest, named pipe between | resident root unit holds the socket, per-user process does the rest, unix socket between; X11 via XTEST, Wayland via a separate portal/PipeWire binary |
@@ -338,9 +339,12 @@ patching schedule in the per-user process, which costs nothing when every manage
 desktop. A Linux desktop can sit with nobody logged in for weeks, so the same design would leave it
 silently never patched. It used to be argued from servers ("most of a Linux fleet is servers"), and a
 headless server ran the whole cycle, OS upgrade included, at any hour. Since IP-1128 a server
-(`system_info::is_server`: the default target is not `graphical.target`) runs none of it: only an
+(`system_info::is_server`: no `graphical.target` with a display manager enabled) runs none of it: only an
 administrator's forced runs, collected here. See "A server patches nothing by itself" in the Linux
-`CLAUDE.md`, and the Windows one's "Windows Server" section for the same rule there. The per-user process writes a heartbeat into the
+`CLAUDE.md`, and the Windows one's "Windows Server" section for the same rule there. What a server does run, when the
+Kintsugi server says `serverPatching.patchNow`, is the server patch run (IP-1131, `server_patch.rs`, one file shared by
+the Windows and Linux agents): OS updates, then every pending application, then a restart only if the OS says one is
+needed. Both agents' `CLAUDE.md` files have a section on it. The per-user process writes a heartbeat into the
 queue directory (`queue::record_heartbeat`); when the root service's hourly check-in finds none
 recent, it runs the cycle itself with the confirm/delay/warning steps dropped rather than faked —
 there is nobody to ask. The per-user process exits immediately when it has no `DISPLAY`, so an SSH

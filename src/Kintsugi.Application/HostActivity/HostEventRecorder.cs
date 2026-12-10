@@ -67,6 +67,12 @@ public class HostEventRecorder : IHostEventRecorder
     public Task HostProfileChangedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken) =>
         Add(HostEvent.Record(hostId, HostEventKind.HostProfileChanged, ProfileSubject, at, actor: actor, detail: detail), cancellationToken);
 
+    /// <summary>The subject of a server's Do now events, so they read as one thread on the timeline.</summary>
+    public const string ServerPatchingSubject = "Server patching";
+
+    public Task ServerPatchRunRequestedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken) =>
+        Add(HostEvent.Record(hostId, HostEventKind.ServerPatchRunRequested, ServerPatchingSubject, at, actor: actor, detail: detail), cancellationToken);
+
     public Task AssignedPersonRevealedAsync(Guid hostId, string actor, DateTimeOffset at, CancellationToken cancellationToken) =>
         Add(HostEvent.Record(hostId, HostEventKind.AssignedPersonRevealed, PersonSubject, at, actor: actor), cancellationToken);
 

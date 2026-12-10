@@ -9,11 +9,13 @@ import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/buttons.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
 import '../../domain/entities/kev_findings.dart';
 import '../../domain/entities/security_agent_install.dart';
 import '../../domain/usecases/host_usecases.dart';
 import 'host_os_update.dart';
+import 'host_server_patching.dart';
 import 'hosts_format.dart';
 
 /// What an administrator can do to a host from its details panel.
@@ -283,6 +285,11 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 // The holder is the host's assigned person: shown short, or as revealed below, never fetched here.
                 holder: _cleared ? null : (revealed?.name ?? host.assignedShortName),
               ),
+            ],
+            // A server's patch mode, window and Do now (IP-1130). An end-user device is patched by its own cycle and has none.
+            if (host.role == HostRole.server) ...[
+              const SizedBox(height: 12),
+              _Section(title: 'Patching', children: [ServerPatchingControls(host: host)]),
             ],
             const SizedBox(height: 12),
             _Section(

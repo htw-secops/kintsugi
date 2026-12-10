@@ -471,7 +471,8 @@ pub fn operating_system_build() -> Option<String> {
 /// being treated as a PC — which is how every server was treated before this existed, and is logged. The check-in then
 /// sends no `isServer` at all (see [`server_answer`]), so the server keeps the role it has.
 ///
-/// Mirrored by the Linux agent's `system_info::is_server`, which asks `systemctl get-default` instead; macOS has no
+/// Mirrored by the Linux agent's `system_info::is_server`, which instead counts a host as a PC when its default target is
+/// `graphical.target` and `display-manager.service` is loaded, and as a server otherwise; macOS has no
 /// server edition and never asks. Sent to the server through `server_answer` as `RegisterHostRequest.isServer`, kept as `Host.Role`.
 pub fn is_server() -> bool {
     server_answer().unwrap_or(false)
@@ -514,6 +515,21 @@ fn product_type_number(value: &str) -> Option<u32> {
 /// server. `hardware_check` reads the same number from WMI and asks this rather than repeating it.
 pub fn is_server_product_type(product_type: u32) -> bool {
     product_type != 1
+}
+
+/// When Windows last started, RFC 3339 UTC, for `RegisterHostRequest.lastBootUtc` (IP-1131): the clock now less
+/// `GetTickCount64`, the milliseconds since the last boot. A restart resets it; a server never uses Fast Startup, whose
+/// shutdown would not. `None` when the clock is earlier than the uptime allows, so a nonsense time is omitted.
+pub fn last_boot_utc() -> Option<String> {
+    crate::server_patch::rfc3339(last_boot_epoch()?)
+}
+
+/// [`last_boot_utc`] in epoch seconds, which the server run's restart guard compares with the restart it ordered.
+pub fn last_boot_epoch() -> Option<i64> {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    crate::server_patch::boot_epoch(now, uptime_ms / 1000)
 }
 
 /// Returns the local IP address this machine would use to route outbound traffic. Uses a UDP

@@ -57,11 +57,17 @@ dpkg lock with no useful error.
 
 ## A server patches nothing by itself (IP-1128)
 
-**`system_info::is_server` is true when `systemctl get-default` is not `graphical.target`.** A desktop boots to a
-graphical session for somebody to sit at; a server boots to `multi-user.target` with nobody at it. It is the
-machine's own answer, so an SSH login does not change it, and it is read once per check-in (`check_in`) and again by
-the silent pass, never cached: the root service is a new process each hour. The parse
-(`is_server_default_target`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
+**A Linux host is a desktop only when its default target is `graphical.target` *and* `display-manager.service`
+exists; everything else is a server** (`system_info::is_server`). The target alone is not enough: `graphical.target`
+is systemd's default and Ubuntu Server's too, so a headless Ubuntu 24.04 VM reports it with no display manager and no X
+or Wayland sessions at all. The first rule (target only) called the real Linux server a PC, which would have run the
+unattended `apt` cycle on it at any hour; it was caught while enrolling it (IP-1132), before the agent went on. Every
+display manager (gdm, sddm, lightdm) installs the `display-manager.service` alias when it is enabled, so "graphical and
+a display manager" is a machine that boots to a login screen. It is read with `systemctl show -p LoadState
+display-manager.service`, only when the target is graphical: `loaded` is a desktop, `not-found` a server, and any other
+state (`masked`, a failed call) unknown. Both are the machine's own answers, so an SSH login does not change them, and
+they are read once per check-in (`check_in`) and again by the silent pass, never cached: the root service is a new
+process each hour. The rule (`server_from`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
 is never stood down by a failed read, and its answer is **not reported**: `server_answer` is `None` and
 `RegisterHostRequest.isServer` is omitted, so the server keeps the role it has. **Only the root service asks it.** The per-user process does not: on a
 `multi-user.target` box where somebody starts a desktop session by hand, that session's per-user process could still
@@ -77,7 +83,37 @@ replaces: IP-1131 installs every pending application, browsers included). A desk
 unchanged. Software titles, inventory, the OS update search, restart-needed reporting and the remote shell are
 untouched. The answer travels as
 `RegisterHostRequest.isServer` and is kept by the server as `Host.Role`; how a server is patched is the server's
-decision in IP-1127's later cards.
+decision: see the next section.
+
+## The server patch run (IP-1131)
+
+**The root service patches a server only when the check-in answer says `serverPatching.patchNow`**, which the Kintsugi
+server decides from the server's mode, window, a waiting Do now and maintenance, and sends only to a server. Absent or
+false is no run; a desktop ignores the field (`server_patch::should_run`). `run_server_patch` is the last step of the
+timer's check-in (after `self_update`, because it may end in a reboot that stops the unit), never of "Check In Now",
+and only with an identity and a policy, so `run_daemon`'s retry, which repeats a check-in only while no policy exists,
+can never repeat one. It is `server_patch::run`, the file shared byte for byte with the Windows agent:
+
+1. the OS upgrade, then every pending application: the plan `run_unattended` would act on (`ServiceHandler::plan`,
+   titles dropped), with no `is_due` gate, no per-user heartbeat check and no schedule change, the OS first as on
+   Windows. Each step reports its own outcome;
+2. the finish time written to `/var/lib/kintsugi-agent/server-run-finished`, before any reboot, and sent as
+   `serverRunFinishedUtc` in every later registration, which clears Do now and is Last patched;
+3. `systemctl reboot`, **only if `os_update::restart_state()` says a restart is required**: `/var/run/reboot-required`
+   (or a newer kernel where nothing writes that flag) on Debian and Ubuntu, `needs-restarting -r` on the RHEL family.
+   A host that cannot say is not restarted. Running at every check-in is harmless for the same reason.
+
+**One restart per need, never one per run** (review finding 1): a run that orders a restart keeps the time it did in
+`server-run-restart-ordered` beside the finish time, and `server_patch::restart_decision` orders no second restart while
+the OS still asks for one, whether the host has booted since (the flag outlived the reboot: logged, and left to an
+administrator, who sees Restart Needed) or not (one is already under way). The guard is saved before the order (a `systemctl reboot` can stop the agent before a
+later write) and removed if the order is refused, and it clears as soon as a run finds no restart needed, checked
+**before** the installs: in Manual or Window mode no run may come between the reboot that met the need and the next Do
+now, and a guard left over would skip the restart that run's updates really need. Without it a
+server in Anytime mode, or inside its window, would restart every hour on a flag a restart cannot clear: on plain Debian, a newer kernel in `/boot` that GRUB does not boot, which `restart_state_from` reports as required forever.
+
+**The root service also sends `lastBootUtc`** (`system_info::last_boot_utc`: `btime` in `/proc/stat`) on every
+registration, which the Servers view shows as uptime.
 
 
 ## Remote control: a fourth root unit, and two backends

@@ -238,7 +238,7 @@ PR without one; the format and the wording rules are in `web/CLAUDE.md`, "What's
 public, so an entry names no host, person or address.
 
 **On a server, an agent patches nothing by itself** (IP-1128). The Windows and Linux agents each answer "is this a
-server" in one place, `system_info::is_server` (`ProductType` on Windows, `systemctl get-default` on Linux), and on a
+server" in one place, `system_info::is_server` (`ProductType` on Windows; on Linux, `systemctl get-default` plus whether `display-manager.service` exists), and on a
 server only an administrator's forced run patches: the Windows tray's prompted cycle, both silent passes, both browser
 update passes and the Linux unattended cycle stand down. **A new path that patches or restarts unattended has to ask `is_server` too**; nothing
 else will stop it reaching the servers, which are patched from the admin console. The server records the answer as

@@ -60,6 +60,7 @@ mod install_security_agent;
 mod security_agents;
 mod security_install;
 mod security_probe;
+mod server_patch;
 mod secure_attention;
 mod self_removal;
 mod self_service;

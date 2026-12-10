@@ -17,6 +17,7 @@ import '../../data/repositories/patch_failure_repository_impl.dart';
 import '../../data/repositories/printer_repository_impl.dart';
 import '../../data/repositories/remote_control_repository_impl.dart';
 import '../../data/repositories/server_info_repository_impl.dart';
+import '../../data/repositories/server_patching_repository_impl.dart';
 import '../../data/repositories/whats_new_repository_impl.dart';
 import '../../data/repositories/session_repository_impl.dart';
 import '../../data/repositories/settings_repository_impl.dart';
@@ -57,8 +58,10 @@ import '../platform/browser_full_screen.dart';
 import '../platform/browser_file_downloader.dart';
 import '../platform/browser_page_navigator.dart';
 import '../platform/browser_storage_events.dart';
+import '../platform/browser_time_zone.dart';
 import '../platform/file_downloader.dart';
 import '../platform/file_picker.dart';
+import '../platform/time_zone.dart';
 import '../platform/file_saver.dart';
 import '../platform/full_screen.dart';
 import '../platform/page_navigator.dart';
@@ -103,6 +106,7 @@ Future<void> configureDependencies() async {
   locator.registerSingleton<FullScreenController>(BrowserFullScreenController());
   locator.registerSingleton<FileSaver>(const BrowserFileSaver());
   locator.registerSingleton<FilePicker>(const BrowserFilePicker());
+  locator.registerSingleton<TimeZoneSource>(const BrowserTimeZoneSource());
 
   final api = locator<ApiClient>();
 
@@ -145,7 +149,8 @@ Future<void> configureDependencies() async {
     ..registerSingleton<AssetRegisterRepository>(AssetRegisterRepositoryImpl(api))
     ..registerSingleton<WarrantySettingsRepository>(WarrantySettingsRepositoryImpl(api))
     ..registerSingleton<VulnerabilityRepository>(VulnerabilityRepositoryImpl(api))
-    ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api));
+    ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api))
+    ..registerSingleton<ServerPatchingRepository>(ServerPatchingRepositoryImpl(api));
 
   _registerUseCases();
 }
@@ -199,6 +204,7 @@ void _registerUseCases() {
     ..registerSingleton(RevealAssignedPerson(hosts))
     ..registerSingleton(ClearAssignedPerson(hosts))
     ..registerSingleton(SetHostMaintenance(hosts))
+    ..registerSingleton(ServerPatching(locator<ServerPatchingRepository>()))
     ..registerSingleton(UpdateHostProfiles(hosts))
     ..registerSingleton(ImportHostProfiles(hosts))
     ..registerSingleton(RequestRemoteControlSession(remoteControl))

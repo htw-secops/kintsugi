@@ -37,6 +37,7 @@ mod install_security_agent;
 mod security_agents;
 mod security_install;
 mod security_probe;
+mod server_patch;
 mod self_update;
 mod status;
 mod system_info;
@@ -141,13 +142,23 @@ struct RegisterHostRequest {
     /// "keep the last answer". See `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
-    /// Whether this host is a server (`system_info::server_answer`: the default target is not `graphical.target`) —
+    /// Whether this host is a server (`system_info::server_answer`: no `graphical.target` with a display manager enabled) —
     /// mirrors `CreateHostCommand.IsServer`, kept as `Host.Role` (IP-1128). `true` or `false` when `systemctl` answered;
     /// **omitted when it could not**, as an older agent's request omits it, which the server reads as "keep the stored
     /// role". Sending `false` for a failed read would turn a known server back into an end-user device. The agent has
     /// already acted on it: see `UnattendedPlan`.
     #[serde(rename = "isServer", skip_serializing_if = "Option::is_none")]
     is_server: Option<bool>,
+    /// When this server last finished a server patch run, RFC 3339 UTC (`server_patch::load_finished`) — mirrors
+    /// `CreateHostCommand.ServerRunFinishedUtc` (IP-1131). It is how the server clears a Do now and shows Last patched.
+    /// Omitted when there has been no run (every desktop), which the server reads as "keep what is stored".
+    #[serde(rename = "serverRunFinishedUtc", skip_serializing_if = "Option::is_none")]
+    server_run_finished_utc: Option<String>,
+    /// When the host last booted, RFC 3339 UTC (`system_info::last_boot_utc`, `btime` in `/proc/stat`) — mirrors
+    /// `CreateHostCommand.LastBootUtc` (IP-1131), which the Servers view shows as uptime, so an administrator can see
+    /// whether a run's restart happened. Omitted when it could not be read, which keeps the stored value.
+    #[serde(rename = "lastBootUtc", skip_serializing_if = "Option::is_none")]
+    last_boot_utc: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -169,6 +180,10 @@ struct RegisterHostResponse {
     /// Absent from a server that predates it, or that has no `AGENT_API_BASE_URL`, which leaves the address alone.
     #[serde(default)]
     agent_api_base_url: Option<String>,
+    /// For a server only (`CreateHostResult.ServerPatching`, IP-1130): whether it may patch now, decided by the server.
+    /// Absent for a desktop and from an older server, and ignored on a desktop either way. See `server_patch`.
+    #[serde(default)]
+    server_patching: Option<server_patch::ServerPatching>,
 }
 
 #[derive(Debug, Serialize)]
@@ -557,6 +572,8 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         logged_in_user: (!logged_in.is_empty()).then(|| logged_in.join(", ")),
         disk_encryption: Some(disk_encryption.to_string()),
         is_server: server_answer,
+        server_run_finished_utc: server_patch::load_finished(&config::server_run_finished_path()),
+        last_boot_utc: system_info::last_boot_utc(),
     };
     // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
     // if it names another. Everything after this uses whichever answered. See `api_address`.
@@ -636,6 +653,20 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // Runs on every check-in, the same cadence as registration itself, since there's no separate
     // patching policy governing the agent's own updates.
     self_update::check_and_apply(&client, config, agent_identity.as_ref(), env!("CARGO_PKG_VERSION"));
+
+    // The server patch run, when the server says this server may patch now (IP-1131). Last, after the agent's own update,
+    // because it may end in `systemctl reboot`, and nothing should be half done when that stops this unit. The timer's
+    // check-in only (a run can take hours, and "Check In Now" gives up in minutes), and only once a policy exists, for the
+    // same reason as the software-title pass above: `run_daemon`'s retry repeats a check-in only while none does.
+    if let Some(answer) = host_response.server_patching.as_ref().filter(|_| is_server) {
+        logging::info(&format!("server patching: mode {:?}, patch now {}", answer.mode, answer.patch_now));
+    }
+    if trigger == CheckInTrigger::Timer && server_patch::should_run(is_server, host_response.server_patching.as_ref()) {
+        match (agent_identity.as_ref(), patching_policy.as_ref()) {
+            (Some(identity), Some(_)) => run_server_patch(&client, config, &serial_number, identity),
+            _ => logging::info("the server says patch now, but the run waits: no identity or no patching policy yet"),
+        }
+    }
 
     Ok(CheckInOutcome::Completed {
         suggested_check_in_minute: host_response.suggested_check_in_minute,
@@ -773,7 +804,120 @@ impl UnattendedPlan {
 }
 
 /// The log line's reason, shared by `UnattendedPlan` and the silent pass so both say the same thing.
-const SERVER_STANDS_DOWN: &str = "this is a server (default target is not graphical.target), patched only from the admin console";
+const SERVER_STANDS_DOWN: &str = "this is a server (it does not boot to a graphical login: no graphical.target with a display manager), patched only from the admin console";
+
+/// The server patch run (IP-1131): the server said `serverPatching.patchNow` and this host is a server. See
+/// `server_patch` for the order and the restart rule; this supplies the Linux steps. It runs what `run_unattended`
+/// would (the package manager's OS upgrade and every pending application, software titles left to `act_on_assigned`),
+/// without the `is_due` gate, the per-user heartbeat or the schedule: a run was asked for, and a server's schedule is
+/// not used. Each step reports its own outcome, as on every other path. Called with the privileged lock held.
+fn run_server_patch(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, identity: &AgentIdentity) {
+    let mut steps = LinuxServerRun { handler: ServiceHandler::new(client, config, serial_number, identity), apps: Vec::new() };
+    use server_patch::{Outcome, Restart};
+    match server_patch::run(&mut steps, || i64::try_from(schedule::now_epoch()).unwrap_or_default()) {
+        Outcome::Held(reason) => logging::info(&format!("the server says patch now, but the run waits: {reason}")),
+        Outcome::CutShort => logging::info("server patch run cut short; no finish is recorded"),
+        Outcome::Ran { restart: Restart::NotNeeded } => logging::info("server patch run finished; no restart is needed"),
+        Outcome::Ran { restart: Restart::Order } => logging::info("server patch run finished; restarting"),
+        Outcome::Ran { restart: Restart::AlreadyOrdered } => {
+            logging::info("server patch run finished; the restart an earlier run ordered has not happened yet, so no second one is ordered")
+        }
+        Outcome::Ran { restart: Restart::StillNeededAfterRestart } => logging::warn(
+            "server patch run finished; a restart is still needed although the host has booted since a run ordered one, \
+             so it is not restarted again and is left to an administrator (Restart Needed on the host)",
+        ),
+    }
+}
+
+/// The Linux half of a server patch run.
+struct LinuxServerRun<'a> {
+    handler: ServiceHandler<'a>,
+    /// The work list, fetched with the OS check so the plan is the one `run_unattended` would act on.
+    apps: Vec<PlannedApp>,
+}
+
+impl server_patch::Steps for LinuxServerRun<'_> {
+    /// Nothing on Linux holds it: maintenance is the server's to apply (it answers `patchNow` false), and the privileged
+    /// lock this runs under already keeps every other package-manager run out.
+    fn hold(&mut self) -> Option<String> {
+        None
+    }
+
+    fn install_os_updates(&mut self) {
+        let work = match self.handler.plan() {
+            Ok(work) => work.without_actions(),
+            Err(err) => {
+                logging::warn(&format!("server patch run: could not fetch the work list, so no applications are patched: {err:#}"));
+                // The OS check is the package manager's own, which needs no server.
+                Plan { apps: Vec::new(), os_update_available: os_update::check_available().unwrap_or(false) }
+            }
+        };
+        self.apps = work.apps;
+        if !work.os_update_available {
+            logging::info("server patch run: no OS update is waiting");
+            return;
+        }
+        logging::info("server patch run: installing OS updates");
+        // Reports either outcome to the server itself.
+        if let Err(err) = self.handler.install_os_updates() {
+            logging::error(&format!("server patch run: could not install OS updates: {err:#}"));
+        }
+    }
+
+    fn patch_applications(&mut self) {
+        if self.apps.is_empty() {
+            logging::info("server patch run: no application is waiting");
+        }
+        for app in std::mem::take(&mut self.apps) {
+            logging::info(&format!("server patch run: patching {}", app.application_name));
+            // Re-fetches, re-verifies and reports either outcome itself; whether it is open is not asked.
+            if let Err(err) = self.handler.patch_application(&app.application_name) {
+                logging::error(&format!("server patch run: failed to patch {}: {err:#}", app.application_name));
+            }
+        }
+    }
+
+    /// `/var/run/reboot-required` (Debian and Ubuntu, or a newer kernel than the running one where nothing writes that
+    /// flag) or `needs-restarting -r` (the RHEL family) — `os_update::restart_state`, the same answer the check-in reports
+    /// as `restartRequired`. A host that cannot say is not restarted.
+    fn restart_needed(&mut self) -> bool {
+        os_update::restart_state().is_some_and(|state| state.required)
+    }
+
+    fn last_boot(&mut self) -> Option<i64> {
+        system_info::last_boot_epoch()
+    }
+
+    fn restart_ordered_at(&mut self) -> Option<i64> {
+        server_patch::load_restart_ordered(&config::server_run_restart_ordered_path())
+    }
+
+    fn set_restart_ordered_at(&mut self, ordered_at: Option<i64>) {
+        if let Err(err) = server_patch::save_restart_ordered(&config::server_run_restart_ordered_path(), ordered_at) {
+            logging::warn(&format!("could not keep the server patch run's restart guard: {err}"));
+        }
+    }
+
+    fn record_finished(&mut self, finished_utc: &str) {
+        if let Err(err) = server_patch::save_finished(&config::server_run_finished_path(), finished_utc) {
+            logging::warn(&format!("could not keep the server patch run's finish time, so the server is not told of it: {err}"));
+        }
+    }
+
+    fn restart(&mut self) -> bool {
+        match std::process::Command::new("systemctl").arg("reboot").status() {
+            Ok(status) if status.success() => true,
+            Ok(status) => {
+                logging::error(&format!("server patch run: systemctl reboot exited with {status}"));
+                false
+            }
+            Err(err) => {
+                logging::error(&format!("server patch run: could not run systemctl reboot: {err}"));
+                false
+            }
+        }
+    }
+}
 
 /// The queue-draining service's job (`kintsugi-agent-queue.service`, triggered by
 /// `kintsugi-agent-queue.path` the moment a request file appears). Deliberately *not* the same
@@ -1708,6 +1852,8 @@ mod tests {
             logged_in_user: None,
             disk_encryption: disk_encryption.map(str::to_string),
             is_server: None,
+            server_run_finished_utc: None,
+            last_boot_utc: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
@@ -1735,11 +1881,57 @@ mod tests {
             logged_in_user: None,
             disk_encryption: None,
             is_server,
+            server_run_finished_utc: None,
+            last_boot_utc: None,
         };
         assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
         assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
-        // `systemctl get-default` could not answer: omitted, so the server keeps the role it has.
+        // `systemctl` could not answer: omitted, so the server keeps the role it has.
         assert!(serde_json::to_value(request(None)).unwrap().get("isServer").is_none());
+    }
+
+    /// IP-1131: the finish time and the boot time go out under `CreateHostCommand`'s names, and each is omitted when
+    /// there is nothing to say, which the server reads as "keep what is stored".
+    #[test]
+    fn the_run_finish_and_the_boot_time_are_sent_under_the_servers_names_and_omitted_when_unknown() {
+        let request = |finished: Option<&str>, booted: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_id: None,
+            operating_system_version_id: None,
+            restart_required: None,
+            restart_because: None,
+            logged_in_user: None,
+            disk_encryption: None,
+            is_server: Some(true),
+            server_run_finished_utc: finished.map(str::to_string),
+            last_boot_utc: booted.map(str::to_string),
+        };
+        let sent = serde_json::to_value(request(Some("2026-12-10T06:00:00Z"), Some("2026-12-10T06:02:00Z"))).unwrap();
+        assert_eq!(sent["serverRunFinishedUtc"], serde_json::json!("2026-12-10T06:00:00Z"));
+        assert_eq!(sent["lastBootUtc"], serde_json::json!("2026-12-10T06:02:00Z"));
+        let omitted = serde_json::to_value(request(None, None)).unwrap();
+        assert!(omitted.get("serverRunFinishedUtc").is_none());
+        assert!(omitted.get("lastBootUtc").is_none());
+    }
+
+    /// `serverPatching` is read at the top level of the check-in answer, where `CheckInAnswerShapeTests` pins it, and an
+    /// answer without it (a desktop's, or an older server's) starts no run.
+    #[test]
+    fn server_patching_is_read_at_the_top_level_and_absent_means_no_run() {
+        let server: RegisterHostResponse = serde_json::from_str(r#"{"serverPatching":{"mode":"Window","patchNow":true}}"#).unwrap();
+        assert!(server_patch::should_run(true, server.server_patching.as_ref()));
+        assert!(!server_patch::should_run(false, server.server_patching.as_ref()), "a desktop ignores it");
+        let desktop: RegisterHostResponse = serde_json::from_str(r#"{"serverPatching":null}"#).unwrap();
+        assert!(!server_patch::should_run(true, desktop.server_patching.as_ref()));
+        let older: RegisterHostResponse = serde_json::from_str("{}").unwrap();
+        assert!(!server_patch::should_run(true, older.server_patching.as_ref()));
     }
 
     /// IP-1128: on a server the unattended check-in stops after the forced runs, with the reason to log.

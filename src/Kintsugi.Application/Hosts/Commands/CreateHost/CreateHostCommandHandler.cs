@@ -58,6 +58,9 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordTrayRunning(request.TrayRunning);
             existing.RecordDiskEncryption(request.DiskEncryption);
             existing.RecordRole(request.IsServer);
+            // Before the answer is decided below, so a run that finished after a Do now clears it on this same check-in.
+            existing.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
+            existing.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
             existing.RecordPublicIpAddress(request.PublicIpAddress);
             if (request.OperatingSystemUpdateAvailable == false)
@@ -66,7 +69,10 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             }
 
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-            return new CreateHostResult(await ForAgentAsync(existing, cancellationToken), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken));
+            return new CreateHostResult(await ForAgentAsync(existing, cancellationToken), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken))
+            {
+                ServerPatching = ServerPatchingDto.For(existing, DateTimeOffset.UtcNow),
+            };
         }
 
         await ReclaimHostnameAsync(request.Hostname, selfId: null, cancellationToken);
@@ -87,6 +93,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordTrayRunning(request.TrayRunning);
         host.RecordDiskEncryption(request.DiskEncryption);
         host.RecordRole(request.IsServer);
+        host.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
+        host.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
         host.RecordWindowsUpdate(request.WindowsUpdate);
         host.RecordPublicIpAddress(request.PublicIpAddress);
         host.RecordHeartbeat(HostStatus.Online);
@@ -94,7 +102,11 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         await _hostRepository.AddAsync(host, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return new CreateHostResult(await ForAgentAsync(host, cancellationToken), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken));
+        // A new server is in Manual, so this says "not now" until an administrator sets a mode or presses Do now.
+        return new CreateHostResult(await ForAgentAsync(host, cancellationToken), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken))
+        {
+            ServerPatching = ServerPatchingDto.For(host, DateTimeOffset.UtcNow),
+        };
     }
 
     /// <summary>The restart policy this host's agent is to follow, resolved here from its department, which never leaves the
@@ -157,7 +169,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     }
 
     /// <summary>The check-in answer without the inventory details: they are set by administrators for the Hosts page,
-    /// the agent has no use for them, and the short name is a person's name that need not leave the server.</summary>
+    /// the agent has no use for them, and the short name is a person's name that need not leave the server. Without the
+    /// patch-mode fields too (IP-1130), which the agent reads from <see cref="CreateHostResult.ServerPatching"/>.</summary>
     private static HostDto ForAgent(HostDto dto) => dto with
     {
         Organization = null,
@@ -169,6 +182,15 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         WindowsUpdateState = null,
         WindowsUpgrade = null,
         Asset = null,
+        // IP-1130: the agent hears about patching from the top-level ServerPatching alone. Null leaves these out of the JSON
+        // (HostDto's JsonIgnore), so an end-user device's answer carries nothing it did not before.
+        PatchMode = null,
+        PatchWindow = null,
+        PatchRunRequestedUtc = null,
+        PatchRunPending = null,
+        LastServerRunFinishedUtc = null,
+        // IP-1131: the agent sent it; it has no use for it back.
+        LastBootUtc = null,
     };
 
     /// <summary>

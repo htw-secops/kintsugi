@@ -642,7 +642,8 @@ that seeding exists only to carry deployments off variables that used to be ther
 were.
 
 **Two of the spec's thirteen resource types are synced, and the eleven omissions include two that
-look like the obvious fit.** A host becomes a `VulnerableComponent`; each out-of-date application on
+look like the obvious fit.** A host becomes a `VulnerableComponent` (`targetType` `SERVER` for a host whose agent reported
+it is one, `WORKSTATION` otherwise: by `Host.Role`, never by operating system; IP-1129); each out-of-date application on
 it, and each pending OS update, becomes a `PackageVulnerabilityConnectors` record naming that
 component. What is *not* synced is `macos_user_computer` and `windows_user_computer`, and the reason
 is not effort: every one of `drives`, `users`, `systemScreenlockPolicies`, `isManaged` and
@@ -1928,10 +1929,12 @@ its first try. Not built here: a newer BIOS from Dell or Lenovo is still named, 
 ## A host's role: end-user device or server (IP-1128)
 
 **`Host.Role` is what the host's own agent detected, never what an administrator set.** The Windows agent asks
-`ProductType` and the Linux agent `systemctl get-default`, each through one `system_info::is_server`, and both send
+`ProductType`, and the Linux agent whether the default target is `graphical.target` **and** `display-manager.service` is
+loaded (both is an end-user device: a machine that boots to a login screen; anything else is a server), each through one `system_info::is_server`, and both send
 `isServer` on every check-in (`CreateHostCommand.IsServer`, `Host.RecordRole`). The agent has already acted on it
 before the server hears: on a server neither agent patches anything by itself — no tray prompt, no silent pass, no
-browser update pass, no Linux unattended cycle — and only a forced run from the admin UI patches it (see the agents' `CLAUDE.md` files). So the
+browser update pass, no Linux unattended cycle — and only a forced run from the admin UI, or the server patch run the
+server orders (IP-1131, below), patches it (see the agents' `CLAUDE.md` files). So the
 column is a record of the agent's decision, and nothing on the server changes what an agent does with it yet.
 
 - **Null keeps the stored role**, as `TrayRunning` and `DiskEncryption` do. macOS never sends it (a Mac is never a
@@ -1942,7 +1945,43 @@ column is a record of the agent's decision, and nothing on the server changes wh
 - **By name on the wire too** (`HostRole` carries `JsonStringEnumConverter`, unlike `HostStatus`), read by
   `host_mapper.dart`, where anything unrecognised is an end-user device.
 - **No override**, deliberately (IP-1127): one waits until a real server is detected wrong. How each server is patched
-  (anytime, a weekly window, or only on request) is IP-1127's later cards, decided here and sent in the check-in answer.
+  (anytime, a weekly window, or only on request) is decided here and sent in the check-in answer: see the next section.
+
+## A server's patch mode, its window and Do now (IP-1130)
+
+**The Kintsugi server decides when a server patches; the agent never does.** `Host.PatchMode` is `Manual` (every host
+starts there, and the `AddServerPatchMode` migration fills existing rows with that word, for `AddHostRole`'s reason),
+`Anytime` or `Window`. On every check-in from a server, `CreateHostCommandHandler` sends `serverPatching { mode, patchNow }`
+at the top level of `CreateHostResult`, from one pure function, `ServerPatchDecision.PatchNow`:
+`!inMaintenance && (Anytime || (Window && inside the window) || Do now pending)`. An end-user device gets `null`. The
+Windows and Linux agents act on it from IP-1131 (`server_patch.rs`, see `clients/CLAUDE.md`): OS updates, every pending
+application, then a restart only if the OS needs one, so a `patchNow` true at every check-in (Anytime, or each hour inside
+a window) is harmless. They also send `lastBootUtc` (`Host.RecordLastBoot`, kept through a null, a boot beyond the
+10-minute skew ignored), which `HostDto.LastBootUtc` carries to the Servers view as uptime and `ForAgent` drops.
+
+- **The window is wall-clock time in an IANA zone** (`ServerPatchWindow`: day, start, 1 to 24 hours, the admin's browser's
+  zone). Both servers are GCP VMs on UTC, so device local time would put it 10 or 11 hours off, and a fixed UTC time would
+  move an hour at each daylight-saving change. The length is elapsed time. A start in the hour a clock skips opens when the
+  clock would have read it, and one in the hour it repeats opens at its first occurrence. `ServerPatchDecisionTests` pins
+  both of Sydney's changes. A stored zone the server no longer knows reads as no window (never open), not as an exception
+  on the check-in.
+- **Do now** (`POST /api/admin/server-patching/{id}/do-now`) is accepted in Window or Manual mode only, and not in
+  maintenance mode (Patch now's reason). It writes the `ServerPatchRunRequested` timeline event (appended to
+  `HostEventKind`). It is pending until the agent's check-in carries `serverRunFinishedUtc` later than the request
+  (`Host.RecordServerRunFinished`, which ignores a time more than 10 minutes ahead of the server's clock). That rides on the
+  check-in, so there is no new agent route and no nginx regex change. A mode change is a `HostProfileChanged` event, as
+  maintenance mode is.
+- **Do now's clearing trusts the agent's clock**, within the 10-minute guard: a finish is compared with the server-side
+  request time, so an agent clock up to 10 minutes fast can clear a Do now pressed just after a run, and a slow one can
+  patch once more than asked. That is fine for NTP-synced GCP VMs. Echoing a request id back in the check-in, instead of a
+  time, would make it exact.
+- **A Do now still waiting when maintenance mode starts fires when maintenance ends.** Maintenance holds everything, and
+  a hold is not a cancel: only a new press is refused during maintenance. There is no way to cancel a waiting Do now yet.
+- **The check-in answer's `host` carries none of HostDto's five patch-mode fields** (`ForAgent` nulls them, and HostDto
+  leaves a null one out of the JSON), so an end-user device's answer is what it was before IP-1130 apart from a null
+  `serverPatching`. An agent reads its patching from `serverPatching` alone (`CheckInAnswerShapeTests`).
+- **An end-user device is refused** both routes (`Host.SetPatchMode` and `RequestPatchRun` throw, so the answer is a 400).
+  Both routes live under `/api/admin/` with `[RequireAdminSession]` (`ServerPatchingRouteTests`).
 
 ## Host inventory: department, location, model and the assigned person
 
@@ -2032,8 +2071,8 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
 
 ## The Horizon compliance feed
 
-`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per device for the Horizon board
-report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
+`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per **end-user device** for the
+Horizon board report (a server is not a row: `Hosts/FleetFigures`, IP-1129), keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
 snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
 verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
 not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
@@ -2257,6 +2296,11 @@ to read the check-in answer. Rounding up means an older agent never restarts soo
 there. Drop the days only once no agent before 0.78.0 is left.
 
 ## The Autonomy page: why patching is slow, and who started each patch
+
+**Servers are not in any of it** (IP-1129). `AutonomyInputs.LoadAsync` keeps end-user devices only (`Hosts/FleetFigures`), so
+the page, its daily `KpiSnapshot` rows, a cause's devices and Patch now by cause never count or reach a server, and a server's
+failures, updates and health events go with it. A server is patched on its own terms (IP-1127). The KEV backlog still counts
+every host: it reads `IHostRepository` itself.
 
 `GET /api/admin/autonomy?period=7d|30d|month&month=yyyy-MM` (admin session, under `api/admin`, so outside
 nginx's agent regex) builds the page from `host_events`, the hosts, the open failures and the daily KPI

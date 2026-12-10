@@ -61,6 +61,19 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `system_info::server_answer`), because absent (a Mac, an older agent, a failed read) keeps the stored role and a `false`
   would overwrite a known server. Locally the agent still treats a failed read as a PC. `HostDto.Role` goes out by name (`EndUserDevice`, `Server`) and is read by
   `host_mapper.dart` against `HostRole.wireName`.
+- **`CreateHostResult.serverPatching` (IP-1130) is `{ mode, patchNow }`, only for a server** (null for an end-user device),
+  at the top level beside `restartPolicy`. `mode` goes by name (`ServerPatchMode`: `Manual`, `Anytime`, `Window`). The
+  Windows and Linux agents read it (`server_patch::ServerPatching`, both fields `#[serde(default)]`) as absent-means-don't-patch: an older
+  server sends none, and an end-user device ignores it. **`RegisterHostRequest.serverRunFinishedUtc`**
+  (`CreateHostCommand.ServerRunFinishedUtc`, RFC 3339 UTC) is the agent's word that a server run finished; it clears a pending Do now.
+  Sent by those two agents from `server_patch::load_finished`, omitted before the first run. **`RegisterHostRequest.lastBootUtc`**
+  (IP-1131, `CreateHostCommand.LastBootUtc`, RFC 3339 UTC, Windows and Linux only, omitted when unreadable) is kept as `Host.LastBootUtc`
+  through a null, sent to the admin UI as `HostDto.lastBootUtc` (`host_mapper.dart`, the Servers view's uptime) and dropped from the
+  check-in answer by `ForAgent`, like the five patch-mode fields.
+  The check-in answer's `host` omits all five of HostDto's patch-mode fields below, so an agent never reads them there.
+  The admin UI reads `HostDto.patchMode` (unknown or absent is Manual), `patchWindow` (`ServerPatchWindowDto`: `day` by name, `start`
+  as `HH:mm`, `hours`, `timeZone`), `patchRunRequestedUtc`, `patchRunPending` and `lastServerRunFinishedUtc` in
+  `host_mapper.dart`, and writes the same window shape in `serverPatchModeToJson`.
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
   `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
