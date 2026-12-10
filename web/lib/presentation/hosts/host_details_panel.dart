@@ -252,6 +252,8 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 // What the table has no column for any more. The OS update state is the old column's
                 // own chip, latest-version text and restart tag.
                 _Fact(label: 'OS update', child: HostOsUpdate(host: host)),
+                // Only while Windows Update offers this PC no upgrade up to the target release (IP-1125).
+                if (host.windowsUpgrade != null) _Fact(label: 'Windows upgrade', value: host.windowsUpgrade),
                 // Only when the agent said, as with the tray app: null is an agent too old to report it.
                 if (host.diskEncryption != null) _Fact(label: 'Disk encryption', child: _DiskEncryption(host.diskEncryption!)),
                 _Fact(label: 'IP address', value: host.ipAddress, mono: true),

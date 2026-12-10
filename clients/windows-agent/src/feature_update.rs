@@ -6,6 +6,8 @@
 //! Update offers this PC in the Upgrades category (`os_update::OsUpdateStatus::upgrades`); this takes the newest offered
 //! release above the PC's own and no newer than the target, and installs it alone (`os_update::install_feature_upgrade`).
 //! An upgrade Microsoft holds back from a model (a safeguard hold) is simply not offered, so it is not installed either.
+//! When nothing is offered, `feature_repair` reads Windows' own verdict to find out why and repairs what it can, up to an
+//! upgrade from Kintsugi's ISO for a build Microsoft no longer services ([`Decision::NotOffered`]).
 //!
 //! **Alone, in the background, and finished by a restart somebody else orders.** The ordinary install skips the Upgrades
 //! category because in one batch a feature upgrade took the security update down with it. This runs on its own thread
@@ -34,9 +36,27 @@ static WORKER: AtomicBool = AtomicBool::new(false);
 /// usually fails for the PC's own reasons (a driver, an application, space), which an hour or a day do not change.
 pub const RETRY_AFTER_FAILURE_SECS: u64 = 3 * 24 * 60 * 60;
 
-/// Whether a feature upgrade is installing now.
+/// Whether a feature upgrade is installing now, or `feature_repair` is repairing Windows' upgrade check: both run DISM or
+/// Windows Update's servicing, so everything that waits for one waits for the other.
 pub fn running() -> bool {
     WORKER.load(Ordering::SeqCst)
+}
+
+/// The worker thread's claim on [`WORKER`], released when it is dropped, a panic included. `feature_repair` takes it for
+/// the appraiser's repair, so `os_update::install`, the repair install and the self-update wait for that too.
+pub(crate) struct Worker;
+
+impl Worker {
+    /// The claim, or `None` when another worker holds it.
+    pub(crate) fn claim() -> Option<Worker> {
+        (!WORKER.swap(true, Ordering::SeqCst)).then_some(Worker)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        WORKER.store(false, Ordering::SeqCst);
+    }
 }
 
 /// A feature release as `(year, half)`: `"26H2"` is `(26, 2)`. Ordered as releases are.
@@ -100,6 +120,8 @@ pub enum Decision {
     Skip(String),
     /// Off, or already on the target, or already installing: nothing to say every hour.
     Quiet,
+    /// Everything allows an upgrade and Windows Update offers none: `feature_repair` finds out why.
+    NotOffered,
 }
 
 /// The whole rule but the host's power, disk and network, which cost a PowerShell run and are read only when this says
@@ -136,7 +158,7 @@ pub fn decide(inputs: &Inputs) -> Decision {
     }
     match &inputs.upgrade {
         Some((id, title)) => Decision::Install(id.clone(), title.clone()),
-        None => skip("Windows Update offers this PC no feature upgrade up to the target (Microsoft may be holding it back from this model)"),
+        None => Decision::NotOffered,
     }
 }
 
@@ -161,7 +183,7 @@ impl State {
 }
 
 /// This PC's own feature release, from `DisplayVersion` ("25H2"), which Windows 10 21H2 and every Windows 11 carry.
-fn current_release() -> Option<Release> {
+pub(crate) fn current_release() -> Option<Release> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ | KEY_WOW64_64KEY)
@@ -180,16 +202,33 @@ pub struct Context<'a> {
     pub in_maintenance: bool,
     pub quality_update_waiting: bool,
     pub offered: &'a [(String, String)],
+    /// The server's word that this PC's build is no longer serviced (`host.windowsNoLongerServiced` on the check-in
+    /// answer, from `WindowsPatchCompliance`'s `UNSUPPORTED_OS`): only then may `feature_repair` upgrade it from Kintsugi's ISO.
+    pub unserviced: bool,
 }
 
 /// Starts a feature upgrade on its own thread when [`decide`] and the host's power, disk and network all allow it. Run
 /// after each hourly check-in; cheap when the target is blank or reached.
 pub fn tick(context: Context) {
-    let target = context.target.and_then(parse_release);
-    if target.is_none() {
-        return;
+    // An in-place upgrade from Kintsugi's ISO that failed or rolled back goes to Failed Updates under `Windows`, like any
+    // failed Windows update. Taken whatever the target now says, so it is never lost.
+    if let Some(failure) = context.has_identity.then(crate::repair_install::take_upgrade_failure).flatten() {
+        crate::feature_repair::note_iso_failed();
+        let err = anyhow::anyhow!("{failure}");
+        logging::error(&format!("{err:#}"));
+        os_update::report_failed(context.client, context.config, context.serial_number, &err);
     }
+    let target = context.target.and_then(parse_release);
     let current = current_release();
+    if nothing_to_move_to(target, current) {
+        // A blank target or one reached: the stuck PC's record (so its report stops saying "repairing") and any ISO upgrade
+        // still only wanted are done with.
+        crate::feature_repair::clear();
+        crate::repair_install::cancel_upgrade();
+    }
+    let Some(target_release) = target else {
+        return;
+    };
     let state = State::load();
     let inputs = Inputs {
         target,
@@ -211,8 +250,23 @@ pub fn tick(context: Context) {
             logging::info(&format!("a Windows feature upgrade is due but waits: {reason}"));
             return;
         }
+        Decision::NotOffered => {
+            logging::info("a Windows feature upgrade is due but Windows Update offers this PC none up to the target; finding out why");
+            crate::feature_repair::tick(crate::feature_repair::Context {
+                config: context.config,
+                client: context.client,
+                serial_number: context.serial_number,
+                target: target_release,
+                target_text: context.target.unwrap_or_default().trim(),
+                unserviced: context.unserviced,
+            });
+            return;
+        }
         Decision::Install(id, title) => (id, title),
     };
+    // Windows Update offers it now, so the stuck PC's record and any ISO upgrade still waiting are done with.
+    crate::feature_repair::clear();
+    crate::repair_install::cancel_upgrade();
     // Last, because they cost a PowerShell run.
     if crate::update_download::battery().is_some_and(|(on_battery, _)| on_battery) {
         logging::info("a Windows feature upgrade is due but waits: this PC is on battery");
@@ -222,12 +276,13 @@ pub fn tick(context: Context) {
         logging::info(&format!("a Windows feature upgrade is due but waits: {reason}"));
         return;
     }
-    if WORKER.swap(true, Ordering::SeqCst) {
+    let Some(worker) = Worker::claim() else {
         return;
-    }
+    };
     logging::info(&format!("starting the Windows feature upgrade to {title}"));
     let (config, client, serial_number) = (context.config.clone(), context.client.clone(), context.serial_number.to_string());
     std::thread::spawn(move || {
+        let _worker = worker;
         let mut state = State::load();
         match os_update::install_feature_upgrade(&id) {
             Ok(outcome) => {
@@ -243,8 +298,17 @@ pub fn tick(context: Context) {
             }
         }
         state.save();
-        WORKER.store(false, Ordering::SeqCst);
     });
+}
+
+/// Whether there is no release to move this PC to: no target (blank, or not a release) or one this PC has reached. Then
+/// `feature_repair`'s record of a stuck PC is cleared. A release that cannot be read is not "reached": nothing is cleared
+/// on a misread.
+fn nothing_to_move_to(target: Option<Release>, current: Option<Release>) -> bool {
+    match target {
+        None => true,
+        Some(target) => current.is_some_and(|current| current >= target),
+    }
 }
 
 /// Another install of Windows that must finish first, if one is running.
@@ -258,7 +322,7 @@ fn other_install() -> Option<&'static str> {
     None
 }
 
-fn now_epoch() -> u64 {
+pub(crate) fn now_epoch() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -346,10 +410,51 @@ mod tests {
             Inputs { quality_update_waiting: true, ..due() },
             Inputs { restart_pending: true, ..due() },
             Inputs { other_install: Some("a Windows update install is running"), ..due() },
-            Inputs { upgrade: None, ..due() },
         ] {
             assert!(matches!(decide(&held), Decision::Skip(_)), "{held:?}");
         }
+    }
+
+    #[test]
+    fn nothing_offered_with_every_hold_passed_is_handed_to_the_repair_and_only_then() {
+        assert_eq!(decide(&Inputs { upgrade: None, ..due() }), Decision::NotOffered);
+        // Any hold comes first, so the repair never runs where the upgrade itself could not.
+        for held in [
+            Inputs { in_maintenance: true, upgrade: None, ..due() },
+            Inputs { is_server: true, upgrade: None, ..due() },
+            Inputs { has_identity: false, upgrade: None, ..due() },
+            Inputs { quality_update_waiting: true, upgrade: None, ..due() },
+            Inputs { restart_pending: true, upgrade: None, ..due() },
+            Inputs { other_install: Some("an in-place repair install of Windows is running"), upgrade: None, ..due() },
+            Inputs { last_failed: Some(due().now - 3600), upgrade: None, ..due() },
+        ] {
+            assert!(matches!(decide(&held), Decision::Skip(_)), "{held:?}");
+        }
+        assert_eq!(decide(&Inputs { current: Some((26, 2)), upgrade: None, ..due() }), Decision::Quiet, "at the target");
+        assert_eq!(decide(&Inputs { worker_running: true, upgrade: None, ..due() }), Decision::Quiet, "a repair already running");
+    }
+
+    #[test]
+    fn the_worker_claim_is_one_at_a_time_and_released_on_drop() {
+        let first = Worker::claim();
+        if first.is_none() {
+            return; // another test holds it; the claim's exclusivity is what this checks
+        }
+        assert!(running());
+        assert!(Worker::claim().is_none());
+        drop(first);
+        assert!(!running());
+        assert!(Worker::claim().is_some());
+    }
+
+    #[test]
+    fn a_blank_target_or_one_reached_clears_the_stuck_record_and_nothing_else_does() {
+        assert!(nothing_to_move_to(None, Some((24, 2))), "the target was blanked");
+        assert!(nothing_to_move_to(None, None));
+        assert!(nothing_to_move_to(Some((26, 2)), Some((26, 2))), "reached");
+        assert!(nothing_to_move_to(Some((25, 2)), Some((26, 2))), "already past it");
+        assert!(!nothing_to_move_to(Some((26, 2)), Some((24, 2))), "still stuck below it");
+        assert!(!nothing_to_move_to(Some((26, 2)), None), "a release that cannot be read clears nothing");
     }
 
     #[test]
