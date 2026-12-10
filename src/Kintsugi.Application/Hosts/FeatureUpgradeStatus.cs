@@ -59,7 +59,7 @@ public static class FeatureUpgradeStatus
                 : "Upgrading from Kintsugi's Windows ISO";
         }
 
-        return Text(upgrade, "class") switch
+        var status = Text(upgrade, "class") switch
         {
             "notEligible" => reason is null ? $"Not eligible for {release}" : $"Not eligible for {release}: {reason}",
             "heldByMicrosoft" => reason is null
@@ -71,7 +71,17 @@ public static class FeatureUpgradeStatus
             "verdictFine" => $"Windows says this PC is ready for {release}; waiting for Windows Update to offer it",
             _ => null,
         };
+
+        // The agent skips the ISO rung on a PC with CrowdStrike Falcon (feature_repair.rs, FALCON_ISO_SKIP): the one ISO run
+        // so far rolled back on Falcon's CSBoot.sys, and why is not understood yet (Shane, 10 Dec 2026).
+        return status is not null && Text(upgrade, "isoSkipped") == "crowdstrikeFalcon"
+            ? $"{status}. {FalconIsoSkip}"
+            : status;
     }
+
+    /// The agent's <c>feature_repair::FALCON_ISO_SKIP</c>, word for word.
+    public const string FalconIsoSkip =
+        "Kintsugi's ISO upgrade was not tried: CrowdStrike Falcon is present and the one ISO run so far rolled back on it";
 
     private static string? Text(JsonElement element, string name)
     {

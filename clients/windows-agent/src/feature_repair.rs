@@ -242,6 +242,9 @@ pub struct State {
     /// The appraiser's state as last read (its tasks or this agent's run, whichever is newer).
     #[serde(default)]
     pub appraiser_seen: Option<AppraiserRun>,
+    /// Why the ISO rung was due and not tried at the last tick: `crowdstrikeFalcon` ([`FALCON_ISO_SKIP`]).
+    #[serde(default)]
+    pub iso_skipped: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,34 +283,91 @@ pub enum Next {
     IsoUpgrade,
 }
 
-/// The escalation, pure. `unserviced` is the server's `windowsNoLongerServiced`; `iso_busy` is whether a repair install
-/// or ISO upgrade is already wanted, running or staged (`repair_install::under_way`).
-pub fn next_step(class: &Class, unserviced: bool, iso_busy: bool, state: &State, now: u64) -> Next {
+/// Whether CrowdStrike Falcon is on this PC, from the security agent check the agent already ran this hour
+/// (`security_agents::cached`). It decides only the ISO rung.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Falcon {
+    /// The check found it missing, or does not list it.
+    #[default]
+    Absent,
+    /// Running, stopped or degraded: installed either way.
+    Present,
+    /// No check since the service started, or the check could not tell.
+    Unknown,
+}
+
+/// Reads [`Falcon`] from the security agent entries, `None` when there are none yet. Only `Missing` is absent: a stopped or
+/// degraded sensor still has its boot driver installed, which is what rolled the ISO run back.
+pub fn falcon_from(entries: Option<&[crate::security_agents::Entry]>) -> Falcon {
+    use crate::security_agents::Status;
+    let Some(entries) = entries else { return Falcon::Unknown };
+    match entries.iter().find(|entry| entry.provider == crate::install_security_agent::PROVIDER).map(|entry| entry.status) {
+        None | Some(Status::Missing) => Falcon::Absent,
+        Some(Status::Unknown) => Falcon::Unknown,
+        Some(Status::Ok | Status::Stopped | Status::Degraded) => Falcon::Present,
+    }
+}
+
+/// Why the ISO rung is not tried on a PC with CrowdStrike Falcon: the one ISO run so far (a repair install, 3 to 4 Dec 2026)
+/// rolled back because setup could not copy Falcon's `CSBoot.sys` into the new Windows, and the cause is not understood.
+/// Said in the log, the report (`isoSkipped`) and a failed repair's Failed Updates text. The rung can come back once it is.
+pub const FALCON_ISO_SKIP: &str =
+    "Kintsugi's ISO upgrade was not tried: CrowdStrike Falcon is present and the one ISO run so far rolled back on it";
+
+/// What [`next_step`] goes on besides the classification and the saved state.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Facts {
+    /// The server's `windowsNoLongerServiced`.
+    pub unserviced: bool,
+    /// A repair install or ISO upgrade is already wanted, running or staged (`repair_install::under_way`).
+    pub iso_busy: bool,
+    pub falcon: Falcon,
+    /// The investigation's system repair (DISM, SFC) is running (`hardware_check::system_repair_running`).
+    pub system_repair_running: bool,
+}
+
+/// Whether the ISO rung is due: a build Microsoft no longer services, after a few days stuck, and after the repair was
+/// tried when the verdict was missing. Never for not eligible or held.
+pub fn iso_due(class: &Class, unserviced: bool, state: &State, now: u64) -> bool {
+    let since = |at: Option<u64>, wait: u64| at.is_some_and(|at| now >= at.saturating_add(wait));
+    let repair_had_its_chance = match class {
+        Class::NotEligible { .. } | Class::Held { .. } => return false,
+        Class::NoVerdict { .. } => since(state.repair_first, ISO_AFTER_SECS),
+        Class::Fine { .. } => true,
+    };
+    unserviced && since(state.stuck_since, ISO_AFTER_SECS) && repair_had_its_chance
+}
+
+/// The escalation, pure. The ISO rung is asked for again only after RETRY_SECS, never while one is under way, and never on
+/// a PC with CrowdStrike Falcon ([`FALCON_ISO_SKIP`]); the appraiser repair runs there as anywhere.
+pub fn next_step(class: &Class, facts: Facts, state: &State, now: u64) -> Next {
     let since = |at: Option<u64>, wait: u64| at.is_some_and(|at| now >= at.saturating_add(wait));
     match class {
         Class::NotEligible { reason, .. } => return Next::Wait(format!("this PC is not eligible: {reason}; Kintsugi repairs nothing for it")),
         Class::Held { reason, .. } => return Next::Wait(format!("Microsoft is holding the upgrade back from this model ({reason})")),
         _ => {}
     }
-    // Step 3: only a build Microsoft no longer services, after a few days stuck, and after the repair was tried when the
-    // verdict was missing. Asked for again only after RETRY_SECS, and never while one is already under way.
-    let stuck_long_enough = since(state.stuck_since, ISO_AFTER_SECS);
-    let repair_had_its_chance = match class {
-        Class::NoVerdict { .. } => since(state.repair_first, ISO_AFTER_SECS),
-        _ => true,
-    };
-    if unserviced && stuck_long_enough && repair_had_its_chance {
-        if iso_busy {
+    // Two DISM runs must not overlap: the investigation's system repair holds this one, as this one's worker holds it.
+    if facts.system_repair_running {
+        return Next::Wait("the investigation's system repair (DISM, SFC) is running; this waits for it".into());
+    }
+    let mut iso_held = None;
+    if iso_due(class, facts.unserviced, state, now) {
+        if facts.iso_busy {
             return Next::Wait("the in-place upgrade from Kintsugi's Windows ISO is under way".into());
         }
-        if state.iso_requested.is_none() || since(state.iso_requested, RETRY_SECS) {
-            return Next::IsoUpgrade;
+        match facts.falcon {
+            Falcon::Present => iso_held = Some(FALCON_ISO_SKIP),
+            Falcon::Unknown => iso_held = Some("Kintsugi's ISO upgrade waits for this hour's security agent check"),
+            Falcon::Absent if state.iso_requested.is_none() || since(state.iso_requested, RETRY_SECS) => return Next::IsoUpgrade,
+            Falcon::Absent => {}
         }
     }
+    let wait = |base: &str| Next::Wait(iso_held.map_or_else(|| base.to_string(), |held| format!("{base}; {held}")));
     match class {
         Class::NoVerdict { .. } if state.repair_last.is_none() || since(state.repair_last, RETRY_SECS) => Next::RepairAppraiser,
-        Class::NoVerdict { .. } => Next::Wait("Windows' upgrade check was repaired less than three days ago; Windows Update's next searches may offer the upgrade".into()),
-        _ => Next::Wait("Windows judged this PC ready; waiting for Windows Update to offer the upgrade".into()),
+        Class::NoVerdict { .. } => wait("Windows' upgrade check was repaired less than three days ago; Windows Update's next searches may offer the upgrade"),
+        _ => wait("Windows judged this PC ready; waiting for Windows Update to offer the upgrade"),
     }
 }
 
@@ -459,8 +519,21 @@ pub fn tick(context: Context) {
     state.reason = class.reason().map(str::to_string);
     state.target = Some(context.target_text.to_string());
     state.appraiser_seen = Some(appraiser);
-    let next = next_step(&class, context.unserviced, crate::repair_install::under_way(), &state, now);
+    let falcon = falcon_from(crate::security_agents::cached().as_deref());
+    if falcon == Falcon::Present {
+        // An ISO upgrade asked for before Falcon was seen is called off while still only wanted.
+        crate::repair_install::cancel_upgrade();
+    }
+    let facts = Facts {
+        unserviced: context.unserviced,
+        iso_busy: crate::repair_install::under_way(),
+        falcon,
+        system_repair_running: crate::hardware_check::system_repair_running(),
+    };
+    state.iso_skipped = (falcon == Falcon::Present && iso_due(&class, facts.unserviced, &state, now)).then(|| ISO_SKIPPED_FALCON.to_string());
+    let next = next_step(&class, facts, &state, now);
     state.save();
+    let falcon_note = (falcon == Falcon::Present && context.unserviced).then_some(FALCON_ISO_SKIP);
 
     let started = match next {
         Next::Wait(reason) => {
@@ -509,7 +582,8 @@ pub fn tick(context: Context) {
                 if result.ok {
                     logging::info(&format!("Windows' upgrade check is repaired ({}); the next hourly search looks for the upgrade again", result.detail));
                 } else {
-                    let err = anyhow::anyhow!("{FAILURE_MARKER}: {}. Kintsugi tries again in three days", result.detail);
+                    let falcon = falcon_note.map(|note| format!(". {note}, so this PC needs a person")).unwrap_or_default();
+                    let err = anyhow::anyhow!("{FAILURE_MARKER}: {}. Kintsugi tries again in three days{falcon}", result.detail);
                     logging::error(&format!("{err:#}"));
                     os_update::report_failed(&client, &config, &serial_number, &err);
                 }
@@ -518,6 +592,9 @@ pub fn tick(context: Context) {
         Next::Wait(_) => {}
     }
 }
+
+/// [`State::iso_skipped`]'s word for Falcon, which the server reads (`FeatureUpgradeStatus.cs`).
+pub const ISO_SKIPPED_FALCON: &str = "crowdstrikeFalcon";
 
 /// What a failed repair's report to Failed Updates starts with. `OperatingSystemUpdateFailure.cs` matches it ("Windows'
 /// upgrade check could not be repaired").
@@ -562,6 +639,9 @@ pub struct Report {
     pub appraiser_run_utc: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub appraiser_result: Option<String>,
+    /// Why the ISO rung was due and not tried: `crowdstrikeFalcon`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iso_skipped: Option<String>,
     /// `appraiser` or `isoUpgrade`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
@@ -600,6 +680,7 @@ fn report_from(state: &State, iso_stage: Option<&'static str>, now: u64) -> Opti
         reason: state.reason.clone(),
         appraiser_run_utc: appraiser.at.map(rfc3339),
         appraiser_result: appraiser.result.map(|code| format!("0x{code:08X}")),
+        iso_skipped: state.iso_skipped.clone(),
         step: step.map(|s| s.name.clone()),
         step_outcome: outcome,
         step_utc: step.map(|s| rfc3339(s.at)),
@@ -679,8 +760,20 @@ pub fn diagnose() -> String {
     stuck.stuck_since.get_or_insert(feature_update::now_epoch());
     let now = feature_update::now_epoch();
     let busy = crate::repair_install::under_way();
+    let falcon = crate::security_probe::probe();
+    let falcon = falcon_from(Some(&crate::security_agents::check_all(
+        &crate::security_agents::providers_with(Vec::new()),
+        &falcon,
+        crate::security_agents::CHECK_BUDGET,
+        "diagnose",
+    )
+    .into_iter()
+    .map(|(entry, _)| entry)
+    .collect::<Vec<_>>()));
+    let _ = writeln!(out, "CrowdStrike Falcon (this run's own security agent check): {falcon:?}");
     for (unserviced, label) in [(false, "a build Microsoft still services"), (true, "a build Microsoft no longer services")] {
-        let next = match next_step(&class, unserviced, busy, &stuck, now) {
+        let facts = Facts { unserviced, iso_busy: busy, falcon, system_repair_running: false };
+        let next = match next_step(&class, facts, &stuck, now) {
             Next::Wait(reason) => format!("wait: {reason}"),
             Next::RepairAppraiser => "repair the appraiser (run it in full; if it fails, DISM and SFC, then the appraiser again)".into(),
             Next::IsoUpgrade => format!("upgrade in place from Kintsugi's Windows ISO, no newer than {}", show(Some(target))),
@@ -771,7 +864,7 @@ mod tests {
         let task = parse_tasks("TASK=Microsoft Compatibility Appraiser Exp||267011\r\n");
         assert_eq!(classify(&real, 26200, TARGET, task), Class::Fine { verdict: "GE26H2".into() });
         assert_eq!(classify(&real, BUILD_24H2, TARGET, task), Class::Fine { verdict: "GE26H2".into() });
-        assert_eq!(next_step(&classify(&real, BUILD_24H2, TARGET, task), false, false, &stuck(10), NOW), Next::Wait("Windows judged this PC ready; waiting for Windows Update to offer the upgrade".into()));
+        assert_eq!(next_step(&classify(&real, BUILD_24H2, TARGET, task), Facts::default(), &stuck(10), NOW), Next::Wait("Windows judged this PC ready; waiting for Windows Update to offer the upgrade".into()));
     }
 
     #[test]
@@ -855,60 +948,130 @@ mod tests {
         let held = Class::Held { verdict: "GE26H2".into(), reason: "safeguard hold 1".into() };
         for class in [red, held] {
             for unserviced in [false, true] {
-                assert!(matches!(next_step(&class, unserviced, false, &stuck(30), NOW), Next::Wait(_)), "{class:?}");
+                assert!(matches!(next_step(&class, Facts { unserviced: unserviced, iso_busy: false, ..Facts::default() }, &stuck(30), NOW), Next::Wait(_)), "{class:?}");
             }
         }
     }
 
     #[test]
     fn no_verdict_repairs_at_once_then_at_most_every_three_days() {
-        assert_eq!(next_step(&no_verdict(), false, false, &stuck(0), NOW), Next::RepairAppraiser);
+        assert_eq!(next_step(&no_verdict(), Facts { unserviced: false, iso_busy: false, ..Facts::default() }, &stuck(0), NOW), Next::RepairAppraiser);
         let tried = State { repair_first: Some(NOW - DAY), repair_last: Some(NOW - DAY), ..stuck(1) };
-        assert!(matches!(next_step(&no_verdict(), false, false, &tried, NOW), Next::Wait(_)));
+        assert!(matches!(next_step(&no_verdict(), Facts { unserviced: false, iso_busy: false, ..Facts::default() }, &tried, NOW), Next::Wait(_)));
         let almost = State { repair_last: Some(NOW - RETRY_SECS + 1), ..tried.clone() };
-        assert!(matches!(next_step(&no_verdict(), false, false, &almost, NOW), Next::Wait(_)));
+        assert!(matches!(next_step(&no_verdict(), Facts { unserviced: false, iso_busy: false, ..Facts::default() }, &almost, NOW), Next::Wait(_)));
         let due = State { repair_last: Some(NOW - RETRY_SECS), ..tried };
-        assert_eq!(next_step(&no_verdict(), false, false, &due, NOW), Next::RepairAppraiser);
+        assert_eq!(next_step(&no_verdict(), Facts { unserviced: false, iso_busy: false, ..Facts::default() }, &due, NOW), Next::RepairAppraiser);
     }
 
     #[test]
     fn a_fine_verdict_waits_and_never_repairs() {
         let fine = Class::Fine { verdict: "GE26H2".into() };
-        assert!(matches!(next_step(&fine, false, false, &stuck(30), NOW), Next::Wait(_)));
+        assert!(matches!(next_step(&fine, Facts { unserviced: false, iso_busy: false, ..Facts::default() }, &stuck(30), NOW), Next::Wait(_)));
     }
 
     #[test]
     fn the_iso_is_only_for_a_build_that_is_no_longer_serviced() {
         let fine = Class::Fine { verdict: "GE26H2".into() };
         let long_tried = State { repair_first: Some(NOW - 10 * DAY), repair_last: Some(NOW - 10 * DAY), ..stuck(10) };
-        assert_eq!(next_step(&fine, false, false, &stuck(10), NOW), Next::Wait("Windows judged this PC ready; waiting for Windows Update to offer the upgrade".into()));
-        assert_eq!(next_step(&no_verdict(), false, false, &long_tried, NOW), Next::RepairAppraiser, "a serviced build is repaired, never upgraded from the ISO");
-        assert_eq!(next_step(&fine, true, false, &stuck(10), NOW), Next::IsoUpgrade);
-        assert_eq!(next_step(&no_verdict(), true, false, &long_tried, NOW), Next::IsoUpgrade);
+        assert_eq!(next_step(&fine, Facts { unserviced: false, iso_busy: false, ..Facts::default() }, &stuck(10), NOW), Next::Wait("Windows judged this PC ready; waiting for Windows Update to offer the upgrade".into()));
+        assert_eq!(next_step(&no_verdict(), Facts { unserviced: false, iso_busy: false, ..Facts::default() }, &long_tried, NOW), Next::RepairAppraiser, "a serviced build is repaired, never upgraded from the ISO");
+        assert_eq!(next_step(&fine, Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &stuck(10), NOW), Next::IsoUpgrade);
+        assert_eq!(next_step(&no_verdict(), Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &long_tried, NOW), Next::IsoUpgrade);
     }
 
     #[test]
     fn the_iso_waits_a_few_days_stuck_and_after_the_first_repair() {
         let fine = Class::Fine { verdict: "GE26H2".into() };
-        assert!(matches!(next_step(&fine, true, false, &stuck(2), NOW), Next::Wait(_)), "not stuck long enough");
-        assert!(matches!(next_step(&fine, true, false, &State { stuck_since: Some(NOW - ISO_AFTER_SECS + 1), ..State::default() }, NOW), Next::Wait(_)));
-        assert_eq!(next_step(&fine, true, false, &State { stuck_since: Some(NOW - ISO_AFTER_SECS), ..State::default() }, NOW), Next::IsoUpgrade);
+        assert!(matches!(next_step(&fine, Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &stuck(2), NOW), Next::Wait(_)), "not stuck long enough");
+        assert!(matches!(next_step(&fine, Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &State { stuck_since: Some(NOW - ISO_AFTER_SECS + 1), ..State::default() }, NOW), Next::Wait(_)));
+        assert_eq!(next_step(&fine, Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &State { stuck_since: Some(NOW - ISO_AFTER_SECS), ..State::default() }, NOW), Next::IsoUpgrade);
         // No verdict: the repair comes first, and the ISO only ISO_AFTER_SECS after it was first tried.
-        assert_eq!(next_step(&no_verdict(), true, false, &stuck(10), NOW), Next::RepairAppraiser, "never repaired yet");
+        assert_eq!(next_step(&no_verdict(), Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &stuck(10), NOW), Next::RepairAppraiser, "never repaired yet");
         let recent = State { repair_first: Some(NOW - DAY), repair_last: Some(NOW - DAY), ..stuck(10) };
-        assert!(matches!(next_step(&no_verdict(), true, false, &recent, NOW), Next::Wait(_)));
+        assert!(matches!(next_step(&no_verdict(), Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &recent, NOW), Next::Wait(_)));
         let old = State { repair_first: Some(NOW - ISO_AFTER_SECS), repair_last: Some(NOW - DAY), ..stuck(10) };
-        assert_eq!(next_step(&no_verdict(), true, false, &old, NOW), Next::IsoUpgrade);
+        assert_eq!(next_step(&no_verdict(), Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &old, NOW), Next::IsoUpgrade);
     }
 
     #[test]
     fn the_iso_is_asked_for_once_every_three_days_and_never_while_one_is_under_way() {
         let fine = Class::Fine { verdict: "GE26H2".into() };
-        assert!(matches!(next_step(&fine, true, true, &stuck(10), NOW), Next::Wait(reason) if reason.contains("under way")));
+        assert!(matches!(next_step(&fine, Facts { unserviced: true, iso_busy: true, ..Facts::default() }, &stuck(10), NOW), Next::Wait(reason) if reason.contains("under way")));
         let asked = State { iso_requested: Some(NOW - DAY), ..stuck(10) };
-        assert!(matches!(next_step(&fine, true, false, &asked, NOW), Next::Wait(_)));
+        assert!(matches!(next_step(&fine, Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &asked, NOW), Next::Wait(_)));
         let asked_long_ago = State { iso_requested: Some(NOW - RETRY_SECS), ..stuck(10) };
-        assert_eq!(next_step(&fine, true, false, &asked_long_ago, NOW), Next::IsoUpgrade);
+        assert_eq!(next_step(&fine, Facts { unserviced: true, iso_busy: false, ..Facts::default() }, &asked_long_ago, NOW), Next::IsoUpgrade);
+    }
+
+    fn falcon_entry(status: crate::security_agents::Status) -> crate::security_agents::Entry {
+        crate::security_agents::Entry {
+            provider: "crowdstrike_falcon".into(),
+            status,
+            status_reason: None,
+            version: None,
+            device_id: None,
+            cloud_connected: None,
+            checked_at: "2026-12-10T00:00:00Z".into(),
+            detail: Default::default(),
+        }
+    }
+
+    #[test]
+    fn falcon_is_read_from_the_security_agent_check_and_only_missing_is_absent() {
+        use crate::security_agents::Status;
+        assert_eq!(falcon_from(None), Falcon::Unknown, "no check since the service started");
+        assert_eq!(falcon_from(Some(&[])), Falcon::Absent, "not listed");
+        assert_eq!(falcon_from(Some(&[falcon_entry(Status::Missing)])), Falcon::Absent);
+        assert_eq!(falcon_from(Some(&[falcon_entry(Status::Unknown)])), Falcon::Unknown);
+        for status in [Status::Ok, Status::Stopped, Status::Degraded] {
+            assert_eq!(falcon_from(Some(&[falcon_entry(status)])), Falcon::Present, "{status:?}: the boot driver is installed");
+        }
+        let other = crate::security_agents::Entry { provider: "microsoft_defender".into(), ..falcon_entry(Status::Ok) };
+        assert_eq!(falcon_from(Some(&[other])), Falcon::Absent);
+    }
+
+    /// Shane, 10 Dec 2026, on Roman's review: skip the ISO rung on a PC with Falcon, since the one ISO run so far rolled
+    /// back on its CSBoot.sys. Only that rung: the appraiser repair still runs there.
+    #[test]
+    fn falcon_skips_the_iso_rung_and_only_it() {
+        let fine = Class::Fine { verdict: "GE26H2".into() };
+        let due = |falcon| Facts { unserviced: true, falcon, ..Facts::default() };
+        // Absent: the ISO, as before.
+        assert_eq!(next_step(&fine, due(Falcon::Absent), &stuck(10), NOW), Next::IsoUpgrade);
+        // Present: not tried, and the reason says why.
+        match next_step(&fine, due(Falcon::Present), &stuck(10), NOW) {
+            Next::Wait(reason) => assert!(reason.ends_with(FALCON_ISO_SKIP), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        // Unknown: waits for the check, never the ISO.
+        assert!(matches!(next_step(&fine, due(Falcon::Unknown), &stuck(10), NOW), Next::Wait(reason) if reason.contains("security agent check")));
+        // The appraiser repair still runs on a Falcon PC, whether or not the ISO rung would be due.
+        assert_eq!(next_step(&no_verdict(), due(Falcon::Present), &stuck(10), NOW), Next::RepairAppraiser);
+        let long_tried = State { repair_first: Some(NOW - 10 * DAY), repair_last: Some(NOW - 10 * DAY), ..stuck(10) };
+        assert_eq!(next_step(&no_verdict(), due(Falcon::Present), &long_tried, NOW), Next::RepairAppraiser);
+        assert_eq!(next_step(&no_verdict(), due(Falcon::Absent), &long_tried, NOW), Next::IsoUpgrade, "without Falcon the ISO comes first");
+        // Between repairs a Falcon PC waits, saying both.
+        let recent = State { repair_first: Some(NOW - 10 * DAY), repair_last: Some(NOW - DAY), ..stuck(10) };
+        assert!(matches!(next_step(&no_verdict(), due(Falcon::Present), &recent, NOW), Next::Wait(reason) if reason.contains("repaired less than three days ago") && reason.ends_with(FALCON_ISO_SKIP)));
+        // A serviced build never had the rung, so nothing is said about Falcon.
+        assert!(matches!(next_step(&fine, Facts { falcon: Falcon::Present, ..Facts::default() }, &stuck(10), NOW), Next::Wait(reason) if !reason.contains("Falcon")));
+    }
+
+    #[test]
+    fn the_repair_waits_while_the_investigations_system_repair_runs() {
+        let busy = Facts { system_repair_running: true, ..Facts::default() };
+        assert!(matches!(next_step(&no_verdict(), busy, &stuck(0), NOW), Next::Wait(reason) if reason.contains("DISM")));
+        assert_eq!(next_step(&no_verdict(), Facts::default(), &stuck(0), NOW), Next::RepairAppraiser);
+    }
+
+    #[test]
+    fn the_report_says_when_the_iso_rung_was_skipped_for_falcon() {
+        let state = State { class: Some("verdictFine".into()), iso_skipped: Some(ISO_SKIPPED_FALCON.into()), ..State::default() };
+        let json = serde_json::to_string(&report_from(&state, None, NOW).unwrap()).unwrap();
+        assert!(json.contains(r#""isoSkipped":"crowdstrikeFalcon""#), "{json}");
+        let none = State { class: Some("verdictFine".into()), ..State::default() };
+        assert!(!serde_json::to_string(&report_from(&none, None, NOW).unwrap()).unwrap().contains("isoSkipped"));
     }
 
     #[test]

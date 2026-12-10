@@ -44,6 +44,25 @@ public class FeatureUpgradeStatusTests
             FeatureUpgradeStatus.Describe(State("""{"target":"26H2","class":"verdictFine"}"""), Pro24H2));
     }
 
+    [Fact]
+    public void AFalconPcSaysWhyTheIsoUpgradeWasNotTried()
+    {
+        Assert.Equal(
+            "Kintsugi is repairing Windows' upgrade check. Kintsugi's ISO upgrade was not tried: CrowdStrike Falcon is present and the one ISO run so far rolled back on it",
+            FeatureUpgradeStatus.Describe(State("""{"class":"noVerdict","isoSkipped":"crowdstrikeFalcon"}"""), Pro24H2));
+        Assert.EndsWith("rolled back on it",
+            FeatureUpgradeStatus.Describe(State("""{"target":"26H2","class":"verdictFine","isoSkipped":"crowdstrikeFalcon"}"""), Pro24H2));
+        Assert.Equal("Kintsugi is repairing Windows' upgrade check",
+            FeatureUpgradeStatus.Describe(State("""{"class":"noVerdict","isoSkipped":"somethingElse"}"""), Pro24H2));
+        Assert.Null(FeatureUpgradeStatus.Describe(State("""{"isoSkipped":"crowdstrikeFalcon"}"""), Pro24H2));
+
+        var row = OperatingSystemUpdateFailure.Explain("Windows",
+            "Windows' upgrade check (its compatibility appraiser) could not be repaired: the compatibility appraiser exited 0x80092003. Kintsugi tries again in three days. "
+            + FeatureUpgradeStatus.FalconIsoSkip + ", so this PC needs a person");
+        Assert.Equal("Windows' upgrade check could not be repaired", row!.Title);
+        Assert.Contains("CrowdStrike Falcon", row.SuggestedFix);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

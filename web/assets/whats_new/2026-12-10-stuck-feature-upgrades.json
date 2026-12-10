@@ -6,7 +6,7 @@
     },
     {
       "kind": "improved",
-      "text": "The next Windows agent repairs Windows' upgrade check by itself when Windows has never judged the PC ready for a newer release, and upgrades a build that is no longer serviced from Kintsugi's own Windows ISO, never past the target release, when Windows Update still offers nothing a few days later. A repair or ISO upgrade that fails is listed on Failed Updates under Windows Update."
+      "text": "The next Windows agent repairs Windows' upgrade check by itself when Windows has never judged the PC ready for a newer release, and upgrades a build that is no longer serviced from Kintsugi's own Windows ISO, never past the target release, when Windows Update still offers nothing a few days later. It does not try the ISO on a PC with CrowdStrike Falcon, where the one ISO run so far rolled back, and the host page says so. A repair or ISO upgrade that fails is listed on Failed Updates under Windows Update."
     }
   ]
 }

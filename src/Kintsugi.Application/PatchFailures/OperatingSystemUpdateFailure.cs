@@ -137,7 +137,11 @@ public static class OperatingSystemUpdateFailure
                 + "again, and it still failed. A debloat script that removed parts of Windows is a likely cause.",
                 "Nothing yet: Kintsugi tries again every three days, and if this Windows build is no longer serviced it upgrades the "
                 + "PC from its own Windows ISO, which brings its own appraiser. It is listed as outstanding only if that has not "
-                + "worked within a week: then check the PC has a Windows ISO for its language on the Clients screen, or reset it.",
+                + "worked within a week: then check the PC has a Windows ISO for its language on the Clients screen, or reset it. "
+                // feature_repair.rs's FALCON_ISO_SKIP, added to the output on such a PC.
+                + "On a PC with CrowdStrike Falcon the ISO upgrade is not tried, because the one ISO run so far rolled back on "
+                + "Falcon's CSBoot.sys, and the output says so: if the repairs do not work, reset the PC, or ask CrowdStrike how "
+                + "to upgrade Windows in place with Falcon installed.",
                 KintsugiRepairs: true)),
         new(Windows, [IsoUpgradeMarker],
             new Cause("Windows could not be upgraded from Kintsugi's ISO",
