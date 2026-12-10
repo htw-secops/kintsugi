@@ -471,7 +471,8 @@ pub fn operating_system_build() -> Option<String> {
 /// being treated as a PC — which is how every server was treated before this existed, and is logged. The check-in then
 /// sends no `isServer` at all (see [`server_answer`]), so the server keeps the role it has.
 ///
-/// Mirrored by the Linux agent's `system_info::is_server`, which asks `systemctl get-default` instead; macOS has no
+/// Mirrored by the Linux agent's `system_info::is_server`, which instead counts a host as a PC when its default target is
+/// `graphical.target` and `display-manager.service` is loaded, and as a server otherwise; macOS has no
 /// server edition and never asks. Sent to the server through `server_answer` as `RegisterHostRequest.isServer`, kept as `Host.Role`.
 pub fn is_server() -> bool {
     server_answer().unwrap_or(false)

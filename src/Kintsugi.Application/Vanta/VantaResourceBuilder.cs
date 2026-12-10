@@ -21,7 +21,8 @@ public static class VantaResourceBuilder
     /// This was uniformly <c>HOST</c> until IP-1128, because Kintsugi then recorded only an operating
     /// system string, and mapping Linux to SERVER and macOS or Windows to WORKSTATION would have been a
     /// guess (the fleet has Windows servers and Linux desktops in it). The role is now known: each agent
-    /// detects it (Windows from <c>ProductType</c>, Linux from <c>systemctl get-default</c>) and reports it
+    /// detects it (Windows from <c>ProductType</c>, Linux from a <c>graphical.target</c> default target together with a loaded
+    /// <c>display-manager.service</c>) and reports it
     /// at check-in into <see cref="Host.Role"/>. So the type follows that, never the operating system.
     /// A host whose agent has not said (macOS, or an agent too old to report it) is stored as an end-user
     /// device and goes as <see cref="WorkstationTargetType"/>, which is what every such host is.

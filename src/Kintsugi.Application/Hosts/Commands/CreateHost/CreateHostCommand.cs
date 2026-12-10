@@ -53,7 +53,8 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // other agent and from an older Windows one changes nothing - see Host.RecordWindowsUpdate.
 //
 // IsServer: whether the agent detected that it runs on a server (IP-1128) — ProductType on Windows
-// (system_info::is_server), `systemctl get-default` on Linux. Neither agent patches a server by itself, so this is the
+// (system_info::is_server), on Linux `graphical.target` as the default target and display-manager.service loaded (both is
+// an end-user device, anything else a server). Neither agent patches a server by itself, so this is the
 // server's record of a decision the agent has already made, kept as Host.Role. The macOS agent never sends it (a Mac is
 // never a server), and neither does an agent built before it; null keeps the stored role — see Host.RecordRole.
 //
