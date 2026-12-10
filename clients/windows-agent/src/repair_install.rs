@@ -138,18 +138,35 @@ enum UpgradeGo {
     CallOff(&'static str),
 }
 
+/// Where [`upgrade_may_leave_wanted`] is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// [`tick`], before a wanted upgrade leaves Wanted.
+    Wanted,
+    /// `prepare_and_run`, right before setup starts.
+    BeforeSetup,
+}
+
 /// The check before an upgrade leaves Wanted, made by [`tick`] and again right before setup starts (the ISO's download
 /// can take hours). Shane, 10 Dec 2026: no ISO upgrade on a PC with CrowdStrike Falcon, since the one ISO run so far rolled
 /// back on its CSBoot.sys. `feature_repair` calls a wanted one off when it sees Falcon, but it runs after this each hour,
 /// and Kintsugi's own security install can put Falcon on between the two, so this checks the hour's security agent
-/// check itself and calls the upgrade off unless Falcon is Absent. Unknown counts as not Absent: `feature_repair` asks
-/// again once it is.
-fn upgrade_may_leave_wanted(gate: &Gate, falcon: crate::feature_repair::Falcon) -> UpgradeGo {
+/// check itself. Present calls the upgrade off at either check, and only Absent lets it go on.
+///
+/// **Unknown waits in [`tick`] and calls off only right before setup.** After every service start the cache is empty
+/// until the security agent check runs, which is after the install tick each hour (`service.rs`), so Unknown is the normal
+/// answer there for one cycle. Calling the upgrade off then cost a non-Falcon PC `feature_repair`'s three-day backoff
+/// after every reboot or agent self-update (the round-three review, 10 Dec 2026). Waiting keeps it Wanted for the next
+/// hour, when the check has run. Right before setup, Unknown still calls it off, so the ISO never starts without an
+/// Absent result.
+fn upgrade_may_leave_wanted(gate: &Gate, falcon: crate::feature_repair::Falcon, check: Check) -> UpgradeGo {
     use crate::feature_repair::Falcon;
-    match falcon {
-        Falcon::Present => return UpgradeGo::CallOff(crate::feature_repair::FALCON_ISO_SKIP),
-        Falcon::Unknown => return UpgradeGo::CallOff("the security agent check could not say whether CrowdStrike Falcon is present"),
-        Falcon::Absent => {}
+    const UNKNOWN: &str = "the security agent check could not say whether CrowdStrike Falcon is present";
+    match (falcon, check) {
+        (Falcon::Present, _) => return UpgradeGo::CallOff(crate::feature_repair::FALCON_ISO_SKIP),
+        (Falcon::Unknown, Check::Wanted) => return UpgradeGo::Wait(UNKNOWN),
+        (Falcon::Unknown, Check::BeforeSetup) => return UpgradeGo::CallOff(UNKNOWN),
+        (Falcon::Absent, _) => {}
     }
     match gate.holds_upgrade() {
         Some(reason) => UpgradeGo::Wait(reason),
@@ -569,7 +586,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
         }
         Stage::Wanted => {
             if state.purpose == Purpose::Upgrade {
-                match upgrade_may_leave_wanted(&gate, falcon_now()) {
+                match upgrade_may_leave_wanted(&gate, falcon_now(), Check::Wanted) {
                     UpgradeGo::Proceed => {}
                     UpgradeGo::Wait(reason) => {
                         crate::logging::info(&format!("the in-place upgrade from Kintsugi's Windows ISO waits: {reason}"));
@@ -792,7 +809,7 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     }
     // Falcon may have been installed during the download: the last look before setup.
     if purpose == Purpose::Upgrade {
-        if let UpgradeGo::CallOff(reason) = upgrade_may_leave_wanted(gate, falcon_now()) {
+        if let UpgradeGo::CallOff(reason) = upgrade_may_leave_wanted(gate, falcon_now(), Check::BeforeSetup) {
             return Ok(Outcome::CalledOff(reason));
         }
     }
@@ -1168,13 +1185,13 @@ mod tests {
         let mut state = State::default();
         state.stage = Stage::Wanted;
         state.purpose = Purpose::Upgrade;
-        assert_eq!(upgrade_may_leave_wanted(&gate, before), UpgradeGo::Proceed, "it would have started then");
+        assert_eq!(upgrade_may_leave_wanted(&gate, before, Check::Wanted), UpgradeGo::Proceed, "it would have started then");
 
         // Later that hour, Kintsugi's security install puts Falcon on and the check is refreshed.
         let after = falcon_from(Some(&security_check(Status::Ok)));
 
         // Hour 2: the install is moved along first. It is called off, not started.
-        match upgrade_may_leave_wanted(&gate, after) {
+        match upgrade_may_leave_wanted(&gate, after, Check::Wanted) {
             UpgradeGo::CallOff(reason) => {
                 assert_eq!(reason, crate::feature_repair::FALCON_ISO_SKIP);
                 assert!(state.call_off_upgrade(reason));
@@ -1194,15 +1211,42 @@ mod tests {
         assert_eq!(downloading.upgrade_failure, None);
     }
 
+    /// The round-three review: after every service start the security check has not run yet when the install tick does,
+    /// so Falcon reads Unknown. A wanted upgrade waits for the next hour instead of being called off (which cost a
+    /// non-Falcon PC three days after every reboot or self-update).
+    #[test]
+    fn falcon_unknown_keeps_a_wanted_upgrade_waiting_in_the_hourly_tick() {
+        use crate::feature_repair::{falcon_from, Falcon};
+        let gate = Gate { target_release: Some("26H2"), ..Gate::default() };
+        // The first cycle after a service start: no check yet.
+        let falcon = falcon_from(None);
+        assert_eq!(falcon, Falcon::Unknown);
+        assert!(matches!(upgrade_may_leave_wanted(&gate, falcon, Check::Wanted), UpgradeGo::Wait(reason) if reason.contains("CrowdStrike Falcon")));
+        // A check that could not tell waits too.
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Unknown, Check::Wanted), UpgradeGo::Wait(_)));
+        // Present still calls it off there, and Absent goes on.
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Present, Check::Wanted), UpgradeGo::CallOff(_)));
+        assert_eq!(upgrade_may_leave_wanted(&gate, Falcon::Absent, Check::Wanted), UpgradeGo::Proceed);
+    }
+
+    /// Right before setup the ISO still never starts without an Absent result: Unknown calls it off there.
+    #[test]
+    fn falcon_unknown_still_calls_the_upgrade_off_right_before_setup() {
+        use crate::feature_repair::Falcon;
+        let gate = Gate { target_release: Some("26H2"), ..Gate::default() };
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Unknown, Check::BeforeSetup), UpgradeGo::CallOff(reason) if reason.contains("CrowdStrike Falcon")));
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Present, Check::BeforeSetup), UpgradeGo::CallOff(_)));
+        assert_eq!(upgrade_may_leave_wanted(&gate, Falcon::Absent, Check::BeforeSetup), UpgradeGo::Proceed);
+    }
+
     #[test]
     fn only_falcon_absent_lets_an_upgrade_leave_wanted() {
         use crate::feature_repair::Falcon;
         let gate = Gate { target_release: Some("26H2"), ..Gate::default() };
-        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Present), UpgradeGo::CallOff(_)));
-        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Unknown), UpgradeGo::CallOff(_)), "no check yet since the service started");
-        assert_eq!(upgrade_may_leave_wanted(&gate, Falcon::Absent), UpgradeGo::Proceed);
+        assert!(matches!(upgrade_may_leave_wanted(&gate, Falcon::Present, Check::Wanted), UpgradeGo::CallOff(_)));
+        assert_eq!(upgrade_may_leave_wanted(&gate, Falcon::Absent, Check::Wanted), UpgradeGo::Proceed);
         // The existing holds still wait rather than call off.
-        assert!(matches!(upgrade_may_leave_wanted(&Gate { in_maintenance: true, ..gate }, Falcon::Absent), UpgradeGo::Wait(_)));
+        assert!(matches!(upgrade_may_leave_wanted(&Gate { in_maintenance: true, ..gate }, Falcon::Absent, Check::Wanted), UpgradeGo::Wait(_)));
         // Calling off touches only a wanted upgrade: never a repair install, nor one already running.
         let mut repair = State { stage: Stage::Wanted, ..State::default() };
         assert!(!repair.call_off_upgrade("x"));
