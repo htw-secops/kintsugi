@@ -574,6 +574,12 @@ void main() {
       expect(failure.categoryLabel, 'Network / SSL');
     });
 
+    test('names a policy block in plain words', () {
+      final failure = patchFailureFromJson(body({'failureCategory': 'BlockedByPolicy'}));
+
+      expect(failure.categoryLabel, 'Blocked by policy on the PC');
+    });
+
     test('an older server sends no verification fields: never verified, no category', () {
       final failure = patchFailureFromJson(body());
 
