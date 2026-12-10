@@ -45,6 +45,9 @@ class _Hosts implements HostRepository {
         'status': 1,
         'role': 'Server',
         'operatingSystem': 'Windows Server 2022',
+        'operatingSystemUpdateAvailable': true,
+        'operatingSystemLatestVersion': '20348.4405',
+        'restartRequiredSinceUtc': '2026-12-09T02:00:00Z',
       }),
     ];
   }
@@ -145,6 +148,7 @@ void main() {
     expect(find.text('bravo'), findsOneWidget);
     expect(find.text('server-one'), findsNothing);
     expectEndUserColumns(true);
+    expect(find.text('OS UPDATE'), findsNothing, reason: 'on end-user devices it stays in the details panel');
     expect(find.byKey(const Key('import-open')), findsOneWidget);
     expect(find.text('2 host(s) registered'), findsOneWidget);
 
@@ -167,6 +171,48 @@ void main() {
     // No grouping by department or location on this side.
     expect(find.byKey(const Key('group-by-department')), findsNothing);
     expect(find.byKey(const Key('group-by-system')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the Servers view shows each server\'s OS update and a restart it is waiting for', (tester) async {
+    await pumpApp(tester, Routes.hostsFor(HostRole.server));
+
+    expect(find.text('OS UPDATE'), findsOneWidget);
+    final cell = find.byKey(const Key('os-update-s'));
+    expect(cell, findsOneWidget);
+    expect(find.descendant(of: cell, matching: find.text('UPDATE AVAILABLE')), findsOneWidget);
+    expect(find.descendant(of: cell, matching: find.text('20348.4405')), findsOneWidget);
+    expect(find.descendant(of: cell, matching: find.text('RESTART NEEDED')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a flip from a link keeps its search and filters, in the address and on screen', (tester) async {
+    // The asset register's link to a server's serial lands on End-user devices, where it matches nothing.
+    final router = await pumpApp(tester, '/hosts?search=SRV1&health=Healthy');
+    expect(find.text('server-one'), findsNothing);
+    expect(find.text('alpha'), findsNothing);
+    final readsBefore = hosts.reads;
+
+    await tester.tap(find.byKey(const Key('role-server')));
+    await tester.pump();
+    await tester.pump();
+
+    expect(router.state.uri.queryParameters, {'search': 'SRV1', 'health': 'Healthy', 'role': 'servers'});
+    expect(hosts.reads, readsBefore, reason: 'the same screen and bloc: only role changed in the address');
+    expect(find.text('server-one'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'SRV1'), findsOneWidget);
+    expect(find.text('1 of 1 server(s) match the filters'), findsOneWidget, reason: 'the health filter is still applied');
+
+    await tester.tap(find.byKey(const Key('role-endUserDevice')));
+    await tester.pump();
+    await tester.pump();
+
+    expect(router.state.uri.queryParameters, {'search': 'SRV1', 'health': 'Healthy'});
+    expect(hosts.reads, readsBefore);
+    expect(find.widgetWithText(TextField, 'SRV1'), findsOneWidget);
+    expect(find.text('server-one'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
   });

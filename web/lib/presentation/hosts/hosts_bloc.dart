@@ -60,9 +60,11 @@ final class HostsAgentFilterChanged extends HostsEvent {
 
 /// The "End-user devices | Servers" switch at the top of the page (IP-1129).
 ///
-/// Clears the filters and the ticked hosts, and keeps the search: a filter chosen on one side (a department, say)
-/// may mean nothing on the other and would narrow it invisibly, and a ticked host on the other side would be acted on
-/// from a bar that cannot show it. A hostname typed into the search is still worth looking for on the other side.
+/// Keeps the search and every filter the other side offers (health, system, the asset fields...), and drops the
+/// ones it does not (department, location, organisation: [HostFilters.forRole]) and the ticked hosts. A dropped
+/// filter would narrow the other side with no chip to show it, and a ticked host on the other side would be acted on
+/// from a bar that cannot show it. A search, or a filter that came in a link (`?search=`, `?health=`), is still
+/// worth applying on the other side, and the switch carries those parameters in the address too (`Routes.hostsFor`).
 final class HostsRoleChanged extends HostsEvent {
   const HostsRoleChanged(this.role);
 
@@ -394,7 +396,7 @@ class HostsBloc extends Bloc<HostsEvent, HostsState> with Polling<HostsEvent, Ho
       if (event.role == state.role) return;
       emit(state.copyWith(
         role: event.role,
-        filters: const HostFilters(),
+        filters: state.filters.forRole(event.role),
         selectedIds: const {},
         groupBy: state.groupBy.appliesTo(event.role) ? state.groupBy : HostGroupBy.defaultFor(event.role),
       ));

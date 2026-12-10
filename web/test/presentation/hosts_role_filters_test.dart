@@ -167,17 +167,18 @@ void main() {
       await b.close();
     });
 
-    test('a flip clears the filters and the ticked hosts, and keeps the search', () async {
+    test('a flip keeps the search and the filters the other side offers, and drops the rest and the ticks', () async {
       final b = bloc()
         ..add(const HostsRequested())
         ..add(const HostsSearchChanged('01'))
         ..add(const HostsFilterValuesSet(HostFilterField.department, {'Finance'}))
+        ..add(const HostsFilterValuesSet(HostFilterField.system, {'Windows', 'Linux'}))
         ..add(const HostsSelectionToggled('laptop'))
         ..add(const HostsRoleChanged(HostRole.server));
       await b.stream.firstWhere((s) => s.role == HostRole.server);
 
       expect(b.state.search, '01');
-      expect(b.state.filters.isEmpty, isTrue);
+      expect(b.state.filters.activeFields, [HostFilterField.system], reason: 'no department on a server');
       expect(b.state.selectedIds, isEmpty);
       expect(b.state.groupBy, HostGroupBy.system, reason: 'there is no department to group servers by');
       expect(_names(b.state.visibleHosts), ['linsrv-01', 'winsrv-01']);
