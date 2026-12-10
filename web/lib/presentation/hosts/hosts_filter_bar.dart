@@ -13,8 +13,9 @@ import 'hosts_filters.dart';
 /// There is no fixed set of dropdowns. The person picks the field they need (any of
 /// [HostFilterField.values]), then one or more of its values; the pair becomes a chip they can edit
 /// (press its text) or remove (its ×). Several values of one field are OR, several fields are AND.
-/// The five two-option fields (Connection, Updates, CVEs, Department set, Location set) are ordinary
-/// fields in that menu, with exactly their two values and counts.
+/// Updates, Security agents, Connection and CVEs are not picked one by one: the menu opens on
+/// "Quick filters", a tick box per value, and a tick applies at once. The other fields (Department set,
+/// Location set and the rest) stay under "More filters".
 class HostsFilterBar extends StatefulWidget {
   const HostsFilterBar({
     super.key,
@@ -211,11 +212,14 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 child: Row(
                   children: [
-                    IgnorePointer(
-                      child: Checkbox(
-                        value: chosen.contains(entry.key),
-                        onChanged: (_) {},
-                        visualDensity: VisualDensity.compact,
+                    // Display only: the row is the one control, so it is the one Tab stop and Space works on it.
+                    ExcludeFocus(
+                      child: IgnorePointer(
+                        child: Checkbox(
+                          value: chosen.contains(entry.key),
+                          onChanged: (_) {},
+                          visualDensity: VisualDensity.compact,
+                        ),
                       ),
                     ),
                     Expanded(child: Text(entry.key)),
