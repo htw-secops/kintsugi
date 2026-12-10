@@ -45,6 +45,9 @@ PendingUpdate pendingUpdateFromJson(Map<String, dynamic> json) => PendingUpdate(
       currentVersion: json['currentVersion'] as String?,
       availableVersion: json['availableVersion'] as String?,
       failed: json['failed'] as bool? ?? false,
+      isFeatureUpgrade: json['kind'] == 'FeatureUpgrade',
+      note: json['note'] as String?,
+      installing: json['installing'] as bool? ?? false,
     );
 
 HostStatus _statusFromJson(Object? raw) => enumFromJson(
