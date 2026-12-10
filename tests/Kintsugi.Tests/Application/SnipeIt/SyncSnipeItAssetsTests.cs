@@ -3,6 +3,7 @@ using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.SnipeIt;
 using Kintsugi.Application.SnipeIt.Commands.SyncSnipeItAssets;
 using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
 using Kintsugi.Infrastructure.Persistence;
 using Kintsugi.Infrastructure.Persistence.Repositories;
 using static Kintsugi.Tests.Application.Baselines.BaselineTestData;
@@ -46,8 +47,8 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
 
     public Task DisposeAsync() => _context.DisposeAsync().AsTask();
 
-    private static SnipeItSettingsValues Values(bool dryRun, bool autoTags = false) => new(
-        "https://snipe.example.com", "snipe-token", true, dryRun, autoTags, 2, 12, 13, 17, 3,
+    private static SnipeItSettingsValues Values(bool dryRun) => new(
+        "https://snipe.example.com", "snipe-token", true, dryRun, 12, 13, 17, 3,
         new Dictionary<string, string>
         {
             [SnipeItFacts.Ram] = RamColumn,
@@ -82,15 +83,15 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
             [DisksColumn] = "DISK-0001",
         }));
 
-    private async Task SetDryRun(bool dryRun, bool autoTags = false)
+    private async Task SetDryRun(bool dryRun)
     {
         var settings = (await _settings.GetAsync(CancellationToken.None))!;
-        settings.Update(Values(dryRun, autoTags), SnipeItFacts.Keys);
+        settings.Update(Values(dryRun), SnipeItFacts.Keys);
         await _context.SaveChangesAsync();
     }
 
-    /// <summary>"Allow this run once": a run that only creates trips the breaker, so a test of what a create writes
-    /// arms it first.</summary>
+    /// <summary>"Allow this run once": a run that changes most of what it matched, or creates a monitor while matching
+    /// nothing, trips the breaker, so a test of what such a run writes arms it first.</summary>
     private async Task AllowOnce()
     {
         (await _settings.GetAsync(CancellationToken.None))!.AllowNextRunOnce();
@@ -227,14 +228,13 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
         Assert.Empty(_snipe.CreatedModels);
         Assert.Empty(_snipe.CreatedManufacturers);
         Assert.True(report.DryRun);
-        Assert.Equal((1, 1), (report.Created, report.Updated));
+        Assert.Equal((1, 1), (report.NotInSnipe, report.Updated));
 
-        var update = report.Plan.Single(p => p.Action == "update");
+        var update = Assert.Single(report.Plan);
+        Assert.Equal("update", update.Action);
         Assert.Contains(update.Changes, c => c is { Field: "RAM", Old: "8 GB", New: "16 GB" });
         Assert.DoesNotContain(update.Changes, c => c.Field == "Model");
-        var create = report.Plan.Single(p => p.Action == "create");
-        Assert.Contains(create.Changes, c => c is { Field: "Asset tag", New: "PC-NEW" });
-        Assert.Contains(create.Changes, c => c.Field == "Model" && c.New == ModelName + " (new model)");
+        Assert.Equal("PC-NEW", Assert.Single(report.NotInSnipeHosts!).Hostname);
 
         var stored = SnipeItRunReport.FromJson((await _settings.GetAsync(CancellationToken.None))!.LastRunJson);
         Assert.Equal(report.Plan.Count, stored!.Plan.Count);
@@ -265,52 +265,74 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AnUnmatchedHost_IsCreated_WithTheNewAssetStatus_AndTheHostnameAsTag_OrNoTagWhenSnipeNumbersThem()
+    public async Task AnUnmatchedPc_IsListedNotInSnipe_InARealRunAndADryRun_AndNothingIsCreated()
     {
-        await AddHost("PC-NEW", "SERIAL0099");
+        // IP-1138: Snipe owns the tag (a sticker recorded at provisioning), so a PC Snipe lacks is listed for a technician,
+        // never created with a placeholder tag. No create, no model, no manufacturer, whatever the run.
+        _snipe.Models.Clear();
+        _snipe.Manufacturers.Clear();
+        var host = await AddHost("PC-NEW", " SERIAL0099 ");
+        host.RecordHeartbeat(HostStatus.Online);
+        await _context.SaveChangesAsync();
         await AllowOnce();
 
-        var report = await Run();
+        foreach (var dryRun in new[] { false, true })
+        {
+            await SetDryRun(dryRun);
+            var report = await Run();
 
-        var values = Assert.Single(_snipe.Created);
-        Assert.Equal("PC-NEW", values["name"]);
-        Assert.Equal("PC-NEW", values["asset_tag"]);
-        Assert.Equal("SERIAL0099", values["serial"]);
-        Assert.Equal(2, values["status_id"]);
-        Assert.Equal(50, values["model_id"]);
-        Assert.Equal("16 GB", values[RamColumn]);
-        Assert.Equal(1, report.Created);
+            Assert.Empty(_snipe.Created);
+            Assert.Empty(_snipe.CreatedModels);
+            Assert.Empty(_snipe.CreatedManufacturers);
+            Assert.Empty(_snipe.Updates);
+            Assert.True(report.Succeeded, report.Error);
+            Assert.Equal(dryRun, report.DryRun);
+            Assert.Equal((1, 0, 0, 0), (report.NotInSnipe, report.Matched, report.Failed, report.Breaker!.Creating));
+            Assert.Empty(report.Plan);
+            Assert.Empty(report.Skipped);
+            Assert.Empty(report.Failures);
+            var missing = Assert.Single(report.NotInSnipeHosts!);
+            Assert.Equal(("PC-NEW", "SERIAL0099", host.LastSeenUtc), (missing.Hostname, missing.Serial, missing.LastSeenUtc));
+            Assert.NotNull(missing.LastSeenUtc);
 
-        _snipe.Created.Clear();
-        _snipe.Assets.Clear();
-        await SetDryRun(false, autoTags: true);
-        await AllowOnce();
-        await Run();
-        Assert.DoesNotContain("asset_tag", Assert.Single(_snipe.Created).Keys);
+            var stored = SnipeItRunReport.FromJson((await _settings.GetAsync(CancellationToken.None))!.LastRunJson);
+            Assert.Equal("PC-NEW", Assert.Single(stored!.NotInSnipeHosts!).Hostname);
+        }
     }
 
     [Fact]
-    public async Task AMissingModel_IsCreatedOnce_WithTheChassisCategory_AndTheManufacturerCreatedWhenMissing()
+    public async Task AMatchedPcsNewModel_IsCreatedOnce_WithTheChassisCategory_AndTheManufacturerCreatedWhenMissing()
     {
+        // A model change on an existing PC (new RAM or disk) still creates its model: this is why the category map, tablet
+        // patterns and fieldset survive the end of PC creates.
         _snipe.Models.Clear();
         _snipe.Manufacturers.Clear();
         await AddHost("PC-A", "SERIAL0098");
         await AddHost("PC-B", "SERIAL0099");
+        foreach (var (id, name, serial) in new[] { (101, "PC-A", "SERIAL0098"), (102, "PC-B", "SERIAL0099") })
+        {
+            UpToDate(id, name, serial);
+            _snipe.Assets[id] = _snipe.Assets[id] with { ModelId = 49, ModelName = "HP ProBook 440 G9 i5/8/512" };
+        }
+
         await AllowOnce();
 
-        await Run();
+        var report = await Run();
 
         var model = Assert.Single(_snipe.CreatedModels);
         Assert.Equal((ModelName, 12, 3), (model.Name, model.CategoryId, model.FieldsetId));
         Assert.Equal(["HP"], _snipe.CreatedManufacturers);
-        Assert.Equal(2, _snipe.Created.Count);
+        Assert.Empty(_snipe.Created);
+        Assert.Equal(2, _snipe.Updates.Count);
+        Assert.All(_snipe.Updates, u => Assert.Equal(9000 + 1, u.Values["model_id"]));
+        Assert.Equal(2, report.Updated);
     }
 
     [Fact]
-    public async Task TheBreaker_CountsCreates_SoARunThatMatchesNothingCreatesNothing_UntilAllowedOnce()
+    public async Task ARunThatMatchesNoPc_CreatesNothing_AndUnmatchedPcsNeverTripTheBreaker()
     {
-        // A wrong address or a token that cannot see the assets looks like this: every PC unmatched. Without the breaker
-        // counting creates, the first real run would create an asset for every PC, and the next hour do it again.
+        // A wrong address or a token that cannot see the assets looks like this: every PC unmatched. With no PC creates
+        // there is nothing to stop; every PC is listed instead.
         for (var i = 1; i <= 3; i++)
         {
             await AddHost($"PC-{i:0000}", $"SERIAL{i:0000}");
@@ -318,42 +340,64 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
 
         var report = await Run();
 
-        Assert.True(report.Breaker!.Tripped);
-        Assert.Equal((0, 3, 3), (report.Breaker.Matched, report.Breaker.Creating, report.Breaker.Hosts));
-        Assert.False(report.Succeeded);
-        Assert.Contains("create 3 of 3", report.Error);
+        Assert.False(report.Breaker!.Tripped);
+        Assert.Equal((0, 0, 3), (report.Breaker.Matched, report.Breaker.Creating, report.Breaker.Hosts));
+        Assert.True(report.Succeeded, report.Error);
+        Assert.Equal(3, report.NotInSnipe);
         Assert.Empty(_snipe.Created);
-        Assert.Equal(3, report.Plan.Count);
+        Assert.Empty(report.Plan);
+
+        // Unmatched PCs beside matched ones are not creates either: three in twelve is past a tenth, and nothing trips.
+        for (var i = 1; i <= 9; i++)
+        {
+            await AddHost($"PC-M{i:000}", $"SERIALM{i:000}");
+            UpToDate(200 + i, $"PC-M{i:000}", $"SERIALM{i:000}");
+        }
+
+        report = await Run();
+        Assert.False(report.Breaker!.Tripped);
+        Assert.Equal((9, 3), (report.Matched, report.NotInSnipe));
+        Assert.Empty(_snipe.Created);
+    }
+
+    [Fact]
+    public async Task AMonitorCreate_StillTripsTheBreaker_WhenNothingMatched_UntilAllowedOnce()
+    {
+        // The IP-1136 rule keeps guarding monitors: the only creates left. A PC not in Snipe, in an office, with a new
+        // monitor: nothing matched, one create, so the run stops; "Allow this run once" lets the monitor through, and the
+        // PC is still only listed.
+        await MonitorsOn();
+        var host = new Host("PC-0001", "SERIAL0001", "Windows 11 Pro", "192.0.2.10");
+        host.RecordHardwareInventory(MonitorInventory, Reported);
+        host.RecordPublicIpAddress(OfficeAddress);
+        _context.Hosts.Add(host);
+        await _context.SaveChangesAsync();
+
+        var report = await Run();
+
+        Assert.True(report.Breaker!.Tripped);
+        Assert.Equal((0, 1), (report.Breaker.Matched, report.Breaker.Creating));
+        Assert.False(report.Succeeded);
+        Assert.Contains("create 1 of", report.Error);
+        Assert.Empty(_snipe.Created);
+        Assert.Equal(1, report.NotInSnipe);
 
         await AllowOnce();
         report = await Run();
         Assert.True(report.Breaker!.Overridden);
-        Assert.Equal(3, _snipe.Created.Count);
+        var created = Assert.Single(_snipe.Created);
+        Assert.Equal(MonitorSerial, created["serial"]);
+        Assert.Equal(1, report.NotInSnipe);
     }
 
-    [Fact]
-    public async Task TheBreaker_TripsWhenCreatesPassATenthOfTheHosts_EvenWithMatches()
-    {
-        for (var i = 1; i <= 9; i++)
-        {
-            await AddHost($"PC-{i:0000}", $"SERIAL{i:0000}");
-            UpToDate(100 + i, $"PC-{i:0000}", $"SERIAL{i:0000}");
-        }
-
-        // One new PC in ten is exactly a tenth: allowed.
-        await AddHost("PC-NEW1", "SERIAL0091");
-        var report = await Run();
-        Assert.False(report.Breaker!.Tripped);
-        Assert.Single(_snipe.Created);
-
-        // Two more in twelve is past it.
-        _snipe.Created.Clear();
-        await AddHost("PC-NEW2", "SERIAL0092");
-        await AddHost("PC-NEW3", "SERIAL0093");
-        report = await Run();
-        Assert.True(report.Breaker!.Tripped);
-        Assert.Empty(_snipe.Created);
-    }
+    [Theory]
+    [InlineData(0, 9, 1, 10, false)] // one create in ten in scope: exactly a tenth
+    [InlineData(0, 9, 2, 12, true)] // two in twelve: past it
+    [InlineData(0, 0, 1, 50, true)] // any create while matching nothing
+    [InlineData(0, 0, 0, 50, false)] // nothing matched and nothing created: PCs not in Snipe are not creates
+    [InlineData(2, 10, 0, 10, true)] // changes past a tenth of the matched
+    public void TheBreakerRule(int changed, int matched, int creating, int inScope, bool trips) =>
+        Assert.Equal(trips, SnipeItSync.Trips(changed, matched, creating, inScope));
 
     [Fact]
     public async Task AFailedRead_DoesNotSpendAllowThisRunOnce()
@@ -397,13 +441,14 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task APlaceholderSerial_IsSkipped_RatherThanMatchedOrCreated()
+    public async Task APlaceholderSerial_IsSkipped_RatherThanMatchedOrListed()
     {
         await AddHost("PC-ODD", "To Be Filled By O.E.M.");
 
         var report = await Run();
 
         Assert.Empty(_snipe.Created);
+        Assert.Equal(0, report.NotInSnipe);
         Assert.Contains("placeholder", Assert.Single(report.Skipped).Reason);
     }
 

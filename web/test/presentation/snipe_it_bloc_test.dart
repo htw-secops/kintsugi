@@ -17,8 +17,6 @@ SnipeItSettings _settings({bool allowNextRun = false, SnipeItRunReport? lastRun}
       enabled: true,
       dryRun: true,
       allowNextRun: allowNextRun,
-      autoIncrementTags: false,
-      newAssetStatusId: 2,
       laptopCategoryId: null,
       desktopCategoryId: null,
       tabletCategoryId: null,
@@ -37,7 +35,7 @@ const _report = SnipeItRunReport(
   error: null,
   hosts: 1,
   matched: 1,
-  created: 0,
+  notInSnipe: 0,
   updated: 1,
   unchanged: 0,
   failed: 0,
@@ -193,8 +191,6 @@ void main() {
       token: 'made-up-token',
       enabled: true,
       dryRun: true,
-      autoIncrementTags: false,
-      newAssetStatusId: 2,
       laptopCategoryId: null,
       desktopCategoryId: null,
       tabletCategoryId: null,
@@ -219,7 +215,7 @@ void main() {
         error: null,
         hosts: 2,
         matched: 1,
-        created: 1,
+        notInSnipe: 1,
         updated: 1,
         unchanged: 0,
         failed: 0,
@@ -237,6 +233,7 @@ void main() {
           ),
         ],
         planTruncated: false,
+        notInSnipeHosts: [SnipeItNotInSnipe('PC-NEW', 'SERIAL0099', null)],
       ),
     );
     tester.view.physicalSize = const Size(1600, 3000);
@@ -258,12 +255,15 @@ void main() {
     expect(find.text('16 GB'), findsOneWidget);
     expect(find.textContaining('Ambiguous'), findsOneWidget);
     expect(find.textContaining('tripped'), findsOneWidget);
+    expect(find.text('NOT IN SNIPE-IT (1)'), findsOneWidget);
+    expect(find.text('PC-NEW'), findsOneWidget);
+    expect(find.text('SERIAL0099'), findsOneWidget);
+    expect(find.text('Snipe-IT numbers new asset tags itself'), findsNothing);
 
     await tester.ensureVisible(find.text('Save Settings'));
     await tester.tap(find.text('Save Settings'));
     await tester.pumpAndSettle();
     expect(repository.saved!.token, isNull);
-    expect(repository.saved!.newAssetStatusId, 2);
     expect(repository.saved!.tabletPatterns, ['Surface Pro']);
   });
 

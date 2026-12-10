@@ -382,8 +382,8 @@ middleware used to be. The OIDC provider is still configured at runtime from the
 
 **Settings > Snipe-IT (`snipe_it_screen.dart`, `/api/admin/snipe-it-settings`, IP-1136) is Vanta's shape with a report
 under it.** The server's half is "Snipe-IT: the asset sync" in `src/CLAUDE.md`; the shapes are in `snipe_it_mapper.dart`,
-pinned by `test/data/snipe_it_mapper_test.dart`. The token is write-only, as on Vanta, and blank keeps it, unless the address now names another server: then the server drops it and the hint beside the box says so. Its pickers (status,
-categories, fieldset and each fact's custom field) are filled by "Load from Snipe-IT", which spends the token through the server,
+pinned by `test/data/snipe_it_mapper_test.dart`. The token is write-only, as on Vanta, and blank keeps it, unless the address now names another server: then the server drops it and the hint beside the box says so. Its pickers (the
+categories and fieldset for a new PC model, the monitor status, and each fact's custom field) are filled by "Load from Snipe-IT", which spends the token through the server,
 so it is pressed, never run on load; before that each picker offers only the stored id, so saving without loading loses nothing.
 The fact list is the server's (`facts` on the DTO), not a copy here. The field map stores Snipe's `db_column_name`. Sync Now polls
 every 5 seconds (a run is paced to about 85 Snipe requests a minute, so it takes minutes) and re-reads the settings when the run
@@ -393,6 +393,11 @@ is set and links here. The monitor half (IP-1137) adds the monitor pickers, the 
 networks table; a bulk paste is sent to the server to be read (`…/office-networks/parse`), and what it took is added to the
 table, which is saved with the rest. Nothing is saved by a paste, and every refused line is listed with its reason. The
 table's location is a dropdown once "Load from Snipe-IT" has read `/locations`, and shows the stored label or id before.
+**There is no "Snipe-IT numbers new asset tags itself" box and no "Status for new assets" picker any more (IP-1138)**: the
+sync never creates a PC, so the report's "Not in Snipe-IT" table (`notInSnipeHosts`, with `notInSnipe` as the count, which can
+exceed the 500 listed) names each PC for a technician to record with its sticker tag. It is shown after every run, with a count
+of 0 too, so an empty list reads as "all matched" rather than as missing. The PC section's heading says "New PC models": those
+pickers serve only a matched PC whose model changed.
 The host page's Hardware panel shows `HostDto.office` (`HostOffice`), the placement the server made, read by
 `hostHardwareFromJson`.
 

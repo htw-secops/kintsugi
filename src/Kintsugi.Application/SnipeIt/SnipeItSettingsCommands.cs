@@ -23,8 +23,6 @@ public record SnipeItSettingsDto(
     bool Enabled,
     bool DryRun,
     bool AllowNextRun,
-    bool AutoIncrementTags,
-    int? NewAssetStatusId,
     int? LaptopCategoryId,
     int? DesktopCategoryId,
     int? TabletCategoryId,
@@ -78,7 +76,7 @@ public class GetSnipeItSettingsQueryHandler : IRequestHandler<GetSnipeItSettings
     {
         var facts = SnipeItFacts.All.Select(f => new SnipeItFactDto(f.Key, f.Label)).ToList();
         return s is null
-            ? new SnipeItSettingsDto(null, false, false, false, true, false, false, null, null, null, null, null,
+            ? new SnipeItSettingsDto(null, false, false, false, true, false, null, null, null, null,
                 new Dictionary<string, string>(), SnipeItSettings.DefaultTabletPatterns, facts, null, null,
                 OfficeNetworks: [], OfficeAddressesSaved: officeAddressesSaved)
             : new SnipeItSettingsDto(
@@ -88,8 +86,6 @@ public class GetSnipeItSettingsQueryHandler : IRequestHandler<GetSnipeItSettings
                 s.Enabled,
                 s.DryRun,
                 s.AllowNextRun,
-                s.AutoIncrementTags,
-                s.NewAssetStatusId,
                 s.LaptopCategoryId,
                 s.DesktopCategoryId,
                 s.TabletCategoryId,
@@ -116,8 +112,6 @@ public record UpdateSnipeItSettingsCommand(
     string? Token,
     bool Enabled,
     bool DryRun,
-    bool AutoIncrementTags,
-    int? NewAssetStatusId,
     int? LaptopCategoryId,
     int? DesktopCategoryId,
     int? TabletCategoryId,
@@ -145,7 +139,6 @@ public class UpdateSnipeItSettingsCommandValidator : AbstractValidator<UpdateSni
             .WithMessage("Enter the Snipe-IT address as an absolute https:// URL: the API token is sent to it.")
             .When(c => !string.IsNullOrWhiteSpace(c.Url));
         RuleFor(c => c.Token).MaximumLength(SnipeItSettings.MaxTokenLength);
-        RuleFor(c => c.NewAssetStatusId).GreaterThan(0);
         RuleFor(c => c.LaptopCategoryId).GreaterThan(0);
         RuleFor(c => c.DesktopCategoryId).GreaterThan(0);
         RuleFor(c => c.TabletCategoryId).GreaterThan(0);
@@ -193,8 +186,7 @@ public class UpdateSnipeItSettingsCommandHandler : IRequestHandler<UpdateSnipeIt
 
     public async Task<SnipeItSettingsDto> Handle(UpdateSnipeItSettingsCommand r, CancellationToken cancellationToken)
     {
-        var values = new SnipeItSettingsValues(r.Url, r.Token, r.Enabled, r.DryRun, r.AutoIncrementTags, r.NewAssetStatusId,
-            r.LaptopCategoryId, r.DesktopCategoryId, r.TabletCategoryId, r.FieldsetId, r.FieldMap, r.TabletPatterns,
+        var values = new SnipeItSettingsValues(r.Url, r.Token, r.Enabled, r.DryRun, r.LaptopCategoryId, r.DesktopCategoryId, r.TabletCategoryId, r.FieldsetId, r.FieldMap, r.TabletPatterns,
             r.MonitorCategoryId, r.MonitorFieldsetId, r.MonitorStatusId, r.MonitorTagPrefix, r.MonitorUserColumn, r.OfficeNetworks);
         var settings = await _repository.GetAsync(cancellationToken);
         if (settings is null)

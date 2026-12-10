@@ -13,8 +13,6 @@ void main() {
       'enabled': true,
       'dryRun': true,
       'allowNextRun': false,
-      'autoIncrementTags': false,
-      'newAssetStatusId': 2,
       'laptopCategoryId': 12,
       'desktopCategoryId': 13,
       'tabletCategoryId': 17,
@@ -33,7 +31,7 @@ void main() {
         'error': null,
         'hosts': 3,
         'matched': 2,
-        'created': 1,
+        'notInSnipe': 1,
         'updated': 1,
         'unchanged': 1,
         'failed': 0,
@@ -62,23 +60,27 @@ void main() {
             ],
           },
           {
-            'hostname': 'PC-NEW',
-            'serial': 'SERIAL0099',
+            'hostname': 'PC-0001',
+            'serial': 'MONSER002',
             'assetId': null,
             'action': 'create',
+            'kind': 'monitor',
             'changes': [
-              {'field': 'Name', 'old': null, 'new': 'PC-NEW'},
+              {'field': 'Name', 'old': null, 'new': 'MON-MONSER002'},
             ],
           },
         ],
         'planTruncated': false,
+        'notInSnipeHosts': [
+          {'hostname': 'PC-NEW', 'serial': 'SERIAL0099', 'lastSeenUtc': '2026-12-10T04:30:00+00:00'},
+        ],
       },
     });
 
     expect(settings.hasToken, isTrue);
     expect(settings.fieldMap, {'ram': '_snipeit_memory_901'});
     expect(settings.facts.map((f) => f.key), ['ram', 'lastSynced']);
-    expect(settings.newAssetStatusId, 2);
+    expect(settings.laptopCategoryId, 12);
     final run = settings.lastRun!;
     expect(run.dryRun, isTrue);
     expect(run.breaker!.tripped, isTrue);
@@ -87,6 +89,15 @@ void main() {
     expect(run.plan.first.changes.single, const SnipeItFieldChange('RAM', '8 GB', '16 GB'));
     expect(run.plan.last.assetId, isNull);
     expect(run.plan.last.action, 'create');
+    expect(run.notInSnipe, 1);
+    expect(run.notInSnipeHosts.single,
+        SnipeItNotInSnipe('PC-NEW', 'SERIAL0099', DateTime.utc(2026, 12, 10, 4, 30)));
+  });
+
+  test('a report from before IP-1138 reads as nobody not in Snipe-IT', () {
+    final report = snipeItRunReportFromJson({'created': 3, 'matched': 2});
+    expect(report.notInSnipe, 0);
+    expect(report.notInSnipeHosts, isEmpty);
   });
 
   test('an older server, or nothing saved, reads as off and in dry run', () {
@@ -122,8 +133,6 @@ void main() {
       token: null,
       enabled: true,
       dryRun: true,
-      autoIncrementTags: false,
-      newAssetStatusId: 2,
       laptopCategoryId: 12,
       desktopCategoryId: null,
       tabletCategoryId: null,
@@ -136,8 +145,6 @@ void main() {
       'token': null,
       'enabled': true,
       'dryRun': true,
-      'autoIncrementTags': false,
-      'newAssetStatusId': 2,
       'laptopCategoryId': 12,
       'desktopCategoryId': null,
       'tabletCategoryId': null,
@@ -181,8 +188,6 @@ void main() {
       token: null,
       enabled: false,
       dryRun: true,
-      autoIncrementTags: false,
-      newAssetStatusId: null,
       laptopCategoryId: null,
       desktopCategoryId: null,
       tabletCategoryId: null,
