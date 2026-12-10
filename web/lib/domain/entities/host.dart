@@ -236,11 +236,29 @@ class HostSummary extends Equatable {
     this.warrantyCheckedUtc,
     this.windowsUpgrade,
     this.role = HostRole.endUserDevice,
+    this.patchMode = ServerPatchMode.manual,
+    this.patchWindow,
+    this.patchRunRequestedUtc,
+    this.patchRunPending = false,
+    this.lastServerRunFinishedUtc,
   });
 
   /// Whether the host is an end-user device or a server, as its agent last detected it, mirroring
-  /// `HostDto.Role` (IP-1128). Read only for now: a later change shows servers apart on the Hosts screen.
+  /// `HostDto.Role` (IP-1128). The Hosts page's switch shows each side apart (IP-1129).
   final HostRole role;
+
+  /// When this server may patch itself (IP-1130). Manual on every end-user device, where it means nothing.
+  final ServerPatchMode patchMode;
+
+  /// The saved weekly window, or null when none has been saved. Kept by the server when the mode is not Window.
+  final ServerPatchWindow? patchWindow;
+
+  /// When Do now was last pressed, and whether it still waits for a run that finished after it.
+  final DateTime? patchRunRequestedUtc;
+  final bool patchRunPending;
+
+  /// When the server's agent last reported a server patch run finished: "Last patched".
+  final DateTime? lastServerRunFinishedUtc;
 
   /// What the device's agent last found for each security tool (CrowdStrike today, any brand tomorrow).
   final List<SecurityTool> securityTools;
@@ -424,7 +442,43 @@ class HostSummary extends Equatable {
         warrantyCheckedUtc,
         windowsUpgrade,
         role,
+        patchMode,
+        patchWindow,
+        patchRunRequestedUtc,
+        patchRunPending,
+        lastServerRunFinishedUtc,
       ];
+}
+
+/// A server's weekly maintenance window, mirroring `ServerPatchWindowDto` (IP-1130): it opens on [day] at [start] (wall-clock
+/// time in [timeZone], an IANA name) and stays open [hours] hours. The zone is the admin's browser's when it was saved, and
+/// the Kintsugi server judges the window in it, never in the server machine's own clock.
+class ServerPatchWindow extends Equatable {
+  const ServerPatchWindow({required this.day, required this.start, required this.hours, required this.timeZone});
+
+  /// `DateTime.monday` (1) to `DateTime.sunday` (7), as Dart numbers them.
+  final int day;
+
+  /// `HH:mm`.
+  final String start;
+  final int hours;
+  final String timeZone;
+
+  static const minHours = 1;
+
+  /// `ServerPatchWindow.MaxHours` on the server.
+  static const maxHours = 24;
+
+  static const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+  /// The day's name, which is also what the server reads and sends.
+  String get dayName => dayNames[day - 1];
+
+  /// "Sunday 22:00 for 2 hours (Australia/Sydney)".
+  String get label => '$dayName $start for $hours ${hours == 1 ? 'hour' : 'hours'} ($timeZone)';
+
+  @override
+  List<Object?> get props => [day, start, hours, timeZone];
 }
 
 

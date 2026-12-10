@@ -1926,7 +1926,31 @@ column is a record of the agent's decision, and nothing on the server changes wh
 - **By name on the wire too** (`HostRole` carries `JsonStringEnumConverter`, unlike `HostStatus`), read by
   `host_mapper.dart`, where anything unrecognised is an end-user device.
 - **No override**, deliberately (IP-1127): one waits until a real server is detected wrong. How each server is patched
-  (anytime, a weekly window, or only on request) is IP-1127's later cards, decided here and sent in the check-in answer.
+  (anytime, a weekly window, or only on request) is decided here and sent in the check-in answer: see the next section.
+
+## A server's patch mode, its window and Do now (IP-1130)
+
+**The Kintsugi server decides when a server patches; the agent never does.** `Host.PatchMode` is `Manual` (every host
+starts there, and the `AddServerPatchMode` migration fills existing rows with that word, for `AddHostRole`'s reason),
+`Anytime` or `Window`. On every check-in from a server, `CreateHostCommandHandler` sends `serverPatching { mode, patchNow }`
+at the top level of `CreateHostResult`, from one pure function, `ServerPatchDecision.PatchNow`:
+`!inMaintenance && (Anytime || (Window && inside the window) || Do now pending)`. An end-user device gets `null`. The agents
+act on it from IP-1131.
+
+- **The window is wall-clock time in an IANA zone** (`ServerPatchWindow`: day, start, 1 to 24 hours, the admin's browser's
+  zone). Both servers are GCP VMs on UTC, so device local time would put it 10 or 11 hours off, and a fixed UTC time would
+  move an hour at each daylight-saving change. The length is elapsed time. A start in the hour a clock skips opens when the
+  clock would have read it, and one in the hour it repeats opens at its first occurrence. `ServerPatchDecisionTests` pins
+  both of Sydney's changes. A stored zone the server no longer knows reads as no window (never open), not as an exception
+  on the check-in.
+- **Do now** (`POST /api/admin/server-patching/{id}/do-now`) is accepted in Window or Manual mode only, and not in
+  maintenance mode (Patch now's reason). It writes the `ServerPatchRunRequested` timeline event (appended to
+  `HostEventKind`). It is pending until the agent's check-in carries `serverRunFinishedUtc` later than the request
+  (`Host.RecordServerRunFinished`, which ignores a time more than 10 minutes ahead of the server's clock). That rides on the
+  check-in, so there is no new agent route and no nginx regex change. A mode change is a `HostProfileChanged` event, as
+  maintenance mode is.
+- **An end-user device is refused** both routes (`Host.SetPatchMode` and `RequestPatchRun` throw, so the answer is a 400).
+  Both routes live under `/api/admin/` with `[RequireAdminSession]` (`ServerPatchingRouteTests`).
 
 ## Host inventory: department, location, model and the assigned person
 

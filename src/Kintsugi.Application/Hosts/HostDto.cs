@@ -60,6 +60,20 @@ public record HostDto(
     bool WindowsNoLongerServiced = false,
     HostRole Role = HostRole.EndUserDevice)
 {
+    /// <summary>When this server may patch itself (IP-1130), by name. Manual on every end-user device, where it means
+    /// nothing. Read by <c>host_mapper.dart</c>, which reads a name it does not know as Manual.</summary>
+    public ServerPatchMode PatchMode { get; init; } = ServerPatchMode.Manual;
+
+    /// <summary>The saved weekly window, or null when none has been saved. Kept when the mode is not Window.</summary>
+    public ServerPatchWindowDto? PatchWindow { get; init; }
+
+    /// <summary>When Do now was last pressed, and whether it is still waiting for a run to finish after it.</summary>
+    public DateTimeOffset? PatchRunRequestedUtc { get; init; }
+    public bool PatchRunPending { get; init; }
+
+    /// <summary>When the server's agent last reported a server patch run finished: "Last patched".</summary>
+    public DateTimeOffset? LastServerRunFinishedUtc { get; init; }
+
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
     /// only ever records that the host was online at its last check-in, and the Hosts screen
@@ -145,6 +159,35 @@ public record HostDto(
             // Last in the record and set by name, so the positional list above needs no placeholder for the
             // fields between them. On the wire by name (HostRole's converter), read by host_mapper.dart.
             Role = host.Role,
+            PatchMode = host.PatchMode,
+            PatchWindow = ServerPatchWindowDto.From(host.PatchWindow),
+            PatchRunRequestedUtc = host.PatchRunRequestedUtc,
+            PatchRunPending = host.PatchRunPending,
+            LastServerRunFinishedUtc = host.LastServerRunFinishedUtc,
         };
     }
+}
+
+/// <summary>
+/// A server's weekly window on the wire (IP-1130): <c>day</c> by name (<c>Sunday</c>), <c>start</c> as <c>HH:mm</c> wall-clock
+/// time in <c>timeZone</c>, an IANA name. The same shape is read back by <c>SetServerPatchModeCommand</c> and written and
+/// read by the admin UI's <c>host_mapper.dart</c> and <c>HostRepositoryImpl.setPatchMode</c>.
+/// </summary>
+public record ServerPatchWindowDto(string Day, string Start, int Hours, string TimeZone)
+{
+    public static ServerPatchWindowDto? From(ServerPatchWindow? window) => window is null
+        ? null
+        : new(window.Day.ToString(), window.Start.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), window.Hours, window.TimeZone);
+}
+
+/// <summary>
+/// The check-in answer's word to a server (IP-1130), at the top level of <c>CreateHostResult</c> as <c>serverPatching</c>:
+/// its mode by name, and whether it may patch now (<see cref="ServerPatchDecision"/>). Sent only to a server; null for an
+/// end-user device. The agents act on <c>patchNow</c> in IP-1131 and never decide it themselves.
+/// </summary>
+public record ServerPatchingDto(ServerPatchMode Mode, bool PatchNow)
+{
+    public static ServerPatchingDto? For(Host host, DateTimeOffset now) => host.Role == HostRole.Server
+        ? new(host.PatchMode, ServerPatchDecision.PatchNow(host, now))
+        : null;
 }

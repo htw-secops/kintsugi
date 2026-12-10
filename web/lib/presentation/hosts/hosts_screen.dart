@@ -23,6 +23,7 @@ import '../../domain/usecases/host_usecases.dart';
 import 'host_details_panel.dart';
 import 'host_hostname_cell.dart';
 import 'host_os_update.dart';
+import 'host_server_patching.dart';
 import 'host_profile_dialogs.dart';
 import 'hosts_bloc.dart';
 import 'hosts_filter_bar.dart';
@@ -280,6 +281,9 @@ class _HostsViewState extends State<_HostsView> {
       // widget), which on a server is the question, since a server is patched on its own terms. On end-user devices
       // it stays in the details panel: that table has no room for it.
       if (servers) TableColumnSpec(label: 'OS update', width: _ColumnWidth(150, 1.2)),
+      // Servers only (IP-1130): the patch mode, with Last patched and a waiting Do now beneath it, in one column so the
+      // Servers table stays inside the End-user devices table's width. Set in the details panel.
+      if (servers) TableColumnSpec(label: 'Mode', width: _ColumnWidth(150, 1.0)),
       // Whether the security agents the server expects (CrowdStrike Falcon today) are running, as the host's own
       // agent last found them. Filter it from the bar above the table: Missing, Stopped, Degraded, Unknown and
       // "Device ID changed".
@@ -398,7 +402,7 @@ class _HostsViewState extends State<_HostsView> {
                 // away with the text still in it.
                 child: KintsugiTable(
                   columns: columns,
-                  minWidth: servers ? 1440 : 1610,
+                  minWidth: servers ? 1590 : 1610,
                   gutter: _tableGutter,
                   sort: state.sort,
                   onSort: (key) => bloc.add(HostsSortChanged(key)),
@@ -480,6 +484,7 @@ class _HostsViewState extends State<_HostsView> {
         ],
         _HealthCell(host: host),
         if (state.role == HostRole.server) HostOsUpdate(key: Key('os-update-${host.id}'), host: host),
+        if (state.role == HostRole.server) ServerPatchModeCell(key: Key('patch-mode-${host.id}'), host: host),
         _SecurityAgentsCell(host: host),
         host.appUpdatesAvailableCount > 0
             ? CountBadge(
