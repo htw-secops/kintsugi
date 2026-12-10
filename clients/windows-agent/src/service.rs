@@ -280,6 +280,12 @@ struct RegisterHostRequest {
     /// `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
+    /// What this PC is made of (machine, cellular, external monitors), for the server's asset sync — mirrors
+    /// `CreateHostCommand.HardwareInventory` (IP-1135). Sent only when it changed since the last one the server accepted,
+    /// or that one is a day old; omitted otherwise and when the read failed, which the server reads as "keep what is
+    /// held". See `hardware_inventory`.
+    #[serde(rename = "hardwareInventory", skip_serializing_if = "Option::is_none")]
+    hardware_inventory: Option<crate::hardware_inventory::HardwareInventory>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -485,6 +491,8 @@ impl Agent {
         ));
 
         let restart = os_update::restart_state(false);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let hardware_inventory = crate::hardware_inventory::to_send(crate::hardware_inventory::collect(), now);
         let host_request = RegisterHostRequest {
             hostname,
             serial_number: self.serial_number.clone(),
@@ -502,6 +510,7 @@ impl Agent {
             restart_required: restart.required,
             restart_because: restart.because,
             disk_encryption: Some(disk_encryption.to_string()),
+            hardware_inventory,
         };
         // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
         // if it names another. See `api_address`.
@@ -512,6 +521,10 @@ impl Agent {
         };
         let (host_response, failed_over) =
             crate::api_address::register(&self.config, &config_path, send).context("failed to register host")?;
+        // Accepted: not sent again until it changes or a day has passed.
+        if let Some(inventory) = &host_request.hardware_inventory {
+            crate::hardware_inventory::accepted(inventory, now);
+        }
         let current = failed_over.clone().unwrap_or_else(|| self.config.clone());
         let followed = crate::api_address::follow(&current, &config_path, host_response.agent_api_base_url.as_deref(), |base| {
             send(base, false).map(|_| ())
@@ -1495,6 +1508,7 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: None,
+            hardware_inventory: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1525,6 +1539,7 @@ mod tests {
             restart_required,
             restart_because: restart_because.map(str::to_string),
             disk_encryption: None,
+            hardware_inventory: None,
         };
 
         let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
@@ -1560,12 +1575,42 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: disk_encryption.map(str::to_string),
+            hardware_inventory: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
         assert_eq!(json(Some("suspended"))["diskEncryption"], serde_json::json!("suspended"));
         assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
         assert!(json(None).get("diskEncryption").is_none());
+    }
+
+    /// `hardwareInventory` goes out under the server's name (`CreateHostCommand.HardwareInventory`), and a check-in that is
+    /// not sending one leaves the key off, which the server reads as "keep what is held".
+    #[test]
+    fn the_hardware_inventory_is_sent_under_the_servers_field_name() {
+        let request = |inventory: Option<crate::hardware_inventory::HardwareInventory>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            windows_update: Default::default(),
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: None,
+            hardware_inventory: inventory,
+        };
+        let inventory = crate::hardware_inventory::HardwareInventory { monitors: Some(Vec::new()), ..Default::default() };
+        let json = serde_json::to_value(request(Some(inventory))).unwrap();
+        assert_eq!(json["hardwareInventory"], serde_json::json!({ "monitors": [] }));
+        assert!(serde_json::to_value(request(None)).unwrap().get("hardwareInventory").is_none());
     }
 
     fn empty_pc_with_an_update() -> UnattendedOsInputs {

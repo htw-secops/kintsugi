@@ -1246,6 +1246,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("HardwareInventoryJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("HardwareInventoryReportedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Hostname")
                         .IsRequired()
                         .HasMaxLength(255)

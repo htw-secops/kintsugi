@@ -48,6 +48,11 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // answer, and any other word is ignored — see Host.RecordDiskEncryption. A string, not an enum, so a word a newer
 // agent adds cannot fail an older server's check-in.
 //
+// HardwareInventory: what a Windows PC is made of (machine, cellular, external monitors), from the Windows agent only
+// (clients/windows-agent/src/hardware_inventory.rs, IP-1135), for the Snipe-IT sync and the host page. Typed, and read
+// through HardwareInventoryJsonConverter, which drops a malformed value inside it rather than failing the check-in. Sent
+// only when it changed or once a day, so null is the common case and keeps what the server holds.
+//
 // WindowsUpdate: why a Windows host is or is not getting updates (the Windows Update policy and the last update
 // scan), read-only, from the Windows agent only (clients/windows-agent/src/update_diagnostics.rs). Null from every
 // other agent and from an older Windows one changes nothing - see Host.RecordWindowsUpdate.
@@ -68,7 +73,8 @@ public record CreateHostCommand(
     JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null,
     string? DiskEncryption = null,
-    WindowsUpdateReport? WindowsUpdate = null) : IRequest<CreateHostResult>, IAgentScopedRequest
+    WindowsUpdateReport? WindowsUpdate = null,
+    [property: JsonConverter(typeof(HardwareInventoryJsonConverter))] HardwareInventory? HardwareInventory = null) : IRequest<CreateHostResult>, IAgentScopedRequest
 {
     /// <summary>The address the check-in reached the server from, set by HostsController from the connection and never
     /// read from the body: an agent cannot vouch for where it is, which is the point of PrinterSettings.Admits.</summary>

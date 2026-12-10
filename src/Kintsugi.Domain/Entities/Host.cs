@@ -137,6 +137,19 @@ public class Host : BaseEntity
     /// <summary>Longest <see cref="WindowsUpdateStateJson"/> kept, matching its column.</summary>
     public const int MaxWindowsUpdateStateLength = 4000;
 
+    /// <summary>What the PC is made of (machine, cellular, external monitors), as the Windows agent last reported it,
+    /// already checked by <c>HardwareInventory.Read</c> in the Application layer (IP-1135). Kept whole and replaced
+    /// whole, like <see cref="WindowsUpdateStateJson"/>: see <see cref="RecordHardwareInventory"/>.</summary>
+    public string? HardwareInventoryJson { get; private set; }
+
+    /// <summary>When <see cref="HardwareInventoryJson"/> arrived. The agent resends an unchanged inventory once a day, so
+    /// this is at most a day older than the facts while the PC checks in.</summary>
+    public DateTimeOffset? HardwareInventoryReportedUtc { get; private set; }
+
+    /// <summary>Longest <see cref="HardwareInventoryJson"/> kept. The checked record cannot reach it (every string is cut
+    /// to 255 and every list capped); this is a guard against a bug, like <see cref="MaxWindowsUpdateStateLength"/>.</summary>
+    public const int MaxHardwareInventoryLength = 131072;
+
     /// <summary>Whether the person signed in at the console had a Kintsugi tray app running, at the last
     /// check-in that could tell (IP-994). False is a PC whose user gets no icon and no patch prompts while
     /// its service checks in as usual, which <see cref="Kintsugi.Domain.Enums.HostStatus"/> alone reads as
@@ -550,6 +563,21 @@ public class Host : BaseEntity
         if (!string.IsNullOrWhiteSpace(json) && json.Length <= MaxWindowsUpdateStateLength)
         {
             WindowsUpdateStateJson = json;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the Windows agent's hardware inventory, replacing the one held whole and stamping when it arrived. Null (an
+    /// agent that predates it, any other platform, or a check-in that had nothing new to send) keeps what is held, as
+    /// does one longer than <see cref="MaxHardwareInventoryLength"/>, which is ignored rather than refused for
+    /// <see cref="RecordWindowsUpdateState"/>'s reason.
+    /// </summary>
+    public void RecordHardwareInventory(string? json, DateTimeOffset at)
+    {
+        if (!string.IsNullOrWhiteSpace(json) && json.Length <= MaxHardwareInventoryLength)
+        {
+            HardwareInventoryJson = json;
+            HardwareInventoryReportedUtc = at;
         }
     }
 

@@ -20,6 +20,7 @@ import '../entities/device_report.dart';
 import '../entities/baseline.dart';
 import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
+import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
 import '../entities/security_agent_install.dart';
@@ -94,6 +95,12 @@ abstract interface class HostRepository {
 
   /// Applies imported rows by serial number. Only the fields present in a row are sent and stored.
   Future<HostProfileImportResult> importProfiles(List<HostProfileImportRow> rows);
+}
+
+/// The host page's Hardware panel: what a Windows PC is made of (IP-1135). Its own interface rather than a method on
+/// [HostRepository], which the Hosts screen and its many test fakes implement and which has no use for it.
+abstract interface class HostHardwareRepository {
+  Future<HostHardware> forHost(String hostId);
 }
 
 abstract interface class RemoteControlRepository {

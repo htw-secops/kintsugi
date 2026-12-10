@@ -68,6 +68,14 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   longer one ignored rather than refused). Nothing judges it yet, and the build and revision are deliberately not in
   it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
   struct changes what a later reader of the JSON finds; nothing cross-checks the two.
+- **`CreateHostCommand.HardwareInventory` is Windows-only too, and typed** (IP-1135). The `HardwareInventory` record
+  (`Kintsugi.Application/Hosts/HardwareInventory.cs`: `machine`, `cellular`, `monitors`, camelCase) mirrors
+  `clients/windows-agent/src/hardware_inventory.rs` field for field, and the admin UI reads it back from `HostDto` in
+  `web/lib/data/models/hardware_inventory_mapper.dart`. One JSON vector pins all three (`HostHardwareInventoryTests`,
+  `the_json_is_the_shape_the_server_reads`, `hardware_inventory_mapper_test.dart`). A field renamed on the agent is dropped
+  silently by `HardwareInventory.Read`, which keeps only the names it knows. `simStatus` and `esimProfileState` are closed
+  word lists on both ends (`SIM_STATUSES` / `SimStatuses`), so a new word needs the server first; the caps (255 characters,
+  16 monitors, 16 disk serials) must stay at or above the agent's (200, 16, 16), which `TheWordsAreTheAgents` checks.
 - **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
   every field defaults to 0 or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size

@@ -19,6 +19,6 @@ public class GetHostByIdQueryHandler : IRequestHandler<GetHostByIdQuery, HostDto
         var host = await _hostRepository.GetByIdAsync(request.Id, cancellationToken);
         return host is null
             ? null
-            : HostDto.FromEntity(host, asset: await _assetRecords.GetBySerialNumberAsync(host.SerialNumber, cancellationToken));
+            : HostDto.FromEntity(host, asset: await _assetRecords.GetBySerialNumberAsync(host.SerialNumber, cancellationToken), includeHardware: true);
     }
 }

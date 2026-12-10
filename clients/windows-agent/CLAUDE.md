@@ -1130,6 +1130,41 @@ subkey name and the server researches a `Windows`-bucket script for it like any 
 stay winget rows: an AppX package has no uninstall entry to fall back to. An `ARP\` row that is a per-user MSI keeps
 its id-less winget row, because the registry scan would report it machine-wide and patchable (IP-958).
 
+## The hardware inventory (`hardware_inventory.rs`, IP-1135)
+
+What the PC is made of, sent on the check-in as `hardwareInventory` for the server's Snipe-IT sync, which replaces
+NinjaOne's "Snipe bitbucket" script (`HTW-Infra/ninja-scripts`, `ninja-updated/Snipe bitbucket.ps1`). The behaviour is
+ported, not the code. The server's half is "What the PC is made of" in `src/CLAUDE.md`.
+
+- **Facts, never a decision.** No Snipe token, no model name ("i5/16/512"), no category and no SIM sentence: the agent
+  reports what Windows says, and the server formats and writes. `simStatus` and `esimProfileState` are closed word lists
+  (`SIM_STATUSES`, `ESIM_PROFILE_STATES`) the server checks.
+- **Every fact optional; absent is "could not tell".** `diskSerials` and `monitors` are present, maybe empty, only when
+  their read worked. A PC with no mobile broadband hardware sends no `cellular`; one with hardware but no working modem
+  sends `modemDisabled` and nothing else.
+- **One machine probe, shared.** `hardware_check::MACHINE_PROBE` and `parse_machine` are what both the investigation's pass
+  and this one read the maker and model through, plus `BIOS_DESCRIPTION`, which is the model on a Lenovo (its
+  `Win32_ComputerSystem.Model` is the machine type), as the script did.
+- **Cellular: the MDM bridge as SYSTEM first, netsh second** (memory `project_snipe_cellular_fields`): `MDM_eUICCs_01` for
+  the EID, `MDM_DeviceStatus_CellularIdentities01_01` for IMEI, IMSI, ICCID, phone and carrier, `netsh mbn` for the ready
+  state, the eSIM slot and the fallbacks. netsh's `readyinfo` alone read an active eSIM as no SIM. netsh goes through
+  `cmd /c` (a direct `& netsh mbn` answered "'mbn' is not recognized" as SYSTEM), so the interface name is matched
+  against `^[A-Za-z0-9 _.\-]{1,64}$` before it reaches that command line. Three deliberate differences from the script:
+  `5G` matches only as a word (the script's matched "5GHz" Wi-Fi adapters); the 30-second wait for the eUICC runs only
+  when the LPA had to be started; and the second IMEI is the bridge's second executor, never the script's WinRT slot swap
+  (a minute as the signed-in user, tearing down the cellular registration). Which executor holds the eSIM on a dual-IMEI
+  modem is **not verified on real hardware**.
+- **Monitors: the script's filters, in Rust** (`parse_monitors`, tested): internal panels (`VideoOutputTechnology` 6, 11,
+  0x80000000) out; a nameless panel of 17 inches or less out; a serial of zeros or under three characters out; at most 16.
+  The diagonal comes from the EDID's centimetres; the resolution is the largest listed mode. The script also raised each
+  monitor's resolution to the graphics card's current one, which is a setting, not a fact about the monitor, so that is
+  not ported. WmiMonitorID's texts are printed as their UTF-16 codes and decoded here, so no text can break a line.
+- **Sent when changed or a day old** (`due`): collected every check-in (one PowerShell pass, killed at two minutes),
+  compared with `hardware-inventory.json`, which is written only after the server answered the check-in. An inventory with
+  no fact in it is never sent.
+- **Not verified on a real PC yet**: the whole pass has run only through its parsers' tests; the output formats are the
+  script's and WMI's documented ones.
+
 ## Why a PC is behind: the Windows Update policy and last scan
 
 `update_diagnostics.rs` sends `windowsUpdate` on every check-in (`CreateHostCommand.WindowsUpdate`; the server's half, and

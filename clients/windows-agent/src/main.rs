@@ -24,6 +24,7 @@ mod feature_update;
 mod forced_patch_run;
 mod google_mdm;
 mod hardware_check;
+mod hardware_inventory;
 mod health;
 mod identity;
 mod input_injection;
