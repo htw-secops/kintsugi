@@ -37,7 +37,12 @@ class CveReportingScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => BlocProvider(
-        create: (_) => VulnerabilitiesBloc(getOverview: locator<GetVulnerabilityOverview>(), initialQuery: initialQuery)
+        create: (_) => VulnerabilitiesBloc(
+          getOverview: locator<GetVulnerabilityOverview>(),
+          markNotAffected: locator<MarkCveNotAffected>(),
+          removeNotAffected: locator<RemoveCveNotAffected>(),
+          initialQuery: initialQuery,
+        )
           ..add(const VulnerabilitiesRequested()),
         child: const _VulnerabilitiesView(),
       );
@@ -81,6 +86,7 @@ class _VulnerabilitiesView extends StatelessWidget {
                   _FindingsTable(findings: overview.findings, state: state),
                   _Paginator(overview: overview),
                 ],
+                if (overview.notAffected.isNotEmpty) _NotAffectedList(decisions: overview.notAffected),
               ] else if (state.loading)
                 const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator()),
             ],
@@ -626,7 +632,12 @@ class _FindingDetail extends StatelessWidget {
   final VulnerabilityFinding finding;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) {
+    // One offer per product, not per version: the decision covers every version, and a finding can
+    // list the same product at ten.
+    final offered = <String>{};
+
+    return Padding(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -682,6 +693,16 @@ class _FindingDetail extends StatelessWidget {
                     Text('${subject.displayName} ${subject.version}'),
                     const SizedBox(width: 8),
                     HintText('on ${subject.hostCount} host(s)'),
+                    // A package has no mapping to hang the decision on, and OSV's per-distribution
+                    // answers are not the ones that misfire.
+                    if (subject.cpeMappingId.isNotEmpty && offered.add(subject.cpeMappingId)) ...[
+                      const SizedBox(width: 12),
+                      SecondaryButton(
+                        label: 'Not Affected…',
+                        tooltip: 'NVD matched this CVE, but it does not apply to ${subject.displayName}',
+                        onPressed: () => _markNotAffected(context, subject),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -693,6 +714,134 @@ class _FindingDetail extends StatelessWidget {
               const SizedBox(height: 6),
               HintText('${kind.label}: ${kind.sourceLabel}'),
             ],
+          ],
+        ),
+      );
+  }
+
+  Future<void> _markNotAffected(BuildContext context, AffectedSubject subject) async {
+    final bloc = context.read<VulnerabilitiesBloc>();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (_) => _NotAffectedDialog(cveId: finding.cveId, product: subject.displayName),
+    );
+    if (reason != null) {
+      bloc.add(VulnerabilitiesNotAffectedMarked(cpeMappingId: subject.cpeMappingId, cveId: finding.cveId, reason: reason));
+    }
+  }
+}
+
+/// Asks why, because the decision hides a CVE from every report and the reason is what the next
+/// reader checks it against. Completes with the reason, or null when cancelled.
+class _NotAffectedDialog extends StatefulWidget {
+  const _NotAffectedDialog({required this.cveId, required this.product});
+
+  final String cveId;
+  final String product;
+
+  @override
+  State<_NotAffectedDialog> createState() => _NotAffectedDialogState();
+}
+
+class _NotAffectedDialogState extends State<_NotAffectedDialog> {
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final reason = _reason.text.trim();
+
+    return AlertDialog(
+      backgroundColor: palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(6),
+        side: BorderSide(color: palette.border),
+      ),
+      title: Text('${widget.cveId} does not affect ${widget.product}?', style: Theme.of(context).textTheme.titleLarge),
+      content: SizedBox(
+        width: 480,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            HintText(
+              'For a CVE NVD matches that cannot apply, such as an old Flash Player CVE matched to '
+              'every Acrobat release. It covers every version of ${widget.product}, now and in later '
+              'runs, and removes the finding at once, so a known-exploited match stops forcing patch '
+              'runs. Undo brings it back at the next assessment run.',
+            ),
+            const SizedBox(height: 12),
+            KintsugiTextField(
+              controller: _reason,
+              hintText: 'Why, e.g. NVD limits it to Acrobat 9 and 10',
+              minLines: 2,
+              maxLines: 4,
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        SecondaryButton(label: 'Cancel', onPressed: () => Navigator.of(context).pop()),
+        PrimaryButton(
+          label: 'Mark Not Affected',
+          onPressed: reason.isEmpty || reason.length > 1000 ? null : () => Navigator.of(context).pop(reason),
+        ),
+      ],
+    );
+  }
+}
+
+/// The decisions in force. They remove findings from every count on this page, so they are shown
+/// in full beside it rather than only where they were made.
+class _NotAffectedList extends StatelessWidget {
+  const _NotAffectedList({required this.decisions});
+
+  final List<CveNotAffected> decisions;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SubHeadingTight('Marked not affected'),
+            const HintText('Left out of every finding and count above, whatever NVD answers.'),
+            for (final decision in decisions)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${decision.cveId} · ${decision.displayName}'),
+                          Wrap(
+                            spacing: 6,
+                            children: [
+                              HintText('${decision.reason} (${decision.decidedBy},'),
+                              LocalTimestamp(decision.decidedUtc),
+                              const HintText(')'),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    SecondaryButton(
+                      label: 'Undo',
+                      onPressed: () =>
+                          context.read<VulnerabilitiesBloc>().add(VulnerabilitiesNotAffectedRemoved(decision.id)),
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       );

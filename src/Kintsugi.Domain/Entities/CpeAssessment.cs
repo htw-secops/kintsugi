@@ -83,6 +83,29 @@ public class CpeAssessment : BaseEntity
         MarkUpdated();
     }
 
+    /// <summary>Takes one match out of the counts, when an administrator records that its CVE does not affect this
+    /// product (<see cref="CveNotAffected"/>) and the match row is deleted in the same unit of work. Leaves
+    /// <see cref="LastAssessedUtc"/> alone: NVD was not asked anything.</summary>
+    public void RemoveMatch(bool knownExploited)
+    {
+        MatchCount = Math.Max(0, MatchCount - 1);
+        if (knownExploited)
+        {
+            KnownExploitedCount = Math.Max(0, KnownExploitedCount - 1);
+        }
+
+        MarkUpdated();
+    }
+
+    /// <summary>Puts this pair at the head of the assessment queue (nulls sort first), so NVD is asked again on the next
+    /// run. Used when a <see cref="CveNotAffected"/> decision is withdrawn, since the matches it removed come back only
+    /// from a fresh answer.</summary>
+    public void MarkDue()
+    {
+        LastAssessedUtc = null;
+        MarkUpdated();
+    }
+
     /// <summary>
     /// Records that the attempt failed, leaving any previous counts standing.
     /// </summary>

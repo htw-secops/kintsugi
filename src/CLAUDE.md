@@ -718,6 +718,23 @@ configurations actually cover it — verified against the live API: Firefox answ
 second, divergent opinion about which versions a CVE affects, against a source that already has
 one.
 
+**The one exception is an administrator's "not affected", and it is per product, never per version.**
+NVD's API does not always keep to its own record. CVE-2011-0609 (Flash Player, 2011) lists Acrobat 9.0–9.4.2,
+10.0 and 10.0.1, yet `virtualMatchString` returned it for every Acrobat version asked, 1.0 and 26.003.22210 alike,
+while CVE-2021-28550 answered 0 for the same CPE (checked 10 Dec 2026). It was the fleet's only known-exploited
+finding, so it forced Acrobat patch runs on hundreds of hosts that no update could clear. `CveNotAffected`
+(mapping, CVE, reason, who) is a person saying so from the CVE Reporting detail panel, with a reason required. It
+covers every version because the decision is about the product: a per-version one would have to be made again at
+every release. Two places enforce it, and both are needed. `MarkCveNotAffectedCommandHandler` deletes the existing
+`vulnerability_matches` rows and lowers each assessment's counts in the same save, and the assessment stage drops the
+CVE from NVD's answer before `ReplaceMatchesAsync`, so the next run does not bring it back. It reads the decisions per version, after NVD
+has answered, not once per run, so one made during an hour-long run holds for the versions still to come. Two marks at once both pass the
+"already exists" check; the unique index refuses the second, and the handler answers that with the same 409. Every reader downstream
+(the findings, the KEV backlog, `PatchKnownExploitedCommand`, the repair drafter) reads `vulnerability_matches`, so
+none of them needs to know. Undo deletes the decision and puts every version of the product at the head of the queue
+(`CpeAssessment.MarkDue`), because only NVD can put the matches back. Packages have no such override: OSV answers per
+distribution and has not misfired this way. The name on a decision comes from the session, never the body.
+
 **What is left is name → CPE, and it is a human decision.** NVD's own dictionary keyword-search
 ranks Slackware Linux first for "slack" and ZoomText first for "zoom", and the inventory carries a
 display name, not a vendor. So a `CpeMapping` is proposed by machine and **confirmed by a person**,
@@ -2329,9 +2346,13 @@ and the read are stable. There is deliberately no machine-to-machine token.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a
-**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14; not CISA's own due date, which differs per entry, and
-**not Horizon's rule**: Horizon and the CrowdStrike page count 14 days from the day Falcon first found it on the device, so the numbers can differ). The clock is the CVE's, not the device's: Kintsugi does not record when
-a CVE first became open on a device, so a CVE added long ago is overdue on a device that only just got it. `KevBacklog.Compute` (pure) is the one
+**14-day target counted from the day Falcon found the CVE on that device** (`HostKevFinding.FoundUtc`, or the sync's first sight of it,
+the earliest open row per device and CVE: `KevBacklog.FoundDates`), which is Horizon's and the CrowdStrike page's rule, so the pages
+agree (Shane, 10 Dec 2026; it counted from CISA's date until then). Where Falcon has not reported that CVE on that device, the clock
+falls back to the day CISA added the CVE (`KevDateAddedUtc` + 14; never CISA's own due date, which differs per entry). For those the
+clock is the CVE's, not the device's: Kintsugi does not record when a CVE first became open on a device, so a CVE added long ago is
+overdue on a device that only just got it. The days are whole UTC days, so on the boundary day the backlog can be a day behind the
+CrowdStrike page, which compares exact times. `KevBacklog.Compute` (pure) is the one
 rule; "open" is every live device running an affected version, **patched side included** (`HostCveExposure.LoadOpenExploitedAsync`:
 the Hosts list's per-installation split, with both buckets joined, because a KEV with no vendor fix or a stale `LatestVersion` must not
 vanish; the Vulnerabilities screen counts the same way). The match reads are narrowed to exploited CVEs in SQL so a call is cheap on the
@@ -2340,7 +2361,8 @@ however many CVEs it has; the 14th day itself is still within target. `KpiSnapsh
 `kev_backlog_snapshots` (unique per day), with the within/overdue split **decided that day and stored**, so nothing later
 recolours history. **Never back-filled**: which devices a CVE affects is worked out when asked and the inventory is rebuilt on
 every report, so a past day cannot be reconstructed, and the chart starts the day it is first recorded. The response adds
-today's point worked out live, and drops today's stored row in its favour. A CVE with no added date never makes a device overdue.
+today's point worked out live, and drops today's stored row in its favour. A CVE with neither date never makes a device overdue.
+Days already recorded keep the split they were stored with, so the chart steps on the day the rule changed.
 
 **KPI band history (change it here, every time).** A snapshot stores only the value, so changing a band recolours all
 of history: the trend charts (`autonomy_screen.dart`, `autonomy_report.dart`) draw today's green as the target line across
