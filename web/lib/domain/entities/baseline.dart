@@ -35,6 +35,7 @@ class BaselineSummary extends Equatable {
     required this.settingCount,
     required this.totals,
     this.assignedApplicationName,
+    this.role = HostRole.endUserDevice,
   });
 
   final String id;
@@ -53,6 +54,10 @@ class BaselineSummary extends Equatable {
   /// The "Windows hosts with this application installed" target, or null.
   final String? assignedApplicationName;
 
+  /// The kind of host the baseline acts on (IP-1141): which side of the screen's switch lists it. Its counts are of
+  /// hosts of this role only.
+  final HostRole role;
+
   @override
   List<Object?> get props => [
         id,
@@ -64,6 +69,7 @@ class BaselineSummary extends Equatable {
         settingCount,
         totals,
         assignedApplicationName,
+        role,
       ];
 }
 
@@ -226,6 +232,7 @@ class BaselineDetail extends Equatable {
     required this.hosts,
     this.assignedApplicationName,
     this.assignedApplicationHostCount = 0,
+    this.role = HostRole.endUserDevice,
   });
 
   final String id;
@@ -246,6 +253,12 @@ class BaselineDetail extends Equatable {
   /// How many Windows hosts [assignedApplicationName] reaches on its own; [hosts] is the whole assignment.
   final int assignedApplicationHostCount;
 
+  /// The kind of host the baseline acts on (IP-1141). Fixed once it exists.
+  final HostRole role;
+
+  /// "Windows host" for an end-user baseline, "Windows server" for a servers' one: how the assignment names its hosts.
+  String get windowsHostNoun => role == HostRole.server ? 'Windows server' : 'Windows host';
+
   /// The version agents run: the newest signed one.
   BaselineVersion? get signedVersion => versions.where((v) => v.signed).firstOrNull;
 
@@ -263,6 +276,7 @@ class BaselineDetail extends Equatable {
         hosts,
         assignedApplicationName,
         assignedApplicationHostCount,
+        role,
       ];
 }
 

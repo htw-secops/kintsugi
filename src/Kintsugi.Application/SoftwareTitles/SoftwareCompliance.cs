@@ -7,7 +7,8 @@ namespace Kintsugi.Application.SoftwareTitles;
 /// <summary>Where one host stands against one software title.</summary>
 public enum SoftwareHostState
 {
-    /// <summary>The title is not assigned to the host, or the host runs another OS.</summary>
+    /// <summary>The title is not assigned to the host, the host runs another OS, or the host is of the other role
+    /// (a server against an end-user title, or the reverse). Not counted anywhere.</summary>
     NotAssigned,
 
     /// <summary>Assigned, but the host lacks the title's package manager. Never a failure.</summary>
@@ -32,7 +33,7 @@ public static class SoftwareCompliance
     public static SoftwareHostState StateOf(
         SoftwareTitle title, Host host, IReadOnlyCollection<InstalledApplication> inventory, bool hasOutstandingFailure)
     {
-        if (!title.IsAssignedTo(host.Id, PlatformBucket.From(host.OperatingSystem)))
+        if (!title.IsAssignedTo(host.Id, PlatformBucket.From(host.OperatingSystem), host.Role))
         {
             return SoftwareHostState.NotAssigned;
         }

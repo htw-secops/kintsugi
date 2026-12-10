@@ -80,6 +80,29 @@ final class VulnerabilitiesRowExpansionToggled extends VulnerabilitiesEvent {
   List<Object?> get props => [cveId];
 }
 
+/// A CVE marked as not affecting a product, from the detail panel. The list reloads, because the
+/// decision removes findings and can empty a row.
+final class VulnerabilitiesNotAffectedMarked extends VulnerabilitiesEvent {
+  const VulnerabilitiesNotAffectedMarked({required this.cpeMappingId, required this.cveId, required this.reason});
+
+  final String cpeMappingId;
+  final String cveId;
+  final String reason;
+
+  @override
+  List<Object?> get props => [cpeMappingId, cveId, reason];
+}
+
+/// Undo of that decision.
+final class VulnerabilitiesNotAffectedRemoved extends VulnerabilitiesEvent {
+  const VulnerabilitiesNotAffectedRemoved(this.id);
+
+  final String id;
+
+  @override
+  List<Object?> get props => [id];
+}
+
 final class VulnerabilitiesPageChanged extends VulnerabilitiesEvent {
   const VulnerabilitiesPageChanged(this.page);
 
@@ -143,8 +166,14 @@ class VulnerabilitiesState extends Equatable {
 }
 
 class VulnerabilitiesBloc extends Bloc<VulnerabilitiesEvent, VulnerabilitiesState> {
-  VulnerabilitiesBloc({required GetVulnerabilityOverview getOverview, VulnerabilityQuery initialQuery = const VulnerabilityQuery()})
-      : _getOverview = getOverview,
+  VulnerabilitiesBloc({
+    required GetVulnerabilityOverview getOverview,
+    required MarkCveNotAffected markNotAffected,
+    required RemoveCveNotAffected removeNotAffected,
+    VulnerabilityQuery initialQuery = const VulnerabilityQuery(),
+  })  : _getOverview = getOverview,
+        _markNotAffected = markNotAffected,
+        _removeNotAffected = removeNotAffected,
         super(VulnerabilitiesState(query: initialQuery)) {
     on<VulnerabilitiesRequested>((_, emit) => _load(emit, state.query));
 
@@ -175,6 +204,13 @@ class VulnerabilitiesBloc extends Bloc<VulnerabilitiesEvent, VulnerabilitiesStat
 
     on<VulnerabilitiesPageChanged>((event, emit) => _load(emit, state.query.atPage(event.page)));
 
+    on<VulnerabilitiesNotAffectedMarked>((event, emit) => _changeThenLoad(
+          emit,
+          () => _markNotAffected(cpeMappingId: event.cpeMappingId, cveId: event.cveId, reason: event.reason),
+        ));
+
+    on<VulnerabilitiesNotAffectedRemoved>((event, emit) => _changeThenLoad(emit, () => _removeNotAffected(event.id)));
+
     on<VulnerabilitiesRowExpansionToggled>((event, emit) => emit(
           state.expandedCveId == event.cveId
               ? state.copyWith(clearExpanded: true)
@@ -194,6 +230,19 @@ class VulnerabilitiesBloc extends Bloc<VulnerabilitiesEvent, VulnerabilitiesStat
   }
 
   final GetVulnerabilityOverview _getOverview;
+  final MarkCveNotAffected _markNotAffected;
+  final RemoveCveNotAffected _removeNotAffected;
+
+  Future<void> _changeThenLoad(Emitter<VulnerabilitiesState> emit, Future<void> Function() change) async {
+    try {
+      await change();
+    } on ApiException catch (error) {
+      emit(state.copyWith(error: error.message));
+      return;
+    }
+
+    await _load(emit, state.query);
+  }
 
   /// How long a search box sits still before it becomes a request. The two search filters run on
   /// the server, so an un-debounced field is one round trip per keystroke — and the last one to

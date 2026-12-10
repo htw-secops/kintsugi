@@ -993,3 +993,67 @@ class RestartPolicySettings extends Equatable {
         maxUptimeDays,
       ];
 }
+
+/// Mirrors `FalconSettingsDto`: the CrowdStrike Falcon connection, and how the last known-exploited sync went.
+///
+/// The client secret is never carried, only [hasClientSecret], as on Vanta.
+class FalconSettings extends Equatable {
+  const FalconSettings({
+    required this.enabled,
+    required this.clientId,
+    required this.hasClientSecret,
+    required this.apiBaseUrl,
+    required this.isApiBaseUrlDefault,
+    required this.graceHours,
+    required this.isConfigured,
+    this.lastSyncUtc,
+    this.lastSyncStatus,
+    this.lastSyncFindings,
+    this.lastSyncUnmatched,
+    this.lastSyncStale,
+    this.lastError,
+    this.browserUpdateApps = const [],
+  });
+
+  final bool enabled;
+  final String clientId;
+  final bool hasClientSecret;
+
+  /// The effective value, default included.
+  final String apiBaseUrl;
+  final bool isApiBaseUrlDefault;
+
+  /// How long Falcon may take to close a finding before Kintsugi calls it a mismatch.
+  final int graceHours;
+  final bool isConfigured;
+
+  final DateTime? lastSyncUtc;
+
+  /// `ok`, `error`, or null when no sync has run.
+  final String? lastSyncStatus;
+  final int? lastSyncFindings;
+  final int? lastSyncUnmatched;
+  final int? lastSyncStale;
+  final String? lastError;
+
+  /// The browsers (`chrome`, `edge`) Kintsugi may update when a known-exploited finding names them.
+  final List<String> browserUpdateApps;
+
+  @override
+  List<Object?> get props => [
+        enabled,
+        clientId,
+        hasClientSecret,
+        apiBaseUrl,
+        isApiBaseUrlDefault,
+        graceHours,
+        isConfigured,
+        lastSyncUtc,
+        lastSyncStatus,
+        lastSyncFindings,
+        lastSyncUnmatched,
+        lastSyncStale,
+        lastError,
+        browserUpdateApps,
+      ];
+}

@@ -1,3 +1,4 @@
+import '../entities/enums.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
 import '../entities/security_agent_install.dart';
@@ -74,6 +75,18 @@ class SetHostMaintenance {
   Future<void> end(String hostId) => _repository.endMaintenance(hostId);
 }
 
+/// A server's patch mode and Do now (IP-1130). The Kintsugi server decides at each check-in whether the server may patch.
+class ServerPatching {
+  const ServerPatching(this._repository);
+
+  final ServerPatchingRepository _repository;
+
+  Future<void> setMode(String hostId, ServerPatchMode mode, {ServerPatchWindow? window}) =>
+      _repository.setMode(hostId, mode, window: window);
+
+  Future<void> doNow(String hostId) => _repository.requestRun(hostId);
+}
+
 /// Applies rows read from a Snipe-IT export, by serial number.
 class ImportHostProfiles {
   const ImportHostProfiles(this._repository);
@@ -90,6 +103,15 @@ class GetHostKevFindings {
   final KevFindingRepository _repository;
 
   Future<HostKevFindings> call(String hostId) => _repository.forHost(hostId);
+}
+
+/// The Falcon summary screen's read: the last sync and what the held findings add up to.
+class GetFalconSummary {
+  const GetFalconSummary(this._repository);
+
+  final KevFindingRepository _repository;
+
+  Future<FalconSummary> call() => _repository.summary();
 }
 
 /// A device's security agent install attempts. A read, so the panel loads it on open.

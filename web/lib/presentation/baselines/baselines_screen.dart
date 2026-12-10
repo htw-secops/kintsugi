@@ -16,13 +16,22 @@ import '../../core/widgets/panel.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/baseline.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/usecases/baseline_usecases.dart';
+import '../hosts/host_role_switch.dart';
 import 'baselines_bloc.dart';
 
 /// Every device baseline, with how many hosts comply. The Windows agent reads and reports each item,
 /// and sets back only an `enforce` item on the server's write allowlist.
+///
+/// One side of the "End-user devices | Servers" switch at a time (IP-1141): a baseline acts only on hosts of its own
+/// role, so the list, its counts and Import Baseline all follow the switch. The side is [role] from the address
+/// (`?role=servers`, as on the Hosts page); the route reuses this screen when only that changes, so the loaded list
+/// stays and [_BaselinesViewState.didUpdateWidget] follows the new side.
 class BaselinesScreen extends StatelessWidget {
-  const BaselinesScreen({super.key});
+  const BaselinesScreen({super.key, this.role = HostRole.endUserDevice});
+
+  final HostRole role;
 
   @override
   Widget build(BuildContext context) => BlocProvider(
@@ -30,17 +39,41 @@ class BaselinesScreen extends StatelessWidget {
           getBaselines: locator<GetBaselines>(),
           importBaseline: locator<ImportBaseline>(),
         )..add(const BaselinesLoadRequested()),
-        child: const _BaselinesView(),
+        child: _BaselinesView(routeRole: role),
       );
 }
 
-class _BaselinesView extends StatelessWidget {
-  const _BaselinesView();
+class _BaselinesView extends StatefulWidget {
+  const _BaselinesView({required this.routeRole});
+
+  final HostRole routeRole;
+
+  @override
+  State<_BaselinesView> createState() => _BaselinesViewState();
+}
+
+class _BaselinesViewState extends State<_BaselinesView> {
+  late HostRole _role = widget.routeRole;
+
+  @override
+  void didUpdateWidget(_BaselinesView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.routeRole != oldWidget.routeRole) _role = widget.routeRole;
+  }
+
+  /// Flips the side here at once, and writes it into the address when there is a router (a test may pump the screen
+  /// without one), so Back and a copied link land on this side.
+  void _onRole(HostRole role) {
+    setState(() => _role = role);
+    GoRouter.maybeOf(context)?.go(Routes.baselinesFor(role));
+  }
 
   @override
   Widget build(BuildContext context) => BlocBuilder<BaselinesBloc, BaselinesState<List<BaselineSummary>>>(
         builder: (context, state) {
-          final baselines = state.data ?? const <BaselineSummary>[];
+          final all = state.data ?? const <BaselineSummary>[];
+          final baselines = [for (final b in all) if (b.role == _role) b];
+          final servers = _role == HostRole.server;
           return PageScaffold(
             title: 'Baselines',
             subtitle: 'What should be true on a device, read by its agent every hour. Items are audited; '
@@ -48,13 +81,27 @@ class _BaselinesView extends StatelessWidget {
             children: [
               if (state.error != null) AlertBox.error(state.error!),
               if (state.notice != null) AlertBox.success(state.notice!),
+              HostRoleSwitch(
+                role: _role,
+                endUserDeviceCount: all.where((b) => b.role == HostRole.endUserDevice).length,
+                serverCount: all.where((b) => b.role == HostRole.server).length,
+                onChanged: _onRole,
+              ),
+              const SizedBox(height: 20),
               SectionHeader(
-                title: 'Baselines',
-                hints: const [
-                  HintText(
+                title: servers ? 'Server baselines' : 'Baselines',
+                hints: [
+                  const HintText(
                     'A baseline reaches a device only once a version is signed and the baseline is '
                     'assigned. Paste a baseline as JSON (the shape of baselines/master-daily.json) to '
                     'create one.',
+                  ),
+                  HintText(
+                    servers
+                        ? 'These act on servers only. One imported here is a server baseline, and no end-user '
+                            'device is ever given it or counted in it.'
+                        : 'These act on end-user devices only. No server is given them or counted in them; '
+                            'servers have their own baselines, on the Servers side.',
                   ),
                 ],
                 actions: [
@@ -65,8 +112,8 @@ class _BaselinesView extends StatelessWidget {
                       final bloc = context.read<BaselinesBloc>();
                       showImportDialog(
                         context,
-                        title: 'Import a baseline',
-                        onImport: (json) => bloc.add(BaselineImportRequested(json)),
+                        title: servers ? 'Import a server baseline' : 'Import a baseline',
+                        onImport: (json) => bloc.add(BaselineImportRequested(json, role: _role)),
                       );
                     },
                   ),
@@ -75,7 +122,13 @@ class _BaselinesView extends StatelessWidget {
               if (state.loading && state.data == null)
                 const Center(child: CircularProgressIndicator())
               else if (baselines.isEmpty)
-                const EmptyPanel('No baselines yet.')
+                EmptyPanel(
+                  servers
+                      ? 'No server baselines yet. Baselines here act on servers only, and none of the end-user '
+                          'baselines reach a server, so no server setting is checked or changed until one is added.'
+                      : 'No baselines yet.',
+                  key: const Key('baselines-empty'),
+                )
               else
                 KintsugiTable(
                   minWidth: 1100,
@@ -99,7 +152,7 @@ class _BaselinesView extends StatelessWidget {
                               : Text('v${baseline.signedVersion}'
                                   '${baseline.latestVersion > baseline.signedVersion! ? ' (v${baseline.latestVersion} unsigned)' : ''}'),
                           Text(
-                            '${baseline.assignedToAllWindowsHosts ? 'Every Windows host · ' : ''}'
+                            '${baseline.assignedToAllWindowsHosts ? (servers ? 'Every Windows server · ' : 'Every Windows host · ') : ''}'
                             '${baseline.assignedApplicationName == null ? '' : 'With ${baseline.assignedApplicationName} · '}'
                             '${baseline.applicableHostCount} host(s)',
                           ),

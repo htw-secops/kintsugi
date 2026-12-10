@@ -18,7 +18,7 @@ class _Navigator implements PageNavigator {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
-HostSummary _host({String? encryption, Map<String, dynamic>? asset}) => hostFromJson({
+HostSummary _host({String? encryption, Map<String, dynamic>? asset, String? windowsUpgrade}) => hostFromJson({
       'id': 'a',
       'hostname': 'alpha',
       'serialNumber': 'ABC123',
@@ -28,6 +28,7 @@ HostSummary _host({String? encryption, Map<String, dynamic>? asset}) => hostFrom
       'lastLoggedInUser': 'someone.else',
       'diskEncryption': encryption,
       'asset': asset,
+      'windowsUpgrade': windowsUpgrade,
     });
 
 /// The host panel's disk encryption fact and its Asset section. The checks are the register's, drawn as
@@ -64,6 +65,17 @@ void main() {
 
     await pump(tester, _host());
     expect(find.text('Disk encryption'), findsNothing);
+  });
+
+  testWidgets('why Windows is not being upgraded shows only when the server says so', (tester) async {
+    await pump(tester, _host(windowsUpgrade: "Kintsugi is repairing Windows' upgrade check"));
+    expect(find.text('Windows upgrade'), findsOneWidget);
+    expect(find.text("Kintsugi is repairing Windows' upgrade check"), findsOneWidget);
+
+    await pump(tester, _host(windowsUpgrade: '  '));
+    expect(find.text('Windows upgrade'), findsNothing);
+    await pump(tester, _host());
+    expect(find.text('Windows upgrade'), findsNothing);
   });
 
   testWidgets('no asset, no Asset section', (tester) async {

@@ -16,6 +16,7 @@ import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/software_title.dart';
 import '../../domain/usecases/software_usecases.dart';
+import '../hosts/host_role_switch.dart';
 import 'software_bloc.dart';
 import 'widgets/instructions_panel.dart';
 
@@ -28,8 +29,14 @@ import 'widgets/instructions_panel.dart';
 /// screens use. The agents act on Required and Prohibited titles silently at their hourly check-in;
 /// Self-service titles appear in the tray. See "Software titles" in `src/CLAUDE.md` for the server's
 /// half and `clients/CLAUDE.md` for the agents'.
+///
+/// One side of the "End-user devices | Servers" switch at a time (IP-1141): a title acts only on hosts of its own role,
+/// so the list, its counts and Add Software follow the switch. Secrets are shared by both sides. The side is [role]
+/// from the address (`?role=servers`, as on the Hosts page); the route reuses this screen when only that changes.
 class SoftwareScreen extends StatelessWidget {
-  const SoftwareScreen({super.key});
+  const SoftwareScreen({super.key, this.role = HostRole.endUserDevice});
+
+  final HostRole role;
 
   @override
   Widget build(BuildContext context) => BlocProvider(
@@ -43,19 +50,44 @@ class SoftwareScreen extends StatelessWidget {
           setSecret: locator<SetScriptSecret>(),
           deleteSecret: locator<DeleteScriptSecret>(),
         )..add(const SoftwareRequested()),
-        child: const _SoftwareView(),
+        child: _SoftwareView(routeRole: role),
       );
 }
 
-class _SoftwareView extends StatelessWidget {
-  const _SoftwareView();
+class _SoftwareView extends StatefulWidget {
+  const _SoftwareView({required this.routeRole});
+
+  final HostRole routeRole;
 
   @override
-  Widget build(BuildContext context) => const BlocBuilder<SoftwareBloc, SoftwareState>(builder: _build);
+  State<_SoftwareView> createState() => _SoftwareViewState();
+}
 
-  static Widget _build(BuildContext context, SoftwareState state) {
+class _SoftwareViewState extends State<_SoftwareView> {
+  late HostRole _role = widget.routeRole;
+
+  @override
+  void didUpdateWidget(_SoftwareView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.routeRole != oldWidget.routeRole) _role = widget.routeRole;
+  }
+
+  /// Flips the side here at once, and writes it into the address when there is a router (a test may pump the screen
+  /// without one), so Back and a copied link land on this side.
+  void _onRole(HostRole role) {
+    setState(() => _role = role);
+    GoRouter.maybeOf(context)?.go(Routes.softwareFor(role));
+  }
+
+  @override
+  Widget build(BuildContext context) => BlocBuilder<SoftwareBloc, SoftwareState>(builder: _build);
+
+  Widget _build(BuildContext context, SoftwareState state) {
     final bloc = context.read<SoftwareBloc>();
     void reload() => bloc.add(const SoftwareRequested(showSpinner: false));
+    final role = _role;
+    final servers = role == HostRole.server;
+    final titles = [for (final t in state.titles) if (t.role == role) t];
 
     return PageScaffold(
       title: 'Software',
@@ -83,22 +115,36 @@ class _SoftwareView extends StatelessWidget {
           ),
           _SecretsPanel(secrets: state.secrets, busy: state.busy, savedSecretName: state.savedSecretName),
           const SizedBox(height: 28),
+          HostRoleSwitch(
+            role: role,
+            endUserDeviceCount: state.titles.where((t) => t.role == HostRole.endUserDevice).length,
+            serverCount: state.titles.where((t) => t.role == HostRole.server).length,
+            onChanged: _onRole,
+          ),
+          const SizedBox(height: 20),
           SectionHeader(
-            title: 'Titles',
-            hints: const [
+            title: servers ? 'Server titles' : 'Titles',
+            hints: [
               HintText(
+                servers
+                    ? 'These act on servers only. A title added here is a server title: no end-user device is '
+                        'given it or counted in it, and it can be assigned only to servers.'
+                    : 'These act on end-user devices only. No server is given them or counted in them; servers '
+                        'have their own titles, on the Servers side.',
+              ),
+              const HintText(
                 'Required installs a title where it is missing, Prohibited removes it where it is found, '
                 'and Self-service offers it in the agent\'s tray (the popup on Windows, the "Install '
                 'Software" menu on macOS and Linux). Agents act at their hourly check-in, silently and '
                 'with nobody needing to be logged in; Run now asks the hosts still pending to act '
                 'straight away.',
               ),
-              HintText(
+              const HintText(
                 'A package-manager title acts through that manager\'s one shared script, which has to be '
                 'taken and signed on Upgrade Scripts before any host will run it. A custom title has a '
                 'script of its own: expand the row to research, edit, save and sign it.',
               ),
-              HintText(
+              const HintText(
                 'Deleting a title stops Kintsugi acting on it. It removes nothing already installed '
                 'and reinstalls nothing already removed.',
               ),
@@ -108,14 +154,20 @@ class _SoftwareView extends StatelessWidget {
               PrimaryButton(
                 label: 'Add Software',
                 busy: state.busy,
-                onPressed: () => _addSoftware(context, bloc, state.secrets),
+                onPressed: () => _addSoftware(context, bloc, state.secrets, role),
               ),
             ],
           ),
-          if (state.titles.isEmpty)
-            const EmptyPanel('No software titles yet. Add one to install, offer or remove it across the fleet.')
+          if (titles.isEmpty)
+            EmptyPanel(
+              servers
+                  ? 'No server titles yet. Titles here act on servers only, and none of the end-user titles reach '
+                      'a server, so nothing is installed on or removed from a server until one is added.'
+                  : 'No software titles yet. Add one to install, offer or remove it across the fleet.',
+              key: const Key('software-empty'),
+            )
           else
-            _TitlesTable(state: state, onServerStateChanged: reload),
+            _TitlesTable(state: state, titles: titles, onServerStateChanged: reload),
         ],
       ],
     );
@@ -125,10 +177,11 @@ class _SoftwareView extends StatelessWidget {
     BuildContext context,
     SoftwareBloc bloc,
     List<ScriptSecretSummary> secrets,
+    HostRole role,
   ) async {
     final draft = await showDialog<SoftwareTitleDraft>(
       context: context,
-      builder: (_) => AddSoftwareDialog(secretNames: [for (final s in secrets) s.name]),
+      builder: (_) => AddSoftwareDialog(secretNames: [for (final s in secrets) s.name], role: role),
     );
     if (draft != null) bloc.add(SoftwareTitleAdded(draft));
   }
@@ -396,9 +449,12 @@ class _NewSecretFormState extends State<_NewSecretForm> {
 // ---------------------------------------------------------------------------------------------
 
 class _TitlesTable extends StatelessWidget {
-  const _TitlesTable({required this.state, required this.onServerStateChanged});
+  const _TitlesTable({required this.state, required this.titles, required this.onServerStateChanged});
 
   final SoftwareState state;
+
+  /// The titles on the switch's chosen side; [state] holds both.
+  final List<SoftwareTitle> titles;
   final VoidCallback onServerStateChanged;
 
   @override
@@ -429,7 +485,7 @@ class _TitlesTable extends StatelessWidget {
         const TableColumnSpec(label: 'Actions', width: FixedColumnWidth(100)),
       ],
       rows: [
-        for (final title in state.titles)
+        for (final title in titles)
           KintsugiTableRow(
             // Keyed: a delete or an add reorders the rows under an open panel, and that panel holds
             // text fields that must follow their own title.
@@ -488,7 +544,7 @@ class _TitlesTable extends StatelessWidget {
   static String _assignedLabel(SoftwareTitle title) {
     final hosts = title.assignedHostNames.length;
     final named = switch (hosts) { 0 => '', 1 => '1 host', _ => '$hosts hosts' };
-    if (title.assignedToAll) return hosts == 0 ? 'All ${title.operatingSystem} hosts' : 'All, plus $named';
+    if (title.assignedToAll) return hosts == 0 ? 'All ${title.operatingSystem} ${title.hostNoun}s' : 'All, plus $named';
     return hosts == 0 ? 'Nobody' : named;
   }
 }
@@ -770,7 +826,7 @@ class _AssignmentFormState extends State<_AssignmentForm> {
             const SubHeadingTight('Applies to'),
             const SizedBox(height: 10),
             KintsugiCheckbox(
-              label: 'Every ${widget.title.operatingSystem} host',
+              label: 'Every ${widget.title.operatingSystem} ${widget.title.hostNoun}',
               value: _allHosts,
               onChanged: (value) {
                 if (!widget.busy) setState(() => _allHosts = value);
@@ -781,8 +837,8 @@ class _AssignmentFormState extends State<_AssignmentForm> {
               label: 'And these hosts',
               hints: [
                 HintText(
-                  'One host name per line. A host that is not a ${widget.title.operatingSystem} host is '
-                  'refused, and nothing is saved.',
+                  'One host name per line. A host that is not a ${widget.title.operatingSystem} '
+                  '${widget.title.hostNoun} is refused, and nothing is saved.',
                 ),
                 if (!widget.title.isCustom)
                   const HintText('A host without the package manager counts as N/A, never as failed.'),
@@ -918,9 +974,12 @@ class _ManagerScriptNote extends StatelessWidget {
 
 /// The Add Software dialog. Pops a [SoftwareTitleDraft], or null when cancelled.
 class AddSoftwareDialog extends StatefulWidget {
-  const AddSoftwareDialog({super.key, required this.secretNames});
+  const AddSoftwareDialog({super.key, required this.secretNames, this.role = HostRole.endUserDevice});
 
   final List<String> secretNames;
+
+  /// The side of the switch the title is added on (IP-1141), and so the hosts it can ever act on.
+  final HostRole role;
 
   @override
   State<AddSoftwareDialog> createState() => _AddSoftwareDialogState();
@@ -971,6 +1030,7 @@ class _AddSoftwareDialogState extends State<AddSoftwareDialog> {
       mode: _mode,
       secretNames: _secretNames.toList()..sort(),
       waitForPrinters: _waitForPrinters && canWaitForPrinters(_mode, _operatingSystem),
+      role: widget.role,
     );
   }
 
@@ -981,7 +1041,8 @@ class _AddSoftwareDialogState extends State<AddSoftwareDialog> {
           borderRadius: BorderRadius.circular(6),
           side: BorderSide(color: context.palette.border),
         ),
-        title: Text('Add Software', style: Theme.of(context).textTheme.titleLarge),
+        title: Text(widget.role == HostRole.server ? 'Add Server Software' : 'Add Software',
+            style: Theme.of(context).textTheme.titleLarge),
         content: SizedBox(
           width: 560,
           child: SingleChildScrollView(

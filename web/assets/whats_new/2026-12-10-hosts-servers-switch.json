@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Hosts has an \"End-user devices | Servers\" switch at the top. It opens on End-user devices, and the search, filters, sort, tiles and \"Where it fails\" all work within the side you choose. The Servers view leaves out Department, Location and the assigned person. A link to /hosts?role=servers opens it."
+    },
+    {
+      "kind": "improved",
+      "text": "Servers no longer count in the fleet's figures. The Autonomy page and its daily KPIs, Patch Health and the Horizon Windows compliance report count end-user devices only. Vanta now receives each host as SERVER or WORKSTATION instead of HOST."
+    }
+  ]
+}

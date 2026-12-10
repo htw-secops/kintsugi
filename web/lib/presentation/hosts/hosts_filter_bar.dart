@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/buttons.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
 import 'hosts_filters.dart';
 
@@ -24,13 +25,18 @@ class HostsFilterBar extends StatefulWidget {
     required this.onSet,
     required this.onClear,
     required this.trailing,
+    this.role = HostRole.endUserDevice,
   });
 
   final HostFilters filters;
 
-  /// Every host, not just the ones the filters leave: the number beside each value says how many hosts
-  /// have it, so choosing a value never makes the other values' numbers shrink.
+  /// Every host on the chosen side, not just the ones the filters leave: the number beside each value says how
+  /// many hosts have it, so choosing a value never makes the other values' numbers shrink.
   final List<HostSummary> hosts;
+
+  /// The side of the "End-user devices | Servers" switch showing. Only the fields that side offers are in the
+  /// menu ([HostFilterField.appliesTo]): a server has no department or location to filter by.
+  final HostRole role;
 
   /// Sets one field to exactly these values; an empty set removes its chip.
   final void Function(HostFilterField field, Set<String> values) onSet;
@@ -162,7 +168,9 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
           // The asset fields only once a register lists some host: on a server without one they would be
           // three fields with nothing in them.
           for (final field in HostFilterField.values)
-            if (!_quickFields.contains(field) && (!field.isAsset || hasAssets || widget.filters.isActive(field)))
+            if (!_quickFields.contains(field) &&
+                field.appliesTo(widget.role) &&
+                (!field.isAsset || hasAssets || widget.filters.isActive(field)))
               InkWell(
                 key: Key('filter-field-${field.name}'),
                 onTap: () => _openValues(field),

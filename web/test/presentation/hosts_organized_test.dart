@@ -590,9 +590,11 @@ void main() {
     });
 
     testWidgets('brings the table into view', (tester) async {
-      await pump(tester, size: const Size(1700, 480));
+      // 560 tall: short enough that the table starts below the first screenful, tall enough that the bars are on
+      // it. It was 480 until the "End-user devices | Servers" switch took a row at the top of the page (IP-1129).
+      await pump(tester, size: const Size(1700, 560));
       final before = tester.getTopLeft(find.byKey(const Key('table-title'))).dy;
-      expect(before, greaterThan(480), reason: 'the table starts below the first screenful');
+      expect(before, greaterThan(560), reason: 'the table starts below the first screenful');
 
       await tester.tap(find.byKey(const Key('segment-HR-pending')), warnIfMissed: false);
       await tester.pump();
@@ -600,7 +602,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       final after = tester.getTopLeft(find.byKey(const Key('table-title'))).dy;
-      expect(after, lessThan(480));
+      expect(after, lessThan(560));
       expect(after, greaterThanOrEqualTo(0));
     });
 

@@ -49,6 +49,7 @@ class SoftwareTitle extends Equatable {
     this.notApplicableCount = 0,
     required this.scriptState,
     this.waitForPrinters = false,
+    this.role = HostRole.endUserDevice,
   });
 
   final String id;
@@ -81,6 +82,13 @@ class SoftwareTitle extends Equatable {
   /// The removal waits until each PC's printers are in place (IP-1092). Only ever true on a Prohibited
   /// Windows title; the server refuses it anywhere else.
   final bool waitForPrinters;
+
+  /// The kind of host the title acts on (IP-1141): which side of the screen's switch it is listed on. Its counts are of
+  /// hosts of this role only, and a host of the other role can never be assigned it.
+  final HostRole role;
+
+  /// "host" for an end-user title, "server" for a servers' one: how the assignment speaks of the hosts it reaches.
+  String get hostNoun => role == HostRole.server ? 'server' : 'host';
 
   bool get isCustom => packageManager == null;
 
@@ -119,6 +127,7 @@ class SoftwareTitle extends Equatable {
         notApplicableCount,
         scriptState,
         waitForPrinters,
+        role,
       ];
 }
 
@@ -216,6 +225,7 @@ class SoftwareTitleDraft extends Equatable {
     required this.mode,
     this.secretNames = const [],
     this.waitForPrinters = false,
+    this.role = HostRole.endUserDevice,
   });
 
   final String name;
@@ -233,6 +243,9 @@ class SoftwareTitleDraft extends Equatable {
   /// See [SoftwareTitle.waitForPrinters]. The dialog offers it only where the server allows it.
   final bool waitForPrinters;
 
+  /// The side of the switch the title is added on (IP-1141). Fixed once it exists.
+  final HostRole role;
+
   Map<String, dynamic> toJson() => {
         'name': name,
         'packageManager': packageManager,
@@ -242,8 +255,9 @@ class SoftwareTitleDraft extends Equatable {
         'mode': mode.wireName,
         'secretNames': secretNames,
         'waitForPrinters': waitForPrinters,
+        'role': role.wireName,
       };
 
   @override
-  List<Object?> get props => [name, packageManager, platform, packageId, detectAs, mode, secretNames, waitForPrinters];
+  List<Object?> get props => [name, packageManager, platform, packageId, detectAs, mode, secretNames, waitForPrinters, role];
 }

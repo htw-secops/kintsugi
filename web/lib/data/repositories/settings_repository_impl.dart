@@ -249,6 +249,38 @@ class VantaSettingsRepositoryImpl implements VantaSettingsRepository {
       );
 }
 
+class FalconSettingsRepositoryImpl implements FalconSettingsRepository {
+  const FalconSettingsRepositoryImpl(this._api);
+
+  final ApiClient _api;
+
+  @override
+  Future<FalconSettings> read() async =>
+      falconSettingsFromJson(await _api.getJson('/api/admin/falcon-settings') as Map<String, dynamic>);
+
+  @override
+  Future<FalconSettings> update({
+    required bool enabled,
+    required String? clientId,
+    required String? clientSecret,
+    required bool clearClientSecret,
+    required String? apiBaseUrl,
+    required int? graceHours,
+    required List<String>? browserUpdateApps,
+  }) async =>
+      falconSettingsFromJson(
+        await _api.putJson('/api/admin/falcon-settings', body: {
+          'enabled': enabled,
+          'clientId': clientId,
+          'clientSecret': clientSecret,
+          'clearClientSecret': clearClientSecret,
+          'apiBaseUrl': apiBaseUrl,
+          'graceHours': graceHours,
+          'browserUpdateApps': browserUpdateApps,
+        }) as Map<String, dynamic>,
+      );
+}
+
 class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSettingsRepository {
   const DeviceInvestigationSettingsRepositoryImpl(this._api);
 

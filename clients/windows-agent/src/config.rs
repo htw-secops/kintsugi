@@ -419,10 +419,28 @@ pub fn feature_update_state_path() -> PathBuf {
     program_data_root().join("feature-update.json")
 }
 
+/// A PC Windows Update offers no feature upgrade: what Windows' verdict said and what was done about it — see
+/// `feature_repair`. Written by the service only.
+pub fn feature_upgrade_repair_path() -> PathBuf {
+    program_data_root().join("feature-upgrade-repair.json")
+}
+
 /// When the service last failed to install the Windows update on a PC nobody was logged on to — see
 /// `service::Agent::install_os_update_while_nobody_logged_on`. Written by the service only.
 pub fn unattended_os_update_path() -> PathBuf {
     program_data_root().join("unattended-os-update.json")
+}
+
+/// When this server last finished a server patch run (IP-1131), RFC 3339 UTC, sent as `serverRunFinishedUtc` in every
+/// registration after it — see `server_patch`. Written by the service only, and only on Windows Server.
+pub fn server_run_finished_path() -> PathBuf {
+    program_data_root().join("server-run-finished")
+}
+
+/// When a server patch run last ordered a restart that is still guarded (IP-1131), in epoch seconds: no second restart
+/// is ordered for the same need — see `server_patch::restart_decision`. Removed once the OS stops asking for a restart.
+pub fn server_run_restart_ordered_path() -> PathBuf {
+    program_data_root().join("server-run-restart-ordered")
 }
 
 /// Which Windows Update policy values Kintsugi set, and what was there before — see `windows_update_policy`. Written by

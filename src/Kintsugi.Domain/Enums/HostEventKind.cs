@@ -66,4 +66,8 @@ public enum HostEventKind
     /// The detail says how much was freed and names every user profile and <c>C:\Users</c> folder it deleted.
     /// Reported through the host-health-events route but not a health event: the assessment never counts it.</summary>
     DiskCleanup,
+
+    /// <summary>An administrator pressed Do now on a server (IP-1130): it patches, and restarts if it needs to, at its next
+    /// check-in. <c>Actor</c> is who. Appended, never reordered: the admin UI reads this enum by name.</summary>
+    ServerPatchRunRequested,
 }

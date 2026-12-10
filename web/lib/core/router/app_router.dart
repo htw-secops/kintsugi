@@ -40,6 +40,7 @@ import '../../presentation/settings/github_screen.dart';
 import '../../presentation/settings/outlook_signatures_screen.dart';
 import '../../presentation/settings/patching_policy_screen.dart';
 import '../../presentation/settings/restart_policy_screen.dart';
+import '../../presentation/settings/falcon_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
@@ -48,6 +49,7 @@ import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
 import '../../presentation/vulnerabilities/exposed_applications_screen.dart';
+import '../../presentation/vulnerabilities/falcon_summary_screen.dart';
 import '../../presentation/whats_new/whats_new_screen.dart';
 import '../di/locator.dart';
 import '../diagnostics/diagnostics_log.dart';
@@ -116,6 +118,27 @@ abstract final class Routes {
   /// something outside this repository: change it and every link from the register opens an unfiltered list.
   static String hostsSearch(String serial) => Uri(path: hosts, queryParameters: {'search': serial}).toString();
 
+  /// One side of the Hosts page's "End-user devices | Servers" switch: `/hosts` for end-user devices, the side
+  /// it opens on, and `/hosts?role=servers` for servers (IP-1129). See `hostRoleFromQuery`.
+  ///
+  /// [keep] is the address's other parameters (`search`, `health`, ...), carried over as they are: only `role` is
+  /// set or removed, so the route's key, which leaves `role` out, does not change and the page is not rebuilt.
+  static String hostsFor(HostRole role, {Map<String, String> keep = const {}}) {
+    final query = {
+      for (final e in keep.entries) if (e.key != 'role') e.key: e.value,
+      if (role == HostRole.server) 'role': hostRoleServersQuery,
+    };
+    return Uri(path: hosts, queryParameters: query.isEmpty ? null : query).toString();
+  }
+
+  /// The Software screen on one side of its "End-user devices | Servers" switch (IP-1141): `?role=servers` for the
+  /// servers' titles, as on the Hosts page ([hostsFor]).
+  static String softwareFor(HostRole role) =>
+      role == HostRole.server ? '$applicationsSoftware?role=$hostRoleServersQuery' : applicationsSoftware;
+
+  /// The Baselines screen on one side of its switch, the same way as [softwareFor].
+  static String baselinesFor(HostRole role) => role == HostRole.server ? '$baselines?role=$hostRoleServersQuery' : baselines;
+
   /// How many CVE ids one link may carry: they ride in an API request line, which nginx caps at 8 KB.
   static const maxCveLinkIds = 150;
 
@@ -152,6 +175,7 @@ abstract final class Routes {
   static const vulnerabilities = '/vulnerabilities';
   static const vulnerabilitiesMapping = '/vulnerabilities/mapping';
   static const vulnerabilitiesExposed = '/vulnerabilities/exposed';
+  static const vulnerabilitiesFalcon = '/vulnerabilities/falcon';
 
   static const upgradeScripts = '/upgrade-scripts';
   static const diagnostics = '/diagnostics';
@@ -169,6 +193,7 @@ abstract final class Routes {
   static const settingsPatchingPolicy = '/settings/patching-policy';
   static const settingsRestartPolicy = '/settings/restart-policy';
   static const settingsVanta = '/settings/vanta';
+  static const settingsFalcon = '/settings/falcon';
   static const settingsVulnerabilities = '/settings/vulnerabilities';
   static const settingsWarranty = '/settings/warranty';
   static const signIn = '/login';
@@ -325,14 +350,23 @@ GoRouter createRouter(SessionBloc sessionBloc) {
               // Keyed on the query, and that is load-bearing for the same reason as on /applications below:
               // `/hosts` → `/hosts?search=X` is the same route, so without a changing key go_router reuses the
               // element, the bloc is never created again and the link changes the address and nothing else.
-              key: ValueKey(state.uri.query),
+              // **Except `role`**, which is left out of the key on purpose: the switch writes it into the address
+              // as it flips sides, and that must not throw away the bloc (and its search) each time. The screen
+              // follows a changed `role` itself instead (`_HostsView.didUpdateWidget`), which is also what the
+              // browser's Back button between the two sides needs.
+              key: ValueKey(hostsRouteKey(state.uri.queryParameters)),
               initialFilters: hostFiltersFromQuery(state.uri.queryParameters),
               initialSearch: state.uri.queryParameters['search'] ?? '',
+              initialRole: hostRoleFromQuery(state.uri.queryParameters),
             ),
           ),
           GoRoute(path: Routes.patchHealth, builder: (_, _) => const PatchHealthScreen()),
           GoRoute(path: Routes.autonomy, builder: (_, _) => const AutonomyScreen()),
-          GoRoute(path: Routes.baselines, builder: (_, _) => const BaselinesScreen()),
+          // Unkeyed, so a change of `role` alone reuses the screen and its bloc; the screen follows the new role itself.
+          GoRoute(
+            path: Routes.baselines,
+            builder: (_, state) => BaselinesScreen(role: hostRoleFromQuery(state.uri.queryParameters)),
+          ),
           GoRoute(path: Routes.printers, builder: (_, _) => const PrintersScreen()),
           GoRoute(
             path: '/baselines/:baselineId',
@@ -396,7 +430,8 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           ),
           GoRoute(
             path: Routes.applicationsSoftware,
-            builder: (_, _) => const SoftwareScreen(),
+            // Unkeyed for the same reason as Baselines: flipping the switch keeps the loaded list.
+            builder: (_, state) => SoftwareScreen(role: hostRoleFromQuery(state.uri.queryParameters)),
           ),
           GoRoute(path: Routes.diagnostics, builder: (_, _) => const DiagnosticsScreen()),
           GoRoute(path: Routes.whatsNew, builder: (_, _) => const WhatsNewScreen()),
@@ -437,6 +472,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             builder: (_, _) => const RestartPolicySettingsScreen(),
           ),
           GoRoute(path: Routes.settingsVanta, builder: (_, _) => const VantaSettingsScreen()),
+          GoRoute(path: Routes.settingsFalcon, builder: (_, _) => const FalconSettingsScreen()),
           GoRoute(
             path: Routes.settingsDeviceInvestigation,
             builder: (_, _) => const DeviceInvestigationSettingsScreen(),
@@ -464,6 +500,10 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.vulnerabilitiesExposed,
             builder: (_, _) => const ExposedApplicationsScreen(),
+          ),
+          GoRoute(
+            path: Routes.vulnerabilitiesFalcon,
+            builder: (_, _) => const FalconSummaryScreen(),
           ),
         ],
       ),

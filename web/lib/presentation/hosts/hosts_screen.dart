@@ -22,7 +22,10 @@ import '../../domain/entities/host.dart';
 import '../../domain/usecases/host_usecases.dart';
 import 'host_details_panel.dart';
 import 'host_hostname_cell.dart';
+import 'host_os_update.dart';
+import 'host_server_patching.dart';
 import 'host_profile_dialogs.dart';
+import 'host_role_switch.dart';
 import 'hosts_bloc.dart';
 import 'hosts_filter_bar.dart';
 import 'hosts_filters.dart';
@@ -31,12 +34,17 @@ import 'hosts_overview.dart';
 
 /// Every host in the fleet. What `Pages/Hosts.cshtml` was.
 ///
-/// From top to bottom: the five tiles, "Where it fails" (one thin bar per department, location, system
+/// From top to bottom: the "End-user devices | Servers" switch (IP-1129), the five tiles, "Where it fails" (one thin bar per department, location, system
 /// or model), the filters the administrator chose, and the table. Every column header sorts the table
 /// (press it again to reverse), and it opens with connected hosts first, then the rest by how recently
 /// they checked in.
 class HostsScreen extends StatelessWidget {
-  const HostsScreen({super.key, this.initialFilters = const HostFilters(), this.initialSearch = ''});
+  const HostsScreen({
+    super.key,
+    this.initialFilters = const HostFilters(),
+    this.initialSearch = '',
+    this.initialRole = HostRole.endUserDevice,
+  });
 
   /// Filters already applied when the page opens, from a link such as the Autonomy page's rings.
   final HostFilters initialFilters;
@@ -44,6 +52,10 @@ class HostsScreen extends StatelessWidget {
   /// What the search box holds when the page opens: `/hosts?search=<serial>`, the asset register's link to
   /// one device (see `Routes.hostsSearch`).
   final String initialSearch;
+
+  /// Which side of the switch shows: end-user devices unless the link says `?role=servers`. The route keeps
+  /// this in step with the address as the switch flips (see `Routes.hostsFor`).
+  final HostRole initialRole;
 
   @override
   Widget build(BuildContext context) => BlocProvider(
@@ -53,8 +65,9 @@ class HostsScreen extends StatelessWidget {
           updateHostProfiles: locator<UpdateHostProfiles>(),
           initialFilters: initialFilters,
           initialSearch: initialSearch,
+          initialRole: initialRole,
         )..add(const HostsRequested()),
-        child: const _HostsView(),
+        child: _HostsView(routeRole: initialRole),
       );
 }
 
@@ -110,7 +123,11 @@ class _AgentDriftBanner extends StatelessWidget {
 }
 
 class _HostsView extends StatefulWidget {
-  const _HostsView();
+  const _HostsView({required this.routeRole});
+
+  /// The side the address asks for. Changes without the bloc being rebuilt when the address's `role` does
+  /// (the route's key leaves it out), such as the browser's Back button between the two sides.
+  final HostRole routeRole;
 
   @override
   State<_HostsView> createState() => _HostsViewState();
@@ -126,9 +143,29 @@ class _HostsViewState extends State<_HostsView> {
   bool _scrollAfterFilter = false;
 
   @override
+  void didUpdateWidget(covariant _HostsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.routeRole != oldWidget.routeRole) context.read<HostsBloc>().add(HostsRoleChanged(widget.routeRole));
+  }
+
+  @override
   void dispose() {
     _hover.dispose();
     super.dispose();
+  }
+
+  /// The switch was pressed: show that side now, and put it in the address so the view can be linked to and
+  /// Back returns to the other side. Without a router (a widget test) the first half is the whole of it.
+  ///
+  /// The address keeps every other parameter it had (`search`, `health`, the asset fields) and changes only `role`.
+  /// The route's key leaves `role` out, so the same screen and bloc carry on. Writing a bare `/hosts?role=servers`
+  /// instead would change the key from `search=X` to nothing and rebuild the page with an empty search: exactly what
+  /// an admin following the asset register's link to a server's serial would lose when flipping to Servers.
+  void _onRole(HostRole role) {
+    context.read<HostsBloc>().add(HostsRoleChanged(role));
+    if (GoRouter.maybeOf(context) case final router?) {
+      router.go(Routes.hostsFor(role, keep: GoRouterState.of(context).uri.queryParameters));
+    }
   }
 
   @override
@@ -198,7 +235,13 @@ class _HostsViewState extends State<_HostsView> {
 
   Widget _buildBody(BuildContext context, HostsState state) {
     final bloc = context.read<HostsBloc>();
+    // The Servers view drops what means nothing on a server (IP-1129): Department and Location, and the Select
+    // column, whose only use is setting those two in bulk. That is 320px less, and it spends 150 of it on an OS
+    // update column, so the table's floor is 1,440. Mode and Last patched arrived with IP-1130 (1,590), and uptime with
+    // IP-1131's boot-time fact, under the OS update so the floor stays; nothing is invented here to fill the room.
+    final servers = state.role == HostRole.server;
     final columns = <TableColumnSpec>[
+      if (!servers)
       TableColumnSpec(
         label: 'Select',
         width: const FixedColumnWidth(44),
@@ -230,9 +273,19 @@ class _HostsViewState extends State<_HostsView> {
       // or a future agent report supplies it**: no agent reports one yet, so for now it comes only from the
       // Snipe-IT import, and a host without one shows no dash and no "not set" here, just its system.
       TableColumnSpec(label: 'Model', width: _ColumnWidth(140, 1.5), sortKey: HostSortKey.model),
-      TableColumnSpec(label: 'Department', width: _ColumnWidth(150, 1.0), sortKey: HostSortKey.department),
-      TableColumnSpec(label: 'Location', width: _ColumnWidth(126, 1.0), sortKey: HostSortKey.location),
+      if (!servers) ...[
+        TableColumnSpec(label: 'Department', width: _ColumnWidth(150, 1.0), sortKey: HostSortKey.department),
+        TableColumnSpec(label: 'Location', width: _ColumnWidth(126, 1.0), sortKey: HostSortKey.location),
+      ],
       TableColumnSpec(label: 'Health', width: _ColumnWidth(120, 1.4), sortKey: HostSortKey.health),
+      // Servers only: the OS update state and a restart the host is waiting for (`HostOsUpdate`, the details panel's
+      // widget), which on a server is the question, since a server is patched on its own terms, with its uptime beneath
+      // (IP-1131), which says whether a server run's restart happened. One column, as Mode is, so the Servers table stays
+      // inside the End-user devices table's width. On end-user devices it stays in the details panel.
+      if (servers) TableColumnSpec(label: 'OS update · uptime', width: _ColumnWidth(150, 1.2)),
+      // Servers only (IP-1130): the patch mode, with Last patched and a waiting Do now beneath it, in one column so the
+      // Servers table stays inside the End-user devices table's width. Set in the details panel.
+      if (servers) TableColumnSpec(label: 'Mode', width: _ColumnWidth(150, 1.0)),
       // Whether the security agents the server expects (CrowdStrike Falcon today) are running, as the host's own
       // agent last found them. Filter it from the bar above the table: Missing, Stopped, Degraded, Unknown and
       // "Device ID changed".
@@ -271,12 +324,21 @@ class _HostsViewState extends State<_HostsView> {
     final visible = state.visibleHosts;
     final narrowedByFilters = !state.filters.isEmpty || state.agentFilter != 'all';
 
+    final side = state.sideHosts.length;
+    // "host(s)" on the End-user side, as before servers existed, so that side's wording is unchanged.
+    final noun = servers ? 'server(s)' : 'host(s)';
+
     return PageScaffold(
       title: 'Registered Hosts',
       subtitle: !state.isNarrowed
-          ? '${state.hosts.length} host(s) registered'
-          : '${visible.length} of ${state.hosts.length} host(s) match the ${narrowedByFilters ? 'filters' : 'search'}',
+          ? '$side $noun registered'
+          : '${visible.length} of $side $noun match the ${narrowedByFilters ? 'filters' : 'search'}',
       children: [
+        // Above everything else, because everything else works within the side it chooses.
+        if (state.hosts.isNotEmpty) ...[
+          _RoleSwitch(state: state, onChanged: _onRole),
+          const SizedBox(height: 16),
+        ],
         if (state.error != null) AlertBox.error(state.error!),
         if (state.notice != null) AlertBox.success(state.notice!),
         _AgentDriftBanner(state: state),
@@ -287,6 +349,11 @@ class _HostsViewState extends State<_HostsView> {
             'No hosts have been registered yet. A host appears here once its agent enrolls and '
             'reports in.',
           )
+        else if (side == 0)
+          EmptyPanel(servers
+              ? 'No servers are enrolled. A host shows here once its agent reports that it is a server: '
+                  'Windows Server, or a Linux host that starts without a desktop.'
+              : 'Every enrolled host is a server. They are under Servers.')
         else ...[
           HostsTiles(state: state),
           const SizedBox(height: 14),
@@ -299,17 +366,21 @@ class _HostsViewState extends State<_HostsView> {
           const SizedBox(height: 14),
           HostsFilterBar(
             filters: state.filters,
-            hosts: state.hosts,
+            hosts: state.sideHosts,
+            role: state.role,
             onSet: (field, values) => bloc.add(HostsFilterValuesSet(field, values)),
             onClear: () => bloc.add(const HostsFiltersCleared()),
-            trailing: SecondaryButton(
-              key: const Key('import-open'),
-              label: 'Import department and location',
-              onPressed: _import,
-            ),
+            // The import sets department and location, which a server has none of.
+            trailing: servers
+                ? const SizedBox.shrink()
+                : SecondaryButton(
+                    key: const Key('import-open'),
+                    label: 'Import department and location',
+                    onPressed: _import,
+                  ),
           ),
           const SizedBox(height: 12),
-          if (state.selectedIds.isNotEmpty) ...[
+          if (!servers && state.selectedIds.isNotEmpty) ...[
             _BulkBar(
               count: state.selectedIds.length,
               onEdit: () => _bulkEdit(state),
@@ -333,7 +404,7 @@ class _HostsViewState extends State<_HostsView> {
                 // away with the text still in it.
                 child: KintsugiTable(
                   columns: columns,
-                  minWidth: 1610,
+                  minWidth: servers ? 1590 : 1610,
                   gutter: _tableGutter,
                   sort: state.sort,
                   onSort: (key) => bloc.add(HostsSortChanged(key)),
@@ -381,7 +452,9 @@ class _HostsViewState extends State<_HostsView> {
     );
   }
 
+  /// One row's cells, in the order of the columns `_buildBody` lists for the same side.
   List<Widget> _cells(BuildContext context, HostSummary host, HostsState state) => [
+        if (state.role != HostRole.server)
         Checkbox(
           key: Key('select-${host.id}'),
           value: state.selectedIds.contains(host.id),
@@ -407,9 +480,23 @@ class _HostsViewState extends State<_HostsView> {
           style: AppTheme.mono(color: context.palette.text, size: 12),
         ),
         _ModelCell(key: Key('model-${host.id}'), host: host),
-        host.department == null ? const HintText('not set') : Text(host.department!),
-        host.location == null ? const HintText('not set') : Text(host.location!),
+        if (state.role != HostRole.server) ...[
+          host.department == null ? const HintText('not set') : Text(host.department!),
+          host.location == null ? const HintText('not set') : Text(host.location!),
+        ],
         _HealthCell(host: host),
+        if (state.role == HostRole.server)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              HostOsUpdate(key: Key('os-update-${host.id}'), host: host),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: HintText(serverUptimeText(host.lastBootUtc), key: Key('uptime-${host.id}')),
+              ),
+            ],
+          ),
+        if (state.role == HostRole.server) ServerPatchModeCell(key: Key('patch-mode-${host.id}'), host: host),
         _SecurityAgentsCell(host: host),
         host.appUpdatesAvailableCount > 0
             ? CountBadge(
@@ -572,6 +659,22 @@ class _HostsViewState extends State<_HostsView> {
 
     if (confirmed == true) bloc.add(HostRemovalRequested(host));
   }
+}
+
+/// The shared [HostRoleSwitch], counting hosts. See [HostsRoleChanged] for what a flip keeps and what it clears.
+class _RoleSwitch extends StatelessWidget {
+  const _RoleSwitch({required this.state, required this.onChanged});
+
+  final HostsState state;
+  final ValueChanged<HostRole> onChanged;
+
+  @override
+  Widget build(BuildContext context) => HostRoleSwitch(
+        role: state.role,
+        endUserDeviceCount: state.countOf(HostRole.endUserDevice),
+        serverCount: state.countOf(HostRole.server),
+        onChanged: onChanged,
+      );
 }
 
 /// The tick-box actions bar: how many hosts are ticked and what can be done to all of them.

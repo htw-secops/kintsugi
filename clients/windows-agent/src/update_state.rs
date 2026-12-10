@@ -29,6 +29,16 @@ pub struct UpdateState {
     pub scan_updates_found: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<UpdatePolicy>,
+    /// Why Windows Update offers this PC no feature upgrade up to the target, and what Kintsugi did about it
+    /// (`feature_repair::report`); absent when nothing is stuck. The server reads it for the host's page and the
+    /// `UNSUPPORTED_OS` reason (`FeatureUpgradeStatus.cs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_upgrade: Option<crate::feature_repair::Report>,
+    /// The Windows feature upgrade Kintsugi is moving this PC to and why it waits (`feature_update::report`), which the
+    /// server shows on the host's Pending updates tab. Absent while the patching policy names no target, or once this PC
+    /// is on it. Set by the check-in after [`collect`]. Its own key: `featureUpgrade` is `feature_repair`'s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_feature_upgrade: Option<crate::feature_update::Report>,
 }
 
 /// `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate` (and its `AU` subkey). Every field is
@@ -98,7 +108,9 @@ pub fn collect(scan: Option<&crate::os_update::OsUpdateStatus>) -> Result<Update
     }
 
     // The restart flag is read from the registry by `os_update`, which the confirm dialog already trusts for it.
-    Ok(build(&String::from_utf8_lossy(&output.stdout), crate::os_update::reboot_pending(), scan))
+    let mut state = build(&String::from_utf8_lossy(&output.stdout), crate::os_update::reboot_pending(), scan);
+    state.feature_upgrade = crate::feature_repair::report();
+    Ok(state)
 }
 
 /// Joins what the script printed with the restart flag and the scan, split out so it can be tested
@@ -146,6 +158,8 @@ fn parse(stdout: &str) -> UpdateState {
         scan_result_code: None,
         scan_updates_found: None,
         policy: (policy != UpdatePolicy::default()).then_some(policy),
+        feature_upgrade: None,
+        pending_feature_upgrade: None,
     }
 }
 
@@ -229,6 +243,21 @@ mod tests {
             serde_json::to_string(&parse("P_WUServer=http://w\nP_UseWUServer=1\n")).unwrap(),
             r#"{"policy":{"wuServer":"http://w","useWUServer":true}}"#
         );
+    }
+
+    /// `pendingFeatureUpgrade` is the key the server's `GetHostActivityQueryHandler.FeatureUpgradeRow` reads.
+    #[test]
+    fn the_pending_feature_upgrade_goes_under_the_name_the_server_reads() {
+        let state = UpdateState {
+            pending_feature_upgrade: Some(crate::feature_update::Report {
+                target: "26H2".into(),
+                title: None,
+                waiting: Some("this PC is on battery".into()),
+                installing: false,
+            }),
+            ..UpdateState::default()
+        };
+        assert_eq!(serde_json::to_string(&state).unwrap(), r#"{"pendingFeatureUpgrade":{"target":"26H2","waiting":"this PC is on battery"}}"#);
     }
 
     #[test]

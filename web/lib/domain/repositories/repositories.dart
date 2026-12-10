@@ -96,6 +96,16 @@ abstract interface class HostRepository {
   Future<HostProfileImportResult> importProfiles(List<HostProfileImportRow> rows);
 }
 
+/// A server's patch mode and Do now (IP-1130). Apart from [HostRepository] so that the Hosts screen's test doubles need
+/// nothing new.
+abstract interface class ServerPatchingRepository {
+  /// Sets the mode. [window] is sent, and needed, only for [ServerPatchMode.window].
+  Future<void> setMode(String hostId, ServerPatchMode mode, {ServerPatchWindow? window});
+
+  /// Do now: the server patches, and restarts if it needs to, at its next check-in.
+  Future<void> requestRun(String hostId);
+}
+
 abstract interface class RemoteControlRepository {
   /// Opens a session of the given kind. A screen session asks the host's user first; a shell
   /// session asks nobody. Returns at once either way — the answer arrives through [session], which
@@ -602,6 +612,23 @@ abstract interface class VantaSettingsRepository {
   Future<VantaSyncStatus> startSync();
 }
 
+/// Settings > CrowdStrike: the Falcon API client for known-exploited findings. The secret is write-only.
+abstract interface class FalconSettingsRepository {
+  Future<FalconSettings> read();
+
+  /// A blank client secret means "keep the stored one"; [clearClientSecret] removes it. A null [apiBaseUrl] keeps the
+  /// stored address and an empty one returns it to the default. A null [browserUpdateApps] keeps the choice.
+  Future<FalconSettings> update({
+    required bool enabled,
+    required String? clientId,
+    required String? clientSecret,
+    required bool clearClientSecret,
+    required String? apiBaseUrl,
+    required int? graceHours,
+    required List<String>? browserUpdateApps,
+  });
+}
+
 /// Settings > Device Investigation: whether Kintsugi investigates an Unstable device by itself, and the
 /// Slack webhook it reports to.
 abstract interface class DeviceInvestigationSettingsRepository {
@@ -661,6 +688,12 @@ abstract interface class VulnerabilityRepository {
 
   /// Returns several subjects to the queue at once, discarding what each was matched against.
   Future<BulkMappingResult> resetMappings(List<String> ids);
+
+  /// Says a CVE does not affect a product at any version, and removes the findings it produced.
+  Future<void> markCveNotAffected({required String cpeMappingId, required String cveId, required String reason});
+
+  /// Withdraws that decision. The findings come back at the next assessment run.
+  Future<void> removeCveNotAffected(String id);
 
   Future<VulnerabilityRunStatus> readRunStatus();
 
@@ -737,6 +770,9 @@ abstract interface class RestartPolicySettingsRepository {
 /// Known-exploited findings from CrowdStrike, for one device's page.
 abstract interface class KevFindingRepository {
   Future<HostKevFindings> forHost(String hostId);
+
+  /// The fleet-wide Falcon summary (admin session).
+  Future<FalconSummary> summary();
 }
 
 /// The security agent install attempts for one device's page, as the admin API lists them.

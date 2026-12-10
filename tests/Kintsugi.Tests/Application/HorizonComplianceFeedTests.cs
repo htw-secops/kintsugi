@@ -45,6 +45,20 @@ public class HorizonComplianceFeedTests
         Assert.All(rows, r => Assert.NotNull(r.LastSeen));
     }
 
+    /// <summary>IP-1129: the board's Windows compliance figure is the fleet's, so a server is not a row of it.</summary>
+    [Fact]
+    public async Task AServerIsLeftOut_AndTheEndUserDevicesRowsAreUnchanged()
+    {
+        var server = Windows("S0", "26200.9457");
+        server.RecordRole(true);
+
+        var rows = await Run(Windows("B2", "26200.9974"), server, Windows("A1", "26200.9457"));
+
+        Assert.Equal(["A1", "B2"], rows.Select(r => r.Serial));
+        Assert.Equal(WindowsPatchCompliance.Due, rows[0].ComplianceStatus);
+        Assert.Equal(WindowsPatchCompliance.Compliant, rows[1].ComplianceStatus);
+    }
+
     [Fact]
     public async Task ARebootPendingHostIsReportedAsSuch()
     {
