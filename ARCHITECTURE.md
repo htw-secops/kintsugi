@@ -18,7 +18,7 @@ here; see `src/CLAUDE.md` and `clients/CLAUDE.md`.
 | **Agent (per-user)** | Menu-bar / tray process. Decides *when* to patch, shows the dialogs. On macOS it holds the fleet identity; on Windows and Linux it holds none and makes no network call. |
 | **Agent (root)** | LaunchDaemon (macOS), Windows service, systemd oneshot (Linux). Enrols, checks in, and runs whatever needs privilege. |
 | **nginx** | Terminates TLS, verifies the agent's client certificate against the fleet CA, and forwards the verified CN as `X-Agent-Cert-Cn`. Also serves the compiled Flutter bundle. |
-| **API** | ASP.NET Core 8, Clean Architecture, MediatR handlers. |
+| **API** | ASP.NET Core 10, Clean Architecture, MediatR handlers. |
 | **Coordinator + background service** | In-memory, one run at a time. Every long server-side job is started by a `POST` and watched by polling a `*-status` route. |
 | **Admin UI** | Flutter web, served as static files by nginx. It polls; nothing is pushed to it. |
 

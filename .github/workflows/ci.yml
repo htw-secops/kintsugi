@@ -55,11 +55,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # 8.0.x, not `latest`: every csproj targets net8.0 and dotnet-ef is pinned to 8.0.10 with
+      # 10.0.x, not `latest`: every csproj targets net10.0 and dotnet-ef is pinned to 10.0.16 with
       # rollForward disabled (see .config/dotnet-tools.json), so a newer SDK alone will not do.
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Build
         run: dotnet build Kintsugi.sln --configuration Release

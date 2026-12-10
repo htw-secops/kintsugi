@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "The Kintsugi server now runs on .NET 10, which Microsoft supports with security fixes until November 2028. .NET 8, which it ran on before, stopped receiving them in November 2026. Nothing on any screen changes."}]}
