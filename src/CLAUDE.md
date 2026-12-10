@@ -2633,8 +2633,8 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   close a finding after a reboot, so a short grace period floods the list with false alarms.
 - Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
   blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
-  for the old address) and never returned, logged or put into an error message. There is no settings screen in
-  the admin UI yet; set it through the API.
+  for the old address) and never returned, logged or put into an error message. Settings > CrowdStrike edits it
+  (`falcon_screen.dart`); its Save stays off until the settings have loaded, so a failed load cannot overwrite them.
 
 
 ## Installing a missing security agent

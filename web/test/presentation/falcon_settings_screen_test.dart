@@ -14,8 +14,10 @@ class _Repo implements FalconSettingsRepository {
   Map<String, Object?>? sent;
   ApiException? refuse;
 
+  ApiException? failRead;
+
   @override
-  Future<FalconSettings> read() async => stored;
+  Future<FalconSettings> read() async => failRead == null ? stored : throw failRead!;
 
   @override
   Future<FalconSettings> update({
@@ -51,11 +53,11 @@ const _fresh = FalconSettings(
   isConfigured: false,
 );
 
-Future<_Repo> _open(WidgetTester tester, FalconSettings stored) async {
+Future<_Repo> _open(WidgetTester tester, FalconSettings stored, {ApiException? failRead}) async {
   tester.view.physicalSize = const Size(1400, 2600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final repo = _Repo(stored);
+  final repo = _Repo(stored)..failRead = failRead;
   await locator.reset();
   locator
     ..registerSingleton(GetFalconSettings(repo))
@@ -124,6 +126,26 @@ void main() {
     expect(repo.sent!['graceHours'], 48);
     expect(repo.sent!['browserUpdateApps'], ['edge']);
     expect(find.text('CrowdStrike settings saved.'), findsOneWidget);
+  });
+
+  testWidgets('a failed load leaves Save off, so the empty form cannot overwrite the stored settings', (tester) async {
+    final repo = await _open(tester, _fresh, failRead: const ApiException('The server did not answer.'));
+
+    expect(find.text('The server did not answer.'), findsOneWidget);
+    await _save(tester);
+
+    expect(repo.sent, isNull);
+    expect(find.text('CrowdStrike settings saved.'), findsNothing);
+  });
+
+  testWidgets('a secret that was just saved leaves the field', (tester) async {
+    await _open(tester, _fresh);
+    await tester.enterText(find.widgetWithText(TextField, 'Required'), 'new-secret');
+
+    await _save(tester);
+
+    expect(find.text('CrowdStrike settings saved.'), findsOneWidget);
+    expect(find.text('new-secret'), findsNothing);
   });
 
   testWidgets('a grace period that is not a number is refused here, not sent as keep-the-old-value', (tester) async {

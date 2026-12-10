@@ -14,8 +14,9 @@ import 'settings_state.dart';
 
 /// The CrowdStrike Falcon API client Kintsugi reads known-exploited findings with, and how the last sync went.
 ///
-/// Read-only towards Falcon: the API client needs only the "Vulnerabilities: Read" and "Hosts: Read" scopes. The server
-/// syncs on its own timer, so there is no Sync now button here. What the sync found is on Vulnerabilities > CrowdStrike.
+/// The findings sync only reads (the "Vulnerabilities: Read" and "Hosts: Read" scopes), but the same API client also
+/// tags hosts (`FalconHostTagger`, "Hosts: Write") and downloads the sensor installer ("Sensor Download: Read"), so the
+/// hint below lists every scope. The server syncs on its own timer, so there is no Sync now button here.
 class FalconSettingsScreen extends StatelessWidget {
   const FalconSettingsScreen({super.key});
 
@@ -106,14 +107,17 @@ class _FalconFormState extends State<_FalconForm> {
 
   @override
   Widget build(BuildContext context) => BlocConsumer<FalconSettingsBloc, SettingsState<FalconSettings>>(
-        listenWhen: (previous, current) => previous.value != current.value && current.value != null,
+        // Also after a save that returned the same settings, so a secret that was just stored leaves the field.
+        listenWhen: (previous, current) =>
+            current.value != null && (previous.value != current.value || (!previous.saved && current.saved)),
         listener: (context, state) => _hydrate(state.value!),
         builder: (context, state) {
           final settings = state.value;
           return PageScaffold(
             title: 'CrowdStrike',
             subtitle: 'Lets Kintsugi read which known-exploited (CISA KEV) vulnerabilities CrowdStrike Falcon still '
-                'reports as open on each device. Kintsugi only reads from Falcon. It never changes anything there.',
+                'reports as open on each device. The findings sync only reads from Falcon. The same API client also tags hosts '
+                'and downloads the sensor installer, when those are used.',
             children: [
               if (state.error != null) AlertBox.error(state.error!),
               if (state.saved) const AlertBox.success('CrowdStrike settings saved.'),
@@ -138,8 +142,10 @@ class _FalconFormState extends State<_FalconForm> {
                     LabelledField(
                       label: 'API client ID',
                       hints: const [
-                        HintText('From Falcon: Support and resources > API clients and keys. Grant only '
-                            '"Vulnerabilities: Read" and "Hosts: Read".'),
+                        HintText('From Falcon: Support and resources > API clients and keys. Always needed: '
+                            '"Vulnerabilities: Read" and "Hosts: Read". Also needed if used: "Hosts: Write" to tag '
+                            'hosts, and "Sensor Download: Read" to install the sensor. This one client is shared by '
+                            'all of them.'),
                       ],
                       child: KintsugiTextField(
                         controller: _clientId,
@@ -224,8 +230,7 @@ class _FalconFormState extends State<_FalconForm> {
                     HintText('The sync runs on the server\'s own timer. If a sync fails, the findings already held '
                         'stay and patching goes on.'),
                     SizedBox(height: 12),
-                    AlertBox.info('What the last sync found is on Vulnerabilities > CrowdStrike. Until a sync has '
-                        'worked, "nothing open" means "nothing is known".'),
+                    AlertBox.info('Until a sync has worked, "nothing open" means "nothing is known".'),
                   ],
                 ),
               ),
@@ -235,7 +240,8 @@ class _FalconFormState extends State<_FalconForm> {
                 child: PrimaryButton(
                   label: 'Save',
                   busy: state.saving,
-                  onPressed: state.loading ? null : () => _save(settings),
+                  // No settings means the load failed: saving then would send an empty form over the real ones.
+                  onPressed: state.loading || settings == null ? null : () => _save(settings),
                 ),
               ),
             ],
