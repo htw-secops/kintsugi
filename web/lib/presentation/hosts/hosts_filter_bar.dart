@@ -132,7 +132,7 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
                 side: BorderSide(color: palette.border),
               ),
               child: SizedBox(
-                width: 300,
+                width: field == null ? 460 : 300,
                 child: field == null ? _buildFieldList(context) : _buildValueList(context, field),
               ),
             ),
@@ -152,11 +152,16 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _MenuTitle('Filter by', palette: palette),
+          _MenuTitle('Quick filters: tick any, they apply at once', palette: palette),
+          Wrap(
+            children: [for (final field in _quickFields) _buildQuickGroup(context, field)],
+          ),
+          const Divider(height: 12),
+          _MenuTitle('More filters', palette: palette),
           // The asset fields only once a register lists some host: on a server without one they would be
           // three fields with nothing in them.
           for (final field in HostFilterField.values)
-            if (!field.isAsset || hasAssets || widget.filters.isActive(field))
+            if (!_quickFields.contains(field) && (!field.isAsset || hasAssets || widget.filters.isActive(field)))
               InkWell(
                 key: Key('filter-field-${field.name}'),
                 onTap: () => _openValues(field),
@@ -171,6 +176,54 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
                   ),
                 ),
               ),
+        ],
+      ),
+    );
+  }
+
+  /// The fields a person reaches for most, open in the menu with a checkbox per value. A tick sets the
+  /// filter at once (no Apply), and ticks in different fields are AND, in one field OR, as everywhere else.
+  static const _quickFields = [
+    HostFilterField.updates,
+    HostFilterField.securityAgents,
+    HostFilterField.connection,
+    HostFilterField.cves,
+  ];
+
+  Widget _buildQuickGroup(BuildContext context, HostFilterField field) {
+    final palette = context.palette;
+    final chosen = widget.filters.valuesOf(field);
+
+    return SizedBox(
+      width: 220,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _MenuTitle(field.label, palette: palette),
+          for (final entry in countHostValues(field, widget.hosts))
+            InkWell(
+              key: Key('quick-${field.name}-${entry.key}'),
+              onTap: () => widget.onSet(
+                field,
+                chosen.contains(entry.key) ? chosen.difference({entry.key}) : {...chosen, entry.key},
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Row(
+                  children: [
+                    IgnorePointer(
+                      child: Checkbox(
+                        value: chosen.contains(entry.key),
+                        onChanged: (_) {},
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    Expanded(child: Text(entry.key)),
+                    Text('${entry.value}', style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
