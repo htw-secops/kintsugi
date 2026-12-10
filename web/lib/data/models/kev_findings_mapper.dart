@@ -30,3 +30,30 @@ HostKevFindings hostKevFindingsFromJson(Map<String, dynamic> json) => HostKevFin
       falconError: json['falconError'] as String?,
       falconLastSyncUtc: dateTimeFromJson(json['falconLastSyncUtc']),
     );
+
+int _int(Object? v) => (v as num?)?.toInt() ?? 0;
+
+/// Reads a `FalconSummaryDto`.
+FalconSummary falconSummaryFromJson(Map<String, dynamic> json) => FalconSummary(
+      connected: json['connected'] as bool? ?? false,
+      lastSyncUtc: dateTimeFromJson(json['lastSyncUtc']),
+      lastSyncStatus: json['lastSyncStatus'] as String?,
+      lastError: json['lastError'] as String?,
+      graceHours: _int(json['graceHours']),
+      openFindings: _int(json['openFindings']),
+      hostsOpen: _int(json['hostsOpen']),
+      overdueFindings: _int(json['overdueFindings']),
+      hostsOverdue: _int(json['hostsOverdue']),
+      mismatches: _int(json['mismatches']),
+      withFix: _int(json['withFix']),
+      unmatched: _int(json['unmatched']),
+      staleDuplicates: _int(json['staleDuplicates']),
+      topCves: (json['topCves'] as List<dynamic>? ?? const [])
+          .map((e) => e as Map<String, dynamic>)
+          .map((e) => FalconCveCount(
+                cve: e['cve'] as String? ?? '',
+                hosts: _int(e['hosts']),
+                oldestFoundUtc: dateTimeFromJson(e['oldestFoundUtc']),
+              ))
+          .toList(),
+    );

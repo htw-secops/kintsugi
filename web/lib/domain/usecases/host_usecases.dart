@@ -92,6 +92,15 @@ class GetHostKevFindings {
   Future<HostKevFindings> call(String hostId) => _repository.forHost(hostId);
 }
 
+/// The Falcon summary screen's read: the last sync and what the held findings add up to.
+class GetFalconSummary {
+  const GetFalconSummary(this._repository);
+
+  final KevFindingRepository _repository;
+
+  Future<FalconSummary> call() => _repository.summary();
+}
+
 /// A device's security agent install attempts. A read, so the panel loads it on open.
 class GetHostSecurityAgentInstalls {
   const GetHostSecurityAgentInstalls(this._repository);

@@ -193,6 +193,7 @@ void _registerUseCases() {
     ..registerSingleton(GetHosts(hosts))
     ..registerSingleton(RequestHostRemoval(hosts))
     ..registerSingleton(GetHostKevFindings(locator<KevFindingRepository>()))
+    ..registerSingleton(GetFalconSummary(locator<KevFindingRepository>()))
     ..registerSingleton(GetHostSecurityAgentInstalls(locator<SecurityAgentInstallRepository>()))
     ..registerSingleton(RevealAssignedPerson(hosts))
     ..registerSingleton(ClearAssignedPerson(hosts))

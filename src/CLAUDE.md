@@ -2064,6 +2064,12 @@ first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not 
 sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
 until the next sync fills it.
 
+**The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
+caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
+fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never
+calls Falcon, so it is as old as the last sync; `Connected` is false unless Falcon is enabled, configured and its last sync worked,
+and a failed last sync reports no mismatches, as the host page does. "Unmatched" counts Falcon devices, not findings.
+
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
 That is the server log, not an audit store: Settings > Auditing ships nothing yet (see "Audit event shipping").

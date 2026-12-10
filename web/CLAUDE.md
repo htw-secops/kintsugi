@@ -879,7 +879,11 @@ US keyboard controlling a French host types the wrong letters.
 
 ## The Vulnerabilities screens
 
-**Three screens under one menu: CVE Reporting, CVE Mapping and Exposed Applications.** `/vulnerabilities` is CVE
+**Four screens under one menu: CVE Reporting, CVE Mapping, Exposed Applications and CrowdStrike.** CrowdStrike (`/vulnerabilities/falcon`)
+is a read-only summary of what the last Falcon sync holds (`FalconSummary`, mirrored in `kev_findings_mapper.dart`); it never asks Falcon,
+and a never-synced or failed sync says the numbers are not known rather than showing zeros as good news.
+
+(The rest of this section was written for three screens.) `/vulnerabilities` is CVE
 Reporting and `/vulnerabilities/mapping` is the queue, the same shape `/applications` and
 `/applications/failed` already had — the unsuffixed path stays the reporting view so anything
 already pointing at it lands where it did, and the sidebar's parent entry goes there too rather
