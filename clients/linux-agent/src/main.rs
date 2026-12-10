@@ -609,7 +609,7 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // the update is on disk but the old browser is still running. Root half only, with an identity, best-effort: never
     // fails the check-in. See `browser_updates`.
     if agent_identity.is_some() {
-        browser_probe::run(&client, config, &serial_number);
+        browser_probe::run(&client, config, &serial_number, is_server);
     }
 
     patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref(), is_server);

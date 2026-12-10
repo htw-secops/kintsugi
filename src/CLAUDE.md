@@ -1893,7 +1893,7 @@ its first try. Not built here: a newer BIOS from Dell or Lenovo is still named, 
 `ProductType` and the Linux agent `systemctl get-default`, each through one `system_info::is_server`, and both send
 `isServer` on every check-in (`CreateHostCommand.IsServer`, `Host.RecordRole`). The agent has already acted on it
 before the server hears: on a server neither agent patches anything by itself — no tray prompt, no silent pass, no
-Linux unattended cycle — and only a forced run from the admin UI patches it (see the agents' `CLAUDE.md` files). So the
+browser update pass, no Linux unattended cycle — and only a forced run from the admin UI patches it (see the agents' `CLAUDE.md` files). So the
 column is a record of the agent's decision, and nothing on the server changes what an agent does with it yet.
 
 - **Null keeps the stored role**, as `TrayRunning` and `DiskEncryption` do. macOS never sends it (a Mac is never a

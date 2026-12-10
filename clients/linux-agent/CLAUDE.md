@@ -68,8 +68,10 @@ is never stood down by a failed read.
 scheduled cycle (`apt`/`dnf` upgrade plus applications) whenever it fell due, at any hour, retried what failed, and
 the silent pass patched every closed application each hour. On a server it now collects an administrator's forced
 runs exactly as before and then stops (`UnattendedPlan`), logging one line saying why; the silent pass logs the same
-reason and returns. A desktop nobody is logged in to is unchanged. Software titles, browser updates, inventory, the
-OS update search, restart-needed reporting and the remote shell are untouched. The answer travels as
+reason and returns, and so does the browser update pass (`browser_probe::server_hold`, which a server's own patch run
+replaces: IP-1131 installs every pending application, browsers included). A desktop nobody is logged in to is
+unchanged. Software titles, inventory, the OS update search, restart-needed reporting and the remote shell are
+untouched. The answer travels as
 `RegisterHostRequest.isServer` and is kept by the server as `Host.Role`; how a server is patched is the server's
 decision in IP-1127's later cards.
 
@@ -302,6 +304,9 @@ collection can only reach as far back as the host's journal retention (a volatil
 `CLAUDE.md` for the contract, the schedule and the rules; never edit it here). `browser_probe.rs` is the root half and
 `browser_prompt.rs` the per-user agent's. After the security agent report in `register_and_report` (root, with an identity,
 best-effort) the service fetches the plan (`POST /api/browser-updates`) and looks at every install of a listed browser.
+**Not on a server** (`server_hold`, IP-1128): the pass returns before fetching anything, because it updates a browser by
+itself and a server is patched only from the admin console. Its own patch run (IP-1131) takes the browsers with
+everything else.
 
 - **Installs found:** the vendor packages `google-chrome-stable` (`/opt/google/chrome`) and `microsoft-edge-stable`
   (`/opt/microsoft/msedge`), asked of the host's own manager (`dpkg-query`, or `rpm -q` on dnf, yum and zypper hosts; pacman

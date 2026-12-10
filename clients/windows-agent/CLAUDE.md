@@ -144,7 +144,12 @@ service's silent pass patched every closed application each hour. Now:
   no retry, and it never asks `presence` whether a prompt could be seen;
 - "Install updates now" is greyed, and the status line says "Kintsugi patches this server from the admin console"
   (`tray_menu::patch_line`), except while a forced run shows its own progress;
-- the service's silent pass (`silent_pass_hold`) returns before anything, the no-restart Windows updates included.
+- the service's silent pass (`silent_pass_hold`) returns before anything, the no-restart Windows updates included;
+- the hourly browser update pass (`browser_probe::server_hold`) starts no Chrome or Edge updater.
+
+**Priority updates need no gate of their own.** `priority_updates` only orders an install something else started (the
+prompted cycle, the unattended install, a forced run); it never installs. On a server the first two are already closed,
+so the only install it can order there is an administrator's forced run named `Windows`, which keeps its order.
 
 Unchanged, deliberately: forced runs from the admin UI (the tray's and `run_forced_patch_runs_unattended`), software
 titles, inventory, the Windows update search and its report, restart-needed reporting and the remote shell. Every
@@ -1290,6 +1295,8 @@ anyhow only; the one allowed difference is its `log` line). It holds the server 
 `{"browsers":[{"app","fixed_version","cves"}]}`, written in its module doc), the numeric version compare, `decide`
 (relaunch, run the updater, or nothing) and the relaunch schedule. `browser_probe.rs` is Windows's half (finding installs,
 running versions, starting updaters, the hourly pass and the prompt answers) and `browser_prompt.rs` the tray's.
+**The hourly pass does nothing on Windows Server** (`browser_probe::server_hold`, IP-1128): it starts an updater by
+itself, and a server is patched only from the admin console; its own patch run (IP-1131) takes the browsers too.
 After each hourly check-in the service fetches the plan (a failure or an empty plan does nothing, and is logged) and
 looks at every install of a listed browser: per machine (`Program Files`, `Program Files (x86)`) and per user
 (`C:\Users\<profile>\AppData\Local`, every real profile; the service is SYSTEM, so HKCU is not anybody's).
