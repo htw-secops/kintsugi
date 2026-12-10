@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Kintsugi now takes and signs its own newer package-manager scripts (winget, Homebrew, Chocolatey, Flatpak, Snap) when a new server version starts, so script fixes reach computers without anyone pressing Take and Sign on Upgrade Scripts. A script a person edited and signed is left alone and still waits for Take and Sign."
+    }
+  ]
+}
