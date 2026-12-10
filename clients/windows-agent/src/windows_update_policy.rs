@@ -109,7 +109,7 @@ impl Values for Registry {
 pub fn tick() {
     let Some(policy) = policy::load_cached(&config::policy_cache_path()) else { return };
     let state = State::load();
-    let manage = policy.manage_windows_update && !crate::system_info::operating_system().is_ok_and(|os| os.contains("Server"));
+    let manage = policy.manage_windows_update && !crate::system_info::is_server();
     if !manage && state.written.is_empty() {
         return;
     }

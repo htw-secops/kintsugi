@@ -51,6 +51,11 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // WindowsUpdate: why a Windows host is or is not getting updates (the Windows Update policy and the last update
 // scan), read-only, from the Windows agent only (clients/windows-agent/src/update_diagnostics.rs). Null from every
 // other agent and from an older Windows one changes nothing - see Host.RecordWindowsUpdate.
+//
+// IsServer: whether the agent detected that it runs on a server (IP-1128) — ProductType on Windows
+// (system_info::is_server), `systemctl get-default` on Linux. Neither agent patches a server by itself, so this is the
+// server's record of a decision the agent has already made, kept as Host.Role. The macOS agent never sends it (a Mac is
+// never a server), and neither does an agent built before it; null keeps the stored role — see Host.RecordRole.
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -68,7 +73,8 @@ public record CreateHostCommand(
     JsonElement? WindowsUpdateState = null,
     bool? TrayRunning = null,
     string? DiskEncryption = null,
-    WindowsUpdateReport? WindowsUpdate = null) : IRequest<CreateHostResult>, IAgentScopedRequest
+    WindowsUpdateReport? WindowsUpdate = null,
+    bool? IsServer = null) : IRequest<CreateHostResult>, IAgentScopedRequest
 {
     /// <summary>The address the check-in reached the server from, set by HostsController from the connection and never
     /// read from the body: an agent cannot vouch for where it is, which is the point of PrinterSettings.Admits.</summary>

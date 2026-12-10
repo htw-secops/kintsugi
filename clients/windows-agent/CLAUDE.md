@@ -123,6 +123,37 @@ because self-update never re-runs `install.ps1`. It stops new files only: one a 
 is still theirs, so a host suspected of it needs those removed by hand.
 
 
+## Windows Server: one check, and nothing patched by itself (IP-1128)
+
+**`system_info::is_server` is the only answer to "is this a server", and it reads `ProductType`.** There used to be
+three: the product name containing "Server" (disk clean-up, feature upgrades, the unattended install, printers, the
+restart watch, Windows Update policy), `InstallationType` (`update_repair`'s catalog step) and WMI's `ProductType`
+(`hardware_check`). Three readings of one fact can disagree, and the name is a display string Microsoft has renamed
+before. `HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions\ProductType` is where WMI's number comes from (`WinNT`
+is 1, a workstation; `LanmanNT` and `ServerNT` are servers), it sits beside the key `operating_system` already reads,
+and the tray asks it whenever the popup opens, so it is cached for the life of the process. `hardware_check` still uses
+its own pass's WMI number when it has one, through `is_server_product_type`, so the rule is written once. **A value
+that cannot be read is a PC**, and is logged: that keeps every end-user device behaving as it did whatever the registry
+says, at the price of an unreadable server being treated the way every server was before.
+
+**On a server the agent starts no patching of its own.** Before, the tray's prompted cycle had no server check at all:
+an RDP login got the patch dialog, and when the delays ran out it patched and restarted the server mid-day. And the
+service's silent pass patched every closed application each hour. Now:
+
+- the tray's tick (`what_to_start` in `main.rs`) starts only an administrator's forced run: no due cycle, no dialog,
+  no retry, and it never asks `presence` whether a prompt could be seen;
+- "Install updates now" is greyed, and the status line says "Kintsugi patches this server from the admin console"
+  (`tray_menu::patch_line`), except while a forced run shows its own progress;
+- the service's silent pass (`silent_pass_hold`) returns before anything, the no-restart Windows updates included.
+
+Unchanged, deliberately: forced runs from the admin UI (the tray's and `run_forced_patch_runs_unattended`), software
+titles, inventory, the Windows update search and its report, restart-needed reporting and the remote shell. Every
+earlier "never on a server" rule (the unattended install, feature upgrades, disk clean-up, BIOS and drivers, repair
+installs, printers, Windows Update policy) stays as it was, now asking `is_server`. The agent sends the answer as
+`RegisterHostRequest.isServer`, and the server keeps it as `Host.Role`. How a server *is* patched (anytime, a weekly
+window, or only on request) is the server's decision in IP-1127's later cards, not the agent's.
+
+
 ## Self-update and restarting the service
 
 **The Windows service cannot restart itself, and the hand-off that does it has to be watched.** A
@@ -1183,7 +1214,7 @@ or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 e
 It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
 update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check was run on a real Windows 11 PC (1 Dec 2026) against the 533 MB checkpoint package for KB5132061 x64 from the live catalog: its SHA-256 matched the catalog's, and `Get-AuthenticodeSignature` said `Valid` with the signer `CN=Microsoft Corporation, O=Microsoft Corporation`, which is what `signature_is_microsofts` accepts. The package is a WIM (it starts `MSWIM`), not a CAB. Step 3 was run on a real PC (2 Dec 2026, an HP on Windows 11 26H2): the catalog search, both downloads, both hashes and both signatures were right, and it found the two faults fixed below.
 
-**It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, `InstallationType` is `Server` or `Server Core`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.
+**It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, through `system_info::is_server`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.
 
 **Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 8 GiB (`Content-Length` refused above it, and the copy stopped at it; it was 4 GiB until a live answer for KB5132061 x64 listed a 4.73 GB file) and each download has a total deadline of 90 minutes, checked after every chunk in `copy_capped` (reqwest's blocking `.timeout()` restarts on every read, so it cannot bound a transfer; the client's own timeout is a 5-minute stall limit instead), and a catalog answer with more than two files is refused. A download also needs free space: its length times three (download plus wusa's unpacking) plus 2 GB, read when the file starts, so the second file counts what the first took. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (294 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 594 minutes, so a test pins that it stays above. **Each of the ladder's own installs is killed after `os_update::LADDER_INSTALL_BUDGET` (60 minutes)**, the figure that worst case counts; the first install, the one that failed, is `os_update::install`'s ordinary one and has no deadline of its own.
 

@@ -815,10 +815,7 @@ fn snapshot() -> Snapshot {
     let now = now_epoch();
     let windows_asks = os_update::reboot_pending();
     let up_days = if windows_asks { None } else { up_too_long() };
-    let groups = match crate::system_info::operating_system() {
-        Ok(os) if os.contains("Server") => vec!["servers".to_string()],
-        _ => vec![],
-    };
+    let groups = if crate::system_info::is_server() { vec!["servers".to_string()] } else { vec![] };
     let restart_pending = windows_asks || up_days.is_some();
     Snapshot {
         now,

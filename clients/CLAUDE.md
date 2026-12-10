@@ -91,7 +91,8 @@ original — then the others for what each platform forced to differ. The differ
 | Inventory | `/Applications` bundles + Homebrew + App Store (by receipt) | uninstall registry (3 views) + winget + Chocolatey | Flatpak + Snap as *applications*; dpkg/rpm reported separately as packages (see below) |
 | OS updates | `softwareupdate` | Windows Update Agent COM API, via PowerShell | apt / dnf / yum / zypper / pacman / apk |
 | Host identity | hardware serial, always present | SMBIOS serial, **often a placeholder** | DMI serial, **often a placeholder** |
-| Nobody logged in | nothing patches | the service's silent pass patches applications nobody has open, installs the waiting Windows update itself (not on Windows Server, not in maintenance) and runs "Patch now" itself; no prompted cycle | root service patches unattended — see below |
+| Nobody logged in | nothing patches | the service's silent pass patches applications nobody has open, installs the waiting Windows update itself (not on Windows Server, not in maintenance) and runs "Patch now" itself; no prompted cycle | root service patches unattended — see below — except on a server |
+| On a server (IP-1128) | never one: sends no `isServer` | `ProductType` is not 1: the tray starts no cycle and greys "Install updates now", the silent pass does nothing; forced runs only | default target is not `graphical.target`: no unattended cycle, no retries, no silent pass; forced runs only |
 | Silent pass (see "Patching what nobody has open") | per-user process, `SILENT_PASS_DELAY` after each predicted check-in | the service's hourly loop, after `check_in` | the timer's `run_daemon`, after `check_in`, under the lock |
 | "Is it open?" | executable inside the row's bundle, keg or cask bundle | image under the uninstall entry's `InstallLocation` / `DisplayIcon` folder | `/.flatpak-info` in the process's root; `snap.<name>.` cgroup or `/snap/<name>/` |
 | Remote control | per-user process, consent + capture + input | service holds the socket, a **SYSTEM session helper** does the rest, named pipe between | resident root unit holds the socket, per-user process does the rest, unix socket between; X11 via XTEST, Wayland via a separate portal/PipeWire binary |
@@ -326,7 +327,7 @@ override, and the queue's own property (a request names a thing, the privileged 
 verifies it) is the same one.
 
 
-**Only the Linux agent runs a whole cycle with nobody logged in, and it has to.** (The Windows
+**Only the Linux agent runs a whole cycle with nobody logged in, and only on a desktop.** (The Windows
 service's silent pass also patches with nobody logged on, but only applications, and only ones
 nothing is running from — see "Patching what nobody has open". So does its unattended "Patch now",
 but only what an administrator named — see "Patch now with nobody logged on" in the Windows
@@ -334,8 +335,12 @@ but only what an administrator named — see "Patch now with nobody logged on" i
 the operating-system half of a cycle and nothing else: see "The Windows update with nobody logged on" there.)
 Both other agents put the
 patching schedule in the per-user process, which costs nothing when every managed host is somebody's
-desktop. Most of a Linux fleet is servers with no graphical session at all, so the same design would
-mean the majority of hosts silently never patched. The per-user process writes a heartbeat into the
+desktop. A Linux desktop can sit with nobody logged in for weeks, so the same design would leave it
+silently never patched. It used to be argued from servers ("most of a Linux fleet is servers"), and a
+headless server ran the whole cycle, OS upgrade included, at any hour. Since IP-1128 a server
+(`system_info::is_server`: the default target is not `graphical.target`) runs none of it: only an
+administrator's forced runs, collected here. See "A server patches nothing by itself" in the Linux
+`CLAUDE.md`, and the Windows one's "Windows Server" section for the same rule there. The per-user process writes a heartbeat into the
 queue directory (`queue::record_heartbeat`); when the root service's hourly check-in finds none
 recent, it runs the cycle itself with the confirm/delay/warning steps dropped rather than faked —
 there is nobody to ask. The per-user process exits immediately when it has no `DISPLAY`, so an SSH
