@@ -352,6 +352,31 @@ fn read(since: i64, budget: Duration) -> Result<Pass, String> {
     Ok(parse(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// What this PC is, read the same way by the investigation's pass here and by the hardware inventory
+/// (`hardware_inventory.rs`, IP-1135), so there is one set of machine probes rather than two. It leaves `$cs` and
+/// `$bios` set for whatever follows, and needs the `Show` function both scripts define first. Plain text, not a
+/// `format!` template: it is put into each script as a value, so its braces are single. Read back by
+/// [`parse_machine`].
+///
+/// `BIOS_DESCRIPTION` is what Lenovo puts its marketing model in (`ThinkPad T14 Gen 3`), where `Win32_ComputerSystem.Model`
+/// holds the machine type (`21AHS0AB00`); the inventory reports it as the model on a Lenovo, as the NinjaOne Snipe script
+/// did. The investigation ignores it.
+pub(crate) const MACHINE_PROBE: &str = r#"$cs = Get-CimInstance Win32_ComputerSystem
+Show 'MANUFACTURER' $cs.Manufacturer
+Show 'MODEL' $cs.Model
+Show 'SKU' $cs.SystemSKUNumber
+Show 'BASEBOARD' (Get-CimInstance Win32_BaseBoard).Product
+$bios = Get-CimInstance Win32_BIOS
+Show 'BIOS_VERSION' $bios.SMBIOSBIOSVersion
+Show 'BIOS_DESCRIPTION' $bios.Description
+if ($bios.ReleaseDate) { Show 'BIOS_DATE' $bios.ReleaseDate.ToString('yyyy-MM-dd') }
+"#;
+
+/// The `Show` helper every `KEY=value` pass here defines: prints a line only for a value that is there, with line
+/// breaks flattened so one value is one line.
+pub(crate) const SHOW_FUNCTION: &str = r#"function Show($name, $value) { if ($null -ne $value -and "$value" -ne '') { Write-Output ("$name=" + ("$value" -replace '[\r\n]+', ' ')) } }
+"#;
+
 /// The read-only PowerShell pass, from `since` (epoch seconds, the only interpolation besides fixed
 /// numbers). Each line is `KEY=value`; a list is one line per item, `|`-separated with any free text
 /// last. It changes nothing: the Windows Update search only searches.
@@ -369,19 +394,10 @@ pub(crate) fn script(since: i64) -> String {
     format!(
         r#"{UTF8_OUTPUT}$ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-function Show($name, $value) {{ if ($null -ne $value -and "$value" -ne '') {{ Write-Output ("$name=" + ("$value" -replace '[\r\n]+', ' ')) }} }}
-function Utc($t) {{ $t.ToUniversalTime().ToString('o') }}
+{SHOW_FUNCTION}function Utc($t) {{ $t.ToUniversalTime().ToString('o') }}
 $start = [DateTimeOffset]::FromUnixTimeSeconds({since}).UtcDateTime
 
-$cs = Get-CimInstance Win32_ComputerSystem
-Show 'MANUFACTURER' $cs.Manufacturer
-Show 'MODEL' $cs.Model
-Show 'SKU' $cs.SystemSKUNumber
-Show 'BASEBOARD' (Get-CimInstance Win32_BaseBoard).Product
-$bios = Get-CimInstance Win32_BIOS
-Show 'BIOS_VERSION' $bios.SMBIOSBIOSVersion
-if ($bios.ReleaseDate) {{ Show 'BIOS_DATE' $bios.ReleaseDate.ToString('yyyy-MM-dd') }}
-$os = Get-CimInstance Win32_OperatingSystem
+{MACHINE_PROBE}$os = Get-CimInstance Win32_OperatingSystem
 Show 'PRODUCT_TYPE' $os.ProductType
 if ($os.LastBootUpTime) {{ Show 'BOOT' (Utc $os.LastBootUpTime) }}
 
@@ -443,18 +459,7 @@ pub(crate) fn parse(stdout: &str) -> Pass {
     let one = |key: &'static str| all(key).next().map(|v| cut(v, MAX_TEXT));
     let number = |key: &'static str| one(key).and_then(|v| v.parse::<u64>().ok());
 
-    let manufacturer = one("MANUFACTURER");
-    let model = one("MODEL");
-    let sku = one("SKU");
-    let baseboard = one("BASEBOARD");
-    let machine = Machine {
-        board: board_for(manufacturer.as_deref(), model.as_deref(), sku.as_deref(), baseboard.as_deref()),
-        manufacturer,
-        model,
-        sku,
-        bios_version: one("BIOS_VERSION"),
-        bios_date: one("BIOS_DATE"),
-    };
+    let machine = parse_machine(stdout);
 
     let mut fatal_errors: Vec<FatalError> = all("WHEA")
         .filter_map(|line| {
@@ -574,6 +579,28 @@ pub(crate) fn parse(stdout: &str) -> Pass {
         device_updates_searched: searched,
         device_updates_error: one("DEVICE_UPDATES_ERROR"),
     }
+}
+
+/// The [`MACHINE_PROBE`] half of a pass's output. Shared with `hardware_inventory`, which reads the same lines.
+pub(crate) fn parse_machine(stdout: &str) -> Machine {
+    let one = |key: &str| line_value(stdout, key).map(|v| cut(v, MAX_TEXT));
+    let manufacturer = one("MANUFACTURER");
+    let model = one("MODEL");
+    let sku = one("SKU");
+    let baseboard = one("BASEBOARD");
+    Machine {
+        board: board_for(manufacturer.as_deref(), model.as_deref(), sku.as_deref(), baseboard.as_deref()),
+        manufacturer,
+        model,
+        sku,
+        bios_version: one("BIOS_VERSION"),
+        bios_date: one("BIOS_DATE"),
+    }
+}
+
+/// The first non-empty value of `KEY=value` in a pass's output, trimmed.
+pub(crate) fn line_value<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
+    stdout.lines().filter_map(|line| line.trim().strip_prefix(key)?.strip_prefix('=')).map(str::trim).find(|v| !v.is_empty())
 }
 
 /// What a maker's BIOS catalog is keyed on: HP's baseboard product (`8DEA`), Lenovo's four-character

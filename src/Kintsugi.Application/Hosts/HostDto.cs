@@ -57,7 +57,9 @@ public record HostDto(
     bool SecurityAgentDeviceIdChanged = false,
     IReadOnlyList<SecurityToolDto>? SecurityTools = null,
     string? WindowsUpgrade = null,
-    bool WindowsNoLongerServiced = false)
+    bool WindowsNoLongerServiced = false,
+    HardwareInventory? HardwareInventory = null,
+    DateTimeOffset? HardwareInventoryReportedUtc = null)
 {
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
@@ -68,7 +70,10 @@ public record HostDto(
     /// <c>Health</c>, <c>FailedPatchCount</c> and <c>Unstable</c> are only complete when the caller passes the open
     /// patch failures and the device-health verdict, as the Hosts list does. <c>Asset</c> is filled only when the caller
     /// passes the host's asset register record, as both the list and the single-host read do. A caller that cannot (a single host by
-    /// id) gets the part that comes from the host itself: its agent and when it was last seen.
+    /// id) gets the part that comes from the host itself: its agent and when it was last seen. <c>HardwareInventory</c> is
+    /// filled only with <paramref name="includeHardware"/>, which the single-host read passes and the list does not: up to
+    /// sixteen monitors and a cellular block per PC is the host page's detail, not something every poll of the Hosts list
+    /// should carry for the whole fleet.
     /// </remarks>
     public static HostDto FromEntity(
         Host host,
@@ -80,7 +85,8 @@ public record HostDto(
         int failedPatchCount = 0,
         bool unstable = false,
         IReadOnlyList<WindowsPatchBaseline>? windowsBaselines = null,
-        AssetRecord? asset = null)
+        AssetRecord? asset = null,
+        bool includeHardware = false)
     {
         var now = DateTimeOffset.UtcNow;
         // Null baselines means the caller did not load them (a single host by id): no verdict, not "compliant".
@@ -139,6 +145,8 @@ public record HostDto(
             host.WarrantyEndsUtc,
             host.WarrantySource,
             host.WarrantyCheckedUtc,
-            WindowsUpgrade: upgrade);
+            WindowsUpgrade: upgrade,
+            HardwareInventory: includeHardware ? HardwareInventory.FromStored(host.HardwareInventoryJson) : null,
+            HardwareInventoryReportedUtc: includeHardware ? host.HardwareInventoryReportedUtc : null);
     }
 }

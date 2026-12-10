@@ -1994,6 +1994,40 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
 
+### What the PC is made of: the hardware inventory (IP-1135)
+
+The fields above are typed in by a person or imported. `Host.HardwareInventoryJson` is the opposite: what the Windows agent
+itself reports the PC is made of (maker, model, RAM, CPU, system disk, battery, domain, disk serials; SIM facts on a PC with
+a modem; external monitors), for the Snipe-IT sync that replaces NinjaOne's "Snipe bitbucket" script (IP-1134: design A,
+agents report facts and only this server writes Snipe). This card stores and shows it; the sync is IP-1136 and IP-1137.
+`Model` above is the import's and stays separate: the inventory's model is the firmware's, which is what the sync will key a
+Snipe model on.
+
+- **Typed at the boundary, read leniently.** `CreateHostCommand.HardwareInventory` is the `HardwareInventory` record
+  (`Kintsugi.Application/Hosts/HardwareInventory.cs`), hand-mirrored from `clients/windows-agent/src/hardware_inventory.rs`
+  and pinned on both sides by one JSON vector (`HostHardwareInventoryTests.TheAgentsJsonIsRead`, the agent's
+  `the_json_is_the_shape_the_server_reads`, and the web's `hardware_inventory_mapper_test.dart`). It is bound through
+  `HardwareInventoryJsonConverter`, which calls `HardwareInventory.Read` rather than the default reader: a strictly typed
+  record would refuse the whole check-in over one number too big for a `long`, and this object must never cost a host its
+  check-in. `Read` drops a value of the wrong type, a negative or absurd number (RAM over 64 TiB, a disk over 1 PiB, a
+  monitor over 120 inches or 20000 pixels), a SIM word outside `SimStatuses` / `EsimProfileStates` and a monitor with no
+  serial; cuts every string to 255 (a Snipe text column) without splitting a surrogate pair; and caps the monitors and disk
+  serials at 16. The agent's own caps (200 characters, 16 and 16) sit at or below these, so a current agent is never cut:
+  raise the server's first. `TheWordsAreTheAgents` reads `hardware_inventory.rs` and fails if the word lists or the caps
+  part.
+- **Stored whole, as checked, with the time it arrived** (`Host.RecordHardwareInventory`, `HardwareInventoryReportedUtc`),
+  the way `WindowsUpdateStateJson` is kept. Null keeps what is held: an older agent, a Mac or Linux host, and the common
+  case, a Windows agent with nothing new (it sends only on a change or once a day, so the time is at most a day stale on a
+  PC that checks in). A new one replaces the held one **whole**, so a part the agent could not read this time (monitors,
+  say) is gone until it reads it again. `text`, not `varchar`: the checked record is bounded by those caps, and
+  `Host.MaxHardwareInventoryLength` is a guard. `HardwareInventory.FromStored` reads a stored row through `Read` again, so a
+  row written by an older build is held to today's rules.
+- **Only the single-host read carries it.** `HostDto.FromEntity(..., includeHardware: true)` is passed by `GetHostById`
+  (`GET /api/hosts/{id}`, which the host page's Hardware panel reads); the Hosts list, polled every 30 seconds by every open
+  tab, does not, and `ForAgent` blanks it on the check-in answer.
+- **Absent is "the agent could not tell", never "none".** An empty `monitors` or `diskSerials` list is a real answer
+  (read, nothing found); a missing one is not. A PC with no cellular hardware sends no `cellular` at all.
+
 ## The Horizon compliance feed
 
 `GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per device for the Horizon board

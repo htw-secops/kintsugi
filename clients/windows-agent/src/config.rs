@@ -390,6 +390,12 @@ pub fn baseline_cache_path() -> PathBuf {
     program_data_root().join("baseline.json")
 }
 
+/// The hardware inventory the server last accepted, and when (`hardware_inventory::Sent`), so an unchanged one is sent
+/// once a day rather than on every check-in. Holds only what the check-in already sent.
+pub fn hardware_inventory_state_path() -> PathBuf {
+    program_data_root().join("hardware-inventory.json")
+}
+
 /// Where the time of the last health report is kept, so the next one reads only what is new.
 pub fn health_state_path() -> PathBuf {
     program_data_root().join("health-reported")

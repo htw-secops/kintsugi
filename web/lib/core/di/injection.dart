@@ -8,6 +8,7 @@ import '../../data/repositories/kev_finding_repository_impl.dart';
 import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
+import '../../data/repositories/host_hardware_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
 import '../../data/repositories/autonomy_repository_impl.dart';
 import '../../data/repositories/device_report_repository_impl.dart';
@@ -111,6 +112,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<ServerInfoRepository>(ServerInfoRepositoryImpl(api))
     ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
+    ..registerSingleton<HostHardwareRepository>(HostHardwareRepositoryImpl(api))
     ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
     ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
@@ -201,6 +203,7 @@ void _registerUseCases() {
     ..registerSingleton(SetHostMaintenance(hosts))
     ..registerSingleton(UpdateHostProfiles(hosts))
     ..registerSingleton(ImportHostProfiles(hosts))
+    ..registerSingleton(GetHostHardware(locator<HostHardwareRepository>()))
     ..registerSingleton(RequestRemoteControlSession(remoteControl))
     ..registerSingleton(GetRemoteControlSession(remoteControl))
     ..registerSingleton(EndRemoteControlSession(remoteControl))

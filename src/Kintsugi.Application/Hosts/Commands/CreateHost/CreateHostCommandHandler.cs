@@ -58,6 +58,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordTrayRunning(request.TrayRunning);
             existing.RecordDiskEncryption(request.DiskEncryption);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
+            existing.RecordHardwareInventory(request.HardwareInventory?.ToJson(), DateTimeOffset.UtcNow);
             existing.RecordPublicIpAddress(request.PublicIpAddress);
             if (request.OperatingSystemUpdateAvailable == false)
             {
@@ -86,6 +87,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordTrayRunning(request.TrayRunning);
         host.RecordDiskEncryption(request.DiskEncryption);
         host.RecordWindowsUpdate(request.WindowsUpdate);
+        host.RecordHardwareInventory(request.HardwareInventory?.ToJson(), DateTimeOffset.UtcNow);
         host.RecordPublicIpAddress(request.PublicIpAddress);
         host.RecordHeartbeat(HostStatus.Online);
 
@@ -166,6 +168,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         HasAssignedPerson = false,
         WindowsUpdateState = null,
         WindowsUpgrade = null,
+        HardwareInventory = null,
+        HardwareInventoryReportedUtc = null,
         Asset = null,
     };
 
