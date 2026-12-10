@@ -918,3 +918,38 @@ mod tests {
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
     }
 }
+
+/// Against the real machine. The first is read-only and runs on CI's Windows runner (it checks the format, not what a
+/// runner happens to hold). The second **runs the compatibility appraiser**, so it is ignored and run only by hand on a
+/// test PC, as SYSTEM through a one-off scheduled task: `kintsugi_agent-<hash>.exe
+/// feature_repair::real_windows::the_appraiser --ignored --nocapture`. It never runs DISM or SFC.
+#[cfg(all(test, windows))]
+mod real_windows {
+    use super::*;
+
+    #[test]
+    fn the_verdicts_and_the_appraiser_tasks_are_read() {
+        let indicators = read_indicators();
+        let output = os_update::run_powershell_within(&format!("{}{TASKS_SCRIPT}", os_update::UTF8_OUTPUT), std::time::Duration::from_secs(60))
+            .expect("the task query should run");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let tasks = parse_tasks(&text);
+        // What this machine holds, for whoever reads the test log.
+        println!("indicators: {indicators:#?}\ntask lines:\n{text}\nnewest: {tasks:?} ({})", tasks.describe());
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            assert!(line.trim().starts_with("TASK="), "the task query printed something else: {line}");
+        }
+    }
+
+    #[test]
+    #[ignore = "runs the compatibility appraiser"]
+    fn the_appraiser_runs_and_its_exit_code_is_read() {
+        let started = std::time::Instant::now();
+        let code = run_appraiser().expect("the appraiser should start");
+        println!("the compatibility appraiser exited 0x{code:08X} after {} s", started.elapsed().as_secs());
+        let after = parse_tasks(&String::from_utf8_lossy(
+            &os_update::run_powershell_within(&format!("{}{TASKS_SCRIPT}", os_update::UTF8_OUTPUT), std::time::Duration::from_secs(60)).unwrap().stdout,
+        ));
+        println!("its tasks now: {after:?}; indicators now: {:#?}", read_indicators());
+    }
+}
