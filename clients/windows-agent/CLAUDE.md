@@ -133,7 +133,9 @@ before. `HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions\ProductType` is wh
 is 1, a workstation; `LanmanNT` and `ServerNT` are servers), it sits beside the key `operating_system` already reads,
 and the tray asks it whenever the popup opens, so it is cached for the life of the process. `hardware_check` still uses
 its own pass's WMI number when it has one, through `is_server_product_type`, so the rule is written once. **A value
-that cannot be read is a PC**, and is logged: that keeps every end-user device behaving as it did whatever the registry
+that cannot be read is a PC**, and is logged, but is **not reported**: `server_answer` is `None` and
+`RegisterHostRequest.isServer` is omitted, so the server keeps the role it has rather than turning a known server into
+an end-user device over one failed read (Roman's review of #290): that keeps every end-user device behaving as it did whatever the registry
 says, at the price of an unreadable server being treated the way every server was before. **Windows 10/11 Enterprise
 multi-session (Azure Virtual Desktop) reports `ProductType` 3 and so counts as a server** although people work at it: no
 tray cycle, no silent pass, no feature upgrade, no repair. The old checks called it a PC (its name has no "Server", and
