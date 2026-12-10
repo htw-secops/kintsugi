@@ -2156,6 +2156,83 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
   (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
   Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
   rewritten each run.
+- **The Snipe-IT connection is Settings > Snipe-IT's** (IP-1136): `LookUpWarrantiesCommandHandler` reads
+  `SnipeItSettings` through `SnipeItConnection.From`, whether or not the asset sync is on, and `SnipeItWarrantyClient`
+  reads through `SnipeItClient`, so it shares the sync's paging, short-read check and pace. Migration
+  `AddSnipeItSettings` copied the old `WarrantySettings.SnipeItUrl`/`SnipeItToken`; those two columns are no longer read
+  or written and are left for a later migration to drop once the copy is checked.
+
+## Snipe-IT: the asset sync
+
+`SyncSnipeItAssetsCommandHandler` keeps each Windows PC's Snipe-IT asset up to date from the hardware inventory its agent
+reports (IP-1136; the inventory is IP-1135 above), replacing NinjaOne's "Snipe bitbucket" script. Design A (IP-1134):
+agents only report facts and **this server alone writes Snipe**, so no PC holds a Snipe token. Windows only: gwtools'
+`jamf-snipe-sync` keeps the Macs, and each asset has one writer. Configured at Settings > Snipe-IT (`SnipeItSettings`,
+`AdminSnipeItSettingsController` under `/api/admin/snipe-it-settings`, every route `[RequireAdminSession]`, served by
+nginx's general `/api` location, `SnipeItSettingsRouteTests`); run hourly by `SnipeItSyncBackgroundService` and by
+"Sync now", one at a time through `SnipeItSyncCoordinator` (Vanta's shape, 409 for a second). Off until saved, and **in dry
+run until an administrator switches dry run off**.
+
+- **Read whole, then plan, then write.** Every asset (paged, checked against `total`: a short read throws, as
+  `SnipeItWarrantyClient` always did), model and manufacturer is read before anything is decided; a failed read records
+  the reason and writes nothing. The plan is built in memory (`Planner.Build`, pure), so a dry run and a real run plan
+  alike.
+- **Matched by serial, upper-cased and trimmed** (`SnipeItSync.Key`). A serial on two or more assets is **ambiguous** and
+  skipped with the asset ids listed; a placeholder serial (the script's `$invalidSerials`, or under five characters) is
+  skipped rather than matched or created. Asset-tag matching (the script's second try, from `C:\BGInfo\Asset_tag.txt`)
+  is not ported: Snipe owns the tag.
+- **Only what differs is written, from three sources only**: `name` (the hostname), `model_id`, and the mapped custom
+  fields. Comparison is trimmed and case-insensitive, as PowerShell's `-ne` was, so the first real run does not rewrite
+  every field Ninja wrote in another case. **The tag, location, status and checkout of an existing asset are never
+  written**: they belong to people, gwtools and snipe-automations. The field map enforces it too: `SnipeItSettings`
+  refuses any column that is not `_snipeit_[a-z0-9_]+` (Snipe's `db_column_name`; `db_column` is a different field and
+  not what a write takes), so the map cannot name `asset_tag` or `status_id`.
+- **A blank token keeps the stored one only for the same server.** `SnipeItSettings` drops the stored token when the
+  address's scheme, host or port changes (as `AuditSettings` drops its secret on a new provider), so a token given for one
+  Snipe is never sent to an address typed later; the page says so beside the token box.
+- **Unknown never clears anything.** `SnipeItFacts.ValueOf` returns null for a fact the inventory lacks (the agent
+  replaces the inventory whole, so a flaky WMI read arrives blank), for `unknown` disk encryption, and for an empty
+  disk-serial list; null is not written. The model name likewise needs the model, CPU, RAM and disk all known
+  (`SnipeItModelName.Format`); the script wrote `N/A` for an unread disk, which on a flaky read would have moved the
+  asset to another model.
+- **The words are the script's**, so a field Ninja wrote reads the same: `16 GB`, `Yes`/`No`, the SIM sentence with its
+  `Yes - `/`No - ` prefixes, `Not Provisioned on SIM`. Three deliberate differences, in `SnipeItFacts`' remarks:
+  storage is the system disk, last synced is the inventory's report time in UTC written as gwtools writes the Macs'
+  (`2026-12-10 05:00 UTC`), and disk encryption is from the agent's four words (`Encrypted (On)`, `BitLocker Off`).
+- **The model is `<model> <cpu>/<ramGB>/<diskGB>`** (`SnipeItModelName`, the script's `Get-FormattedComputerModelName`
+  as pure functions with tests): its CPU identifiers (`i5`, `U165U` for Core Ultra, `SQ2`, `Ryzen5`, else `CPU`) and its
+  round-up to common RAM and disk sizes. A missing model is created, with the manufacturer (the script's short names)
+  created when missing, the category from the chassis (a tablet pattern from settings, else a battery is a laptop and
+  none a desktop; an unread battery is no category, not the script's guess of desktop) and the fieldset from settings.
+  A model that cannot be created leaves a matched asset's model alone with a warning.
+- **An unmatched host is created** with the new-asset status, and the hostname as its tag unless the instance numbers
+  tags itself (`AutoIncrementTags`, a setting because the API user cannot read Snipe's own settings). A hostname already
+  used as a tag is skipped rather than refused by Snipe mid-run.
+- **The change breaker** (`SnipeItSync.Trips`). A run stops before writing when it would change more than
+  `SnipeItSync.BreakerPercent` (10%) of the matched assets (anything but last synced counts), **or create assets for more
+  than 10% of the hosts in scope, or create any while matching none**. Creates count because the worst failure looks
+  like nothing matching: a wrong address, a token that cannot see the assets or a serial format change would otherwise
+  create an asset for every PC, and do it again the next hour. Last synced moves on every report, so it never trips it.
+  "Allow this run once" (`AllowNextRun`) is spent by the next real run that reads Snipe whole and makes a plan, whatever
+  that plan needs; a failed read and a dry run leave it armed.
+- **Every write is read back.** After each PATCH or POST the asset is read and every written field compared; a field
+  Snipe did not keep is a failure naming it (some Snipe versions drop an unknown custom field with a success answer).
+  Ten failed writes in a row stop the run.
+- **Paced at about 85 requests a minute** (`SnipeItPacer`, a singleton shared with the warranty lookup): there is
+  a 200-a-minute-per-address ban in front of the Snipe it was built for, and the egress address may be shared. A 429 waits
+  its `Retry-After`, capped at 75 s, through `SnipeItPacer.DeferAsync`, which moves the shared next slot so every caller
+  in the process backs off, not only the one refused; writes are retried on a 429 only, reads also on a transport
+  failure. The token goes on each request, never on
+  `DefaultRequestHeaders`, and no error message carries it (`SnipeItConnection.ToString` and the update command's leave it
+  out too).
+- **Every Snipe string is html-unescaped** in `SnipeItClient` (`&#039;` and friends), or an apostrophe would read as a
+  change every run.
+- **The report** (`SnipeItRunReport`, stored as JSON on `SnipeItSettings.LastRunJson`, returned whole on the settings
+  read): counts, skips with reasons, failures, warnings, the breaker's verdict and the plan (per asset, field, old → new),
+  capped at 500 entries. A dry run stores the plan it would have carried out, which is what an administrator compares with
+  what Ninja wrote before switching writes on. Mirrored by hand in `web/lib/data/models/snipe_it_mapper.dart`.
+- **Not here yet**: monitors and office locations (IP-1137), TechSmith licence seats, and the provisioning scripts that
+  make a PC's first Snipe record with a technician's tag.
 
 ## Windows disk clean-up: switched on, tuned and asked for from the admin UI (IP-1061)
 
