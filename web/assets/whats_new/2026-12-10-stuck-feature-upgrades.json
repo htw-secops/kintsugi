@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A Windows PC below the Windows feature release in Settings > Patching Policy that Windows Update offers no upgrade now says why on its host page, under \"Windows upgrade\": \"Not eligible for Windows 11\" with Windows' own reason, \"Microsoft is holding the upgrade back from this model\", \"Kintsugi is repairing Windows' upgrade check\" or \"Upgrading from Kintsugi's Windows ISO\". A build that is no longer serviced shows the same words after its reason on the Hosts list."
+    },
+    {
+      "kind": "improved",
+      "text": "The next Windows agent repairs Windows' upgrade check by itself when Windows has never judged the PC ready for a newer release, and upgrades a build that is no longer serviced from Kintsugi's own Windows ISO, never past the target release, when Windows Update still offers nothing a few days later. A repair or ISO upgrade that fails is listed on Failed Updates under Windows Update."
+    }
+  ]
+}

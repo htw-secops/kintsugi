@@ -29,6 +29,11 @@ pub struct UpdateState {
     pub scan_updates_found: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<UpdatePolicy>,
+    /// Why Windows Update offers this PC no feature upgrade up to the target, and what Kintsugi did about it
+    /// (`feature_repair::report`); absent when nothing is stuck. The server reads it for the host's page and the
+    /// `UNSUPPORTED_OS` reason (`FeatureUpgradeStatus.cs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_upgrade: Option<crate::feature_repair::Report>,
 }
 
 /// `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate` (and its `AU` subkey). Every field is
@@ -98,7 +103,9 @@ pub fn collect(scan: Option<&crate::os_update::OsUpdateStatus>) -> Result<Update
     }
 
     // The restart flag is read from the registry by `os_update`, which the confirm dialog already trusts for it.
-    Ok(build(&String::from_utf8_lossy(&output.stdout), crate::os_update::reboot_pending(), scan))
+    let mut state = build(&String::from_utf8_lossy(&output.stdout), crate::os_update::reboot_pending(), scan);
+    state.feature_upgrade = crate::feature_repair::report();
+    Ok(state)
 }
 
 /// Joins what the script printed with the restart flag and the scan, split out so it can be tested
@@ -146,6 +153,7 @@ fn parse(stdout: &str) -> UpdateState {
         scan_result_code: None,
         scan_updates_found: None,
         policy: (policy != UpdatePolicy::default()).then_some(policy),
+        feature_upgrade: None,
     }
 }
 

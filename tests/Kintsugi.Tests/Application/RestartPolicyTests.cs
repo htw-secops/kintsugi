@@ -334,7 +334,7 @@ public class RestartPolicyInCheckInTests
         policy.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync((RestartPolicySettings?)null);
         policy.Setup(r => r.GetRulesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(rules);
 
-        return await new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(), policy.Object)
+        return await new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(), policy.Object, CheckInDoubles.Baselines())
             .Handle(new CreateHostCommand("pc", "S1", CheckInMinute: 7, OperatingSystem: os), CancellationToken.None);
     }
 
