@@ -78,6 +78,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<Vulnerability> Vulnerabilities => Set<Vulnerability>();
     public DbSet<CpeAssessment> CpeAssessments => Set<CpeAssessment>();
     public DbSet<VulnerabilityMatch> VulnerabilityMatches => Set<VulnerabilityMatch>();
+    public DbSet<CveNotAffected> CveNotAffected => Set<CveNotAffected>();
     // Linux operating-system packages, deliberately their own table rather than a flag on
     // InstalledApplications — see InstalledPackage on why that separation is the design.
     public DbSet<InstalledPackage> InstalledPackages => Set<InstalledPackage>();

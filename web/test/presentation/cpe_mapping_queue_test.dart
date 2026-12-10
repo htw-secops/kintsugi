@@ -436,6 +436,13 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
   Future<void> resetMapping(String id) async {}
 
   @override
+  Future<void> markCveNotAffected({required String cpeMappingId, required String cveId, required String reason}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> removeCveNotAffected(String id) => throw UnimplementedError();
+
+  @override
   Future<VulnerabilityOverview> readOverview(VulnerabilityQuery query) => throw UnimplementedError();
 
   @override
