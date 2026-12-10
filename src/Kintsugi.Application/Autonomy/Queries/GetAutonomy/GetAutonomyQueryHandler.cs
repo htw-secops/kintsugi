@@ -1,6 +1,7 @@
 using System.Globalization;
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Autonomy.Queries.GetAutonomy;
 
@@ -116,7 +117,8 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
 
         return new AutonomyDto(
             request.Period, from, to, month, oldest,
-            activity.Select(a => a.HostId).Where(names.ContainsKey).Distinct().Count(),
+            // A request alone is not activity on the host: it may never have been collected.
+            activity.Where(a => a.Kind != HostEventKind.PatchNowRequested).Select(a => a.HostId).Where(names.ContainsKey).Distinct().Count(),
             inputs.Hosts.Count, delayed, Math.Round(totalDays, 1),
             new AutonomyPatchesDto(inPeriod.Count, inPeriod.Count(p => !p.AdminStarted), inPeriod.Count(p => p.AdminStarted)),
             buckets, months, causeDtos, kpis, history, BuildHealth(inputs), feed, aiCost);

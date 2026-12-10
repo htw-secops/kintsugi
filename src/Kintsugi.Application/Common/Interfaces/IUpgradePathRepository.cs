@@ -113,6 +113,9 @@ public interface IUpgradePathRepository
     Task<IReadOnlyList<InstallationPatchStatus>> GetInstallationPatchStatusesAsync(CancellationToken cancellationToken);
 }
 
-public record InstallationPatchStatus(Guid HostId, string ApplicationName, string Version, bool? UpdateAvailable);
+/// <param name="Platform">The bucket of the upgrade path this installation resolves to, null with none: what a
+/// forced run names (<c>PatchKnownExploitedCommand</c>).</param>
+/// <param name="Signed">Whether that path's script carries a signature, so an agent would run it.</param>
+public record InstallationPatchStatus(Guid HostId, string ApplicationName, string Version, bool? UpdateAvailable, string? Platform = null, bool Signed = false);
 
 public record UpgradePathStatusRow(string ApplicationName, string Platform, UpgradePathStatus Status);

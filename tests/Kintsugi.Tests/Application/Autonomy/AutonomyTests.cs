@@ -32,6 +32,22 @@ public class AutonomyPatchClassifierTests
     }
 
     [Fact]
+    public void APatchNowKintsugiRaisedItself_IsNotCountedAsAnAdministrators()
+    {
+        var result = AutonomyPatchClassifier.Classify(
+        [
+            new PatchActivityRecord(_host, HostEventKind.PatchNowRequested, "7-Zip", T, "Kintsugi (automatic: known-exploited vulnerability)"),
+            Rec(HostEventKind.PatchNowPickedUp, "7-Zip", 0.1),
+            Rec(HostEventKind.ApplicationPatched, "7-Zip", 0.2),
+            new PatchActivityRecord(_host, HostEventKind.PatchNowRequested, "7-Zip", T.AddHours(1), "admin@example.com"),
+            Rec(HostEventKind.PatchNowPickedUp, "7-Zip", 1.1),
+            Rec(HostEventKind.ApplicationPatched, "7-Zip", 1.2),
+        ]);
+
+        Assert.Equal([false, true], result.Select(p => p.AdminStarted));
+    }
+
+    [Fact]
     public void APatchRightAfterThePickupOfARequestForTheSameThing_WasStartedByAnAdministrator()
     {
         var result = AutonomyPatchClassifier.Classify(

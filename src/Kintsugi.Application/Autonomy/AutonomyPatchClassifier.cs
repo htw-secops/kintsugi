@@ -24,6 +24,12 @@ public record ClassifiedPatch(Guid HostId, string Subject, DateTimeOffset Occurr
 /// press is never counted for two patches.
 /// </para>
 /// <para>
+/// A Patch now that Kintsugi raised itself (its requester starts <see cref="AutomaticRequester"/>: the
+/// disk-freed retry, a known-exploited application) is not an administrator's, so the patch it causes is
+/// on the host's own schedule as far as this page goes. Counting it as admin-started would show patching
+/// getting less autonomous exactly when Kintsugi took more of it over.
+/// </para>
+/// <para>
 /// What this cannot see is a host deciding for itself (hold, prompt, delay): the agents do not report
 /// that, which is why the page says "on the host's own schedule" and never "the host decided".
 /// </para>
@@ -32,29 +38,48 @@ public static class AutonomyPatchClassifier
 {
     public static readonly TimeSpan Window = TimeSpan.FromHours(24);
 
+    /// <summary>How every requester Kintsugi names itself as starts: <c>DeviceInvestigation.Requester</c>,
+    /// <c>ReportUpdateDownloadsCommandHandler.DiskFreedRequester</c>, <c>PatchKnownExploitedCommand.Requester</c>.</summary>
+    public const string AutomaticRequester = "Kintsugi (automatic";
+
     public static IReadOnlyList<ClassifiedPatch> Classify(IEnumerable<PatchActivityRecord> records)
     {
         var result = new List<ClassifiedPatch>();
 
         var groups = records
-            .Where(r => r.Kind is HostEventKind.ApplicationPatched or HostEventKind.OperatingSystemPatched or HostEventKind.PatchNowPickedUp)
+            .Where(r => r.Kind is HostEventKind.ApplicationPatched or HostEventKind.OperatingSystemPatched
+                or HostEventKind.PatchNowPickedUp or HostEventKind.PatchNowRequested)
             .GroupBy(r => (r.HostId, Subject: r.Subject.ToLowerInvariant()));
 
         foreach (var group in groups)
         {
             DateTimeOffset? pickedUp = null;
+            var requestedByKintsugi = false;
+            var pickedUpKintsugis = false;
 
-            // A pickup sorts before a patch at the same instant, so a patch that finished in the same
-            // second the host collected the request still counts as the request's.
-            foreach (var record in group.OrderBy(r => r.OccurredUtc).ThenBy(r => r.Kind == HostEventKind.PatchNowPickedUp ? 0 : 1))
+            // A request sorts before a pickup and a pickup before a patch at the same instant, so a patch
+            // that finished in the same second the host collected the request still counts as the request's.
+            foreach (var record in group.OrderBy(r => r.OccurredUtc).ThenBy(r => r.Kind switch
+                     {
+                         HostEventKind.PatchNowRequested => 0,
+                         HostEventKind.PatchNowPickedUp => 1,
+                         _ => 2,
+                     }))
             {
-                if (record.Kind == HostEventKind.PatchNowPickedUp)
+                if (record.Kind == HostEventKind.PatchNowRequested)
                 {
-                    pickedUp = record.OccurredUtc;
+                    requestedByKintsugi = record.Actor?.StartsWith(AutomaticRequester, StringComparison.Ordinal) == true;
                     continue;
                 }
 
-                var adminStarted = pickedUp is { } at && record.OccurredUtc - at <= Window;
+                if (record.Kind == HostEventKind.PatchNowPickedUp)
+                {
+                    pickedUp = record.OccurredUtc;
+                    pickedUpKintsugis = requestedByKintsugi;
+                    continue;
+                }
+
+                var adminStarted = pickedUp is { } at && record.OccurredUtc - at <= Window && !pickedUpKintsugis;
                 pickedUp = null;
                 result.Add(new ClassifiedPatch(record.HostId, record.Subject, record.OccurredUtc, adminStarted));
             }
