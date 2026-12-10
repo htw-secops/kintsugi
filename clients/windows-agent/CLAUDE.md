@@ -721,10 +721,14 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   service started holds the rung for the hour. Only that rung: the appraiser repair, DISM/SFC and Windows Update's own offer
   run on Falcon PCs as on any other. A skipped rung is `isoSkipped: "crowdstrikeFalcon"` in the report, `FALCON_ISO_SKIP` in
   the log and in a failed repair's Failed Updates text, and an ISO upgrade still only wanted is called off. **`repair_install`
-  checks Falcon again itself** (`upgrade_may_leave_wanted`), before an upgrade leaves Wanted and right before setup starts,
-  and calls it off unless Falcon is Absent: each hour moves the install along *before* `feature_repair` runs, and Kintsugi's
-  own security install can put Falcon on in between, so `feature_repair`'s call-off alone could come an hour late. **The rung can
-  come back once the CSBoot.sys rollback is understood**: drop the `Falcon::Present` arm in `next_step`.
+  checks Falcon again itself** (`upgrade_may_leave_wanted`), before an upgrade leaves Wanted and right before setup starts:
+  each hour moves the install along *before* `feature_repair` runs, and Kintsugi's own security install can put Falcon on in
+  between, so `feature_repair`'s call-off alone could come an hour late. Present calls it off at both checks and only Absent
+  lets it go on. **Unknown waits at the first and calls off only at the second** (`Check`): after every service start the
+  cache is empty until the security agent check runs, which is after the install tick, so calling off there cost a
+  non-Falcon PC `feature_repair`'s three-day backoff after every reboot or self-update. The ISO still never starts without
+  an Absent result. **The rung can come back once the CSBoot.sys rollback is understood**: drop the `Falcon::Present` arms in
+  `next_step` and `upgrade_may_leave_wanted`.
 - **Two DISM runs never overlap.** The investigation's `system-repair` action is deferred while `feature_update::running()`
   (an upgrade, or this repair, holds the worker), and marks itself running (`hardware_check::system_repair_running`), which
   `next_step` waits for. Both start on the service thread one after the other today, so the second guard only keeps it so.
