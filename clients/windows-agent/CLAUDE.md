@@ -601,13 +601,31 @@ decision (1 Dec 2026).
   Each medium carries the server's signature over `canonical_text` (SHA-256, build, language), checked against the
   pinned key before anything is downloaded. The ISO is used only if it hashes to that SHA-256, and only one in this
   PC's install language at its build or newer. The download resumes across check-ins (range requests) into
-  `repair-media\`, and waits for 25 GB free beyond the ISO.
+  `repair-media\`. Every go waits for 25 GB free beyond the ISO and the copy setup runs from (`space_needed`), counted
+  even when the ISO is already downloaded.
 - **What runs.** On a worker thread, never the service thread. Setup starts only on mains power. The mounted ISO's
   `setup.exe` must carry a valid Microsoft signature, and its install image must be this PC's build or newer and in
-  its language. Then `setup.exe /auto upgrade /quiet /noreboot /dynamicupdate disable /compat ignorewarning`.
-  Dynamic Update is off because Windows Update is what is broken. `/noreboot` stages the repair, and
-  `os_update::reboot_pending` then reports a restart through `awaiting_restart`, since setup sets neither registry
-  key it reads. That restart is what the restart policy and prompts act on.
+  its language. Then the ISO's contents are copied to `repair-media\setup-media\` (robocopy `/E /A-:R`, inside the
+  agent's state folder, which standard users cannot write to), the ISO is dismounted, `setup.exe`'s signature is checked
+  again on the copy, and that copy runs `setup.exe /auto upgrade /quiet /eula accept /noreboot /dynamicupdate disable
+  /compat ignorewarning /telemetry disable /copylogs <setup-logs>`. **Nothing is mounted while setup runs** (IP-1154): see
+  the evidence below. A failed copy or dismount is the script's exit 3, which puts the install back to wanted rather than
+  marking a good ISO tried. Dynamic Update is off because Windows Update is what is broken. `/noreboot` stages the
+  repair, and `os_update::reboot_pending` then reports a restart through `awaiting_restart`, since setup sets neither
+  registry key it reads. That restart is what the restart policy and prompts act on.
+- **What setup's log said, and BitLocker** (`after_setup`, IP-1154). Once setup exits 0 or 3, the ends of
+  `$WINDOWS.~BT\Sources\Panther\setuperr.log` and `setupact.log` are read for the two lines that stood out in the first
+  rollback: `The TPM reseal failed, the error code is 0x80310030` (`suspects_in`), and a driver setup could not copy
+  into the new Windows (`uncopied_drivers`). Both go in the stage note ("setup's log: TPM reseal failed 0x80310030
+  (BitLocker suspended for two restarts), CrowdStrike\CSBoot.sys not copied"), in the agent's log, and are kept
+  (`State::suspects`) for that run's rollback reason, where the logs `/copylogs` saves after a rollback do not say it.
+  **When the reseal failed, BitLocker on the system drive is suspended with `-RebootCount 2`** before the repair is
+  reported staged (decided 11 Dec 2026, to get these PCs up to date). That is NinjaOne's recipe, the only in-place setup
+  that has completed on this fleet. The drive is unprotected from then until the restart, which can be days under
+  `/noreboot`; Windows turns protection back on by itself after the two restarts. Never before setup and never on a
+  clean log (`bitlocker_is_suspended_only_after_setups_log_shows_the_reseal_failed`), so a PC whose reseal worked keeps
+  BitLocker on throughout. A suspend that fails is said in the note, and the repair goes on as before. A run that
+  outlived `SETUP_BUDGET` and was settled by a later tick is not read.
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
@@ -632,11 +650,18 @@ decision (1 Dec 2026).
   asks again in three days. **The target caps every ISO, repairs too** (`Gate::cap`): the target's build or this PC's own,
   whichever is newer, so a PC past the target is repaired at its own build and none is moved past it; a target whose build
   `feature_repair::release_build` does not know caps at this PC's build. A blank target leaves repairs uncapped, as before.
-- **The first real run rolled back because of CrowdStrike Falcon** (an HP ProBook 440 G9, en-US 25H2 to the 26300
-  ISO, 3 to 4 Dec 2026). Setup staged under `/noreboot` and the restart went ahead with the ISO already deleted, but
-  setup could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003), the new Windows did not
-  boot, and Windows rolled back with 0xC1900101-0x20017. `InstallDate` caught the rollback. Expect the same on any PC
-  running Falcon until that is understood.
+- **The first real run rolled back, and why is not established** (an HP ProBook 440 G9 running CrowdStrike Falcon,
+  en-US 25H2 to the 26300 ISO, 3 to 4 Dec 2026; IP-1133). Setup staged under `/noreboot`, then Windows rolled back with
+  0xC1900101-0x20017, a SafeOS boot failure. `InstallDate` caught it. Setup's logs held two suspects, 8 s apart:
+  - it could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003, path not found). Probably a
+    side issue: SafeOS boots before the new Windows' drivers load, and CSBoot's ErrorControl is 1 (boot carries on);
+  - `The TPM reseal failed, the error code is 0x80310030`: FVE_E_BOOTABLE_CDDVD, BitLocker saw bootable DVD media,
+    which was this ISO, mounted for the whole run. The leading candidate: a key sealed to the wrong boot path meets
+    SafeOS with a recovery screen or an unreadable C:. The NinjaOne setup runs that completed here suspended BitLocker
+    for two restarts first.
+  So setup now runs from a copy with nothing mounted, and every run records which of the two lines it hit and whether
+  BitLocker was suspended. Falcon is not ruled out: the ISO upgrade's Falcon skip (`feature_repair.rs`) stays until a
+  repair install completes on a Falcon PC with BitLocker on.
 
 ## Patch now with nobody logged on
 
@@ -755,8 +780,9 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   first repair. `repair_install::request_upgrade` makes the in-place install wanted with purpose `Upgrade`; asked again at
   most every three days, never while one is under way. See "The in-place repair install" for the cap and the gate.
   **Never on a PC with CrowdStrike Falcon** (Shane, 10 Dec 2026, on Roman's review): the one ISO run so far rolled back
-  because setup could not copy Falcon's `CSBoot.sys` (below), and why is not understood. `falcon_from` reads the security
-  agent check this hour already ran (`security_agents::cached`, never a check of its own, which would take the hour's report
+  with setup unable to copy Falcon's `CSBoot.sys` and to reseal BitLocker ("The in-place repair install", above), and
+  the cause is not established. `falcon_from` reads the security agent check this hour already ran
+  (`security_agents::cached`, never a check of its own, which would take the hour's report
   from `security_agents::run`): Ok, Stopped and Degraded are present, Missing is absent, and Unknown or no check yet since the
   service started holds the rung for the hour. Only that rung: the appraiser repair, DISM/SFC and Windows Update's own offer
   run on Falcon PCs as on any other. A skipped rung is `isoSkipped: "crowdstrikeFalcon"` in the report, `FALCON_ISO_SKIP` in
