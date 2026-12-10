@@ -360,3 +360,21 @@ ClaudeAgentSdkStatus claudeAgentSdkStatusFromJson(Map<String, dynamic> json) => 
       version: json['version'] as String?,
       error: json['error'] as String?,
     );
+
+/// Reads a `FalconSettingsDto` (`GET`/`PUT /api/admin/falcon-settings`).
+FalconSettings falconSettingsFromJson(Map<String, dynamic> json) => FalconSettings(
+      enabled: json['enabled'] as bool? ?? false,
+      clientId: json['clientId'] as String? ?? '',
+      hasClientSecret: json['hasClientSecret'] as bool? ?? false,
+      apiBaseUrl: json['apiBaseUrl'] as String? ?? '',
+      isApiBaseUrlDefault: json['isApiBaseUrlDefault'] as bool? ?? true,
+      graceHours: (json['graceHours'] as num?)?.toInt() ?? 48,
+      isConfigured: json['isConfigured'] as bool? ?? false,
+      lastSyncUtc: dateTimeFromJson(json['lastSyncUtc']),
+      lastSyncStatus: json['lastSyncStatus'] as String?,
+      lastSyncFindings: (json['lastSyncFindings'] as num?)?.toInt(),
+      lastSyncUnmatched: (json['lastSyncUnmatched'] as num?)?.toInt(),
+      lastSyncStale: (json['lastSyncStale'] as num?)?.toInt(),
+      lastError: json['lastError'] as String?,
+      browserUpdateApps: stringListFromJson(json['browserUpdateApps']),
+    );

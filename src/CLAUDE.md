@@ -2073,7 +2073,7 @@ property, because they are the register's documented contract and nothing cross-
 
 **Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by an integration caller (the board report's collector): every
 `HostKevFinding` as `source`, `cve`, `serial` (null when no host matched), `hostname`, product and versions, `kb`,
-`found_at`, `first_seen_at`, `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
+`found_at`, `first_seen_at`, `exprt_rating` (Falcon's ExPRT word, kept raw and upper-cased; null if Falcon sent none, the field name confirmed against a live tenant 2026-12-09), `kev_due_date` (CISA's due date as a plain date, `2026-11-22`, read from the CVE's `Vulnerability` row at request time; a date and not a moment, so "now > due" cannot call a device overdue part-way through the due day; null when no row, which includes every server with vulnerability assessment off, since only that writes the row), `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
 `source_ok`. **`synced_at` is the last *successful* read** (`FalconSettings.LastSuccessUtc`; a failed sync moves
 `LastSyncUtc` and leaves it), and **`source_ok` is true only when the last sync worked and that read was under 3 hours ago**
 (`MaxSyncAge`, the sync being hourly). False means the rows may be old or the source is off: a caller must not read an empty
@@ -2084,6 +2084,12 @@ null keeps the stored list, so an older settings page cannot clear it. **Age mus
 first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not `first_seen_at`, which is only when this server's
 sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
 until the next sync fills it.
+
+**The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
+caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
+fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never
+calls Falcon, so it is as old as the last sync; `Connected` is false unless Falcon is enabled, configured and its last sync worked,
+and a failed last sync reports no mismatches, as the host page does. "Unmatched" counts Falcon devices, not findings.
 
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
@@ -2262,8 +2268,8 @@ and the read are stable. There is deliberately no machine-to-machine token.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a
-**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14, the "fixed within 14 days" the Horizon report
-states; not CISA's own due date, which differs per entry). The clock is the CVE's, not the device's: Kintsugi does not record when
+**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14; not CISA's own due date, which differs per entry, and
+**not Horizon's rule**: Horizon and the CrowdStrike page count 14 days from the day Falcon first found it on the device, so the numbers can differ). The clock is the CVE's, not the device's: Kintsugi does not record when
 a CVE first became open on a device, so a CVE added long ago is overdue on a device that only just got it. `KevBacklog.Compute` (pure) is the one
 rule; "open" is every live device running an affected version, **patched side included** (`HostCveExposure.LoadOpenExploitedAsync`:
 the Hosts list's per-installation split, with both buckets joined, because a KEV with no vendor fix or a stale `LatestVersion` must not
@@ -2758,8 +2764,8 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   close a finding after a reboot, so a short grace period floods the list with false alarms.
 - Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
   blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
-  for the old address) and never returned, logged or put into an error message. There is no settings screen in
-  the admin UI yet; set it through the API.
+  for the old address) and never returned, logged or put into an error message. Settings > CrowdStrike edits it
+  (`falcon_screen.dart`); its Save stays off until the settings have loaded, so a failed load cannot overwrite them.
 - The host page's `falconState` is `ok`, `not_set_up`, `not_synced_yet` (set up, first sync not run) or `failed`.
 
 

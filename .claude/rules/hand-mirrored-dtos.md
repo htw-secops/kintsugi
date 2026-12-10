@@ -54,18 +54,22 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
   (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`, `KevCallers[n]`) are what put a field error under its box.
 - **`IntegrationKevFindingsResponse` (`GET /api/integration/v1/kev-findings`) is mirrored by hand by the caller's collector**, snake_case, pinned
-  per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) and `found_at` may be null.
+  per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) `found_at` may be null, and so may `exprt_rating` (the source's own risk word, upper-cased: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) and `kev_due_date` (CISA's due date as a plain date like `2026-11-22`, from the CVE row; null when vulnerability assessment is off, since that writes the row). They are facts as received, not a fix-by date: the caller works that out, and null means unknown, never "not overdue".
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
   `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
   so a fifth word a later agent sends is ignored by an older server's `Host.RecordDiskEncryption`
   rather than failing the parse of the whole check-in.
+- **`FalconSettingsDto` (`GET`/`PUT /api/admin/falcon-settings`)** is read by `falconSettingsFromJson` in `settings_mapper.dart` and written by
+  `FalconSettingsRepositoryImpl.update`. `browserUpdateApps` holds the server's `KevAppCatalog` keys (`chrome`, `edge`), repeated by hand in `falcon_screen.dart`.
 - **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
   `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
   longer one ignored rather than refused). Nothing judges it yet, and the build and revision are deliberately not in
   it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
   struct changes what a later reader of the JSON finds; nothing cross-checks the two.
+- **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
+  every field defaults to 0 or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
   coupling as well as a shape one.** Only the Linux agent sends it (macOS and Windows have no
   equivalent inventory), and it is `Option`/nullable on both ends so that null means "this agent

@@ -1626,6 +1626,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<string>("ExprtRating")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<string>("FindingId")
                         .IsRequired()
                         .HasMaxLength(128)

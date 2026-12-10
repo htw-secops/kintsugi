@@ -367,7 +367,7 @@ configuration, which is precisely what cannot be captured. Callers that need to 
 provider, which is also where the `hobleyd/kintsugi` default is resolved — at read time, so the
 default lives in one place rather than being written into every row.
 
-**The settings subnav is alphabetical by label.** AI Agent, Asset Register, Auditing, Authentication, Device Investigation,
+**The settings subnav is alphabetical by label.** AI Agent, Asset Register, Auditing, Authentication, CrowdStrike, Device Investigation,
 GitHub, Outlook Signatures, Patching Policy, Vanta. It is a lookup rather than a workflow, so there is no other order a reader
 could predict; keep it that way when adding one.
 
@@ -379,6 +379,13 @@ router gates on it — see "The admin UI" above and the long comment in `Program
 middleware used to be. The OIDC provider is still configured at runtime from the database
 (`DynamicOpenIdConnectOptionsConfigurator`), not at startup.
 
+
+**Settings > CrowdStrike (`falcon_screen.dart`, `/api/admin/falcon-settings`) is Vanta's shape without the sync.** The server syncs on its own
+timer and has no Sync now route, so the screen shows the last sync's result and nothing starts one. The secret is write-only, as on Vanta. The
+API address box shows the effective address, and an untouched default is sent as empty so it stays "the default" rather than becoming a stored
+copy. A changed address makes the server drop the stored secret (it was given for the old address), and the hint says so. A grace period that is
+not a number is refused in the form, because null means "keep the stored value" and would otherwise read as a save. What the sync found is on
+Vulnerabilities > CrowdStrike.
 
 ## What's new
 
@@ -879,7 +886,11 @@ US keyboard controlling a French host types the wrong letters.
 
 ## The Vulnerabilities screens
 
-**Three screens under one menu: CVE Reporting, CVE Mapping and Exposed Applications.** `/vulnerabilities` is CVE
+**Four screens under one menu: CVE Reporting, CVE Mapping, Exposed Applications and CrowdStrike.** CrowdStrike (`/vulnerabilities/falcon`)
+is a read-only summary of what the last Falcon sync holds (`FalconSummary`, mirrored in `kev_findings_mapper.dart`); it never asks Falcon,
+and a never-synced or failed sync says the numbers are not known rather than showing zeros as good news.
+
+(The rest of this section was written for three screens.) `/vulnerabilities` is CVE
 Reporting and `/vulnerabilities/mapping` is the queue, the same shape `/applications` and
 `/applications/failed` already had — the unsuffixed path stays the reporting view so anything
 already pointing at it lands where it did, and the sidebar's parent entry goes there too rather

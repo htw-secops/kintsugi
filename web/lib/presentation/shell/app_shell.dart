@@ -266,6 +266,11 @@ class _Sidebar extends StatelessWidget {
                 if (inVulnerabilities) _SubNav(
                   children: [
                     _SubNavLink(
+                      label: 'CrowdStrike',
+                      path: Routes.vulnerabilitiesFalcon,
+                      selected: location == Routes.vulnerabilitiesFalcon,
+                    ),
+                    _SubNavLink(
                       label: 'CVE Mapping',
                       path: Routes.vulnerabilitiesMapping,
                       selected: location == Routes.vulnerabilitiesMapping,
@@ -345,6 +350,11 @@ class _Sidebar extends StatelessWidget {
                       label: 'Authentication',
                       path: Routes.settingsAuthentication,
                       selected: location == Routes.settingsAuthentication,
+                    ),
+                    _SubNavLink(
+                      label: 'CrowdStrike',
+                      path: Routes.settingsFalcon,
+                      selected: location == Routes.settingsFalcon,
                     ),
                     _SubNavLink(
                       label: 'Device Investigation',

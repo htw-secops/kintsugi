@@ -40,6 +40,7 @@ import '../../presentation/settings/github_screen.dart';
 import '../../presentation/settings/outlook_signatures_screen.dart';
 import '../../presentation/settings/patching_policy_screen.dart';
 import '../../presentation/settings/restart_policy_screen.dart';
+import '../../presentation/settings/falcon_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
@@ -48,6 +49,7 @@ import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
 import '../../presentation/vulnerabilities/exposed_applications_screen.dart';
+import '../../presentation/vulnerabilities/falcon_summary_screen.dart';
 import '../../presentation/whats_new/whats_new_screen.dart';
 import '../di/locator.dart';
 import '../diagnostics/diagnostics_log.dart';
@@ -152,6 +154,7 @@ abstract final class Routes {
   static const vulnerabilities = '/vulnerabilities';
   static const vulnerabilitiesMapping = '/vulnerabilities/mapping';
   static const vulnerabilitiesExposed = '/vulnerabilities/exposed';
+  static const vulnerabilitiesFalcon = '/vulnerabilities/falcon';
 
   static const upgradeScripts = '/upgrade-scripts';
   static const diagnostics = '/diagnostics';
@@ -169,6 +172,7 @@ abstract final class Routes {
   static const settingsPatchingPolicy = '/settings/patching-policy';
   static const settingsRestartPolicy = '/settings/restart-policy';
   static const settingsVanta = '/settings/vanta';
+  static const settingsFalcon = '/settings/falcon';
   static const settingsVulnerabilities = '/settings/vulnerabilities';
   static const settingsWarranty = '/settings/warranty';
   static const signIn = '/login';
@@ -437,6 +441,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             builder: (_, _) => const RestartPolicySettingsScreen(),
           ),
           GoRoute(path: Routes.settingsVanta, builder: (_, _) => const VantaSettingsScreen()),
+          GoRoute(path: Routes.settingsFalcon, builder: (_, _) => const FalconSettingsScreen()),
           GoRoute(
             path: Routes.settingsDeviceInvestigation,
             builder: (_, _) => const DeviceInvestigationSettingsScreen(),
@@ -464,6 +469,10 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.vulnerabilitiesExposed,
             builder: (_, _) => const ExposedApplicationsScreen(),
+          ),
+          GoRoute(
+            path: Routes.vulnerabilitiesFalcon,
+            builder: (_, _) => const FalconSummaryScreen(),
           ),
         ],
       ),
