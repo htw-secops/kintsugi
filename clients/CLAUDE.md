@@ -261,7 +261,12 @@ a host from the admin UI's Installed Applications screen; the server's half is i
   application" names one row on one screen; installing every other pending patch and a reboot-bearing
   OS update would do enormously more than was asked, in the situation where the person asking can
   least absorb the surprise. That is `narrowed_to`, on `PendingWork` on macOS and on `Plan` in the
-  other two, because that is where each agent's version of the type lives.
+  other two, because that is where each agent's version of the type lives. **The one exception is a run
+  named for the OS** (`os_update::OS_FAILURE_APPLICATION_NAME`, `Windows` or `macOS`), which is the
+  instruction to install the OS update: Patch Health's Patch now, and the server's known-exploited pass
+  (`PatchKnownExploitedCommand`). Windows puts the update back in `run_forced`; macOS in `forced_work`,
+  and only when `presence::obstruction` finds somebody at the screen, since on Apple silicon the install
+  waits on its owner's password prompt, which has no timeout. Linux has no such run.
 - **`register_completed` is not called.** A forced run patches one application; the scheduled cycle
   patches everything. Counting it as the cycle would push the real one a whole interval out, so an
   emergency patch would silently cost the host its next ordinary one. `execute`'s `reschedule`

@@ -412,11 +412,11 @@ public class UpgradePathRepository : IUpgradePathRepository
             .Join(_context.Hosts, a => a.HostId, h => h.Id, (a, h) => new { a.HostId, a.Name, a.Version, a.UpdateAvailable, a.ParentApplicationId, h.OperatingSystem })
             .ToListAsync(cancellationToken);
 
-        // Only the four columns the verdict needs. The entity's Script is the bulk of the table (the shared
+        // Only the columns the verdict needs, and whether a signed script exists. The entity's Script is the bulk of the table (the shared
         // winget script sits on every winget row), and this runs on every Hosts, Patch Health and Autonomy load,
         // so reading whole rows here was tens of megabytes a page on a shared database (2026-11-26).
         var heads = await _context.UpgradePaths
-            .Select(p => new PathHead(p.ApplicationName, p.Platform, p.CheckedUtc, p.LatestVersion))
+            .Select(p => new PathHead(p.ApplicationName, p.Platform, p.CheckedUtc, p.LatestVersion, p.Script != null && p.ScriptSignature != null))
             .ToListAsync(cancellationToken);
         var byNameAndPlatform = BuildByNameAndPlatformLookup(heads, p => p.ApplicationName, p => p.Platform, p => p.CheckedUtc);
         var packageManagerNames = await LoadPackageManagerNamesAsync(installed.Select(x => x.ParentApplicationId), cancellationToken);
@@ -437,7 +437,7 @@ public class UpgradePathRepository : IUpgradePathRepository
                 ? (bool?)null
                 : InstallationUpdateStatus(path.LatestVersion, app.Version, app.UpdateAvailable) == true;
 
-            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable));
+            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable, path?.Platform, path?.Signed == true));
         }
 
         return statuses;
@@ -529,7 +529,7 @@ public class UpgradePathRepository : IUpgradePathRepository
             .ToDictionary(g => g.Key, g => g.OrderByDescending(checkedUtc).First());
 
     /// <summary>An upgrade path's name, bucket, check time and latest version, without its Script.</summary>
-    private sealed record PathHead(string ApplicationName, string Platform, DateTimeOffset CheckedUtc, string? LatestVersion);
+    private sealed record PathHead(string ApplicationName, string Platform, DateTimeOffset CheckedUtc, string? LatestVersion, bool Signed);
 
     /// <summary>What the Applications list shows of an upgrade path: every column but the Script and its signature,
     /// which it reports only as present or not.</summary>
