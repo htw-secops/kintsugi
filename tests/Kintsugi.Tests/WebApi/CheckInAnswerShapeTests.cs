@@ -2,6 +2,8 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Moq;
+using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Hosts;
 using Kintsugi.Application.Hosts.Commands.CreateHost;
 using Kintsugi.Domain.Entities;
@@ -106,6 +108,70 @@ public class CheckInAnswerShapeTests
         Assert.Equal("Australia/Sydney", dto.GetProperty("patchWindow").GetProperty("timeZone").GetString());
         Assert.False(dto.GetProperty("patchRunPending").GetBoolean());
     }
+
+    private static readonly string[] PatchingFields =
+        ["patchMode", "patchWindow", "patchRunRequestedUtc", "patchRunPending", "lastServerRunFinishedUtc"];
+
+    /// <summary>The answer the check-in handler really builds for <paramref name="host"/>, serialised as an agent gets it.</summary>
+    private static async Task<JsonDocument> CheckIn(Host host)
+    {
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetBySerialNumberAsync(host.SerialNumber, It.IsAny<CancellationToken>())).ReturnsAsync(host);
+        var handler = new CreateHostCommandHandler(
+            hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(),
+            Mock.Of<IRestartPolicyRepository>(), Kintsugi.Tests.Application.CheckInDoubles.Baselines());
+
+        return Serialise(await handler.Handle(new CreateHostCommand(host.Hostname, host.SerialNumber), CancellationToken.None));
+    }
+
+    // IP-1130 review finding 1: an end-user device's answer carries none of HostDto's patch-mode fields under `host`, so it is
+    // what it was before IP-1130 apart from a null serverPatching.
+    [Fact]
+    public async Task AnEndUserDevicesAnswer_CarriesNoneOfThePatchingFields()
+    {
+        using var json = await CheckIn(new Host("pc-1", "SERIAL-1", "Windows 11 Pro"));
+        var dto = json.RootElement.GetProperty("host");
+
+        foreach (var field in PatchingFields)
+        {
+            Assert.False(dto.TryGetProperty(field, out _), $"host.{field} reached an end-user device");
+        }
+
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("serverPatching").ValueKind);
+    }
+
+    // What IP-1131's agents read: `serverPatching.mode` by name and `serverPatching.patchNow`, at the top level, and the
+    // stripped `host` changes nothing about that. Here a server in Manual with Do now pending.
+    [Fact]
+    public async Task AServersAnswer_CarriesServerPatching_AtTheTopLevel()
+    {
+        var server = new Host("srv-1", "SERIAL-2", "Windows Server 2022");
+        server.RecordRole(isServer: true);
+        server.SetPatchMode(Kintsugi.Domain.Enums.ServerPatchMode.Window, new ServerPatchWindow(DayOfWeek.Sunday, new TimeOnly(22, 0), 2, "Australia/Sydney"));
+        server.RequestPatchRun(DateTimeOffset.UtcNow.AddMinutes(-5));
+
+        using var json = await CheckIn(server);
+        var answer = json.RootElement.GetProperty("serverPatching");
+
+        Assert.Equal("Window", answer.GetProperty("mode").GetString());
+        Assert.True(answer.GetProperty("patchNow").GetBoolean());
+        Assert.Equal("Server", json.RootElement.GetProperty("host").GetProperty("role").GetString());
+        Assert.False(json.RootElement.GetProperty("host").TryGetProperty("patchWindow", out _), "the agent never judges the window itself");
+    }
+
+    // The admin UI's read of the same DTO still gets the mode and Do now flag on every host, end-user devices included.
+    [Fact]
+    public void TheAdminHostDto_StillCarriesTheModeAndDoNowFlag()
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(HostDto.FromEntity(new Host("pc-1", "SERIAL-1")), Options()));
+
+        Assert.Equal("Manual", json.RootElement.GetProperty("patchMode").GetString());
+        Assert.False(json.RootElement.GetProperty("patchRunPending").GetBoolean());
+    }
+
+    private static JsonSerializerOptions Options() =>
+        new ServiceCollection().AddControllers().Services.BuildServiceProvider()
+            .GetRequiredService<IOptions<JsonOptions>>().Value.JsonSerializerOptions;
 
     private static JsonDocument Serialise(CreateHostResult result)
     {

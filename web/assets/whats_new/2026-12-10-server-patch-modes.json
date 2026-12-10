@@ -6,7 +6,7 @@
     },
     {
       "kind": "new",
-      "text": "Do now, in Maintenance window and Manual mode, asks a server to patch at its next check-in, within the hour, and restart if an update needs it. The Servers view has a Mode column showing the mode, when Kintsugi last patched the server, and a Do now still waiting. Servers act on their mode and Do now from the next Windows and Linux agents."
+      "text": "Do now, in Maintenance window and Manual mode, asks a server to patch at its next check-in, within the hour, and restart if an update needs it. The Servers view has a Mode column showing the mode, when Kintsugi last patched the server, and a Do now still waiting. Kintsugi decides at each server's hourly check-in whether it may patch, and servers act on that from the next Windows and Linux agents."
     }
   ]
 }

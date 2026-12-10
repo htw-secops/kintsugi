@@ -167,7 +167,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     }
 
     /// <summary>The check-in answer without the inventory details: they are set by administrators for the Hosts page,
-    /// the agent has no use for them, and the short name is a person's name that need not leave the server.</summary>
+    /// the agent has no use for them, and the short name is a person's name that need not leave the server. Without the
+    /// patch-mode fields too (IP-1130), which the agent reads from <see cref="CreateHostResult.ServerPatching"/>.</summary>
     private static HostDto ForAgent(HostDto dto) => dto with
     {
         Organization = null,
@@ -179,6 +180,13 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         WindowsUpdateState = null,
         WindowsUpgrade = null,
         Asset = null,
+        // IP-1130: the agent hears about patching from the top-level ServerPatching alone. Null leaves these out of the JSON
+        // (HostDto's JsonIgnore), so an end-user device's answer carries nothing it did not before.
+        PatchMode = null,
+        PatchWindow = null,
+        PatchRunRequestedUtc = null,
+        PatchRunPending = null,
+        LastServerRunFinishedUtc = null,
     };
 
     /// <summary>

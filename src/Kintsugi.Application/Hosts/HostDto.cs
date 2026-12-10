@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -60,18 +61,30 @@ public record HostDto(
     bool WindowsNoLongerServiced = false,
     HostRole Role = HostRole.EndUserDevice)
 {
+    // IP-1130. The five patching fields below are nullable and left out of the JSON when null, so the check-in answer can
+    // drop them (CreateHostCommandHandler.ForAgent sets all five to null): an agent reads its word on patching from the
+    // top-level serverPatching, never from here, and an end-user device's answer stays as it was before IP-1130.
+    // HostDto.FromEntity always sets PatchMode and PatchRunPending, so the admin UI still gets both on every host.
+    // CheckInAnswerShapeTests pins both halves.
+
     /// <summary>When this server may patch itself (IP-1130), by name. Manual on every end-user device, where it means
-    /// nothing. Read by <c>host_mapper.dart</c>, which reads a name it does not know as Manual.</summary>
-    public ServerPatchMode PatchMode { get; init; } = ServerPatchMode.Manual;
+    /// nothing. Read by <c>host_mapper.dart</c>, which reads a name it does not know, or none, as Manual.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ServerPatchMode? PatchMode { get; init; }
 
     /// <summary>The saved weekly window, or null when none has been saved. Kept when the mode is not Window.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ServerPatchWindowDto? PatchWindow { get; init; }
 
     /// <summary>When Do now was last pressed, and whether it is still waiting for a run to finish after it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? PatchRunRequestedUtc { get; init; }
-    public bool PatchRunPending { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PatchRunPending { get; init; }
 
     /// <summary>When the server's agent last reported a server patch run finished: "Last patched".</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? LastServerRunFinishedUtc { get; init; }
 
     /// <summary>
