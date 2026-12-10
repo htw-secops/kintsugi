@@ -458,6 +458,12 @@ public static class WingetUpgradeScript
         // 0x8A15008E, and only their own uninstallers refusing kept them. Every other path in this script
         // still never uninstalls.
         //
+        // What a package on that list gets instead, for 0x8A15008E: the newest version its installed technology
+        // can still take (Invoke-UpgradeWithinTechnology). PowerShell 7.7 ships only as an MSIX, so a server's
+        // PowerShell 7.4 MSI failed 0x8A15008E on every run (Dec 2026), while 7.6.9, the long-term release, still
+        // has an MSI that upgrades 7.4 in place. PowerShell is on the list because its MSI is the pwsh.exe at a
+        // fixed path that scheduled tasks and scripts run, and the MSIX build would put it somewhere else.
+        //
         // A third case, added by the owner on 9 Dec 2026: an ARM64 PC holding the x64 (or x86) build of an
         // MSI, whose upgrade winget rightly takes to the ARM64 build. The ARM64 package's
         // RemoveExistingProducts runs the old package's own uninstall, and a DLL custom action in it cannot
@@ -500,13 +506,36 @@ public static class WingetUpgradeScript
             }
 
             # Packages this script never removes, even to reinstall them: browsers and WebView2 update themselves and other
-            # software depends on them, the Google Credential Provider is how people sign in to Windows, and Office is
-            # everybody's work.
+            # software depends on them, the Google Credential Provider is how people sign in to Windows, Office is
+            # everybody's work, and PowerShell 7's MSI is the pwsh.exe scheduled tasks and scripts run by its path.
             function Test-NeverUninstalled {
-                foreach ($pattern in @('Microsoft.Edge', 'Microsoft.Edge.*', 'Microsoft.EdgeWebView2Runtime', 'Google.Chrome', 'Google.Chrome.*', 'Google.CredentialProviderForWindows', 'Microsoft.Office')) {
+                foreach ($pattern in @('Microsoft.Edge', 'Microsoft.Edge.*', 'Microsoft.EdgeWebView2Runtime', 'Google.Chrome', 'Google.Chrome.*', 'Google.CredentialProviderForWindows', 'Microsoft.Office', 'Microsoft.PowerShell', 'Microsoft.PowerShell.*')) {
                     if ($AppId -like $pattern) { return $true }
                 }
                 return $false
+            }
+
+            # For a package Kintsugi will not swap out (Test-NeverUninstalled) whose newest version needs another install
+            # technology (0x8A15008E): the newest version the installed technology can still take, tried newest first, six at
+            # most. winget refuses a version of another technology before it downloads anything. Returns 0 once one installs,
+            # the code of a version whose upgrade ran and failed, or $null when no newer version suits the installed one.
+            function Invoke-UpgradeWithinTechnology {
+                $listed = @(& $winget show --exact --id $AppId --source winget --versions --accept-source-agreements --disable-interactivity)
+                if ($LASTEXITCODE -ne 0) { return $null }
+                $versions = @($listed | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^\d+(\.\d+){1,3}$' } | Select-Object -First 6)
+                foreach ($version in $versions) {
+                    $code = Invoke-WingetUpgrade -Extra @('--version', $version)
+                    if ($code -eq 0) {
+                        [Console]::Out.WriteLine("upgraded $AppName to $version, the newest version its installed technology can take")
+                        return 0
+                    }
+                    # Another technology again (0x8A15008E), or no installer for this host (0x8A150010): the next one down.
+                    if ($code -eq -1978335090 -or $code -eq -1978335216) { continue }
+                    # 0x8A15002B: not newer than the installed version, and nor is anything below it.
+                    if ($code -eq -1978335189) { return $null }
+                    return $code
+                }
+                return $null
             }
 
             # Whether Windows itself runs on ARM64. WMI answers for the machine, where $env:PROCESSOR_ARCHITECTURE answers for
@@ -578,7 +607,13 @@ public static class WingetUpgradeScript
                     return $Code
                 }
                 if (Test-NeverUninstalled) {
-                    [Console]::Error.WriteLine("not reinstalled: $why, and Kintsugi never uninstalls $AppName, which updates itself")
+                    if ($Code -eq -1978335090) {
+                        $within = Invoke-UpgradeWithinTechnology
+                        if ($null -ne $within) { return $within }
+                        [Console]::Error.WriteLine("not reinstalled: $why, no newer version of $AppName comes in the installed one's technology, and Kintsugi never uninstalls $AppName")
+                        return $Code
+                    }
+                    [Console]::Error.WriteLine("not reinstalled: $why, and Kintsugi never uninstalls $AppName")
                     return $Code
                 }
                 $work = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-reinstall-' + [guid]::NewGuid().ToString('N'))
