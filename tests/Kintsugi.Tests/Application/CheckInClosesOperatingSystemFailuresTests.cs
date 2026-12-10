@@ -42,13 +42,30 @@ public class CheckInClosesOperatingSystemFailuresTests
         Assert.Equal(PatchFailureResolution.FalsePositiveAutoResolved, linux.Resolution);
     }
 
+    /// <summary>IP-1125: nothing pending says nothing about a feature upgrade Windows Update will not offer, so the agent's own
+    /// feature-upgrade repair failures stay open.</summary>
+    [Fact]
+    public async Task TheFeatureUpgradeRepairsFailuresStayOpen()
+    {
+        var host = new Host("h", "S1");
+        var appraiser = PatchFailure.Open(host.Id, "Windows", null, null, null,
+            "Windows' upgrade check (its compatibility appraiser) could not be repaired: the compatibility appraiser exited 0x80092003. Kintsugi tries again in three days", Failed);
+        var iso = PatchFailure.Open(host.Id, "Windows", null, null, null,
+            "the in-place upgrade from Kintsugi's Windows ISO did not take (setup failed: setup exit code 0xC1900208); it is not tried again with the same ISO", Failed);
+
+        await CheckIn(host, false, appraiser, iso);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, appraiser.Resolution);
+        Assert.Equal(PatchFailureResolution.Outstanding, iso.Resolution);
+    }
+
     private static async Task CheckIn(Host host, bool? available, params PatchFailure[] outstanding)
     {
         var hosts = new Mock<IHostRepository>();
         hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(host);
         var failures = new Mock<IPatchFailureRepository>();
         failures.Setup(r => r.GetOutstandingForHostAsync(host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(outstanding);
-        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object, Mock.Of<IRestartPolicyRepository>());
+        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object, Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines());
 
         await handler.Handle(new CreateHostCommand(host.Hostname, "S1", OperatingSystemUpdateAvailable: available), CancellationToken.None);
     }

@@ -49,6 +49,20 @@ public class CheckInAnswerShapeTests
         Assert.Equal(address, json.RootElement.GetProperty("agentApiBaseUrl").GetString());
     }
 
+    // The Windows agent's CheckInHost reads `host.windowsNoLongerServiced` (service.rs), and only then may feature_repair.rs
+    // upgrade the PC from Kintsugi's ISO (IP-1125). A renamed or moved field reads as false there, silently.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WindowsNoLongerServiced_IsOnTheHost_WhereTheWindowsAgentReadsIt(bool unserviced)
+    {
+        var dto = HostDto.FromEntity(new Host("host-1", "SERIAL-1")) with { WindowsNoLongerServiced = unserviced };
+
+        using var json = Serialise(new CreateHostResult(dto, WasCreated: false, SuggestedCheckInMinute: null));
+
+        Assert.Equal(unserviced, json.RootElement.GetProperty("host").GetProperty("windowsNoLongerServiced").GetBoolean());
+    }
+
     private static JsonDocument Serialise(CreateHostResult result)
     {
         var options = new ServiceCollection().AddControllers().Services.BuildServiceProvider()

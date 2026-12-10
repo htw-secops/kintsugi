@@ -234,6 +234,7 @@ class HostSummary extends Equatable {
     this.warrantyEndsUtc,
     this.warrantySource,
     this.warrantyCheckedUtc,
+    this.windowsUpgrade,
   });
 
   /// What the device's agent last found for each security tool (CrowdStrike today, any brand tomorrow).
@@ -338,6 +339,11 @@ class HostSummary extends Equatable {
   final String? warrantySource;
   final DateTime? warrantyCheckedUtc;
 
+  /// Why a Windows PC below the patching policy's target release is not being upgraded, and what Kintsugi is doing
+  /// about it, in the server's words (`FeatureUpgradeStatus.cs`): "Not eligible for Windows 11: ...", "Kintsugi is
+  /// repairing Windows' upgrade check", "Upgrading from Kintsugi's Windows ISO". Null when nothing is stuck.
+  final String? windowsUpgrade;
+
   bool get restartRequired => restartRequiredSinceUtc != null;
 
   /// Where the host belongs, as an administrator or an import set them. All null until somebody does:
@@ -411,6 +417,7 @@ class HostSummary extends Equatable {
         warrantyEndsUtc,
         warrantySource,
         warrantyCheckedUtc,
+        windowsUpgrade,
       ];
 }
 

@@ -419,6 +419,12 @@ pub fn feature_update_state_path() -> PathBuf {
     program_data_root().join("feature-update.json")
 }
 
+/// A PC Windows Update offers no feature upgrade: what Windows' verdict said and what was done about it — see
+/// `feature_repair`. Written by the service only.
+pub fn feature_upgrade_repair_path() -> PathBuf {
+    program_data_root().join("feature-upgrade-repair.json")
+}
+
 /// When the service last failed to install the Windows update on a PC nobody was logged on to — see
 /// `service::Agent::install_os_update_while_nobody_logged_on`. Written by the service only.
 pub fn unattended_os_update_path() -> PathBuf {

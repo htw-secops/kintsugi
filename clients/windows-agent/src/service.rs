@@ -323,6 +323,11 @@ struct CheckInHost {
     /// maintenance an empty work list and no forced runs; this is how the service's own Windows installs hold too.
     #[serde(default)]
     in_maintenance: bool,
+    /// The server's word that this PC's Windows build is no longer serviced (`HostDto.WindowsNoLongerServiced`, from
+    /// `WindowsPatchCompliance`'s `UNSUPPORTED_OS`), so the rule is not repeated here. Only then may `feature_repair`
+    /// upgrade it from Kintsugi's ISO. Absent (an older server) is false.
+    #[serde(default)]
+    windows_no_longer_serviced: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -372,6 +377,8 @@ pub struct Agent {
     in_maintenance: bool,
     /// The feature upgrades the last check-in's search found offered, for `feature_update::tick`.
     offered_upgrades: Vec<(String, String)>,
+    /// Whether the server says this PC's build is no longer serviced, from the last check-in that reached it.
+    windows_no_longer_serviced: bool,
 }
 
 impl Agent {
@@ -400,6 +407,7 @@ impl Agent {
             os_update_waiting: None,
             in_maintenance: false,
             offered_upgrades: Vec::new(),
+            windows_no_longer_serviced: false,
         })
     }
 
@@ -475,7 +483,7 @@ impl Agent {
             .map(|mut state| {
                 // The policy as cached before this check-in refreshes it: a target changed on the server shows here one
                 // check-in after the tick acts on it.
-                state.feature_upgrade = crate::feature_update::report(&self.feature_update_context(target_release.as_deref()));
+                state.pending_feature_upgrade = crate::feature_update::report(&self.feature_update_context(target_release.as_deref()));
                 state
             });
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
@@ -528,6 +536,7 @@ impl Agent {
             crate::restart_config::store(policy);
         }
         self.in_maintenance = host_response.host.as_ref().is_some_and(|host| host.in_maintenance);
+        self.windows_no_longer_serviced = host_response.host.as_ref().is_some_and(|host| host.windows_no_longer_serviced);
 
         if host_response.removal_requested {
             logging::info("the server has marked this host for removal — uninstalling instead of continuing this check-in");
@@ -620,7 +629,13 @@ impl Agent {
     /// Moves an in-place repair install of Windows on, if one is wanted or under way — see `repair_install`. Its
     /// download and setup run on a thread of their own, so this returns at once.
     pub fn tick_repair_install(&self) {
-        crate::repair_install::tick(&self.config, self.identity.as_ref());
+        let target = policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release);
+        let gate = crate::repair_install::Gate {
+            target_release: target.as_deref(),
+            in_maintenance: self.in_maintenance,
+            is_server: system_info::operating_system().is_ok_and(|os| os.contains("Server")),
+        };
+        crate::repair_install::tick(&self.config, self.identity.as_ref(), gate);
         // After a restart: whether a maker BIOS the hardware check staged took, and BitLocker back on. No network.
         crate::maker_bios::tick();
     }
@@ -644,6 +659,7 @@ impl Agent {
             // Unknown (the search failed) counts as waiting: the ordinary updates go first, and an unread one may be there.
             quality_update_waiting: self.os_update_waiting.unwrap_or(true),
             offered: &self.offered_upgrades,
+            unserviced: self.windows_no_longer_serviced,
         }
     }
 
@@ -1636,6 +1652,14 @@ mod tests {
         assert!(!older.host.unwrap().in_maintenance);
         let bare: RegisterHostResponse = serde_json::from_str(r#"{"wasCreated":true}"#).unwrap();
         assert!(bare.host.is_none());
+    }
+
+    #[test]
+    fn a_build_no_longer_serviced_is_the_servers_word_and_absent_is_serviced() {
+        let unserviced: RegisterHostResponse = serde_json::from_str(r#"{"host":{"id":"x","windowsNoLongerServiced":true},"wasCreated":false}"#).unwrap();
+        assert!(unserviced.host.unwrap().windows_no_longer_serviced);
+        let older: RegisterHostResponse = serde_json::from_str(r#"{"host":{"id":"x"},"wasCreated":false}"#).unwrap();
+        assert!(!older.host.unwrap().windows_no_longer_serviced);
     }
 
     #[test]

@@ -2,6 +2,7 @@ using System.Text.Json;
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Hosts;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -92,12 +93,14 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
 
     /// <summary>
     /// The Windows feature upgrade the agent says it is moving this host to, and where it stands: the
-    /// <c>featureUpgrade</c> object inside <see cref="Host.WindowsUpdateStateJson"/>, written by the Windows agent's
+    /// <c>pendingFeatureUpgrade</c> object inside <see cref="Host.WindowsUpdateStateJson"/>, written by the Windows agent's
     /// <c>feature_update::report</c> (<c>target</c>, optional <c>title</c>, <c>waiting</c> and <c>installing</c>). The
     /// agent's own update search finds the upgrade but never reported it, so a PC waiting for "Windows 11, version 26H2"
-    /// read as if Kintsugi had not seen it (10 Dec 2026). Null when the agent reports none: no target, the target reached,
-    /// an agent too old to say, or JSON this cannot read. Never marked failed, since a failed upgrade is filed under
-    /// "Windows" with every other Windows update; the agent's reason says when it is waiting out a retry.
+    /// read as if Kintsugi had not seen it (10 Dec 2026). When Windows Update offers none (no <c>title</c>), the reason is
+    /// <see cref="FeatureUpgradeStatus.Describe"/>'s, from the agent's separate <c>featureUpgrade</c> report of why, when it
+    /// has one. Null when the agent reports none: no target, the target reached, an agent too old to say, or JSON this
+    /// cannot read. Never marked failed, since a failed upgrade is filed under "Windows" with every other Windows update;
+    /// the agent's reason says when it is waiting out a retry.
     /// </summary>
     public static PendingUpdateDto? FeatureUpgradeRow(Host host)
     {
@@ -110,7 +113,7 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
         {
             using var document = JsonDocument.Parse(json);
             if (document.RootElement.ValueKind != JsonValueKind.Object
-                || !document.RootElement.TryGetProperty("featureUpgrade", out var upgrade)
+                || !document.RootElement.TryGetProperty("pendingFeatureUpgrade", out var upgrade)
                 || upgrade.ValueKind != JsonValueKind.Object
                 || Text(upgrade, "target") is not { } target)
             {
@@ -118,13 +121,15 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             }
 
             var installing = upgrade.TryGetProperty("installing", out var flag) && flag.ValueKind == JsonValueKind.True;
+            var title = Text(upgrade, "title");
+            var why = title is null ? FeatureUpgradeStatus.Describe(json, host.OperatingSystem) : null;
             var note = installing
                 ? "Installing now. A restart finishes it."
-                : Text(upgrade, "waiting") is { } waiting
+                : (why ?? Text(upgrade, "waiting")) is { } waiting
                     ? Sentence(waiting)
                     : "Due: Kintsugi starts it straight after the check-in.";
             return new PendingUpdateDto(
-                "Windows", "FeatureUpgrade", host.OperatingSystem, Text(upgrade, "title") ?? $"Release {target}", false, note, installing);
+                "Windows", "FeatureUpgrade", host.OperatingSystem, title ?? $"Release {target}", false, note, installing);
         }
         catch (JsonException)
         {

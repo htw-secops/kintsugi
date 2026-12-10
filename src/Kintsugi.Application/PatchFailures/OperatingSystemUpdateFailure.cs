@@ -106,6 +106,20 @@ public static class OperatingSystemUpdateFailure
     /// </summary>
     public static bool IsDiskSpace(string applicationName, string details) => Explain(applicationName, details)?.Title == DiskSpaceTitle;
 
+    /// <summary>
+    /// Whether this is the Windows agent's own feature-upgrade repair failing (<c>feature_repair.rs</c>, IP-1125): Windows'
+    /// upgrade check could not be repaired, or the in-place upgrade from Kintsugi's ISO did not take. A check-in that finds
+    /// no ordinary update waiting says nothing about either, so <c>CreateHostCommandHandler</c> does not close these rows.
+    /// </summary>
+    public static bool IsFeatureUpgradeRepair(string applicationName, string details) =>
+        applicationName == Windows && FeatureUpgradeMarkers.Any(marker => (details ?? string.Empty).Contains(marker, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The start of each failure text: <c>feature_repair::FAILURE_MARKER</c> and
+    /// <c>repair_install::UPGRADE_FAILURE_MARKER</c> in the Windows agent.</summary>
+    private const string AppraiserRepairMarker = "upgrade check (its compatibility appraiser) could not be repaired";
+    private const string IsoUpgradeMarker = "in-place upgrade from kintsugi's windows iso did not take";
+    private static readonly string[] FeatureUpgradeMarkers = [AppraiserRepairMarker, IsoUpgradeMarker];
+
     private const string DiskSpaceTitle = "Not enough disk space";
 
     private sealed record Rule(string? AppliesTo, string[] Markers, Cause Cause);
@@ -114,6 +128,29 @@ public static class OperatingSystemUpdateFailure
     private static readonly Rule[] Rules =
     [
         // Windows
+        // The agent's feature-upgrade repair (feature_repair.rs, IP-1125). First, because the text carries exit codes from the
+        // appraiser, DISM and SFC that other rows match, and its own words are the cause.
+        new(Windows, [AppraiserRepairMarker],
+            new Cause("Windows' upgrade check could not be repaired",
+                "Windows Update offers this PC no upgrade to the target release because Windows has never judged it ready: its "
+                + "compatibility appraiser has not run, or fails. Kintsugi ran the appraiser, then DISM and SFC and the appraiser "
+                + "again, and it still failed. A debloat script that removed parts of Windows is a likely cause.",
+                "Nothing yet: Kintsugi tries again every three days, and if this Windows build is no longer serviced it upgrades the "
+                + "PC from its own Windows ISO, which brings its own appraiser. It is listed as outstanding only if that has not "
+                + "worked within a week: then check the PC has a Windows ISO for its language on the Clients screen, or reset it. "
+                // feature_repair.rs's FALCON_ISO_SKIP, added to the output on such a PC.
+                + "On a PC with CrowdStrike Falcon the ISO upgrade is not tried, because the one ISO run so far rolled back on "
+                + "Falcon's CSBoot.sys, and the output says so: if the repairs do not work, reset the PC, or ask CrowdStrike how "
+                + "to upgrade Windows in place with Falcon installed.",
+                KintsugiRepairs: true)),
+        new(Windows, [IsoUpgradeMarker],
+            new Cause("Windows could not be upgraded from Kintsugi's ISO",
+                "Windows Update would not offer this PC the target release, and its build is no longer serviced, so Kintsugi ran "
+                + "Windows setup from its own copy of Microsoft's ISO. Setup failed, or Windows rolled the upgrade back at the "
+                + "restart. For a rollback the output below gives setup's result and any driver setup could not copy.",
+                "If the output names a driver, the software it belongs to stopped the upgrade (CrowdStrike\\CSBoot.sys is "
+                + "CrowdStrike Falcon's): ask its vendor how to upgrade Windows in place with it installed. A newer ISO on the "
+                + "Clients screen gets the PC another try. Otherwise reset or reimage the PC.")),
         // "GB free on the system drive" is repair_install.rs waiting for room to download its ISO and run setup.
         new(Windows, ["0x80070070", "not enough space", "not enough storage", "gb free on the system drive"],
             new Cause(DiskSpaceTitle,

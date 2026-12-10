@@ -260,7 +260,7 @@ public class GetHostActivityQueryHandlerTests
     public async Task PendingUpdates_ListTheFeatureUpgradeTheAgentReports_WithWhyItWaits()
     {
         _host.RecordWindowsUpdateState(
-            """{"rebootPending":false,"featureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","waiting":"the ordinary Windows updates waiting go in first"}}""");
+            """{"rebootPending":false,"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","waiting":"the ordinary Windows updates waiting go in first"}}""");
 
         var result = await Handler().Handle(new GetHostActivityQuery(_host.Id), CancellationToken.None);
 
@@ -275,9 +275,9 @@ public class GetHostActivityQueryHandlerTests
     }
 
     [Theory]
-    [InlineData("""{"featureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","installing":true}}""", "Windows 11, version 26H2", "Installing now. A restart finishes it.", true)]
-    [InlineData("""{"featureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2"}}""", "Windows 11, version 26H2", "Due: Kintsugi starts it straight after the check-in.", false)]
-    [InlineData("""{"featureUpgrade":{"target":"26H2","waiting":"Windows Update offers this PC no feature upgrade up to the target."}}""", "Release 26H2", "Windows Update offers this PC no feature upgrade up to the target.", false)]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","installing":true}}""", "Windows 11, version 26H2", "Installing now. A restart finishes it.", true)]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2"}}""", "Windows 11, version 26H2", "Due: Kintsugi starts it straight after the check-in.", false)]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","waiting":"Windows Update offers this PC no feature upgrade up to the target."}}""", "Release 26H2", "Windows Update offers this PC no feature upgrade up to the target.", false)]
     public void FeatureUpgradeRow_SaysWhereTheUpgradeStands(string json, string available, string note, bool installing)
     {
         _host.RecordWindowsUpdateState(json);
@@ -290,13 +290,36 @@ public class GetHostActivityQueryHandlerTests
         Assert.Equal(installing, row.Installing);
     }
 
+    /// <summary>Nothing offered: the agent's separate <c>featureUpgrade</c> report of why (IP-1125) is the better reason.</summary>
+    [Fact]
+    public void FeatureUpgradeRow_WithNothingOffered_GivesFeatureRepairsReason()
+    {
+        _host.RecordWindowsUpdateState(
+            """{"pendingFeatureUpgrade":{"target":"26H2","waiting":"Windows Update offers this PC no feature upgrade up to the target"},"featureUpgrade":{"target":"26H2","class":"heldByMicrosoft"}}""");
+
+        var row = GetHostActivityQueryHandler.FeatureUpgradeRow(_host);
+
+        Assert.NotNull(row);
+        Assert.Equal("Release 26H2", row.AvailableVersion);
+        Assert.Equal("Microsoft is holding the upgrade back from this model.", row.Note);
+    }
+
+    /// <summary>The repair's report alone is <c>FeatureUpgradeStatus</c>'s, shown on the Hosts page, not a row here.</summary>
+    [Fact]
+    public void FeatureUpgradeRow_IsNotMadeFromFeatureRepairsReportAlone()
+    {
+        _host.RecordWindowsUpdateState("""{"featureUpgrade":{"target":"26H2","class":"heldByMicrosoft"}}""");
+
+        Assert.Null(GetHostActivityQueryHandler.FeatureUpgradeRow(_host));
+    }
+
     [Theory]
     [InlineData("""{"rebootPending":true}""")]
-    [InlineData("""{"featureUpgrade":null}""")]
-    [InlineData("""{"featureUpgrade":{"title":"Windows 11, version 26H2"}}""")]
-    [InlineData("""{"featureUpgrade":"26H2"}""")]
+    [InlineData("""{"pendingFeatureUpgrade":null}""")]
+    [InlineData("""{"pendingFeatureUpgrade":{"title":"Windows 11, version 26H2"}}""")]
+    [InlineData("""{"pendingFeatureUpgrade":"26H2"}""")]
     [InlineData("""[1,2]""")]
-    [InlineData("""{"featureUpgrade":""")]
+    [InlineData("""{"pendingFeatureUpgrade":""")]
     public void FeatureUpgradeRow_IsNullWhenTheAgentReportsNoneOrNothingReadable(string json)
     {
         _host.RecordWindowsUpdateState(json);
