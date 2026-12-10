@@ -192,6 +192,11 @@ fn unattended_os(inputs: &UnattendedOsInputs) -> UnattendedOs {
     UnattendedOs::Install
 }
 
+/// The patching policy's Windows feature release (`windowsTargetRelease`), from the cached policy. See `feature_update`.
+fn cached_target_release() -> Option<String> {
+    policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release)
+}
+
 fn record_tray_state(tray_running: Option<bool>) {
     let Some(running) = tray_running else {
         return;
@@ -471,9 +476,16 @@ impl Agent {
         let windows_update = crate::update_diagnostics::read(os_update_status.as_ref().and_then(|status| status.scan));
 
         // Best-effort and read-only, like the update check above.
+        let target_release = cached_target_release();
         let windows_update_state = update_state::collect(os_update_status.as_ref())
             .inspect_err(|err| logging::warn(&format!("could not read the Windows servicing state: {err:#}")))
-            .ok();
+            .ok()
+            .map(|mut state| {
+                // The policy as cached before this check-in refreshes it: a target changed on the server shows here one
+                // check-in after the tick acts on it.
+                state.pending_feature_upgrade = crate::feature_update::report(&self.feature_update_context(target_release.as_deref()));
+                state
+            });
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
         let tray_running = crate::presence::console_tray_running();
         record_tray_state(tray_running);
@@ -631,19 +643,24 @@ impl Agent {
     /// Starts a Windows feature upgrade, if the patching policy names a newer release than this PC's and nothing comes
     /// first — see `feature_update`. It runs on a thread of its own, so this returns at once.
     pub fn tick_feature_update(&self) {
-        let target = policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release);
-        crate::feature_update::tick(crate::feature_update::Context {
+        let target = cached_target_release();
+        crate::feature_update::tick(self.feature_update_context(target.as_deref()));
+    }
+
+    /// What `feature_update` decides on, for the check-in's report of it and for the tick after.
+    fn feature_update_context<'a>(&'a self, target: Option<&'a str>) -> crate::feature_update::Context<'a> {
+        crate::feature_update::Context {
             config: &self.config,
             client: &self.client,
             serial_number: &self.serial_number,
             has_identity: self.identity.is_some(),
-            target: target.as_deref(),
+            target,
             in_maintenance: self.in_maintenance,
             // Unknown (the search failed) counts as waiting: the ordinary updates go first, and an unread one may be there.
             quality_update_waiting: self.os_update_waiting.unwrap_or(true),
             offered: &self.offered_upgrades,
             unserviced: self.windows_no_longer_serviced,
-        });
+        }
     }
 
     /// Downloads the pending Windows updates ahead of the install and tells the server where each stands. The

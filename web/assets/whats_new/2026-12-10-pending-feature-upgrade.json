@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "A host's Pending updates tab now lists the Windows feature upgrade Kintsugi is moving it to, such as \"Windows 11, version 26H2\", with why it has not gone in yet: the ordinary Windows updates go first, the PC is on battery, or a restart comes first. It shows from the next Windows agent. Until now the upgrade appeared nowhere, so a PC waiting for it looked as if Kintsugi had missed it."
+    }
+  ]
+}
