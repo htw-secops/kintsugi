@@ -118,6 +118,9 @@ class _SyncPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final failed = summary.lastSyncStatus == 'error';
     final never = summary.lastSyncUtc == null && summary.lastSyncStatus == null;
+    // Not connected and not failed: never synced, or Falcon was switched off (or lost its credentials) after a good
+    // sync. The server removes a switched-off source's rows and records nothing, so the zeros below mean nothing.
+    final unknown = !summary.connected && !failed;
     return KintsugiPanel(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -139,10 +142,10 @@ class _SyncPanel extends StatelessWidget {
                 LocalTimestamp(summary.lastSyncUtc),
               ],
             ),
-            if (never) ...[
+            if (unknown) ...[
               const SizedBox(height: 6),
-              const HintText('Falcon has not synced yet, so the numbers below are not known. "Nothing open" here does '
-                  'not mean nothing is open.'),
+              HintText('${never ? 'Falcon has not synced yet' : 'Falcon is not connected'}, so the numbers below are not '
+                  'known. "Nothing open" here does not mean nothing is open.'),
             ],
             if (failed && summary.lastError != null) ...[
               const SizedBox(height: 6),

@@ -75,6 +75,14 @@ void main() {
     expect(find.text('No open finding is held.'), findsOneWidget);
   });
 
+  testWidgets('says the numbers are not known when Falcon was switched off after a good sync', (tester) async {
+    // The server deletes a switched-off source's rows and records nothing, so the status stays "ok" with no findings.
+    await _open(tester, FalconSummary(lastSyncStatus: 'ok', lastSyncUtc: DateTime.utc(2026, 12, 8)));
+
+    expect(find.text('NOT CONNECTED'), findsOneWidget);
+    expect(find.textContaining('Falcon is not connected, so the numbers below are not known'), findsOneWidget);
+  });
+
   testWidgets('a failed sync shows its error and warns the counts may be old', (tester) async {
     await _open(
       tester,
