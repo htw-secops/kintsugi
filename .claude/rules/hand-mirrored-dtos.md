@@ -86,7 +86,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   (`pc`/`monitor`) on each skip and plan entry to the report, `locations` to the options, and the paste answer
   (`SnipeItOfficeNetworkPaste`), all in the same mapper. `HostDto.office` (`SnipeItOfficePlacement`, its `status` a name) is
   read by `hostHardwareFromJson`. From Snipe the client now also reads `category`, `rtd_location` and `assigned_to`
-  (`{id, name, type}`) on an asset.
+  (`{id, name, type}`) on an asset. IP-1138 removed the tag-numbering switch and the new-asset status from the settings and the
+  update command, replaced the report's `created` with `notInSnipe` (a count) and added `notInSnipeHosts`
+  (`SnipeItNotInSnipe`: `hostname`, `serial`, `lastSeenUtc`), all in the same mapper; an older report without them reads as 0
+  and empty.
 - **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
   every field defaults to 0 or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size

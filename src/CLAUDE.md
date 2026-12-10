@@ -2179,7 +2179,7 @@ run until an administrator switches dry run off**.
   alike.
 - **Matched by serial, upper-cased and trimmed** (`SnipeItSync.Key`). A serial on two or more assets is **ambiguous** and
   skipped with the asset ids listed; a placeholder serial (the script's `$invalidSerials`, or under five characters) is
-  skipped rather than matched or created. Asset-tag matching (the script's second try, from `C:\BGInfo\Asset_tag.txt`)
+  skipped rather than matched or listed. Asset-tag matching (the script's second try, from `C:\BGInfo\Asset_tag.txt`)
   is not ported: Snipe owns the tag.
 - **Only what differs is written, from three sources only**: `name` (the hostname), `model_id`, and the mapped custom
   fields. Comparison is trimmed and case-insensitive, as PowerShell's `-ne` was, so the first real run does not rewrite
@@ -2201,18 +2201,27 @@ run until an administrator switches dry run off**.
   (`2026-12-10 05:00 UTC`), and disk encryption is from the agent's four words (`Encrypted (On)`, `BitLocker Off`).
 - **The model is `<model> <cpu>/<ramGB>/<diskGB>`** (`SnipeItModelName`, the script's `Get-FormattedComputerModelName`
   as pure functions with tests): its CPU identifiers (`i5`, `U165U` for Core Ultra, `SQ2`, `Ryzen5`, else `CPU`) and its
-  round-up to common RAM and disk sizes. A missing model is created, with the manufacturer (the script's short names)
-  created when missing, the category from the chassis (a tablet pattern from settings, else a battery is a laptop and
-  none a desktop; an unread battery is no category, not the script's guess of desktop) and the fieldset from settings.
-  A model that cannot be created leaves a matched asset's model alone with a warning.
-- **An unmatched host is created** with the new-asset status, and the hostname as its tag unless the instance numbers
-  tags itself (`AutoIncrementTags`, a setting because the API user cannot read Snipe's own settings). A hostname already
-  used as a tag is skipped rather than refused by Snipe mid-run.
+  round-up to common RAM and disk sizes. When a matched PC's model changes (more RAM, a bigger disk) to one Snipe lacks,
+  the model is created, with the manufacturer (the script's short names) created when missing, the category from the
+  chassis (a tablet pattern from settings, else a battery is a laptop and none a desktop; an unread battery is no
+  category, not the script's guess of desktop) and the fieldset from settings. That is why the category map, tablet
+  patterns and fieldset outlived PC creates. A model that cannot be created leaves the asset's model alone with a warning.
+- **A PC Snipe does not have is listed "Not in Snipe", never created (IP-1138).** Snipe owns the asset tag: at HTW a
+  sticker is put on at provisioning and recorded then, and Snipe does not number tags itself. A sync-created asset would
+  carry a placeholder tag (the hostname), and once provisioning recorded the PC itself its serial would sit on two assets
+  and the sync would skip it as ambiguous for good. So `Planner.Build` puts each unmatched PC (hostname, serial,
+  `Host.LastSeenUtc`) in `SnipeItRunReport.NotInSnipeHosts`, capped at 500 with `NotInSnipe` the full count, in a dry run
+  and a real run alike. It is not a write, not an error, not a skip, and counts toward neither the breaker nor the
+  failed-write limit; the next run after a technician records the PC matches it by serial and fills in the rest. The
+  settings that served only the create (the tag-numbering switch and the new-asset status) were dropped by migration
+  `DropSnipeItPcCreateSettings`. Monitors still create: their tag is the sync's (`<prefix>-<serial>`), not a sticker.
 - **The change breaker** (`SnipeItSync.Trips`). A run stops before writing when it would change more than
   `SnipeItSync.BreakerPercent` (10%) of the matched assets (anything but last synced counts), **or create assets for more
-  than 10% of the hosts in scope, or create any while matching none**. Creates count because the worst failure looks
-  like nothing matching: a wrong address, a token that cannot see the assets or a serial format change would otherwise
-  create an asset for every PC, and do it again the next hour. Last synced moves on every report, so it never trips it.
+  than 10% of the PCs and monitors in scope, or create any while matching none**. Only monitors are created now, but the
+  create rules stay, because the worst failure looks like nothing matching: a wrong address, a token that cannot see the
+  assets or a serial format change would otherwise create an asset for every monitor in every office, and do it again
+  the next hour. A PC not in Snipe is not a create, so a run that matches no PC and sees no monitor trips nothing and
+  simply lists every PC. Last synced moves on every report, so it never trips it.
   "Allow this run once" (`AllowNextRun`) is spent by the next real run that reads Snipe whole and makes a plan, whatever
   that plan needs; a failed read and a dry run leave it armed.
 - **Every write is read back.** After each PATCH or POST the asset is read and every written field compared; a field
@@ -2231,8 +2240,9 @@ run until an administrator switches dry run off**.
   read): counts, skips with reasons, failures, warnings, the breaker's verdict and the plan (per asset, field, old → new),
   capped at 500 entries. A dry run stores the plan it would have carried out, which is what an administrator compares with
   what Ninja wrote before switching writes on. Mirrored by hand in `web/lib/data/models/snipe_it_mapper.dart`.
-- **Not here yet**: TechSmith licence seats, and the provisioning scripts that make a PC's first Snipe record with a
-  technician's tag. Monitors and office locations are below.
+- **Not here yet**: TechSmith licence seats. A PC's first Snipe record is provisioning's, by hand or its own scripts,
+  with the technician's sticker tag; the "Not in Snipe" list is what tells them which PCs are waiting. Monitors and office
+  locations are below.
 
 ### Snipe-IT: monitors, at the office the server placed the PC in (IP-1137)
 

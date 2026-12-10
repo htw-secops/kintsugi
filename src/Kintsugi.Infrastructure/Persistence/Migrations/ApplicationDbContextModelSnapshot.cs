@@ -3330,9 +3330,6 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("AllowNextRun")
                         .HasColumnType("boolean");
 
-                    b.Property<bool>("AutoIncrementTags")
-                        .HasColumnType("boolean");
-
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -3377,9 +3374,6 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("MonitorUserColumn")
                         .HasMaxLength(191)
                         .HasColumnType("character varying(191)");
-
-                    b.Property<int?>("NewAssetStatusId")
-                        .HasColumnType("integer");
 
                     b.Property<string>("OfficeNetworksJson")
                         .IsRequired()

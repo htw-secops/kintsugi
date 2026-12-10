@@ -25,7 +25,7 @@ public class SnipeItOfficeTests
     private const string OfficeAddress = "203.0.113.10";
 
     private static SnipeItSettings Snipe(params SnipeItOfficeNetwork[] networks) => SnipeItSettings.Create(
-        new SnipeItSettingsValues(null, null, false, true, false, null, null, null, null, null, null, null, OfficeNetworks: networks),
+        new SnipeItSettingsValues(null, null, false, true, null, null, null, null, null, null, OfficeNetworks: networks),
         SnipeItFacts.Keys);
 
     private static Host Pc(string? lan, string? publicAddress)
@@ -212,7 +212,7 @@ public class SnipeItOfficeTests
     public void TheMonitorTagPrefix_IsAPlainWord(string prefix, bool allowed)
     {
         SnipeItSettings Make() => SnipeItSettings.Create(
-            new SnipeItSettingsValues(null, null, false, true, false, null, null, null, null, null, null, null, MonitorTagPrefix: prefix),
+            new SnipeItSettingsValues(null, null, false, true, null, null, null, null, null, null, MonitorTagPrefix: prefix),
             SnipeItFacts.Keys);
 
         if (allowed)
@@ -229,14 +229,14 @@ public class SnipeItOfficeTests
     public void TheMonitorUserField_MustBeACustomField_AndMonitorsNeedAllFourSettings()
     {
         Assert.Throws<DomainException>(() => SnipeItSettings.Create(
-            new SnipeItSettingsValues(null, null, false, true, false, null, null, null, null, null, null, null, MonitorUserColumn: "assigned_to"),
+            new SnipeItSettingsValues(null, null, false, true, null, null, null, null, null, null, MonitorUserColumn: "assigned_to"),
             SnipeItFacts.Keys));
 
         var partial = SnipeItSettings.Create(
-            new SnipeItSettingsValues(null, null, false, true, false, null, null, null, null, null, null, null, 40, 41, 42), SnipeItFacts.Keys);
+            new SnipeItSettingsValues(null, null, false, true, null, null, null, null, null, null, 40, 41, 42), SnipeItFacts.Keys);
         Assert.False(partial.MonitorsConfigured);
         var whole = SnipeItSettings.Create(
-            new SnipeItSettingsValues(null, null, false, true, false, null, null, null, null, null, null, null, 40, 41, 42, "MON"), SnipeItFacts.Keys);
+            new SnipeItSettingsValues(null, null, false, true, null, null, null, null, null, null, 40, 41, 42, "MON"), SnipeItFacts.Keys);
         Assert.True(whole.MonitorsConfigured);
     }
 

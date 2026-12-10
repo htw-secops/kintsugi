@@ -1,7 +1,7 @@
 import '../../domain/entities/snipe_it.dart';
 
 /// Reads Settings > Snipe-IT's wire shapes (IP-1136, IP-1137), mirrored by hand from `SnipeItSettingsDto`,
-/// `SnipeItRunReport` (with `SnipeItMonitorSummary`), `SnipeItOptionsDto`, `SnipeItSyncStatusDto` and
+/// `SnipeItRunReport` (with `SnipeItMonitorSummary` and, since IP-1138, `SnipeItNotInSnipe`), `SnipeItOptionsDto`, `SnipeItSyncStatusDto` and
 /// `SnipeItOfficeNetworkPaste` (`src/Kintsugi.Application/SnipeIt/`, `src/Kintsugi.Domain/Entities/SnipeItOfficeNetwork.cs`),
 /// camelCase. Every field
 /// defaults when absent, so an older server's answer reads as "nothing yet" rather than throwing.
@@ -13,8 +13,6 @@ SnipeItSettings snipeItSettingsFromJson(Map<String, dynamic> json) => SnipeItSet
       enabled: json['enabled'] as bool? ?? false,
       dryRun: json['dryRun'] as bool? ?? true,
       allowNextRun: json['allowNextRun'] as bool? ?? false,
-      autoIncrementTags: json['autoIncrementTags'] as bool? ?? false,
-      newAssetStatusId: _int(json['newAssetStatusId']),
       laptopCategoryId: _int(json['laptopCategoryId']),
       desktopCategoryId: _int(json['desktopCategoryId']),
       tabletCategoryId: _int(json['tabletCategoryId']),
@@ -68,7 +66,7 @@ SnipeItRunReport snipeItRunReportFromJson(Map<String, dynamic> json) => SnipeItR
       error: json['error'] as String?,
       hosts: _int(json['hosts']) ?? 0,
       matched: _int(json['matched']) ?? 0,
-      created: _int(json['created']) ?? 0,
+      notInSnipe: _int(json['notInSnipe']) ?? 0,
       updated: _int(json['updated']) ?? 0,
       unchanged: _int(json['unchanged']) ?? 0,
       failed: _int(json['failed']) ?? 0,
@@ -104,6 +102,15 @@ SnipeItRunReport snipeItRunReportFromJson(Map<String, dynamic> json) => SnipeItR
       ],
       planTruncated: json['planTruncated'] as bool? ?? false,
       monitors: json['monitors'] is Map<String, dynamic> ? _monitors(json['monitors'] as Map<String, dynamic>) : null,
+      notInSnipeHosts: [
+        for (final entry in (json['notInSnipeHosts'] as List<dynamic>?) ?? const [])
+          if (entry is Map<String, dynamic>)
+            SnipeItNotInSnipe(
+              entry['hostname'] as String? ?? '',
+              entry['serial'] as String? ?? '',
+              _date(entry['lastSeenUtc']),
+            ),
+      ],
     );
 
 SnipeItMonitorSummary _monitors(Map<String, dynamic> json) => SnipeItMonitorSummary(
@@ -146,8 +153,6 @@ Map<String, dynamic> snipeItSettingsUpdateToJson(SnipeItSettingsUpdate update) =
       'token': update.token,
       'enabled': update.enabled,
       'dryRun': update.dryRun,
-      'autoIncrementTags': update.autoIncrementTags,
-      'newAssetStatusId': update.newAssetStatusId,
       'laptopCategoryId': update.laptopCategoryId,
       'desktopCategoryId': update.desktopCategoryId,
       'tabletCategoryId': update.tabletCategoryId,

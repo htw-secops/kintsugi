@@ -105,7 +105,7 @@ public partial class SyncSnipeItAssetsTests
         Assert.True(report.Succeeded, report.Error);
         Assert.Empty(report.Failures);
         Assert.Equal((1, 1, 1, 1, 0), (report.Monitors!.HostsInOffice, report.Monitors.Monitors, report.Monitors.Created, report.Monitors.CheckedOut, report.Failed));
-        Assert.Equal(0, report.Created);
+        Assert.Equal(0, report.NotInSnipe);
     }
 
     [Fact]

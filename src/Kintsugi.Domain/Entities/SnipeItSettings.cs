@@ -15,7 +15,8 @@ namespace Kintsugi.Domain.Entities;
 /// <strong>One connection, two readers.</strong> The warranty lookup's Snipe-IT fallback used to hold its own address and
 /// token on <see cref="WarrantySettings"/>; it reads this row now (migration <c>AddSnipeItSettings</c> copied the stored
 /// values across), so a token is rotated in one place. The token belongs to a dedicated Snipe API user whose group can
-/// view, create and edit assets and create models and manufacturers, and nothing else (IP-1134).
+/// view, create and edit assets and create models and manufacturers, and nothing else (IP-1134). Since IP-1138 it creates
+/// only monitor assets, never a PC's.
 /// </para>
 /// <para>
 /// <strong>The field map can only name a custom field.</strong> Each value must look like Snipe's own
@@ -75,13 +76,12 @@ public class SnipeItSettings : BaseEntity
     /// <c>SnipeItSync.BreakerShare</c> of the matched assets. Spent by that run, whatever it does.</summary>
     public bool AllowNextRun { get; private set; }
 
-    /// <summary>Whether this Snipe instance numbers new assets itself (Admin > Settings > Asset tags, auto-increment).
-    /// When it does, a new asset is created with no tag; when it does not, the tag is the hostname.</summary>
-    public bool AutoIncrementTags { get; private set; }
+    // There is no tag numbering switch and no status for new PC assets (both dropped by migration
+    // DropSnipeItPcCreateSettings, IP-1138): the sync never creates a PC. Snipe owns the tag, recorded with the sticker at
+    // provisioning, so a PC Snipe lacks is listed "Not in Snipe" instead. The categories, tablet patterns and fieldset
+    // below stay: a matched PC whose model changed may still need that model created in its chassis' category.
 
-    /// <summary>The status label a newly created asset gets. Never written to an existing asset.</summary>
-    public int? NewAssetStatusId { get; private set; }
-
+    /// <summary>The category a newly created laptop model goes in (a model change on an existing PC).</summary>
     public int? LaptopCategoryId { get; private set; }
 
     public int? DesktopCategoryId { get; private set; }
@@ -162,7 +162,7 @@ public class SnipeItSettings : BaseEntity
     public static SnipeItSettings ConnectionOnly(string? url, string? token)
     {
         var settings = new SnipeItSettings();
-        settings.Apply(new SnipeItSettingsValues(url, token, false, true, false, null, null, null, null, null, null, null),
+        settings.Apply(new SnipeItSettingsValues(url, token, false, true, null, null, null, null, null, null),
             new HashSet<string>());
         return settings;
     }
@@ -213,7 +213,7 @@ public class SnipeItSettings : BaseEntity
 
         foreach (var (id, name) in new[]
                  {
-                     (v.NewAssetStatusId, "status"), (v.LaptopCategoryId, "laptop category"),
+                     (v.LaptopCategoryId, "laptop category"),
                      (v.DesktopCategoryId, "desktop category"), (v.TabletCategoryId, "tablet category"), (v.FieldsetId, "fieldset"),
                      (v.MonitorCategoryId, "monitor category"), (v.MonitorFieldsetId, "monitor fieldset"),
                      (v.MonitorStatusId, "monitor status"),
@@ -287,8 +287,6 @@ public class SnipeItSettings : BaseEntity
         Url = url;
         Token = token ?? (sameSnipe ? Token : null);
         DryRun = v.DryRun;
-        AutoIncrementTags = v.AutoIncrementTags;
-        NewAssetStatusId = v.NewAssetStatusId;
         LaptopCategoryId = v.LaptopCategoryId;
         DesktopCategoryId = v.DesktopCategoryId;
         TabletCategoryId = v.TabletCategoryId;
@@ -363,8 +361,6 @@ public sealed record SnipeItSettingsValues(
     string? Token,
     bool Enabled,
     bool DryRun,
-    bool AutoIncrementTags,
-    int? NewAssetStatusId,
     int? LaptopCategoryId,
     int? DesktopCategoryId,
     int? TabletCategoryId,

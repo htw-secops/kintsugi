@@ -49,10 +49,8 @@ class _SnipeItFormState extends State<SnipeItForm> {
   final _tabletPatterns = TextEditingController();
   bool _enabled = false;
   bool _dryRun = true;
-  bool _autoIncrementTags = false;
 
   /// 0 is "not set": the dropdowns need a non-null value for every item.
-  int _status = 0;
   int _laptop = 0;
   int _desktop = 0;
   int _tablet = 0;
@@ -94,8 +92,6 @@ class _SnipeItFormState extends State<SnipeItForm> {
     setState(() {
       _enabled = s.enabled;
       _dryRun = s.dryRun;
-      _autoIncrementTags = s.autoIncrementTags;
-      _status = s.newAssetStatusId ?? 0;
       _laptop = s.laptopCategoryId ?? 0;
       _desktop = s.desktopCategoryId ?? 0;
       _tablet = s.tabletCategoryId ?? 0;
@@ -155,8 +151,6 @@ class _SnipeItFormState extends State<SnipeItForm> {
         token: _token.text.isEmpty ? null : _token.text,
         enabled: _enabled,
         dryRun: _dryRun,
-        autoIncrementTags: _autoIncrementTags,
-        newAssetStatusId: _id(_status),
         laptopCategoryId: _id(_laptop),
         desktopCategoryId: _id(_desktop),
         tabletCategoryId: _id(_tablet),
@@ -445,7 +439,12 @@ class _SnipeItFormState extends State<SnipeItForm> {
                       'switching dry run off.',
                     ),
                     const SizedBox(height: 16),
-                    const SubHeadingTight('New assets and models'),
+                    const SubHeadingTight('New PC models'),
+                    const HintText(
+                      'The sync never creates a PC: one Snipe-IT does not have is listed under "Not in Snipe-IT" for a '
+                      'technician to record with its sticker tag. These settings are for a PC already in Snipe-IT '
+                      'whose model changed (more RAM, a bigger disk) to a model Snipe-IT does not have yet.',
+                    ),
                     Align(
                       alignment: Alignment.centerLeft,
                       child: SecondaryButton(
@@ -460,8 +459,6 @@ class _SnipeItFormState extends State<SnipeItForm> {
                     if (!(settings?.isConnected ?? false))
                       const HintText('Save the address and token first; the lists come from Snipe-IT itself.'),
                     const SizedBox(height: 8),
-                    _picker('Status for new assets', _status, options?.statusLabels, (v) => _status = v,
-                        'NewAssetStatusId', state.settings),
                     _picker('Laptop category', _laptop, options?.categories, (v) => _laptop = v, 'LaptopCategoryId',
                         state.settings),
                     _picker('Desktop category', _desktop, options?.categories, (v) => _desktop = v,
@@ -470,10 +467,8 @@ class _SnipeItFormState extends State<SnipeItForm> {
                         state.settings),
                     _picker('Fieldset for new models', _fieldset, options?.fieldsets, (v) => _fieldset = v,
                         'FieldsetId', state.settings),
-                    _check('Snipe-IT numbers new asset tags itself', _autoIncrementTags, (v) => _autoIncrementTags = v),
                     const HintText(
-                      'Off: a new asset\'s tag is the PC\'s hostname. The sync never changes the tag, location, '
-                      'status or checkout of an asset that already exists.',
+                      'The sync never changes the tag, location, status or checkout of a PC\'s asset.',
                     ),
                     LabelledField(
                       label: 'Tablet models (one per line)',
@@ -548,7 +543,7 @@ class SnipeItRunPanel extends StatelessWidget {
           const SizedBox(height: 4),
           if (report.error != null) AlertBox.error(report.error!),
           Text(report.dryRun ? 'Dry run: would have' : 'Last run'),
-          Text('${report.created} created, ${report.updated} updated, ${report.unchanged} unchanged, '
+          Text('${report.updated} updated, ${report.unchanged} unchanged, ${report.notInSnipe} not in Snipe-IT, '
               '${report.skipped.length} skipped, ${report.failed} failed, of ${report.hosts} Windows PCs'),
           if (report.monitors != null) ...[
             const SizedBox(height: 4),
@@ -562,8 +557,8 @@ class SnipeItRunPanel extends StatelessWidget {
             const SizedBox(height: 4),
             HintText(
               'Change breaker: ${report.breaker!.changed} of ${report.breaker!.matched} matched assets change and '
-              '${report.breaker!.creating} of ${report.breaker!.hosts} PCs and monitors get a new asset '
-              '(limit ${report.breaker!.limitPercent}% of each, and no new assets when nothing matched)'
+              '${report.breaker!.creating} of ${report.breaker!.hosts} PCs and monitors in scope get a new monitor '
+              'asset (limit ${report.breaker!.limitPercent}% of each, and no new assets when nothing matched)'
               '${report.breaker!.tripped ? (report.breaker!.overridden ? ', allowed once' : ', tripped') : ''}.',
             ),
           ],
@@ -577,7 +572,7 @@ class SnipeItRunPanel extends StatelessWidget {
             onPressed: settings == null ? null : () => bloc.add(const SnipeItAllowNextRunRequested()),
           ),
         const HintText('For the first real run, or a bulk change you mean: lets the next run change more than '
-            'a tenth of the matched assets, or create assets for more than a tenth of the PCs.'),
+            'a tenth of the matched assets, or create monitor assets past the limit.'),
         const SizedBox(height: 12),
         SecondaryButton(
           label: 'Refresh Status',
@@ -627,6 +622,32 @@ class SnipeItLastRun extends StatelessWidget {
                     ]),
               ],
             ),
+          const SizedBox(height: 16),
+          SubHeadingTight('Not in Snipe-IT (${report.notInSnipe})'),
+          if (report.notInSnipe == 0)
+            const HintText('Every Windows PC with a usable serial number has an asset in Snipe-IT.')
+          else ...[
+            const HintText('No Snipe-IT asset has these serial numbers. The sync never creates a PC: record each one in '
+                'Snipe-IT with its sticker tag, and the next run fills in the rest.'),
+            if (report.notInSnipeHosts.length < report.notInSnipe)
+              HintText('Only the first ${report.notInSnipeHosts.length} are listed.'),
+            KintsugiTable(
+              minWidth: 600,
+              columns: const [
+                TableColumnSpec(label: 'Host', width: FlexColumnWidth(1.2)),
+                TableColumnSpec(label: 'Serial number', width: FlexColumnWidth(1.2)),
+                TableColumnSpec(label: 'Last check-in', width: FlexColumnWidth(1)),
+              ],
+              rows: [
+                for (final pc in report.notInSnipeHosts)
+                  KintsugiTableRow(cells: [
+                    Text(pc.hostname, overflow: TextOverflow.ellipsis),
+                    Text(pc.serial, overflow: TextOverflow.ellipsis),
+                    LocalTimestamp(pc.lastSeenUtc),
+                  ]),
+              ],
+            ),
+          ],
           if (report.skipped.isNotEmpty) ...[
             const SizedBox(height: 16),
             SubHeadingTight('Skipped (${report.skipped.length})'),

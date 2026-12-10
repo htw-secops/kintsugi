@@ -17,7 +17,7 @@ public class SnipeItSettingsTests
 
     private static SnipeItSettingsValues Values(
         string? token = Token, bool enabled = false, IReadOnlyDictionary<string, string>? map = null, string? url = "https://snipe.example.com") =>
-        new(url, token, enabled, true, false, 2, 12, 13, 17, 3, map, null);
+        new(url, token, enabled, true, 12, 13, 17, 3, map, null);
 
     [Fact]
     public async Task TheSettingsDto_NeverCarriesTheToken()
@@ -25,7 +25,7 @@ public class SnipeItSettingsTests
         using ApplicationDbContext context = Context();
         var repository = new SnipeItSettingsRepository(context);
         var saved = await new UpdateSnipeItSettingsCommandHandler(repository, context).Handle(
-            new UpdateSnipeItSettingsCommand("https://snipe.example.com", Token, true, true, false, 2, 12, 13, 17, 3,
+            new UpdateSnipeItSettingsCommand("https://snipe.example.com", Token, true, true, 12, 13, 17, 3,
                 new Dictionary<string, string> { [SnipeItFacts.Ram] = "_snipeit_memory_901" }, null),
             CancellationToken.None);
         var read = await new GetSnipeItSettingsQueryHandler(repository).Handle(new GetSnipeItSettingsQuery(), CancellationToken.None);
@@ -36,7 +36,7 @@ public class SnipeItSettingsTests
             Assert.DoesNotContain(Token, JsonSerializer.Serialize(dto));
         }
 
-        Assert.DoesNotContain(Token, new UpdateSnipeItSettingsCommand(null, Token, false, true, false, null, null, null, null, null, null, null).ToString());
+        Assert.DoesNotContain(Token, new UpdateSnipeItSettingsCommand(null, Token, false, true, null, null, null, null, null, null).ToString());
         Assert.DoesNotContain(Token, new Kintsugi.Application.Common.Interfaces.SnipeItConnection("https://snipe.example.com", Token).ToString());
     }
 

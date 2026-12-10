@@ -11,8 +11,6 @@ class SnipeItSettings extends Equatable {
     required this.enabled,
     required this.dryRun,
     required this.allowNextRun,
-    required this.autoIncrementTags,
-    required this.newAssetStatusId,
     required this.laptopCategoryId,
     required this.desktopCategoryId,
     required this.tabletCategoryId,
@@ -41,8 +39,9 @@ class SnipeItSettings extends Equatable {
 
   /// "Allow this run once" is armed: the next real run writes past the change breaker.
   final bool allowNextRun;
-  final bool autoIncrementTags;
-  final int? newAssetStatusId;
+
+  /// The categories, tablet patterns and fieldset a new PC *model* gets: a matched PC whose model changed may need its
+  /// model created. There is no status or tag setting for new PCs, because the sync never creates one (IP-1138).
   final int? laptopCategoryId;
   final int? desktopCategoryId;
   final int? tabletCategoryId;
@@ -79,8 +78,6 @@ class SnipeItSettings extends Equatable {
         enabled,
         dryRun,
         allowNextRun,
-        autoIncrementTags,
-        newAssetStatusId,
         laptopCategoryId,
         desktopCategoryId,
         tabletCategoryId,
@@ -182,7 +179,7 @@ class SnipeItRunReport extends Equatable {
     required this.error,
     required this.hosts,
     required this.matched,
-    required this.created,
+    required this.notInSnipe,
     required this.updated,
     required this.unchanged,
     required this.failed,
@@ -193,6 +190,7 @@ class SnipeItRunReport extends Equatable {
     required this.plan,
     required this.planTruncated,
     this.monitors,
+    this.notInSnipeHosts = const [],
   });
 
   final DateTime? atUtc;
@@ -201,7 +199,10 @@ class SnipeItRunReport extends Equatable {
   final String? error;
   final int hosts;
   final int matched;
-  final int created;
+
+  /// Windows PCs whose serial is on no Snipe-IT asset (IP-1138). The sync never creates a PC: a technician records it
+  /// with its sticker tag. [notInSnipeHosts] lists them, capped at 500, so this count can be larger.
+  final int notInSnipe;
   final int updated;
   final int unchanged;
   final int failed;
@@ -212,6 +213,7 @@ class SnipeItRunReport extends Equatable {
   final List<SnipeItPlannedAsset> plan;
   final bool planTruncated;
   final SnipeItMonitorSummary? monitors;
+  final List<SnipeItNotInSnipe> notInSnipeHosts;
 
   @override
   List<Object?> get props => [
@@ -221,7 +223,7 @@ class SnipeItRunReport extends Equatable {
         error,
         hosts,
         matched,
-        created,
+        notInSnipe,
         updated,
         unchanged,
         failed,
@@ -232,11 +234,24 @@ class SnipeItRunReport extends Equatable {
         plan,
         planTruncated,
         monitors,
+        notInSnipeHosts,
       ];
 }
 
-/// The change breaker's verdict: it trips past [limitPercent] of the [matched] assets changing, or of the [hosts]
-/// having an asset created, or on any create when nothing matched.
+/// A Windows PC Snipe-IT has no asset for, with its last check-in. Mirrors `SnipeItNotInSnipe`.
+class SnipeItNotInSnipe extends Equatable {
+  const SnipeItNotInSnipe(this.hostname, this.serial, this.lastSeenUtc);
+
+  final String hostname;
+  final String serial;
+  final DateTime? lastSeenUtc;
+
+  @override
+  List<Object?> get props => [hostname, serial, lastSeenUtc];
+}
+
+/// The change breaker's verdict: it trips past [limitPercent] of the [matched] assets changing, or of the [hosts] (PCs
+/// and monitors in scope) having an asset created, or on any create when nothing matched. Only monitors are created.
 class SnipeItBreaker extends Equatable {
   const SnipeItBreaker({
     required this.changed,
@@ -289,7 +304,7 @@ class SnipeItPlannedAsset extends Equatable {
   final String serial;
   final int? assetId;
 
-  /// `update` or `create`.
+  /// `update`, or `create` (monitors only: a PC is never created).
   final String action;
   final List<SnipeItFieldChange> changes;
 
@@ -381,8 +396,6 @@ class SnipeItSettingsUpdate extends Equatable {
     required this.token,
     required this.enabled,
     required this.dryRun,
-    required this.autoIncrementTags,
-    required this.newAssetStatusId,
     required this.laptopCategoryId,
     required this.desktopCategoryId,
     required this.tabletCategoryId,
@@ -401,8 +414,6 @@ class SnipeItSettingsUpdate extends Equatable {
   final String? token;
   final bool enabled;
   final bool dryRun;
-  final bool autoIncrementTags;
-  final int? newAssetStatusId;
   final int? laptopCategoryId;
   final int? desktopCategoryId;
   final int? tabletCategoryId;
@@ -424,8 +435,6 @@ class SnipeItSettingsUpdate extends Equatable {
         url,
         enabled,
         dryRun,
-        autoIncrementTags,
-        newAssetStatusId,
         laptopCategoryId,
         desktopCategoryId,
         tabletCategoryId,
