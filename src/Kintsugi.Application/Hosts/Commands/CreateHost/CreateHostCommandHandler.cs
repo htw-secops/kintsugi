@@ -60,6 +60,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordRole(request.IsServer);
             // Before the answer is decided below, so a run that finished after a Do now clears it on this same check-in.
             existing.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
+            existing.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
             existing.RecordPublicIpAddress(request.PublicIpAddress);
             if (request.OperatingSystemUpdateAvailable == false)
@@ -93,6 +94,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordDiskEncryption(request.DiskEncryption);
         host.RecordRole(request.IsServer);
         host.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
+        host.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
         host.RecordWindowsUpdate(request.WindowsUpdate);
         host.RecordPublicIpAddress(request.PublicIpAddress);
         host.RecordHeartbeat(HostStatus.Online);
@@ -187,6 +189,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         PatchRunRequestedUtc = null,
         PatchRunPending = null,
         LastServerRunFinishedUtc = null,
+        // IP-1131: the agent sent it; it has no use for it back.
+        LastBootUtc = null,
     };
 
     /// <summary>

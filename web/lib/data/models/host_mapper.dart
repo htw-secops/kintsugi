@@ -99,6 +99,8 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       patchRunRequestedUtc: dateTimeFromJson(json['patchRunRequestedUtc']),
       patchRunPending: json['patchRunPending'] as bool? ?? false,
       lastServerRunFinishedUtc: dateTimeFromJson(json['lastServerRunFinishedUtc']),
+      // IP-1131. Absent (macOS, an older agent, never reported) is null: uptime unknown.
+      lastBootUtc: dateTimeFromJson(json['lastBootUtc']),
     );
 
 /// Reads `ServerPatchWindowDto`: the day by name, the start as `HH:mm`, an IANA zone. Anything malformed is no window

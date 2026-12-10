@@ -169,6 +169,29 @@ public class CheckInAnswerShapeTests
         Assert.False(json.RootElement.GetProperty("patchRunPending").GetBoolean());
     }
 
+    // IP-1131: the boot time an agent sends is stored, reaches the admin UI as `lastBootUtc`, and is not echoed back to the
+    // agent, whose answer stays as it was.
+    [Fact]
+    public async Task TheBootTime_IsStored_ShownToTheAdminUi_AndNotEchoedToTheAgent()
+    {
+        var server = new Host("srv-1", "SERIAL-2", "Windows Server 2022");
+        server.RecordRole(isServer: true);
+        var booted = DateTimeOffset.UtcNow.AddHours(-3);
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetBySerialNumberAsync(server.SerialNumber, It.IsAny<CancellationToken>())).ReturnsAsync(server);
+        var handler = new CreateHostCommandHandler(
+            hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(),
+            Mock.Of<IRestartPolicyRepository>(), Kintsugi.Tests.Application.CheckInDoubles.Baselines());
+
+        using var json = Serialise(await handler.Handle(
+            new CreateHostCommand(server.Hostname, server.SerialNumber, LastBootUtc: booted), CancellationToken.None));
+
+        Assert.Equal(booted, server.LastBootUtc);
+        Assert.False(json.RootElement.GetProperty("host").TryGetProperty("lastBootUtc", out _), "the agent has no use for its own boot time back");
+        using var admin = JsonDocument.Parse(JsonSerializer.Serialize(HostDto.FromEntity(server), Options()));
+        Assert.Equal(booted, admin.RootElement.GetProperty("lastBootUtc").GetDateTimeOffset());
+    }
+
     private static JsonSerializerOptions Options() =>
         new ServiceCollection().AddControllers().Services.BuildServiceProvider()
             .GetRequiredService<IOptions<JsonOptions>>().Value.JsonSerializerOptions;

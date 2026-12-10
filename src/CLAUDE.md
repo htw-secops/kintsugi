@@ -1934,8 +1934,11 @@ column is a record of the agent's decision, and nothing on the server changes wh
 starts there, and the `AddServerPatchMode` migration fills existing rows with that word, for `AddHostRole`'s reason),
 `Anytime` or `Window`. On every check-in from a server, `CreateHostCommandHandler` sends `serverPatching { mode, patchNow }`
 at the top level of `CreateHostResult`, from one pure function, `ServerPatchDecision.PatchNow`:
-`!inMaintenance && (Anytime || (Window && inside the window) || Do now pending)`. An end-user device gets `null`. The agents
-act on it from IP-1131.
+`!inMaintenance && (Anytime || (Window && inside the window) || Do now pending)`. An end-user device gets `null`. The
+Windows and Linux agents act on it from IP-1131 (`server_patch.rs`, see `clients/CLAUDE.md`): OS updates, every pending
+application, then a restart only if the OS needs one, so a `patchNow` true at every check-in (Anytime, or each hour inside
+a window) is harmless. They also send `lastBootUtc` (`Host.RecordLastBoot`, kept through a null, a boot beyond the
+10-minute skew ignored), which `HostDto.LastBootUtc` carries to the Servers view as uptime and `ForAgent` drops.
 
 - **The window is wall-clock time in an IANA zone** (`ServerPatchWindow`: day, start, 1 to 24 hours, the admin's browser's
   zone). Both servers are GCP VMs on UTC, so device local time would put it 10 or 11 hours off, and a fixed UTC time would

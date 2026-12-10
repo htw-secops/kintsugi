@@ -222,6 +222,42 @@ fn silent_pass_hold(has_identity: bool, is_server: bool, self_update_waiting: im
     SilentPassHold::Run
 }
 
+/// What holds a server patch run back (`Agent::run_server_patch`), read by the caller.
+#[derive(Debug, Clone, Default)]
+struct ServerRunInputs {
+    has_identity: bool,
+    /// The server already answers `patchNow` false in maintenance mode; this is the agent keeping the same hold if an
+    /// answer ever disagreed.
+    in_maintenance: bool,
+    self_update_waiting: bool,
+    /// Windows is shutting down or restarting (`upgrade::shutting_down`).
+    shutting_down: bool,
+    /// A restart this service ordered is counting down (`os_update::restart_under_way`).
+    restart_under_way: bool,
+    /// A standalone update package from an earlier repair is still installing (`update_repair::package_install_running`).
+    wusa_running: bool,
+}
+
+/// The server run's guards, the same ones the service's other unattended installs keep. Pure, so they are pinned by tests.
+fn server_run_hold(inputs: &ServerRunInputs) -> Option<&'static str> {
+    if !inputs.has_identity {
+        return Some("this agent has no identity, so nothing could be fetched or reported");
+    }
+    if inputs.in_maintenance {
+        return Some("this host is in maintenance mode");
+    }
+    if inputs.self_update_waiting {
+        return Some("a self-update is waiting for this service to restart");
+    }
+    if inputs.shutting_down || inputs.restart_under_way {
+        return Some("Windows is restarting");
+    }
+    if inputs.wusa_running {
+        return Some("a standalone update package (wusa) from an earlier repair is still installing");
+    }
+    None
+}
+
 /// The patching policy's Windows feature release (`windowsTargetRelease`), from the cached policy. See `feature_update`.
 fn cached_target_release() -> Option<String> {
     policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release)
@@ -322,6 +358,16 @@ struct RegisterHostRequest {
     /// silent pass patch nothing by themselves.
     #[serde(rename = "isServer", skip_serializing_if = "Option::is_none")]
     is_server: Option<bool>,
+    /// When this server last finished a server patch run, RFC 3339 UTC (`server_patch::load_finished`) — mirrors
+    /// `CreateHostCommand.ServerRunFinishedUtc` (IP-1131). It is how the server clears a Do now and shows Last patched.
+    /// Omitted when there has been no run (every end-user device), which the server reads as "keep what is stored".
+    #[serde(rename = "serverRunFinishedUtc", skip_serializing_if = "Option::is_none")]
+    server_run_finished_utc: Option<String>,
+    /// When Windows last started, RFC 3339 UTC (`system_info::last_boot_utc`) — mirrors `CreateHostCommand.LastBootUtc`
+    /// (IP-1131), which the Servers view shows as uptime, so an administrator can see whether a run's restart happened.
+    /// Omitted when it could not be worked out, which keeps the stored value.
+    #[serde(rename = "lastBootUtc", skip_serializing_if = "Option::is_none")]
+    last_boot_utc: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -349,6 +395,11 @@ struct RegisterHostResponse {
     agent_api_base_url: Option<String>,
     #[serde(default)]
     host: Option<CheckInHost>,
+    /// For a server only (`CreateHostResult.ServerPatching`, IP-1130): whether it may patch now, decided by the server.
+    /// Absent for an end-user device and from an older server, and ignored on an end-user device either way. See
+    /// `server_patch`.
+    #[serde(default)]
+    server_patching: Option<crate::server_patch::ServerPatching>,
 }
 
 /// The part of `CreateHostResult.Host` (the server's `HostDto`) this agent reads. Absent or unreadable is "not in
@@ -416,6 +467,9 @@ pub struct Agent {
     offered_upgrades: Vec<(String, String)>,
     /// Whether the server says this PC's build is no longer serviced, from the last check-in that reached it.
     windows_no_longer_serviced: bool,
+    /// Whether the last hourly check-in's answer said this Windows Server may patch now (`server_patch::should_run`), for
+    /// `run_server_patch` after it. Taken by that run, so one answer starts at most one run. Never set on a PC.
+    server_patch_now: bool,
 }
 
 impl Agent {
@@ -445,6 +499,7 @@ impl Agent {
             in_maintenance: false,
             offered_upgrades: Vec::new(),
             windows_no_longer_serviced: false,
+            server_patch_now: false,
         })
     }
 
@@ -552,6 +607,8 @@ impl Agent {
             restart_because: restart.because,
             disk_encryption: Some(disk_encryption.to_string()),
             is_server: system_info::server_answer(),
+            server_run_finished_utc: crate::server_patch::load_finished(&config::server_run_finished_path()),
+            last_boot_utc: system_info::last_boot_utc(),
         };
         // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
         // if it names another. See `api_address`.
@@ -575,6 +632,13 @@ impl Agent {
         }
         self.in_maintenance = host_response.host.as_ref().is_some_and(|host| host.in_maintenance);
         self.windows_no_longer_serviced = host_response.host.as_ref().is_some_and(|host| host.windows_no_longer_serviced);
+        // The hourly check-in only: a run can take an hour, and "Check In Now" is answered within minutes (see `CheckInTrigger`).
+        if trigger == CheckInTrigger::Timer {
+            self.server_patch_now = crate::server_patch::should_run(system_info::is_server(), host_response.server_patching.as_ref());
+            if let Some(answer) = host_response.server_patching.as_ref().filter(|_| system_info::is_server()) {
+                logging::info(&format!("server patching: mode {:?}, patch now {}", answer.mode, answer.patch_now));
+            }
+        }
 
         if host_response.removal_requested {
             logging::info("the server has marked this host for removal — uninstalling instead of continuing this check-in");
@@ -1020,6 +1084,32 @@ impl Agent {
         }
     }
 
+    /// The server patch run (IP-1131), after the hourly check-in whose answer said `serverPatching.patchNow` on Windows
+    /// Server. See `server_patch` for the order and the restart rule; this supplies the Windows steps:
+    ///
+    /// - **Windows updates** through the same WUA install every other path uses (`RequestHandler::install_os_updates`, which
+    ///   reports either outcome), so feature upgrades stay out: the install script skips the Upgrades category.
+    /// - **Every pending application** on the verified work list, upgrades only (a software title's install or removal is
+    ///   `act_on_assigned`'s, already run by this check-in), and **without** the silent pass's "is it open" check: a run
+    ///   was asked for. `patch_application` re-fetches, re-verifies and reports each one, as for a forced run.
+    /// - **A restart only if `os_update::reboot_pending()`**, through `os_update::restart` (`shutdown /r /t 60`), with no
+    ///   restart policy and no prompt: a server's restart was the administrator's decision when they chose the mode.
+    ///
+    /// Everything else a server stands down from (feature upgrades, disk clean-up, BIOS and drivers, repair installs,
+    /// printers, the Windows Update policy, restart prompts) is untouched by this. `keep_going` is the shutdown flag.
+    pub fn run_server_patch(&mut self, keep_going: &dyn Fn() -> bool) {
+        if !std::mem::take(&mut self.server_patch_now) {
+            return;
+        }
+        let mut steps = WindowsServerRun { agent: self, keep_going, interrupted: false };
+        match crate::server_patch::run(&mut steps, || crate::server_patch::rfc3339(now_epoch() as i64).unwrap_or_default()) {
+            crate::server_patch::Outcome::Held(reason) => logging::info(&format!("the server says patch now, but the run waits: {reason}")),
+            crate::server_patch::Outcome::Ran { restarted } => {
+                logging::info(&format!("server patch run finished; {}", if restarted { "restarting" } else { "Windows needs no restart" }))
+            }
+        }
+    }
+
     pub fn was_removed(&self) -> bool {
         self.removed
     }
@@ -1043,6 +1133,108 @@ impl Agent {
             .into_iter()
             .filter(|status| if status.is_action() { upgrade::is_actionable(status, identity) } else { upgrade::is_patchable(status, identity) })
             .collect())
+    }
+}
+
+/// The Windows half of a server patch run (`Agent::run_server_patch`).
+struct WindowsServerRun<'a> {
+    agent: &'a mut Agent,
+    keep_going: &'a dyn Fn() -> bool,
+    /// Set when the service stopped or Windows began shutting down part-way: the run then records no finish (so a Do now
+    /// stays waiting, and the next check-in runs again) and orders no restart.
+    interrupted: bool,
+}
+
+/// How long `shutdown /r` counts down after a server run: the card's `shutdown /r /t 60`, the shortest restart this
+/// agent orders (`queue::MIN_RESTART_DELAY_SECONDS`), since a server has nobody at it to save work.
+const SERVER_RUN_RESTART_DELAY_SECS: u64 = 60;
+
+impl crate::server_patch::Steps for WindowsServerRun<'_> {
+    fn hold(&mut self) -> Option<String> {
+        if !(self.keep_going)() {
+            return Some("the service is stopping".to_string());
+        }
+        let mut inputs = ServerRunInputs {
+            has_identity: self.agent.identity.is_some(),
+            in_maintenance: self.agent.in_maintenance,
+            self_update_waiting: config::self_update_restart_marker_path().exists(),
+            shutting_down: false,
+            restart_under_way: os_update::restart_under_way(),
+            wusa_running: crate::update_repair::package_install_running(),
+        };
+        // Read last, and only when nothing else holds the run: it starts PowerShell.
+        if server_run_hold(&inputs).is_none() {
+            inputs.shutting_down = upgrade::shutting_down();
+        }
+        server_run_hold(&inputs).map(str::to_string)
+    }
+
+    fn install_os_updates(&mut self) {
+        if !(self.keep_going)() {
+            self.interrupted = true;
+            return;
+        }
+        logging::info("server patch run: installing Windows updates");
+        // Reports either outcome to the server itself; a feature upgrade is never part of this install.
+        match RequestHandler::install_os_updates(self.agent) {
+            Ok(outcome) => logging::info(&format!("server patch run: Windows updates installed (restart asked for: {})", outcome.reboot_required)),
+            Err(err) => logging::error(&format!("server patch run: could not install Windows updates: {err:#}")),
+        }
+    }
+
+    fn patch_applications(&mut self) {
+        if self.interrupted {
+            return;
+        }
+        let apps = match self.agent.runnable() {
+            Ok(statuses) => statuses.into_iter().filter(|status| !status.is_action() && !status.self_service).collect::<Vec<_>>(),
+            Err(err) => {
+                logging::warn(&format!("server patch run: could not fetch the work list, so no applications were patched: {err:#}"));
+                return;
+            }
+        };
+        if apps.is_empty() {
+            logging::info("server patch run: no application is waiting");
+            return;
+        }
+        for app in apps {
+            if !(self.keep_going)() {
+                logging::warn(&format!("server patch run: the service is stopping, so {} and any after it wait for the next run", app.application_name));
+                self.interrupted = true;
+                return;
+            }
+            if upgrade::shutting_down() {
+                logging::info("server patch run: Windows is shutting down, so the remaining applications wait for the next run");
+                self.interrupted = true;
+                return;
+            }
+            logging::info(&format!("server patch run: patching {}", app.application_name));
+            // Re-fetches and re-verifies, and reports either outcome itself.
+            if let Err(err) = RequestHandler::patch_application(self.agent, &app.application_name) {
+                logging::error(&format!("server patch run: failed to patch {}: {err:#}", app.application_name));
+            }
+        }
+    }
+
+    fn restart_needed(&mut self) -> bool {
+        !self.interrupted && os_update::reboot_pending()
+    }
+
+    fn record_finished(&mut self, finished_utc: &str) {
+        if self.interrupted || !(self.keep_going)() {
+            self.interrupted = true;
+            logging::info("server patch run: cut short, so no finish is recorded and the next check-in runs it again");
+            return;
+        }
+        if let Err(err) = crate::server_patch::save_finished(&config::server_run_finished_path(), finished_utc) {
+            logging::warn(&format!("could not keep the server patch run's finish time, so the server is not told of it: {err}"));
+        }
+    }
+
+    fn restart(&mut self) {
+        if let Err(err) = os_update::restart(SERVER_RUN_RESTART_DELAY_SECS) {
+            logging::error(&format!("server patch run: could not restart: {err:#}"));
+        }
     }
 }
 
@@ -1463,6 +1655,9 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 agent.patch_shut_applications_silently(&|| !shutdown.load(Ordering::SeqCst));
                 // After the silent pass, which may have installed the updates that need no restart already.
                 agent.install_os_update_while_nobody_logged_on(&|| !shutdown.load(Ordering::SeqCst));
+                // Last: on Windows Server everything above stands down, and this is the run the server asked for, which
+                // may end in a restart. See `server_patch`.
+                agent.run_server_patch(&|| !shutdown.load(Ordering::SeqCst));
             }
 
             next_check_in_at = now_epoch()
@@ -1550,6 +1745,8 @@ mod tests {
             restart_because: None,
             disk_encryption: None,
             is_server: None,
+            server_run_finished_utc: None,
+            last_boot_utc: None,
         };
         let json = |tray_running| serde_json::to_value(request(tray_running)).unwrap();
 
@@ -1581,6 +1778,8 @@ mod tests {
             restart_because: restart_because.map(str::to_string),
             disk_encryption: None,
             is_server: None,
+            server_run_finished_utc: None,
+            last_boot_utc: None,
         };
 
         let needed = serde_json::to_value(request(Some(true), Some("Windows Update is waiting for a restart"))).unwrap();
@@ -1617,6 +1816,8 @@ mod tests {
             restart_because: None,
             disk_encryption: disk_encryption.map(str::to_string),
             is_server: None,
+            server_run_finished_utc: None,
+            last_boot_utc: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
@@ -1646,11 +1847,76 @@ mod tests {
             restart_because: None,
             disk_encryption: None,
             is_server,
+            server_run_finished_utc: None,
+            last_boot_utc: None,
         };
         assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
         assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
         // A ProductType that could not be read: omitted, so the server keeps the role it has.
         assert!(serde_json::to_value(request(None)).unwrap().get("isServer").is_none());
+    }
+
+    /// IP-1131: the finish time and the boot time go out under `CreateHostCommand`'s names, and each is omitted when
+    /// there is nothing to say, which the server reads as "keep what is stored".
+    #[test]
+    fn the_run_finish_and_the_boot_time_are_sent_under_the_servers_names_and_omitted_when_unknown() {
+        let request = |finished: Option<&str>, booted: Option<&str>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            windows_update: Default::default(),
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: None,
+            is_server: Some(true),
+            server_run_finished_utc: finished.map(str::to_string),
+            last_boot_utc: booted.map(str::to_string),
+        };
+        let sent = serde_json::to_value(request(Some("2026-12-10T06:00:00Z"), Some("2026-12-10T06:02:00Z"))).unwrap();
+        assert_eq!(sent["serverRunFinishedUtc"], serde_json::json!("2026-12-10T06:00:00Z"));
+        assert_eq!(sent["lastBootUtc"], serde_json::json!("2026-12-10T06:02:00Z"));
+        let omitted = serde_json::to_value(request(None, None)).unwrap();
+        assert!(omitted.get("serverRunFinishedUtc").is_none());
+        assert!(omitted.get("lastBootUtc").is_none());
+    }
+
+    /// `serverPatching` is read at the top level of the check-in answer, where `CheckInAnswerShapeTests` pins it, and an
+    /// answer without it (an end-user device's, or an older server's) starts no run.
+    #[test]
+    fn server_patching_is_read_at_the_top_level_and_absent_means_no_run() {
+        let server: RegisterHostResponse =
+            serde_json::from_str(r#"{"host":{"inMaintenance":false},"serverPatching":{"mode":"Anytime","patchNow":true}}"#).unwrap();
+        assert!(crate::server_patch::should_run(true, server.server_patching.as_ref()));
+        assert!(!crate::server_patch::should_run(false, server.server_patching.as_ref()), "a PC ignores it");
+        let pc: RegisterHostResponse = serde_json::from_str(r#"{"host":{"inMaintenance":false},"serverPatching":null}"#).unwrap();
+        assert!(!crate::server_patch::should_run(true, pc.server_patching.as_ref()));
+        let older: RegisterHostResponse = serde_json::from_str(r#"{"host":{}}"#).unwrap();
+        assert!(!crate::server_patch::should_run(true, older.server_patching.as_ref()));
+    }
+
+    #[test]
+    fn a_server_run_keeps_the_services_other_guards() {
+        let clear = ServerRunInputs { has_identity: true, ..Default::default() };
+        assert_eq!(server_run_hold(&clear), None);
+        for held in [
+            ServerRunInputs { has_identity: false, ..clear.clone() },
+            ServerRunInputs { in_maintenance: true, ..clear.clone() },
+            ServerRunInputs { self_update_waiting: true, ..clear.clone() },
+            ServerRunInputs { shutting_down: true, ..clear.clone() },
+            ServerRunInputs { restart_under_way: true, ..clear.clone() },
+            ServerRunInputs { wusa_running: true, ..clear.clone() },
+        ] {
+            assert!(server_run_hold(&held).is_some(), "{held:?}");
+        }
     }
 
     /// IP-1128: a server's silent pass returns before anything, and does not even look for a waiting self-update.

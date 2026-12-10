@@ -1255,6 +1255,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(45)
                         .HasColumnType("character varying(45)");
 
+                    b.Property<DateTimeOffset?>("LastBootUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("LastLoggedInUser")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");

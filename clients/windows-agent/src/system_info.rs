@@ -516,6 +516,16 @@ pub fn is_server_product_type(product_type: u32) -> bool {
     product_type != 1
 }
 
+/// When Windows last started, RFC 3339 UTC, for `RegisterHostRequest.lastBootUtc` (IP-1131): the clock now less
+/// `GetTickCount64`, the milliseconds since the last boot. A restart resets it; a server never uses Fast Startup, whose
+/// shutdown would not. `None` when the clock is earlier than the uptime allows, so a nonsense time is omitted.
+pub fn last_boot_utc() -> Option<String> {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    crate::server_patch::boot_time_utc(now, uptime_ms / 1000)
+}
+
 /// Returns the local IP address this machine would use to route outbound traffic. Uses a UDP
 /// "connect" (no packets are actually sent — it only resolves the local route) so it works the
 /// same whether the target is reachable or not, and needs no extra permissions.

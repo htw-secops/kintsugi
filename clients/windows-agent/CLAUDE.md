@@ -162,7 +162,38 @@ titles, inventory, the Windows update search and its report, restart-needed repo
 earlier "never on a server" rule (the unattended install, feature upgrades, disk clean-up, BIOS and drivers, repair
 installs, printers, Windows Update policy) stays as it was, now asking `is_server`. The agent sends the answer as
 `RegisterHostRequest.isServer`, and the server keeps it as `Host.Role`. How a server *is* patched (anytime, a weekly
-window, or only on request) is the server's decision in IP-1127's later cards, not the agent's.
+window, or only on request) is the server's decision, not the agent's: see the next section.
+
+## The server patch run: the server says when, the service does it (IP-1131)
+
+**The service patches Windows Server only when the check-in answer says `serverPatching.patchNow`.** The Kintsugi server
+decides it at every check-in from the server's mode (Anytime, a weekly window in an IANA zone, Manual), a waiting Do now
+and maintenance mode (`ServerPatchDecision.PatchNow`), and sends it only to a server. The agent never repeats the rule:
+the GCP VMs run on UTC, and the window written twice in two agents was the design rejected. Absent (an older server) or
+false is no run, so a server stays as hands-off as IP-1128 left it. A PC ignores the field whatever it says
+(`server_patch::should_run`).
+
+**A run** (`Agent::run_server_patch`, last in `run_loop` after the hourly check-in, never after "Check In Now", which gives
+up long before a run ends) is `server_patch::run`, one pure sequence shared byte for byte with the Linux agent:
+
+1. Windows quality updates through the ordinary WUA install (`RequestHandler::install_os_updates`), whose script skips
+   the Upgrades category, so a feature upgrade is never part of it;
+2. every pending application on the verified work list, upgrades only (titles are `act_on_assigned`'s), **without** the
+   silent pass's "is it open" check, each through `patch_application`, which re-verifies and reports it;
+3. the finish time written to `server-run-finished` in the state directory, before any restart, and sent as
+   `serverRunFinishedUtc` in every later registration, which is how the server clears Do now and shows Last patched;
+4. `shutdown /r /t 60` (`os_update::restart`), **only if `os_update::reboot_pending()`**. No restart policy, no prompt:
+   a server's restart was decided when the administrator chose its mode.
+
+Failures are reported exactly as on every other path, and a failed step does not stop the next. It keeps the service's
+usual holds (`server_run_hold`): maintenance (which the server already folds into `patchNow`), a self-update waiting for
+the service to restart, Windows shutting down or a restart already counting down, and a `wusa` from an earlier repair
+still installing. Because the restart is only-if-needed, running at every check-in (Anytime, or every hour inside a
+window) does no harm. Everything else a server stands down from stays down: feature upgrades, disk clean-up, BIOS and
+drivers, repair installs, printers, the Windows Update policy and restart-policy prompts.
+
+**The service also sends `lastBootUtc`** (`system_info::last_boot_utc`: the clock less `GetTickCount64`) on every
+registration, server or not, which the Servers view shows as uptime, so an administrator can see whether a run restarted.
 
 
 ## Self-update and restarting the service

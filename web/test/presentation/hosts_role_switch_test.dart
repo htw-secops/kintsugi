@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:kintsugi_web/core/widgets/text_bits.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/diagnostics/diagnostics_log.dart';
 import 'package:kintsugi_web/core/platform/full_screen.dart';
@@ -48,6 +49,8 @@ class _Hosts implements HostRepository {
         'operatingSystemUpdateAvailable': true,
         'operatingSystemLatestVersion': '20348.4405',
         'restartRequiredSinceUtc': '2026-12-09T02:00:00Z',
+        // IP-1131: three hours before the test runs, so the uptime line has a known answer.
+        'lastBootUtc': DateTime.now().toUtc().subtract(const Duration(hours: 3, minutes: 5)).toIso8601String(),
       }),
     ];
   }
@@ -178,12 +181,25 @@ void main() {
   testWidgets('the Servers view shows each server\'s OS update and a restart it is waiting for', (tester) async {
     await pumpApp(tester, Routes.hostsFor(HostRole.server));
 
-    expect(find.text('OS UPDATE'), findsOneWidget);
+    expect(find.text('OS UPDATE · UPTIME'), findsOneWidget);
     final cell = find.byKey(const Key('os-update-s'));
     expect(cell, findsOneWidget);
     expect(find.descendant(of: cell, matching: find.text('UPDATE AVAILABLE')), findsOneWidget);
     expect(find.descendant(of: cell, matching: find.text('20348.4405')), findsOneWidget);
     expect(find.descendant(of: cell, matching: find.text('RESTART NEEDED')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  // IP-1131: uptime beneath the OS update, from the boot time the server's agent reports, on Servers only.
+  testWidgets('the Servers view shows each server\'s uptime beneath its OS update', (tester) async {
+    await pumpApp(tester, Routes.hostsFor(HostRole.server));
+
+    expect(tester.widget<HintText>(find.byKey(const Key('uptime-s'))).text, 'Up 3 hours');
+
+    await tester.pumpWidget(const SizedBox());
+    await pumpApp(tester, Routes.hosts);
+    expect(find.byKey(const Key('uptime-a')), findsNothing, reason: 'an end-user device shows no uptime column');
 
     await tester.pumpWidget(const SizedBox());
   });

@@ -60,6 +60,10 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // ServerRunFinishedUtc: when this server's agent last finished a server patch run (IP-1130 stores it; the agents send it from
 // IP-1131). It rides on the next check-in rather than a route of its own, so nginx's agent regex needs no change. Null keeps
 // what is stored. A finish after the pending Do now clears it — see Host.RecordServerRunFinished.
+//
+// LastBootUtc: when the host last booted (IP-1131), sent by the Windows and Linux agents (GetTickCount64, /proc/stat's
+// btime) and shown by the Servers view as uptime. Null (macOS, an older agent, a failed read) keeps what is stored — see
+// Host.RecordLastBoot.
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -79,7 +83,8 @@ public record CreateHostCommand(
     string? DiskEncryption = null,
     WindowsUpdateReport? WindowsUpdate = null,
     bool? IsServer = null,
-    DateTimeOffset? ServerRunFinishedUtc = null) : IRequest<CreateHostResult>, IAgentScopedRequest
+    DateTimeOffset? ServerRunFinishedUtc = null,
+    DateTimeOffset? LastBootUtc = null) : IRequest<CreateHostResult>, IAgentScopedRequest
 {
     /// <summary>The address the check-in reached the server from, set by HostsController from the connection and never
     /// read from the body: an agent cannot vouch for where it is, which is the point of PrinterSettings.Admits.</summary>

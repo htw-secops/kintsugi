@@ -236,8 +236,8 @@ class _HostsViewState extends State<_HostsView> {
     final bloc = context.read<HostsBloc>();
     // The Servers view drops what means nothing on a server (IP-1129): Department and Location, and the Select
     // column, whose only use is setting those two in bulk. That is 320px less, and it spends 150 of it on an OS
-    // update column, so the table's floor is 1,440. Mode and Last patched arrive with IP-1130, and uptime with
-    // IP-1131's boot-time fact; nothing is invented here to fill the room.
+    // update column, so the table's floor is 1,440. Mode and Last patched arrived with IP-1130 (1,590), and uptime with
+    // IP-1131's boot-time fact, under the OS update so the floor stays; nothing is invented here to fill the room.
     final servers = state.role == HostRole.server;
     final columns = <TableColumnSpec>[
       if (!servers)
@@ -278,9 +278,10 @@ class _HostsViewState extends State<_HostsView> {
       ],
       TableColumnSpec(label: 'Health', width: _ColumnWidth(120, 1.4), sortKey: HostSortKey.health),
       // Servers only: the OS update state and a restart the host is waiting for (`HostOsUpdate`, the details panel's
-      // widget), which on a server is the question, since a server is patched on its own terms. On end-user devices
-      // it stays in the details panel: that table has no room for it.
-      if (servers) TableColumnSpec(label: 'OS update', width: _ColumnWidth(150, 1.2)),
+      // widget), which on a server is the question, since a server is patched on its own terms, with its uptime beneath
+      // (IP-1131), which says whether a server run's restart happened. One column, as Mode is, so the Servers table stays
+      // inside the End-user devices table's width. On end-user devices it stays in the details panel.
+      if (servers) TableColumnSpec(label: 'OS update · uptime', width: _ColumnWidth(150, 1.2)),
       // Servers only (IP-1130): the patch mode, with Last patched and a waiting Do now beneath it, in one column so the
       // Servers table stays inside the End-user devices table's width. Set in the details panel.
       if (servers) TableColumnSpec(label: 'Mode', width: _ColumnWidth(150, 1.0)),
@@ -483,7 +484,17 @@ class _HostsViewState extends State<_HostsView> {
           host.location == null ? const HintText('not set') : Text(host.location!),
         ],
         _HealthCell(host: host),
-        if (state.role == HostRole.server) HostOsUpdate(key: Key('os-update-${host.id}'), host: host),
+        if (state.role == HostRole.server)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              HostOsUpdate(key: Key('os-update-${host.id}'), host: host),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: HintText(serverUptimeText(host.lastBootUtc), key: Key('uptime-${host.id}')),
+              ),
+            ],
+          ),
         if (state.role == HostRole.server) ServerPatchModeCell(key: Key('patch-mode-${host.id}'), host: host),
         _SecurityAgentsCell(host: host),
         host.appUpdatesAvailableCount > 0

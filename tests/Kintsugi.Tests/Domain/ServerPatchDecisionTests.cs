@@ -182,6 +182,25 @@ public class ServerPatchDecisionTests
         Assert.Equal(now.AddMinutes(-10), host.LastServerRunFinishedUtc);
     }
 
+    // IP-1131: the boot time behind the Servers view's uptime. Null keeps it, a later or earlier boot replaces it, and one
+    // beyond the clock-skew allowance is a wrong agent clock, ignored rather than shown as negative uptime.
+    [Fact]
+    public void TheBootTime_IsKeptThroughNull_AndOneInTheFutureIsIgnored()
+    {
+        var host = Server();
+        var now = Utc(6, 10, 3);
+
+        host.RecordLastBoot(now.AddHours(-5), now);
+        host.RecordLastBoot(null, now);
+        Assert.Equal(now.AddHours(-5), host.LastBootUtc);
+
+        host.RecordLastBoot(now.AddMinutes(-2), now);
+        Assert.Equal(now.AddMinutes(-2), host.LastBootUtc);
+
+        host.RecordLastBoot(now.AddHours(1), now);
+        Assert.Equal(now.AddMinutes(-2), host.LastBootUtc);
+    }
+
     [Fact]
     public void DoNow_IsRefused_InAnytimeMode_InMaintenance_AndOnAnEndUserDevice()
     {

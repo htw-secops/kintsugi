@@ -400,6 +400,12 @@ pub fn state_dir() -> PathBuf {
     PathBuf::from(STATE_DIR)
 }
 
+/// When this server last finished a server patch run (IP-1131), RFC 3339 UTC, sent as `serverRunFinishedUtc` in every
+/// registration after it — see `server_patch`. Written by the root service only, and only on a server.
+pub fn server_run_finished_path() -> PathBuf {
+    state_dir().join("server-run-finished")
+}
+
 /// Where the root service writes the fleet-wide patching policy it fetched, for the per-user
 /// `--agent` process to read. Machine-wide and world-readable rather than per-user, because that
 /// process has no identity of its own to fetch it with (see `IDENTITY_DIR`) — and the policy is a
