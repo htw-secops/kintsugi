@@ -144,6 +144,87 @@ void main() {
       'fieldsetId': 3,
       'fieldMap': {'ram': '_snipeit_memory_901'},
       'tabletPatterns': ['Surface Pro'],
+      'monitorCategoryId': null,
+      'monitorFieldsetId': null,
+      'monitorStatusId': null,
+      'monitorTagPrefix': null,
+      'monitorUserColumn': null,
+      'officeNetworks': <Map<String, dynamic>>[],
     });
+  });
+
+  test('reads and writes the monitor settings and office networks (IP-1137)', () {
+    final settings = snipeItSettingsFromJson({
+      'monitorCategoryId': 40,
+      'monitorFieldsetId': 41,
+      'monitorStatusId': 42,
+      'monitorTagPrefix': 'MON',
+      'monitorUserColumn': '_snipeit_monitor_user_906',
+      'officeNetworks': [
+        {'network': '192.0.2.0/24', 'locationId': 71, 'locationName': 'Office A'},
+        {'network': '198.51.100.0/24', 'locationId': 73, 'locationName': null},
+        {'network': 'no location'},
+      ],
+      'officeAddressesSaved': true,
+    });
+    expect(settings.monitorCategoryId, 40);
+    expect(settings.monitorTagPrefix, 'MON');
+    expect(settings.officeNetworks, const [
+      SnipeItOfficeNetwork('192.0.2.0/24', 71, 'Office A'),
+      SnipeItOfficeNetwork('198.51.100.0/24', 73),
+    ]);
+    expect(settings.officeAddressesSaved, isTrue);
+    expect(snipeItSettingsFromJson({}).officeAddressesSaved, isFalse);
+
+    final json = snipeItSettingsUpdateToJson(const SnipeItSettingsUpdate(
+      url: null,
+      token: null,
+      enabled: false,
+      dryRun: true,
+      autoIncrementTags: false,
+      newAssetStatusId: null,
+      laptopCategoryId: null,
+      desktopCategoryId: null,
+      tabletCategoryId: null,
+      fieldsetId: null,
+      fieldMap: {},
+      tabletPatterns: [],
+      monitorCategoryId: 40,
+      monitorTagPrefix: 'MON',
+      officeNetworks: [SnipeItOfficeNetwork('192.0.2.0/24', 71, 'Office A')],
+    ));
+    expect(json['monitorCategoryId'], 40);
+    expect(json['monitorTagPrefix'], 'MON');
+    expect(json['officeNetworks'], [
+      {'network': '192.0.2.0/24', 'locationId': 71, 'locationName': 'Office A'},
+    ]);
+  });
+
+  test('reads a run report monitor half, kinds and the paste answer', () {
+    final report = snipeItRunReportFromJson({
+      'skipped': [
+        {'hostname': 'PC-0001', 'serial': 'MONSER001', 'reason': 'another category', 'kind': 'monitor'},
+        {'hostname': 'PC-0002', 'serial': 'SERIAL0002', 'reason': 'placeholder'},
+      ],
+      'plan': [
+        {'hostname': 'PC-0001', 'serial': 'MONSER002', 'action': 'create', 'kind': 'monitor', 'changes': []},
+      ],
+      'monitors': {'hostsInOffice': 3, 'monitors': 4, 'created': 1, 'checkedOut': 2, 'note': null},
+    });
+    expect(report.skipped.map((s) => s.isMonitor), [true, false]);
+    expect(report.plan.single.isMonitor, isTrue);
+    expect(report.monitors, const SnipeItMonitorSummary(hostsInOffice: 3, monitors: 4, created: 1, checkedOut: 2));
+    expect(snipeItRunReportFromJson({}).monitors, isNull);
+
+    final paste = snipeItOfficeNetworkPasteFromJson({
+      'networks': [
+        {'network': '192.0.2.0/24', 'locationId': 71, 'locationName': 'Office A'},
+      ],
+      'refused': [
+        {'lineNumber': 3, 'line': '10.1 = 5', 'reason': 'not an IPv4 network'},
+      ],
+    });
+    expect(paste.networks.single, const SnipeItOfficeNetwork('192.0.2.0/24', 71, 'Office A'));
+    expect(paste.refused.single, const SnipeItRefusedLine(3, '10.1 = 5', 'not an IPv4 network'));
   });
 }

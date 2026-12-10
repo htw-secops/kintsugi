@@ -83,14 +83,27 @@ class _HostHardwarePanelState extends State<HostHardwarePanel> {
 
 /// The panel's body for [hardware], split out so it can be tested without a locator.
 List<Widget> hardwareContent(HostHardware hardware) {
+  final office = hardware.office;
+  // Where the server placed the PC, which decides whether and where its monitors are checked out in Snipe-IT (IP-1137).
+  final placed = office == null
+      ? const <Widget>[]
+      : [
+          _Fact('Office (Snipe-IT)', office.inOffice ? _officeLabel(office) : 'Not in an office', key: const Key('hardware-office')),
+          HintText(office.reason),
+          const SizedBox(height: 8),
+        ];
   if (hardware.isEmpty) {
-    return const [HintText('Not reported yet. The Windows agent sends it at a check-in once it has been updated.')];
+    return [
+      ...placed,
+      const HintText('Not reported yet. The Windows agent sends it at a check-in once it has been updated.'),
+    ];
   }
 
   final machine = hardware.machine;
   final cellular = hardware.cellular;
   final monitors = hardware.monitors ?? const <HardwareMonitor>[];
   return [
+    ...placed,
     if (hardware.reportedUtc case final at?)
       HintText('Reported by the agent ${DateFormat('d MMM yyyy, HH:mm').format(at.toLocal())}', key: const Key('hardware-reported')),
     if (machine != null) ...[
@@ -123,6 +136,11 @@ List<Widget> hardwareContent(HostHardware hardware) {
       for (final monitor in monitors) _Fact(monitor.model ?? 'Unnamed monitor', describeMonitor(monitor)),
     ],
   ];
+}
+
+String _officeLabel(HostOffice office) {
+  final location = office.locationName == null ? 'location ${office.locationId}' : '${office.locationName} (location ${office.locationId})';
+  return office.network == null ? location : '$location, by ${office.network}';
 }
 
 /// RAM in binary gigabytes, the way Windows shows it (17179869184 is 16 GB).
@@ -175,7 +193,7 @@ class _Heading extends StatelessWidget {
 }
 
 class _Fact extends StatelessWidget {
-  const _Fact(this.label, this.value, {this.emptyText});
+  const _Fact(this.label, this.value, {this.emptyText, super.key});
 
   final String label;
   final String? value;

@@ -81,7 +81,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   and written by `web/lib/data/models/snipe_it_mapper.dart`, camelCase, pinned by `test/data/snipe_it_mapper_test.dart`. The
   field map's keys are `SnipeItFacts`' and are sent to the page in `facts`, so the client holds no copy of them. Snipe-IT's own
   JSON is read by hand in `SnipeItClient` (`custom_fields` keyed by label with `field` as the column, `rows`/`total`,
-  `status`/`payload` on a write); nothing checks it against a live Snipe.
+  `status`/`payload` on a write); nothing checks it against a live Snipe. IP-1137 added the monitor settings, `officeNetworks`
+  (`SnipeItOfficeNetwork`) and `officeAddressesSaved` to the settings, `monitors` (`SnipeItMonitorSummary`) and a `kind`
+  (`pc`/`monitor`) on each skip and plan entry to the report, `locations` to the options, and the paste answer
+  (`SnipeItOfficeNetworkPaste`), all in the same mapper. `HostDto.office` (`SnipeItOfficePlacement`, its `status` a name) is
+  read by `hostHardwareFromJson`. From Snipe the client now also reads `category`, `rtd_location` and `assigned_to`
+  (`{id, name, type}`) on an asset.
 - **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
   every field defaults to 0 or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size

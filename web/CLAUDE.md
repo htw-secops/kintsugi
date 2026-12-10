@@ -389,7 +389,12 @@ The fact list is the server's (`facts` on the DTO), not a copy here. The field m
 every 5 seconds (a run is paced to about 85 Snipe requests a minute, so it takes minutes) and re-reads the settings when the run
 ends, because the report lives there. The form hydrates on the first read and after a save only, so Refresh Status and a finished
 run keep an edit in progress. Settings > Warranty no longer edits a Snipe-IT address or token: it says whether the one connection
-is set and links here.
+is set and links here. The monitor half (IP-1137) adds the monitor pickers, the tag prefix, the user field and the office
+networks table; a bulk paste is sent to the server to be read (`…/office-networks/parse`), and what it took is added to the
+table, which is saved with the rest. Nothing is saved by a paste, and every refused line is listed with its reason. The
+table's location is a dropdown once "Load from Snipe-IT" has read `/locations`, and shows the stored label or id before.
+The host page's Hardware panel shows `HostDto.office` (`HostOffice`), the placement the server made, read by
+`hostHardwareFromJson`.
 
 **Settings > CrowdStrike (`falcon_screen.dart`, `/api/admin/falcon-settings`) is Vanta's shape without the sync.** The server syncs on its own
 timer and has no Sync now route, so the screen shows the last sync's result and nothing starts one. The secret is write-only, as on Vanta. The

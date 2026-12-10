@@ -3361,8 +3361,31 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastRunUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("MonitorCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("MonitorFieldsetId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("MonitorStatusId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MonitorTagPrefix")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("MonitorUserColumn")
+                        .HasMaxLength(191)
+                        .HasColumnType("character varying(191)");
+
                     b.Property<int?>("NewAssetStatusId")
                         .HasColumnType("integer");
+
+                    b.Property<string>("OfficeNetworksJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("[]");
 
                     b.Property<int?>("TabletCategoryId")
                         .HasColumnType("integer");

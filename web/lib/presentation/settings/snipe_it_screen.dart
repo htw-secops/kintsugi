@@ -14,7 +14,8 @@ import 'settings_state.dart';
 import 'snipe_it_bloc.dart';
 
 /// Settings > Snipe-IT (IP-1136): this server's one Snipe-IT connection (the warranty lookup reads it too), and the
-/// hourly sync that writes each Windows PC's facts into its Snipe asset. Vanta's layout: the form on the left, the run on
+/// hourly sync that writes each Windows PC's facts into its Snipe asset, and (IP-1137) the external monitors of a PC in an
+/// office into Snipe at that office's location. Vanta's layout: the form on the left, the run on
 /// the right, and below them what the last run did or, in a dry run, would have done.
 class SnipeItSettingsScreen extends StatelessWidget {
   const SnipeItSettingsScreen({super.key});
@@ -28,6 +29,7 @@ class SnipeItSettingsScreen extends StatelessWidget {
           allowNextRun: locator<AllowNextSnipeItRun>(),
           startSync: locator<StartSnipeItSync>(),
           getSyncStatus: locator<GetSnipeItSyncStatus>(),
+          parseOfficeNetworks: locator<ParseSnipeItOfficeNetworks>(),
         )..add(const SnipeItRequested()),
         child: const SnipeItForm(),
       );
@@ -59,11 +61,28 @@ class _SnipeItFormState extends State<SnipeItForm> {
   /// Fact key → column; an absent key is "not sent".
   Map<String, String> _fieldMap = {};
 
+  // Monitors (IP-1137). 0 and '' are "not set", as above.
+  final _monitorPrefix = TextEditingController();
+  final _newNetwork = TextEditingController();
+  final _newLocationId = TextEditingController();
+  final _paste = TextEditingController();
+  int _monitorCategory = 0;
+  int _monitorFieldset = 0;
+  int _monitorStatus = 0;
+  String _monitorUser = '';
+  int _newLocationPick = 0;
+  String? _newNetworkError;
+  List<SnipeItOfficeNetwork> _networks = [];
+
   @override
   void dispose() {
     _url.dispose();
     _token.dispose();
     _tabletPatterns.dispose();
+    _monitorPrefix.dispose();
+    _newNetwork.dispose();
+    _newLocationId.dispose();
+    _paste.dispose();
     super.dispose();
   }
 
@@ -82,7 +101,49 @@ class _SnipeItFormState extends State<SnipeItForm> {
       _tablet = s.tabletCategoryId ?? 0;
       _fieldset = s.fieldsetId ?? 0;
       _fieldMap = Map.of(s.fieldMap);
+      _monitorCategory = s.monitorCategoryId ?? 0;
+      _monitorFieldset = s.monitorFieldsetId ?? 0;
+      _monitorStatus = s.monitorStatusId ?? 0;
+      _monitorUser = s.monitorUserColumn ?? '';
+      _networks = List.of(s.officeNetworks);
     });
+    _monitorPrefix.text = s.monitorTagPrefix ?? '';
+  }
+
+  /// Adds what a paste read to the table: a network already there takes the pasted location.
+  void _addPasted(SnipeItOfficeNetworkPaste paste) {
+    setState(() {
+      final byNetwork = {for (final n in _networks) n.network: n};
+      for (final n in paste.networks) {
+        byNetwork[n.network] = n;
+      }
+      _networks = byNetwork.values.toList();
+    });
+    if (paste.networks.isNotEmpty) {
+      _paste.clear();
+      _edited();
+    }
+  }
+
+  void _addNetwork(List<SnipeItChoice> locations) {
+    final network = _newNetwork.text.trim();
+    final id = locations.isEmpty ? int.tryParse(_newLocationId.text.trim()) ?? 0 : _newLocationPick;
+    if (network.isEmpty || id <= 0) {
+      setState(() => _newNetworkError = 'Enter a network and pick its Snipe-IT location.');
+      return;
+    }
+    if (_networks.any((n) => n.network == network)) {
+      setState(() => _newNetworkError = '$network is already in the table.');
+      return;
+    }
+    final name = locations.where((l) => l.id == id).map((l) => l.name).firstOrNull;
+    setState(() {
+      _networks = [..._networks, SnipeItOfficeNetwork(network, id, name)];
+      _newNetworkError = null;
+    });
+    _newNetwork.clear();
+    _newLocationId.clear();
+    _edited();
   }
 
   void _edited() => context.read<SnipeItBloc>().add(const SnipeItEdited());
@@ -105,6 +166,12 @@ class _SnipeItFormState extends State<SnipeItForm> {
           for (final line in _tabletPatterns.text.split('\n'))
             if (line.trim().isNotEmpty) line.trim(),
         ],
+        monitorCategoryId: _id(_monitorCategory),
+        monitorFieldsetId: _id(_monitorFieldset),
+        monitorStatusId: _id(_monitorStatus),
+        monitorTagPrefix: _monitorPrefix.text.trim().isEmpty ? null : _monitorPrefix.text.trim(),
+        monitorUserColumn: _monitorUser.isEmpty ? null : _monitorUser,
+        officeNetworks: _networks,
       )));
 
   Widget _check(String label, bool value, ValueChanged<bool> set) => KintsugiCheckbox(
@@ -142,6 +209,156 @@ class _SnipeItFormState extends State<SnipeItForm> {
     );
   }
 
+  /// A location's label: Snipe's name when the list is loaded, else the label stored with it, else its id.
+  static String _locationLabel(int id, String? stored, List<SnipeItChoice> locations) {
+    final name = locations.where((l) => l.id == id).map((l) => l.name).firstOrNull ?? stored;
+    return name == null ? 'id $id' : '$name (id $id)';
+  }
+
+  Widget _networkRow(SnipeItOfficeNetwork entry, List<SnipeItChoice> locations) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          children: [
+            SizedBox(width: 150, child: Text(entry.network)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: locations.isEmpty
+                  ? Text(_locationLabel(entry.locationId, entry.locationName, locations))
+                  : KintsugiDropdown<int>(
+                      value: entry.locationId,
+                      items: <int>{entry.locationId, ...locations.map((l) => l.id)}.toList(),
+                      labelOf: (id) => _locationLabel(id, id == entry.locationId ? entry.locationName : null, locations),
+                      onChanged: (id) {
+                        final name = locations.where((l) => l.id == id).map((l) => l.name).firstOrNull;
+                        setState(() => _networks = [
+                              for (final n in _networks) n.network == entry.network ? SnipeItOfficeNetwork(n.network, id, name) : n,
+                            ]);
+                        _edited();
+                      },
+                    ),
+            ),
+            IconButton(
+              tooltip: 'Remove ${entry.network}',
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: () {
+                setState(() => _networks = [for (final n in _networks) if (n.network != entry.network) n]);
+                _edited();
+              },
+            ),
+          ],
+        ),
+      );
+
+  List<Widget> _monitorSection(SnipeItState state, SnipeItSettings? settings, SnipeItOptions? options) {
+    final locations = options?.locations ?? const <SnipeItChoice>[];
+    final paste = state.paste;
+    return [
+      const SizedBox(height: 16),
+      const SubHeadingTight('Monitors'),
+      const HintText('The external monitors of a PC in an office are recorded in Snipe-IT and checked out to that '
+          'office\'s location. A PC elsewhere leaves its monitors as they are. Nothing is synced until the category, '
+          'fieldset, status and tag prefix are set.'),
+      if (settings != null && !settings.officeAddressesSaved)
+        const AlertBox.info('No office internet addresses are saved on the Printers page, so no PC counts as in an '
+            'office and no monitor is synced. Add them there.'),
+      const SizedBox(height: 8),
+      _picker('Monitor category', _monitorCategory, options?.categories, (v) => _monitorCategory = v, 'MonitorCategoryId',
+          state.settings),
+      _picker('Fieldset for new monitor models', _monitorFieldset, options?.fieldsets, (v) => _monitorFieldset = v,
+          'MonitorFieldsetId', state.settings),
+      _picker('Status for new monitors', _monitorStatus, options?.statusLabels, (v) => _monitorStatus = v,
+          'MonitorStatusId', state.settings),
+      LabelledField(
+        label: 'Monitor asset tag prefix',
+        child: KintsugiTextField(
+          controller: _monitorPrefix,
+          errorText: state.settings.errorFor('MonitorTagPrefix'),
+          onChanged: (_) => _edited(),
+        ),
+      ),
+      const HintText('A monitor\'s name and tag are the prefix, a dash and its serial.'),
+      _monitorUserRow(options?.fields, state.settings),
+      const HintText('A serial Snipe-IT holds in another category (a PC, say) is skipped and listed, never overwritten. '
+          'A monitor checked out to someone or somewhere else is not moved: check it in in Snipe-IT first.'),
+      const SizedBox(height: 16),
+      const SubHeadingTight('Office networks'),
+      const HintText('Which office a PC is in: its LAN address in one of these networks, once its internet address is '
+          'one of the Printers page\'s office addresses. The longest match wins. The location is where its monitors '
+          'are checked out to.'),
+      if (state.settings.errorFor('OfficeNetworks') != null) AlertBox.error(state.settings.errorFor('OfficeNetworks')!),
+      const SizedBox(height: 8),
+      if (_networks.isEmpty) const HintText('No office networks yet.'),
+      for (final entry in _networks) _networkRow(entry, locations),
+      const SizedBox(height: 8),
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 150,
+            child: KintsugiTextField(controller: _newNetwork, hintText: '192.0.2.0/24'),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: locations.isEmpty
+                ? KintsugiTextField(controller: _newLocationId, hintText: 'Snipe-IT location id')
+                : KintsugiDropdown<int>(
+                    value: _newLocationPick,
+                    items: [0, ...locations.map((l) => l.id)],
+                    labelOf: (id) => id == 0 ? 'Pick a location' : _locationLabel(id, null, locations),
+                    onChanged: (id) => setState(() => _newLocationPick = id),
+                  ),
+          ),
+          const SizedBox(width: 8),
+          SecondaryButton(label: 'Add', onPressed: () => _addNetwork(locations)),
+        ],
+      ),
+      if (_newNetworkError != null) HintText(_newNetworkError!),
+      const SizedBox(height: 12),
+      LabelledField(
+        label: 'Paste networks (network = location id, one per line)',
+        child: KintsugiTextField(controller: _paste, minLines: 3, maxLines: 12),
+      ),
+      const HintText('Each line is network = location id, with an optional # label after it. The NinjaOne script\'s '
+          'own table can be pasted as it is. Lines are added to the table above; nothing is saved until Save Settings.'),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: SecondaryButton(
+          label: 'Add Pasted Lines',
+          busy: state.pasting,
+          onPressed: () => context.read<SnipeItBloc>().add(SnipeItOfficeNetworksPasted(_paste.text)),
+        ),
+      ),
+      if (state.pasteError != null) AlertBox.error(state.pasteError!),
+      if (paste != null) ...[
+        HintText('${paste.networks.length} added from the last paste, ${paste.refused.length} refused.'),
+        for (final line in paste.refused) Text('Line ${line.lineNumber}: ${line.line}: ${line.reason}'),
+      ],
+    ];
+  }
+
+  Widget _monitorUserRow(List<SnipeItCustomField>? fields, SettingsState<SnipeItSettings> state) {
+    final names = {for (final f in fields ?? const <SnipeItCustomField>[]) f.dbColumnName: f.name};
+    final items = <String>{'', if (_monitorUser.isNotEmpty) _monitorUser, ...names.keys}.toList();
+    return LabelledField(
+      label: 'Field for the monitor\'s user',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          KintsugiDropdown<String>(
+            value: _monitorUser,
+            items: items,
+            labelOf: (column) => column.isEmpty ? 'Not sent' : (names[column] == null ? column : '${names[column]} ($column)'),
+            onChanged: (next) {
+              setState(() => _monitorUser = next);
+              _edited();
+            },
+          ),
+          if (state.errorFor('MonitorUserColumn') != null) HintText(state.errorFor('MonitorUserColumn')!),
+        ],
+      ),
+    );
+  }
+
   Widget _fieldRow(SnipeItFact fact, List<SnipeItCustomField>? fields) {
     final current = _fieldMap[fact.key] ?? '';
     final names = {for (final f in fields ?? const <SnipeItCustomField>[]) f.dbColumnName: f.name};
@@ -168,7 +385,14 @@ class _SnipeItFormState extends State<SnipeItForm> {
   }
 
   @override
-  Widget build(BuildContext context) => BlocConsumer<SnipeItBloc, SnipeItState>(
+  Widget build(BuildContext context) => BlocListener<SnipeItBloc, SnipeItState>(
+        // Each paste the server read is added to the table once.
+        listenWhen: (previous, current) => current.pasteCount != previous.pasteCount && current.paste != null,
+        listener: (context, state) => _addPasted(state.paste!),
+        child: _form(context),
+      );
+
+  Widget _form(BuildContext context) => BlocConsumer<SnipeItBloc, SnipeItState>(
         // Hydrate on the first read and after a save only, so "Refresh Status" and a finished run keep an edit in
         // progress.
         listenWhen: (previous, current) =>
@@ -270,6 +494,7 @@ class _SnipeItFormState extends State<SnipeItForm> {
                     const SizedBox(height: 8),
                     for (final fact in settings?.facts ?? const <SnipeItFact>[]) _fieldRow(fact, options?.fields),
                     if (state.settings.errorFor('FieldMap') != null) AlertBox.error(state.settings.errorFor('FieldMap')!),
+                    ..._monitorSection(state, settings, options),
                     const SizedBox(height: 8),
                     Align(
                       alignment: Alignment.centerLeft,
@@ -325,11 +550,19 @@ class SnipeItRunPanel extends StatelessWidget {
           Text(report.dryRun ? 'Dry run: would have' : 'Last run'),
           Text('${report.created} created, ${report.updated} updated, ${report.unchanged} unchanged, '
               '${report.skipped.length} skipped, ${report.failed} failed, of ${report.hosts} Windows PCs'),
+          if (report.monitors != null) ...[
+            const SizedBox(height: 4),
+            Text(report.monitors!.note ??
+                'Monitors: ${report.monitors!.created} created, ${report.monitors!.updated} updated, '
+                    '${report.monitors!.checkedOut} checked out, ${report.monitors!.unchanged} unchanged, of '
+                    '${report.monitors!.monitors} seen on ${report.monitors!.hostsInOffice} PCs in an office '
+                    '(${report.monitors!.hostsNotInOffice} PCs elsewhere left alone)'),
+          ],
           if (report.breaker != null) ...[
             const SizedBox(height: 4),
             HintText(
               'Change breaker: ${report.breaker!.changed} of ${report.breaker!.matched} matched assets change and '
-              '${report.breaker!.creating} of ${report.breaker!.hosts} PCs get a new asset '
+              '${report.breaker!.creating} of ${report.breaker!.hosts} PCs and monitors get a new asset '
               '(limit ${report.breaker!.limitPercent}% of each, and no new assets when nothing matched)'
               '${report.breaker!.tripped ? (report.breaker!.overridden ? ', allowed once' : ', tripped') : ''}.',
             ),
@@ -385,7 +618,8 @@ class SnipeItLastRun extends StatelessWidget {
                 for (final asset in report.plan)
                   for (final change in asset.changes)
                     KintsugiTableRow(cells: [
-                      Text(asset.hostname, overflow: TextOverflow.ellipsis),
+                      Text(asset.isMonitor ? '${asset.hostname}: monitor ${asset.serial}' : asset.hostname,
+                          overflow: TextOverflow.ellipsis),
                       Text(asset.assetId == null ? 'new' : '${asset.assetId}'),
                       Text(change.field),
                       change.oldValue == null ? const NoValue() : Text(change.oldValue!),
@@ -396,7 +630,10 @@ class SnipeItLastRun extends StatelessWidget {
           if (report.skipped.isNotEmpty) ...[
             const SizedBox(height: 16),
             SubHeadingTight('Skipped (${report.skipped.length})'),
-            for (final skip in report.skipped) Text('${skip.hostname} (${skip.serial}): ${skip.reason}'),
+            for (final skip in report.skipped)
+              Text(skip.isMonitor
+                  ? '${skip.hostname}: monitor ${skip.serial}: ${skip.reason}'
+                  : '${skip.hostname} (${skip.serial}): ${skip.reason}'),
           ],
           if (report.failures.isNotEmpty) ...[
             const SizedBox(height: 16),

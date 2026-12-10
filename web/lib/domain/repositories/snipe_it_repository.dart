@@ -17,4 +17,7 @@ abstract interface class SnipeItSettingsRepository {
   Future<SnipeItSyncStatus> startSync();
 
   Future<SnipeItSyncStatus> syncStatus();
+
+  /// Reads a bulk paste of `network = location id` lines (IP-1137). Saves nothing.
+  Future<SnipeItOfficeNetworkPaste> parseOfficeNetworks(String text);
 }

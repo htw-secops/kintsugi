@@ -2231,8 +2231,53 @@ run until an administrator switches dry run off**.
   read): counts, skips with reasons, failures, warnings, the breaker's verdict and the plan (per asset, field, old → new),
   capped at 500 entries. A dry run stores the plan it would have carried out, which is what an administrator compares with
   what Ninja wrote before switching writes on. Mirrored by hand in `web/lib/data/models/snipe_it_mapper.dart`.
-- **Not here yet**: monitors and office locations (IP-1137), TechSmith licence seats, and the provisioning scripts that
-  make a PC's first Snipe record with a technician's tag.
+- **Not here yet**: TechSmith licence seats, and the provisioning scripts that make a PC's first Snipe record with a
+  technician's tag. Monitors and office locations are below.
+
+### Snipe-IT: monitors, at the office the server placed the PC in (IP-1137)
+
+The script's monitor half: for each Windows PC **in an office**, every external monitor its inventory lists becomes (or
+updates) a Snipe asset checked out to that office's location. It is part of the same run (`Planner.Monitors` in
+`SyncSnipeItAssetsCommand.cs`), so the dry run, the pacer, the read-back and the breaker all cover it.
+
+- **Which office is decided on the server, never by the agent** (`SnipeItOffice.Place`). *In an office*:
+  `Host.PublicIpAddress` is admitted by the Printers page's office internet addresses (`PrinterSettings.Admits`: one list,
+  no second copy here). `HostsController.Create` writes that address from the connection (nginx's X-Forwarded-For) over
+  whatever the body carried, which is what makes it trustworthy (`SnipeItOfficeTests` pins it). **An empty list means no PC
+  is in an office**, the opposite of printers, where empty means no check: a monitor checked out to the wrong office is
+  wrong data, so this fails closed, and the settings page says so (`SnipeItSettingsDto.OfficeAddressesSaved`). *Which
+  office*: `Host.IpAddress` (the agent's LAN address) in `SnipeItSettings.OfficeNetworks`, longest prefix winning as a
+  printer's network match does. The LAN address only chooses among offices the public address already vouched for, so a
+  home router on an office's range cannot place a PC there.
+- **Office networks** are a JSON column of `{network, locationId, locationName}`, normalised as `Printer.NormaliseNetwork`
+  stores a printer's (through `SnipeItOfficeNetworkParser.Normalise`, which also refuses an address short of its dots:
+  `IPAddress.Parse` reads `10.1` as `10.0.0.1`). `locationName` is a label for the page only. The bulk paste
+  (`POST /api/admin/snipe-it-settings/office-networks/parse`, `SnipeItOfficeNetworkParser`) saves nothing: it answers what it
+  took and **every line it refused, with the reason**, and reads the NinjaOne script's own hashtable lines
+  (`"^192\.0\.2\." = 12  # label`) as they are, so the cutover is a paste.
+- **Matched by serial; a serial in another category is skipped and reported, never written.** That is what keeps a PC from
+  being overwritten with a monitor (the script's "recovery" branch for its own older runs is not ported). An ambiguous serial
+  is skipped as a PC's is; a monitor two PCs reported in one hour goes with the newer report.
+- **What is written**: name and tag `<MonitorTagPrefix>-<serial>` (no default prefix: it names an organisation's
+  convention), the model `<model> <size>inch <W>x<H>` (`SnipeItSync.MonitorModelName`; `Generic` when the EDID has no
+  friendly name) under the monitor's own EDID maker code, created with `model_number` set to the friendly name when missing,
+  `rtd_location_id` (the default location), and the last logged-in user into `MonitorUserColumn` when that is set. A new
+  monitor gets `MonitorStatusId`. Unlike a PC, a monitor's tag is the sync's to write, unless another asset holds it.
+- **The one checkout the sync makes**, and only when the monitor is checked out to nothing
+  (`ISnipeItClient.CheckoutToLocationAsync`). One checked out to a person or another location is left with a warning: moving
+  it needs a check-in, which the sync never does (Snipe refuses a second checkout, and the API user needs no check-in
+  right). The read-back checks the checkout too (`assigned_to` is that location).
+- **Unknown never moves anything.** A PC not in an office leaves its monitors alone (a monitor seen at home is not moved); an
+  inventory with no monitor list (the agent failed to read it) leaves them alone; nothing is ever checked in or cleared
+  because a report lacks it. A monitor whose size or resolution was not read keeps its model and is not created: the script
+  wrote `0inch 0x0` there.
+- **The breaker counts monitors with the PCs** (`SnipeItSync.Trips` over matched PCs and monitors, creates over PCs and
+  monitors in scope), so the first real run with monitors will trip and needs "Allow this run once". The user field counts as
+  a change, so an office that hot-desks moves the count every day.
+- **Monitors are off until the category, fieldset, status and prefix are set** (`SnipeItSettings.MonitorsConfigured`); the
+  report says why none were looked at (`SnipeItMonitorSummary.Note`).
+- **The host page** shows the placement: `HostDto.Office`, filled by `GetHostByIdQueryHandler` only (never the list) for a
+  Windows PC once Settings > Snipe-IT is saved, with the reason in words when it is not in an office.
 
 ## Windows disk clean-up: switched on, tuned and asked for from the admin UI (IP-1061)
 

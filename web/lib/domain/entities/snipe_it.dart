@@ -22,6 +22,13 @@ class SnipeItSettings extends Equatable {
     required this.facts,
     required this.lastRunUtc,
     required this.lastRun,
+    this.monitorCategoryId,
+    this.monitorFieldsetId,
+    this.monitorStatusId,
+    this.monitorTagPrefix,
+    this.monitorUserColumn,
+    this.officeNetworks = const [],
+    this.officeAddressesSaved = false,
   });
 
   final String? url;
@@ -50,6 +57,20 @@ class SnipeItSettings extends Equatable {
   final DateTime? lastRunUtc;
   final SnipeItRunReport? lastRun;
 
+  /// The monitor half (IP-1137): the category a monitor must be in (a serial in any other is skipped), the fieldset and
+  /// status of new ones, the tag prefix (`<prefix>-<serial>`, no default) and the custom field for its last user.
+  final int? monitorCategoryId;
+  final int? monitorFieldsetId;
+  final int? monitorStatusId;
+  final String? monitorTagPrefix;
+  final String? monitorUserColumn;
+
+  /// Office LAN networks, each to the Snipe-IT location a monitor seen on it is checked out to. Longest prefix wins.
+  final List<SnipeItOfficeNetwork> officeNetworks;
+
+  /// Whether the Printers page holds any office internet address. With none, no PC is in an office.
+  final bool officeAddressesSaved;
+
   @override
   List<Object?> get props => [
         url,
@@ -69,7 +90,77 @@ class SnipeItSettings extends Equatable {
         facts,
         lastRunUtc,
         lastRun,
+        monitorCategoryId,
+        monitorFieldsetId,
+        monitorStatusId,
+        monitorTagPrefix,
+        monitorUserColumn,
+        officeNetworks,
+        officeAddressesSaved,
       ];
+}
+
+/// One office network and its Snipe-IT location. Mirrors the server's `SnipeItOfficeNetwork`; [locationName] is only a
+/// label, copied from Snipe's list when the location was picked.
+class SnipeItOfficeNetwork extends Equatable {
+  const SnipeItOfficeNetwork(this.network, this.locationId, [this.locationName]);
+
+  final String network;
+  final int locationId;
+  final String? locationName;
+
+  @override
+  List<Object?> get props => [network, locationId, locationName];
+}
+
+/// What the server read from a bulk paste: the networks it took and every line it refused, with why.
+class SnipeItOfficeNetworkPaste extends Equatable {
+  const SnipeItOfficeNetworkPaste(this.networks, this.refused);
+
+  final List<SnipeItOfficeNetwork> networks;
+  final List<SnipeItRefusedLine> refused;
+
+  @override
+  List<Object?> get props => [networks, refused];
+}
+
+class SnipeItRefusedLine extends Equatable {
+  const SnipeItRefusedLine(this.lineNumber, this.line, this.reason);
+
+  final int lineNumber;
+  final String line;
+  final String reason;
+
+  @override
+  List<Object?> get props => [lineNumber, line, reason];
+}
+
+/// The monitor half of a run. Mirrors `SnipeItMonitorSummary`.
+class SnipeItMonitorSummary extends Equatable {
+  const SnipeItMonitorSummary({
+    this.note,
+    this.hostsInOffice = 0,
+    this.hostsNotInOffice = 0,
+    this.monitors = 0,
+    this.matched = 0,
+    this.created = 0,
+    this.updated = 0,
+    this.checkedOut = 0,
+    this.unchanged = 0,
+  });
+
+  final String? note;
+  final int hostsInOffice;
+  final int hostsNotInOffice;
+  final int monitors;
+  final int matched;
+  final int created;
+  final int updated;
+  final int checkedOut;
+  final int unchanged;
+
+  @override
+  List<Object?> get props => [note, hostsInOffice, hostsNotInOffice, monitors, matched, created, updated, checkedOut, unchanged];
 }
 
 class SnipeItFact extends Equatable {
@@ -101,6 +192,7 @@ class SnipeItRunReport extends Equatable {
     required this.warnings,
     required this.plan,
     required this.planTruncated,
+    this.monitors,
   });
 
   final DateTime? atUtc;
@@ -119,6 +211,7 @@ class SnipeItRunReport extends Equatable {
   final List<String> warnings;
   final List<SnipeItPlannedAsset> plan;
   final bool planTruncated;
+  final SnipeItMonitorSummary? monitors;
 
   @override
   List<Object?> get props => [
@@ -138,6 +231,7 @@ class SnipeItRunReport extends Equatable {
         warnings,
         plan,
         planTruncated,
+        monitors,
       ];
 }
 
@@ -166,15 +260,19 @@ class SnipeItBreaker extends Equatable {
   List<Object?> get props => [changed, matched, limitPercent, tripped, overridden, creating, hosts];
 }
 
+/// A host, or one of its monitors ([kind] `monitor`, [serial] the monitor's), left alone.
 class SnipeItSkip extends Equatable {
-  const SnipeItSkip(this.hostname, this.serial, this.reason);
+  const SnipeItSkip(this.hostname, this.serial, this.reason, [this.kind = 'pc']);
 
   final String hostname;
   final String serial;
   final String reason;
+  final String kind;
+
+  bool get isMonitor => kind == 'monitor';
 
   @override
-  List<Object?> get props => [hostname, serial, reason];
+  List<Object?> get props => [hostname, serial, reason, kind];
 }
 
 class SnipeItPlannedAsset extends Equatable {
@@ -184,6 +282,7 @@ class SnipeItPlannedAsset extends Equatable {
     required this.assetId,
     required this.action,
     required this.changes,
+    this.kind = 'pc',
   });
 
   final String hostname;
@@ -194,8 +293,13 @@ class SnipeItPlannedAsset extends Equatable {
   final String action;
   final List<SnipeItFieldChange> changes;
 
+  /// `pc`, or `monitor` for a monitor seen on [hostname], whose own serial is [serial].
+  final String kind;
+
+  bool get isMonitor => kind == 'monitor';
+
   @override
-  List<Object?> get props => [hostname, serial, assetId, action, changes];
+  List<Object?> get props => [hostname, serial, assetId, action, changes, kind];
 }
 
 class SnipeItFieldChange extends Equatable {
@@ -216,15 +320,17 @@ class SnipeItOptions extends Equatable {
     required this.statusLabels,
     required this.categories,
     required this.fieldsets,
+    this.locations = const [],
   });
 
   final List<SnipeItCustomField> fields;
   final List<SnipeItChoice> statusLabels;
   final List<SnipeItChoice> categories;
   final List<SnipeItChoice> fieldsets;
+  final List<SnipeItChoice> locations;
 
   @override
-  List<Object?> get props => [fields, statusLabels, categories, fieldsets];
+  List<Object?> get props => [fields, statusLabels, categories, fieldsets, locations];
 }
 
 class SnipeItChoice extends Equatable {
@@ -283,6 +389,12 @@ class SnipeItSettingsUpdate extends Equatable {
     required this.fieldsetId,
     required this.fieldMap,
     required this.tabletPatterns,
+    this.monitorCategoryId,
+    this.monitorFieldsetId,
+    this.monitorStatusId,
+    this.monitorTagPrefix,
+    this.monitorUserColumn,
+    this.officeNetworks = const [],
   });
 
   final String? url;
@@ -297,6 +409,14 @@ class SnipeItSettingsUpdate extends Equatable {
   final int? fieldsetId;
   final Map<String, String> fieldMap;
   final List<String> tabletPatterns;
+  final int? monitorCategoryId;
+  final int? monitorFieldsetId;
+  final int? monitorStatusId;
+  final String? monitorTagPrefix;
+  final String? monitorUserColumn;
+
+  /// The whole table: the server replaces the list with it.
+  final List<SnipeItOfficeNetwork> officeNetworks;
 
   // The token is left out on purpose: props end up in logs and test failure output.
   @override
@@ -312,5 +432,11 @@ class SnipeItSettingsUpdate extends Equatable {
         fieldsetId,
         fieldMap,
         tabletPatterns,
+        monitorCategoryId,
+        monitorFieldsetId,
+        monitorStatusId,
+        monitorTagPrefix,
+        monitorUserColumn,
+        officeNetworks,
       ];
 }

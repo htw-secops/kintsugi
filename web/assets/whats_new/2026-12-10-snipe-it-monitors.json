@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Snipe-IT now records the external monitors of a Windows PC that is in an office, and checks each one out to that office's Snipe-IT location. Set the monitor category, fieldset, status and tag prefix, and list the office networks with their locations (paste them in bulk as network = location id). A PC away from an office leaves its monitors as they are."
+    },
+    {
+      "kind": "new",
+      "text": "A PC counts as in an office only when its internet address is one of the office addresses on the Printers page, so with none saved no monitor is synced. A monitor serial that Snipe-IT holds in another category, such as a PC, is skipped and listed rather than overwritten."
+    },
+    {
+      "kind": "new",
+      "text": "A Windows PC's Hardware panel shows which office Kintsugi placed it in for Snipe-IT, or why it is not in one."
+    }
+  ]
+}

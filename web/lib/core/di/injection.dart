@@ -332,6 +332,7 @@ void _registerUseCases() {
     ..registerSingleton(AllowNextSnipeItRun(snipeIt))
     ..registerSingleton(StartSnipeItSync(snipeIt))
     ..registerSingleton(GetSnipeItSyncStatus(snipeIt))
+    ..registerSingleton(ParseSnipeItOfficeNetworks(snipeIt))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
     ..registerSingleton(GetCpeMappings(vulnerabilities))

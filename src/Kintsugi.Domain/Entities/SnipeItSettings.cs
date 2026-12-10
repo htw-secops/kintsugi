@@ -36,6 +36,13 @@ public class SnipeItSettings : BaseEntity
     public const int MaxTabletPatterns = 50;
     public const int MaxTabletPatternLength = 100;
     public const int MaxColumnLength = 191;
+    public const int MaxOfficeNetworks = 500;
+    public const int MaxLocationNameLength = 191;
+    public const int MaxMonitorTagPrefixLength = 30;
+
+    /// <summary>The monitor asset tag prefix: letters, digits, <c>_</c>, <c>.</c> or <c>-</c>, starting with a letter or
+    /// digit. The tag and name are <c>&lt;prefix&gt;-&lt;serial&gt;</c> (IP-1137).</summary>
+    public static readonly Regex MonitorTagPrefixPattern = new("^[A-Za-z0-9][A-Za-z0-9_.-]*$", RegexOptions.CultureInvariant);
 
     /// <summary>The NinjaOne script's <c>$TabletModels</c>: a model whose name contains one of these is a tablet,
     /// whatever its battery says. Editable on the settings page.</summary>
@@ -90,6 +97,28 @@ public class SnipeItSettings : BaseEntity
     /// <summary>The tablet model patterns, as a JSON list.</summary>
     public string TabletPatternsJson { get; private set; } = JsonSerializer.Serialize(DefaultTabletPatterns, Json);
 
+    /// <summary>The category a monitor's model is created in, and the one a found serial must already be in: an asset of
+    /// any other category holding a monitor's serial is skipped, never overwritten (IP-1137).</summary>
+    public int? MonitorCategoryId { get; private set; }
+
+    /// <summary>The fieldset a newly created monitor model gets.</summary>
+    public int? MonitorFieldsetId { get; private set; }
+
+    /// <summary>The status label a newly created monitor gets. Never written to an existing monitor.</summary>
+    public int? MonitorStatusId { get; private set; }
+
+    /// <summary>The monitor asset tag prefix; no default, because it names an organisation's convention.</summary>
+    public string? MonitorTagPrefix { get; private set; }
+
+    /// <summary>The custom field (<c>db_column_name</c>) a monitor's last user is written to. Optional: unset, the user is
+    /// not written.</summary>
+    public string? MonitorUserColumn { get; private set; }
+
+    /// <summary>Office LAN networks, each to a Snipe location id, as JSON (<see cref="SnipeItOfficeNetwork"/>). Which
+    /// office a PC is in is the longest of these holding its LAN address, once its public address has passed the
+    /// Printers page's office internet addresses (<c>SnipeItOffice.Place</c>).</summary>
+    public string OfficeNetworksJson { get; private set; } = "[]";
+
     public DateTimeOffset? LastRunUtc { get; private set; }
 
     /// <summary>The last run's report (<c>SnipeItRunReport</c>) as JSON: counts, skips with reasons, failures, the breaker's
@@ -107,6 +136,14 @@ public class SnipeItSettings : BaseEntity
 
     public IReadOnlyList<string> TabletPatterns =>
         JsonSerializer.Deserialize<List<string>>(TabletPatternsJson, Json) ?? [];
+
+    public IReadOnlyList<SnipeItOfficeNetwork> OfficeNetworks =>
+        JsonSerializer.Deserialize<List<SnipeItOfficeNetwork>>(OfficeNetworksJson, Json) ?? [];
+
+    /// <summary>Whether monitors can be synced: a category, fieldset, status and tag prefix are set. The user field is
+    /// optional.</summary>
+    public bool MonitorsConfigured =>
+        MonitorCategoryId is not null && MonitorFieldsetId is not null && MonitorStatusId is not null && MonitorTagPrefix is not null;
 
     /// <summary>Whether <paramref name="value"/> is an absolute https URL with no credentials in it.</summary>
     public static bool IsHttpsUrl(string? value) => WarrantySettings.IsHttpsUrl(value);
@@ -178,6 +215,8 @@ public class SnipeItSettings : BaseEntity
                  {
                      (v.NewAssetStatusId, "status"), (v.LaptopCategoryId, "laptop category"),
                      (v.DesktopCategoryId, "desktop category"), (v.TabletCategoryId, "tablet category"), (v.FieldsetId, "fieldset"),
+                     (v.MonitorCategoryId, "monitor category"), (v.MonitorFieldsetId, "monitor fieldset"),
+                     (v.MonitorStatusId, "monitor status"),
                  })
         {
             if (id is <= 0)
@@ -225,6 +264,22 @@ public class SnipeItSettings : BaseEntity
                 $"Keep the tablet patterns to {MaxTabletPatterns}, each up to {MaxTabletPatternLength} characters.");
         }
 
+        var prefix = Normalize(v.MonitorTagPrefix);
+        if (prefix is not null && (prefix.Length > MaxMonitorTagPrefixLength || !MonitorTagPrefixPattern.IsMatch(prefix)))
+        {
+            throw new DomainException(
+                $"The monitor tag prefix is up to {MaxMonitorTagPrefixLength} letters, digits, '.', '_' or '-', starting with a letter or digit.");
+        }
+
+        var userColumn = Normalize(v.MonitorUserColumn);
+        if (userColumn is not null && (userColumn.Length > MaxColumnLength || !CustomFieldColumn.IsMatch(userColumn)))
+        {
+            throw new DomainException(
+                $"'{userColumn}' is not a Snipe-IT custom field column. Pick the monitor's user field from the list: its db_column_name starts with _snipeit_.");
+        }
+
+        var networks = NormaliseOfficeNetworks(v.OfficeNetworks ?? []);
+
         // A blank token keeps the stored one only for the same Snipe. The stored token was given for the old address, and
         // keeping it would send it to whatever address was typed next (AuditSettings drops its secret when the provider
         // changes for the same reason); the page says so beside the token box.
@@ -240,6 +295,12 @@ public class SnipeItSettings : BaseEntity
         FieldsetId = v.FieldsetId;
         FieldMapJson = JsonSerializer.Serialize(map, Json);
         TabletPatternsJson = JsonSerializer.Serialize(patterns, Json);
+        MonitorCategoryId = v.MonitorCategoryId;
+        MonitorFieldsetId = v.MonitorFieldsetId;
+        MonitorStatusId = v.MonitorStatusId;
+        MonitorTagPrefix = prefix;
+        MonitorUserColumn = userColumn;
+        OfficeNetworksJson = JsonSerializer.Serialize(networks, Json);
 
         // A sync switched on with nowhere to send it would run hourly and do nothing with nobody told, so the invariant
         // lives here as well as in the validator, as VantaSettings' does.
@@ -251,6 +312,39 @@ public class SnipeItSettings : BaseEntity
     }
 
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>Each network as <see cref="Printer.NormaliseNetwork"/> stores one (through
+    /// <see cref="SnipeItOfficeNetworkParser.Normalise"/>, which refuses an address short of its dots), each to a location id above zero, no
+    /// network twice, sorted by address so a save that only reorders changes nothing.</summary>
+    private static List<SnipeItOfficeNetwork> NormaliseOfficeNetworks(IEnumerable<SnipeItOfficeNetwork> networks)
+    {
+        var list = new List<SnipeItOfficeNetwork>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in networks)
+        {
+            var network = SnipeItOfficeNetworkParser.Normalise(entry.Network ?? string.Empty);
+            if (entry.LocationId <= 0)
+            {
+                throw new DomainException($"{network}: the Snipe-IT location must be an id, a whole number above zero.");
+            }
+
+            if (!seen.Add(network))
+            {
+                throw new DomainException($"{network} is listed twice. Each office network goes to one Snipe-IT location.");
+            }
+
+            var name = Normalize(entry.LocationName);
+            list.Add(new SnipeItOfficeNetwork(network, entry.LocationId,
+                name is null ? null : name.Length > MaxLocationNameLength ? name[..MaxLocationNameLength] : name));
+        }
+
+        if (list.Count > MaxOfficeNetworks)
+        {
+            throw new DomainException($"At most {MaxOfficeNetworks} office networks.");
+        }
+
+        return list.OrderBy(n => SnipeItOfficeNetwork.SortKey(n.Network)).ToList();
+    }
 
     /// <summary>Whether two addresses reach the same server: scheme, host and port, ignoring case and the path.</summary>
     private static bool SameAuthority(string stored, string? next) =>
@@ -276,4 +370,10 @@ public sealed record SnipeItSettingsValues(
     int? TabletCategoryId,
     int? FieldsetId,
     IReadOnlyDictionary<string, string>? FieldMap,
-    IReadOnlyList<string>? TabletPatterns);
+    IReadOnlyList<string>? TabletPatterns,
+    int? MonitorCategoryId = null,
+    int? MonitorFieldsetId = null,
+    int? MonitorStatusId = null,
+    string? MonitorTagPrefix = null,
+    string? MonitorUserColumn = null,
+    IReadOnlyList<SnipeItOfficeNetwork>? OfficeNetworks = null);

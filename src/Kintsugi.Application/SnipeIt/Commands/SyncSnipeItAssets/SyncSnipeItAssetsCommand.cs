@@ -18,6 +18,9 @@ public static class SnipeItSync
     /// <summary>A run that would change more than this share of the matched assets stops before writing.</summary>
     public const int BreakerPercent = 10;
 
+    public const string PcKind = "pc";
+    public const string MonitorKind = "monitor";
+
     public const int MaxPlanEntries = 500;
     public const int MaxListEntries = 500;
 
@@ -41,6 +44,19 @@ public static class SnipeItSync
         || (creating > 0 && (matched == 0 || creating * 100 > hosts * BreakerPercent));
 
     public static string Key(string? serial) => (serial ?? string.Empty).Trim().ToUpperInvariant();
+
+    /// <summary>The script's test for a monitor's EDID serial: at least three characters and not all zeros (many panels
+    /// report <c>0</c> or <c>000000</c>, which would make every such monitor one asset).</summary>
+    public static bool IsUsableMonitorSerial(string? serial) =>
+        serial is not null && serial.Trim().Length >= 3 && serial.Trim().Any(c => c != '0');
+
+    /// <summary>A monitor's model name, as the script made it: <c>&lt;model&gt; &lt;size&gt;inch &lt;W&gt;x&lt;H&gt;</c>, with
+    /// <c>Generic</c> for a monitor whose EDID has no friendly name. Null when the size or resolution was not read: the
+    /// script wrote <c>0inch</c> and <c>0x0</c> then, which on a flaky read would move the monitor to another model.</summary>
+    public static string? MonitorModelName(HardwareMonitor monitor) =>
+        monitor is { DiagonalInches: { } inches and > 0, WidthPixels: { } width and > 0, HeightPixels: { } height and > 0 }
+            ? $"{(string.IsNullOrWhiteSpace(monitor.Model) ? "Generic" : monitor.Model.Trim())} {inches}inch {width}x{height}"
+            : null;
 
     public static bool IsUsableSerial(string serial) =>
         serial.Trim().Length >= 5
@@ -68,13 +84,16 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
     private readonly IHostRepository _hosts;
     private readonly ISnipeItClient _snipe;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IPrinterRepository _printers;
 
-    public SyncSnipeItAssetsCommandHandler(ISnipeItSettingsRepository settings, IHostRepository hosts, ISnipeItClient snipe, IUnitOfWork unitOfWork)
+    public SyncSnipeItAssetsCommandHandler(
+        ISnipeItSettingsRepository settings, IHostRepository hosts, ISnipeItClient snipe, IUnitOfWork unitOfWork, IPrinterRepository printers)
     {
         _settings = settings;
         _hosts = hosts;
         _snipe = snipe;
         _unitOfWork = unitOfWork;
+        _printers = printers;
     }
 
     public async Task<SnipeItRunReport> Handle(SyncSnipeItAssetsCommand request, CancellationToken cancellationToken)
@@ -113,7 +132,9 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                 cancellationToken);
         }
 
-        var plan = Planner.Build(settings, hosts, assets, models, manufacturers);
+        // The office internet addresses are the Printers page's (SnipeItOffice): one list, read once per run.
+        var offices = await _printers.GetSettingsAsync(cancellationToken);
+        var plan = Planner.Build(settings, hosts, assets, models, manufacturers, offices);
         if (!dryRun)
         {
             // "Allow this run once" is spent by the next real run that gets as far as a plan, whatever that run turns out
@@ -121,17 +142,23 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             settings.SpendAllowNextRun();
         }
 
+        // Monitors count toward the breaker with the PCs (IP-1137): a matched monitor is one more asset that could change,
+        // a monitor in scope one more that could be created.
+        var matchedAll = plan.Matched + plan.Monitors.Matched;
+        var inScope = hosts.Count + plan.Monitors.Monitors;
         var changed = plan.Writes.Count(w => w.Asset is not null && w.CountsForBreaker);
         var creating = plan.Writes.Count(w => w.Asset is null);
-        var tripped = SnipeItSync.Trips(changed, plan.Matched, creating, hosts.Count);
-        var breaker = new SnipeItBreakerVerdict(changed, plan.Matched, SnipeItSync.BreakerPercent, tripped, tripped && allowOnce && !dryRun,
-            creating, hosts.Count);
+        var tripped = SnipeItSync.Trips(changed, matchedAll, creating, inScope);
+        var breaker = new SnipeItBreakerVerdict(changed, matchedAll, SnipeItSync.BreakerPercent, tripped, tripped && allowOnce && !dryRun,
+            creating, inScope);
 
         var planned = plan.Writes.Take(SnipeItSync.MaxPlanEntries)
-            .Select(w => new SnipeItPlannedAsset(w.Host.Hostname, w.Host.SerialNumber, w.Asset?.Id, w.Asset is null ? "create" : "update", w.Changes))
+            .Select(w => new SnipeItPlannedAsset(w.Host.Hostname, w.Serial ?? w.Host.SerialNumber, w.Asset?.Id, w.Asset is null ? "create" : "update",
+                w.Changes, w.Kind))
             .ToList();
-        var creates = plan.Writes.Count(w => w.Asset is null);
-        var updates = plan.Writes.Count - creates;
+        var pcWrites = plan.Writes.Where(w => w.Kind == SnipeItSync.PcKind).ToList();
+        var creates = pcWrites.Count(w => w.Asset is null);
+        var updates = pcWrites.Count - creates;
         var unchanged = plan.Matched - updates;
         var skipped = plan.Skipped.Take(SnipeItSync.MaxListEntries).ToList();
         var warnings = plan.Warnings.Take(SnipeItSync.MaxListEntries).ToList();
@@ -141,17 +168,18 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         {
             var error = dryRun
                 ? null
-                : $"Nothing was written: this run would change {changed} of {plan.Matched} matched assets and create {creating} of "
-                  + $"{hosts.Count} PCs' assets, past the change breaker ({SnipeItSync.BreakerPercent}% of either, or any create when "
-                  + "nothing matched). Check the plan, then use \"Allow this run once\" if the change is meant.";
+                : $"Nothing was written: this run would change {changed} of {matchedAll} matched assets and create {creating} of "
+                  + $"{inScope} PCs' and monitors' assets, past the change breaker ({SnipeItSync.BreakerPercent}% of either, or any "
+                  + "create when nothing matched). Check the plan, then use \"Allow this run once\" if the change is meant.";
             return await RecordAsync(settings,
                 new SnipeItRunReport(now, dryRun, !tripped || dryRun, error, hosts.Count, plan.Matched, creates, updates, unchanged, 0,
-                    breaker, skipped, [], warnings, planned, truncated),
+                    breaker, skipped, [], warnings, planned, truncated, plan.Monitors),
                 cancellationToken);
         }
 
         var failures = new List<string>();
         int created = 0, updated = 0, failed = 0, inARow = 0;
+        int monitorsCreated = 0, monitorsUpdated = 0, monitorsCheckedOut = 0;
         var newModels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var newManufacturers = plan.ManufacturerIds.ToDictionary(StringComparer.OrdinalIgnoreCase);
         foreach (var write in plan.Writes)
@@ -168,19 +196,40 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                 if (write.Asset is { } asset)
                 {
                     id = asset.Id;
-                    await _snipe.UpdateAssetAsync(connection, id, values, cancellationToken);
+                    if (values.Count > 0)
+                    {
+                        await _snipe.UpdateAssetAsync(connection, id, values, cancellationToken);
+                    }
                 }
                 else
                 {
                     id = await _snipe.CreateAssetAsync(connection, values, cancellationToken);
                 }
 
+                // The one checkout the sync makes: a monitor to its office's location (IP-1137).
+                if (write.CheckoutTo is { } location)
+                {
+                    await _snipe.CheckoutToLocationAsync(connection, id, location, cancellationToken);
+                }
+
                 var readBack = await _snipe.GetAssetAsync(connection, id, cancellationToken);
                 var mismatches = Mismatches(values, readBack);
+                if (write.CheckoutTo is { } wanted && (readBack.AssignedTo is not { Type: "location" } || readBack.AssignedTo.Id != wanted))
+                {
+                    mismatches.Add($"it is not checked out to location {wanted}");
+                }
+
+                var what = write.Kind == SnipeItSync.MonitorKind ? $"monitor {write.Serial}, asset {id}" : $"asset {id}";
                 if (mismatches.Count > 0)
                 {
                     failed++;
-                    Add(failures, $"{write.Host.Hostname}: asset {id} did not keep what was written ({string.Join("; ", mismatches)}).");
+                    Add(failures, $"{write.Host.Hostname}: {what} did not keep what was written ({string.Join("; ", mismatches)}).");
+                }
+                else if (write.Kind == SnipeItSync.MonitorKind)
+                {
+                    monitorsCreated += write.Asset is null ? 1 : 0;
+                    monitorsUpdated += write.Asset is not null && values.Count > 0 ? 1 : 0;
+                    monitorsCheckedOut += write.CheckoutTo is not null ? 1 : 0;
                 }
                 else if (write.Asset is null)
                 {
@@ -196,7 +245,9 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             catch (ExternalServiceException ex)
             {
                 failed++;
-                Add(failures, $"{write.Host.Hostname}: {ex.Message}");
+                Add(failures, write.Kind == SnipeItSync.MonitorKind
+                    ? $"{write.Host.Hostname}: monitor {write.Serial}: {ex.Message}"
+                    : $"{write.Host.Hostname}: {ex.Message}");
                 if (++inARow >= SnipeItSync.MaxConsecutiveFailures)
                 {
                     Add(failures, $"Stopped after {SnipeItSync.MaxConsecutiveFailures} failed writes in a row; the rest were not tried.");
@@ -207,7 +258,8 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
 
         return await RecordAsync(settings,
             new SnipeItRunReport(now, false, true, null, hosts.Count, plan.Matched, created, updated, unchanged, failed,
-                breaker, skipped, failures, warnings, planned, truncated),
+                breaker, skipped, failures, warnings, planned, truncated,
+                plan.Monitors with { Created = monitorsCreated, Updated = monitorsUpdated, CheckedOut = monitorsCheckedOut }),
             cancellationToken);
     }
 
@@ -226,7 +278,8 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             manufacturers[model.Manufacturer] = manufacturerId;
         }
 
-        var id = await _snipe.CreateModelAsync(connection, model.Name, model.CategoryId, manufacturerId, model.FieldsetId, cancellationToken);
+        var id = await _snipe.CreateModelAsync(connection, model.Name, model.CategoryId, manufacturerId, model.FieldsetId, cancellationToken,
+            model.ModelNumber);
         created[model.Name] = id;
         return id;
     }
@@ -246,6 +299,12 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                     break;
                 case "model_id":
                     kept = readBack.ModelId?.ToString();
+                    break;
+                case "asset_tag":
+                    kept = readBack.AssetTag;
+                    break;
+                case "rtd_location_id":
+                    kept = readBack.RtdLocationId?.ToString();
                     break;
                 default:
                     if (!SnipeItSettings.CustomFieldColumn.IsMatch(key))
@@ -285,22 +344,28 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         }
     }
 
-    internal sealed record NewModel(string Name, string Manufacturer, int CategoryId, int FieldsetId);
+    internal sealed record NewModel(string Name, string Manufacturer, int CategoryId, int FieldsetId, string? ModelNumber = null);
 
+    /// <summary>One asset to write. A monitor's (<see cref="Kind"/> <c>monitor</c>) carries its own <see cref="Serial"/>
+    /// and, when it is not checked out yet, the location to check it out to.</summary>
     internal sealed record Write(
         Host Host,
         SnipeItAsset? Asset,
         IReadOnlyDictionary<string, object> Values,
         IReadOnlyList<SnipeItFieldChange> Changes,
         bool CountsForBreaker,
-        NewModel? NewModel);
+        NewModel? NewModel,
+        string Kind = SnipeItSync.PcKind,
+        string? Serial = null,
+        int? CheckoutTo = null);
 
     internal sealed record Plan(
         int Matched,
         IReadOnlyList<Write> Writes,
         IReadOnlyList<SnipeItSkip> Skipped,
         IReadOnlyList<string> Warnings,
-        IReadOnlyDictionary<string, int> ManufacturerIds);
+        IReadOnlyDictionary<string, int> ManufacturerIds,
+        SnipeItMonitorSummary Monitors);
 
     /// <summary>Builds the plan from what was read; pure, so a dry run and a real run plan exactly alike.</summary>
     internal static class Planner
@@ -310,7 +375,8 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             IReadOnlyList<(Host Host, HardwareInventory Inventory)> hosts,
             IReadOnlyList<SnipeItAsset> assets,
             IReadOnlyList<SnipeItItem> models,
-            IReadOnlyList<SnipeItItem> manufacturers)
+            IReadOnlyList<SnipeItItem> manufacturers,
+            PrinterSettings? offices = null)
         {
             var bySerial = assets
                 .Where(a => !string.IsNullOrWhiteSpace(a.Serial))
@@ -462,7 +528,221 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                 writes.Add(new Write(host, null, values, changes, false, newModel));
             }
 
-            return new Plan(matched, writes, skipped, warnings, manufacturerIds);
+            var monitors = Monitors(settings, offices, hosts, bySerial, tags, modelIds, manufacturerIds, writes, skipped, warnings);
+            return new Plan(matched, writes, skipped, warnings, manufacturerIds, monitors);
+        }
+
+        /// <summary>
+        /// The monitor half (IP-1137), the NinjaOne script's monitor sync on the server: for each PC the server places in
+        /// an office (<see cref="SnipeItOffice.Place"/>), each monitor it reported is found by serial, created or brought
+        /// up to date, and checked out to the office's location. See "Snipe-IT: monitors" in src/CLAUDE.md.
+        /// </summary>
+        /// <remarks>
+        /// <para>A PC not in an office leaves its monitors alone: a monitor seen at home is not moved. A PC whose
+        /// inventory has no monitor list (the agent could not read it) leaves them alone too; nothing is ever checked
+        /// in or cleared because a report lacks it.</para>
+        /// <para>A serial on an asset of another category is skipped and reported, so a PC is never overwritten; the
+        /// script's "recovery" of its own older runs' assets is not ported. An ambiguous serial is skipped, as a PC's.</para>
+        /// </remarks>
+        private static SnipeItMonitorSummary Monitors(
+            SnipeItSettings settings,
+            PrinterSettings? offices,
+            IReadOnlyList<(Host Host, HardwareInventory Inventory)> hosts,
+            IReadOnlyDictionary<string, List<SnipeItAsset>> bySerial,
+            ILookup<string, SnipeItAsset> tags,
+            IReadOnlyDictionary<string, int> modelIds,
+            IReadOnlyDictionary<string, int> manufacturerIds,
+            List<Write> writes,
+            List<SnipeItSkip> skipped,
+            List<string> warnings)
+        {
+            if (!settings.MonitorsConfigured)
+            {
+                return new SnipeItMonitorSummary(
+                    "Monitors are not synced: set the monitor category, fieldset, status and tag prefix.", 0, hosts.Count, 0, 0, 0, 0, 0, 0);
+            }
+
+            var category = settings.MonitorCategoryId!.Value;
+            var prefix = settings.MonitorTagPrefix!;
+            int inOffice = 0, notInOffice = 0, seen = 0, matched = 0, creates = 0, updates = 0, checkouts = 0, unchanged = 0;
+            var taken = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            // Newest report first, so a monitor that moved between two PCs this hour goes with the one that saw it last.
+            foreach (var (host, inventory) in hosts.OrderByDescending(x => x.Host.HardwareInventoryReportedUtc)
+                         .ThenBy(x => x.Host.Hostname, StringComparer.OrdinalIgnoreCase))
+            {
+                var place = SnipeItOffice.Place(host, offices, settings);
+                if (!place.InOffice)
+                {
+                    notInOffice++;
+                    continue;
+                }
+
+                inOffice++;
+                var location = place.LocationId!.Value;
+                foreach (var monitor in inventory.Monitors ?? [])
+                {
+                    var serial = monitor.Serial.Trim();
+                    void Skip(string reason) => skipped.Add(new SnipeItSkip(host.Hostname, serial, reason, SnipeItSync.MonitorKind));
+
+                    if (!SnipeItSync.IsUsableMonitorSerial(serial))
+                    {
+                        Skip("The monitor's serial is too short or all zeros to match on.");
+                        continue;
+                    }
+
+                    var key = SnipeItSync.Key(serial);
+                    if (taken.TryGetValue(key, out var other))
+                    {
+                        Skip($"{other} reported this monitor too, more recently; it is synced from there.");
+                        continue;
+                    }
+
+                    taken[key] = host.Hostname;
+                    seen++;
+
+                    bySerial.TryGetValue(key, out var candidates);
+                    if (candidates is { Count: > 1 })
+                    {
+                        Skip($"Ambiguous: {candidates.Count} Snipe-IT assets hold this serial (ids {string.Join(", ", candidates.Select(a => a.Id).Order())}).");
+                        continue;
+                    }
+
+                    var asset = candidates?.Single();
+                    if (asset is not null && asset.CategoryId != category)
+                    {
+                        Skip($"Snipe-IT asset {asset.Id} holds this serial in another category ({(asset.CategoryId is { } c ? c.ToString() : "unknown")}), "
+                             + "so it is left alone: a PC is never overwritten with a monitor.");
+                        continue;
+                    }
+
+                    var tag = $"{prefix}-{serial}";
+                    var values = new Dictionary<string, object>(StringComparer.Ordinal);
+                    var changes = new List<SnipeItFieldChange>();
+
+                    // The model, under the monitor's own maker (its EDID code, as the script used it).
+                    NewModel? newModel = null;
+                    var modelName = SnipeItSync.MonitorModelName(monitor);
+                    if (modelName is not null && (asset is null || !SyncSnipeItAssetsCommandHandler.Same(asset.ModelName, modelName)))
+                    {
+                        if (modelIds.TryGetValue(modelName, out var modelId))
+                        {
+                            values["model_id"] = modelId;
+                            changes.Add(new SnipeItFieldChange("Model", asset?.ModelName, modelName));
+                        }
+                        else if (monitor.ManufacturerCode is { } maker && settings.MonitorFieldsetId is { } fieldset)
+                        {
+                            newModel = new NewModel(modelName, maker, category, fieldset,
+                                string.IsNullOrWhiteSpace(monitor.Model) ? null : monitor.Model.Trim());
+                            changes.Add(new SnipeItFieldChange("Model", asset?.ModelName, modelName + " (new model)"));
+                        }
+                        else if (asset is not null)
+                        {
+                            warnings.Add($"{host.Hostname}: monitor {serial}'s model '{modelName}' is not in Snipe-IT and cannot be created (the agent did not report its maker); the model was left as it is.");
+                        }
+                        else
+                        {
+                            Skip($"No Snipe-IT asset has this serial, and model '{modelName}' cannot be created: the agent did not report the monitor's maker.");
+                            continue;
+                        }
+                    }
+
+                    if (asset is null && modelName is null)
+                    {
+                        Skip("No Snipe-IT asset has this serial, and the model cannot be named: the agent did not read the monitor's size or resolution.");
+                        continue;
+                    }
+
+                    // The tag is the monitor's to write (unlike a PC's), unless another asset already holds it.
+                    var holder = tags[tag].FirstOrDefault(a => asset is null || a.Id != asset.Id);
+                    if (asset is null && holder is not null)
+                    {
+                        Skip($"No Snipe-IT asset has this serial, and asset tag {tag} is already on asset {holder.Id}.");
+                        continue;
+                    }
+
+                    if (asset is not null && !SyncSnipeItAssetsCommandHandler.Same(asset.Name, tag))
+                    {
+                        values["name"] = tag;
+                        changes.Add(new SnipeItFieldChange("Name", asset.Name, tag));
+                    }
+
+                    if (asset is not null && !SyncSnipeItAssetsCommandHandler.Same(asset.AssetTag, tag))
+                    {
+                        if (holder is null)
+                        {
+                            values["asset_tag"] = tag;
+                            changes.Add(new SnipeItFieldChange("Asset tag", asset.AssetTag, tag));
+                        }
+                        else
+                        {
+                            warnings.Add($"{host.Hostname}: monitor {serial}'s tag was left as it is: {tag} is already on asset {holder.Id}.");
+                        }
+                    }
+
+                    if (asset is null || asset.RtdLocationId != location)
+                    {
+                        values["rtd_location_id"] = location;
+                        changes.Add(new SnipeItFieldChange("Default location", asset?.RtdLocationId?.ToString(), location.ToString()));
+                    }
+
+                    if (settings.MonitorUserColumn is { } userColumn && host.LastLoggedInUser is { } user)
+                    {
+                        var old = asset?.CustomFields.TryGetValue(userColumn, out var held) == true ? held : null;
+                        if (asset is null || !SyncSnipeItAssetsCommandHandler.Same(old, user))
+                        {
+                            values[userColumn] = user;
+                            changes.Add(new SnipeItFieldChange("User", old, user));
+                        }
+                    }
+
+                    // Checked out to the office only when it is checked out to nothing. One checked out elsewhere (a person,
+                    // another office) would need checking in first, which the sync never does: Snipe refuses a second checkout,
+                    // and the API user may not check in.
+                    int? checkoutTo = null;
+                    var assigned = asset?.AssignedTo;
+                    if (assigned is null)
+                    {
+                        checkoutTo = location;
+                        changes.Add(new SnipeItFieldChange("Checked out to", null, $"location {location}"));
+                    }
+                    else if (assigned.Type != "location" || assigned.Id != location)
+                    {
+                        warnings.Add($"{host.Hostname}: monitor {serial} (asset {asset!.Id}) is checked out to {assigned.Type} "
+                                     + $"{assigned.Name ?? assigned.Id.ToString()}, not location {location}; check it in in Snipe-IT for the sync to move it.");
+                    }
+
+                    if (asset is not null)
+                    {
+                        matched++;
+                        if (changes.Count == 0)
+                        {
+                            unchanged++;
+                            continue;
+                        }
+
+                        updates += values.Count > 0 || newModel is not null ? 1 : 0;
+                        checkouts += checkoutTo is not null ? 1 : 0;
+                        writes.Add(new Write(host, asset, values, changes, true, newModel, SnipeItSync.MonitorKind, serial, checkoutTo));
+                        continue;
+                    }
+
+                    values["name"] = tag;
+                    values["asset_tag"] = tag;
+                    values["serial"] = serial;
+                    values["status_id"] = settings.MonitorStatusId!.Value;
+                    changes.Insert(0, new SnipeItFieldChange("Asset tag", null, tag));
+                    changes.Insert(0, new SnipeItFieldChange("Name", null, tag));
+                    creates++;
+                    checkouts++;
+                    writes.Add(new Write(host, null, values, changes, false, newModel, SnipeItSync.MonitorKind, serial, checkoutTo));
+                }
+            }
+
+            var note = offices is null || offices.OfficePublicAddresses.Count == 0
+                ? "No office internet addresses are saved on the Printers page, so no PC counts as in an office and no monitor was looked at."
+                : null;
+            return new SnipeItMonitorSummary(note, inOffice, notInOffice, seen, matched, creates, updates, checkouts, unchanged);
         }
 
         private static NewModel? NewModelFor(

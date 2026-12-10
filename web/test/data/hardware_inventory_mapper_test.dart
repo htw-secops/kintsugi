@@ -144,4 +144,34 @@ void main() {
     await pump(hostHardwareFromJson({'id': 'a'}));
     expect(find.textContaining('Not reported yet'), findsOneWidget);
   });
+
+  testWidgets('the office the server placed the PC in, or why not, shows even before any hardware report (IP-1137)',
+      (tester) async {
+    Future<void> pump(Map<String, dynamic> host) => tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: ListView(children: hardwareContent(hostHardwareFromJson(host))))),
+        );
+
+    await pump({
+      'office': {
+        'status': 'InOffice',
+        'locationId': 71,
+        'network': '192.0.2.0/24',
+        'locationName': 'Office A',
+        'reason': 'In the office at Snipe-IT location 71 (Office A), by network 192.0.2.0/24.',
+      },
+    });
+    expect(find.text('Office A (location 71), by 192.0.2.0/24'), findsOneWidget);
+    expect(find.textContaining('Not reported yet'), findsOneWidget);
+
+    await pump({
+      'office': {'status': 'NotOnOfficeAddress', 'reason': 'Its last check-in came from 198.51.100.7, which is not an office internet address.'},
+      'hardwareInventory': {'machine': {'model': 'OptiPlex 7010'}},
+    });
+    expect(find.text('Not in an office'), findsOneWidget);
+    expect(find.textContaining('198.51.100.7'), findsOneWidget);
+    expect(find.text('OptiPlex 7010'), findsOneWidget);
+
+    await pump({'id': 'a'});
+    expect(find.byKey(const Key('hardware-office')), findsNothing);
+  });
 }

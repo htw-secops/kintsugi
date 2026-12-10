@@ -132,6 +132,7 @@ public class SnipeItClient : ISnipeItClient
             SnipeItList.StatusLabels => "statuslabels",
             SnipeItList.Categories => "categories",
             SnipeItList.Fieldsets => "fieldsets",
+            SnipeItList.Locations => "locations",
             _ => throw new ArgumentOutOfRangeException(nameof(list)),
         };
         return (await ListRowsAsync(connection, path, cancellationToken))
@@ -167,14 +168,30 @@ public class SnipeItClient : ISnipeItClient
             isRead: false, cancellationToken), $"create manufacturer '{name}'"));
 
     public async Task<int> CreateModelAsync(
-        SnipeItConnection connection, string name, int categoryId, int manufacturerId, int fieldsetId, CancellationToken cancellationToken) =>
-        IdOf(Payload(await SendAsync(connection, HttpMethod.Post, "models", new Dictionary<string, object>
+        SnipeItConnection connection, string name, int categoryId, int manufacturerId, int fieldsetId, CancellationToken cancellationToken,
+        string? modelNumber = null)
+    {
+        var body = new Dictionary<string, object>
         {
             ["name"] = name,
             ["category_id"] = categoryId,
             ["manufacturer_id"] = manufacturerId,
             ["fieldset_id"] = fieldsetId,
-        }, isRead: false, cancellationToken), $"create model '{name}'"));
+        };
+        if (!string.IsNullOrWhiteSpace(modelNumber))
+        {
+            body["model_number"] = modelNumber;
+        }
+
+        return IdOf(Payload(await SendAsync(connection, HttpMethod.Post, "models", body, isRead: false, cancellationToken), $"create model '{name}'"));
+    }
+
+    public async Task CheckoutToLocationAsync(SnipeItConnection connection, int assetId, int locationId, CancellationToken cancellationToken) =>
+        Payload(await SendAsync(connection, HttpMethod.Post, $"hardware/{assetId}/checkout", new Dictionary<string, object>
+        {
+            ["checkout_to_type"] = "location",
+            ["assigned_location"] = locationId,
+        }, isRead: false, cancellationToken), $"check asset {assetId} out to location {locationId}");
 
     /// <summary>Every row of a list endpoint, paged <see cref="PageSize"/> at a time; throws on a short read.</summary>
     public async Task<IReadOnlyList<JsonElement>> ListRowsAsync(SnipeItConnection connection, string path, CancellationToken cancellationToken)
@@ -321,7 +338,10 @@ public class SnipeItClient : ISnipeItClient
             }
         }
 
-        JsonElement? model = row.TryGetProperty("model", out var m) && m.ValueKind == JsonValueKind.Object ? m : null;
+        JsonElement? model = Object(row, "model");
+        SnipeItAssignment? assigned = Object(row, "assigned_to") is { } a && Text(a, "type") is { } type && Int(a, "id") is { } assignedId
+            ? new SnipeItAssignment(type, assignedId, Text(a, "name"))
+            : null;
         return new SnipeItAsset(
             id,
             Text(row, "serial"),
@@ -329,8 +349,14 @@ public class SnipeItClient : ISnipeItClient
             Text(row, "asset_tag"),
             model is { } mm ? Int(mm, "id") : null,
             model is { } mn ? Text(mn, "name") : null,
-            fields);
+            fields,
+            Object(row, "category") is { } c ? Int(c, "id") : null,
+            Object(row, "rtd_location") is { } r ? Int(r, "id") : null,
+            assigned);
     }
+
+    private static JsonElement? Object(JsonElement row, string name) =>
+        row.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object ? value : null;
 
     /// <summary>A string, html-unescaped; a number as its invariant text; null for anything else.</summary>
     public static string? Text(JsonElement element, string name) =>

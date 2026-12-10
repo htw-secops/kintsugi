@@ -8,7 +8,8 @@ namespace Kintsugi.WebApi.Controllers;
 
 /// <summary>
 /// Settings > Snipe-IT (IP-1136): the one Snipe-IT connection, the PC asset sync's field map and pickers, "Sync now" and
-/// "Allow this run once", and the last run's report.
+/// "Allow this run once", and the last run's report; the monitor settings and office networks, with their bulk paste
+/// (IP-1137).
 /// </summary>
 /// <remarks>
 /// <c>[RequireAdminSession]</c> on the class: nothing here is an agent or integration route, the PUT stores the Snipe
@@ -48,6 +49,15 @@ public class AdminSnipeItSettingsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<SnipeItOptionsDto>> Options(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetSnipeItOptionsQuery(), cancellationToken));
+
+    /// <summary>Reads a bulk paste of <c>network = location id</c> lines into office networks, with each refused line and
+    /// its reason. Stores nothing (IP-1137).</summary>
+    [HttpPost("office-networks/parse")]
+    [ProducesResponseType(typeof(Kintsugi.Domain.Entities.SnipeItOfficeNetworkPaste), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<Kintsugi.Domain.Entities.SnipeItOfficeNetworkPaste>> ParseOfficeNetworks(
+        ParseSnipeItOfficeNetworksCommand command, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(command, cancellationToken));
 
     /// <summary>Arms the change breaker's one-shot override for the next real run.</summary>
     [HttpPost("allow-next-run")]

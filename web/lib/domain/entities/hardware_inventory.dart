@@ -4,7 +4,7 @@ import 'package:equatable/equatable.dart';
 /// `HostDto.hardwareInventory` and `hardwareInventoryReportedUtc`, read by `hostHardwareFromJson`.
 /// Every fact may be null: null is "the agent could not tell", never "none".
 class HostHardware extends Equatable {
-  const HostHardware({this.machine, this.cellular, this.monitors, this.reportedUtc});
+  const HostHardware({this.machine, this.cellular, this.monitors, this.reportedUtc, this.office});
 
   final HardwareMachine? machine;
 
@@ -16,11 +16,32 @@ class HostHardware extends Equatable {
 
   final DateTime? reportedUtc;
 
+  /// Where the server placed the PC for its monitors' Snipe-IT location (IP-1137), or null when the server did not say
+  /// (not a Windows PC, Settings > Snipe-IT never saved, or an older server).
+  final HostOffice? office;
+
   /// Nothing reported yet: an agent too old to send it, or a PC that has not checked in since.
   bool get isEmpty => machine == null && cellular == null && monitors == null;
 
   @override
-  List<Object?> get props => [machine, cellular, monitors, reportedUtc];
+  List<Object?> get props => [machine, cellular, monitors, reportedUtc, office];
+}
+
+/// The server's `SnipeItOfficePlacement`: [status] is its `SnipeItOfficeStatus` by name (`InOffice`,
+/// `NoOfficeAddresses`, `NotOnOfficeAddress`, `NoMatchingNetwork`), and [reason] is the sentence to show.
+class HostOffice extends Equatable {
+  const HostOffice({required this.status, required this.reason, this.locationId, this.network, this.locationName});
+
+  final String status;
+  final String reason;
+  final int? locationId;
+  final String? network;
+  final String? locationName;
+
+  bool get inOffice => status == 'InOffice';
+
+  @override
+  List<Object?> get props => [status, reason, locationId, network, locationName];
 }
 
 class HardwareMachine extends Equatable {

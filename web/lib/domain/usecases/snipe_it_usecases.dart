@@ -49,3 +49,11 @@ class GetSnipeItSyncStatus {
 
   Future<SnipeItSyncStatus> call() => _repository.syncStatus();
 }
+
+class ParseSnipeItOfficeNetworks {
+  const ParseSnipeItOfficeNetworks(this._repository);
+
+  final SnipeItSettingsRepository _repository;
+
+  Future<SnipeItOfficeNetworkPaste> call(String text) => _repository.parseOfficeNetworks(text);
+}

@@ -51,6 +51,17 @@ final class SnipeItAllowNextRunRequested extends SnipeItEvent {
   const SnipeItAllowNextRunRequested();
 }
 
+/// Sends a bulk paste of office networks to the server to be read (IP-1137). Nothing is saved: the form adds what was
+/// taken to its table when [SnipeItState.paste] arrives.
+final class SnipeItOfficeNetworksPasted extends SnipeItEvent {
+  const SnipeItOfficeNetworksPasted(this.text);
+
+  final String text;
+
+  @override
+  List<Object?> get props => [text];
+}
+
 class SnipeItState extends Equatable {
   const SnipeItState({
     this.settings = const SettingsState<SnipeItSettings>(),
@@ -59,6 +70,10 @@ class SnipeItState extends Equatable {
     this.optionsError,
     this.sync = const SnipeItSyncStatus.unknown(),
     this.syncError,
+    this.paste,
+    this.pasteCount = 0,
+    this.pasting = false,
+    this.pasteError,
   });
 
   final SettingsState<SnipeItSettings> settings;
@@ -71,6 +86,12 @@ class SnipeItState extends Equatable {
   /// apart from the settings error so it does not read as a failed save.
   final String? syncError;
 
+  /// The last paste the server read, and how many have been read, so the form adds each answer once.
+  final SnipeItOfficeNetworkPaste? paste;
+  final int pasteCount;
+  final bool pasting;
+  final String? pasteError;
+
   SnipeItState copyWith({
     SettingsState<SnipeItSettings>? settings,
     SnipeItOptions? options,
@@ -80,6 +101,11 @@ class SnipeItState extends Equatable {
     SnipeItSyncStatus? sync,
     String? syncError,
     bool clearSyncError = false,
+    SnipeItOfficeNetworkPaste? paste,
+    int? pasteCount,
+    bool? pasting,
+    String? pasteError,
+    bool clearPasteError = false,
   }) =>
       SnipeItState(
         settings: settings ?? this.settings,
@@ -88,10 +114,15 @@ class SnipeItState extends Equatable {
         optionsError: clearOptionsError ? null : (optionsError ?? this.optionsError),
         sync: sync ?? this.sync,
         syncError: clearSyncError ? null : (syncError ?? this.syncError),
+        paste: paste ?? this.paste,
+        pasteCount: pasteCount ?? this.pasteCount,
+        pasting: pasting ?? this.pasting,
+        pasteError: clearPasteError ? null : (pasteError ?? this.pasteError),
       );
 
   @override
-  List<Object?> get props => [settings, options, optionsLoading, optionsError, sync, syncError];
+  List<Object?> get props =>
+      [settings, options, optionsLoading, optionsError, sync, syncError, paste, pasteCount, pasting, pasteError];
 }
 
 /// Settings > Snipe-IT (IP-1136): Vanta's shape. It polls only while a run is in flight, and re-reads the settings when
@@ -104,7 +135,9 @@ class SnipeItBloc extends Bloc<SnipeItEvent, SnipeItState> with Polling<SnipeItE
     required AllowNextSnipeItRun allowNextRun,
     required StartSnipeItSync startSync,
     required GetSnipeItSyncStatus getSyncStatus,
-  })  : _getSettings = getSettings,
+    ParseSnipeItOfficeNetworks? parseOfficeNetworks,
+  })  : _parseOfficeNetworks = parseOfficeNetworks,
+        _getSettings = getSettings,
         _updateSettings = updateSettings,
         _getOptions = getOptions,
         _allowNextRun = allowNextRun,
@@ -120,6 +153,7 @@ class SnipeItBloc extends Bloc<SnipeItEvent, SnipeItState> with Polling<SnipeItE
     on<SnipeItSyncRequested>(_onSync);
     on<SnipeItSyncStatusRequested>(_onSyncStatus);
     on<SnipeItAllowNextRunRequested>(_onAllowNextRun);
+    on<SnipeItOfficeNetworksPasted>(_onPasted);
   }
 
   /// A run is paced at about 85 Snipe requests a minute, so it takes minutes: a slow poll is plenty.
@@ -131,6 +165,22 @@ class SnipeItBloc extends Bloc<SnipeItEvent, SnipeItState> with Polling<SnipeItE
   final AllowNextSnipeItRun _allowNextRun;
   final StartSnipeItSync _startSync;
   final GetSnipeItSyncStatus _getSyncStatus;
+  final ParseSnipeItOfficeNetworks? _parseOfficeNetworks;
+
+  Future<void> _onPasted(SnipeItOfficeNetworksPasted event, Emitter<SnipeItState> emit) async {
+    final parse = _parseOfficeNetworks;
+    if (parse == null || event.text.trim().isEmpty) {
+      return;
+    }
+
+    emit(state.copyWith(pasting: true, clearPasteError: true));
+    try {
+      final paste = await parse(event.text);
+      emit(state.copyWith(paste: paste, pasteCount: state.pasteCount + 1, pasting: false));
+    } on ApiException catch (error) {
+      emit(state.copyWith(pasting: false, pasteError: error.message));
+    }
+  }
 
   Future<void> _onRequested(SnipeItRequested event, Emitter<SnipeItState> emit) async {
     emit(state.copyWith(settings: state.settings.copyWith(loading: true, clearError: true)));
