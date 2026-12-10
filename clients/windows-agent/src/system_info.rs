@@ -520,10 +520,15 @@ pub fn is_server_product_type(product_type: u32) -> bool {
 /// `GetTickCount64`, the milliseconds since the last boot. A restart resets it; a server never uses Fast Startup, whose
 /// shutdown would not. `None` when the clock is earlier than the uptime allows, so a nonsense time is omitted.
 pub fn last_boot_utc() -> Option<String> {
+    crate::server_patch::rfc3339(last_boot_epoch()?)
+}
+
+/// [`last_boot_utc`] in epoch seconds, which the server run's restart guard compares with the restart it ordered.
+pub fn last_boot_epoch() -> Option<i64> {
     // SAFETY: GetTickCount64 takes no arguments and cannot fail.
     let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    crate::server_patch::boot_time_utc(now, uptime_ms / 1000)
+    crate::server_patch::boot_epoch(now, uptime_ms / 1000)
 }
 
 /// Returns the local IP address this machine would use to route outbound traffic. Uses a UDP

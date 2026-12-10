@@ -103,6 +103,12 @@ can never repeat one. It is `server_patch::run`, the file shared byte for byte w
    (or a newer kernel where nothing writes that flag) on Debian and Ubuntu, `needs-restarting -r` on the RHEL family.
    A host that cannot say is not restarted. Running at every check-in is harmless for the same reason.
 
+**One restart per need, never one per run** (review finding 1): a run that orders a restart keeps the time it did in
+`server-run-restart-ordered` beside the finish time, and `server_patch::restart_decision` orders no second restart while
+the OS still asks for one, whether the host has booted since (the flag outlived the reboot: logged, and left to an
+administrator, who sees Restart Needed) or not (one is already under way). It clears once the OS stops asking. Without it a
+server in Anytime mode, or inside its window, would restart every hour on a flag a restart cannot clear: on plain Debian, a newer kernel in `/boot` that GRUB does not boot, which `restart_state_from` reports as required forever.
+
 **The root service also sends `lastBootUtc`** (`system_info::last_boot_utc`: `btime` in `/proc/stat`) on every
 registration, which the Servers view shows as uptime.
 

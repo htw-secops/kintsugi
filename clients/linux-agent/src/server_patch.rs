@@ -9,8 +9,15 @@
 //!
 //! **A run** installs the OS's own updates (never a Windows feature upgrade), then every pending application on the work
 //! list without asking whether it is open, and then restarts **only if the OS says it must**. Because the restart is
-//! only-if-needed, a second run (Anytime fires at every check-in, a window at every check-in inside it) does no harm: it
+//! only-if-needed and guarded, a second run (Anytime fires at every check-in, a window at every check-in inside it) does no harm: it
 //! finds nothing to install and nothing to restart for.
+//!
+//! **One restart per need, not one per run** (IP-1131 review finding 1). A run that orders a restart keeps the time it did
+//! (`server-run-restart-ordered`, beside the finish time). If a later run still finds a restart needed although the host
+//! has booted since that order, the flag outlived the reboot (a leftover CBS or Windows Update key, a Debian kernel GRUB
+//! does not boot), and another restart would not clear it: the run logs it and leaves it to an administrator, who sees
+//! Restart Needed on the host. One still needed with no boot since is a restart already under way: no second order.
+//! The guard clears once the OS stops asking. See [`restart_decision`].
 //!
 //! **The finish time** is kept in the state directory and sent as `serverRunFinishedUtc` in every later registration
 //! (`CreateHostCommand.ServerRunFinishedUtc`). It is how the server clears a Do now (a finish after the request) and shows
@@ -50,12 +57,23 @@ pub trait Steps {
     fn install_os_updates(&mut self);
     /// Installs every pending application on the verified work list, without the "is it open" check.
     fn patch_applications(&mut self);
+    /// Whether the installs were cut short (the service stopping, Windows shutting down). A run cut short records no
+    /// finish, so a Do now stays waiting and the next check-in runs again, and it touches neither the restart nor its guard.
+    fn cut_short(&self) -> bool {
+        false
+    }
     /// Whether the OS says a restart is needed now, read after the installs.
     fn restart_needed(&mut self) -> bool;
     /// Keeps the run's finish time (RFC 3339, UTC) for the next registration.
     fn record_finished(&mut self, finished_utc: &str);
-    /// Restarts the host.
-    fn restart(&mut self);
+    /// When the host last booted, in epoch seconds, or `None` when it cannot be read.
+    fn last_boot(&mut self) -> Option<i64>;
+    /// When a run last ordered a restart that is still guarded ([`load_restart_ordered`]), in epoch seconds.
+    fn restart_ordered_at(&mut self) -> Option<i64>;
+    /// Keeps (`Some`) or clears (`None`) the restart guard ([`save_restart_ordered`]).
+    fn set_restart_ordered_at(&mut self, ordered_at: Option<i64>);
+    /// Orders the restart; `true` when the OS accepted the order.
+    fn restart(&mut self) -> bool;
 }
 
 /// What a run did, for the log line and the tests.
@@ -63,25 +81,87 @@ pub trait Steps {
 pub enum Outcome {
     /// Held by this reason; nothing ran and no finish was recorded.
     Held(String),
-    /// Ran; `restarted` says whether a restart was ordered.
-    Ran { restarted: bool },
+    /// The installs were cut short: no finish recorded, no restart, the guard untouched.
+    CutShort,
+    /// Ran to the end; `restart` says what was decided about restarting.
+    Ran { restart: Restart },
 }
 
-/// One server run: OS updates, then applications, then the finish time, then a restart only if one is needed. `now_utc`
-/// is called after the installs, so the finish time is when the run really finished.
-pub fn run(steps: &mut impl Steps, now_utc: impl FnOnce() -> String) -> Outcome {
+/// What a finished run does about restarting ([`restart_decision`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    /// The OS needs none: nothing ordered, and the guard is cleared.
+    NotNeeded,
+    /// Needed, and no earlier run's order stands: ordered now.
+    Order,
+    /// Needed, but a run already ordered one and the host has not booted since: it is under way (or was cancelled by
+    /// somebody at the server), so no second order.
+    AlreadyOrdered,
+    /// Needed although the host has booted since a run ordered a restart: the flag outlived the reboot (a CBS or Windows
+    /// Update key a failed update left behind, or a Debian kernel GRUB does not boot), so another restart would not clear
+    /// it and every run would restart the server again. Left to an administrator, who sees Restart Needed on the host.
+    StillNeededAfterRestart,
+}
+
+/// The restart guard (IP-1131 review finding 1). Pure, so it is pinned by tests. A server in Anytime mode, or inside its
+/// window, runs at every hourly check-in; without this, a restart flag that survives the reboot restarts it every hour.
+pub fn restart_decision(needed: bool, ordered_at: Option<i64>, last_boot: Option<i64>) -> Restart {
+    match (needed, ordered_at) {
+        (false, _) => Restart::NotNeeded,
+        (true, None) => Restart::Order,
+        (true, Some(ordered)) if last_boot.is_some_and(|booted| booted > ordered) => Restart::StillNeededAfterRestart,
+        // Not booted since, or the boot time cannot be read: never a second order, which is the side that cannot loop.
+        (true, Some(_)) => Restart::AlreadyOrdered,
+    }
+}
+
+/// One server run: OS updates, then applications, then the finish time, then a restart only if one is needed and the
+/// guard allows it ([`restart_decision`]). `now` (epoch seconds) is called after the installs, so the finish time is
+/// when the run really finished.
+pub fn run(steps: &mut impl Steps, now: impl Fn() -> i64) -> Outcome {
     if let Some(reason) = steps.hold() {
         return Outcome::Held(reason);
     }
     steps.install_os_updates();
     steps.patch_applications();
-    // Before the restart: the registration after the reboot is the one that tells the server.
-    steps.record_finished(&now_utc());
-    let restarted = steps.restart_needed();
-    if restarted {
-        steps.restart();
+    if steps.cut_short() {
+        return Outcome::CutShort;
     }
-    Outcome::Ran { restarted }
+    // Before the restart: the registration after the reboot is the one that tells the server.
+    if let Some(finished) = rfc3339(now()) {
+        steps.record_finished(&finished);
+    }
+    let needed = steps.restart_needed();
+    let ordered_at = steps.restart_ordered_at();
+    let last_boot = if needed && ordered_at.is_some() { steps.last_boot() } else { None };
+    let restart = restart_decision(needed, ordered_at, last_boot);
+    match restart {
+        Restart::NotNeeded if ordered_at.is_some() => steps.set_restart_ordered_at(None),
+        Restart::Order => {
+            let ordered = now();
+            if steps.restart() {
+                steps.set_restart_ordered_at(Some(ordered));
+            }
+        }
+        _ => {}
+    }
+    Outcome::Ran { restart }
+}
+
+/// The epoch second a run last ordered a restart, from `path`; `None` when there is no guard or the file is unreadable.
+pub fn load_restart_ordered(path: &std::path::Path) -> Option<i64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Keeps (`Some`) or removes (`None`) the guard file. Best-effort: losing it costs at most one more restart.
+pub fn save_restart_ordered(path: &std::path::Path, ordered_at: Option<i64>) -> std::io::Result<()> {
+    match ordered_at {
+        Some(epoch) => std::fs::write(path, epoch.to_string()),
+        None => match std::fs::remove_file(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        },
+    }
 }
 
 /// The last run's finish time from `path`, or `None` when there has been none or the file is unreadable. Only a value
@@ -110,8 +190,13 @@ pub fn rfc3339(epoch: i64) -> Option<String> {
 /// copy of this file leaves it unused.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn boot_time_utc(now_epoch: u64, uptime_secs: u64) -> Option<String> {
-    let booted = now_epoch.checked_sub(uptime_secs)?;
-    rfc3339(i64::try_from(booted).ok()?)
+    rfc3339(boot_epoch(now_epoch, uptime_secs)?)
+}
+
+/// The last boot in epoch seconds, from the clock now and the uptime; `None` for an uptime longer than the clock.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn boot_epoch(now_epoch: u64, uptime_secs: u64) -> Option<i64> {
+    i64::try_from(now_epoch.checked_sub(uptime_secs)?).ok()
 }
 
 #[cfg(test)]
@@ -121,7 +206,10 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         hold: Option<String>,
+        cut_short: bool,
         restart_needed: bool,
+        last_boot: Option<i64>,
+        ordered_at: Option<i64>,
         calls: Vec<String>,
     }
 
@@ -135,6 +223,9 @@ mod tests {
         fn patch_applications(&mut self) {
             self.calls.push("apps".into());
         }
+        fn cut_short(&self) -> bool {
+            self.cut_short
+        }
         fn restart_needed(&mut self) -> bool {
             self.calls.push("restart-needed?".into());
             self.restart_needed
@@ -142,10 +233,24 @@ mod tests {
         fn record_finished(&mut self, finished_utc: &str) {
             self.calls.push(format!("finished:{finished_utc}"));
         }
-        fn restart(&mut self) {
+        fn last_boot(&mut self) -> Option<i64> {
+            self.last_boot
+        }
+        fn restart_ordered_at(&mut self) -> Option<i64> {
+            self.ordered_at
+        }
+        fn set_restart_ordered_at(&mut self, ordered_at: Option<i64>) {
+            self.calls.push(format!("guard:{ordered_at:?}"));
+            self.ordered_at = ordered_at;
+        }
+        fn restart(&mut self) -> bool {
             self.calls.push("restart".into());
+            true
         }
     }
+
+    /// 2026-12-10T06:00:00Z
+    const NOW: i64 = 1_796_882_400;
 
     fn answer(patch_now: bool) -> ServerPatching {
         ServerPatching { mode: Some("Manual".into()), patch_now }
@@ -175,15 +280,72 @@ mod tests {
     #[test]
     fn a_run_installs_the_os_then_the_applications_then_restarts_only_when_needed() {
         let mut steps = Recorder { restart_needed: true, ..Default::default() };
-        assert_eq!(run(&mut steps, || "2026-12-10T06:00:00Z".into()), Outcome::Ran { restarted: true });
-        assert_eq!(steps.calls, ["os", "apps", "finished:2026-12-10T06:00:00Z", "restart-needed?", "restart"]);
+        assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::Order });
+        assert_eq!(steps.calls, ["os", "apps", "finished:2026-12-10T06:00:00Z", "restart-needed?", "restart", "guard:Some(1796882400)"]);
     }
 
     #[test]
     fn no_restart_is_ordered_when_none_is_needed() {
         let mut steps = Recorder::default();
-        assert_eq!(run(&mut steps, || "2026-12-10T06:00:00Z".into()), Outcome::Ran { restarted: false });
+        assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::NotNeeded });
         assert_eq!(steps.calls, ["os", "apps", "finished:2026-12-10T06:00:00Z", "restart-needed?"]);
+    }
+
+    // The restart guard (review finding 1): a flag that outlives the reboot must not restart the server every hour.
+    #[test]
+    fn needed_and_booted_since_our_last_restart_orders_no_restart() {
+        assert_eq!(restart_decision(true, Some(NOW - 3600), Some(NOW - 3500)), Restart::StillNeededAfterRestart);
+        let mut steps = Recorder { restart_needed: true, ordered_at: Some(NOW - 3600), last_boot: Some(NOW - 3500), ..Default::default() };
+        assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::StillNeededAfterRestart });
+        assert!(!steps.calls.contains(&"restart".to_string()));
+        assert_eq!(steps.ordered_at, Some(NOW - 3600), "the guard stays until the OS stops asking");
+    }
+
+    #[test]
+    fn needed_and_not_booted_since_orders_no_second_restart() {
+        assert_eq!(restart_decision(true, Some(NOW - 60), Some(NOW - 86_400)), Restart::AlreadyOrdered);
+        assert_eq!(restart_decision(true, Some(NOW - 60), None), Restart::AlreadyOrdered, "an unreadable boot never restarts again");
+        let mut steps = Recorder { restart_needed: true, ordered_at: Some(NOW - 60), last_boot: Some(NOW - 86_400), ..Default::default() };
+        assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::AlreadyOrdered });
+        assert!(!steps.calls.contains(&"restart".to_string()));
+    }
+
+    #[test]
+    fn needed_with_no_earlier_order_restarts() {
+        assert_eq!(restart_decision(true, None, Some(NOW - 86_400)), Restart::Order);
+        assert_eq!(restart_decision(true, None, None), Restart::Order);
+    }
+
+    #[test]
+    fn not_needed_clears_the_guard() {
+        assert_eq!(restart_decision(false, Some(NOW - 3600), Some(NOW - 3500)), Restart::NotNeeded);
+        let mut steps = Recorder { ordered_at: Some(NOW - 3600), last_boot: Some(NOW - 3500), ..Default::default() };
+        assert_eq!(run(&mut steps, || NOW), Outcome::Ran { restart: Restart::NotNeeded });
+        assert_eq!(steps.ordered_at, None);
+        assert!(steps.calls.contains(&"guard:None".to_string()));
+    }
+
+    #[test]
+    fn a_run_cut_short_records_no_finish_and_leaves_the_restart_and_its_guard_alone() {
+        let mut steps = Recorder { cut_short: true, restart_needed: true, ordered_at: Some(NOW - 60), ..Default::default() };
+        assert_eq!(run(&mut steps, || NOW), Outcome::CutShort);
+        assert_eq!(steps.calls, ["os", "apps"]);
+        assert_eq!(steps.ordered_at, Some(NOW - 60));
+    }
+
+    #[test]
+    fn the_guard_is_persisted_read_back_and_removed() {
+        let dir = std::env::temp_dir().join(format!("kintsugi-server-guard-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("server-run-restart-ordered");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(load_restart_ordered(&path), None);
+        save_restart_ordered(&path, Some(NOW)).unwrap();
+        assert_eq!(load_restart_ordered(&path), Some(NOW));
+        save_restart_ordered(&path, None).unwrap();
+        assert_eq!(load_restart_ordered(&path), None);
+        save_restart_ordered(&path, None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

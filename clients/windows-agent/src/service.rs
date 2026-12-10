@@ -1102,12 +1102,8 @@ impl Agent {
             return;
         }
         let mut steps = WindowsServerRun { agent: self, keep_going, interrupted: false };
-        match crate::server_patch::run(&mut steps, || crate::server_patch::rfc3339(now_epoch() as i64).unwrap_or_default()) {
-            crate::server_patch::Outcome::Held(reason) => logging::info(&format!("the server says patch now, but the run waits: {reason}")),
-            crate::server_patch::Outcome::Ran { restarted } => {
-                logging::info(&format!("server patch run finished; {}", if restarted { "restarting" } else { "Windows needs no restart" }))
-            }
-        }
+        let outcome = crate::server_patch::run(&mut steps, || i64::try_from(now_epoch()).unwrap_or_default());
+        log_server_run(&outcome);
     }
 
     pub fn was_removed(&self) -> bool {
@@ -1133,6 +1129,24 @@ impl Agent {
             .into_iter()
             .filter(|status| if status.is_action() { upgrade::is_actionable(status, identity) } else { upgrade::is_patchable(status, identity) })
             .collect())
+    }
+}
+
+/// The log line for what a server patch run did.
+fn log_server_run(outcome: &crate::server_patch::Outcome) {
+    use crate::server_patch::{Outcome, Restart};
+    match outcome {
+        Outcome::Held(reason) => logging::info(&format!("the server says patch now, but the run waits: {reason}")),
+        Outcome::CutShort => logging::info("server patch run cut short, so no finish is recorded and the next check-in runs it again"),
+        Outcome::Ran { restart: Restart::NotNeeded } => logging::info("server patch run finished; Windows needs no restart"),
+        Outcome::Ran { restart: Restart::Order } => logging::info("server patch run finished; restarting"),
+        Outcome::Ran { restart: Restart::AlreadyOrdered } => {
+            logging::info("server patch run finished; the restart an earlier run ordered has not happened yet, so no second one is ordered")
+        }
+        Outcome::Ran { restart: Restart::StillNeededAfterRestart } => logging::warn(
+            "server patch run finished; Windows still says a restart is needed although it has restarted since a run ordered one, \
+             so it is not restarted again and is left to an administrator (Restart Needed on the host)",
+        ),
     }
 }
 
@@ -1216,24 +1230,41 @@ impl crate::server_patch::Steps for WindowsServerRun<'_> {
         }
     }
 
+    fn cut_short(&self) -> bool {
+        self.interrupted || !(self.keep_going)()
+    }
+
     fn restart_needed(&mut self) -> bool {
-        !self.interrupted && os_update::reboot_pending()
+        os_update::reboot_pending()
+    }
+
+    fn last_boot(&mut self) -> Option<i64> {
+        system_info::last_boot_epoch()
+    }
+
+    fn restart_ordered_at(&mut self) -> Option<i64> {
+        crate::server_patch::load_restart_ordered(&config::server_run_restart_ordered_path())
+    }
+
+    fn set_restart_ordered_at(&mut self, ordered_at: Option<i64>) {
+        if let Err(err) = crate::server_patch::save_restart_ordered(&config::server_run_restart_ordered_path(), ordered_at) {
+            logging::warn(&format!("could not keep the server patch run's restart guard: {err}"));
+        }
     }
 
     fn record_finished(&mut self, finished_utc: &str) {
-        if self.interrupted || !(self.keep_going)() {
-            self.interrupted = true;
-            logging::info("server patch run: cut short, so no finish is recorded and the next check-in runs it again");
-            return;
-        }
         if let Err(err) = crate::server_patch::save_finished(&config::server_run_finished_path(), finished_utc) {
             logging::warn(&format!("could not keep the server patch run's finish time, so the server is not told of it: {err}"));
         }
     }
 
-    fn restart(&mut self) {
-        if let Err(err) = os_update::restart(SERVER_RUN_RESTART_DELAY_SECS) {
-            logging::error(&format!("server patch run: could not restart: {err:#}"));
+    fn restart(&mut self) -> bool {
+        match os_update::restart(SERVER_RUN_RESTART_DELAY_SECS) {
+            Ok(()) => true,
+            Err(err) => {
+                logging::error(&format!("server patch run: could not restart: {err:#}"));
+                false
+            }
         }
     }
 }
