@@ -153,7 +153,7 @@ type Socket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 /// screen request arriving with nobody logged in is answered `Unavailable` — the agent saying
 /// "there is nobody here" at once, rather than the host being invisible and the administrator being
 /// told the agent is unreachable.
-pub fn run(config: Config, serial_number: String, shutdown: Arc<AtomicBool>) {
+pub fn run(serial_number: String, shutdown: Arc<AtomicBool>) {
     let listener = match PipeListener::create() {
         Ok(listener) => Arc::new(listener),
         Err(err) => {
@@ -217,6 +217,9 @@ pub fn run(config: Config, serial_number: String, shutdown: Arc<AtomicBool>) {
             }
         };
 
+        // The address too, for the same reason: a check-in that moves this agent to another of the server's
+        // addresses (`api_address`) rewrites config.toml, and the next connection should follow it.
+        let config = Config::load();
         match relay(&config, &serial_number, &identity, &connection_rx, &shutdown) {
             Ok(()) => {
                 logging::info("the remote control socket closed; reconnecting");
@@ -1221,6 +1224,8 @@ mod tests {
     fn config_with(api_base_url: &str) -> Config {
         Config {
             api_base_url: api_base_url.to_string(),
+            fallback_api_base_url: None,
+            api_base_url_from_env: false,
             enrollment_token: None,
         }
     }
