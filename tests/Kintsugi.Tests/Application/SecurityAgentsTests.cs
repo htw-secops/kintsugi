@@ -208,6 +208,22 @@ public class SecurityAgentsTests
         Assert.True(list["changed"].SecurityAgentDeviceIdChanged);
     }
 
+    [Fact]
+    public async Task TheHostsList_CarriesEachSecurityTool_WithItsStatus_AndNothingForAHostThatHasNone()
+    {
+        var withTool = new Host("with", "S4", "Windows 11");
+        var without = new Host("without", "S5", "Windows 11");
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([withTool, without]);
+
+        var list = await HostsList(hosts.Object, [Row(withTool, SecurityAgentStatus.Stopped)], []);
+
+        var tool = Assert.Single(list["with"].SecurityTools!);
+        Assert.Equal(Falcon, tool.Provider);
+        Assert.Equal("stopped", tool.Status);
+        Assert.Empty(list["without"].SecurityTools!);
+    }
+
     private static async Task<Dictionary<string, Kintsugi.Application.Hosts.HostDto>> HostsList(
         IHostRepository hosts, IReadOnlyList<HostSecurityAgent> rows, IReadOnlyList<(Guid, string)> changed)
     {

@@ -1,0 +1,4 @@
+{"changes": [
+  {"kind": "new", "text": "A host's page now lists each security tool on the device with its status, sensor version and when it was last checked."},
+  {"kind": "improved", "text": "When CrowdStrike findings are unknown, the host page now says whether CrowdStrike is not set up, has not synced yet, or the last sync failed, and why."}
+]}

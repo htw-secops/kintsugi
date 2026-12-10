@@ -6,7 +6,7 @@ using Kintsugi.WebApi.Controllers;
 namespace Kintsugi.Tests.Application.Baselines;
 
 /// <summary>
-/// <c>baselines/master-daily.json</c> and <c>baselines/idle-lock.json</c> are pasted into the Baselines screen
+/// <c>baselines/master-daily.json</c>, <c>baselines/idle-lock.json</c> and <c>baselines/delivery-optimization.json</c> are pasted into the Baselines screen
 /// as-is, so each has to be exactly what <c>POST /api/admin/baselines</c> accepts. Master Daily is sections
 /// 1–12 and 17, machine scope only, audit except section 17, the enforce pilot. The idle lock is IP-926's
 /// pilot: the lock and password on wake, enforced, for one device first.
@@ -90,6 +90,36 @@ public class MasterDailyFixtureTests
             new[] { "lock.machine-inactivity-limit", "wake.password-on-ac", "wake.password-on-battery" },
             fixture.Items.Select(i => i.Key).Order());
         Assert.All(fixture.Items, i => Assert.Equal("enforce", i.Mode));
+
+        AssertTheCreateValidatorAccepts(fixture);
+    }
+
+    /// <summary>
+    /// IP-97: the data is exactly what Master Daily's Delivery Optimization script wrote, so a PC it reached reports
+    /// compliant rather than being rewritten, and nothing changes when NinjaOne stops re-applying it.
+    /// </summary>
+    [Fact]
+    public void TheDeliveryOptimizationBaseline_EnforcesMasterDailysSevenValues_AndPassesTheCreateValidator()
+    {
+        var fixture = Load("delivery-optimization.json");
+
+        Assert.Equal(
+            new Dictionary<string, string>
+            {
+                ["DODownloadMode"] = "1",
+                ["DORestrictPeerSelectionBy"] = "1",
+                ["DOMinFileSizeToCache"] = "10",
+                ["DOMaxCacheAge"] = "604800",
+                ["DOMaxCacheSize"] = "20",
+                ["DOMinBatteryPercentageAllowedToUpload"] = "40",
+                ["DODelayBackgroundDownloadFromHttp"] = "60",
+            },
+            fixture.Items.ToDictionary(i => i.ValueName!, i => i.Data!));
+        Assert.All(fixture.Items, i =>
+        {
+            Assert.Equal(BaselineItemRules.DeliveryOptimizationPath, i.Path);
+            Assert.True(BaselineItemRules.IsEnforceable(i), i.Key);
+        });
 
         AssertTheCreateValidatorAccepts(fixture);
     }

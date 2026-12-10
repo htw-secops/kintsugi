@@ -36,7 +36,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
 {
     public const string Audience = "https://kintsugi.example.com/api/integration/v1/host-health";
     public const string Caller = "register-reader@project.iam.gserviceaccount.com";
+    public const string HorizonCaller = "horizon-reader@project.iam.gserviceaccount.com";
     private const string Path = "/api/integration/v1/host-health";
+    private const string HorizonPath = "/api/integration/v1/horizon-compliance";
     private const string KevPath = "/api/integration/v1/kev-findings";
     public const string KevCaller = "kev-reader@project.iam.gserviceaccount.com";
 
@@ -178,14 +180,54 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     }
 
     [Fact]
-    public void OnlyTheTwoIntegrationRoutes_CarryTheAttribute_AndAreRateLimited()
+    public async Task TheHorizonFeed_AnswersAListedCaller_WithTheDocumentedFields()
+    {
+        var response = await Get(HorizonPath, Factory.Token(email: HorizonCaller));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var row = body.RootElement.EnumerateArray().Single();
+        Assert.Equal("PC-1", row.GetProperty("hostname").GetString());
+        Assert.Equal("5CG4123ABC", row.GetProperty("serial").GetString()!.Trim().ToUpperInvariant());
+        Assert.True(row.TryGetProperty("build", out _));
+        Assert.True(row.TryGetProperty("compliance_status", out _));
+        Assert.True(row.TryGetProperty("reboot_required", out _));
+        Assert.NotEqual(JsonValueKind.Null, row.GetProperty("last_seen").ValueKind);
+    }
+
+    [Theory]
+    [MemberData(nameof(Refused))]
+    public async Task TheHorizonFeed_RefusesEverythingElse_WithABare401(string why, string? token)
+    {
+        Assert.True((await Get(HorizonPath, token)).StatusCode == HttpStatusCode.Unauthorized, why);
+    }
+
+    [Fact]
+    public async Task EachFeed_RefusesTheOtherFeedsCaller()
+    {
+        // Being on one list never opens the other route: Horizon's account cannot read host health, and the host-health
+        // reader cannot read the compliance feed.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(Path, Factory.Token(email: HorizonCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(HorizonPath, Factory.Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(KevPath, Factory.Token(email: HorizonCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(HorizonPath, Factory.Token(email: KevCaller))).StatusCode);
+    }
+
+    [Fact]
+    public async Task TheHorizonFeed_IsStillAdminOnly_OnItsAdminRoute()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get("/api/admin/horizon/compliance", Factory.Token())).StatusCode);
+    }
+
+    [Fact]
+    public void OnlyTheIntegrationRoutes_CarryTheAttribute_AndAreRateLimited()
     {
         var endpoints = _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
             .Where(e => e.Metadata.GetMetadata<RequireIntegrationCallerAttribute>() is not null)
             .ToList();
 
         Assert.Equal(
-            ["api/integration/v1/host-health", "api/integration/v1/kev-findings"],
+            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/kev-findings"],
             endpoints.Select(e => e.RoutePattern.RawText!).Order().ToArray());
         foreach (var only in endpoints)
         {
@@ -197,6 +239,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
 
     [Theory]
     [InlineData("host-health")]
+    [InlineData("horizon-compliance")]
     [InlineData("kev-findings")]
     public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest(string route)
     {
@@ -274,7 +317,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 db.AuthenticationSettings.Add(
                     AuthenticationSettings.Create(AuthProvider.GoogleWorkspace, "client-id", "secret", null, null, null, true, ["admin@example.com"]));
-                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [KevCaller]));
+                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [HorizonCaller], [KevCaller]));
                 var pc = new Kintsugi.Domain.Entities.Host("PC-1", " 5cg4123abc ", "Windows 11 Pro", agentVersion: "0.44.0");
                 pc.RecordHeartbeat(HostStatus.Online);
                 pc.RecordDiskEncryption("on");

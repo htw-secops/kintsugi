@@ -27,7 +27,10 @@
 //! restart the host, so the engine lives here. The tray will be the display and the buttons.
 //!
 //! What it reads, once a minute ([`TICK_SECONDS`]):
-//! - **A restart is needed**: [`os_update::reboot_pending`], the registry keys Windows itself sets.
+//! - **A restart is needed**: [`os_update::reboot_pending`], the registry keys Windows itself sets, or the host has been up
+//!   for the policy's `maxUptimeDays` ([`up_too_long`]; off at 0). Uptime is `GetTickCount64`, which counts sleep and is
+//!   not reset by a shutdown with Fast Startup, so only a real restart ends that cycle. The reminder then says how many
+//!   days, not that updates are installed (`PromptView::Notify::up_days`).
 //! - **Idle**: no keyboard or mouse for [`IDLE_AFTER_SECS`] in any session, read per session from Windows
 //!   (`presence::idle_seconds`). Nobody logged on is idle. Unreadable counts as busy.
 //! - **A call**: the camera or microphone in use, from each signed-in person's own privacy settings
@@ -298,6 +301,8 @@ pub struct Snapshot {
     pub now: i64,
     pub local_minute_of_day: u32,
     pub restart_pending: bool,
+    /// Days up, when the restart is pending only because of them: Windows itself asks for none. For the reminder's words.
+    pub up_days: Option<u32>,
     pub idle: bool,
     pub in_call: bool,
     pub tray_running: bool,
@@ -450,7 +455,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
     }
 
     let shown = Decision { action: action.clone(), surface: decision.surface };
-    let view = restart_prompt::view_for(&action, policy, state, now);
+    let view = restart_prompt::view_for(&action, policy, state, now).up_for(snapshot.up_days);
 
     // A host whose tray is not running gets the same schedule as a plain Windows message, but only where the policy is
     // enforcing too (the prompts switch alone shows nothing outside the tray), and never in the middle of a call.
@@ -495,15 +500,22 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
 /// What a plain Windows message says for a host whose tray is not running. The warnings are the same ones, in words.
 fn notice_text(view: &PromptView, now: i64) -> String {
     match view {
+        PromptView::Notify { restart_at: Some(restart_at), up_days: Some(days), .. } => format!(
+            "This computer has not restarted in {days} days, and it will restart on {}. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
+            restart_prompt::format_local(*restart_at)
+        ),
         PromptView::Notify { restart_at: Some(restart_at), .. } => format!(
             "Security updates are installed on this computer, and it will restart on {} to finish them. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
             restart_prompt::format_local(*restart_at)
         ),
+        PromptView::Notify { up_days: Some(days), .. } => {
+            format!("This computer has not restarted in {days} days and needs a restart. Please save your work and restart it when you can.")
+        }
         PromptView::Notify { .. } => {
             "Security updates are installed on this computer and need a restart. Please save your work and restart it when you can.".to_string()
         }
         PromptView::FinalWarning { restart_at, .. } => format!(
-            "This computer will restart in {} to finish installing security updates. Save your work now. {}",
+            "This computer will restart in {}. Save your work now. {}",
             restart_prompt::minutes_phrase(restart_prompt::minutes_until(*restart_at, now)),
             restart_prompt::CLOSES_LONG_RUNNING
         ),
@@ -596,17 +608,17 @@ pub fn answer_with(
     local_minute_of_day: u32,
     restart: &mut dyn FnMut() -> String,
 ) -> Reply {
-    let nothing = Reply { view: PromptView::None, message: None, notice: None };
+    let nothing = Reply { view: PromptView::None, message: None, notice: None, installing: false };
     if !saved.state.as_ref().is_some_and(|state| state.outcome.is_none()) {
         return nothing;
     }
 
     match command {
-        Command::Poll => Reply { view: collect_view(saved, now), message: None, notice: None },
+        Command::Poll => Reply { view: collect_view(saved, now), message: None, notice: None, installing: false },
         Command::RestartNow => {
             logging::info("restart policy: the person chose Restart now");
             saved.view = None;
-            Reply { view: PromptView::None, message: Some(restart()), notice: None }
+            Reply { view: PromptView::None, message: Some(restart()), notice: None, installing: false }
         }
         Command::Snooze(choice) => {
             let state = saved.state.as_mut().expect("a cycle is open (checked above)");
@@ -618,8 +630,10 @@ pub fn answer_with(
                 crate::restart_policy::Snooze::FourHours => "in 4 hours",
                 crate::restart_policy::Snooze::Tonight => "tonight",
             };
-            Reply { view: PromptView::None, message: Some(format!("OK. We will remind you {when}.")), notice: None }
+            Reply { view: PromptView::None, message: Some(format!("OK. We will remind you {when}.")), notice: None, installing: false }
         }
+        // Handled by `answer` before it gets here.
+        Command::NoticeAnswered => nothing,
         Command::Busy => {
             let state = saved.state.as_mut().expect("a cycle is open (checked above)");
             let message = match policy.request_busy_extension(state, now) {
@@ -633,7 +647,7 @@ pub fn answer_with(
                     "The extra time has already been used, or it is too late to ask for it.".to_string()
                 }
             };
-            Reply { view: PromptView::None, message: Some(message), notice: None }
+            Reply { view: PromptView::None, message: Some(message), notice: None, installing: false }
         }
     }
 }
@@ -666,9 +680,14 @@ fn restart_now() -> String {
 /// Anything unreadable, or any request while the prompts are off, gets "nothing".
 pub fn answer(body: &str) -> String {
     let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None }).unwrap_or_default();
+    let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false }).unwrap_or_default();
     let Some((command, presenting)) = restart_prompt::parse_request(body) else { return nothing() };
-    let mut reply = Reply { view: PromptView::None, message: None, notice: None };
+    // Not a restart choice: the person answered the Downloads warning's card, whatever the restart prompts are doing.
+    if command == Command::NoticeAnswered {
+        crate::disk_cleanup::note_answered();
+        return nothing();
+    }
+    let mut reply = Reply { view: PromptView::None, message: None, notice: None, installing: false };
     if prompts_enabled() {
         let now = now_epoch();
         PRESENTING_UNTIL.store(if presenting { now + PRESENTING_VALID_SECS } else { 0 }, Ordering::SeqCst);
@@ -678,10 +697,13 @@ pub fn answer(body: &str) -> String {
         reply = answer_with(&restart_config::current_policy(), &mut saved, command, now, local_minute_of_day(), &mut restart_now);
         saved.save(&path);
     }
-    // Whatever the prompts are doing: a memory test the investigation scheduled is told about once, on a poll.
+    // Whatever the prompts are doing: a memory test the investigation scheduled, and Downloads about to be emptied by the
+    // disk clean-up, are each told about once, on a poll. One a poll; the other waits the 30 seconds to the next.
     if command == Command::Poll {
-        reply.notice = crate::hardware_check::take_notice();
+        reply.notice = crate::hardware_check::take_notice().or_else(crate::disk_cleanup::take_notice);
     }
+    // Whatever the prompts are doing too: the tray warns anybody who shuts down under an install.
+    reply.installing = installing_windows();
     serde_json::to_string(&reply).unwrap_or_else(|_| nothing())
 }
 
@@ -777,17 +799,32 @@ fn judge_idle(idle: anyhow::Result<Option<i64>>, sessions: anyhow::Result<Vec<pr
     }
 }
 
+/// Days this host has been up, when that has reached the policy's `maxUptimeDays` (see `restart_config::days_up_past_limit`).
+fn up_too_long() -> Option<u32> {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_secs = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    restart_config::days_up_past_limit(uptime_secs, restart_config::current_max_uptime_days())
+}
+
+/// Windows asks for a restart, or the host has been up too long.
+fn restart_needed() -> bool {
+    os_update::reboot_pending() || up_too_long().is_some()
+}
+
 fn snapshot() -> Snapshot {
     let now = now_epoch();
+    let windows_asks = os_update::reboot_pending();
+    let up_days = if windows_asks { None } else { up_too_long() };
     let groups = match crate::system_info::operating_system() {
         Ok(os) if os.contains("Server") => vec!["servers".to_string()],
         _ => vec![],
     };
-    let restart_pending = os_update::reboot_pending();
+    let restart_pending = windows_asks || up_days.is_some();
     Snapshot {
         now,
         local_minute_of_day: local_minute_of_day(),
         restart_pending,
+        up_days,
         idle: judge_idle(presence::idle_seconds(), presence::logged_on_sessions()),
         in_call: call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now,
         tray_running: presence::console_tray_running().unwrap_or(false),
@@ -800,9 +837,9 @@ fn snapshot() -> Snapshot {
 }
 
 /// Carries out a restart the policy decided on. Re-checks both things that could have changed since the decision:
-/// enforcement is still on (the kill switch) and Windows still says a restart is needed.
+/// enforcement is still on (the kill switch) and a restart is still needed ([`restart_needed`]).
 fn carry_out(method: Method, saved: &mut Saved) {
-    if !enforcement_enabled() || !os_update::reboot_pending() {
+    if !enforcement_enabled() || !restart_needed() {
         logging::info("restart policy: not restarting after all: enforcement was switched off, or no restart is needed any more");
         forget_order(saved);
         return;
@@ -853,6 +890,13 @@ fn servicing_under_way() -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The part of [`servicing_under_way`] that a person's own shutdown would cancel, for the tray's shutdown warning
+/// (`restart_prompt::Reply::installing`). Not the download, which Windows keeps, nor the wusa check, which runs PowerShell
+/// and every tray asks this every 30 seconds.
+fn installing_windows() -> bool {
+    os_update::install_running() || crate::feature_update::running() || crate::repair_install::busy()
 }
 
 /// Whether a restart this policy ordered should be called off: it was ordered within [`ABORT_WINDOW_SECS`] (Windows is
@@ -913,7 +957,7 @@ mod tests {
     const NIGHT: u32 = 23 * 60;
 
     fn snap(now: i64, minute: u32, pending: bool, idle: bool, in_call: bool) -> Snapshot {
-        Snapshot { now, local_minute_of_day: minute, restart_pending: pending, idle, in_call, tray_running: true, groups: vec![], enforce: false, prompts_on: false, servicing: None }
+        Snapshot { now, local_minute_of_day: minute, restart_pending: pending, up_days: None, idle, in_call, tray_running: true, groups: vec![], enforce: false, prompts_on: false, servicing: None }
     }
 
     /// The same, with enforcement on, and prompts on or off, and the tray running or not.
@@ -944,6 +988,17 @@ mod tests {
         let _lock = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _installing = crate::os_update::InstallRunning::start();
         assert_eq!(servicing_under_way(), Some("Kintsugi is installing Windows updates"));
+    }
+
+    /// The tray's shutdown warning follows the install mark, and nothing else marks it.
+    #[test]
+    fn the_tray_is_told_while_kintsugi_installs_windows_updates() {
+        let _lock = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!installing_windows());
+        let installing = crate::os_update::InstallRunning::start();
+        assert!(installing_windows());
+        drop(installing);
+        assert!(!installing_windows(), "withdrawn once the install ends");
     }
 
     #[test]
@@ -1126,6 +1181,24 @@ mod tests {
         advance(&policy(), saved, &snap(START, minute, true, false, false));
     }
 
+    /// Up past the limit opens the same cycle as a restart Windows asks for, with the days in the reminder, and a restart
+    /// (uptime back to nothing) ends it like any other.
+    #[test]
+    fn a_host_up_past_the_limit_gets_the_same_cycle_with_the_days_in_the_reminder() {
+        let mut saved = Saved::default();
+        let up = |now| Snapshot { up_days: Some(9), ..snap(now, DAYTIME, true, false, false) };
+
+        advance(&policy(), &mut saved, &up(START));
+        let reply = answer_with(&policy(), &mut saved, Command::Poll, START + 10, DAYTIME, &mut || unreachable!());
+
+        assert_eq!(saved.state.as_ref().unwrap().required_at, START, "the deadline counts from the first tick past the limit");
+        assert!(matches!(reply.view, PromptView::Notify { up_days: Some(9), .. }), "{reply:?}");
+        for now in [START + 60, START + 120] {
+            advance(&policy(), &mut saved, &snap(now, DAYTIME, false, false, false));
+        }
+        assert!(saved.state.is_none() && saved.last_report.is_some(), "restarted: the cycle is over");
+    }
+
     #[test]
     fn a_reminder_is_left_for_the_tray_and_collected_once() {
         let mut saved = Saved::default();
@@ -1167,7 +1240,7 @@ mod tests {
         let mut saved = Saved::default();
         for command in [Command::Poll, Command::RestartNow, Command::Busy, Command::Snooze(crate::restart_policy::Snooze::OneHour)] {
             let reply = answer_with(&policy(), &mut saved, command, START, DAYTIME, &mut || panic!("must not restart"));
-            assert_eq!(reply, Reply { view: PromptView::None, message: None, notice: None });
+            assert_eq!(reply, Reply { view: PromptView::None, message: None, notice: None, installing: false });
         }
         assert_eq!(saved, Saved::default());
     }
@@ -1224,7 +1297,7 @@ mod tests {
         assert!(PRESENTING_UNTIL.load(Ordering::SeqCst) > START);
         PRESENTING_UNTIL.store(0, Ordering::SeqCst);
         assert!(!(PRESENTING_UNTIL.load(Ordering::SeqCst) > START));
-        assert_eq!(answer("restart-now; shutdown /s"), serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None }).unwrap());
+        assert_eq!(answer("restart-now; shutdown /s"), serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false }).unwrap());
     }
 
     // ---- enforcement
@@ -1516,9 +1589,11 @@ mod tests {
 
     #[test]
     fn the_notice_for_a_host_with_no_tray_names_the_time_when_it_is_told_one() {
-        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false }, START);
+        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false, up_days: None }, START);
         assert!(notice.contains("will restart on") && notice.contains("plan around that time"), "{notice}");
-        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false }, START).contains("need a restart"));
+        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None }, START).contains("need a restart"));
+        let up = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(8) }, START);
+        assert!(up.contains("has not restarted in 8 days") && !up.contains("updates"), "{up}");
     }
 
     fn finished(method: Option<Method>) -> Saved {

@@ -26,4 +26,7 @@ HostKevFindings hostKevFindingsFromJson(Map<String, dynamic> json) => HostKevFin
       falconMismatch: json['falconMismatch'] as bool? ?? false,
       graceHours: (json['graceHours'] as num?)?.toInt() ?? 48,
       falconSynced: json['falconSynced'] as bool? ?? true,
+      falconState: json['falconState'] as String? ?? 'ok',
+      falconError: json['falconError'] as String?,
+      falconLastSyncUtc: dateTimeFromJson(json['falconLastSyncUtc']),
     );

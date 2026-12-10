@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationHostHealth;
+using Kintsugi.Application.Horizon.Queries.GetHorizonCompliance;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
 using Kintsugi.WebApi.Filters;
 using Kintsugi.WebApi.Security;
@@ -9,8 +10,8 @@ using Kintsugi.WebApi.Security;
 namespace Kintsugi.WebApi.Controllers;
 
 /// <summary>
-/// Routes another system calls with its own Google-signed ID token (IP-1011). One today: host health, read by the
-/// asset register.
+/// Routes another system calls with its own Google-signed ID token (IP-1011). Two today: host health, read by the
+/// asset register, and the Horizon compliance feed, read by Horizon.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -38,7 +39,7 @@ public class IntegrationController : ControllerBase
 
     /// <summary>Every host's agent and OS-update state, keyed by serial, with a deep link to each.</summary>
     [HttpGet("host-health")]
-    [RequireIntegrationCaller]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HostHealth)]
     [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
     [ProducesResponseType(typeof(IntegrationHostHealthResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -48,6 +49,19 @@ public class IntegrationController : ControllerBase
         // deep links must name, not the container's own.
         Ok(await _sender.Send(new GetIntegrationHostHealthQuery($"{Request.Scheme}://{Request.Host}/hosts"), cancellationToken));
 
+    /// <summary>
+    /// One row per device for the Horizon board report: serial, hostname, the full running build, the patch verdict,
+    /// whether a restart is pending and the last check-in. The same rows as <c>GET /api/admin/horizon/compliance</c>,
+    /// which needs an administrator's session; this one is for Horizon's own service account, on its own caller list.
+    /// </summary>
+    [HttpGet("horizon-compliance")]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HorizonCompliance)]
+    [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
+    [ProducesResponseType(typeof(IReadOnlyList<HorizonComplianceRow>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<IReadOnlyList<HorizonComplianceRow>>> HorizonCompliance(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetHorizonComplianceQuery(), cancellationToken));
     /// <summary>Every known-exploited finding the vulnerability source holds, one row per device and CVE. Its own caller
     /// list: being allowed host health does not allow this.</summary>
     [HttpGet("kev-findings")]

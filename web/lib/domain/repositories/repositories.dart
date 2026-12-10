@@ -335,6 +335,7 @@ abstract interface class AssetRegisterRepository {
     required String? endpointUrl,
     required String? healthAudience,
     required List<String> healthCallers,
+    required List<String> horizonCallers,
     required List<String> kevCallers,
   });
 

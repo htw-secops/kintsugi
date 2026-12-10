@@ -11,6 +11,7 @@ public sealed record PrintersScreenDto(
 
 /// <param name="AppliesTo">Windows PCs the printer is served to now.</param>
 /// <param name="Installed">Of those, how many last reported it installed. The rest have failed or not reported yet.</param>
+/// <param name="PrintDefaults">The captured print ticket (<c>Printer.PrintDefaults</c>), or null.</param>
 public sealed record PrinterDto(
     Guid Id,
     string Name,
@@ -32,7 +33,8 @@ public sealed record PrinterDto(
     int Failed,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset? UpdatedAtUtc,
-    string? UpdatedBy);
+    string? UpdatedBy,
+    string? PrintDefaults);
 
 /// <param name="UsedBy">How many printers use it; a package in use cannot be deleted.</param>
 public sealed record PrinterDriverPackageDto(
@@ -60,6 +62,10 @@ public sealed record AgentPrintersDto(IReadOnlyList<AgentPrinterDto> Printers, s
 
 /// <param name="Signature">The server's signature over <c>Printer.CanonicalTextFor</c> of the fields beside it, which the
 /// agent checks with its pinned key before acting on any of them.</param>
+/// <param name="PrintDefaults">A captured print ticket the agent applies to the queue, or null.</param>
+/// <param name="PrintDefaultsSignature">The server's signature over <c>Printer.PrintDefaultsCanonicalTextFor</c>, which the
+/// agent checks before it applies <paramref name="PrintDefaults"/>. Separate from <paramref name="Signature"/>, so an agent
+/// that predates print defaults ignores both and still verifies the printer.</param>
 public sealed record AgentPrinterDto(
     Guid Id,
     string Name,
@@ -72,4 +78,6 @@ public sealed record AgentPrinterDto(
     string Paper,
     PrinterSecurePrint SecurePrint,
     IReadOnlyList<string> Replaces,
-    string Signature);
+    string Signature,
+    string? PrintDefaults,
+    string? PrintDefaultsSignature);

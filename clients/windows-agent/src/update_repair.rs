@@ -465,9 +465,10 @@ pub(crate) fn clear_gave_up() {
     let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
 }
 
-/// The repair waited for disk space (the 10 GB check, or too little room for the standalone package). `disk_cleanup` reads
-/// this after the next check-in as a reason to free space, and deletes it when it runs; an install that works deletes it too.
-fn mark_short_of_space() {
+/// The repair waited for disk space (the 10 GB check, or too little room for the standalone package), or an install failed
+/// for it (`os_update::install`). `disk_cleanup` reads this after the next check-in as a reason to free space, and deletes
+/// it when it runs; an install that works deletes it too.
+pub(crate) fn mark_short_of_space() {
     let path = config::repair_short_of_space_marker_path();
     if let Err(err) = std::fs::write(&path, b"") {
         logging::warn(&format!("could not write {}: {err}", path.display()));
@@ -761,6 +762,22 @@ mod tests {
     fn the_other_damaged_store_code_is_recognised_too() {
         let text = "install result code 4, 0x800F0831: 2026-10 Security Update (KB5130001)";
         assert_eq!(store_failure(text).unwrap().hresult, "0x800F0831");
+    }
+
+    /// Fleet PCs' failures on Patch Tuesday, 9 Dec 2026, as the service reported them. Each went to a person until these
+    /// codes joined the ladder; the .NET line beside it is only "not processed" and must not be what the ladder repairs.
+    #[test]
+    fn a_patch_tuesday_cumulative_update_failure_goes_up_the_ladder() {
+        for code in ["0x80070306", "0x800F0993", "0x800F0989", "0x800736B3"] {
+            let text = format!(
+                "the Windows Update install exited with exit code: 1: install result code 4, {code}: 2026-12 Security Update (KB5135566) (26300.10248)\r\n\
+                 install result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137299)\r\nfailed 2 of 2 update(s)"
+            );
+            let failure = store_failure(&text).unwrap_or_else(|| panic!("{code} is not on the ladder"));
+            assert_eq!(failure.hresult, code);
+            assert_eq!(failure.kb.as_deref(), Some("KB5135566"));
+            assert!(crate::repair_install::is_servicing_broken(&text), "{code}: the repair install takes it too");
+        }
     }
 
     #[test]

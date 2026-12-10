@@ -256,6 +256,9 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 if (host.diskEncryption != null) _Fact(label: 'Disk encryption', child: _DiskEncryption(host.diskEncryption!)),
                 _Fact(label: 'IP address', value: host.ipAddress, mono: true),
                 _Fact(label: 'Agent version', value: host.agentVersion),
+                // One row per security tool the agent checked, whatever the brand: status, sensor version, last check.
+                for (final tool in host.securityTools)
+                  _Fact(label: securityToolName(tool.provider), child: _SecurityTool(tool)),
                 // Only when the agent said: an unknown here is a Mac, a Linux host or an older Windows agent,
                 // not a missing tray, so "Not set yet" would mislead.
                 if (host.trayRunning != null)
@@ -798,9 +801,14 @@ class _KevSectionState extends State<_KevSection> {
               : (data.open.isEmpty ? null : StatusChip('${data.open.length} open', statusKey: 'update-available')),
           children: [
             if (data.open.isEmpty)
-              HintText(data.falconSynced
-                  ? 'CrowdStrike reports no open known-exploited vulnerabilities for this device.'
-                  : 'Nothing is known yet: CrowdStrike is not set up, or its last sync did not work (Settings > Vulnerabilities).'),
+              HintText(switch (data.falconState) {
+                'not_set_up' => 'Nothing is known yet: CrowdStrike is not set up. Add its API client in Settings > CrowdStrike.',
+                'not_synced_yet' => 'Nothing is known yet: CrowdStrike has not been synced yet. The first sync runs within the hour.',
+                'failed' => 'Nothing is known yet: the last CrowdStrike sync failed'
+                    '${data.falconLastSyncUtc == null ? '' : ' ${hostRelativeAgo(data.falconLastSyncUtc)}'}'
+                    '${data.falconError == null ? '' : ' (${data.falconError})'}. Check Settings > CrowdStrike.',
+                _ => 'CrowdStrike reports no open known-exploited vulnerabilities for this device.',
+              }),
             for (final finding in data.open)
               _Fact(
                 label: finding.cve,
@@ -951,6 +959,43 @@ class _SecurityInstallSectionState extends State<_SecurityInstallSection> {
           ),
         );
       },
+    );
+  }
+}
+
+
+/// "crowdstrike_falcon" reads as "CrowdStrike Falcon". A brand not listed here shows its id with spaces, so a new tool
+/// needs no change to show up.
+String securityToolName(String provider) => switch (provider) {
+      'crowdstrike_falcon' => 'CrowdStrike Falcon',
+      _ => provider.replaceAll('_', ' '),
+    };
+
+class _SecurityTool extends StatelessWidget {
+  const _SecurityTool(this.tool);
+
+  final SecurityTool tool;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = switch (tool.status) {
+      'ok' => 'Running',
+      'stopped' => 'Stopped',
+      'missing' => 'Not installed',
+      'degraded' => 'Running, with a problem',
+      _ => 'Unknown',
+    };
+    final parts = [
+      label,
+      if (tool.version != null) 'sensor ${tool.version}',
+      if (tool.checkedUtc != null) 'checked ${hostRelativeAgo(tool.checkedUtc)}',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(parts.join(' · ')),
+        if (tool.statusReason != null) HintText(tool.statusReason!.replaceAll('_', ' ')),
+      ],
     );
   }
 }

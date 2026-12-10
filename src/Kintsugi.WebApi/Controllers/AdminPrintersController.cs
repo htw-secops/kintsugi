@@ -126,11 +126,12 @@ public sealed record SavePrinterRequest(
     string? Office,
     IReadOnlyList<string>? Networks,
     bool NetworksActive,
-    IReadOnlyList<string>? HostNames)
+    IReadOnlyList<string>? HostNames,
+    string? PrintDefaults = null)
 {
     public SavePrinterCommand ToCommand(Guid? id, string? savedBy) => new(
         id, Name ?? "", Address ?? "", DriverPackageId, DriverName ?? "", Color, Duplex, Paper ?? "", SecurePrint,
-        Replaces ?? [], Office, Networks ?? [], NetworksActive, HostNames ?? [], savedBy);
+        Replaces ?? [], Office, Networks ?? [], NetworksActive, HostNames ?? [], savedBy, PrintDefaults);
 }
 
 public sealed record ImportPrintersRequest(string? Json, IReadOnlyList<string>? HostNames, bool DryRun);

@@ -650,11 +650,25 @@ pub fn install() -> Result<InstallOutcome> {
             crate::repair_install::note_success();
             Ok(outcome)
         }
-        Err(failure) => Err(match crate::repair_install::note_failure(&format!("{failure:#}")) {
-            Some(note) => failure.context(note),
-            None => failure,
-        }),
+        Err(failure) => {
+            let text = format!("{failure:#}");
+            // A reason for the disk clean-up to free space after the next check-in (`disk_cleanup::trigger`).
+            if out_of_space(&text) {
+                crate::update_repair::mark_short_of_space();
+            }
+            Err(match crate::repair_install::note_failure(&text) {
+                Some(note) => failure.context(note),
+                None => failure,
+            })
+        }
     }
+}
+
+/// Whether an install failed for disk space: the words the server's "Not enough disk space" explanation matches for
+/// Windows (`OperatingSystemUpdateFailure`), so the clean-up starts for the failures that screen blames on space.
+pub(crate) fn out_of_space(failure: &str) -> bool {
+    let text = failure.to_ascii_lowercase();
+    ["0x80070070", "not enough space", "not enough storage", "gb free on the system drive"].iter().any(|words| text.contains(words))
 }
 
 fn install_and_repair() -> Result<InstallOutcome> {
@@ -798,7 +812,15 @@ exit 0
 /// case as there, plus 0x800f0922 (CBS_E_INSTALLERS_FAILED, servicing failing part-way), which the
 /// server does not classify yet. Its 0x80070bc9 is left out on purpose: that is ERROR_FAIL_REBOOT_REQUIRED,
 /// which a restart clears and DISM does not, and each DISM run holds the service for up to its budget.
-pub(crate) const DAMAGED_STORE_CODES: [&str; 4] = ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922"];
+///
+/// The last four are the same damage met by a cumulative update, which went to a person until December 2026: 0x800f0993
+/// (Microsoft's "rebase hydration" failure on PCs upgraded in place, beside 0x80073712 in its own advisory) and 0x80070306,
+/// which it prints with it; 0x800f0989 (PSFX_E_MATCHING_BINARY_MISSING), which Microsoft fixes with an in-place upgrade; and
+/// 0x800736b3 (ERROR_SXS_ASSEMBLY_NOT_FOUND). On Patch Tuesday, 9 Dec 2026, 13 PCs failed KB5135566 with one of them. The
+/// ladder's standalone package (checkpoint included) is the fix the server already suggested by hand, and its last rung, the
+/// repair install, is Microsoft's.
+pub(crate) const DAMAGED_STORE_CODES: [&str; 8] =
+    ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3"];
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
@@ -1012,7 +1034,7 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
     let shutdown = std::path::Path::new(&system_root).join("System32").join("shutdown.exe");
 
-    crate::logging::info(&format!("restarting this host in {delay_seconds} second(s) to finish the Windows update"));
+    crate::logging::info(&format!("restarting this host in {delay_seconds} second(s)"));
 
     let output = Command::new(&shutdown)
         .args([
@@ -1020,7 +1042,8 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
             "/t",
             &delay_seconds.to_string(),
             "/c",
-            "Kintsugi is restarting this computer to finish installing Windows updates. Please save your work.",
+            // Not "to finish installing updates": the restart policy also restarts a host for having been up too long.
+            "Kintsugi is restarting this computer. Please save your work.",
         ])
         .output()
         .with_context(|| format!("could not run {}", shutdown.display()))?;
@@ -1370,6 +1393,14 @@ mod tests {
         }
         assert!(crate::update_repair::store_failure(&format!("{failure}\ninstall result code 4, 0x800F081F: B")).is_some(), "the ladder takes it first");
         assert_eq!(repair_for(&format!("{failure}\ninstall result code 4, 0x800706BE: B")), Some(&RESTART_SERVICES));
+    }
+
+    #[test]
+    fn an_install_that_ran_out_of_room_is_told_apart() {
+        assert!(out_of_space("install result code 4, 0x80070070: Cumulative Update"));
+        assert!(out_of_space("There is NOT ENOUGH SPACE on the disk."));
+        assert!(out_of_space("it needs 25 GB free on the system drive and there are 8 GB"));
+        assert!(!out_of_space("install result code 4, 0x800f0922: Cumulative Update"));
     }
 
     #[test]

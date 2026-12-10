@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "On Failed Updates, an installer the PC's own policy refused (Smart App Control, or Windows Installer error 1625) now reads \"Blocked by policy on the PC\" instead of \"Network / SSL\", and Kintsugi no longer drafts an AI repair for it, since no script change can get past that policy."
+    }
+  ]
+}

@@ -34,6 +34,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
   late final _replaces = TextEditingController(text: (_p?.replaces ?? const []).join('\n'));
   late final _networks = TextEditingController(text: (_p?.networks ?? const []).join('\n'));
   late final _hostNames = TextEditingController(text: (_p?.assignedHostNames ?? const []).join('\n'));
+  late final _printDefaults = TextEditingController(text: _p?.printDefaults ?? '');
 
   late String? _driverPackageId = _p?.driverPackageId;
   late bool _color = _p?.color ?? false;
@@ -59,7 +60,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
 
   @override
   void dispose() {
-    for (final c in [_name, _address, _driverName, _office, _replaces, _networks, _hostNames]) {
+    for (final c in [_name, _address, _driverName, _office, _replaces, _networks, _hostNames, _printDefaults]) {
       c.dispose();
     }
     super.dispose();
@@ -81,6 +82,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
 
   PrinterDraft _draft() {
     final office = _office.text.trim();
+    final printDefaults = _printDefaults.text.trim();
     return PrinterDraft(
       name: _name.text.trim(),
       address: _address.text.trim(),
@@ -95,6 +97,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
       networks: _lines(_networks),
       networksActive: _networksActive,
       hostNames: _lines(_hostNames),
+      printDefaults: printDefaults.isEmpty ? null : printDefaults,
     );
   }
 
@@ -239,6 +242,27 @@ class _PrinterDialogState extends State<PrinterDialog> {
                         ),
                       ),
                     ),
+                    LabelledField(
+                      label: 'Print defaults',
+                      hints: [
+                        HintText(
+                          'Optional. For a setting the boxes above cannot reach, such as Fujifilm\'s Job Type. On a PC '
+                          'with this driver, set the queue\'s Printing Defaults as an administrator, then run '
+                          "(Get-PrintConfiguration -PrinterName '${_name.text.trim().isEmpty ? '<name>' : _name.text.trim()}')"
+                          '.PrintTicketXML | Set-Clipboard in PowerShell and paste here. They replace duplex, paper and '
+                          'colour on every PC that has this driver.',
+                        ),
+                      ],
+                      child: KintsugiTextField(
+                        key: const ValueKey('printer-print-defaults'),
+                        controller: _printDefaults,
+                        hintText: '<psf:PrintTicket ...>',
+                        minLines: 2,
+                        maxLines: 4,
+                        errorText: errorOf('printdefaults'),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     _Pair(
                       LabelledField(
                         label: 'Office',

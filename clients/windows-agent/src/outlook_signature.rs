@@ -661,6 +661,8 @@ impl Drop for Impersonation {
     }
 }
 
+pub(crate) use platform::own_gcpw_email;
+
 mod platform {
     use std::io;
     use std::ptr;
@@ -784,6 +786,19 @@ mod platform {
             sessions.push(Session { input: SessionInput { windows_user: user, gcpw_email }, token });
         }
         Ok(sessions)
+    }
+
+    /// This process's own person's GCPW email, for the tray: their Fujifilm Secure Print User ID is the part before the `@`
+    /// (`printers::fill_fujifilm_user_ids`). Users may read the GCPW key, so no privilege is needed.
+    pub(crate) fn own_gcpw_email() -> Option<String> {
+        use windows_sys::Win32::Security::TOKEN_QUERY;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: a valid out-pointer; the handle is closed by UserToken's Drop.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        gcpw_email(&UserToken(token).sid().ok()?)
     }
 
     /// `HKLM\SOFTWARE\Google\GCPW\Users\<SID>`'s `email`, or `None` when GCPW never signed this account in.

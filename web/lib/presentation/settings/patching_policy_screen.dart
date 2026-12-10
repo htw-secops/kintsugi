@@ -360,7 +360,8 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
             )),
       ),
       const HintText(
-        'When a PC\'s system drive is running low, or a Windows update repair is waiting for space, Kintsugi cleans it up, at most '
+        'When a PC\'s system drive is below the free space set here or has 10% or less of its space free, or a Windows update '
+        'needs more room, Kintsugi cleans it up, at most '
         'once a day: Windows Update\'s cache, temporary files, the recycle bin, crash dumps, old logs, Windows Installer '
         'packages no installed program uses, and leftover Windows installation files. With the boxes below ticked, it also '
         'deletes user profiles nobody has signed in to recently, with everything in them, and folders under C:\\Users that no '
@@ -422,6 +423,13 @@ class _PatchingPolicyFormState extends State<_PatchingPolicyForm> {
       LabelledField(
         label: 'Downloads untouched for (days)',
         child: number(_cleanupDownloadsDays, 'WindowsDiskCleanup.DownloadsDays', 'patching-policy-disk-cleanup-downloads-days'),
+      ),
+      const HintText(
+        'With this ticked, a clean-up that starts by itself first warns the person signed in that their Downloads folder will '
+        'be emptied in the next hour, and to move anything they need somewhere safe. An hour after they answer the warning, '
+        'everything in their Downloads is deleted, not only old files. If nobody can be warned (nobody signed in, more than '
+        'one person signed in, or no Kintsugi icon running), or nobody answers the warning, only files untouched for the days '
+        'above are deleted, as "Free up space now" always does.',
       ),
     ];
   }
