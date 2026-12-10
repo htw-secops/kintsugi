@@ -22,6 +22,7 @@ import '../../domain/entities/host.dart';
 import '../../domain/usecases/host_usecases.dart';
 import 'host_details_panel.dart';
 import 'host_hostname_cell.dart';
+import 'host_os_update.dart';
 import 'host_profile_dialogs.dart';
 import 'hosts_bloc.dart';
 import 'hosts_filter_bar.dart';
@@ -153,9 +154,16 @@ class _HostsViewState extends State<_HostsView> {
 
   /// The switch was pressed: show that side now, and put it in the address so the view can be linked to and
   /// Back returns to the other side. Without a router (a widget test) the first half is the whole of it.
+  ///
+  /// The address keeps every other parameter it had (`search`, `health`, the asset fields) and changes only `role`.
+  /// The route's key leaves `role` out, so the same screen and bloc carry on. Writing a bare `/hosts?role=servers`
+  /// instead would change the key from `search=X` to nothing and rebuild the page with an empty search: exactly what
+  /// an admin following the asset register's link to a server's serial would lose when flipping to Servers.
   void _onRole(HostRole role) {
     context.read<HostsBloc>().add(HostsRoleChanged(role));
-    GoRouter.maybeOf(context)?.go(Routes.hostsFor(role));
+    if (GoRouter.maybeOf(context) case final router?) {
+      router.go(Routes.hostsFor(role, keep: GoRouterState.of(context).uri.queryParameters));
+    }
   }
 
   @override
@@ -226,8 +234,9 @@ class _HostsViewState extends State<_HostsView> {
   Widget _buildBody(BuildContext context, HostsState state) {
     final bloc = context.read<HostsBloc>();
     // The Servers view drops what means nothing on a server (IP-1129): Department and Location, and the Select
-    // column, whose only use is setting those two in bulk. That is 320px less, so the table's floor drops by as
-    // much. Mode and Last patched arrive with IP-1130; nothing is invented here to fill the room.
+    // column, whose only use is setting those two in bulk. That is 320px less, and it spends 150 of it on an OS
+    // update column, so the table's floor is 1,440. Mode and Last patched arrive with IP-1130, and uptime with
+    // IP-1131's boot-time fact; nothing is invented here to fill the room.
     final servers = state.role == HostRole.server;
     final columns = <TableColumnSpec>[
       if (!servers)
@@ -267,6 +276,10 @@ class _HostsViewState extends State<_HostsView> {
         TableColumnSpec(label: 'Location', width: _ColumnWidth(126, 1.0), sortKey: HostSortKey.location),
       ],
       TableColumnSpec(label: 'Health', width: _ColumnWidth(120, 1.4), sortKey: HostSortKey.health),
+      // Servers only: the OS update state and a restart the host is waiting for (`HostOsUpdate`, the details panel's
+      // widget), which on a server is the question, since a server is patched on its own terms. On end-user devices
+      // it stays in the details panel: that table has no room for it.
+      if (servers) TableColumnSpec(label: 'OS update', width: _ColumnWidth(150, 1.2)),
       // Whether the security agents the server expects (CrowdStrike Falcon today) are running, as the host's own
       // agent last found them. Filter it from the bar above the table: Missing, Stopped, Degraded, Unknown and
       // "Device ID changed".
@@ -385,7 +398,7 @@ class _HostsViewState extends State<_HostsView> {
                 // away with the text still in it.
                 child: KintsugiTable(
                   columns: columns,
-                  minWidth: servers ? 1290 : 1610,
+                  minWidth: servers ? 1440 : 1610,
                   gutter: _tableGutter,
                   sort: state.sort,
                   onSort: (key) => bloc.add(HostsSortChanged(key)),
@@ -466,6 +479,7 @@ class _HostsViewState extends State<_HostsView> {
           host.location == null ? const HintText('not set') : Text(host.location!),
         ],
         _HealthCell(host: host),
+        if (state.role == HostRole.server) HostOsUpdate(key: Key('os-update-${host.id}'), host: host),
         _SecurityAgentsCell(host: host),
         host.appUpdatesAvailableCount > 0
             ? CountBadge(

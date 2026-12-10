@@ -120,9 +120,16 @@ abstract final class Routes {
 
   /// One side of the Hosts page's "End-user devices | Servers" switch: `/hosts` for end-user devices, the side
   /// it opens on, and `/hosts?role=servers` for servers (IP-1129). See `hostRoleFromQuery`.
-  static String hostsFor(HostRole role) => role == HostRole.server
-      ? Uri(path: hosts, queryParameters: {'role': hostRoleServersQuery}).toString()
-      : hosts;
+  ///
+  /// [keep] is the address's other parameters (`search`, `health`, ...), carried over as they are: only `role` is
+  /// set or removed, so the route's key, which leaves `role` out, does not change and the page is not rebuilt.
+  static String hostsFor(HostRole role, {Map<String, String> keep = const {}}) {
+    final query = {
+      for (final e in keep.entries) if (e.key != 'role') e.key: e.value,
+      if (role == HostRole.server) 'role': hostRoleServersQuery,
+    };
+    return Uri(path: hosts, queryParameters: query.isEmpty ? null : query).toString();
+  }
 
   /// How many CVE ids one link may carry: they ride in an API request line, which nginx caps at 8 KB.
   static const maxCveLinkIds = 150;
