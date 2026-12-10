@@ -11,6 +11,17 @@ import 'package:kintsugi_web/domain/usecases/application_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/host_activity_usecases.dart';
 import 'package:kintsugi_web/presentation/host_activity/host_activity_screen.dart';
 
+/// As `GetHostActivityQueryHandler.FeatureUpgradeRow` sends it.
+const _featureUpgrade = <String, dynamic>{
+  'name': 'Windows',
+  'kind': 'FeatureUpgrade',
+  'currentVersion': 'Windows 11 Pro 25H2 (26200)',
+  'availableVersion': 'Windows 11, version 26H2',
+  'failed': false,
+  'note': 'The ordinary Windows updates waiting go in first.',
+  'installing': false,
+};
+
 Map<String, dynamic> _json({
   String os = 'Windows 11 Pro 26H2 (26300)',
   List<Map<String, dynamic>>? events,
@@ -137,6 +148,16 @@ void main() {
       expect(data.pendingUpdates.first.isOperatingSystem, isTrue);
       expect(data.openFailures.single.causeTitle, 'Windows Update error 0x80070643');
       expect(data.failedTries, 2);
+    });
+
+    test('reads a feature upgrade apart from the Windows updates Patch now installs', () {
+      final update = pendingUpdateFromJson(_featureUpgrade);
+
+      expect(update.isFeatureUpgrade, isTrue);
+      expect(update.isOperatingSystem, isFalse);
+      expect(update.note, 'The ordinary Windows updates waiting go in first.');
+      expect(update.installing, isFalse);
+      expect(pendingUpdateFromJson({'name': 'Firefox', 'kind': 'Application'}).isFeatureUpgrade, isFalse);
     });
 
     test('says what happened in words, with the count and the versions', () {
@@ -276,6 +297,39 @@ void main() {
 
     testWidgets('a host that is not Windows has no Patch now', (tester) async {
       activity = _Activity(_json(os: 'macOS 15.2'));
+      await pump(tester);
+
+      expect(find.text('Patch now'), findsNothing);
+    });
+
+    testWidgets('Pending updates shows the feature upgrade and why it waits', (tester) async {
+      activity = _Activity(_json(os: 'Windows 11 Pro 25H2 (26200)', pending: [_featureUpgrade], failures: []));
+      await pump(tester);
+
+      await tester.tap(find.text('PENDING UPDATES'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Feature upgrade'), findsOneWidget);
+      expect(find.text('Windows 11, version 26H2'), findsOneWidget);
+      expect(find.text('The ordinary Windows updates waiting go in first.'), findsOneWidget);
+      expect(find.text('WAITING'), findsOneWidget);
+    });
+
+    testWidgets('a feature upgrade installing says so', (tester) async {
+      activity = _Activity(_json(pending: [
+        {..._featureUpgrade, 'note': 'Installing now. A restart finishes it.', 'installing': true},
+      ], failures: []));
+      await pump(tester);
+
+      await tester.tap(find.text('PENDING UPDATES'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('INSTALLING'), findsOneWidget);
+      expect(find.text('WAITING'), findsNothing);
+    });
+
+    testWidgets('a feature upgrade alone offers no Patch now, which does not install one', (tester) async {
+      activity = _Activity(_json(pending: [_featureUpgrade], failures: []));
       await pump(tester);
 
       expect(find.text('Patch now'), findsNothing);

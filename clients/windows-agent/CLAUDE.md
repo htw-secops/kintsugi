@@ -668,6 +668,17 @@ the Upgrades category, because in one batch a feature upgrade took a security up
 - **Finished by a restart it does not order.** Staged and reported as patched with a restart required
   (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
   A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+- **Reported at every check-in, so the admin UI can show it.** The search's upgrades never reach the server otherwise, and on
+  10 Dec 2026 a 25H2 PC whose Windows Update listed "Windows 11, version 26H2" showed only a Defender update on Pending
+  updates, so it read as if Kintsugi had missed the upgrade (it was held behind the ordinary updates, as designed).
+  `feature_update::report` runs `decide` (plus the power, disk and metered checks when it would install) against the
+  check-in's own search and the cached policy, and the check-in sends the result as `pendingFeatureUpgrade` inside
+  `windowsUpdateState` (`target`, the offered `title`, `waiting` with the reason, `installing`); absent with no target or
+  the target reached. It sits beside `feature_repair`'s `featureUpgrade`, which explains only an upgrade Windows Update
+  does not offer. The server turns it into a "Feature upgrade" row (`GetHostActivityQueryHandler.FeatureUpgradeRow`),
+  using `feature_repair`'s explanation as the reason when nothing is offered. The other reasons are `decide`'s and
+  `host_blocks`' own strings, so rewording one rewords the admin UI too. "Installing" is said only of an offered upgrade:
+  the worker flag is also held by `feature_repair`'s appraiser repair.
 - **Not verified on a real PC yet**: that Windows Update's search offers the upgrade to a PC with automatic updates off by
   policy, and how long staging takes. The pre-download pass (`update_download`) still leaves upgrades out, so the download
   happens inside the install.

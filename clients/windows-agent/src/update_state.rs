@@ -34,6 +34,11 @@ pub struct UpdateState {
     /// `UNSUPPORTED_OS` reason (`FeatureUpgradeStatus.cs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feature_upgrade: Option<crate::feature_repair::Report>,
+    /// The Windows feature upgrade Kintsugi is moving this PC to and why it waits (`feature_update::report`), which the
+    /// server shows on the host's Pending updates tab. Absent while the patching policy names no target, or once this PC
+    /// is on it. Set by the check-in after [`collect`]. Its own key: `featureUpgrade` is `feature_repair`'s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_feature_upgrade: Option<crate::feature_update::Report>,
 }
 
 /// `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate` (and its `AU` subkey). Every field is
@@ -154,6 +159,7 @@ fn parse(stdout: &str) -> UpdateState {
         scan_updates_found: None,
         policy: (policy != UpdatePolicy::default()).then_some(policy),
         feature_upgrade: None,
+        pending_feature_upgrade: None,
     }
 }
 
@@ -237,6 +243,21 @@ mod tests {
             serde_json::to_string(&parse("P_WUServer=http://w\nP_UseWUServer=1\n")).unwrap(),
             r#"{"policy":{"wuServer":"http://w","useWUServer":true}}"#
         );
+    }
+
+    /// `pendingFeatureUpgrade` is the key the server's `GetHostActivityQueryHandler.FeatureUpgradeRow` reads.
+    #[test]
+    fn the_pending_feature_upgrade_goes_under_the_name_the_server_reads() {
+        let state = UpdateState {
+            pending_feature_upgrade: Some(crate::feature_update::Report {
+                target: "26H2".into(),
+                title: None,
+                waiting: Some("this PC is on battery".into()),
+                installing: false,
+            }),
+            ..UpdateState::default()
+        };
+        assert_eq!(serde_json::to_string(&state).unwrap(), r#"{"pendingFeatureUpgrade":{"target":"26H2","waiting":"this PC is on battery"}}"#);
     }
 
     #[test]

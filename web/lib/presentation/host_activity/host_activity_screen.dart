@@ -573,17 +573,38 @@ class _Pending extends StatelessWidget {
           KintsugiTableRow(
             cells: [
               Text(update.name),
-              Text(update.isOperatingSystem ? 'Operating system' : 'Application'),
+              Text(update.isFeatureUpgrade
+                  ? 'Feature upgrade'
+                  : update.isOperatingSystem
+                      ? 'Operating system'
+                      : 'Application'),
               update.currentVersion == null ? const NoValue() : Text(update.currentVersion!),
-              update.availableVersion == null ? const NoValue() : Text(update.availableVersion!),
+              _available(context, update),
               update.failed
                   ? const StatusChip('Failed', statusKey: 'patch-failed')
-                  : const StatusChip('Waiting', statusKey: 'update-available'),
+                  : update.installing
+                      ? const StatusChip.neutral('Installing')
+                      : const StatusChip('Waiting', statusKey: 'update-available'),
             ],
           ),
       ],
     );
   }
+}
+
+/// What the update brings, and for a feature upgrade why it has not gone in yet: the agent installs one only after the
+/// ordinary updates, on mains power, which nothing else on this page says.
+Widget _available(BuildContext context, PendingUpdate update) {
+  final available = update.availableVersion == null ? const NoValue() : Text(update.availableVersion!);
+  if (update.note == null) return available;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      available,
+      const SizedBox(height: 4),
+      Text(update.note!, style: Theme.of(context).textTheme.bodySmall),
+    ],
+  );
 }
 
 class _Logs extends StatelessWidget {

@@ -124,9 +124,14 @@ class PendingUpdate extends Equatable {
     required this.currentVersion,
     required this.availableVersion,
     required this.failed,
+    this.isFeatureUpgrade = false,
+    this.note,
+    this.installing = false,
   });
 
   final String name;
+
+  /// The Windows updates Patch now installs. Never a feature upgrade, which it leaves alone.
   final bool isOperatingSystem;
   final String? currentVersion;
   final String? availableVersion;
@@ -134,8 +139,19 @@ class PendingUpdate extends Equatable {
   /// An open failure exists for it.
   final bool failed;
 
+  /// A Windows release the agent is moving the host to ("Windows 11, version 26H2"), installed by the agent on its
+  /// own once the ordinary updates are in. See `GetHostActivityQueryHandler.FeatureUpgradeRow`.
+  final bool isFeatureUpgrade;
+
+  /// Where a feature upgrade stands, in the agent's words: why it waits, or that it is installing.
+  final String? note;
+
+  /// A feature upgrade the agent is installing now.
+  final bool installing;
+
   @override
-  List<Object?> get props => [name, isOperatingSystem, currentVersion, availableVersion, failed];
+  List<Object?> get props =>
+      [name, isOperatingSystem, currentVersion, availableVersion, failed, isFeatureUpgrade, note, installing];
 }
 
 /// Everything the host activity page shows. Mirrors `HostActivityDto`.
