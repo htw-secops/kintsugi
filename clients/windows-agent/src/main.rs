@@ -19,6 +19,7 @@ mod cper;
 mod dialogs;
 mod disk_cleanup;
 mod disk_encryption;
+mod feature_repair;
 mod feature_update;
 mod forced_patch_run;
 mod google_mdm;
@@ -159,6 +160,13 @@ fn main() -> Result<()> {
     // What installing a missing security agent would do on this PC, offline and read-only. See `security_install`.
     if args.iter().any(|arg| arg == "--diagnose-security-install") {
         println!("{}", security_install::diagnose());
+        return Ok(());
+    }
+
+    // Why Windows Update offers this PC no feature upgrade up to the target, and what the agent would do about it:
+    // read-only and offline, writing nothing, not even a log. See `feature_repair`.
+    if args.iter().any(|arg| arg == "--diagnose-feature-upgrade") {
+        println!("{}", feature_repair::diagnose());
         return Ok(());
     }
 

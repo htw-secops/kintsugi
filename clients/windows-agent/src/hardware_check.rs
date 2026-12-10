@@ -646,6 +646,35 @@ trait Machinery {
     fn install_maker_bios(&self, board: &str, installed_bios: &str) -> (&'static str, String);
     /// [`crate::disk_cleanup::run_requested`]: the outcome word and its detail.
     fn clean_up_disk(&self) -> (&'static str, String);
+    /// [`crate::feature_update::running`]: a feature upgrade, or `feature_repair`'s repair (which runs DISM), holds the worker.
+    fn feature_upgrade_work_running(&self) -> bool;
+}
+
+/// Set while the `system-repair` action runs DISM and SFC, so `feature_repair` does not start its own DISM beside it
+/// (`feature_repair::Facts::system_repair_running`). The other direction is the action's own check of
+/// [`Machinery::feature_upgrade_work_running`]. Today both start on the service thread, one after the other, so they
+/// could not overlap anyway; this keeps it so if either moves.
+static SYSTEM_REPAIR_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the `system-repair` action is running.
+pub(crate) fn system_repair_running() -> bool {
+    SYSTEM_REPAIR_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Marks the action as running until dropped, a panic included.
+struct SystemRepairRunning;
+
+impl SystemRepairRunning {
+    fn start() -> Self {
+        SYSTEM_REPAIR_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        SystemRepairRunning
+    }
+}
+
+impl Drop for SystemRepairRunning {
+    fn drop(&mut self) {
+        SYSTEM_REPAIR_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// The requested actions this agent knows, each once.
@@ -787,6 +816,14 @@ fn system_repair(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
         Some((false, _)) => return deferred(SYSTEM_REPAIR, "This computer is running on battery."),
         None => return deferred(SYSTEM_REPAIR, "Windows could not say whether this computer is on mains power."),
     }
+    // Two DISM runs must not overlap. Deferred, so the server asks again rather than count the step as tried.
+    if machine.feature_upgrade_work_running() {
+        return deferred(
+            SYSTEM_REPAIR,
+            "A Windows feature upgrade, or Kintsugi's repair of Windows' upgrade check (which runs DISM), is running; the system repair waits for it.",
+        );
+    }
+    let _running = SystemRepairRunning::start();
     match machine.repair_system() {
         Ok(stdout) => {
             let (outcome, detail) = system_repair_outcome(&stdout);
@@ -813,6 +850,19 @@ pub(crate) fn system_repair_outcome(stdout: &str) -> (&'static str, String) {
     let detail = format!("DISM {}; SFC {}; disk scan {scan}", describe_code(dism), describe_code(sfc));
     let outcome = if matches!(dism, "0" | "3010") { "done" } else { "failed" };
     (outcome, detail)
+}
+
+/// Runs [`SYSTEM_REPAIR_SCRIPT`] under [`SYSTEM_REPAIR_BUDGET`] and returns what it printed.
+fn system_repair_output() -> anyhow::Result<String> {
+    let output = run_powershell_within(&format!("{UTF8_OUTPUT}{SYSTEM_REPAIR_SCRIPT}"), SYSTEM_REPAIR_BUDGET)?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The system repair for another caller, `feature_repair` (a broken compatibility appraiser): the same script, budget and
+/// reading, returning [`system_repair_outcome`]'s `done` or `failed` and its words. The caller holds its own power and
+/// server rules; this only runs it.
+pub(crate) fn run_system_repair() -> anyhow::Result<(&'static str, String)> {
+    Ok(system_repair_outcome(&system_repair_output()?))
 }
 
 fn describe_code(value: &str) -> String {
@@ -1004,12 +1054,15 @@ impl Machinery for Host<'_> {
 
     fn repair_system(&self) -> anyhow::Result<String> {
         logging::info("hardware check: running the system repair (DISM, SFC, disk scan)");
-        let output = run_powershell_within(&format!("{UTF8_OUTPUT}{SYSTEM_REPAIR_SCRIPT}"), SYSTEM_REPAIR_BUDGET)?;
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        system_repair_output()
     }
 
     fn request_repair_install(&self) -> Result<(), &'static str> {
         crate::repair_install::request()
+    }
+
+    fn feature_upgrade_work_running(&self) -> bool {
+        crate::feature_update::running()
     }
 
     fn install_maker_bios(&self, board: &str, installed_bios: &str) -> (&'static str, String) {
@@ -1266,6 +1319,7 @@ mod tests {
         repair_installs: RefCell<u32>,
         maker_bios: RefCell<Vec<(String, String)>>,
         cleanups: RefCell<u32>,
+        feature_work: bool,
     }
 
     impl Default for Fake {
@@ -1285,6 +1339,7 @@ mod tests {
                 repair_installs: RefCell::new(0),
                 maker_bios: RefCell::default(),
                 cleanups: RefCell::new(0),
+                feature_work: false,
             }
         }
     }
@@ -1326,6 +1381,9 @@ mod tests {
         fn request_repair_install(&self) -> Result<(), &'static str> {
             *self.repair_installs.borrow_mut() += 1;
             self.repair_install
+        }
+        fn feature_upgrade_work_running(&self) -> bool {
+            self.feature_work
         }
         fn install_maker_bios(&self, board: &str, installed_bios: &str) -> (&'static str, String) {
             self.maker_bios.borrow_mut().push((board.to_string(), installed_bios.to_string()));
@@ -1382,6 +1440,7 @@ mod tests {
 
     #[test]
     fn the_system_repair_runs_on_mains_power_only_and_says_what_each_tool_did() {
+        let _flag = SYSTEM_REPAIR_FLAG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let machine = Fake::default();
         let hardware = run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &machine);
         assert_eq!(hardware.actions[0].action, SYSTEM_REPAIR);
@@ -1393,6 +1452,34 @@ mod tests {
         let server = Fake { server: true, ..Fake::default() };
         assert_eq!(run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &server).actions[0].outcome, "skipped");
         assert_eq!(*on_battery.repairs.borrow() + *server.repairs.borrow(), 0, "neither ran anything");
+    }
+
+    /// The tests that run the system repair action set the global running flag, so they take turns.
+    static SYSTEM_REPAIR_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Two DISM runs must not overlap (Roman's review of #278): the action waits while the feature-upgrade worker runs,
+    /// and `feature_repair` waits while the action runs (`system_repair_running`, its `Facts`).
+    #[test]
+    fn the_system_repair_waits_for_the_feature_upgrade_worker_and_marks_itself_running() {
+        let _flag = SYSTEM_REPAIR_FLAG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let busy = Fake { feature_work: true, ..Fake::default() };
+        let held = run(pass_with_updates(false), &actions(&[SYSTEM_REPAIR]), &busy);
+        assert_eq!(held.actions[0].outcome, "deferred", "asked again later, not counted as tried");
+        assert!(held.actions[0].detail.as_deref().unwrap().contains("DISM"));
+        assert_eq!(*busy.repairs.borrow(), 0, "no second DISM");
+
+        assert!(!system_repair_running());
+        {
+            let _running = SystemRepairRunning::start();
+            assert!(system_repair_running());
+        }
+        assert!(!system_repair_running(), "cleared when the run ends");
+        let result = std::panic::catch_unwind(|| {
+            let _running = SystemRepairRunning::start();
+            panic!("the repair failed");
+        });
+        assert!(result.is_err());
+        assert!(!system_repair_running(), "cleared by a panic too");
     }
 
     #[test]

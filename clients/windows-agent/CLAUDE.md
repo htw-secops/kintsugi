@@ -134,7 +134,11 @@ is 1, a workstation; `LanmanNT` and `ServerNT` are servers), it sits beside the 
 and the tray asks it whenever the popup opens, so it is cached for the life of the process. `hardware_check` still uses
 its own pass's WMI number when it has one, through `is_server_product_type`, so the rule is written once. **A value
 that cannot be read is a PC**, and is logged: that keeps every end-user device behaving as it did whatever the registry
-says, at the price of an unreadable server being treated the way every server was before.
+says, at the price of an unreadable server being treated the way every server was before. **Windows 10/11 Enterprise
+multi-session (Azure Virtual Desktop) reports `ProductType` 3 and so counts as a server** although people work at it: no
+tray cycle, no silent pass, no feature upgrade, no repair. The old checks called it a PC (its name has no "Server", and
+its `InstallationType` is "Client"). Accepted because HTW runs no AVD; if it ever does, treat `InstallationType` "Client"
+as a workstation in `is_server` rather than adding a second check beside it.
 
 **On a server the agent starts no patching of its own.** Before, the tray's prompted cycle had no server check at all:
 an RDP login got the patch dialog, and when the delays ran out it patched and restarted the server mid-day. And the
@@ -578,6 +582,14 @@ decision (1 Dec 2026).
   may not have copied them yet), only the bare "Windows rolled it back" is saved, and the logs are read again while only
   tried media are left (`reason_to_give`). `setup-logs` is emptied before each setup run, so an earlier run's logs are
   never read as this one's.
+- **As an upgrade (IP-1125).** `request_upgrade` (from `feature_repair`) is the same install with `State::purpose`
+  `Upgrade`: an ISO newer than this PC's build and no newer than the patching policy's target. It waits (`Gate::holds_upgrade`)
+  in maintenance mode, on Windows Server and with no target. What becomes of it is `upgrade_note` (the log) and, on a refusal
+  or rollback, `upgrade_failure`, which `feature_update::tick` reports under `Windows` (`UPGRADE_FAILURE_MARKER`): never the
+  repair's `note`, which leads unrelated failure reports. No untried ISO in range sends it back to Idle, and `feature_repair`
+  asks again in three days. **The target caps every ISO, repairs too** (`Gate::cap`): the target's build or this PC's own,
+  whichever is newer, so a PC past the target is repaired at its own build and none is moved past it; a target whose build
+  `feature_repair::release_build` does not know caps at this PC's build. A blank target leaves repairs uncapped, as before.
 - **The first real run rolled back because of CrowdStrike Falcon** (an HP ProBook 440 G9, en-US 25H2 to the 26300
   ISO, 3 to 4 Dec 2026). Setup staged under `/noreboot` and the restart went ahead with the ISO already deleted, but
   setup could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003), the new Windows did not
@@ -657,6 +669,69 @@ the Upgrades category, because in one batch a feature upgrade took a security up
 - **Not verified on a real PC yet**: that Windows Update's search offers the upgrade to a PC with automatic updates off by
   policy, and how long staging takes. The pre-download pass (`update_download`) still leaves upgrades out, so the download
   happens inside the install.
+
+### When Windows Update offers nothing (`feature_repair.rs`, IP-1125)
+
+`decide` ends in `Decision::NotOffered` when every hold above passed and the search offers no upgrade up to the target.
+On a fleet 24H2 Pro PC that was hourly for months: Windows offers a *full* upgrade (24H2 or Windows 10 to 26H2) only to a
+PC its compatibility appraiser has judged, and that PC's appraiser had never run (task result 267011) and failed when run by
+hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25H2 PCs with the same policies were offered
+26H2, probably as an enablement package that needs no verdict. So:
+
+- **Classify** (`classify`, pure, fixtures for `UNV`-only, green, red and gated). The verdicts are the subkeys of
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators`, read
+  `KEY_READ` only. The one that counts has a `DestBuildNum` above this PC's build and no newer than the target's, the newest
+  of those; `UNV` names no release and never counts. `UpgEx` Red is **not eligible** (reported with `RedReason`; nothing is
+  repaired, and Windows 11's hardware rules are never bypassed); a `GatedBlockId` other than None is **held by Microsoft**
+  (wait); no such subkey, or one beside an appraiser whose last run *failed*, is **no verdict**; otherwise **verdict fine**
+  (wait). The appraiser's state is its scheduled tasks' (`Microsoft Compatibility Appraiser*`, read by one PowerShell
+  `Get-ScheduledTaskInfo` pass) or the agent's own last run, whichever is newer. **A task that has not run is not a
+  failure** (`AppraiserRun::failed`): on the HP test laptop (Windows 11 26H2, 10 Dec 2026, read as SYSTEM) the only task was
+  `Microsoft Compatibility Appraiser Exp`, never run (267011), beside Green `GE25H2` and `GE26H2` verdicts, with every value a
+  string and `UNV` holding no values. Counting "never ran" as no verdict would have run a 20-minute appraiser on healthy PCs.
+- **Repair, step 2** (no verdict only). `CompatTelRunner.exe -m:appraiser.dll -f:DoScheduledTelemetryRun` from System32
+  (the full run, not the task's `express`), killed at 60 minutes (on the HP, as SYSTEM, it ran 1202 s and exited 0); if it does not exit 0, `hardware_check::run_system_repair`
+  (the investigation's DISM RestoreHealth, SFC and disk scan, reused) and the appraiser again. On `feature_update`'s worker
+  claim (`Worker::claim`), so `os_update::install`, the repair install and the self-update wait for it as for an upgrade.
+  Mains power and `update_repair::repair_blocked` first. At most once every three days (`RETRY_SECS`), whatever it came to.
+  A failure goes to Failed Updates under `Windows` (`FAILURE_MARKER`). The next hourly search then looks for the offer.
+  **`AllowTelemetry` and every other diagnostic-data setting are never touched**, even if the appraiser needs them.
+- **ISO upgrade, step 3**, only when the server's check-in answer says the build is no longer serviced
+  (`host.windowsNoLongerServiced`, from `WindowsPatchCompliance`'s `UNSUPPORTED_OS`: see `src/CLAUDE.md`), never for not
+  eligible or held, and only `ISO_AFTER_SECS` (three days) after the PC was first seen stuck and, for no verdict, after the
+  first repair. `repair_install::request_upgrade` makes the in-place install wanted with purpose `Upgrade`; asked again at
+  most every three days, never while one is under way. See "The in-place repair install" for the cap and the gate.
+  **Never on a PC with CrowdStrike Falcon** (Shane, 10 Dec 2026, on Roman's review): the one ISO run so far rolled back
+  because setup could not copy Falcon's `CSBoot.sys` (below), and why is not understood. `falcon_from` reads the security
+  agent check this hour already ran (`security_agents::cached`, never a check of its own, which would take the hour's report
+  from `security_agents::run`): Ok, Stopped and Degraded are present, Missing is absent, and Unknown or no check yet since the
+  service started holds the rung for the hour. Only that rung: the appraiser repair, DISM/SFC and Windows Update's own offer
+  run on Falcon PCs as on any other. A skipped rung is `isoSkipped: "crowdstrikeFalcon"` in the report, `FALCON_ISO_SKIP` in
+  the log and in a failed repair's Failed Updates text, and an ISO upgrade still only wanted is called off. **`repair_install`
+  checks Falcon again itself** (`upgrade_may_leave_wanted`), before an upgrade leaves Wanted and right before setup starts,
+  and calls it off unless Falcon is Absent: each hour moves the install along *before* `feature_repair` runs, and Kintsugi's
+  own security install can put Falcon on in between, so `feature_repair`'s call-off alone could come an hour late. **The rung can
+  come back once the CSBoot.sys rollback is understood**: drop the `Falcon::Present` arm in `next_step`.
+- **Two DISM runs never overlap.** The investigation's `system-repair` action is deferred while `feature_update::running()`
+  (an upgrade, or this repair, holds the worker), and marks itself running (`hardware_check::system_repair_running`), which
+  `next_step` waits for. Both start on the service thread one after the other today, so the second guard only keeps it so.
+- **State and report.** `feature-upgrade-repair.json` (when first stuck, first and last repair, ISO request, the agent's own
+  appraiser run, the last step, the last classification). Cleared once an upgrade is offered, the target is reached or the
+  target is blanked (`nothing_to_move_to`), which also calls off an ISO upgrade still only wanted (`repair_install::cancel_upgrade`). `feature_repair::report` is
+  `windowsUpdateState.featureUpgrade` (`update_state.rs`, kept as text by the server: the whole state must stay under 4000
+  characters, so reasons are cut at 160). The server words it (`FeatureUpgradeStatus.cs`). A repair step still `running`
+  past `REPAIR_WORST_CASE_SECS` (both appraiser runs and the system repair, each to its budget) was cut off by a service
+  restart, and is reported `interrupted`.
+- **`kintsugi-agent.exe --diagnose-feature-upgrade`**: offline and read-only (no log, no state written): the release, the
+  cached target, every verdict subkey, the appraiser tasks, the classification and what would happen next for a serviced and
+  an unserviced build. Run it as SYSTEM through a one-off scheduled task for the same answer the service gets, and
+  capture it through PowerShell's pipeline (`& .\kintsugi-agent.exe --diagnose-feature-upgrade | Out-File diag.txt`): a
+  `cmd /c ... > file` redirect gives this windowed program no handles, so `attach_parent_console` sends the text to the task's
+  hidden console and the file stays empty. The same holds for every `--diagnose-*` flag.
+- **Not verified on a stuck PC** (none is reachable until this ships): that a full appraiser run with `AllowTelemetry=0`
+  can succeed at all (if it cannot, an unserviced PC still gets the ISO; a serviced one stays "repairing" and on Failed
+  Updates), how long it takes there, and whether Windows Update offers the upgrade within days of a fresh verdict.
+  `feature_repair::real_windows` (the read, and the ignored appraiser run) is what was run on the HP.
 
 ## Kintsugi owning Windows Update's policy (`windows_update_policy.rs`)
 
@@ -882,7 +957,8 @@ the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAU
   set`, so Windows' own boot-time check fixes the volume at the next restart, never a fix on a volume in use. Mains
   power only (no charge floor: it changes no firmware), never on a server, and killed at `SYSTEM_REPAIR_BUDGET` (75
   minutes). `done` follows DISM's exit (0 or 3010); SFC's code is reported as it is, since Microsoft documents none.
-  It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
+  It is deferred while the feature-upgrade worker runs (an upgrade, or `feature_repair`'s DISM), so two DISM runs never
+  overlap. It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
   fixes two hours (`CollectingTimeoutWithFixes`), and this budget plus the log read must stay under it. On the HP
   (2 Dec 2026) the script parsed cleanly and its scan answered `NoErrorsFound`; DISM and SFC were not run there.
 - `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (one already
