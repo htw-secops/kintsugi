@@ -13,7 +13,7 @@
 //! - **not eligible** (a red verdict: processor, TPM, Secure Boot): nothing is repaired, the reason is reported. Windows
 //!   11's hardware requirements are never bypassed.
 //! - **held by Microsoft** (a safeguard hold, `GatedBlockId`): wait, and report the hold.
-//! - **no verdict** (no subkey but `UNV`, or the appraiser never ran or last failed): repair the appraiser, on the
+//! - **no verdict** (no subkey but `UNV`, or a verdict beside an appraiser whose last run failed): repair the appraiser, on the
 //!   feature upgrade's own worker thread: run it in full, and if that fails the system repair (`hardware_check`'s DISM
 //!   and SFC) and the appraiser again. At most once every three days ([`RETRY_SECS`]); a failure goes to Failed Updates
 //!   under `Windows`.
@@ -83,11 +83,11 @@ pub struct AppraiserRun {
 }
 
 impl AppraiserRun {
-    fn failed_or_never_ran(&self) -> bool {
-        match (self.at, self.result) {
-            (Some(_), Some(code)) => !matches!(code, 0 | TASK_RUNNING),
-            _ => true,
-        }
+    /// A run that happened and failed. "Has not run" is not a failure: on a healthy Windows 11 26H2 PC (10 Dec 2026)
+    /// the only appraiser task was `... Exp`, never run (267011), beside Green verdicts for 25H2 and 26H2, so the verdict
+    /// came from elsewhere. It matters only when there is no verdict, which [`classify`] already calls no verdict.
+    fn failed(&self) -> bool {
+        matches!((self.at, self.result), (Some(_), Some(code)) if !matches!(code, 0 | TASK_RUNNING | TASK_HAS_NOT_RUN))
     }
 
     fn describe(&self) -> String {
@@ -107,7 +107,7 @@ pub enum Class {
     NotEligible { verdict: String, reason: String },
     /// A safeguard hold Microsoft placed on this model.
     Held { verdict: String, reason: String },
-    /// Windows has not judged this PC for a newer release, or the appraiser that judges it never ran or last failed.
+    /// Windows has not judged this PC for a newer release, or the appraiser that judges it last ran and failed.
     NoVerdict { reason: String },
     /// Judged fine and still not offered.
     Fine { verdict: String },
@@ -195,7 +195,7 @@ pub fn classify(indicators: &[Indicator], current_build: u32, target: Release, a
         };
         return Class::NoVerdict { reason: capped(&format!("{what}; its compatibility appraiser {}", appraiser.describe())) };
     }
-    if appraiser.failed_or_never_ran() {
+    if appraiser.failed() {
         return Class::NoVerdict { reason: capped(&format!("Windows' compatibility appraiser {}", appraiser.describe())) };
     }
     Class::Fine { verdict: verdict.map(|v| v.name.clone()).unwrap_or_default() }
@@ -731,14 +731,36 @@ mod tests {
     }
 
     #[test]
-    fn a_green_verdict_with_an_appraiser_that_never_ran_or_last_failed_is_no_verdict() {
+    fn a_green_verdict_beside_an_appraiser_that_last_failed_is_no_verdict_and_one_that_never_ran_is_fine() {
         let failed = AppraiserRun { at: Some(NOW), result: Some(0x8009_2003) };
         match classify(&green(), BUILD_24H2, TARGET, failed) {
             Class::NoVerdict { reason } => assert!(reason.contains("0x80092003"), "{reason}"),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(classify(&green(), BUILD_24H2, TARGET, AppraiserRun::default()), Class::NoVerdict { .. }));
+        assert!(matches!(classify(&green(), BUILD_24H2, TARGET, AppraiserRun { at: Some(NOW), result: Some(1) }), Class::NoVerdict { .. }), "the express run's result 1");
+        assert!(matches!(classify(&green(), BUILD_24H2, TARGET, AppraiserRun::default()), Class::Fine { .. }), "no run read at all");
+        assert!(matches!(classify(&green(), BUILD_24H2, TARGET, AppraiserRun { at: None, result: Some(TASK_HAS_NOT_RUN) }), Class::Fine { .. }));
         assert!(matches!(classify(&green(), BUILD_24H2, TARGET, AppraiserRun { at: Some(NOW), result: Some(TASK_RUNNING) }), Class::Fine { .. }), "running is not a failure");
+    }
+
+    /// What a real, healthy Windows 11 26H2 PC held as SYSTEM (10 Dec 2026): every value a string, `UNV` with no
+    /// values at all, and only the `Exp` task, never run. Seen from a 25H2 or 24H2 build below a 26H2 target, that is
+    /// fine and waits for Windows Update; nothing is repaired.
+    #[test]
+    fn a_real_healthy_pcs_verdicts_with_its_never_run_task_are_fine() {
+        let green = |name: &str, dest| Indicator {
+            name: name.into(),
+            upg_ex: Some("Green".into()),
+            red_reason: Some("None".into()),
+            gated_block_id: Some("None".into()),
+            gated_block_reason: Some("None".into()),
+            dest_build: Some(dest),
+        };
+        let real = vec![green("GE25H2", 26200), green("GE26H2", 26300), Indicator { name: "UNV".into(), ..Indicator::default() }];
+        let task = parse_tasks("TASK=Microsoft Compatibility Appraiser Exp||267011\r\n");
+        assert_eq!(classify(&real, 26200, TARGET, task), Class::Fine { verdict: "GE26H2".into() });
+        assert_eq!(classify(&real, BUILD_24H2, TARGET, task), Class::Fine { verdict: "GE26H2".into() });
+        assert_eq!(next_step(&classify(&real, BUILD_24H2, TARGET, task), false, false, &stuck(10), NOW), Next::Wait("Windows judged this PC ready; waiting for Windows Update to offer the upgrade".into()));
     }
 
     #[test]

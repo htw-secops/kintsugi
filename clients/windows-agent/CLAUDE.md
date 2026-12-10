@@ -643,11 +643,14 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   `KEY_READ` only. The one that counts has a `DestBuildNum` above this PC's build and no newer than the target's, the newest
   of those; `UNV` names no release and never counts. `UpgEx` Red is **not eligible** (reported with `RedReason`; nothing is
   repaired, and Windows 11's hardware rules are never bypassed); a `GatedBlockId` other than None is **held by Microsoft**
-  (wait); no such subkey, or an appraiser that never ran or last failed, is **no verdict**; otherwise **verdict fine**
+  (wait); no such subkey, or one beside an appraiser whose last run *failed*, is **no verdict**; otherwise **verdict fine**
   (wait). The appraiser's state is its scheduled tasks' (`Microsoft Compatibility Appraiser*`, read by one PowerShell
-  `Get-ScheduledTaskInfo` pass) or the agent's own last run, whichever is newer.
+  `Get-ScheduledTaskInfo` pass) or the agent's own last run, whichever is newer. **A task that has not run is not a
+  failure** (`AppraiserRun::failed`): on the HP test laptop (Windows 11 26H2, 10 Dec 2026, read as SYSTEM) the only task was
+  `Microsoft Compatibility Appraiser Exp`, never run (267011), beside Green `GE25H2` and `GE26H2` verdicts, with every value a
+  string and `UNV` holding no values. Counting "never ran" as no verdict would have run a 20-minute appraiser on healthy PCs.
 - **Repair, step 2** (no verdict only). `CompatTelRunner.exe -m:appraiser.dll -f:DoScheduledTelemetryRun` from System32
-  (the full run, not the task's `express`), killed at 30 minutes; if it does not exit 0, `hardware_check::run_system_repair`
+  (the full run, not the task's `express`), killed at 30 minutes (on the HP, as SYSTEM, it ran 1202 s and exited 0); if it does not exit 0, `hardware_check::run_system_repair`
   (the investigation's DISM RestoreHealth, SFC and disk scan, reused) and the appraiser again. On `feature_update`'s worker
   claim (`Worker::claim`), so `os_update::install`, the repair install and the self-update wait for it as for an upgrade.
   Mains power and `update_repair::repair_blocked` first. At most once every three days (`RETRY_SECS`), whatever it came to.
@@ -665,10 +668,14 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   characters, so reasons are cut at 160). The server words it (`FeatureUpgradeStatus.cs`).
 - **`kintsugi-agent.exe --diagnose-feature-upgrade`**: offline and read-only (no log, no state written): the release, the
   cached target, every verdict subkey, the appraiser tasks, the classification and what would happen next for a serviced and
-  an unserviced build. Run it as SYSTEM through a one-off scheduled task for the same answer the service gets.
+  an unserviced build. Run it as SYSTEM through a one-off scheduled task for the same answer the service gets, and
+  capture it through PowerShell's pipeline (`& .\kintsugi-agent.exe --diagnose-feature-upgrade | Out-File diag.txt`): a
+  `cmd /c ... > file` redirect gives this windowed program no handles, so `attach_parent_console` sends the text to the task's
+  hidden console and the file stays empty. The same holds for every `--diagnose-*` flag.
 - **Not verified on a stuck PC** (none is reachable until this ships): that a full appraiser run with `AllowTelemetry=0`
   can succeed at all (if it cannot, an unserviced PC still gets the ISO; a serviced one stays "repairing" and on Failed
-  Updates), how long it takes, and whether Windows Update offers the upgrade within days of a fresh verdict.
+  Updates), how long it takes there, and whether Windows Update offers the upgrade within days of a fresh verdict.
+  `feature_repair::real_windows` (the read, and the ignored appraiser run) is what was run on the HP.
 
 ## Kintsugi owning Windows Update's policy (`windows_update_policy.rs`)
 
