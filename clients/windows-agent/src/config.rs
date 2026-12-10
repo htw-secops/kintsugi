@@ -558,7 +558,8 @@ pub fn restart_after_install_marker_path() -> PathBuf {
     program_data_root().join("restart-after-security-install")
 }
 
-/// What the repair ladder remembers between check-ins (`update_repair::GaveUp`), written by the service only.
+/// What the repair ladder remembers between check-ins (`update_repair::GaveUp`: a give-up, or a count of interrupted runs),
+/// written by the service only.
 pub fn update_repair_state_path() -> PathBuf {
     program_data_root().join("update-repair.json")
 }

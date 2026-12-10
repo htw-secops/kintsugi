@@ -14,12 +14,13 @@ public class PatchFailureReconcilerTests
     private readonly Mock<IInstalledApplicationRepository> _installed = new();
     private readonly Mock<IUpgradePathRepository> _paths = new();
     private readonly Mock<ISoftwareTitleRepository> _titles = new();
+    private readonly Mock<IHostRepository> _hosts = new();
     private readonly Guid _hostId = Guid.NewGuid();
 
     public PatchFailureReconcilerTests() =>
         _titles.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
 
-    private PatchFailureReconciler Create() => new(_failures.Object, _installed.Object, _paths.Object, _titles.Object);
+    private PatchFailureReconciler Create() => new(_failures.Object, _installed.Object, _paths.Object, _titles.Object, _hosts.Object);
 
     private void Titles(params SoftwareTitle[] titles) =>
         _titles.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(titles);
@@ -326,6 +327,77 @@ public class PatchFailureReconcilerTests
     public void IsActionFailure_RecognisesOnlyTheActionMarkers(string? attempted, bool expected)
     {
         Assert.Equal(expected, PatchFailureReconciler.IsActionFailure(attempted));
+    }
+
+    // IP-1153: "Windows was shutting down" says nothing about the update, so a boot since the failure closes it.
+    private const string ShutDown = "the Windows Update install exited with exit code: 1: A system shutdown is in progress.";
+
+    private PatchFailure WindowsFailure(string details) =>
+        PatchFailure.Open(_hostId, "Windows", "Windows", "26300.10200", null, details, Now.AddDays(-3));
+
+    private void Booted(DateTimeOffset? bootedUtc)
+    {
+        var host = new Host("pc-1", "SERIAL-1", "Windows 11");
+        host.RecordLastBoot(bootedUtc, Now);
+        _hosts.Setup(r => r.GetByIdAsync(_hostId, It.IsAny<CancellationToken>())).ReturnsAsync(host);
+    }
+
+    [Fact]
+    public async Task AShutdownFailure_ClosesOnceThePcHasBootedSince()
+    {
+        var failure = WindowsFailure(ShutDown);
+        Booted(Now.AddDays(-2));
+        Inventory();
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    [Theory]
+    [InlineData(-4)] // booted before it failed: the same boot the shutdown was part of, or older
+    [InlineData(null)] // an agent that does not report its boot, or a host the server no longer has
+    public async Task AShutdownFailure_StaysOpenWithNoBootSinceIt(int? bootedDaysAgo)
+    {
+        var failure = WindowsFailure(ShutDown);
+        Booted(bootedDaysAgo is { } days ? Now.AddDays(days) : null);
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    [Fact]
+    public async Task AShutdownFailure_OnAHostTheServerCannotFind_StaysOpen()
+    {
+        var failure = WindowsFailure(ShutDown);
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// A boot says nothing about any other cause: a damaged store fails again after a restart, and the shutdown row is only
+    /// the one that matched first.
+    [Theory]
+    [InlineData("install result code 4, 0x800F0991: 2026-12 Security Update (KB5135566) (26300.10248)")]
+    [InlineData("install result code 4, 0x800F081F: A\r\ndownload result code 4, 0x8007045B: B")]
+    public async Task AnotherWindowsFailure_IsNotClosedByABoot(string details)
+    {
+        var failure = WindowsFailure(details);
+        Booted(Now.AddDays(-2));
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
     }
 }
 

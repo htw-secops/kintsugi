@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "With the next Windows agent, a repair of Windows' update files that was cut short (the PC slept, shut down or lost its network part-way) no longer counts as a repair that failed. On Failed Updates it reads \"Kintsugi's repair of Windows Update was interrupted\" and stays out of the outstanding list while it carries on at the next install, instead of moving on to \"Kintsugi will reinstall Windows over itself\"."
+    },
+    {
+      "kind": "improved",
+      "text": "A Windows update that fails with 0x800F0991 now reads \"Windows' update files are damaged\" and, with the next Windows agent, is repaired like the other damaged-store errors instead of \"The update ran and failed\"."
+    },
+    {
+      "kind": "fixed",
+      "text": "A \"Windows was shutting down\" failure now closes by itself once the PC has restarted, instead of staying on Failed Updates until its next successful install."
+    }
+  ]
+}
