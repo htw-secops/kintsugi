@@ -106,6 +106,7 @@ builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.HostEventPruneBac
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureReconcileBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureClassifyBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureRepairBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KnownExploitedPatchBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.DeviceInvestigationBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.AppInstaller.AppInstallerMirrorBackgroundService>();

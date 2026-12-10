@@ -1236,8 +1236,8 @@ the flasher refuses with 1602), and an alert for a PC that never comes back from
 something it did not ask for.** The Installed Applications screen's "Patch now" raises one
 `ForcedPatchRun` per host: run this application's upgrade script at your next opportunity, rather
 than at your own next scheduled cycle. Five things about it are decisions rather than mechanics.
-One is raised with nobody pressing anything: the Windows update retried once the disk has room again
-(see "Windows updates downloaded ahead of the install").
+Two are raised with nobody pressing anything: the Windows update retried once the disk has room again
+(see "Windows updates downloaded ahead of the install"), and a known-exploited application (below).
 
 **The server still never pushes.** Nothing here opens a connection to a host — the one standing
 socket in the system (remote control) is held by the per-user process, so it is absent on exactly
@@ -1270,6 +1270,32 @@ platform bucket and nothing else — no script crosses either route. The agent r
 work list and `is_patchable` still verifies the signature against the key pinned at enrollment, so a
 forced run cannot make an unsigned script runnable. Do not add a script, a signature, or a "skip the
 check" flag to this shape; the admin UI disables the button on an unsigned row instead.
+
+**A known-exploited application is forced without anyone asking** (IP-1120, the "KEVs down" priority).
+`KnownExploitedPatchBackgroundService` runs `PatchKnownExploitedCommand` hourly: every installation at a
+version with a CISA KEV match (`GetKnownExploitedApplicationCveMatchesAsync`, so only what NVD's ranges say is
+affected) whose path is signed and behind (`InstallationPatchStatus.UpdateAvailable == true`, `Signed`, and
+`Platform` for the run) gets a run, on the timeline as `PatchKnownExploitedCommand.Requester`. Before that, an
+NVD/CISA KEV with a fix waiting sat until the host's own cycle, which the person at the desk can delay; only
+the KEV backlog counted it. Five rules, each in the handler's remarks: only a CVE CISA listed more than
+`ScheduleFirst` (2 days) ago, so the scheduled cycle and Chrome's own updater get the first go; never unknown or
+current (nothing to run; they stay in the backlog as the "why is it still open" cases); not in maintenance or
+unseen for a day (it gets one within the hour of checking in);
+one run per (host, application) a day, collected or not, which is also the daily retry; and not while an
+AI-written script's own failure is outstanding for that (host, application). That last one hands the problem to
+the repair drafter, which takes KEV applications first, and signing the repair clears the failure, so the next
+pass forces the fixed script. A passing cause and a package manager's failure are still forced.
+
+**The operating system too, on Windows PCs and Macs** (Shane, 10 Dec 2026, knowing it restarts them). A host whose
+build matches a due KEV (`GetKnownExploitedOperatingSystemCveMatchesAsync` against `OperatingSystemSubject.Derive`,
+the Hosts list's own pairing) and reports `OperatingSystemUpdateAvailable == true` gets a run named `Windows` or
+`macOS`: the name Patch Health's Patch now sends and each agent's `run_forced` reads as "install the OS update". On
+Windows it installs and the restart follows the restart policy, as that button's does. On a Mac it installs only
+with somebody at the screen (`patch_cycle::forced_work`, macOS agent): on Apple silicon the install waits for the
+volume owner's password, and that prompt has no timeout. An older macOS agent drops the OS from every forced run,
+so there the run does nothing. Never Windows Server (the Windows agent never updates one unattended either), never
+Linux (its root service installs OS updates unattended already), and not while the host's outstanding OS failure
+is a full disk.
 
 The agents' half — the third `patch_cycle` entry point, why it keeps the five-minute warning that
 `run_now` skips, and why it does not register a completed cycle — is in `clients/CLAUDE.md`.
@@ -1474,6 +1500,8 @@ decide which failures get a draft, and each is there for a reason:
   same way on the next flaky network, open application or full disk; the agents retry those themselves.
   A policy block (MSI 1625, Smart App Control) is the PC refusing the installer, and no script gets past it.
 - **Failed at least twice, or on at least two hosts**, which separates a broken script from a bad afternoon.
+  A known-exploited application needs one failure and is drafted before everything else: that failure is what
+  stands between a host and the fix, and `PatchKnownExploitedCommand` holds its runs back until it is repaired.
 - **No draft yet, or a failure that *first* happened after the draft.** `FirstFailedUtc`, not
   `LastFailedUtc`: the signed script keeps failing every cycle until the draft is signed, so comparing the
   last failure would redraft every cycle and replace the draft under whoever is reading it. A changed script
@@ -1513,9 +1541,10 @@ current state: `InstalledApplication` keeps the version it has now, `PatchFailur
 application with a counter, and a forced run did not say who asked for it.
 
 **Written in the same transaction as the change it describes.** `IHostEventRecorder` only adds to
-the unit of work; the calling handler saves. Seven places write: `RequestForcedPatchRunsCommandHandler`
+the unit of work; the calling handler saves. Eight places write: `RequestForcedPatchRunsCommandHandler`
 (Patch now, with the administrator), `ReportUpdateDownloadsCommandHandler` (Patch now once the disk has room,
-by `DiskFreedRequester`), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
+by `DiskFreedRequester`), `PatchKnownExploitedCommandHandler` (Patch now for a known-exploited application, by
+its `Requester`), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
 `ReportPatchResultCommandHandler`, `ReportOperatingSystemPatchedCommandHandler`,
 `ReportPatchFailureCommandHandler` and `DismissPatchFailureCommandHandler`. A new place that changes
 patch state should record an event too, or the page tells a story with a hole in it.
@@ -2197,8 +2226,10 @@ when `IncludeOffline` is set. The web asks for the number to be typed above 50 d
 was scheduled or forced, so `AutonomyPatchClassifier` decides from the Patch now records: admin-started
 when the same host collected a Patch now request for the same thing before it, it is the next patch for
 that host and subject, and it came within 24 hours of the request. The next patch consumes the request.
-Everything else is "on the host's own schedule"; the page never says "the host decided". If agents ever
-report a trigger, replace the inference with it rather than layering on top.
+Everything else is "on the host's own schedule"; the page never says "the host decided". A Patch now Kintsugi
+raised itself (a requester starting `AutonomyPatchClassifier.AutomaticRequester`) is not an administrator's, so its
+patch is not admin-started either: counting it would show patching less autonomous exactly when Kintsugi took more
+over. If agents ever report a trigger, replace the inference with it rather than layering on top.
 
 **KPIs are defined once, with fixed bands.** `AutonomyKpis` has stable ids (`failures.open_failure_devices`,
 ...), the definition text, the direction and the green/amber bands. The bands are not editable on purpose:

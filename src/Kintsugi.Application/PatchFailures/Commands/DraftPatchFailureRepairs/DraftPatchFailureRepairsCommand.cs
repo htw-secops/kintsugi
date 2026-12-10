@@ -58,15 +58,18 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
     private readonly IAiBudgetService _budget;
     private readonly RepairDraftAttempts _attempts;
     private readonly ISender _sender;
+    private readonly IVulnerabilityRepository _vulnerabilities;
 
     public DraftPatchFailureRepairsCommandHandler(
-        IPatchFailureRepository failures, IUpgradePathRepository paths, IAiBudgetService budget, RepairDraftAttempts attempts, ISender sender)
+        IPatchFailureRepository failures, IUpgradePathRepository paths, IAiBudgetService budget, RepairDraftAttempts attempts, ISender sender,
+        IVulnerabilityRepository vulnerabilities)
     {
         _failures = failures;
         _paths = paths;
         _budget = budget;
         _attempts = attempts;
         _sender = sender;
+        _vulnerabilities = vulnerabilities;
     }
 
     public async Task<DraftPatchFailureRepairsResult> Handle(DraftPatchFailureRepairsCommand request, CancellationToken cancellationToken)
@@ -76,7 +79,12 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
         var drafted = 0;
         var tried = 0;
 
-        foreach (var group in Eligible(await _failures.GetAllOutstandingAsync(cancellationToken), now))
+        // Applications with a known-exploited CVE at any installed version, by the key their failures are grouped on.
+        var exploited = (await _vulnerabilities.GetKnownExploitedApplicationCveMatchesAsync(cancellationToken))
+            .Select(m => m.SubjectKey.ToLowerInvariant())
+            .ToHashSet();
+
+        foreach (var group in Eligible(await _failures.GetAllOutstandingAsync(cancellationToken), exploited, now))
         {
             if (tried == DraftPatchFailureRepairsCommand.MaxPerPass)
             {
@@ -141,26 +149,31 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
     }
 
     /// <summary>
-    /// The outstanding failures worth a draft, grouped by the path whose script failed, the paths
-    /// failing on the most hosts first.
+    /// The outstanding failures worth a draft, grouped by the path whose script failed: applications
+    /// with a known-exploited CVE first, then the paths failing on the most hosts.
     /// </summary>
     /// <remarks>
     /// Only the Windows and macOS buckets: those are the AI-researched scripts. A package manager's
     /// script is one text the server writes for every application it manages, and the AI refuses
     /// Linux. A single failure on a single host is not enough — "failed twice, or on two hosts"
-    /// is what separates a broken script from one bad afternoon.
+    /// is what separates a broken script from one bad afternoon, except for a known-exploited
+    /// application: there one failure is enough, because that failure is what stands between a host
+    /// and the fix, and <c>PatchKnownExploitedCommand</c> holds its forced runs back until the repair
+    /// is signed.
     /// </remarks>
-    private IEnumerable<IGrouping<(string Name, string Platform), PatchFailure>> Eligible(IEnumerable<PatchFailure> outstanding, DateTimeOffset now) =>
+    private IEnumerable<IGrouping<(string Name, string Platform), PatchFailure>> Eligible(
+        IEnumerable<PatchFailure> outstanding, IReadOnlySet<string> exploited, DateTimeOffset now) =>
         outstanding
             .Where(f => f.Platform is PlatformBucket.Windows or PlatformBucket.MacOs)
             .Where(f => !OperatingSystemUpdateFailure.IsOperatingSystem(f.ApplicationName))
             .Where(f => f.FailureCategory is null || !NotTheScriptsFault.Contains(f.FailureCategory))
             .GroupBy(f => (Name: f.ApplicationName.ToLowerInvariant(), Platform: f.Platform!))
-            .Where(g => g.Any(f => f.FailureCount >= 2) || g.Select(f => f.HostId).Distinct().Count() >= 2)
+            .Where(g => exploited.Contains(g.Key.Name) || g.Any(f => f.FailureCount >= 2) || g.Select(f => f.HostId).Distinct().Count() >= 2)
             // Before the cap, not after: a path the AI could not repair today would otherwise sit at the
             // head of every pass and nothing behind it would ever be tried.
             .Where(g => !_attempts.TriedToday(Key(g.Key), now))
-            .OrderByDescending(g => g.Select(f => f.HostId).Distinct().Count())
+            .OrderByDescending(g => exploited.Contains(g.Key.Name))
+            .ThenByDescending(g => g.Select(f => f.HostId).Distinct().Count())
             .ThenByDescending(g => g.Sum(f => f.FailureCount));
 
     /// <summary>

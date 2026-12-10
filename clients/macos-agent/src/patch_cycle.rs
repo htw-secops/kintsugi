@@ -5,6 +5,7 @@ use crate::dialogs::{self, ConfirmChoice};
 use crate::identity::AgentIdentity;
 use crate::logging;
 use crate::os_update;
+use crate::presence;
 use crate::policy::PatchingPolicy;
 use crate::queue::{self, RequestKind};
 use crate::retry_state::RetryList;
@@ -470,7 +471,17 @@ pub fn run_forced(
         }
     };
 
-    let work = work.narrowed_to(application_names);
+    // A run named for the operating system is the one that installs the macOS update — see `forced_work`.
+    let os_named = application_names.iter().any(|name| name.eq_ignore_ascii_case(os_update::OS_FAILURE_APPLICATION_NAME));
+    let someone_there = os_named
+        && match presence::obstruction() {
+            None => true,
+            Some(reason) => {
+                logging::info(&format!("nobody would see the macOS update's warning or its password prompt ({reason}), so this forced run leaves it"));
+                false
+            }
+        };
+    let work = forced_work(work, application_names, someone_there);
 
     // A named application that is not on the work list has nothing left to retry (current already,
     // or its script is unsigned); forgetting it stops a due entry starting an empty run every minute.
@@ -487,15 +498,42 @@ pub fn run_forced(
         return;
     }
 
-    // `narrowed_to` has already dropped the OS update from a forced run, so the one step that
-    // would ask a human for anything cannot be reached here.
-    //
+    // The OS update is still in only when `forced_work` saw somebody at the Mac, so that is who will be
+    // asked to authorize it: `user_present` is what lets `run_os_update` put the password prompt up.
+    let user_present = work.os_update_available;
+
     // A run that is only software titles is silent, with no warning: an install or uninstall the
     // administrator assigned is meant to happen as soon as possible with no prompt, exactly as the
     // daemon's timer check-in would have done it — "Run now" only brings it forward.
     let silent = work.is_only_actions();
     let warning = if silent { Duration::ZERO } else { WARNING_PERIOD };
-    execute(client, config, serial_number, policy, state, work, identity, report, warning, false, false, silent);
+    execute(client, config, serial_number, policy, state, work, identity, report, warning, false, user_present, silent);
+}
+
+/// What a forced run does: the named applications (`narrowed_to`), plus the macOS update when the run is
+/// named for the operating system (`os_update::OS_FAILURE_APPLICATION_NAME`) and somebody is at the Mac.
+///
+/// The server raises that run for a Mac whose build has a known-exploited (CISA KEV) CVE and an update
+/// waiting (`PatchKnownExploitedCommand`), with the same name Patch Health's Patch now sends; the Windows
+/// agent's `run_forced` has read it the same way since that button existed. `narrowed_to` drops the OS
+/// update for an application's run, so it is put back here, and only here. Only with somebody there: on
+/// Apple silicon the install waits for its volume owner's password, a prompt with no timeout
+/// (`os_update_eligibility`), and on any Mac it restarts, which nobody should meet at a dark screen. With
+/// nobody there it is left for the next day's run or the scheduled cycle.
+///
+/// Kept apart from `run_forced` so the rule is tested without a window server.
+fn forced_work(work: PendingWork, application_names: &[String], someone_there: bool) -> PendingWork {
+    let os_named = application_names.iter().any(|name| name.eq_ignore_ascii_case(os_update::OS_FAILURE_APPLICATION_NAME));
+    let keep_os = os_named && someone_there && work.os_update_available;
+    let (version, labels) = (work.os_update_version.clone(), work.os_update_labels.clone());
+
+    let mut narrowed = work.narrowed_to(application_names);
+    if keep_os {
+        narrowed.os_update_available = true;
+        narrowed.os_update_version = version;
+        narrowed.os_update_labels = labels;
+    }
+    narrowed
 }
 
 /// A failed patch whose backoff is over (`retry_state`), retried on the agent's own decision —
@@ -1121,6 +1159,24 @@ mod tests {
         assert_eq!(narrowed.app_names(), vec!["GIMP".to_string()], "matched case-insensitively");
         assert!(!narrowed.os_update_available, "a forced run patches one application, never the OS");
         assert_eq!(narrowed.total(), 1);
+    }
+
+    /// A run named for the OS installs the macOS update, and only with somebody there to authorize it.
+    #[test]
+    fn a_forced_run_named_for_macos_keeps_the_os_update_only_with_somebody_there() {
+        let work = || PendingWork { apps: vec![app("Firefox")], os_update_available: true, os_update_version: Some("26.7".to_string()), os_update_labels: vec!["macOS Tahoe 26.7-25G229".to_string()] };
+        let named = ["macOS".to_string()];
+
+        let there = forced_work(work(), &named, true);
+        assert!(there.os_update_available);
+        assert_eq!(there.os_update_labels, vec!["macOS Tahoe 26.7-25G229".to_string()], "the labels the staged-download check reads");
+        assert!(there.app_names().is_empty(), "the OS run patches no application");
+
+        assert!(forced_work(work(), &named, false).is_empty(), "nobody at the Mac: left for later");
+        assert!(!forced_work(work(), &["Firefox".to_string()], true).os_update_available, "an application's run still never installs the OS");
+
+        let nothing_waiting = PendingWork { os_update_available: false, ..work() };
+        assert!(forced_work(nothing_waiting, &named, true).is_empty());
     }
 
     #[test]

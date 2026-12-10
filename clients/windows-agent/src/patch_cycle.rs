@@ -45,8 +45,9 @@ fn remaining_warning(stood_for: Duration) -> Duration {
 const PLAN_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 
 /// How long to wait for one application's upgrade. Generous: a large installer over a slow link,
-/// downloaded and then run silently, legitimately takes a while.
-const APP_PATCH_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// downloaded and then run silently, legitimately takes a while. Plus the time the service may hold the
+/// script back while another installation has Windows Installer (`upgrade::wait_for_windows_installer`).
+const APP_PATCH_TIMEOUT: Duration = Duration::from_secs(30 * 60 + crate::upgrade::INSTALLER_WAIT_SECS);
 
 /// How long to wait for the service to start a restart. It only has to launch `shutdown.exe`.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(60);

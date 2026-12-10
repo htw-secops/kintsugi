@@ -261,7 +261,12 @@ a host from the admin UI's Installed Applications screen; the server's half is i
   application" names one row on one screen; installing every other pending patch and a reboot-bearing
   OS update would do enormously more than was asked, in the situation where the person asking can
   least absorb the surprise. That is `narrowed_to`, on `PendingWork` on macOS and on `Plan` in the
-  other two, because that is where each agent's version of the type lives.
+  other two, because that is where each agent's version of the type lives. **The one exception is a run
+  named for the OS** (`os_update::OS_FAILURE_APPLICATION_NAME`, `Windows` or `macOS`), which is the
+  instruction to install the OS update: Patch Health's Patch now, and the server's known-exploited pass
+  (`PatchKnownExploitedCommand`). Windows puts the update back in `run_forced`; macOS in `forced_work`,
+  and only when `presence::obstruction` finds somebody at the screen, since on Apple silicon the install
+  waits on its owner's password prompt, which has no timeout. Linux has no such run.
 - **`register_completed` is not called.** A forced run patches one application; the scheduled cycle
   patches everything. Counting it as the cycle would push the real one a whole interval out, so an
   emergency patch would silently cost the host its next ordinary one. `execute`'s `reschedule`
@@ -652,12 +657,19 @@ count is logged and reported, and one that tracked a secret's length would discl
 
 **Known limit: `taskkill /T` cannot reach the Windows Installer service's own `msiexec`.** An MSI
 install runs in the `msiserver` service's process, not under the script, so a hung MSI survives the
-timeout and can keep the installer lock until it finishes or the host restarts. An install or
-uninstall that meets it fails with "another installation is in progress" (1618), which is reported
-like any other failure. A winget *upgrade* does not: the server-written winget script waits up to ten
-minutes for Windows Installer to go idle on `0x8A150102` or an installer exit code of 1618, and then
-runs the upgrade once more (see "What the winget and Homebrew scripts decide" in `src/CLAUDE.md`). A
-lock held past that wait still fails, and the agent's own retry schedule takes it from there.
+timeout and can keep the installer lock until it finishes or the host restarts. So before **every**
+script, the Windows agent waits up to ten minutes for Windows Installer to go idle
+(`upgrade::wait_for_windows_installer`, reading the `Global\_MSIExecute` mutex), then runs it. Before
+that, an install or uninstall that met another installation failed with "another installation is in
+progress" (1618) and went to Failed Updates: three Printer Installer Client removals did, on PCs whose
+own updaters were running at 9am. A lock still held after the wait runs the script anyway, so a hung
+`msiexec` still reaches Failed Updates, and the agent then waits for no script for an hour, so one hung
+lock costs a check-in ten minutes rather than ten minutes per script. `ACTION_WAIT` and the tray's
+`APP_PATCH_TIMEOUT` include the wait, or the tray would give up on an answer still coming. An
+installation that starts *during* a script is not covered; the server-written winget script covers it
+for itself, waiting on `0x8A150102` or an installer exit code of 1618 and running the upgrade once more
+(see "What the winget and Homebrew scripts decide" in `src/CLAUDE.md`). Past both, the agent's own retry
+schedule takes it from there. macOS and Linux have no such lock, so only Windows waits.
 
 ## Remote control: what the three agents share
 
