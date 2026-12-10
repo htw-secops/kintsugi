@@ -813,12 +813,19 @@ const SERVER_STANDS_DOWN: &str = "this is a server (default target is not graphi
 /// not used. Each step reports its own outcome, as on every other path. Called with the privileged lock held.
 fn run_server_patch(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, identity: &AgentIdentity) {
     let mut steps = LinuxServerRun { handler: ServiceHandler::new(client, config, serial_number, identity), apps: Vec::new() };
-    let now = || server_patch::rfc3339(i64::try_from(schedule::now_epoch()).unwrap_or_default()).unwrap_or_default();
-    match server_patch::run(&mut steps, now) {
-        server_patch::Outcome::Held(reason) => logging::info(&format!("the server says patch now, but the run waits: {reason}")),
-        server_patch::Outcome::Ran { restarted } => {
-            logging::info(&format!("server patch run finished; {}", if restarted { "restarting" } else { "no restart is needed" }))
+    use server_patch::{Outcome, Restart};
+    match server_patch::run(&mut steps, || i64::try_from(schedule::now_epoch()).unwrap_or_default()) {
+        Outcome::Held(reason) => logging::info(&format!("the server says patch now, but the run waits: {reason}")),
+        Outcome::CutShort => logging::info("server patch run cut short; no finish is recorded"),
+        Outcome::Ran { restart: Restart::NotNeeded } => logging::info("server patch run finished; no restart is needed"),
+        Outcome::Ran { restart: Restart::Order } => logging::info("server patch run finished; restarting"),
+        Outcome::Ran { restart: Restart::AlreadyOrdered } => {
+            logging::info("server patch run finished; the restart an earlier run ordered has not happened yet, so no second one is ordered")
         }
+        Outcome::Ran { restart: Restart::StillNeededAfterRestart } => logging::warn(
+            "server patch run finished; a restart is still needed although the host has booted since a run ordered one, \
+             so it is not restarted again and is left to an administrator (Restart Needed on the host)",
+        ),
     }
 }
 
@@ -877,17 +884,37 @@ impl server_patch::Steps for LinuxServerRun<'_> {
         os_update::restart_state().is_some_and(|state| state.required)
     }
 
+    fn last_boot(&mut self) -> Option<i64> {
+        system_info::last_boot_epoch()
+    }
+
+    fn restart_ordered_at(&mut self) -> Option<i64> {
+        server_patch::load_restart_ordered(&config::server_run_restart_ordered_path())
+    }
+
+    fn set_restart_ordered_at(&mut self, ordered_at: Option<i64>) {
+        if let Err(err) = server_patch::save_restart_ordered(&config::server_run_restart_ordered_path(), ordered_at) {
+            logging::warn(&format!("could not keep the server patch run's restart guard: {err}"));
+        }
+    }
+
     fn record_finished(&mut self, finished_utc: &str) {
         if let Err(err) = server_patch::save_finished(&config::server_run_finished_path(), finished_utc) {
             logging::warn(&format!("could not keep the server patch run's finish time, so the server is not told of it: {err}"));
         }
     }
 
-    fn restart(&mut self) {
+    fn restart(&mut self) -> bool {
         match std::process::Command::new("systemctl").arg("reboot").status() {
-            Ok(status) if status.success() => {}
-            Ok(status) => logging::error(&format!("server patch run: systemctl reboot exited with {status}")),
-            Err(err) => logging::error(&format!("server patch run: could not run systemctl reboot: {err}")),
+            Ok(status) if status.success() => true,
+            Ok(status) => {
+                logging::error(&format!("server patch run: systemctl reboot exited with {status}"));
+                false
+            }
+            Err(err) => {
+                logging::error(&format!("server patch run: could not run systemctl reboot: {err}"));
+                false
+            }
         }
     }
 }

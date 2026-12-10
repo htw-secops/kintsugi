@@ -457,7 +457,12 @@ fn ensure_mentions_linux(pretty_name: &str) -> String {
 /// When the host last booted, RFC 3339 UTC, for `RegisterHostRequest.lastBootUtc` (IP-1131): `btime` in `/proc/stat`,
 /// the kernel's own boot time in epoch seconds. `None` when it cannot be read, so the field is omitted.
 pub fn last_boot_utc() -> Option<String> {
-    crate::server_patch::rfc3339(boot_epoch_from_proc_stat(&std::fs::read_to_string("/proc/stat").ok()?)?)
+    crate::server_patch::rfc3339(last_boot_epoch()?)
+}
+
+/// [`last_boot_utc`] in epoch seconds, which the server run's restart guard compares with the restart it ordered.
+pub fn last_boot_epoch() -> Option<i64> {
+    boot_epoch_from_proc_stat(&std::fs::read_to_string("/proc/stat").ok()?)
 }
 
 /// The `btime` line of `/proc/stat`. A missing, non-numeric or zero value is `None`.

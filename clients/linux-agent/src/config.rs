@@ -406,6 +406,12 @@ pub fn server_run_finished_path() -> PathBuf {
     state_dir().join("server-run-finished")
 }
 
+/// When a server patch run last ordered a restart that is still guarded (IP-1131), in epoch seconds: no second restart
+/// is ordered for the same need — see `server_patch::restart_decision`. Removed once the OS stops asking for a restart.
+pub fn server_run_restart_ordered_path() -> PathBuf {
+    state_dir().join("server-run-restart-ordered")
+}
+
 /// Where the root service writes the fleet-wide patching policy it fetched, for the per-user
 /// `--agent` process to read. Machine-wide and world-readable rather than per-user, because that
 /// process has no identity of its own to fetch it with (see `IDENTITY_DIR`) — and the policy is a
