@@ -54,7 +54,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
   (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`, `KevCallers[n]`) are what put a field error under its box.
 - **`IntegrationKevFindingsResponse` (`GET /api/integration/v1/kev-findings`) is mirrored by hand by the caller's collector**, snake_case, pinned
-  per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) and `found_at` may be null.
+  per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) `found_at` may be null, and so may `exprt_rating` (the source's own risk word, upper-cased: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) and `kev_due_date` (CISA's due date as a plain date like `2026-11-22`, from the CVE row; null when vulnerability assessment is off, since that writes the row). They are facts as received, not a fix-by date: the caller works that out, and null means unknown, never "not overdue".
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
   `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
