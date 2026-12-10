@@ -1949,6 +1949,15 @@ act on it from IP-1131.
   (`Host.RecordServerRunFinished`, which ignores a time more than 10 minutes ahead of the server's clock). That rides on the
   check-in, so there is no new agent route and no nginx regex change. A mode change is a `HostProfileChanged` event, as
   maintenance mode is.
+- **Do now's clearing trusts the agent's clock**, within the 10-minute guard: a finish is compared with the server-side
+  request time, so an agent clock up to 10 minutes fast can clear a Do now pressed just after a run, and a slow one can
+  patch once more than asked. That is fine for NTP-synced GCP VMs. Echoing a request id back in the check-in, instead of a
+  time, would make it exact.
+- **A Do now still waiting when maintenance mode starts fires when maintenance ends.** Maintenance holds everything, and
+  a hold is not a cancel: only a new press is refused during maintenance. There is no way to cancel a waiting Do now yet.
+- **The check-in answer's `host` carries none of HostDto's five patch-mode fields** (`ForAgent` nulls them, and HostDto
+  leaves a null one out of the JSON), so an end-user device's answer is what it was before IP-1130 apart from a null
+  `serverPatching`. An agent reads its patching from `serverPatching` alone (`CheckInAnswerShapeTests`).
 - **An end-user device is refused** both routes (`Host.SetPatchMode` and `RequestPatchRun` throw, so the answer is a 400).
   Both routes live under `/api/admin/` with `[RequireAdminSession]` (`ServerPatchingRouteTests`).
 

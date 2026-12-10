@@ -65,7 +65,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   at the top level beside `restartPolicy`. `mode` goes by name (`ServerPatchMode`: `Manual`, `Anytime`, `Window`). The
   agents read it from IP-1131. Read it as absent-means-don't-patch: an older server sends none. **`RegisterHostRequest.serverRunFinishedUtc`**
   (`CreateHostCommand.ServerRunFinishedUtc`, ISO 8601) is the agent's word that a server run finished; it clears a pending Do now.
-  The admin UI reads `HostDto.patchMode` (unknown is Manual), `patchWindow` (`ServerPatchWindowDto`: `day` by name, `start`
+  The check-in answer's `host` omits all five of HostDto's patch-mode fields below, so an agent never reads them there.
+  The admin UI reads `HostDto.patchMode` (unknown or absent is Manual), `patchWindow` (`ServerPatchWindowDto`: `day` by name, `start`
   as `HH:mm`, `hours`, `timeZone`), `patchRunRequestedUtc`, `patchRunPending` and `lastServerRunFinishedUtc` in
   `host_mapper.dart`, and writes the same window shape in `serverPatchModeToJson`.
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by

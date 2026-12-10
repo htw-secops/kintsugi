@@ -157,7 +157,9 @@ public class ServerPatchingCommandTests
             new CreateHostCommand("srv-1", "SERIAL-1", ServerRunFinishedUtc: DateTimeOffset.UtcNow.AddMinutes(-1)), CancellationToken.None);
         Assert.Equal(new ServerPatchingDto(ServerPatchMode.Manual, PatchNow: false), second.ServerPatching);
         Assert.False(_server.PatchRunPending);
-        Assert.NotNull(second.Host.LastServerRunFinishedUtc);
+        Assert.NotNull(_server.LastServerRunFinishedUtc);
+        // Stored, but not sent back: the agent's answer carries no patch-mode fields under `host` (CheckInAnswerShapeTests).
+        Assert.Null(second.Host.LastServerRunFinishedUtc);
     }
 
     [Fact]
