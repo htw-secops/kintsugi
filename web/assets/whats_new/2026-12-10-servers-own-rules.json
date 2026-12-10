@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Servers have their own rules. Software titles (Required, Self-service and Prohibited) and baselines now act on end-user devices only, so a server is no longer given software, removals or settings written for laptops, and it is no longer counted in those rules' numbers. Every existing title and baseline stays as it is for end-user devices. Anything a rule already did on a server stays in place until you change it there."
+    }
+  ]
+}

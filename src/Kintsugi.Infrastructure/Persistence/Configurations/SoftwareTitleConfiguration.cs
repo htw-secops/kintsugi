@@ -27,6 +27,10 @@ public class SoftwareTitleConfiguration : IEntityTypeConfiguration<SoftwareTitle
         builder.Property(t => t.AssignedBy).HasMaxLength(255);
         builder.Property(t => t.CreatedBy).HasMaxLength(255);
         builder.Property(t => t.ActionSignature).HasMaxLength(256);
-        builder.HasIndex(t => new { t.Name, t.Platform }).IsUnique();
+        // By name, like Host.Role. The AddSoftwareTitleAndBaselineRole migration fills every existing row with EndUserDevice (IP-1141).
+        builder.Property(t => t.Role).HasConversion<string>().HasMaxLength(32).IsRequired();
+        // With the role: a servers' title may share a name and platform with an end-user one, and then the two share the
+        // script stored under that (Name, Platform). Each acts only on hosts of its own role.
+        builder.HasIndex(t => new { t.Name, t.Platform, t.Role }).IsUnique();
     }
 }

@@ -24,7 +24,7 @@ public class CreateBaselineCommandHandler : IRequestHandler<CreateBaselineComman
             throw new ConflictException($"A baseline named '{request.Name.Trim()}' already exists. Add a version to it instead.");
         }
 
-        var baseline = Baseline.Create(request.Name, request.CreatedBy);
+        var baseline = Baseline.Create(request.Name, request.CreatedBy, request.Role);
         var version = BaselineVersionFactory.Create(baseline, 1, request.Items, request.CreatedBy);
 
         await _baselines.AddAsync(baseline, cancellationToken);

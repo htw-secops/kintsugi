@@ -12,5 +12,6 @@ public class CreateBaselineCommandValidator : AbstractValidator<CreateBaselineCo
     {
         RuleFor(c => c.Name).NotEmpty().MaximumLength(Baseline.MaxNameLength);
         RuleFor(c => c.Items).NotNull().SetValidator(new BaselineItemsValidator());
+        RuleFor(c => c.Role).IsInEnum();
     }
 }

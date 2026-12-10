@@ -18,10 +18,11 @@ public static class BaselineCompliance
 
     /// <summary>The live hosts <paramref name="baseline"/> applies to. <paramref name="hostsWithApplication"/>
     /// is the hosts whose inventory holds the baseline's <c>AssignedApplicationName</c>
-    /// (<c>IInstalledApplicationRepository.GetHostIdsWithApplicationAsync</c>); empty or null when it has none.</summary>
+    /// (<c>IInstalledApplicationRepository.GetHostIdsWithApplicationAsync</c>); empty or null when it has none. Only hosts
+    /// of the baseline's role (IP-1141), so a servers' baseline counts servers and an end-user one counts the rest.</summary>
     public static IReadOnlyList<Host> ApplicableHosts(Baseline baseline, IEnumerable<Host> hosts, IReadOnlySet<Guid>? hostsWithApplication = null) =>
         hosts.Where(h => h.DeletedAtUtc is null
-                && baseline.AppliesTo(h.Id, IsWindows(h), hostsWithApplication?.Contains(h.Id) == true))
+                && baseline.AppliesTo(h.Id, IsWindows(h), h.Role, hostsWithApplication?.Contains(h.Id) == true))
             .ToList();
 
     public static bool IsWindows(Host host) => PlatformBucket.From(host.OperatingSystem) == PlatformBucket.Windows;
@@ -35,9 +36,10 @@ public static class BaselineCompliance
             : await applications.GetHostIdsWithApplicationAsync(baseline.AssignedApplicationName, cancellationToken);
 
     /// <summary>The baselines assigned to one host, given the names of the applications it reported. What
-    /// both agent routes and the people route use.</summary>
+    /// both agent routes and the people route use. Only baselines of the host's role (IP-1141): a server is given no
+    /// end-user baseline, and the next <c>/api/baseline</c> answer after its role changes is the other role's set.</summary>
     public static IReadOnlyList<Baseline> AssignedTo(IEnumerable<Baseline> baselines, Host host, IReadOnlyCollection<string> installedApplicationNames) =>
-        baselines.Where(b => b.AppliesTo(host.Id, IsWindows(host), b.IsAssignedApplication(installedApplicationNames))).ToList();
+        baselines.Where(b => b.AppliesTo(host.Id, IsWindows(host), host.Role, b.IsAssignedApplication(installedApplicationNames))).ToList();
 
     /// <summary>
     /// How bad a state is, for "a host's state for a per-person item is the worst of its people's": Error,

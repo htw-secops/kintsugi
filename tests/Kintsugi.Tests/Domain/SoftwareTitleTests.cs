@@ -21,6 +21,9 @@ public class SoftwareTitleTests
     private static SoftwareTitle Custom(SoftwareMode mode = SoftwareMode.Required, string? detectAs = null, params string[] secrets) =>
         SoftwareTitle.Create("Zoho Assist", "Windows", null, "Windows", null, detectAs, mode, secrets, "admin@example.com");
 
+    private static SoftwareTitle ServerCustom(SoftwareMode mode = SoftwareMode.Required) =>
+        SoftwareTitle.Create("Zoho Assist", "Windows", null, "Windows", null, null, mode, [], "admin@example.com", role: HostRole.Server);
+
     private static InstalledApplication App(string name, string? identifier = null) => new(HostId, name, "1.0", identifier);
 
     // ---- Canonical texts: the fixed vectors (copied verbatim into the agents' tests) ----
@@ -163,11 +166,11 @@ public class SoftwareTitleTests
     public void AppliesTo_NeedsTheAssignment()
     {
         var title = Custom();
-        Assert.False(title.AppliesTo(HostId, "Windows", []));
+        Assert.False(title.AppliesTo(HostId, "Windows", HostRole.EndUserDevice, []));
 
         title.Assign(false, [HostId], "admin@example.com");
-        Assert.True(title.AppliesTo(HostId, "Windows", []));
-        Assert.False(title.AppliesTo(Guid.NewGuid(), "Windows", []));
+        Assert.True(title.AppliesTo(HostId, "Windows", HostRole.EndUserDevice, []));
+        Assert.False(title.AppliesTo(Guid.NewGuid(), "Windows", HostRole.EndUserDevice, []));
     }
 
     [Fact]
@@ -176,8 +179,8 @@ public class SoftwareTitleTests
         var title = Custom();
         title.Assign(true, [], "admin@example.com");
 
-        Assert.True(title.AppliesTo(Guid.NewGuid(), "windows", []));
-        Assert.False(title.AppliesTo(Guid.NewGuid(), "macOS", []));
+        Assert.True(title.AppliesTo(Guid.NewGuid(), "windows", HostRole.EndUserDevice, []));
+        Assert.False(title.AppliesTo(Guid.NewGuid(), "macOS", HostRole.EndUserDevice, []));
     }
 
     [Fact]
@@ -187,9 +190,62 @@ public class SoftwareTitleTests
         title.Assign(true, [], "admin@example.com");
 
         // No winget on this host: not applicable, which the screen counts as N/A, never as a failure.
-        Assert.False(title.AppliesTo(HostId, "Windows", [App("Firefox")]));
+        Assert.False(title.AppliesTo(HostId, "Windows", HostRole.EndUserDevice, [App("Firefox")]));
         Assert.False(title.HasPackageManager([App("Firefox")]));
-        Assert.True(title.AppliesTo(HostId, "Windows", [App("WinGet")]));
+        Assert.True(title.AppliesTo(HostId, "Windows", HostRole.EndUserDevice, [App("WinGet")]));
+    }
+
+    // ---- Role (IP-1141): servers have their own rules ----
+
+    [Fact]
+    public void Create_IsForEndUserDevices_UnlessToldOtherwise()
+    {
+        Assert.Equal(HostRole.EndUserDevice, Custom().Role);
+        Assert.Equal(HostRole.Server, ServerCustom().Role);
+    }
+
+    [Fact]
+    public void AppliesTo_AllHosts_MeansAllHostsOfTheTitlesRole()
+    {
+        var endUser = Custom();
+        endUser.Assign(true, [], "admin@example.com");
+        var server = ServerCustom();
+        server.Assign(true, [], "admin@example.com");
+
+        Assert.True(endUser.AppliesTo(HostId, "Windows", HostRole.EndUserDevice, []));
+        Assert.False(endUser.AppliesTo(HostId, "Windows", HostRole.Server, []));
+        Assert.True(server.AppliesTo(HostId, "Windows", HostRole.Server, []));
+        Assert.False(server.AppliesTo(HostId, "Windows", HostRole.EndUserDevice, []));
+    }
+
+    [Fact]
+    public void IsAssignedTo_IsFalseForAHostOfTheOtherRole_EvenWhenItIsNamed()
+    {
+        // Named while it was an end-user device, then detected as a server: it leaves the title at once.
+        var title = Custom();
+        title.Assign(false, [HostId], "admin@example.com");
+
+        Assert.True(title.IsAssignedTo(HostId, "Windows", HostRole.EndUserDevice));
+        Assert.False(title.IsAssignedTo(HostId, "Windows", HostRole.Server));
+    }
+
+    [Fact]
+    public void WhyNotInstallableOn_RefusesAHostOfTheOtherRole_AndSaysWhy()
+    {
+        var why = Custom().WhyNotInstallableOn("Windows", HostRole.Server, []);
+        Assert.Equal("'Zoho Assist' is a rule for end-user devices, and this host is a server.", why);
+
+        Assert.Null(ServerCustom().WhyNotInstallableOn("Windows", HostRole.Server, []));
+        Assert.Equal(
+            "'Zoho Assist' is a rule for servers, and this host is an end-user device.",
+            ServerCustom().WhyNotInstallableOn("Windows", HostRole.EndUserDevice, []));
+    }
+
+    [Fact]
+    public void Create_RefusesARoleThatIsNotOne()
+    {
+        Assert.Throws<DomainException>(() =>
+            SoftwareTitle.Create("Zoho Assist", "Windows", null, "Windows", null, null, SoftwareMode.Required, [], null, role: (HostRole)7));
     }
 
     [Fact]
