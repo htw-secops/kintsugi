@@ -11,6 +11,7 @@ using Kintsugi.Application.Baselines.Queries.GetBaselineHost;
 using Kintsugi.Application.Baselines.Queries.GetBaselinePeople;
 using Kintsugi.Application.Baselines.Queries.GetBaselines;
 using Kintsugi.Application.Baselines.Queries.GetInstalledApplicationNames;
+using Kintsugi.Domain.Enums;
 using Kintsugi.WebApi.Filters;
 
 namespace Kintsugi.WebApi.Controllers;
@@ -75,7 +76,9 @@ public class AdminBaselinesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<CreatedBaselineVersionDto>> Create(CreateBaselineRequest request, CancellationToken cancellationToken) =>
-        Ok(await _sender.Send(new CreateBaselineCommand(request.Name, request.Items, AdminIdentity.SignerOf(User)), cancellationToken));
+        Ok(await _sender.Send(
+            new CreateBaselineCommand(request.Name, request.Items, AdminIdentity.SignerOf(User), request.Role ?? HostRole.EndUserDevice),
+            cancellationToken));
 
     [HttpPost("{baselineId:guid}/versions")]
     [ProducesResponseType(typeof(CreatedBaselineVersionDto), StatusCodes.Status200OK)]
@@ -111,8 +114,9 @@ public class AdminBaselinesController : ControllerBase
     }
 }
 
-/// <summary>The shape of <c>baselines/master-daily.json</c>, so that file can be pasted into the screen as-is.</summary>
-public record CreateBaselineRequest(string Name, IReadOnlyList<BaselineItem> Items);
+/// <summary>The shape of <c>baselines/master-daily.json</c>, so that file can be pasted into the screen as-is. <see cref="Role"/>
+/// is the side of the screen's switch the baseline is made on; the file has none, so it is an end-user one (IP-1141).</summary>
+public record CreateBaselineRequest(string Name, IReadOnlyList<BaselineItem> Items, HostRole? Role = null);
 
 public record CreateBaselineVersionRequest(IReadOnlyList<BaselineItem> Items);
 

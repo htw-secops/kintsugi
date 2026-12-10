@@ -367,7 +367,7 @@ configuration, which is precisely what cannot be captured. Callers that need to 
 provider, which is also where the `hobleyd/kintsugi` default is resolved — at read time, so the
 default lives in one place rather than being written into every row.
 
-**The settings subnav is alphabetical by label.** AI Agent, Asset Register, Auditing, Authentication, Device Investigation,
+**The settings subnav is alphabetical by label.** AI Agent, Asset Register, Auditing, Authentication, CrowdStrike, Device Investigation,
 GitHub, Outlook Signatures, Patching Policy, Vanta. It is a lookup rather than a workflow, so there is no other order a reader
 could predict; keep it that way when adding one.
 
@@ -379,6 +379,13 @@ router gates on it — see "The admin UI" above and the long comment in `Program
 middleware used to be. The OIDC provider is still configured at runtime from the database
 (`DynamicOpenIdConnectOptionsConfigurator`), not at startup.
 
+
+**Settings > CrowdStrike (`falcon_screen.dart`, `/api/admin/falcon-settings`) is Vanta's shape without the sync.** The server syncs on its own
+timer and has no Sync now route, so the screen shows the last sync's result and nothing starts one. The secret is write-only, as on Vanta. The
+API address box shows the effective address, and an untouched default is sent as empty so it stays "the default" rather than becoming a stored
+copy. A changed address makes the server drop the stored secret (it was given for the old address), and the hint says so. A grace period that is
+not a number is refused in the form, because null means "keep the stored value" and would otherwise read as a save. What the sync found is on
+Vulnerabilities > CrowdStrike.
 
 ## What's new
 
@@ -879,7 +886,11 @@ US keyboard controlling a French host types the wrong letters.
 
 ## The Vulnerabilities screens
 
-**Three screens under one menu: CVE Reporting, CVE Mapping and Exposed Applications.** `/vulnerabilities` is CVE
+**Four screens under one menu: CVE Reporting, CVE Mapping, Exposed Applications and CrowdStrike.** CrowdStrike (`/vulnerabilities/falcon`)
+is a read-only summary of what the last Falcon sync holds (`FalconSummary`, mirrored in `kev_findings_mapper.dart`); it never asks Falcon,
+and a never-synced or failed sync says the numbers are not known rather than showing zeros as good news.
+
+(The rest of this section was written for three screens.) `/vulnerabilities` is CVE
 Reporting and `/vulnerabilities/mapping` is the queue, the same shape `/applications` and
 `/applications/failed` already had — the unsuffixed path stays the reporting view so anything
 already pointing at it lands where it did, and the sidebar's parent entry goes there too rather
@@ -904,6 +915,11 @@ CVE-2025-43300, both real in-the-wild zero-days. A list of 2183 reads as noise a
 so the exploited set is the default view and a list, everything else is a number beside it, and
 `GetVulnerabilityOverviewQuery.KnownExploitedOnly` applies that filter *server-side* — the two are
 different questions of the database, not a client-side hide.
+
+**A finding can be marked not affected, per product, from its detail panel.** The "Not Affected…" button sits on
+the first row of each mapped product (never a package, which has no mapping) and asks for a reason. The decisions are
+listed under the table with Undo, because each one removes findings from every number on the page. Why it exists and
+what it changes on the server is in `src/CLAUDE.md`, "Vulnerability assessment".
 
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an
@@ -1105,6 +1121,9 @@ silently re-maps every value.
 - **Names and emails are private.** The list carries only `assignedShortName`. The full name and email come from one `POST /api/hosts/{id}/assigned-person/reveal` (a POST because it writes a record, which a cross-site GET could forge), made only when the admin presses "Reveal name and email"; the server records it on the host's activity timeline. That timeline is pruned by retention and goes with the host, so the UI says "activity timeline", never "audit log". Never call it on open, on hover or to prefill anything. "Remove name and email" (confirmed first) deletes them through `PUT /api/hosts/profile` with `clearAssignedPerson: true`; the panel shows them gone at once, the list on its next poll.
 - **The import reads the CSV in the browser** (`core/text/csv.dart`, `host_profile_import.dart`) and sends only the chosen columns, so an unchosen column never leaves the machine. The name and email boxes start unticked. With the name or email box ticked, an empty cell is sent as `""`, which clears the stored person (in Snipe-IT it means the device is checked out to nobody); an unticked column is not sent at all and keeps what is stored. A file with no serial column (a Snipe-IT Users export) is refused with a message saying to use the Assets export. Rows go in batches of `hostImportBatchSize` (10,000, the server's limit).
 - **The Terminal tab on the host activity page is a panel with an "Open terminal" button, not an embedded terminal.** `RemoteControlBloc.close()` does not end the server session, only an explicit disconnect event does, so embedding would leave an orphaned root shell whenever the tab is left. The header Terminal and Connect buttons and the tab all go to the existing routes.
+- **"End-user devices | Servers" is the first thing on the page, and everything else works within its side** (IP-1129). It opens on End-user devices; `?role=servers` opens Servers (`hostRoleFromQuery`, `Routes.hostsFor`). The side is `HostSummary.role`, which the host's own agent reports. Search, filters, sort, tiles, "Where it fails" and the agent banner all read `HostsState.sideHosts`, never `hosts`. A flip keeps the search and every filter the other side offers, and drops the rest (`HostFilters.forRole`) and the ticked hosts (`HostsRoleChanged`). The route keys the screen on its query **without `role`**, and the switch writes the address it had with only `role` changed (`Routes.hostsFor(role, keep: ...)`). A key that included `role`, or a switch that wrote a bare `/hosts?role=servers`, would rebuild the bloc and lose the search each time, including a `?search=<serial>` from the asset register. So `_HostsView.didUpdateWidget` follows a changed `role` itself, which is what Back between the sides needs. **The Servers view has no Select, Department or Location column** (320px less) and has an **OS update · uptime** column instead (`HostOsUpdate`, the details panel's widget: Update Available, Restart Needed, with IP-1131's `serverUptimeText` beneath it from `HostSummary.lastBootUtc`: "Up 3 days", or "Uptime unknown" before the agent reports a boot), and a **Mode** column (IP-1130: `ServerPatchModeCell`, the mode with Last patched and a waiting Do now beneath it, one column rather than two so the table stays under the End-user side's width), so its `minWidth` is 1,590. It has no "No department or location" tile, no department, location or organisation filter or grouping (`HostFilterField.appliesTo`, `HostGroupBy.appliesTo`), no import button, and no assigned person, department or location on the hover card. A server is nobody's desk. Don't fill the room with invented facts. Uptime is the agent's boot time (IP-1131), not "Last uptime", which is the last check-in; it sits under the OS update rather than in a column of its own, for Mode's reason: the table stays under the End-user side's width. A server's details panel has a **Patching** section (`ServerPatchingControls`): the mode picker, the window editor in Window mode, and **Do now** in Window and Manual mode, which asks first and is disabled while one waits or maintenance mode is on. The window is saved with the browser's IANA zone (`TimeZoneSource`, `Intl.DateTimeFormat().resolvedOptions().timeZone`; never `DateTime.timeZoneName`, an abbreviation). The server decides when the server patches, so nothing here judges the window. Its routes are `ServerPatchingRepository`'s, kept apart from `HostRepository` so the Hosts screen's test doubles need nothing new.
+- **Software and Baselines have the same switch** (IP-1141): `HostRoleSwitch` (`presentation/hosts/host_role_switch.dart`), the one widget all three pages use, with the same keys and the same `?role=servers` (`hostRoleFromQuery`, `Routes.softwareFor`, `Routes.baselinesFor`). There it counts rules, not hosts. Each title and baseline carries `role` (by name, `hostRoleFromJson`; anything unknown is an end-user one), and the screen lists only the chosen side's; the server already counts only hosts of a rule's role, so nothing is filtered by host here. Add Software and Import Baseline send the side as `role` (a pasted baseline's own `role` is overridden: the switch is what the administrator was looking at). The Servers side opens empty with an empty state saying its rules act on servers only. Unlike `/hosts`, those two routes are **unkeyed**: there is no other query to key on, so go_router reuses the screen when only `role` changes, and `didUpdateWidget` follows it, keeping the loaded list. The switch flips the side in the screen's own state and then writes the address through `GoRouter.maybeOf`, so the screen tests can pump it without a router. Secrets on the Software screen are shared by both sides and sit above the switch.
+- **Fleet figures count end-user devices only** (IP-1129). The server's `Hosts/FleetFigures` covers the Autonomy page, its daily KPI snapshots and the Horizon feed. In the browser, the Hosts tiles (by the switch) and Patch Health (`endUserDevices` in `patch_health_model.dart`) do the same. Vanta still gets every host, as `SERVER` or `WORKSTATION`.
 - **The table has twelve columns, sized to fit a 1,600px page with no sideways scroll** (the approved mockup's, fewer than the old table): Select, Hostname, Serial, Model (OS beneath), Department, Location, Health, Updates, CVEs, Status, Last uptime, Actions. Each flexible column is a `_ColumnWidth(min, flex)`: never below what its cell needs on one line, and sharing the rest. Hostname and Serial never wrap (ellipsis). **Do not add a column back without taking a width from another**: the minimums add up to about 1,470 and `minWidth` is 1,500. OS update, IP address, agent version and failed-patch count are not columns; they are rows of the details panel (`HostOsUpdate` is the old OS Update cell, moved to its own file), and the IP address is also on the hover card. CVEs is one column: the badge is the count *not confirmed fixed* (`unpatchedCveCount`, the one that alerts) and the count confirmed already up to date is in its tooltip and the panel.
 - The activity timeline has two more event kinds, `HostProfileChanged` and `AssignedPersonRevealed`. New kinds are appended to the enum so the existing ordinals do not move.
 

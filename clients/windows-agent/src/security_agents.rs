@@ -437,6 +437,11 @@ impl Cache {
         *self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
+    /// The last result, whatever its age, without looking again. `None` before the first check.
+    pub fn peek(&self) -> Option<Vec<Entry>> {
+        self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref().map(|(_, entries)| entries.clone())
+    }
+
     /// The cached entries and `false` while they are younger than `ttl`; otherwise `compute` runs, its result
     /// is kept, and the answer is `true` (fresh, so worth reporting).
     pub fn get_or_compute(&self, ttl: Duration, compute: impl FnOnce() -> Vec<Entry>) -> (Vec<Entry>, bool) {
@@ -527,6 +532,12 @@ fn compute(client: &reqwest::blocking::Client, config: &Config) -> Vec<Entry> {
 /// missing security agent, which runs right after [`run`].
 pub fn latest(client: &reqwest::blocking::Client, config: &Config) -> Vec<Entry> {
     CACHE.get_or_compute(CACHE_TTL, || compute(client, config)).0
+}
+
+/// The last check's entries without running one, `None` when none has run since the service started. For
+/// `feature_repair`, which must not take the hour's check (and so its report) from [`run`].
+pub fn cached() -> Option<Vec<Entry>> {
+    CACHE.peek()
 }
 
 /// Drops the hour cache and runs [`run`] again at once: after an install, so the server sees the new state now.

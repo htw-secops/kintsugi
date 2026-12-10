@@ -454,6 +454,105 @@ fn ensure_mentions_linux(pretty_name: &str) -> String {
     }
 }
 
+/// When the host last booted, RFC 3339 UTC, for `RegisterHostRequest.lastBootUtc` (IP-1131): `btime` in `/proc/stat`,
+/// the kernel's own boot time in epoch seconds. `None` when it cannot be read, so the field is omitted.
+pub fn last_boot_utc() -> Option<String> {
+    crate::server_patch::rfc3339(last_boot_epoch()?)
+}
+
+/// [`last_boot_utc`] in epoch seconds, which the server run's restart guard compares with the restart it ordered.
+pub fn last_boot_epoch() -> Option<i64> {
+    boot_epoch_from_proc_stat(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+
+/// The `btime` line of `/proc/stat`. A missing, non-numeric or zero value is `None`.
+fn boot_epoch_from_proc_stat(text: &str) -> Option<i64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("btime "))
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|epoch| *epoch > 0)
+}
+
+/// Whether this host is a server (IP-1128): it is a desktop only when the default systemd target is `graphical.target`
+/// **and** a display manager is installed and enabled (`display-manager.service` exists). Anything else is a server.
+///
+/// The target alone is not enough. `graphical.target` is systemd's own default and Ubuntu Server's too, so a headless
+/// Ubuntu 24.04 VM reports it with no desktop at all: no display manager, no X or Wayland sessions. The first rule
+/// (target only) called that VM a PC, which would have run the unattended `apt` cycle on it at any hour (found while
+/// enrolling the real servers, IP-1132). `display-manager.service` is the alias every display manager (gdm, sddm,
+/// lightdm, ...) installs when it is enabled, and a desktop somebody signs in to has one; it is also what
+/// `graphical.target` itself pulls in to put a login screen up. So "graphical and a display manager" is a machine that
+/// boots to a login screen, and that is a desktop. Both are the machine's own answers, so an SSH login does not change
+/// them.
+///
+/// On a server this agent patches nothing by itself: `patch_unattended_if_nobody_is_logged_in` still collects an
+/// administrator's forced runs but skips `run_unattended` and the retries, and the silent pass does nothing. Mirrored by
+/// the Windows agent's `system_info::is_server`, which asks `ProductType`; sent (through `server_answer`) as `RegisterHostRequest.isServer`.
+///
+/// Asked on every check-in rather than cached: the root service is a fresh process each hour, and an administrator may
+/// `systemctl set-default` in between. When `systemctl` cannot answer (not booted with systemd, a container) this is
+/// **not** a server, so a desktop is never stood down by a failed read — the behaviour every Linux host had before
+/// this existed. That costs a server the same failure in the other direction, and is logged; the check-in then sends no
+/// `isServer` at all (see [`server_answer`]), so the server keeps the role it has.
+pub fn is_server() -> bool {
+    server_answer().unwrap_or(false)
+}
+
+/// What [`is_server`] decides from: `Some` when `systemctl` answered both questions it needed, `None` when it could not
+/// (logged).
+/// This is what the check-in sends as `RegisterHostRequest.isServer`, so a failed read is *omitted* there rather than
+/// sent as `false`: the server keeps a stored role through a missing field, and a `false` would overwrite a known server
+/// with an end-user device because one `systemctl` call failed (Roman's review of #290). Locally a failed read still
+/// counts as a desktop, through `is_server`.
+pub fn server_answer() -> Option<bool> {
+    let default_target = systemctl_stdout(&["get-default"]);
+    // Asked only when the target is graphical: a multi-user host is a server whatever else is installed.
+    let answer = default_target.as_deref().and_then(|target| {
+        server_from(target, || systemctl_stdout(&["show", "-p", "LoadState", "display-manager.service"]))
+    });
+    if answer.is_none() {
+        crate::logging::warn(
+            "could not read the default systemd target or whether a display manager is enabled; treating this host as a desktop, as before IP-1128, and not reporting a role",
+        );
+    }
+    answer
+}
+
+/// `systemctl <args>`'s standard output, or `None` when it could not be run or exited non-zero.
+fn systemctl_stdout(args: &[&str]) -> Option<String> {
+    Command::new("systemctl")
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The rule, pure so it is pinned by tests. `default_target` is `systemctl get-default`'s output; `display_manager`
+/// reads `systemctl show -p LoadState display-manager.service` and is called only for a graphical target.
+///
+/// - any target but `graphical.target` is a server;
+/// - `graphical.target` with `LoadState=loaded` (a display manager is enabled) is a desktop;
+/// - `graphical.target` with `LoadState=not-found` (none is) is a server: the headless Ubuntu Server case;
+/// - an empty target, a failed `show`, or any other load state (`masked`, `error`, `bad-setting`) is `None`: unknown,
+///   which the check-in leaves off the wire and the agent treats as a desktop, so a strange read never stands a desktop
+///   down.
+fn server_from(default_target: &str, display_manager: impl FnOnce() -> Option<String>) -> Option<bool> {
+    let target = default_target.trim();
+    if target.is_empty() {
+        return None;
+    }
+    if target != "graphical.target" {
+        return Some(true);
+    }
+    let shown = display_manager()?;
+    match shown.lines().find_map(|line| line.trim().strip_prefix("LoadState="))?.trim() {
+        "loaded" => Some(false),
+        "not-found" => Some(true),
+        _ => None,
+    }
+}
+
 /// Returns the local IP address this machine would use to route outbound
 /// traffic. Uses a UDP "connect" (no packets are actually sent — it only
 /// resolves the local route) so it works the same whether the target is
@@ -745,6 +844,29 @@ fn run_capturing(program: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IP-1128: a desktop is `graphical.target` with a display manager enabled; anything else is a server, and anything
+    /// unread is no answer.
+    #[test]
+    fn the_default_target_and_a_display_manager_say_whether_this_is_a_server() {
+        let loaded = || Some("LoadState=loaded\n".to_string());
+        let not_found = || Some("LoadState=not-found\n".to_string());
+
+        // Graphical with an enabled display manager: a desktop.
+        assert_eq!(server_from("graphical.target\n", loaded), Some(false));
+        assert_eq!(server_from("  graphical.target  ", loaded), Some(false));
+        // Graphical with none: a server. Ubuntu 24.04 Server reports exactly this (IP-1132).
+        assert_eq!(server_from("graphical.target\n", not_found), Some(true));
+        // Not graphical: a server, and the display manager is not even asked.
+        assert_eq!(server_from("multi-user.target\n", || panic!("asked about a display manager on a multi-user host")), Some(true));
+        assert_eq!(server_from("rescue.target", || panic!("asked")), Some(true));
+        // Anything unread is unknown: omitted on the wire, a desktop locally.
+        assert_eq!(server_from("", loaded), None);
+        assert_eq!(server_from(" \n", loaded), None);
+        assert_eq!(server_from("graphical.target\n", || None), None);
+        assert_eq!(server_from("graphical.target\n", || Some("LoadState=masked\n".to_string())), None);
+        assert_eq!(server_from("graphical.target\n", || Some(String::new())), None);
+    }
 
     #[test]
     fn usable_serial_accepts_a_real_serial() {
@@ -1082,5 +1204,14 @@ mod tests {
     #[test]
     fn parse_snap_table_returns_nothing_when_everything_is_up_to_date() {
         assert!(parse_snap_table("All snaps up to date.\n").is_empty());
+    }
+
+    #[test]
+    fn the_boot_time_is_read_from_btime_in_proc_stat() {
+        let stat = "cpu  10 0 5 100 0 0 0 0 0 0\nintr 1 2 3\nctxt 42\nbtime 1796882400\nprocesses 7\n";
+        assert_eq!(boot_epoch_from_proc_stat(stat), Some(1_796_882_400));
+        assert_eq!(boot_epoch_from_proc_stat("cpu 1 2 3\n"), None);
+        assert_eq!(boot_epoch_from_proc_stat("btime soon\n"), None);
+        assert_eq!(boot_epoch_from_proc_stat("btime 0\n"), None);
     }
 }

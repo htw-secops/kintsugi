@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/buttons.dart';
 import '../../core/widgets/text_bits.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
 import 'hosts_format.dart';
 
@@ -231,9 +232,12 @@ class HostHoverCard extends StatelessWidget {
               // The address is here because the table has no column for it. Left out when the host has not
               // reported one, rather than saying "Not set yet" about something nobody sets.
               if (host.ipAddress != null) row('IP address', host.ipAddress),
-              row('Assigned to', host.assignedShortName),
-              row('Department', host.department),
-              row('Location', host.location),
+              // A server is nobody's desk: it has no assigned person, department or location (IP-1129).
+              if (host.role == HostRole.endUserDevice) ...[
+                row('Assigned to', host.assignedShortName),
+                row('Department', host.department),
+                row('Location', host.location),
+              ],
               const SizedBox(height: 8),
               const HintText('Copy icons paste into Snipe-IT and elsewhere. Click the hostname for more details (admins only).'),
             ],

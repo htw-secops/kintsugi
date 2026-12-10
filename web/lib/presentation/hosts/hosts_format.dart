@@ -27,6 +27,22 @@ String? hostRelativeAgo(DateTime? when, {DateTime? now}) {
   return years <= 1 ? 'a year ago' : '$years years ago';
 }
 
+/// The Servers view's uptime line (IP-1131): "Up 3 days", "Up 5 hours", "Up 12 minutes", from the boot time the host's
+/// agent reports, or "Uptime unknown" before one has. Not "Last uptime", which is the last check-in. After a server run,
+/// this is how an administrator sees whether its only-if-needed restart happened.
+///
+/// [now] is a parameter only so a test can pin the clock.
+String serverUptimeText(DateTime? lastBootUtc, {DateTime? now}) {
+  if (lastBootUtc == null) return 'Uptime unknown';
+  final minutes = (now ?? DateTime.now()).toUtc().difference(lastBootUtc.toUtc()).inMinutes;
+  if (minutes < 1) return 'Up less than a minute';
+  if (minutes < 60) return minutes == 1 ? 'Up 1 minute' : 'Up $minutes minutes';
+  final hours = minutes ~/ 60;
+  if (hours < 24) return hours == 1 ? 'Up 1 hour' : 'Up $hours hours';
+  final days = hours ~/ 24;
+  return days == 1 ? 'Up 1 day' : 'Up $days days';
+}
+
 /// The details panel's Warranty line: "Ends 2027-03-15 (HP)", "Ended 2025-01-02 (Microsoft)", or
 /// "No warranty found (checked 2026-12-01)" when a lookup ran and no source had a date for the serial.
 /// Null when no lookup has run, so the row is left out, as a blank Model is.

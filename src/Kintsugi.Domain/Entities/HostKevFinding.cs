@@ -43,6 +43,9 @@ public class HostKevFinding : BaseEntity
     /// <summary>When the source says it first found this on the device. Unlike <see cref="FirstSeenUtc"/>, which is only when
     /// this server's sync first saw it, this is the age a "open more than 14 days" rule needs. Null for rows synced before it was kept.</summary>
     public DateTimeOffset? FoundUtc { get; private set; }
+    /// <summary>The source's own risk rating for the CVE (Falcon's ExPRT), upper-cased as it came; null when it sent none.
+    /// Kept raw so the report decides what each word means.</summary>
+    public string? ExprtRating { get; private set; }
     public DateTimeOffset FirstSeenUtc { get; private set; }
     public DateTimeOffset LastSeenUtc { get; private set; }
     public DateTimeOffset? CompliantSinceUtc { get; private set; }
@@ -61,9 +64,10 @@ public class HostKevFinding : BaseEntity
         Guid? hostId, KevFindingState state, string cve, string? kb, string? remediation,
         string? deviceId, string? sourceHostname, DateTimeOffset now,
         string? product = null, string? installedVersion = null, string? fixedVersion = null, string? appKey = null,
-        DateTimeOffset? foundUtc = null)
+        DateTimeOffset? foundUtc = null, string? exprtRating = null)
     {
         FoundUtc = foundUtc ?? FoundUtc;
+        ExprtRating = string.IsNullOrWhiteSpace(exprtRating) ? null : Cut(exprtRating.Trim().ToUpperInvariant(), 16);
         HostId = hostId;
         State = state;
         Cve = Cut(cve, MaxFieldLength)!;

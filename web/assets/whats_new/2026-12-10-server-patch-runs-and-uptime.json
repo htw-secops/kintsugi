@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The Servers view on Hosts shows each server's uptime under its OS update, so after a patch run you can see whether the server restarted. It appears once the server has the next Windows or Linux agent."
+    },
+    {
+      "kind": "new",
+      "text": "With the next Windows and Linux agents, a server patches when its mode or Do now says so: it installs operating system updates, then every pending application, and restarts only if an update needs it. Last patched and a waiting Do now update at its next check-in."
+    }
+  ]
+}

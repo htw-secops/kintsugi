@@ -16,11 +16,13 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     private readonly ICheckInLoadBalancer _loadBalancer;
     private readonly IPatchFailureRepository _failures;
     private readonly IRestartPolicyRepository _restartPolicy;
+    private readonly IWindowsPatchBaselineRepository _baselines;
 
     public CreateHostCommandHandler(
         IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer, IPatchFailureRepository failures,
-        IRestartPolicyRepository restartPolicy)
+        IRestartPolicyRepository restartPolicy, IWindowsPatchBaselineRepository baselines)
     {
+        _baselines = baselines;
         _restartPolicy = restartPolicy;
         _hostRepository = hostRepository;
         _unitOfWork = unitOfWork;
@@ -55,6 +57,10 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
             existing.RecordDiskEncryption(request.DiskEncryption);
+            existing.RecordRole(request.IsServer);
+            // Before the answer is decided below, so a run that finished after a Do now clears it on this same check-in.
+            existing.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
+            existing.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
             existing.RecordPublicIpAddress(request.PublicIpAddress);
             if (request.OperatingSystemUpdateAvailable == false)
@@ -63,7 +69,10 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             }
 
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-            return new CreateHostResult(ForAgent(HostDto.FromEntity(existing)), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken));
+            return new CreateHostResult(await ForAgentAsync(existing, cancellationToken), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken))
+            {
+                ServerPatching = ServerPatchingDto.For(existing, DateTimeOffset.UtcNow),
+            };
         }
 
         await ReclaimHostnameAsync(request.Hostname, selfId: null, cancellationToken);
@@ -83,6 +92,9 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
         host.RecordTrayRunning(request.TrayRunning);
         host.RecordDiskEncryption(request.DiskEncryption);
+        host.RecordRole(request.IsServer);
+        host.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
+        host.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
         host.RecordWindowsUpdate(request.WindowsUpdate);
         host.RecordPublicIpAddress(request.PublicIpAddress);
         host.RecordHeartbeat(HostStatus.Online);
@@ -90,7 +102,11 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         await _hostRepository.AddAsync(host, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return new CreateHostResult(ForAgent(HostDto.FromEntity(host)), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken));
+        // A new server is in Manual, so this says "not now" until an administrator sets a mode or presses Do now.
+        return new CreateHostResult(await ForAgentAsync(host, cancellationToken), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken))
+        {
+            ServerPatching = ServerPatchingDto.For(host, DateTimeOffset.UtcNow),
+        };
     }
 
     /// <summary>The restart policy this host's agent is to follow, resolved here from its department, which never leaves the
@@ -123,15 +139,38 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     {
         foreach (var failure in await _failures.GetOutstandingForHostAsync(hostId, cancellationToken))
         {
-            if (OperatingSystemUpdateFailure.IsOperatingSystem(failure.ApplicationName))
+            // Not the agent's feature-upgrade repair: no ordinary update waiting says nothing about an upgrade Windows Update
+            // will not offer. Those close when the agent next installs a Windows update (ReportOperatingSystemPatched).
+            if (OperatingSystemUpdateFailure.IsOperatingSystem(failure.ApplicationName)
+                && !OperatingSystemUpdateFailure.IsFeatureUpgradeRepair(failure.ApplicationName, failure.Details))
             {
                 failure.Resolve(PatchFailureResolution.FalsePositiveAutoResolved);
             }
         }
     }
 
+    /// <summary>
+    /// The check-in answer for this host's agent. A Windows host also hears whether its build is no longer serviced
+    /// (<see cref="WindowsPatchCompliance.UnsupportedOs"/>), which is what lets the Windows agent upgrade it from Kintsugi's
+    /// ISO when Windows Update will not (<c>feature_repair.rs</c>, IP-1125): the rule stays here, in one place. Judged as of
+    /// now, since the host is checking in: the stale rule does not apply.
+    /// </summary>
+    private async Task<HostDto> ForAgentAsync(Host host, CancellationToken cancellationToken)
+    {
+        var dto = ForAgent(HostDto.FromEntity(host));
+        if (PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows)
+        {
+            return dto;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var verdict = WindowsPatchCompliance.Of(host.OperatingSystem, host.OperatingSystemVersionId, now, await _baselines.GetAllAsync(cancellationToken), now);
+        return dto with { WindowsNoLongerServiced = verdict?.State == WindowsPatchCompliance.UnsupportedOs };
+    }
+
     /// <summary>The check-in answer without the inventory details: they are set by administrators for the Hosts page,
-    /// the agent has no use for them, and the short name is a person's name that need not leave the server.</summary>
+    /// the agent has no use for them, and the short name is a person's name that need not leave the server. Without the
+    /// patch-mode fields too (IP-1130), which the agent reads from <see cref="CreateHostResult.ServerPatching"/>.</summary>
     private static HostDto ForAgent(HostDto dto) => dto with
     {
         Organization = null,
@@ -141,7 +180,17 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         AssignedShortName = null,
         HasAssignedPerson = false,
         WindowsUpdateState = null,
+        WindowsUpgrade = null,
         Asset = null,
+        // IP-1130: the agent hears about patching from the top-level ServerPatching alone. Null leaves these out of the JSON
+        // (HostDto's JsonIgnore), so an end-user device's answer carries nothing it did not before.
+        PatchMode = null,
+        PatchWindow = null,
+        PatchRunRequestedUtc = null,
+        PatchRunPending = null,
+        LastServerRunFinishedUtc = null,
+        // IP-1131: the agent sent it; it has no use for it back.
+        LastBootUtc = null,
     };
 
     /// <summary>

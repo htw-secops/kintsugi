@@ -3,7 +3,8 @@ using MediatR;
 
 namespace Kintsugi.Application.Horizon.Queries.GetHorizonCompliance;
 
-/// <summary>Compliance per device for the Horizon board report: one row per host, keyed by serial number.</summary>
+/// <summary>Compliance per device for the Horizon board report: one row per end-user device, keyed by serial number.
+/// Servers are left out (IP-1129, <c>Hosts.FleetFigures</c>): the report's figure is the fleet's.</summary>
 public record GetHorizonComplianceQuery : IRequest<IReadOnlyList<HorizonComplianceRow>>;
 
 /// <summary>

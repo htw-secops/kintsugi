@@ -12,6 +12,7 @@ public record ComplianceCountsDto(int Compliant, int Drifted, int NotApplicable,
 /// <param name="SettingCount">The signed version's judged items: settings and per-person items.</param>
 /// <param name="Totals">Summed over the signed version's judged items and the hosts it applies to.</param>
 /// <param name="AssignedApplicationName">The "Windows hosts with application X installed" target, or null.</param>
+/// <param name="Role">The kind of host the baseline acts on (IP-1141); the counts are of hosts of this role only.</param>
 public record BaselineSummaryDto(
     Guid Id,
     string Name,
@@ -21,7 +22,8 @@ public record BaselineSummaryDto(
     int ApplicableHostCount,
     int SettingCount,
     ComplianceCountsDto Totals,
-    string? AssignedApplicationName = null);
+    string? AssignedApplicationName = null,
+    HostRole Role = HostRole.EndUserDevice);
 
 public record BaselineVersionDto(
     Guid Id,
@@ -54,7 +56,8 @@ public record BaselineDetailDto(
     IReadOnlyList<BaselineItemComplianceDto> Items,
     IReadOnlyList<BaselineHostComplianceDto> Hosts,
     string? AssignedApplicationName = null,
-    int AssignedApplicationHostCount = 0);
+    int AssignedApplicationHostCount = 0,
+    HostRole Role = HostRole.EndUserDevice);
 
 public record HostItemStateDto(
     BaselineItem Item,

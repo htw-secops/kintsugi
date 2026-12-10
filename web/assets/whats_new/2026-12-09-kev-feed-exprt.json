@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "The known-exploited findings list that Settings > Asset Register shares with the reporting platform now also carries CrowdStrike's ExPRT rating and CISA's due date for each finding. The rating fills in at the next sync."
+    }
+  ]
+}

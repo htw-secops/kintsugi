@@ -39,7 +39,7 @@ public class InstallSoftwareTitleOnHostCommandHandler : IRequestHandler<InstallS
 
         // The same rule the work list serves a push by, so a push accepted here is one the host is then given.
         var inventory = await _installedApplications.GetByHostIdAsync(host.Id, cancellationToken);
-        var refusal = title.WhyNotInstallableOn(PlatformBucket.From(host.OperatingSystem), inventory);
+        var refusal = title.WhyNotInstallableOn(PlatformBucket.From(host.OperatingSystem), host.Role, inventory);
         if (refusal is not null)
         {
             throw new DomainException(refusal);

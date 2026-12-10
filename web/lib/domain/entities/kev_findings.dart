@@ -73,3 +73,53 @@ class HostKevFindings {
   final String? falconError;
   final DateTime? falconLastSyncUtc;
 }
+
+/// How the last Falcon sync went and what the held known-exploited findings add up to, for the Falcon summary screen.
+class FalconSummary {
+  const FalconSummary({
+    this.connected = false,
+    this.lastSyncUtc,
+    this.lastSyncStatus,
+    this.lastError,
+    this.graceHours = 48,
+    this.openFindings = 0,
+    this.hostsOpen = 0,
+    this.overdueFindings = 0,
+    this.hostsOverdue = 0,
+    this.mismatches = 0,
+    this.withFix = 0,
+    this.unmatched = 0,
+    this.staleDuplicates = 0,
+    this.topCves = const [],
+  });
+
+  /// Falcon is enabled, has credentials and its last sync worked. Without it the counts are not known to be true.
+  final bool connected;
+  final DateTime? lastSyncUtc;
+
+  /// `ok`, `error`, or null when no sync has run.
+  final String? lastSyncStatus;
+  final String? lastError;
+  final int graceHours;
+  final int openFindings;
+  final int hostsOpen;
+
+  /// Open findings Falcon first found more than 14 days ago, and the devices they sit on.
+  final int overdueFindings;
+  final int hostsOverdue;
+  final int mismatches;
+  final int withFix;
+
+  /// Falcon devices with no Kintsugi device.
+  final int unmatched;
+  final int staleDuplicates;
+  final List<FalconCveCount> topCves;
+}
+
+class FalconCveCount {
+  const FalconCveCount({required this.cve, required this.hosts, this.oldestFoundUtc});
+
+  final String cve;
+  final int hosts;
+  final DateTime? oldestFoundUtc;
+}

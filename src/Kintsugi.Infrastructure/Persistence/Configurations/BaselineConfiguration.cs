@@ -18,5 +18,8 @@ public class BaselineConfiguration : IEntityTypeConfiguration<Baseline>
         // because nothing queries from the host side yet; a removed host's id simply stops matching.
         builder.Property(b => b.AssignedHostIds);
         builder.Property(b => b.AssignedApplicationName).HasMaxLength(Baseline.MaxApplicationNameLength);
+        // By name, like Host.Role. The AddSoftwareTitleAndBaselineRole migration fills every existing row with EndUserDevice
+        // (IP-1141). Names stay unique across both roles: a baseline is found by name, and its versions are named after it.
+        builder.Property(b => b.Role).HasConversion<string>().HasMaxLength(32).IsRequired();
     }
 }

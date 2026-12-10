@@ -161,9 +161,12 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
             .ToHashSet();
         bool Pushed(SoftwareTitle t) => pushes.Contains((t.Platform, t.Name.ToLowerInvariant()));
 
+        // Only titles of the host's own role (IP-1141): an end-user title never reaches a server, assigned or pushed, and a
+        // servers' title never reaches a laptop. Read from Host.Role as stored now, so a host whose role changes is given
+        // the other set on this very work list.
         var applicable = titles
-            .Where(t => t.AppliesTo(host.Id, osBucket, inventory)
-                || (Pushed(t) && t.WhyNotInstallableOn(osBucket, inventory) is null))
+            .Where(t => t.AppliesTo(host.Id, osBucket, host.Role, inventory)
+                || (Pushed(t) && t.WhyNotInstallableOn(osBucket, host.Role, inventory) is null))
             // Prohibited first, so if two titles of one name both apply, the removal is the row served; then a
             // pushed title, so a push beats an assigned title of the same name from another source.
             .OrderBy(t => t.Mode == SoftwareMode.Prohibited ? 0 : 1)

@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings has a new CrowdStrike page. Enter the Falcon API client ID, secret and address, set the grace period for mismatches, choose which browsers Kintsugi may update, and see how the last sync went."
+    }
+  ]
+}

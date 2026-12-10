@@ -281,6 +281,39 @@ class UpdateWarrantySettings {
   Future<WarrantySettings> call(WarrantySettingsUpdate update) => _repository.update(update);
 }
 
+class GetFalconSettings {
+  const GetFalconSettings(this._repository);
+
+  final FalconSettingsRepository _repository;
+
+  Future<FalconSettings> call() => _repository.read();
+}
+
+class UpdateFalconSettings {
+  const UpdateFalconSettings(this._repository);
+
+  final FalconSettingsRepository _repository;
+
+  Future<FalconSettings> call({
+    required bool enabled,
+    required String? clientId,
+    required String? clientSecret,
+    required bool clearClientSecret,
+    required String? apiBaseUrl,
+    required int? graceHours,
+    required List<String>? browserUpdateApps,
+  }) =>
+      _repository.update(
+        enabled: enabled,
+        clientId: clientId,
+        clientSecret: clientSecret,
+        clearClientSecret: clearClientSecret,
+        apiBaseUrl: apiBaseUrl,
+        graceHours: graceHours,
+        browserUpdateApps: browserUpdateApps,
+      );
+}
+
 class GetVantaSettings {
   const GetVantaSettings(this._repository);
 
