@@ -37,7 +37,15 @@ void main() {
         'updated': 1,
         'unchanged': 1,
         'failed': 0,
-        'breaker': {'changed': 1, 'matched': 2, 'limitPercent': 10, 'tripped': true, 'overridden': false},
+        'breaker': {
+          'changed': 1,
+          'matched': 2,
+          'limitPercent': 10,
+          'tripped': true,
+          'overridden': false,
+          'creating': 1,
+          'hosts': 3,
+        },
         'skipped': [
           {'hostname': 'PC-0003', 'serial': 'SERIAL0003', 'reason': 'Ambiguous: 2 Snipe-IT assets hold this serial.'},
         ],
@@ -74,6 +82,7 @@ void main() {
     final run = settings.lastRun!;
     expect(run.dryRun, isTrue);
     expect(run.breaker!.tripped, isTrue);
+    expect((run.breaker!.creating, run.breaker!.hosts), (1, 3));
     expect(run.skipped.single.reason, contains('Ambiguous'));
     expect(run.plan.first.changes.single, const SnipeItFieldChange('RAM', '8 GB', '16 GB'));
     expect(run.plan.last.assetId, isNull);

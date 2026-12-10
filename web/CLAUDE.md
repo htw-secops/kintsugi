@@ -382,7 +382,7 @@ middleware used to be. The OIDC provider is still configured at runtime from the
 
 **Settings > Snipe-IT (`snipe_it_screen.dart`, `/api/admin/snipe-it-settings`, IP-1136) is Vanta's shape with a report
 under it.** The server's half is "Snipe-IT: the asset sync" in `src/CLAUDE.md`; the shapes are in `snipe_it_mapper.dart`,
-pinned by `test/data/snipe_it_mapper_test.dart`. The token is write-only, as on Vanta, and blank keeps it. Its pickers (status,
+pinned by `test/data/snipe_it_mapper_test.dart`. The token is write-only, as on Vanta, and blank keeps it, unless the address now names another server: then the server drops it and the hint beside the box says so. Its pickers (status,
 categories, fieldset and each fact's custom field) are filled by "Load from Snipe-IT", which spends the token through the server,
 so it is pressed, never run on load; before that each picker offers only the stored id, so saving without loading loses nothing.
 The fact list is the server's (`facts` on the DTO), not a copy here. The field map stores Snipe's `db_column_name`. Sync Now polls

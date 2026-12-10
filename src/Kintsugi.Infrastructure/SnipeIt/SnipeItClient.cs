@@ -68,6 +68,26 @@ public sealed class SnipeItPacer
     }
 
     public Task SleepAsync(TimeSpan wait, CancellationToken cancellationToken) => _delay(wait, cancellationToken);
+
+    /// <summary>Holds every caller's next request back by <paramref name="wait"/> from now: a 429 is Snipe saying this
+    /// address is over its limit, so the warranty lookup must back off with the sync rather than keep sending into the
+    /// ban. Never brings the next slot forward.</summary>
+    public async Task DeferAsync(TimeSpan wait, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var until = _time.GetUtcNow() + wait;
+            if (until > _next)
+            {
+                _next = until;
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 }
 
 /// <summary>
@@ -81,7 +101,8 @@ public sealed class SnipeItPacer
 /// <para><b>Every string is html-unescaped</b> (<see cref="WebUtility.HtmlDecode"/>, Python's <c>html.unescape</c>): Snipe's
 /// API returns <c>&amp;#039;</c> for an apostrophe, which would otherwise read as a change on every run.</para>
 /// <para><b>Retries:</b> a 429 is waited out (its <c>Retry-After</c>, capped at <see cref="SnipeItPacer.MaxRetryAfter"/>)
-/// for reads and writes; a transport failure is retried for reads only, since a write may have landed.</para>
+/// for reads and writes, through <see cref="SnipeItPacer.DeferAsync"/> so every caller in the process waits with it; a
+/// transport failure is retried for reads only, since a write may have landed.</para>
 /// <para><b>The token goes on each request</b>, never on <c>DefaultRequestHeaders</c>: a typed client outlives one call
 /// (the rule the GitHub and Vanta clients follow). No error message carries it.</para>
 /// </remarks>
@@ -220,7 +241,8 @@ public class SnipeItClient : ISnipeItClient
                 {
                     if (attempt < MaxAttempts)
                     {
-                        await _pacer.SleepAsync(RetryAfter(response), cancellationToken);
+                        // Moves the shared pacer's next slot, so the retry below and every other caller wait it out.
+                        await _pacer.DeferAsync(RetryAfter(response), cancellationToken);
                         continue;
                     }
 

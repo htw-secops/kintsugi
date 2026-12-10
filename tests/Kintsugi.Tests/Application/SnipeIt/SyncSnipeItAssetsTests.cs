@@ -89,6 +89,14 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
         await _context.SaveChangesAsync();
     }
 
+    /// <summary>"Allow this run once": a run that only creates trips the breaker, so a test of what a create writes
+    /// arms it first.</summary>
+    private async Task AllowOnce()
+    {
+        (await _settings.GetAsync(CancellationToken.None))!.AllowNextRunOnce();
+        await _context.SaveChangesAsync();
+    }
+
     private Task<SnipeItRunReport> Run() =>
         new SyncSnipeItAssetsCommandHandler(_settings, new HostRepository(_context), _snipe, _context)
             .Handle(new SyncSnipeItAssetsCommand(), CancellationToken.None);
@@ -183,7 +191,7 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
         Assert.True(report.Breaker!.Tripped);
         Assert.False(report.Breaker.Overridden);
         Assert.False(report.Succeeded);
-        Assert.Contains("more than 10%", report.Error);
+        Assert.Contains("change 1 of 5 matched assets", report.Error);
         Assert.Empty(_snipe.Updates);
         Assert.Single(report.Plan);
 
@@ -260,6 +268,7 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
     public async Task AnUnmatchedHost_IsCreated_WithTheNewAssetStatus_AndTheHostnameAsTag_OrNoTagWhenSnipeNumbersThem()
     {
         await AddHost("PC-NEW", "SERIAL0099");
+        await AllowOnce();
 
         var report = await Run();
 
@@ -275,6 +284,7 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
         _snipe.Created.Clear();
         _snipe.Assets.Clear();
         await SetDryRun(false, autoTags: true);
+        await AllowOnce();
         await Run();
         Assert.DoesNotContain("asset_tag", Assert.Single(_snipe.Created).Keys);
     }
@@ -286,6 +296,7 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
         _snipe.Manufacturers.Clear();
         await AddHost("PC-A", "SERIAL0098");
         await AddHost("PC-B", "SERIAL0099");
+        await AllowOnce();
 
         await Run();
 
@@ -293,6 +304,67 @@ public class SyncSnipeItAssetsTests : IAsyncLifetime
         Assert.Equal((ModelName, 12, 3), (model.Name, model.CategoryId, model.FieldsetId));
         Assert.Equal(["HP"], _snipe.CreatedManufacturers);
         Assert.Equal(2, _snipe.Created.Count);
+    }
+
+    [Fact]
+    public async Task TheBreaker_CountsCreates_SoARunThatMatchesNothingCreatesNothing_UntilAllowedOnce()
+    {
+        // A wrong address or a token that cannot see the assets looks like this: every PC unmatched. Without the breaker
+        // counting creates, the first real run would create an asset for every PC, and the next hour do it again.
+        for (var i = 1; i <= 3; i++)
+        {
+            await AddHost($"PC-{i:0000}", $"SERIAL{i:0000}");
+        }
+
+        var report = await Run();
+
+        Assert.True(report.Breaker!.Tripped);
+        Assert.Equal((0, 3, 3), (report.Breaker.Matched, report.Breaker.Creating, report.Breaker.Hosts));
+        Assert.False(report.Succeeded);
+        Assert.Contains("create 3 of 3", report.Error);
+        Assert.Empty(_snipe.Created);
+        Assert.Equal(3, report.Plan.Count);
+
+        await AllowOnce();
+        report = await Run();
+        Assert.True(report.Breaker!.Overridden);
+        Assert.Equal(3, _snipe.Created.Count);
+    }
+
+    [Fact]
+    public async Task TheBreaker_TripsWhenCreatesPassATenthOfTheHosts_EvenWithMatches()
+    {
+        for (var i = 1; i <= 9; i++)
+        {
+            await AddHost($"PC-{i:0000}", $"SERIAL{i:0000}");
+            UpToDate(100 + i, $"PC-{i:0000}", $"SERIAL{i:0000}");
+        }
+
+        // One new PC in ten is exactly a tenth: allowed.
+        await AddHost("PC-NEW1", "SERIAL0091");
+        var report = await Run();
+        Assert.False(report.Breaker!.Tripped);
+        Assert.Single(_snipe.Created);
+
+        // Two more in twelve is past it.
+        _snipe.Created.Clear();
+        await AddHost("PC-NEW2", "SERIAL0092");
+        await AddHost("PC-NEW3", "SERIAL0093");
+        report = await Run();
+        Assert.True(report.Breaker!.Tripped);
+        Assert.Empty(_snipe.Created);
+    }
+
+    [Fact]
+    public async Task AFailedRead_DoesNotSpendAllowThisRunOnce()
+    {
+        await AddHost("PC-NEW", "SERIAL0099");
+        await AllowOnce();
+        _snipe.ListFailure = new ExternalServiceException("Snipe-IT refused GET hardware (401).");
+
+        await Run();
+
+        Assert.True((await _settings.GetAsync(CancellationToken.None))!.AllowNextRun);
     }
 
     [Fact]

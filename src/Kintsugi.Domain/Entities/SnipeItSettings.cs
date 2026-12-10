@@ -25,8 +25,8 @@ namespace Kintsugi.Domain.Entities;
 /// </para>
 /// <para>
 /// Secrets are never returned to the settings page (<c>SnipeItSettingsDto</c> says only whether a token is stored), and a
-/// blank token on save keeps the stored one: the contract <see cref="VantaSettings"/> and <see cref="WarrantySettings"/>
-/// have.
+/// blank token on save keeps the stored one, the contract <see cref="VantaSettings"/> and <see cref="WarrantySettings"/>
+/// have, but only while the address still names the same server: a new host drops the stored token.
 /// </para>
 /// </remarks>
 public class SnipeItSettings : BaseEntity
@@ -225,8 +225,12 @@ public class SnipeItSettings : BaseEntity
                 $"Keep the tablet patterns to {MaxTabletPatterns}, each up to {MaxTabletPatternLength} characters.");
         }
 
+        // A blank token keeps the stored one only for the same Snipe. The stored token was given for the old address, and
+        // keeping it would send it to whatever address was typed next (AuditSettings drops its secret when the provider
+        // changes for the same reason); the page says so beside the token box.
+        var sameSnipe = Url is null || SameAuthority(Url, url);
         Url = url;
-        Token = token ?? Token;
+        Token = token ?? (sameSnipe ? Token : null);
         DryRun = v.DryRun;
         AutoIncrementTags = v.AutoIncrementTags;
         NewAssetStatusId = v.NewAssetStatusId;
@@ -247,6 +251,15 @@ public class SnipeItSettings : BaseEntity
     }
 
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>Whether two addresses reach the same server: scheme, host and port, ignoring case and the path.</summary>
+    private static bool SameAuthority(string stored, string? next) =>
+        next is not null
+        && Uri.TryCreate(stored, UriKind.Absolute, out var a)
+        && Uri.TryCreate(next, UriKind.Absolute, out var b)
+        && string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase)
+        && a.Port == b.Port;
 }
 
 /// <summary>What an administrator saves on Settings > Snipe-IT. A null or blank <see cref="Token"/> keeps the stored one;

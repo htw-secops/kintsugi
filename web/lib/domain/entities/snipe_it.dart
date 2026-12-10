@@ -141,6 +141,8 @@ class SnipeItRunReport extends Equatable {
       ];
 }
 
+/// The change breaker's verdict: it trips past [limitPercent] of the [matched] assets changing, or of the [hosts]
+/// having an asset created, or on any create when nothing matched.
 class SnipeItBreaker extends Equatable {
   const SnipeItBreaker({
     required this.changed,
@@ -148,6 +150,8 @@ class SnipeItBreaker extends Equatable {
     required this.limitPercent,
     required this.tripped,
     required this.overridden,
+    this.creating = 0,
+    this.hosts = 0,
   });
 
   final int changed;
@@ -155,9 +159,11 @@ class SnipeItBreaker extends Equatable {
   final int limitPercent;
   final bool tripped;
   final bool overridden;
+  final int creating;
+  final int hosts;
 
   @override
-  List<Object?> get props => [changed, matched, limitPercent, tripped, overridden];
+  List<Object?> get props => [changed, matched, limitPercent, tripped, overridden, creating, hosts];
 }
 
 class SnipeItSkip extends Equatable {

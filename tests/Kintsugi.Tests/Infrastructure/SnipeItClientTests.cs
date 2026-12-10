@@ -139,6 +139,40 @@ public class SnipeItClientTests
     }
 
     [Fact]
+    public async Task A429_HoldsBackEveryCaller_NotOnlyTheOneThatGotIt()
+    {
+        // The warranty lookup and the sync share one pacer; after a 429 the other must not keep sending into the ban.
+        var time = new FakeTimeProvider();
+        var waits = new List<TimeSpan>();
+        var pacer = new SnipeItPacer(time, (wait, _) =>
+        {
+            waits.Add(wait);
+            time.Advance(wait);
+            return Task.CompletedTask;
+        });
+        var script = new Script((_, n) =>
+        {
+            if (n == 1)
+            {
+                var limited = Json("{}", HttpStatusCode.TooManyRequests);
+                limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(40));
+                return limited;
+            }
+
+            return Json("""{"id":4,"serial":"A","name":"PC"}""");
+        });
+
+        await new SnipeItClient(new HttpClient(script), pacer).GetAssetAsync(Connection, 4, CancellationToken.None);
+        Assert.Contains(TimeSpan.FromSeconds(40), waits);
+
+        // Another caller arriving during a fresh back-off waits for it too.
+        waits.Clear();
+        await pacer.DeferAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        await pacer.WaitTurnAsync(CancellationToken.None);
+        Assert.Equal([TimeSpan.FromSeconds(30)], waits);
+    }
+
+    [Fact]
     public async Task ThePacer_SpacesRequestsAbout85AMinute()
     {
         var time = new FakeTimeProvider();

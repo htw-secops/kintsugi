@@ -2187,6 +2187,9 @@ run until an administrator switches dry run off**.
   written**: they belong to people, gwtools and snipe-automations. The field map enforces it too: `SnipeItSettings`
   refuses any column that is not `_snipeit_[a-z0-9_]+` (Snipe's `db_column_name`; `db_column` is a different field and
   not what a write takes), so the map cannot name `asset_tag` or `status_id`.
+- **A blank token keeps the stored one only for the same server.** `SnipeItSettings` drops the stored token when the
+  address's scheme, host or port changes (as `AuditSettings` drops its secret on a new provider), so a token given for one
+  Snipe is never sent to an address typed later; the page says so beside the token box.
 - **Unknown never clears anything.** `SnipeItFacts.ValueOf` returns null for a fact the inventory lacks (the agent
   replaces the inventory whole, so a flaky WMI read arrives blank), for `unknown` disk encryption, and for an empty
   disk-serial list; null is not written. The model name likewise needs the model, CPU, RAM and disk all known
@@ -2205,16 +2208,21 @@ run until an administrator switches dry run off**.
 - **An unmatched host is created** with the new-asset status, and the hostname as its tag unless the instance numbers
   tags itself (`AutoIncrementTags`, a setting because the API user cannot read Snipe's own settings). A hostname already
   used as a tag is skipped rather than refused by Snipe mid-run.
-- **The change breaker.** A run that would change more than `SnipeItSync.BreakerPercent` (10%) of the matched assets,
-  counting anything but last synced, stops before writing and says so. Last synced moves on every report, so it never
-  trips it. "Allow this run once" (`AllowNextRun`) is spent by the next real run whatever it needs; dry runs leave it
-  armed. Creates are not counted: a new PC is not a change to an existing asset.
+- **The change breaker** (`SnipeItSync.Trips`). A run stops before writing when it would change more than
+  `SnipeItSync.BreakerPercent` (10%) of the matched assets (anything but last synced counts), **or create assets for more
+  than 10% of the hosts in scope, or create any while matching none**. Creates count because the worst failure looks
+  like nothing matching: a wrong address, a token that cannot see the assets or a serial format change would otherwise
+  create an asset for every PC, and do it again the next hour. Last synced moves on every report, so it never trips it.
+  "Allow this run once" (`AllowNextRun`) is spent by the next real run that reads Snipe whole and makes a plan, whatever
+  that plan needs; a failed read and a dry run leave it armed.
 - **Every write is read back.** After each PATCH or POST the asset is read and every written field compared; a field
   Snipe did not keep is a failure naming it (some Snipe versions drop an unknown custom field with a success answer).
   Ten failed writes in a row stop the run.
 - **Paced at about 85 requests a minute** (`SnipeItPacer`, a singleton shared with the warranty lookup): there is
-  a 200-a-minute-per-address ban in front of the Snipe it was built for, and the egress address may be shared. A 429 waits its `Retry-After`, capped at
-  75 s; writes are retried on a 429 only, reads also on a transport failure. The token goes on each request, never on
+  a 200-a-minute-per-address ban in front of the Snipe it was built for, and the egress address may be shared. A 429 waits
+  its `Retry-After`, capped at 75 s, through `SnipeItPacer.DeferAsync`, which moves the shared next slot so every caller
+  in the process backs off, not only the one refused; writes are retried on a 429 only, reads also on a transport
+  failure. The token goes on each request, never on
   `DefaultRequestHeaders`, and no error message carries it (`SnipeItConnection.ToString` and the update command's leave it
   out too).
 - **Every Snipe string is html-unescaped** in `SnipeItClient` (`&#039;` and friends), or an apostrophe would read as a

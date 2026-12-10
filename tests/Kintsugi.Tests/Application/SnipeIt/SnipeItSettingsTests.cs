@@ -49,6 +49,29 @@ public class SnipeItSettingsTests
     }
 
     [Fact]
+    public void ANewSnipeAddress_DropsTheStoredToken_SoItIsNeverSentToTheNewHost()
+    {
+        var settings = SnipeItSettings.Create(Values(), SnipeItFacts.Keys);
+
+        // The same server, another path or case: still the same Snipe, the token stays.
+        settings.Update(Values(token: null, url: "https://SNIPE.example.com/api/v1"), SnipeItFacts.Keys);
+        Assert.Equal(Token, settings.Token);
+
+        // Another host: the token was given for the old one.
+        settings.Update(Values(token: null, url: "https://assets.example.net"), SnipeItFacts.Keys);
+        Assert.Null(settings.Token);
+        Assert.False(settings.IsConnected);
+
+        // And the sync cannot be left on with no token.
+        Assert.Throws<DomainException>(() =>
+            settings.Update(Values(token: null, enabled: true, url: "https://other.example.org"), SnipeItFacts.Keys));
+
+        // A new host with a new token keeps the new one.
+        settings.Update(Values(token: "made-up-new-token", url: "https://assets.example.net"), SnipeItFacts.Keys);
+        Assert.Equal("made-up-new-token", settings.Token);
+    }
+
+    [Fact]
     public void Unsaved_IsOffAndInDryRun_WithTheScriptsTabletPatterns()
     {
         var dto = GetSnipeItSettingsQueryHandler.ToDto(null);

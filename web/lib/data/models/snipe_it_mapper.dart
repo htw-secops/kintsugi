@@ -115,6 +115,8 @@ SnipeItBreaker _breaker(Map<String, dynamic> json) => SnipeItBreaker(
       limitPercent: _int(json['limitPercent']) ?? 10,
       tripped: json['tripped'] as bool? ?? false,
       overridden: json['overridden'] as bool? ?? false,
+      creating: _int(json['creating']) ?? 0,
+      hosts: _int(json['hosts']) ?? 0,
     );
 
 List<SnipeItChoice> _choices(Object? json) => [

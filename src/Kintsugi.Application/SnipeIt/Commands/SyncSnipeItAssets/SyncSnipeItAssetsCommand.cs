@@ -29,6 +29,17 @@ public static class SnipeItSync
     /// placeholder serial would match, or create, the wrong asset.</summary>
     public static readonly IReadOnlyList<string> InvalidSerials = ["To Be Filled By O.E.M.", "Default_String", "INVALID", "None", "0123456789"];
 
+    /// <summary>
+    /// Whether a run must stop before writing: it would change more than <see cref="BreakerPercent"/> of the matched
+    /// assets, or create assets for more than that share of the hosts in scope, or create any at all while matching none.
+    /// </summary>
+    /// <remarks>Creates count because the worst failure looks like nothing matching: a wrong address, a token that cannot
+    /// see the assets, or a serial format change would otherwise create a Snipe asset for every PC, and then do it again
+    /// the next hour. A real bulk create still goes through with "Allow this run once".</remarks>
+    public static bool Trips(int changed, int matched, int creating, int hosts) =>
+        (matched > 0 && changed * 100 > matched * BreakerPercent)
+        || (creating > 0 && (matched == 0 || creating * 100 > hosts * BreakerPercent));
+
     public static string Key(string? serial) => (serial ?? string.Empty).Trim().ToUpperInvariant();
 
     public static bool IsUsableSerial(string serial) =>
@@ -78,11 +89,6 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
 
         var dryRun = settings.DryRun;
         var allowOnce = settings.AllowNextRun;
-        if (!dryRun)
-        {
-            // "Allow this run once" is spent by the next real run, whatever that run turns out to need.
-            settings.SpendAllowNextRun();
-        }
 
         var hosts = (await _hosts.GetAllAsync(cancellationToken))
             .Where(h => !h.RemovalRequested && h.DeletedAtUtc is null && BaselineCompliance.IsWindows(h))
@@ -108,9 +114,18 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         }
 
         var plan = Planner.Build(settings, hosts, assets, models, manufacturers);
+        if (!dryRun)
+        {
+            // "Allow this run once" is spent by the next real run that gets as far as a plan, whatever that run turns out
+            // to need. A run that could not read Snipe has not used it.
+            settings.SpendAllowNextRun();
+        }
+
         var changed = plan.Writes.Count(w => w.Asset is not null && w.CountsForBreaker);
-        var tripped = plan.Matched > 0 && changed * 100 > plan.Matched * SnipeItSync.BreakerPercent;
-        var breaker = new SnipeItBreakerVerdict(changed, plan.Matched, SnipeItSync.BreakerPercent, tripped, tripped && allowOnce && !dryRun);
+        var creating = plan.Writes.Count(w => w.Asset is null);
+        var tripped = SnipeItSync.Trips(changed, plan.Matched, creating, hosts.Count);
+        var breaker = new SnipeItBreakerVerdict(changed, plan.Matched, SnipeItSync.BreakerPercent, tripped, tripped && allowOnce && !dryRun,
+            creating, hosts.Count);
 
         var planned = plan.Writes.Take(SnipeItSync.MaxPlanEntries)
             .Select(w => new SnipeItPlannedAsset(w.Host.Hostname, w.Host.SerialNumber, w.Asset?.Id, w.Asset is null ? "create" : "update", w.Changes))
@@ -126,8 +141,9 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         {
             var error = dryRun
                 ? null
-                : $"Nothing was written: this run would change {changed} of {plan.Matched} matched assets, more than {SnipeItSync.BreakerPercent}%. "
-                  + "Check the plan, then use \"Allow this run once\" if the change is meant.";
+                : $"Nothing was written: this run would change {changed} of {plan.Matched} matched assets and create {creating} of "
+                  + $"{hosts.Count} PCs' assets, past the change breaker ({SnipeItSync.BreakerPercent}% of either, or any create when "
+                  + "nothing matched). Check the plan, then use \"Allow this run once\" if the change is meant.";
             return await RecordAsync(settings,
                 new SnipeItRunReport(now, dryRun, !tripped || dryRun, error, hosts.Count, plan.Matched, creates, updates, unchanged, 0,
                     breaker, skipped, [], warnings, planned, truncated),

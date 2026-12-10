@@ -210,7 +210,8 @@ class _SnipeItFormState extends State<SnipeItForm> {
                     ),
                     const HintText(
                       'Use a token from a Snipe-IT user that can view, create and edit assets and create models and '
-                      'manufacturers, and nothing else.',
+                      'manufacturers, and nothing else. Changing the address to another server drops the stored token, '
+                      'so enter the token for the new one too.',
                     ),
                     const SizedBox(height: 8),
                     _check('Sync Windows PCs to Snipe-IT every hour', _enabled, (v) => _enabled = v),
@@ -327,8 +328,9 @@ class SnipeItRunPanel extends StatelessWidget {
           if (report.breaker != null) ...[
             const SizedBox(height: 4),
             HintText(
-              'Change breaker: ${report.breaker!.changed} of ${report.breaker!.matched} matched assets change '
-              '(limit ${report.breaker!.limitPercent}%)'
+              'Change breaker: ${report.breaker!.changed} of ${report.breaker!.matched} matched assets change and '
+              '${report.breaker!.creating} of ${report.breaker!.hosts} PCs get a new asset '
+              '(limit ${report.breaker!.limitPercent}% of each, and no new assets when nothing matched)'
               '${report.breaker!.tripped ? (report.breaker!.overridden ? ', allowed once' : ', tripped') : ''}.',
             ),
           ],
@@ -342,7 +344,7 @@ class SnipeItRunPanel extends StatelessWidget {
             onPressed: settings == null ? null : () => bloc.add(const SnipeItAllowNextRunRequested()),
           ),
         const HintText('For the first real run, or a bulk change you mean: lets the next run change more than '
-            'a tenth of the matched assets.'),
+            'a tenth of the matched assets, or create assets for more than a tenth of the PCs.'),
         const SizedBox(height: 12),
         SecondaryButton(
           label: 'Refresh Status',

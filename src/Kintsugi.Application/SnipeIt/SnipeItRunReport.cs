@@ -64,9 +64,12 @@ public sealed record SnipeItRunReport(
 /// <summary>A host the run left alone, and why.</summary>
 public sealed record SnipeItSkip(string Hostname, string Serial, string Reason);
 
-/// <summary>The change breaker's verdict. <see cref="Changed"/> counts matched assets with a change to anything but
-/// last synced; it trips past <see cref="LimitPercent"/> of <see cref="Matched"/>.</summary>
-public sealed record SnipeItBreakerVerdict(int Changed, int Matched, int LimitPercent, bool Tripped, bool Overridden);
+/// <summary>The change breaker's verdict (<c>SnipeItSync.Trips</c>). <see cref="Changed"/> counts matched assets with a
+/// change to anything but last synced, <see cref="Creating"/> the assets the run would create; it trips past
+/// <see cref="LimitPercent"/> of <see cref="Matched"/> or of <see cref="Hosts"/> respectively, or on any create when
+/// nothing matched.</summary>
+public sealed record SnipeItBreakerVerdict(
+    int Changed, int Matched, int LimitPercent, bool Tripped, bool Overridden, int Creating = 0, int Hosts = 0);
 
 /// <summary>One asset in the plan: an <c>update</c> of asset <see cref="AssetId"/>, or a <c>create</c>.</summary>
 public sealed record SnipeItPlannedAsset(string Hostname, string Serial, int? AssetId, string Action, IReadOnlyList<SnipeItFieldChange> Changes);
