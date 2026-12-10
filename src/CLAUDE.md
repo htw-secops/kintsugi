@@ -313,6 +313,11 @@ messages, and are not in the agent. They are also the start of a generic shape â
 a friendly name, a unit and an allowed range â€” that a settings catalogue another organisation could
 pick from would grow out of.
 
+**A baseline is for end-user devices or for servers, never both** (`Baseline.Role`, IP-1141). Its three targets (every
+Windows host, named hosts, hosts with an application) each mean hosts of that role, the Baselines screen shows one
+role at a time, and every baseline made before IP-1141 is an end-user one. See "Servers have their own rules" under
+Software titles.
+
 ### The idle screen lock (IP-926)
 
 What locks a Windows laptop that is signed in through GCPW and has no domain or Entra join:
@@ -1946,6 +1951,8 @@ column is a record of the agent's decision, and nothing on the server changes wh
   `host_mapper.dart`, where anything unrecognised is an end-user device.
 - **No override**, deliberately (IP-1127): one waits until a real server is detected wrong. How each server is patched
   (anytime, a weekly window, or only on request) is decided here and sent in the check-in answer: see the next section.
+- **The role also picks the host's rule set** (IP-1141): software titles and baselines are each for one role, and act
+  only on hosts of it. See "Servers have their own rules" under Software titles.
 
 ## A server's patch mode, its window and Do now (IP-1130)
 
@@ -2516,6 +2523,38 @@ script; Homebrew `pkg` casks need `sudo` and fail. A classic-confinement snap is
 that kind of snap needs by definition. Approved scripts are published to the approval
 repository, so confirm it is private before signing a custom script that carries a tenant id; secret
 values never go there.
+
+### Servers have their own rules (IP-1141)
+
+**Every `SoftwareTitle` and `Baseline` carries a `Role` (`HostRole`), and acts only on hosts of that role.** Shane's
+decision (10 Dec 2026), after a Windows server enrolled and was given every fleet rule aimed at "all Windows hosts".
+Rules written for laptops must not act on servers, and a Prohibited rule is exactly what removes the remote-access
+tool a server is run through.
+
+- **In `Domain`, not the handlers.** `SoftwareTitle.IsAssignedTo`/`AppliesTo`, `WhyNotInstallableOn` and
+  `Baseline.AppliesTo` take the host's role and return false (or a refusal) on a mismatch, so "all hosts" / "all
+  Windows hosts" means all hosts *of that role*, and a host named in `AssignedHostIds` drops out the moment its agent
+  reports the other role. Every reader goes through them: the work list (`GetUpgradeStatusesQueryHandler`, assigned
+  rows and pushes alike), `SoftwareCompliance` (the Software screen's counts and Run now), `BaselineCompliance`
+  (`AssignedTo` for `/api/baseline`, results and people; `ApplicableHosts` for every count) and the host page's
+  Install software (`GetHostSoftwareQueryHandler`, `InstallSoftwareTitleOnHostCommand`).
+- **The assignment validators refuse a host of the other role**, all or nothing like the OS check, naming the hosts.
+- **Fixed at creation**, like a title's name and platform. Changing a live rule's role would start or stop it on every
+  host of both sets at once; make a new one instead. `POST /api/admin/software` and `/api/admin/baselines` take an
+  optional `role` (by name), and omitted is `EndUserDevice`, so `baselines/master-daily.json` still pastes as it is.
+- **A title's unique key is (name, platform, role)**, so a servers' title may share a name with an end-user one. The two
+  then share the one script under (name, platform), which is why `ISoftwareTitleRepository.FindAsync` without a role
+  (script lookups, failure reports) takes either. Baseline names stay unique across both roles.
+- **The `AddSoftwareTitleAndBaselineRole` migration makes every existing row `EndUserDevice`**, by name (the `""` EF
+  generates is no `HostRole`), so the servers' set starts empty and no server is touched until someone writes a rule for
+  servers.
+- **No agent release.** Titles reach an agent only as work-list rows and baselines only as the `/api/baseline` answer,
+  both built here on every check-in. Every agent's `act_on_assigned` acts on nothing when the work-list fetch fails and
+  rewrites the Self-service menu from each fetch; the Windows agent's baseline cache is replayed only when its fetch
+  fails, and an empty 200 overwrites it. So a host is given the other set on its first check-in after its role changes.
+- **Nothing is reverted.** What a rule did before it stopped applying (an installed driver, a registry value) stays. A
+  removal failure the work list no longer serves stays outstanding until someone resolves it: `PatchFailureReconciler`
+  reads detection, not assignment.
 
 ## Printers: office printers on Windows PCs (IP-1089)
 

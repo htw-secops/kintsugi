@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../entities/enums.dart';
 import '../entities/baseline.dart';
 import '../repositories/repositories.dart';
 
@@ -64,13 +65,17 @@ class ImportBaseline {
 
   final BaselineRepository _repository;
 
-  /// Throws [FormatException] for text that is not a JSON object, before anything is sent.
-  Future<void> call(String json, {String? baselineId}) async {
+  /// Throws [FormatException] for text that is not a JSON object, before anything is sent. A new baseline is for
+  /// [role], the side of the Baselines screen's switch it was imported on (IP-1141), whatever the pasted text says: the
+  /// switch is what the administrator was looking at. A new version keeps its baseline's role.
+  Future<void> call(String json, {String? baselineId, HostRole role = HostRole.endUserDevice}) async {
     final decoded = jsonDecode(json);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('A baseline is a JSON object with "name" and "items".');
     }
-    await (baselineId == null ? _repository.create(decoded) : _repository.addVersion(baselineId, decoded));
+    await (baselineId == null
+        ? _repository.create({...decoded, 'role': role.wireName})
+        : _repository.addVersion(baselineId, decoded));
   }
 }
 

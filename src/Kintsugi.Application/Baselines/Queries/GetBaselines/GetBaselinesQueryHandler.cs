@@ -51,7 +51,8 @@ public class GetBaselinesQueryHandler : IRequestHandler<GetBaselinesQuery, IRead
                 applicable.Count,
                 items.Count(i => i.IsJudged),
                 BaselineCompliance.Sum(perItem.Where(i => i.Item.IsJudged).Select(i => i.Counts)),
-                s.Baseline.AssignedApplicationName));
+                s.Baseline.AssignedApplicationName,
+                s.Baseline.Role));
         }
 
         return summaries.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToList();

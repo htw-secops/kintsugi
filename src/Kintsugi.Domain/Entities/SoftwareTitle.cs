@@ -30,6 +30,13 @@ namespace Kintsugi.Domain.Entities;
 /// <strong>Assignment is "every host of this OS" or a list of hosts</strong>, the same shape as
 /// <see cref="Baseline"/>: host ids rather than names, so a rename does not drop a host.
 /// </para>
+/// <para>
+/// <strong>Every title is for one <see cref="HostRole"/>, and acts only on hosts of that role</strong> (IP-1141,
+/// "servers should have their own rules"). A Required driver or a Prohibited remote-access tool written for laptops
+/// must not reach a server, so "every host" means every host <em>of this title's role</em>, and a host of the other role
+/// is never assigned, counted or pushed to. The role is fixed at creation, like the name and platform: moving a live
+/// rule between the two sets at once would start or stop it acting on every host of both.
+/// </para>
 /// </remarks>
 public class SoftwareTitle : BaseEntity
 {
@@ -66,6 +73,10 @@ public class SoftwareTitle : BaseEntity
     public string? DetectAs { get; private set; }
 
     public SoftwareMode Mode { get; private set; }
+
+    /// <summary>The kind of host this title acts on: end-user devices, or servers. Never changes after creation; see the
+    /// remarks. Every title made before IP-1141 is an end-user one (the AddSoftwareTitleAndBaselineRole migration).</summary>
+    public HostRole Role { get; private set; } = HostRole.EndUserDevice;
 
     /// <summary>
     /// "Wait until the PC's printers are in place": the uninstall row is served to a host only once every printer
@@ -110,7 +121,8 @@ public class SoftwareTitle : BaseEntity
         SoftwareMode mode,
         IEnumerable<string> secretNames,
         string? createdBy,
-        bool waitForPrinters = false)
+        bool waitForPrinters = false,
+        HostRole role = HostRole.EndUserDevice)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -120,6 +132,11 @@ public class SoftwareTitle : BaseEntity
         if (string.IsNullOrWhiteSpace(platform) || string.IsNullOrWhiteSpace(operatingSystem))
         {
             throw new DomainException("A software title needs a platform.");
+        }
+
+        if (!Enum.IsDefined(role))
+        {
+            throw new DomainException($"'{role}' is not a kind of host a software title can be for.");
         }
 
         packageManager = Blank(packageManager);
@@ -144,6 +161,7 @@ public class SoftwareTitle : BaseEntity
             PackageManager = packageManager,
             OperatingSystem = operatingSystem,
             PackageId = packageId,
+            Role = role,
             CreatedBy = createdBy
         };
         title.Apply(mode, detectAs, secretNames, waitForPrinters);
@@ -195,10 +213,23 @@ public class SoftwareTitle : BaseEntity
         "kintsugi-action-v1\n" + action + "\n" + (packageManager ?? "") + "\n" + applicationName + "\n" + applicationIdentifier + "\n"
         + string.Join(",", secretNames.OrderBy(n => n, StringComparer.Ordinal));
 
-    /// <summary>Whether the assignment names this host and the host runs this title's OS.</summary>
-    public bool IsAssignedTo(Guid hostId, string hostOsBucket) =>
-        string.Equals(hostOsBucket, OperatingSystem, StringComparison.OrdinalIgnoreCase)
+    /// <summary>Whether the assignment names this host, the host runs this title's OS, and the host is of this title's
+    /// <see cref="Role"/>. A host of the other role is never assigned, even when its id is in <see cref="AssignedHostIds"/>:
+    /// a host named while it was an end-user device and later detected as a server leaves this title's set at once.</summary>
+    public bool IsAssignedTo(Guid hostId, string hostOsBucket, HostRole hostRole) =>
+        hostRole == Role
+        && string.Equals(hostOsBucket, OperatingSystem, StringComparison.OrdinalIgnoreCase)
         && (AssignedToAllHosts || AssignedHostIds.Contains(hostId));
+
+    /// <summary>Why a host of <paramref name="hostRole"/> cannot be one of this title's, or null when it can. What the
+    /// assignment validator and <see cref="WhyNotInstallableOn"/> both say, so the two read the same.</summary>
+    public string? WhyNotForRole(HostRole hostRole) =>
+        hostRole == Role ? null : $"'{Name}' is a rule for {RoleName(Role)}, and this host is {RoleNoun(hostRole)}.";
+
+    /// <summary>"end-user devices" / "servers": how a message names the hosts of a role.</summary>
+    public static string RoleName(HostRole role) => role == HostRole.Server ? "servers" : "end-user devices";
+
+    private static string RoleNoun(HostRole role) => role == HostRole.Server ? "a server" : "an end-user device";
 
     /// <summary>Whether the host has this title's package manager — its own inventory row, which every
     /// agent reports under the catalog's name. Always true for a custom title.</summary>
@@ -209,20 +240,26 @@ public class SoftwareTitle : BaseEntity
     /// Whether this title should act on the host at all. A package-manager title on a host without that
     /// manager does not apply — it is not applicable, which is never a failure.
     /// </summary>
-    public bool AppliesTo(Guid hostId, string hostOsBucket, IEnumerable<InstalledApplication> inventory) =>
-        IsAssignedTo(hostId, hostOsBucket) && HasPackageManager(inventory);
+    public bool AppliesTo(Guid hostId, string hostOsBucket, HostRole hostRole, IEnumerable<InstalledApplication> inventory) =>
+        IsAssignedTo(hostId, hostOsBucket, hostRole) && HasPackageManager(inventory);
 
     /// <summary>
     /// Why an administrator cannot push this title to a host from its page, or null when they can. Assignment
     /// is not asked: a push installs on that one host whether or not the title is assigned to it. The work
     /// list (<c>GetUpgradeStatusesQueryHandler</c>) and the push itself (<c>InstallSoftwareTitleOnHostCommand</c>)
-    /// both ask this, so a push the server accepts is always one it then serves.
+    /// both ask this, so a push the server accepts is always one it then serves. The host's role <em>is</em> asked: a
+    /// push is still one of this title's rules acting, and a server takes only servers' titles (IP-1141).
     /// </summary>
-    public string? WhyNotInstallableOn(string hostOsBucket, IEnumerable<InstalledApplication> inventory)
+    public string? WhyNotInstallableOn(string hostOsBucket, HostRole hostRole, IEnumerable<InstalledApplication> inventory)
     {
         if (Mode == SoftwareMode.Prohibited)
         {
             return $"'{Name}' is Prohibited: Kintsugi removes it, so there is nothing to install.";
+        }
+
+        if (WhyNotForRole(hostRole) is { } wrongRole)
+        {
+            return wrongRole;
         }
 
         if (!string.Equals(hostOsBucket, OperatingSystem, StringComparison.OrdinalIgnoreCase))

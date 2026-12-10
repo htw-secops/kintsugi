@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Servers have their own rules. Software titles (Required, Self-service and Prohibited) and baselines now act on end-user devices only, so a server is no longer given software, removals or settings written for laptops, and it is no longer counted in those rules' numbers. Every existing title and baseline stays as it is for end-user devices. Anything a rule already did on a server stays in place until you change it there."
+    },
+    {
+      "kind": "new",
+      "text": "Software and Baselines have the same End-user devices | Servers switch as Hosts. The Servers side lists the rules for servers, starts empty, and anything you add there acts on servers only. A host of the other kind cannot be named in a rule's hosts. A baseline's name is used on one side only, and Import Baseline says which side already has it."
+    }
+  ]
+}

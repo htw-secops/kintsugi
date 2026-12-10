@@ -57,7 +57,7 @@ public class AdminSoftwareController : ControllerBase
             new CreateSoftwareTitleCommand(
                 request.Name ?? string.Empty, request.PackageManager, request.Platform, request.PackageId, request.DetectAs,
                 request.Mode, request.SecretNames ?? Array.Empty<string>(), AdminIdentity.SignerOf(User),
-                request.WaitForPrinters ?? false),
+                request.WaitForPrinters ?? false, request.Role ?? HostRole.EndUserDevice),
             cancellationToken));
 
     [HttpPut("{id:guid}")]
@@ -128,7 +128,8 @@ public class AdminSoftwareController : ControllerBase
 }
 
 /// <summary>The body of <c>POST /api/admin/software</c>. <see cref="PackageManager"/> null makes a custom
-/// title, for which <see cref="Platform"/> is "Windows", "macOS" or "Linux".</summary>
+/// title, for which <see cref="Platform"/> is "Windows", "macOS" or "Linux". <see cref="Role"/> is the side of the
+/// screen's switch it is made on, "EndUserDevice" or "Server"; omitted, an end-user title (IP-1141).</summary>
 public record CreateSoftwareTitleRequest(
     string? Name,
     string? PackageManager,
@@ -137,7 +138,8 @@ public record CreateSoftwareTitleRequest(
     string? DetectAs,
     SoftwareMode Mode,
     IReadOnlyList<string>? SecretNames,
-    bool? WaitForPrinters = null);
+    bool? WaitForPrinters = null,
+    HostRole? Role = null);
 
 /// <summary>The body of <c>PUT /api/admin/software/{id}</c>. Name, package id and source cannot change.</summary>
 public record UpdateSoftwareTitleRequest(SoftwareMode Mode, string? DetectAs, IReadOnlyList<string>? SecretNames, bool? WaitForPrinters = null);

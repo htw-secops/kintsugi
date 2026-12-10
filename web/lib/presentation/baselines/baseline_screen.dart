@@ -15,6 +15,7 @@ import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/panel.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/baseline.dart';
 import '../../domain/usecases/baseline_usecases.dart';
 import 'baselines_bloc.dart';
@@ -292,14 +293,20 @@ class _AssignmentFormState extends State<_AssignmentForm> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             KintsugiCheckbox(
-              label: 'Every Windows host',
+              // "Every Windows server" on a servers' baseline (IP-1141): every target means hosts of the baseline's role.
+              label: 'Every ${widget.detail.windowsHostNoun}',
               value: _allWindowsHosts,
               onChanged: (value) => setState(() => _allWindowsHosts = value),
             ),
             const SizedBox(height: 12),
             LabelledField(
               label: 'And these hosts',
-              hints: const [HintText('One host name per line. Use test devices only while this is a pilot.')],
+              hints: [
+                const HintText('One host name per line. Use test devices only while this is a pilot.'),
+                HintText(widget.detail.role == HostRole.server
+                    ? 'This is a server baseline: a host that is not a server is refused, and nothing is saved.'
+                    : 'A server is refused, and nothing is saved: servers have their own baselines.'),
+              ],
               child: KintsugiTextField(controller: _hostNames, minLines: 3, maxLines: 8),
             ),
             const SizedBox(height: 12),

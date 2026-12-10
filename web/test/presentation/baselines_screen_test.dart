@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/data/models/baseline_mapper.dart';
+import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/usecases/baseline_usecases.dart';
 import 'package:kintsugi_web/presentation/baselines/baselines_screen.dart';
 
@@ -74,5 +75,64 @@ void main() {
 
     await ImportBaseline(repository).call('{"items": [$item]}', baselineId: 'b1');
     expect(((repository.created!['items'] as List).single as Map)['signatureName'], 'Example Signature');
+  });
+
+  // ---- End-user devices | Servers (IP-1141) ----
+
+  Future<void> pumpList(WidgetTester tester, {HostRole role = HostRole.endUserDevice}) async {
+    tester.view.physicalSize = const Size(1600, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: Scaffold(body: BaselinesScreen(role: role))));
+    await tester.pump();
+  }
+
+  testWidgets('the switch shows one role\'s baselines at a time, and the Servers side starts empty', (tester) async {
+    await pumpList(tester);
+    expect(find.text('End-user devices (1)'), findsOneWidget);
+    expect(find.text('Servers (0)'), findsOneWidget);
+    expect(find.text('Windows workstation (Master Daily)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('role-server')));
+    await tester.pump();
+
+    expect(find.text('Windows workstation (Master Daily)'), findsNothing);
+    expect(find.byKey(const Key('baselines-empty')), findsOneWidget);
+    expect(find.textContaining('act on servers only'), findsWidgets);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a servers\' baseline is listed on the Servers side only', (tester) async {
+    repository.baselines = [
+      ...repository.baselines,
+      baselineSummaryFromJson({
+        'id': 'b2',
+        'name': 'Example server hardening',
+        'latestVersion': 1,
+        'signedVersion': 1,
+        'assignedToAllWindowsHosts': true,
+        'applicableHostCount': 1,
+        'settingCount': 2,
+        'totals': {'compliant': 2, 'drifted': 0, 'notApplicable': 0, 'error': 0, 'notReported': 0},
+        'role': 'Server',
+      }),
+    ];
+    await pumpList(tester, role: HostRole.server);
+
+    expect(find.text('Servers (1)'), findsOneWidget);
+    expect(find.text('Example server hardening'), findsOneWidget);
+    expect(find.text('Every Windows server · 1 host(s)'), findsOneWidget);
+    expect(find.text('Windows workstation (Master Daily)'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('importing on a side makes a baseline of that role, whatever the pasted text says', () async {
+    await ImportBaseline(repository).call('{"name": "b", "items": [], "role": "EndUserDevice"}', role: HostRole.server);
+    expect(repository.created?['role'], 'Server');
+
+    await ImportBaseline(repository).call('{"name": "c", "items": []}');
+    expect(repository.created?['role'], 'EndUserDevice');
   });
 }

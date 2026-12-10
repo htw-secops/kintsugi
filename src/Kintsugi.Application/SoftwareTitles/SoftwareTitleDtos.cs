@@ -39,6 +39,8 @@ public record SoftwareScreenDto(IReadOnlyList<SoftwareTitleDto> Titles, IReadOnl
 /// <param name="FailedCount">Hosts with an outstanding Failed Updates row for the title's name.</param>
 /// <param name="NotApplicableCount">Assigned hosts without the title's package manager.</param>
 /// <param name="WaitForPrinters">The uninstall waits until each PC's printers are in place (IP-1092).</param>
+/// <param name="Role">The kind of host the title acts on (IP-1141). The counts are of hosts of this role only; the
+/// Software screen's switch shows one role's titles at a time.</param>
 public record SoftwareTitleDto(
     Guid Id,
     string Name,
@@ -55,7 +57,8 @@ public record SoftwareTitleDto(
     int FailedCount,
     int NotApplicableCount,
     SoftwareScriptState ScriptState,
-    bool WaitForPrinters);
+    bool WaitForPrinters,
+    HostRole Role);
 
 /// <summary>A secret as the admin UI sees it: its name, and who set it when. Never its value — the
 /// value is write-only, and only an agent's work list carries it.</summary>

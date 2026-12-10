@@ -78,12 +78,7 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       warrantyCheckedUtc: dateTimeFromJson(json['warrantyCheckedUtc']),
       windowsUpgrade: _text(json['windowsUpgrade']),
       // By name. A server older than IP-1128 sends nothing, which is an end-user device, as every host was then.
-      role: enumFromJson(
-        json['role'],
-        HostRole.values,
-        [for (final role in HostRole.values) role.wireName],
-        HostRole.endUserDevice,
-      ),
+      role: hostRoleFromJson(json['role']),
       // IP-1130. By name, and a name this build does not know (a mode a later server adds, or none from an older server)
       // reads as Manual: the mode that does nothing by itself is the one to show when unsure.
       patchMode: enumFromJson(
@@ -173,4 +168,14 @@ HostProfileImportResult importResultFromJson(Map<String, dynamic> json) => HostP
       matched: (json['matched'] as num?)?.toInt() ?? 0,
       notFound: (json['notFound'] as num?)?.toInt() ?? 0,
       updated: (json['updated'] as num?)?.toInt() ?? 0,
+    );
+
+/// A `HostRole` by its name (IP-1128), as a host, a software title and a baseline all send it (IP-1141). Anything this
+/// build does not know, or nothing from a server that predates the field, is an end-user device: what every host and
+/// every rule was before servers existed.
+HostRole hostRoleFromJson(Object? raw) => enumFromJson(
+      raw,
+      HostRole.values,
+      [for (final role in HostRole.values) role.wireName],
+      HostRole.endUserDevice,
     );
