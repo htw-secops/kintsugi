@@ -88,7 +88,8 @@ public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
         {
             CallerList.HorizonCompliance => settings?.HorizonCallerList,
             CallerList.KevFindings => settings?.KevCallerList,
-            _ => settings?.HealthCallerList,
+            CallerList.HostHealth => settings?.HealthCallerList,
+            _ => null, // a new CallerList value without its own arm refuses everyone
         };
         if (settings?.HealthAudience is null || callers is null || callers.Count == 0)
         {
@@ -117,7 +118,8 @@ public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
         {
             CallerList.HorizonCompliance => settings.IsHorizonCaller(verified.Email),
             CallerList.KevFindings => settings.IsKevCaller(verified.Email),
-            _ => settings.IsHealthCaller(verified.Email),
+            CallerList.HostHealth => settings.IsHealthCaller(verified.Email),
+            _ => false,
         };
         return allowed
             ? (verified.Email, null)
