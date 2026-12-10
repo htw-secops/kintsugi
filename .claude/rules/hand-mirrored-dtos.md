@@ -60,6 +60,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
   so a fifth word a later agent sends is ignored by an older server's `Host.RecordDiskEncryption`
   rather than failing the parse of the whole check-in.
+- **`FalconSettingsDto` (`GET`/`PUT /api/admin/falcon-settings`)** is read by `falconSettingsFromJson` in `settings_mapper.dart` and written by
+  `FalconSettingsRepositoryImpl.update`. `browserUpdateApps` holds the server's `KevAppCatalog` keys (`chrome`, `edge`), repeated by hand in `falcon_screen.dart`.
 - **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
   `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
