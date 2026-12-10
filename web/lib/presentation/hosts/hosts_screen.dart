@@ -25,6 +25,7 @@ import 'host_hostname_cell.dart';
 import 'host_os_update.dart';
 import 'host_server_patching.dart';
 import 'host_profile_dialogs.dart';
+import 'host_role_switch.dart';
 import 'hosts_bloc.dart';
 import 'hosts_filter_bar.dart';
 import 'hosts_filters.dart';
@@ -660,8 +661,7 @@ class _HostsViewState extends State<_HostsView> {
   }
 }
 
-/// "End-user devices | Servers", with how many hosts each side has. Everything below it works within the side
-/// it chooses; see [HostsRoleChanged] for what a flip keeps and what it clears.
+/// The shared [HostRoleSwitch], counting hosts. See [HostsRoleChanged] for what a flip keeps and what it clears.
 class _RoleSwitch extends StatelessWidget {
   const _RoleSwitch({required this.state, required this.onChanged});
 
@@ -669,25 +669,11 @@ class _RoleSwitch extends StatelessWidget {
   final ValueChanged<HostRole> onChanged;
 
   @override
-  Widget build(BuildContext context) => Align(
-        alignment: Alignment.centerLeft,
-        child: SegmentedButton<HostRole>(
-          key: const Key('role-switch'),
-          showSelectedIcon: false,
-          segments: [
-            ButtonSegment(
-              value: HostRole.endUserDevice,
-              label: Text('End-user devices (${state.countOf(HostRole.endUserDevice)})',
-                  key: const Key('role-endUserDevice')),
-            ),
-            ButtonSegment(
-              value: HostRole.server,
-              label: Text('Servers (${state.countOf(HostRole.server)})', key: const Key('role-server')),
-            ),
-          ],
-          selected: {state.role},
-          onSelectionChanged: (chosen) => onChanged(chosen.single),
-        ),
+  Widget build(BuildContext context) => HostRoleSwitch(
+        role: state.role,
+        endUserDeviceCount: state.countOf(HostRole.endUserDevice),
+        serverCount: state.countOf(HostRole.server),
+        onChanged: onChanged,
       );
 }
 

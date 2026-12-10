@@ -131,6 +131,14 @@ abstract final class Routes {
     return Uri(path: hosts, queryParameters: query.isEmpty ? null : query).toString();
   }
 
+  /// The Software screen on one side of its "End-user devices | Servers" switch (IP-1141): `?role=servers` for the
+  /// servers' titles, as on the Hosts page ([hostsFor]).
+  static String softwareFor(HostRole role) =>
+      role == HostRole.server ? '$applicationsSoftware?role=$hostRoleServersQuery' : applicationsSoftware;
+
+  /// The Baselines screen on one side of its switch, the same way as [softwareFor].
+  static String baselinesFor(HostRole role) => role == HostRole.server ? '$baselines?role=$hostRoleServersQuery' : baselines;
+
   /// How many CVE ids one link may carry: they ride in an API request line, which nginx caps at 8 KB.
   static const maxCveLinkIds = 150;
 
@@ -354,7 +362,11 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           ),
           GoRoute(path: Routes.patchHealth, builder: (_, _) => const PatchHealthScreen()),
           GoRoute(path: Routes.autonomy, builder: (_, _) => const AutonomyScreen()),
-          GoRoute(path: Routes.baselines, builder: (_, _) => const BaselinesScreen()),
+          // Unkeyed, so a change of `role` alone reuses the screen and its bloc; the screen follows the new role itself.
+          GoRoute(
+            path: Routes.baselines,
+            builder: (_, state) => BaselinesScreen(role: hostRoleFromQuery(state.uri.queryParameters)),
+          ),
           GoRoute(path: Routes.printers, builder: (_, _) => const PrintersScreen()),
           GoRoute(
             path: '/baselines/:baselineId',
@@ -418,7 +430,8 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           ),
           GoRoute(
             path: Routes.applicationsSoftware,
-            builder: (_, _) => const SoftwareScreen(),
+            // Unkeyed for the same reason as Baselines: flipping the switch keeps the loaded list.
+            builder: (_, state) => SoftwareScreen(role: hostRoleFromQuery(state.uri.queryParameters)),
           ),
           GoRoute(path: Routes.diagnostics, builder: (_, _) => const DiagnosticsScreen()),
           GoRoute(path: Routes.whatsNew, builder: (_, _) => const WhatsNewScreen()),

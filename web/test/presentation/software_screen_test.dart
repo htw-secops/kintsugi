@@ -27,6 +27,7 @@ class _FakeRepository implements SoftwareRepository {
   ApiException? failNextRead;
   bool unreadableAssign = false;
   bool unreadableRead = false;
+  SoftwareTitleDraft? lastDraft;
 
   @override
   Future<SoftwareOverview> read() async {
@@ -40,6 +41,7 @@ class _FakeRepository implements SoftwareRepository {
 
   @override
   Future<SoftwareOverview> create(SoftwareTitleDraft draft) async {
+    lastDraft = draft;
     calls.add('create ${draft.name} ${draft.packageManager} ${draft.packageId} ${draft.mode.wireName}'
         '${draft.waitForPrinters ? ' waitForPrinters' : ''}');
     state = SoftwareOverview(
@@ -53,6 +55,7 @@ class _FakeRepository implements SoftwareRepository {
           packageId: draft.packageId,
           mode: draft.mode,
           scriptState: SoftwareScriptState.unsigned,
+          role: draft.role,
         ),
       ],
       secrets: state.secrets,
@@ -167,7 +170,11 @@ const _initial = SoftwareOverview(
   secrets: [ScriptSecretSummary(name: 'EXAMPLE_KEY', hasValue: true, updatedBy: 'admin')],
 );
 
-Future<_FakeRepository> _pump(WidgetTester tester, {SoftwareOverview overview = _initial}) async {
+Future<_FakeRepository> _pump(
+  WidgetTester tester, {
+  SoftwareOverview overview = _initial,
+  HostRole role = HostRole.endUserDevice,
+}) async {
   final repository = _FakeRepository(overview);
   locator
     ..registerSingleton(GetSoftware(repository))
@@ -185,7 +192,7 @@ Future<_FakeRepository> _pump(WidgetTester tester, {SoftwareOverview overview = 
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 
-  await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: SoftwareScreen())));
+  await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: Scaffold(body: SoftwareScreen(role: role))));
   await tester.pumpAndSettle();
   return repository;
 }
@@ -695,5 +702,62 @@ void main() {
 
     expect(repository.calls, ['delete t3']);
     expect(find.text('Example Editor'), findsNothing);
+  });
+
+  // ---- End-user devices | Servers (IP-1141) ----
+
+  const serverTitle = SoftwareTitle(
+    id: 's1',
+    name: 'Example Backup Agent',
+    platform: 'Windows',
+    mode: SoftwareMode.required,
+    assignedToAll: true,
+    pendingCount: 1,
+    scriptState: SoftwareScriptState.ready,
+    role: HostRole.server,
+  );
+  final withServerTitle = SoftwareOverview(titles: [..._initial.titles, serverTitle], secrets: _initial.secrets);
+
+  testWidgets('the switch shows one role\'s titles at a time, counting each side', (tester) async {
+    await _pump(tester, overview: withServerTitle);
+
+    expect(find.text('End-user devices (3)'), findsOneWidget);
+    expect(find.text('Servers (1)'), findsOneWidget);
+    expect(find.text('Example Editor'), findsOneWidget);
+    expect(find.text('Example Backup Agent'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('role-server')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Example Backup Agent'), findsOneWidget);
+    expect(find.text('All Windows servers'), findsOneWidget);
+    expect(find.text('Example Editor'), findsNothing);
+    expect(find.text('Server titles'), findsOneWidget);
+  });
+
+  testWidgets('the Servers side starts empty, saying its titles act on servers only', (tester) async {
+    await _pump(tester, role: HostRole.server);
+
+    expect(find.text('Servers (0)'), findsOneWidget);
+    expect(find.byKey(const Key('software-empty')), findsOneWidget);
+    expect(find.textContaining('Titles here act on servers only'), findsOneWidget);
+    expect(find.text('Example Editor'), findsNothing);
+  });
+
+  testWidgets('Add Software on the Servers side makes a server title', (tester) async {
+    final repository = await _pump(tester, role: HostRole.server);
+
+    await tester.tap(find.text('Add Software'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add Server Software'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('add-name')), 'Example Backup Agent');
+    await tester.enterText(find.byKey(const ValueKey('add-package-id')), 'Example.BackupAgent');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+
+    expect(repository.lastDraft?.role, HostRole.server);
+    expect(repository.lastDraft?.toJson()['role'], 'Server');
+    expect(find.text('Example Backup Agent'), findsOneWidget);
   });
 }
