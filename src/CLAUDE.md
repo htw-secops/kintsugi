@@ -1092,8 +1092,8 @@ nothing** — so the script treats empty output as failure, because exit 0 is wh
 be a patch result the next inventory contradicts. A store dialog is still possible (an app owned by
 a different Apple Account); that is the honest outcome, and nothing here can answer it.
 
-**A signed script is never rewritten by a deployment, and editing one of those bodies changes
-nothing until a human says so.** `RegisterApplicationsCommandHandler` used to rewrite `Script` from
+**A signed script is never rewritten by an inventory report, and a person's edit is never replaced
+by a deployment** (the server's own earlier text is, since 10 Dec 2026: see below). `RegisterApplicationsCommandHandler` used to rewrite `Script` from
 the builder on every routine inventory report, under the belief that "the script content for a given
 (manager, isSelfUpdate) case never changes". It changes whenever one of those bodies is edited — so
 what that actually meant was that a background report could swap the content of a signed row,
@@ -1124,14 +1124,29 @@ text on the most rows.
 Two things follow. `UpgradePath.Apply` drops `ScriptSignature` whenever the content it is replacing
 actually differs (same for `Command`/`CommandSignature`) — the invariant that a signature never
 outlives its bytes, which now only ever fires on a deliberate act (a force-refresh, a pasted script,
-`TakeServerWrittenScript`) rather than in the background. And because nothing takes the newer script
-by itself, the Upgrade Scripts screen has to say one exists: `PackageManagerCatalog.CurrentScriptFor`
+`TakeServerWrittenScript`, the server's own take after a deploy below) rather than in an inventory report. And
+because nothing takes a newer script by itself over one a person edited, the Upgrade Scripts screen has to say one exists: `PackageManagerCatalog.CurrentScriptFor`
 gives the query handler the script this build would write, `LocalScriptDto.NewerServerScriptAvailable`
 flags a script that differs, and `TakeServerWrittenScriptCommand` replaces it — **unsigned**, so the
 new text reaches no host until someone has read it, and one "Sign Script" then covers every row
-holding those bytes via `FindExistingSignatureForScriptAsync`. Do not make that automatic on the
-grounds that the server trusts its own generated content: the review is the only thing standing
-between an edited builder body and root execution on every host.
+holding those bytes via `FindExistingSignatureForScriptAsync`.
+
+**Since 10 Dec 2026 the server takes and signs its own newer script by itself (IP-970, the owner's
+decision).** Pressed by hand, every server-written fix waited for somebody to visit Upgrade Scripts
+after the deploy; that day all five managers' newer scripts were waiting and winget fixes merged on 8
+and 9 Dec had reached no PC. The review of an edited builder body is now its pull request (main needs
+an approval) and the approved deploy pull request, which is where a person already reads it.
+`ServerWrittenScriptSignBackgroundService` runs `SignServerWrittenScriptsCommand` a minute after start
+(then every six hours): it records this build's text per manager in `server_written_scripts`, and in
+every bucket whose *signed* script is a text in that table it takes this build's script onto those rows
+and signs it, after the same `ScriptSyntaxCheck` and `ScriptDownloadCheck` a person's Sign runs, then
+publishes the approval with `SignedBy` naming the server build. Three things it never does: replace a
+signed text that is not in the table (a person edited and signed it, so the screen keeps offering Take
+for a person), sign a bucket where nothing was ever signed (the first script per manager is still a
+person's), or touch an AI-written row (those are not package-manager buckets). The table was seeded by
+its migration with the five texts live on production that day, each matched to an earlier build's
+output by running that build's `CurrentScriptFor`; a text from before the table that matches none stays
+manual. The manual Take button remains for edited scripts.
 
 **The Upgrade Scripts screen lists scripts, not rows.** A package-manager bucket holds one row per
 application and the same bytes on every one of them, so listing rows put "firefox", "slack", "zoom"…

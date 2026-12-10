@@ -82,6 +82,7 @@ public static class DependencyInjection
         services.AddScoped<IRestartReportRepository, RestartReportRepository>();
         services.AddScoped<IAgentPackageRepository, AgentPackageRepository>();
         services.AddScoped<IApprovedScriptRepository, ApprovedScriptRepository>();
+        services.AddScoped<IServerWrittenScriptRepository, ServerWrittenScriptRepository>();
         services.AddScoped<IManagedApplicationRepository, ManagedApplicationRepository>();
         services.AddScoped<ISoftwareTitleRepository, SoftwareTitleRepository>();
         services.AddScoped<IScriptSecretRepository, ScriptSecretRepository>();
