@@ -694,7 +694,7 @@ impl Agent {
     /// most once an hour like the check. Needs an identity. See `browser_updates`.
     pub fn update_browsers(&self) {
         if self.identity.is_some() {
-            crate::browser_probe::run(&self.client, &self.config, &self.serial_number);
+            crate::browser_probe::run(&self.client, &self.config, &self.serial_number, system_info::is_server());
         }
     }
 
