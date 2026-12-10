@@ -67,7 +67,42 @@ public static class BaselineItemRules
             "Require a password on wake (plugged in)", ""),
         new EnforceableValue(@"SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51", "DCSettingIndex", "dword", 1, 1,
             "Require a password on wake (on battery)", ""),
+
+        // IP-97: Delivery Optimization, so PCs in one office share Windows update downloads instead of each
+        // pulling its own copy over the internet link. The ranges are Master Daily's Delivery Optimization
+        // script's, narrowed where a value has a harmful end. Download mode: 0 is HTTP only (peering off,
+        // which is how a version switches it off without unassigning) and 1 is LAN. 2 (Group) needs a group
+        // id, a string this list cannot write, and without one Windows falls back to a group as wide as the
+        // whole organisation; 3 peers with strangers on the internet.
+        new EnforceableValue(DeliveryOptimizationPath, "DODownloadMode", "dword", 0, 1,
+            "Delivery Optimization download mode", ""),
+        // Only 1, the subnet. 0 groups peers by public IP, and offices that share one internet exit share one
+        // public IP, so peering would run between offices over the WAN: the problem this exists to solve,
+        // made worse. 2 (DNS-SD) "doesn't guarantee that peering remains within a single subnet" (Microsoft).
+        new EnforceableValue(DeliveryOptimizationPath, "DORestrictPeerSelectionBy", "dword", 1, 1,
+            "Delivery Optimization: peer only within the subnet", ""),
+        // Windows caches nothing under 100 MB by default, so most of what downloads never peers.
+        new EnforceableValue(DeliveryOptimizationPath, "DOMinFileSizeToCache", "dword", 1, 1024,
+            "Delivery Optimization: smallest file cached for peers", "MB"),
+        // One to 30 days. 0 would keep everything until the cache fills.
+        new EnforceableValue(DeliveryOptimizationPath, "DOMaxCacheAge", "dword", 86400, 2592000,
+            "Delivery Optimization: longest a file stays cached", "seconds"),
+        // A share of the free disk. Windows' default is 20; past half, the cache competes for the room the
+        // updates themselves need, which is a failure Kintsugi already has to retry (low_disk).
+        new EnforceableValue(DeliveryOptimizationPath, "DOMaxCacheSize", "dword", 1, 50,
+            "Delivery Optimization: largest cache", "percent of free disk"),
+        // Windows' default never uploads on battery, so an office of undocked laptops has caches and no seeders.
+        new EnforceableValue(DeliveryOptimizationPath, "DOMinBatteryPercentageAllowedToUpload", "dword", 0, 100,
+            "Delivery Optimization: lowest battery that still uploads to peers", "percent"),
+        // How long a background download waits for a peer before using the internet. A PC with no peers (at
+        // home) waits all of it, and update_download.rs gives the whole pre-download ten minutes, so the
+        // ceiling leaves room for more than one file.
+        new EnforceableValue(DeliveryOptimizationPath, "DODelayBackgroundDownloadFromHttp", "dword", 0, 300,
+            "Delivery Optimization: wait for a peer before downloading", "seconds"),
     };
+
+    /// <summary>Where Delivery Optimization reads its Group Policy values (IP-97).</summary>
+    public const string DeliveryOptimizationPath = @"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization";
 
     /// <summary>The <see cref="EnforceableValues"/> entry <paramref name="item"/> names, whatever its data,
     /// or null when it names none.</summary>
