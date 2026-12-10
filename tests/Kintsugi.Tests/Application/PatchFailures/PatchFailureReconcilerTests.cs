@@ -350,6 +350,15 @@ public class FailureClassifierTests
     [InlineData("./upgrade.sh: line 12: /opt/x/bin/tool: No such file or directory", "ScriptError")]
     // A benign sentence printed beside a real error does not hide the error.
     [InlineData("Warning: node 22.1 is up to date\nError: SSL certificate problem", "NetworkOrCertificate")]
+    // HTW Capture on HTW-6MR626103T3, Dec 2026: Smart App Control refused the unsigned MSI. The script's own
+    // message names a certificate, and it was filed as Network / SSL.
+    [InlineData("MSI (s) (30:78) [08:19:08:427]: Note: 1: 1718 2: C:\\WINDOWS\\Installer\\29716.msi \nMSI (s) (30:78) [08:19:08:430]: MainEngineThread is returning 1625\nAllow the publisher certificate or the package in the policy, then run again.\nFAILURE: msiexec could not install to 0.4.10 -- exit 1625 (a system policy forbids this installation).", "BlockedByPolicy")]
+    // Cut short by the agent's 4,000-byte tail, the log line alone still says it.
+    [InlineData("MSI (c) (0C:88) [08:19:08:441]: MainEngineThread is returning 1625", "BlockedByPolicy")]
+    [InlineData("winget: Installer failed with exit code: 1625", "BlockedByPolicy")]
+    // A number that merely contains 1625 is not a policy block.
+    [InlineData("Downloaded 16250 bytes, then: SSL certificate problem", "NetworkOrCertificate")]
+    [InlineData("MSI returning 1603", "ScriptError")]
     public void Classify_NamesTheReasonClass(string details, string expected)
     {
         Assert.Equal(expected, FailureClassifier.Classify(details));

@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn the_route_is_the_one_the_server_serves() {
-        let config = Config { api_base_url: "https://kintsugi.example.com/".to_string(), enrollment_token: None };
+        let config = Config { api_base_url: "https://kintsugi.example.com/".to_string(), fallback_api_base_url: None, api_base_url_from_env: false, enrollment_token: None };
         assert_eq!(config.update_downloads_url(), "https://kintsugi.example.com/api/update-downloads");
     }
 }

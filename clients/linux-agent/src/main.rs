@@ -1,3 +1,4 @@
+mod api_address;
 mod checkin_schedule;
 mod config;
 mod dialogs;
@@ -157,6 +158,10 @@ struct RegisterHostResponse {
     /// below it. See `self_removal::run`.
     #[serde(default)]
     removal_requested: bool,
+    /// The address the server wants its agents to use (`CreateHostResult.AgentApiBaseUrl`), followed by `api_address::follow`.
+    /// Absent from a server that predates it, or that has no `AGENT_API_BASE_URL`, which leaves the address alone.
+    #[serde(default)]
+    agent_api_base_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -258,7 +263,7 @@ fn run_remote_control_service() -> Result<()> {
     ));
 
     // Never returns. systemd restarts the unit if it does.
-    remote_control::run(config, serial_number);
+    remote_control::run(serial_number);
 
     Ok(())
 }
@@ -291,13 +296,14 @@ fn run_daemon() -> Result<()> {
                 logging::info("another kintsugi-agent invocation is already running; skipping this check-in");
                 return Ok(());
             };
-            let outcome = check_in(&config, CheckInTrigger::Timer);
+            let outcome = check_in(&Config::load(), CheckInTrigger::Timer);
             // Only once a policy is cached, which makes it the iteration that leaves the loop
             // below: the retry exists to get the per-user process a schedule, and its safety rests
             // on a check-in without a policy patching nothing. The unattended cycle already no-ops
             // without one; this needs no policy, so the gate has to be stated.
             if policy::load_cached(&policy_cache_path).is_some() {
-                patch_shut_applications_silently(&config);
+                // Re-read: the check-in may have moved this agent to another of the server's addresses (`api_address`).
+                patch_shut_applications_silently(&Config::load());
             }
             outcome
         };
@@ -535,8 +541,19 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         logged_in_user: (!logged_in.is_empty()).then(|| logged_in.join(", ")),
         disk_encryption: Some(disk_encryption.to_string()),
     };
-    let host_response: RegisterHostResponse = post_with_retry(&client, &config.register_host_url(), &host_request)
-        .context("failed to register host")?;
+    // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
+    // if it names another. Everything after this uses whichever answered. See `api_address`.
+    let config_path = config::default_config_path();
+    let send = |base: &str, retry: bool| -> Result<RegisterHostResponse> {
+        post_with_attempts(&client, &config.at(base).register_host_url(), &host_request, if retry { MAX_ATTEMPTS } else { 1 })
+    };
+    let (host_response, failed_over) = api_address::register(config, &config_path, send).context("failed to register host")?;
+    let current = failed_over.unwrap_or_else(|| config.clone());
+    let current = api_address::follow(&current, &config_path, host_response.agent_api_base_url.as_deref(), |base| {
+        send(base, false).map(|_| ())
+    })
+    .unwrap_or(current);
+    let config = &current;
 
     if host_response.removal_requested {
         logging::info("the server has marked this host for removal — uninstalling instead of continuing this check-in");
@@ -1536,10 +1553,21 @@ pub(crate) fn get_with_retry(
 }
 
 fn post_with_retry<T: Serialize, R: serde::de::DeserializeOwned>(client: &reqwest::blocking::Client, url: &str, body: &T) -> Result<R> {
+    post_with_attempts(client, url, body, MAX_ATTEMPTS)
+}
+
+/// `post_with_retry` with its own number of attempts: one, for a check-in sent to a second address (`api_address`),
+/// which should say quickly whether that address works rather than spend the whole backoff finding out.
+fn post_with_attempts<T: Serialize, R: serde::de::DeserializeOwned>(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    body: &T,
+    attempts: u32,
+) -> Result<R> {
     let mut backoff = INITIAL_BACKOFF;
     let mut last_error = None;
 
-    for attempt in 1..=MAX_ATTEMPTS {
+    for attempt in 1..=attempts {
         match client.post(url).json(body).send() {
             Ok(response) if response.status().is_success() => {
                 let status = response.status();
@@ -1563,19 +1591,19 @@ fn post_with_retry<T: Serialize, R: serde::de::DeserializeOwned>(client: &reqwes
                 // where "invalid peer certificate: UnknownIssuer" lives, and without it a server
                 // presenting an untrusted certificate is indistinguishable in this log from a
                 // network outage. That cost real time to diagnose once; don't drop the `#`.
-                logging::warn(&format!("attempt {attempt}/{MAX_ATTEMPTS} to {url} failed: {err:#}"));
+                logging::warn(&format!("attempt {attempt}/{attempts} to {url} failed: {err:#}"));
                 last_error = Some(err);
             }
         }
 
-        if attempt < MAX_ATTEMPTS {
+        if attempt < attempts {
             std::thread::sleep(backoff);
             backoff *= 2;
         }
     }
 
     Err(anyhow::anyhow!(
-        "failed after {MAX_ATTEMPTS} attempts: {}",
+        "failed after {attempts} attempts: {}",
         last_error.map(|e| e.to_string()).unwrap_or_default()
     ))
 }

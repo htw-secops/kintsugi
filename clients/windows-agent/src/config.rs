@@ -48,12 +48,18 @@ pub const UI_TASK_NAME: &str = r"\Kintsugi\Kintsugi Agent UI";
 #[derive(Debug, Deserialize, Default)]
 struct FileConfig {
     api_base_url: Option<String>,
+    fallback_api_base_url: Option<String>,
     enrollment_token: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub api_base_url: String,
+    /// The address a check-in tries when `api_base_url` cannot be reached at all, written by the agent itself
+    /// once the server has named a second address (see `api_address`).
+    pub fallback_api_base_url: Option<String>,
+    /// Whether `api_base_url` came from `PATCHING_AGENT_API_BASE_URL`, which `api_address` never overrides.
+    pub api_base_url_from_env: bool,
     /// The one-time shared secret this agent presents to enroll (see `identity::enroll`). Only
     /// needed until enrollment succeeds; safe to remove from config.toml afterward, though leaving
     /// it is harmless since it's never used again once an identity exists on disk.
@@ -74,11 +80,10 @@ impl Config {
             .and_then(|contents| toml::from_str::<FileConfig>(&contents).ok())
             .unwrap_or_default();
 
-        let api_base_url = std::env::var(ENV_OVERRIDE)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or(file_config.api_base_url)
-            .unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
+        let from_env = std::env::var(ENV_OVERRIDE).ok().filter(|v| !v.trim().is_empty());
+        let api_base_url_from_env = from_env.is_some();
+        let api_base_url = from_env.or(file_config.api_base_url).unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
+        let fallback_api_base_url = file_config.fallback_api_base_url.filter(|v| !v.trim().is_empty());
 
         let enrollment_token = std::env::var(ENROLLMENT_TOKEN_ENV_OVERRIDE)
             .ok()
@@ -90,7 +95,13 @@ impl Config {
             // and getting back a generic, hard-to-diagnose 400.
             .or(file_config.enrollment_token.filter(|v| !v.trim().is_empty()));
 
-        Self { api_base_url, enrollment_token }
+        Self { api_base_url, fallback_api_base_url, api_base_url_from_env, enrollment_token }
+    }
+
+    /// This config with `api_base_url` set to `base`: how `api_address` sends a check-in to an address it is
+    /// trying, with every URL below built the usual way.
+    pub fn at(&self, base: &str) -> Config {
+        Config { api_base_url: base.to_string(), ..self.clone() }
     }
 
     pub fn enroll_url(&self) -> String {
@@ -607,7 +618,7 @@ mod tests {
 
     #[test]
     fn urls_are_built_without_a_double_slash_when_the_base_has_a_trailing_one() {
-        let config = Config { api_base_url: "https://example.test:8443/".to_string(), enrollment_token: None };
+        let config = Config { api_base_url: "https://example.test:8443/".to_string(), fallback_api_base_url: None, api_base_url_from_env: false, enrollment_token: None };
 
         assert_eq!(config.register_host_url(), "https://example.test:8443/api/host");
         assert_eq!(config.enroll_url(), "https://example.test:8443/api/host/enroll");

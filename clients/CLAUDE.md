@@ -924,6 +924,16 @@ would hide working hosts.
   Windows by tinting it black or white for the taskbar's `SystemUsesLightTheme` at load and on every
   `ImmersiveColorSet` broadcast. A replacement that bakes in a colour or a background breaks that on
   all three at once; `cmp` them after touching one.
+- **`api_address.rs` is one file three times**, all but its cross-reference line, and `diff` should show only that
+  line. It is how an agent changes the address in its `config.toml` without anyone editing it (IP-1110). A check-in that
+  cannot reach `api_base_url` at all tries `fallback_api_base_url` once and swaps the two if that answers. The server
+  names the address it wants in every check-in answer (`agentApiBaseUrl`, from `AGENT_API_BASE_URL`), and an agent
+  checks in there once before moving, so a network that blocks the new port keeps the old one, with the new one as its
+  fallback. Only the port and path can change this way: another host or plain http is ignored, as is everything while
+  `PATCHING_AGENT_API_BASE_URL` is set. It exists because 5G services and home routers were found refusing all outbound
+  8443, so a fleet on 8443 could not reach the server from them. It also covers the opposite case, a network that
+  inspects TLS on 443 and so breaks the client certificate, which is why 8443 stays open as the fallback. The rewrite
+  is line-based, so the enrollment token and the comments survive it.
 
 ## Operating-system facts for the vulnerability assessment
 

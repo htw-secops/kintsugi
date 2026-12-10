@@ -349,6 +349,32 @@ so it can be assigned to one host while Master Daily audits the fleet. The two f
 values with the same data, which two baselines on one host may do. Keep the data the same: different
 data would leave one of them reporting drifted for good.
 
+### Delivery Optimization (IP-97)
+
+`baselines/delivery-optimization.json` makes PCs in one office share Windows update downloads, so an
+office pulls an update over its internet link about once rather than once per PC. Windows Update hands
+every download to Delivery Optimization, including the agent's own pre-download (`update_download.rs`),
+so nothing in the agent changes how it fetches. The baseline is the on/off switch: assigned to all
+Windows hosts it is on, unassigned it is off. **Unassigning stops Kintsugi enforcing but leaves the
+values as they are**, because the agent never deletes. To switch peering itself off, sign a version
+with `DODownloadMode` 0 (HTTP only), which is inside its range for exactly that reason.
+
+**`DORestrictPeerSelectionBy` 1 is the value that matters, and the only one enforce may write.**
+Delivery Optimization groups peers by public IP. Offices that share one internet exit share one public
+IP, so its default would have them peer with each other across the WAN: worse than not peering. 1
+keeps peers to the PC's own subnet. 0 is that default, and 2 (DNS-SD) is not guaranteed to stay in a
+subnet, so neither can be enforced. `DODownloadMode` stops at 1 for the same reason: 2 (Group) needs a
+group id, a string the list cannot write, and without one Windows falls back to a group as wide as the
+organisation; 3 peers with the internet.
+
+The other five values are why peering does anything: Windows caches nothing under 100 MB, never uploads
+on battery, and goes straight to the internet without waiting for a peer. The data is exactly what
+Master Daily's Delivery Optimization script wrote to the fleet from September 2026, so a PC it reached
+reports compliant with nothing rewritten, and retiring NinjaOne changes nothing on it.
+`MasterDailyFixtureTests` pins those values. `DODelayBackgroundDownloadFromHttp`'s ceiling of 300 seconds
+is set by `update_download.rs`: a PC with no peers (at home) waits the whole delay before using the
+internet, and the pre-download has ten minutes in all.
+
 **A version is a canonical JSON document, signed like a script and bound to the bytes reviewed.**
 `BaselineDocument.ToCanonicalJson` sorts items by key, omits nulls and escapes everything outside
 ASCII, so the same items always hash the same. `SignBaselineVersionCommandHandler` is
@@ -1455,8 +1481,9 @@ decide which failures get a draft, and each is there for a reason:
   the AI-researched scripts; a package manager's script is one text for every application it manages, and
   the AI refuses Linux. The prompt query answers "no prompt" for a managed-elsewhere application and when
   the AI is not configured, and the pass keeps that answer.
-- **Not `NetworkOrCertificate`, `FileInUse` or `DiskSpace`.** A repaired script fails the same way on the
-  next flaky network, open application or full disk; the agents retry those themselves.
+- **Not `NetworkOrCertificate`, `FileInUse`, `DiskSpace` or `BlockedByPolicy`.** A repaired script fails the
+  same way on the next flaky network, open application or full disk; the agents retry those themselves.
+  A policy block (MSI 1625, Smart App Control) is the PC refusing the installer, and no script gets past it.
 - **Failed at least twice, or on at least two hosts**, which separates a broken script from a bad afternoon.
   A known-exploited application needs one failure and is drafted before everything else: that failure is what
   stands between a host and the fix, and `PatchKnownExploitedCommand` holds its runs back until it is repaired.

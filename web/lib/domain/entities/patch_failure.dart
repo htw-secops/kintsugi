@@ -95,7 +95,7 @@ class PatchFailure extends Equatable {
   /// When the server last compared this failure with the host's inventory, or null if it never has.
   final DateTime? lastVerifiedUtc;
 
-  /// The server's short reason class (`NetworkOrCertificate`, `PermissionDenied`, `DiskSpace`,
+  /// The server's short reason class (`BlockedByPolicy`, `NetworkOrCertificate`, `PermissionDenied`, `DiskSpace`,
   /// `FileInUse`, `PackageSourceUnavailable`, `NoApplicableUpdate`, `ScriptError`), or null.
   final String? failureCategory;
 
@@ -125,6 +125,7 @@ class PatchFailure extends Equatable {
 
   /// [failureCategory] in plain words, or null when there is none.
   String? get categoryLabel => switch (failureCategory) {
+        'BlockedByPolicy' => 'Blocked by policy on the PC',
         'NetworkOrCertificate' => 'Network / SSL',
         'PermissionDenied' => 'Permission denied',
         'DiskSpace' => 'Disk space',

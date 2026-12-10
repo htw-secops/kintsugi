@@ -1,6 +1,7 @@
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Hosts;
 using Kintsugi.Application.Hosts.Commands.ConfirmHostRemoval;
 using Kintsugi.Application.Hosts.Commands.CreateHost;
@@ -24,10 +25,12 @@ namespace Kintsugi.WebApi.Controllers;
 public class HostsController : ControllerBase
 {
     private readonly ISender _sender;
+    private readonly IAgentApiOptions _agentApiOptions;
 
-    public HostsController(ISender sender)
+    public HostsController(ISender sender, IAgentApiOptions agentApiOptions)
     {
         _sender = sender;
+        _agentApiOptions = agentApiOptions;
     }
 
     /// <summary>Lists all managed hosts.</summary>
@@ -70,7 +73,7 @@ public class HostsController : ControllerBase
         // The real client address: UseForwardedHeaders has already taken it from nginx's X-Forwarded-For (Program.cs).
         var from = HttpContext.Connection.RemoteIpAddress;
         command = command with { PublicIpAddress = (from is { IsIPv4MappedToIPv6: true } ? from.MapToIPv4() : from)?.ToString() };
-        var result = await _sender.Send(command, cancellationToken);
+        var result = await _sender.Send(command, cancellationToken) with { AgentApiBaseUrl = _agentApiOptions.AgentApiBaseUrl };
         return result.WasCreated
             ? CreatedAtAction(nameof(GetById), new { id = result.Host.Id }, result)
             : Ok(result);

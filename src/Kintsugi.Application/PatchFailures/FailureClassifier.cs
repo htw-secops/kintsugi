@@ -13,6 +13,7 @@
 /// </remarks>
 public static class FailureClassifier
 {
+    public const string BlockedByPolicy = "BlockedByPolicy";
     public const string NetworkOrCertificate = "NetworkOrCertificate";
     public const string PermissionDenied = "PermissionDenied";
     public const string DiskSpace = "DiskSpace";
@@ -31,9 +32,13 @@ public static class FailureClassifier
     /// of the winget source gives exactly that), so it belongs with the source problems, not here.
     /// "No such file or directory" is gone too: it is any bash bug, and left unclassified it is eligible
     /// for the AI fallback instead of being mislabelled as a missing package source.
+    /// <see cref="BlockedByPolicy"/> is **first**: the PC's own policy (Smart App Control, AppLocker,
+    /// Software Restriction) refused the installer, MSI 1625 with log note 1718. The HTW Capture script's
+    /// 1625 message says "allow the publisher certificate", which read as a network fault (Dec 2026).
     /// </remarks>
     private static readonly (string Category, string[] Fragments)[] Rules =
     {
+        (BlockedByPolicy, new[] { "returning 1625", "exit 1625", "exit code: 1625", "error 1625", "0x80070659", "note: 1: 1718 ", "forbidden by system policy", "system policy forbids", "smart app control" }),
         (NetworkOrCertificate, new[] { "0x80072ee7", "0x80072efd", "0x80072f8f", "0x80072ee2", "0x80072eff", "0x80072f19", "0x80072f78", "ssl", "certificate", "could not resolve host", "name or service not known", "timed out", "connection refused", "network is unreachable", "unable to connect" }),
         (PermissionDenied, new[] { "access is denied", "permission denied", "0x80070005", "operation not permitted", "not permitted" }),
         (DiskSpace, new[] { "no space left", "not enough space", "insufficient disk", "0x80070070" }),

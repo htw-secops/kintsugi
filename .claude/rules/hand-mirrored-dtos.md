@@ -31,6 +31,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `CreateHostResult`**, and both are `#[serde(default)]`, so a field the server moves or nests is read as
   absent with no error. `removalRequested` sat only inside `host` from the first commit until 2026-12, and
   no agent ever uninstalled itself; `CheckInAnswerShapeTests` now pins it.
+  `agentApiBaseUrl` (`CreateHostResult.AgentApiBaseUrl`, set by `HostsController.Create`) sits beside them and is read
+  the same way: absent or null means the agent keeps its address. It is followed by each agent's `api_address::follow`.
 - **`RegisterHostRequest` is the exception to "all three", deliberately, and the asymmetry is the
   point.** `operatingSystemId` is sent only by Linux (it is os-release's `ID`, which no other
   platform has) and `operatingSystemVersionId` only by Linux and Windows (VERSION_ID, and the

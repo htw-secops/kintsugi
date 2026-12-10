@@ -113,7 +113,8 @@ public class DraftPatchFailureRepairsCommandHandlerTests
     [InlineData(FailureClassifier.NetworkOrCertificate)]
     [InlineData(FailureClassifier.FileInUse)]
     [InlineData(FailureClassifier.DiskSpace)]
-    public async Task ATransientFailure_GetsNoDraft(string category)
+    [InlineData(FailureClassifier.BlockedByPolicy)]
+    public async Task AFailureTheScriptDidNotCause_GetsNoDraft(string category)
     {
         Path("Zoom");
         Failure("Zoom", times: 5, category: category);

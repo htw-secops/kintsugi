@@ -139,7 +139,7 @@ type Socket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 /// Stopping is systemd's business: this thread spends most of its life blocked in
 /// `IpcListener::accept`, and `SIGTERM` ends the process, taking the socket file with it (see
 /// `IpcListener`'s `Drop`, and `create`, which also copes with a file left by a `SIGKILL`).
-pub fn run(config: Config, serial_number: String) {
+pub fn run(serial_number: String) {
     let socket_path = config::remote_control_socket_path();
 
     let listener = match IpcListener::create(&socket_path) {
@@ -185,6 +185,9 @@ pub fn run(config: Config, serial_number: String) {
             continue;
         };
 
+        // The address is re-read too: a check-in that moves this agent to another of the server's addresses
+        // (`api_address`) rewrites config.toml, and the next connection should follow it.
+        let config = Config::load();
         match relay(&config, &serial_number, &identity, &desktop_rx) {
             Ok(()) => {
                 logging::info("the remote control socket was closed by the server; reconnecting");
@@ -1064,7 +1067,7 @@ mod tests {
     use super::*;
 
     fn config_with(api_base_url: &str) -> Config {
-        Config { api_base_url: api_base_url.to_string(), enrollment_token: None }
+        Config { api_base_url: api_base_url.to_string(), fallback_api_base_url: None, api_base_url_from_env: false, enrollment_token: None }
     }
 
     #[test]

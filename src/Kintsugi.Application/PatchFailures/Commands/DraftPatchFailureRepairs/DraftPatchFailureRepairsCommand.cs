@@ -45,10 +45,12 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
 {
     /// <summary>Failures the script did not cause: a repaired script would fail the same way on the
     /// next flaky network, full disk or open application, so drafting one spends a research call on
-    /// nothing. The agents retry these on their own.</summary>
-    private static readonly HashSet<string> TransientCategories = new(StringComparer.Ordinal)
+    /// nothing. The agents retry these on their own. A policy block is the PC's own rule refusing the
+    /// installer; no script change gets past it, and none should try.</summary>
+    private static readonly HashSet<string> NotTheScriptsFault = new(StringComparer.Ordinal)
     {
         FailureClassifier.NetworkOrCertificate, FailureClassifier.FileInUse, FailureClassifier.DiskSpace,
+        FailureClassifier.BlockedByPolicy,
     };
 
     private readonly IPatchFailureRepository _failures;
@@ -164,7 +166,7 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
         outstanding
             .Where(f => f.Platform is PlatformBucket.Windows or PlatformBucket.MacOs)
             .Where(f => !OperatingSystemUpdateFailure.IsOperatingSystem(f.ApplicationName))
-            .Where(f => f.FailureCategory is null || !TransientCategories.Contains(f.FailureCategory))
+            .Where(f => f.FailureCategory is null || !NotTheScriptsFault.Contains(f.FailureCategory))
             .GroupBy(f => (Name: f.ApplicationName.ToLowerInvariant(), Platform: f.Platform!))
             .Where(g => exploited.Contains(g.Key.Name) || g.Any(f => f.FailureCount >= 2) || g.Select(f => f.HostId).Distinct().Count() >= 2)
             // Before the cap, not after: a path the AI could not repair today would otherwise sit at the

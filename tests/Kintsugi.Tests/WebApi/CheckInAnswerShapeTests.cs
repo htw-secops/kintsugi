@@ -32,6 +32,23 @@ public class CheckInAnswerShapeTests
         Assert.Equal(removed, json.RootElement.GetProperty("removalRequested").GetBoolean());
     }
 
+    // Each agent's RegisterHostResponse reads `agentApiBaseUrl` at the top level and follows it (api_address::follow),
+    // and treats an absent or null one as "stay where you are" (IP-1110).
+    [Theory]
+    [InlineData("https://patch.example.test")]
+    [InlineData(null)]
+    public void AgentApiBaseUrl_IsAtTheTopLevel_WhereEveryAgentReadsIt(string? address)
+    {
+        var result = new CreateHostResult(HostDto.FromEntity(new Host("host-1", "SERIAL-1")), WasCreated: false, SuggestedCheckInMinute: null)
+        {
+            AgentApiBaseUrl = address,
+        };
+
+        using var json = Serialise(result);
+
+        Assert.Equal(address, json.RootElement.GetProperty("agentApiBaseUrl").GetString());
+    }
+
     private static JsonDocument Serialise(CreateHostResult result)
     {
         var options = new ServiceCollection().AddControllers().Services.BuildServiceProvider()
