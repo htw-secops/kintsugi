@@ -126,7 +126,8 @@ pub fn decide(inputs: &Inputs) -> Decision {
         return skip("the ordinary Windows updates waiting go in first");
     }
     if inputs.restart_pending {
-        return skip("a restart is already waiting; the upgrade follows it");
+        // Also the upgrade's own restart, once it is staged: Windows Update then no longer offers it, and that restart finishes it.
+        return skip("a restart is waiting, and comes first (if the upgrade is already staged, that restart finishes it)");
     }
     if let Some(reason) = inputs.other_install {
         return skip(reason);
@@ -170,7 +171,7 @@ fn current_release() -> Option<Release> {
     parse_release(&display)
 }
 
-/// What the service knows at the hourly check-in, handed to [`tick`].
+/// What the service knows at the hourly check-in, handed to [`tick`] and [`report`].
 pub struct Context<'a> {
     pub config: &'a Config,
     pub client: &'a reqwest::blocking::Client,
@@ -182,16 +183,11 @@ pub struct Context<'a> {
     pub offered: &'a [(String, String)],
 }
 
-/// Starts a feature upgrade on its own thread when [`decide`] and the host's power, disk and network all allow it. Run
-/// after each hourly check-in; cheap when the target is blank or reached.
-pub fn tick(context: Context) {
-    let target = context.target.and_then(parse_release);
-    if target.is_none() {
-        return;
-    }
+/// [`decide`]'s inputs, read from this PC. `None` while the patching policy names no target, before anything is read.
+fn inputs(context: &Context) -> Option<Inputs> {
+    let target = Some(parse_release(context.target?)?);
     let current = current_release();
-    let state = State::load();
-    let inputs = Inputs {
+    Some(Inputs {
         target,
         current,
         upgrade: current.zip(target).and_then(|(current, target)| choose(context.offered, current, target)).cloned(),
@@ -202,9 +198,75 @@ pub fn tick(context: Context) {
         quality_update_waiting: context.quality_update_waiting,
         restart_pending: os_update::reboot_pending(),
         other_install: other_install(),
-        last_failed: state.last_failed,
+        last_failed: State::load().last_failed,
         now: now_epoch(),
+    })
+}
+
+/// What on this PC holds back an upgrade [`decide`] would install: battery, then the repair ladder's disk, charge and
+/// metered-line rules. Asked last, because each costs a PowerShell run.
+fn host_blocks() -> Option<String> {
+    if crate::update_download::battery().is_some_and(|(on_battery, _)| on_battery) {
+        return Some("this PC is on battery".into());
+    }
+    crate::update_repair::repair_blocked()
+}
+
+/// The feature upgrade this PC is moving to, as the check-in reports it (`update_state::UpdateState::feature_upgrade`), so
+/// the host's Pending updates tab can show it: the search's upgrades never reach the server otherwise, and a PC waiting
+/// for one read as if Kintsugi had not seen it. Mirrored by the server's `GetHostActivityQueryHandler.FeatureUpgradeRow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// The patching policy's target, `"26H2"`.
+    pub target: String,
+    /// The offered upgrade Kintsugi would install ("Windows 11, version 26H2"); absent when none up to the target is offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Why it has not started, in [`decide`]'s or [`host_blocks`]' words. Absent while it installs, or when it is due and
+    /// starts straight after this check-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub installing: bool,
+}
+
+/// Longest title passed on: Windows Update's own text, which the server keeps inside a 4000-character column.
+const MAX_TITLE_LENGTH: usize = 256;
+
+/// The [`Report`] for this check-in: what [`tick`], run just after it, would do and why. `None` while the patching policy
+/// names no target, or this PC is on it already.
+pub fn report(context: &Context) -> Option<Report> {
+    let inputs = inputs(context)?;
+    let decision = decide(&inputs);
+    let held = if matches!(decision, Decision::Install(..)) { host_blocks() } else { None };
+    summarise(&inputs, &decision, held)
+}
+
+/// [`report`] without the reading, so it is pinned by tests.
+fn summarise(inputs: &Inputs, decision: &Decision, held: Option<String>) -> Option<Report> {
+    let target = inputs.target?;
+    if inputs.current.is_some_and(|current| current >= target) {
+        return None;
+    }
+    let waiting = match decision {
+        Decision::Skip(reason) => Some(reason.clone()),
+        Decision::Install(..) => held,
+        // The target is set and not reached, so the only quiet left is an upgrade already installing.
+        Decision::Quiet => None,
     };
+    Some(Report {
+        target: format!("{:02}H{}", target.0, target.1),
+        title: inputs.upgrade.as_ref().map(|(_, title)| title.chars().take(MAX_TITLE_LENGTH).collect()),
+        waiting,
+        installing: inputs.worker_running,
+    })
+}
+
+/// Starts a feature upgrade on its own thread when [`decide`] and the host's power, disk and network all allow it. Run
+/// after each hourly check-in; cheap when the target is blank or reached.
+pub fn tick(context: Context) {
+    let Some(inputs) = inputs(&context) else { return };
     let (id, title) = match decide(&inputs) {
         Decision::Quiet => return,
         Decision::Skip(reason) => {
@@ -213,12 +275,7 @@ pub fn tick(context: Context) {
         }
         Decision::Install(id, title) => (id, title),
     };
-    // Last, because they cost a PowerShell run.
-    if crate::update_download::battery().is_some_and(|(on_battery, _)| on_battery) {
-        logging::info("a Windows feature upgrade is due but waits: this PC is on battery");
-        return;
-    }
-    if let Some(reason) = crate::update_repair::repair_blocked() {
+    if let Some(reason) = host_blocks() {
         logging::info(&format!("a Windows feature upgrade is due but waits: {reason}"));
         return;
     }
@@ -358,5 +415,59 @@ mod tests {
         assert!(matches!(decide(&Inputs { last_failed: Some(now - 3600), ..due() }), Decision::Skip(_)));
         assert!(matches!(decide(&Inputs { last_failed: Some(now - RETRY_AFTER_FAILURE_SECS + 1), ..due() }), Decision::Skip(_)));
         assert!(matches!(decide(&Inputs { last_failed: Some(now - RETRY_AFTER_FAILURE_SECS), ..due() }), Decision::Install(..)));
+    }
+
+    fn summary(inputs: Inputs, held: Option<&str>) -> Option<Report> {
+        summarise(&inputs, &decide(&inputs), held.map(str::to_string))
+    }
+
+    /// The case a 25H2 PC was in on 10 Dec 2026: 26H2 offered, held behind the ordinary updates, and nothing on the
+    /// server said so.
+    #[test]
+    fn an_upgrade_held_behind_the_ordinary_updates_is_reported_with_the_reason() {
+        let report = summary(Inputs { quality_update_waiting: true, ..due() }, None).unwrap();
+        assert_eq!(report.target, "26H2");
+        assert_eq!(report.title.as_deref(), Some("Windows 11, version 26H2"));
+        assert_eq!(report.waiting.as_deref(), Some("the ordinary Windows updates waiting go in first"));
+        assert!(!report.installing);
+        assert_eq!(
+            serde_json::to_string(&report).unwrap(),
+            r#"{"target":"26H2","title":"Windows 11, version 26H2","waiting":"the ordinary Windows updates waiting go in first"}"#
+        );
+    }
+
+    #[test]
+    fn a_due_upgrade_reports_what_holds_it_on_this_pc_or_nothing() {
+        assert_eq!(summary(due(), Some("this PC is on battery")).unwrap().waiting.as_deref(), Some("this PC is on battery"));
+        let starting = summary(due(), None).unwrap();
+        assert_eq!((starting.waiting, starting.installing), (None, false));
+    }
+
+    #[test]
+    fn one_installing_says_so_and_one_not_offered_has_no_title() {
+        let installing = summary(Inputs { worker_running: true, ..due() }, None).unwrap();
+        assert_eq!((installing.waiting.as_deref(), installing.installing), (None, true));
+        assert_eq!(serde_json::to_string(&installing).unwrap(), r#"{"target":"26H2","title":"Windows 11, version 26H2","installing":true}"#);
+
+        let not_offered = summary(Inputs { upgrade: None, ..due() }, None).unwrap();
+        assert_eq!(not_offered.title, None);
+        assert!(not_offered.waiting.unwrap().starts_with("Windows Update offers this PC no feature upgrade"));
+    }
+
+    #[test]
+    fn nothing_is_reported_without_a_target_or_once_it_is_reached() {
+        assert_eq!(summary(Inputs { target: None, ..due() }, None), None);
+        assert_eq!(summary(Inputs { current: Some((26, 2)), ..due() }, None), None);
+        assert_eq!(summary(Inputs { current: Some((27, 1)), ..due() }, None), None);
+        // A release it cannot read is not "reached": the reason says so.
+        assert!(summary(Inputs { current: None, ..due() }, None).unwrap().waiting.is_some());
+    }
+
+    #[test]
+    fn a_long_title_is_cut() {
+        let long = "x".repeat(MAX_TITLE_LENGTH + 50) + " 26H2";
+        let report = summary(Inputs { upgrade: Some((UPGRADE_26H2.into(), long)), ..due() }, None).unwrap();
+        assert_eq!(report.title.unwrap().chars().count(), MAX_TITLE_LENGTH);
+        assert_eq!(summary(Inputs { target: Some((25, 1)), current: Some((24, 2)), ..due() }, None).unwrap().target, "25H1");
     }
 }

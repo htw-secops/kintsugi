@@ -13,11 +13,15 @@ public record HostEventDto(
     string? Detail,
     int Count);
 
-/// <param name="Kind">"Application" or "OperatingSystem".</param>
-/// <param name="AvailableVersion">Known for the operating system only: an application's own
+/// <param name="Kind">"Application", "OperatingSystem", or "FeatureUpgrade": a Windows release the agent is moving the
+/// host to, which Patch now does not install.</param>
+/// <param name="AvailableVersion">Known for the operating system and a feature upgrade only: an application's own
 /// update check says one is available, not which version.</param>
 /// <param name="Failed">An open failure exists for it.</param>
-public record PendingUpdateDto(string Name, string Kind, string? CurrentVersion, string? AvailableVersion, bool Failed);
+/// <param name="Note">Where a feature upgrade stands, in the agent's words: why it waits, or that it is installing.</param>
+/// <param name="Installing">A feature upgrade the agent is installing now.</param>
+public record PendingUpdateDto(
+    string Name, string Kind, string? CurrentVersion, string? AvailableVersion, bool Failed, string? Note = null, bool Installing = false);
 
 public record HostActivityDto(
     Guid HostId,

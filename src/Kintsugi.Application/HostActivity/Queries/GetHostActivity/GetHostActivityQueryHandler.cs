@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
@@ -56,6 +57,11 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             pending.Add(new PendingUpdateDto(osName, "OperatingSystem", host.OperatingSystem, host.OperatingSystemLatestVersion, failingNames.Contains(osName)));
         }
 
+        if (FeatureUpgradeRow(host) is { } upgrade)
+        {
+            pending.Add(upgrade);
+        }
+
         var apps = await _applications.GetByHostIdAsync(host.Id, cancellationToken);
         pending.AddRange(apps
             .Where(a => a.UpdateAvailable == true)
@@ -82,6 +88,56 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             host.RestartRequiredSinceUtc,
             host.RestartRequiredBecause,
             host.LastLoggedInUser);
+    }
+
+    /// <summary>
+    /// The Windows feature upgrade the agent says it is moving this host to, and where it stands: the
+    /// <c>featureUpgrade</c> object inside <see cref="Host.WindowsUpdateStateJson"/>, written by the Windows agent's
+    /// <c>feature_update::report</c> (<c>target</c>, optional <c>title</c>, <c>waiting</c> and <c>installing</c>). The
+    /// agent's own update search finds the upgrade but never reported it, so a PC waiting for "Windows 11, version 26H2"
+    /// read as if Kintsugi had not seen it (10 Dec 2026). Null when the agent reports none: no target, the target reached,
+    /// an agent too old to say, or JSON this cannot read. Never marked failed, since a failed upgrade is filed under
+    /// "Windows" with every other Windows update; the agent's reason says when it is waiting out a retry.
+    /// </summary>
+    public static PendingUpdateDto? FeatureUpgradeRow(Host host)
+    {
+        if (host.WindowsUpdateStateJson is not { } json)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("featureUpgrade", out var upgrade)
+                || upgrade.ValueKind != JsonValueKind.Object
+                || Text(upgrade, "target") is not { } target)
+            {
+                return null;
+            }
+
+            var installing = upgrade.TryGetProperty("installing", out var flag) && flag.ValueKind == JsonValueKind.True;
+            var note = installing
+                ? "Installing now. A restart finishes it."
+                : Text(upgrade, "waiting") is { } waiting
+                    ? Sentence(waiting)
+                    : "Due: Kintsugi starts it straight after the check-in.";
+            return new PendingUpdateDto(
+                "Windows", "FeatureUpgrade", host.OperatingSystem, Text(upgrade, "title") ?? $"Release {target}", false, note, installing);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        static string? Text(JsonElement element, string name) =>
+            element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
+                ? value.GetString()!.Trim()
+                : null;
+
+        // The agent's reasons are clauses written for its log ("the ordinary Windows updates waiting go in first").
+        static string Sentence(string clause) => char.ToUpperInvariant(clause[0]) + clause[1..] + (clause.EndsWith('.') ? "" : ".");
     }
 
     /// <summary>The name the failure queue uses for the operating system, so a pending OS update
