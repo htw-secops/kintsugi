@@ -25,7 +25,7 @@ var builder = WebApplication.CreateBuilder(args);
 // sign-in simply fails. So trust the forwarded pair, which nginx sends (see nginx/default.conf,
 // which preserves an outer proxy's values rather than overwriting them with its own).
 //
-// KnownNetworks/KnownProxies are cleared rather than enumerated because the only peer that can
+// KnownIPNetworks/KnownProxies are cleared rather than enumerated because the only peer that can
 // reach this app is nginx, over the internal net-web network, on an address Docker assigns and
 // changes. That is safe *because* the API publishes no ports (see docker-compose.yml) — nothing
 // off that network can open a connection here to forge these headers. Publishing a port would
@@ -33,7 +33,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 
