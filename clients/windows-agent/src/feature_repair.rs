@@ -49,8 +49,15 @@ pub const RETRY_SECS: u64 = feature_update::RETRY_AFTER_FAILURE_SECS;
 /// next searches; short enough that an unserviced PC is not left for weeks.
 pub const ISO_AFTER_SECS: u64 = 3 * 24 * 60 * 60;
 
-/// How long the appraiser may run. A full run took a few minutes on the PC it failed on; the budget kills it.
-const APPRAISER_BUDGET: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// How long the appraiser may run before the budget kills it. A full run took 1202 s (20 minutes) as SYSTEM on a healthy
+/// Windows 11 26H2 test laptop (10 Dec 2026), so a slower or busier PC needs room: one killed here would be sent to DISM and
+/// SFC and filed on Failed Updates for nothing.
+const APPRAISER_BUDGET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// The longest step 2 can take: the appraiser, the system repair and the appraiser again, each to its budget. A step still
+/// `running` after this was left by a service that stopped part-way (a restart, an update of the agent), so the report
+/// calls it `interrupted` rather than say "repairing" for good. The next repair, three days after it started, replaces it.
+const REPAIR_WORST_CASE_SECS: u64 = 2 * APPRAISER_BUDGET.as_secs() + crate::hardware_check::SYSTEM_REPAIR_BUDGET.as_secs();
 
 /// Task Scheduler's "has not run yet" (`SCHED_S_TASK_HAS_NOT_RUN`), what the stuck PC's appraiser task said.
 const TASK_HAS_NOT_RUN: u32 = 0x0004_1303;
@@ -565,12 +572,12 @@ pub struct Report {
 }
 
 pub fn report() -> Option<Report> {
-    report_from(&State::load(), crate::repair_install::upgrade_stage())
+    report_from(&State::load(), crate::repair_install::upgrade_stage(), feature_update::now_epoch())
 }
 
 /// The report from the saved state, with the ISO upgrade's own stage (`requested`, `downloading`, `running`, `staged`)
 /// standing in for a step that was only `requested`.
-fn report_from(state: &State, iso_stage: Option<&'static str>) -> Option<Report> {
+fn report_from(state: &State, iso_stage: Option<&'static str>, now: u64) -> Option<Report> {
     let class = state.class.clone()?;
     let appraiser = state.appraiser_seen.unwrap_or_default();
     let step = state.step.as_ref();
@@ -579,6 +586,10 @@ fn report_from(state: &State, iso_stage: Option<&'static str>) -> Option<Report>
         // Asked for, and no longer under way without having failed: called off, or no ISO left to try. Never "requested",
         // which the server shows as upgrading.
         (Some(step), None) if step.name == "isoUpgrade" && step.outcome == "requested" => Some("stopped".to_string()),
+        // A repair that cannot still be running: its service stopped before it finished.
+        (Some(step), _) if step.name == "appraiser" && step.outcome == "running" && now > step.at.saturating_add(REPAIR_WORST_CASE_SECS) => {
+            Some("interrupted".to_string())
+        }
         (Some(step), _) => Some(step.outcome.clone()),
         _ => None,
     };
@@ -918,19 +929,41 @@ mod tests {
             step: Some(Step { name: "isoUpgrade".into(), outcome: "requested".into(), at: 1_795_000_000, detail: None }),
             ..State::default()
         };
-        let report = report_from(&state, Some("running")).unwrap();
+        let report = report_from(&state, Some("running"), NOW).unwrap();
         assert_eq!(report.step_outcome.as_deref(), Some("running"));
         assert_eq!(report.appraiser_result.as_deref(), Some("0x80092003"));
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.len() < 600, "{json}");
         assert!(json.contains(r#""class":"noVerdict""#) && json.contains(r#""stepUtc":"#), "{json}");
-        assert_eq!(report_from(&State::default(), None), None, "nothing stuck, nothing sent");
+        assert_eq!(report_from(&State::default(), None, NOW), None, "nothing stuck, nothing sent");
         let appraiser = State { step: Some(Step { name: "appraiser".into(), outcome: "failed".into(), at: 1, detail: None }), ..state };
-        assert_eq!(report_from(&appraiser, Some("running")).unwrap().step_outcome.as_deref(), Some("failed"));
+        assert_eq!(report_from(&appraiser, Some("running"), NOW).unwrap().step_outcome.as_deref(), Some("failed"));
         let ended = State { step: Some(Step { name: "isoUpgrade".into(), outcome: "requested".into(), at: 1, detail: None }), ..appraiser.clone() };
-        assert_eq!(report_from(&ended, None).unwrap().step_outcome.as_deref(), Some("stopped"), "never shown as upgrading once it is not under way");
+        assert_eq!(report_from(&ended, None, NOW).unwrap().step_outcome.as_deref(), Some("stopped"), "never shown as upgrading once it is not under way");
         let failed = State { step: Some(Step { name: "isoUpgrade".into(), outcome: "failed".into(), at: 1, detail: None }), ..appraiser };
-        assert_eq!(report_from(&failed, None).unwrap().step_outcome.as_deref(), Some("failed"));
+        assert_eq!(report_from(&failed, None, NOW).unwrap().step_outcome.as_deref(), Some("failed"));
+    }
+
+    #[test]
+    fn a_repair_still_running_past_its_worst_case_is_reported_interrupted() {
+        let running = |started: u64| State {
+            class: Some("noVerdict".into()),
+            step: Some(Step { name: "appraiser".into(), outcome: "running".into(), at: started, detail: None }),
+            ..State::default()
+        };
+        let outcome = |state: &State| report_from(state, None, NOW).unwrap().step_outcome;
+        assert_eq!(outcome(&running(NOW - 60)).as_deref(), Some("running"), "a repair under way");
+        assert_eq!(outcome(&running(NOW - REPAIR_WORST_CASE_SECS)).as_deref(), Some("running"), "at the worst case it may still be finishing");
+        assert_eq!(outcome(&running(NOW - REPAIR_WORST_CASE_SECS - 1)).as_deref(), Some("interrupted"));
+        assert_eq!(outcome(&running(NOW - 10 * DAY)).as_deref(), Some("interrupted"), "left by a service restart");
+        // The worst case is the appraiser twice and the system repair, each to its budget.
+        assert_eq!(REPAIR_WORST_CASE_SECS, 2 * 60 * 60 + 75 * 60);
+    }
+
+    #[test]
+    fn the_appraiser_budget_leaves_room_over_the_run_measured_on_a_real_pc() {
+        // 1202 s as SYSTEM on the test laptop; the budget (3600 s) is about three times that, and never less than twice.
+        assert!(APPRAISER_BUDGET.as_secs() >= 2 * 1202, "{APPRAISER_BUDGET:?}");
     }
 
     #[test]

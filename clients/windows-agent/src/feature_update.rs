@@ -219,17 +219,16 @@ pub fn tick(context: Context) {
         os_update::report_failed(context.client, context.config, context.serial_number, &err);
     }
     let target = context.target.and_then(parse_release);
-    let Some(target_release) = target else {
-        // Blank target: nothing may move this PC, so an ISO upgrade still waiting is called off.
-        crate::repair_install::cancel_upgrade();
-        return;
-    };
     let current = current_release();
-    if current.is_some_and(|current| current >= target_release) {
-        // Reached: a stuck PC's record and any ISO upgrade still waiting are done with.
+    if nothing_to_move_to(target, current) {
+        // A blank target or one reached: the stuck PC's record (so its report stops saying "repairing") and any ISO upgrade
+        // still only wanted are done with.
         crate::feature_repair::clear();
         crate::repair_install::cancel_upgrade();
     }
+    let Some(target_release) = target else {
+        return;
+    };
     let state = State::load();
     let inputs = Inputs {
         target,
@@ -300,6 +299,16 @@ pub fn tick(context: Context) {
         }
         state.save();
     });
+}
+
+/// Whether there is no release to move this PC to: no target (blank, or not a release) or one this PC has reached. Then
+/// `feature_repair`'s record of a stuck PC is cleared. A release that cannot be read is not "reached": nothing is cleared
+/// on a misread.
+fn nothing_to_move_to(target: Option<Release>, current: Option<Release>) -> bool {
+    match target {
+        None => true,
+        Some(target) => current.is_some_and(|current| current >= target),
+    }
 }
 
 /// Another install of Windows that must finish first, if one is running.
@@ -436,6 +445,16 @@ mod tests {
         drop(first);
         assert!(!running());
         assert!(Worker::claim().is_some());
+    }
+
+    #[test]
+    fn a_blank_target_or_one_reached_clears_the_stuck_record_and_nothing_else_does() {
+        assert!(nothing_to_move_to(None, Some((24, 2))), "the target was blanked");
+        assert!(nothing_to_move_to(None, None));
+        assert!(nothing_to_move_to(Some((26, 2)), Some((26, 2))), "reached");
+        assert!(nothing_to_move_to(Some((25, 2)), Some((26, 2))), "already past it");
+        assert!(!nothing_to_move_to(Some((26, 2)), Some((24, 2))), "still stuck below it");
+        assert!(!nothing_to_move_to(Some((26, 2)), None), "a release that cannot be read clears nothing");
     }
 
     #[test]

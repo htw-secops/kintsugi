@@ -650,7 +650,7 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   `Microsoft Compatibility Appraiser Exp`, never run (267011), beside Green `GE25H2` and `GE26H2` verdicts, with every value a
   string and `UNV` holding no values. Counting "never ran" as no verdict would have run a 20-minute appraiser on healthy PCs.
 - **Repair, step 2** (no verdict only). `CompatTelRunner.exe -m:appraiser.dll -f:DoScheduledTelemetryRun` from System32
-  (the full run, not the task's `express`), killed at 30 minutes (on the HP, as SYSTEM, it ran 1202 s and exited 0); if it does not exit 0, `hardware_check::run_system_repair`
+  (the full run, not the task's `express`), killed at 60 minutes (on the HP, as SYSTEM, it ran 1202 s and exited 0); if it does not exit 0, `hardware_check::run_system_repair`
   (the investigation's DISM RestoreHealth, SFC and disk scan, reused) and the appraiser again. On `feature_update`'s worker
   claim (`Worker::claim`), so `os_update::install`, the repair install and the self-update wait for it as for an upgrade.
   Mains power and `update_repair::repair_blocked` first. At most once every three days (`RETRY_SECS`), whatever it came to.
@@ -662,10 +662,12 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   first repair. `repair_install::request_upgrade` makes the in-place install wanted with purpose `Upgrade`; asked again at
   most every three days, never while one is under way. See "The in-place repair install" for the cap and the gate.
 - **State and report.** `feature-upgrade-repair.json` (when first stuck, first and last repair, ISO request, the agent's own
-  appraiser run, the last step, the last classification). Cleared once an upgrade is offered or the target reached, which
-  also calls off an ISO upgrade still only wanted (`repair_install::cancel_upgrade`). `feature_repair::report` is
+  appraiser run, the last step, the last classification). Cleared once an upgrade is offered, the target is reached or the
+  target is blanked (`nothing_to_move_to`), which also calls off an ISO upgrade still only wanted (`repair_install::cancel_upgrade`). `feature_repair::report` is
   `windowsUpdateState.featureUpgrade` (`update_state.rs`, kept as text by the server: the whole state must stay under 4000
-  characters, so reasons are cut at 160). The server words it (`FeatureUpgradeStatus.cs`).
+  characters, so reasons are cut at 160). The server words it (`FeatureUpgradeStatus.cs`). A repair step still `running`
+  past `REPAIR_WORST_CASE_SECS` (both appraiser runs and the system repair, each to its budget) was cut off by a service
+  restart, and is reported `interrupted`.
 - **`kintsugi-agent.exe --diagnose-feature-upgrade`**: offline and read-only (no log, no state written): the release, the
   cached target, every verdict subkey, the appraiser tasks, the classification and what would happen next for a serviced and
   an unserviced build. Run it as SYSTEM through a one-off scheduled task for the same answer the service gets, and
