@@ -462,23 +462,33 @@ fn ensure_mentions_linux(pretty_name: &str) -> String {
 ///
 /// On a server this agent patches nothing by itself: `patch_unattended_if_nobody_is_logged_in` still collects an
 /// administrator's forced runs but skips `run_unattended` and the retries, and the silent pass does nothing. Mirrored by
-/// the Windows agent's `system_info::is_server`, which asks `ProductType`; sent as `RegisterHostRequest.isServer`.
+/// the Windows agent's `system_info::is_server`, which asks `ProductType`; sent (through `server_answer`) as `RegisterHostRequest.isServer`.
 ///
 /// Asked on every check-in rather than cached: the root service is a fresh process each hour, and an administrator may
 /// `systemctl set-default` in between. When `systemctl` cannot answer (not booted with systemd, a container) this is
 /// **not** a server, so a desktop is never stood down by a failed read — the behaviour every Linux host had before
-/// this existed. That costs a server the same failure in the other direction, and is logged.
+/// this existed. That costs a server the same failure in the other direction, and is logged; the check-in then sends no
+/// `isServer` at all (see [`server_answer`]), so the server keeps the role it has.
 pub fn is_server() -> bool {
+    server_answer().unwrap_or(false)
+}
+
+/// What [`is_server`] decides from: `Some` when `systemctl get-default` answered, `None` when it could not (logged).
+/// This is what the check-in sends as `RegisterHostRequest.isServer`, so a failed read is *omitted* there rather than
+/// sent as `false`: the server keeps a stored role through a missing field, and a `false` would overwrite a known server
+/// with an end-user device because one `systemctl` call failed (Roman's review of #290). Locally a failed read still
+/// counts as a desktop, through `is_server`.
+pub fn server_answer() -> Option<bool> {
     let answer = Command::new("systemctl")
         .arg("get-default")
         .output()
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| is_server_default_target(&String::from_utf8_lossy(&output.stdout)));
-    answer.unwrap_or_else(|| {
-        crate::logging::warn("could not read the default systemd target; treating this host as a desktop, as before IP-1128");
-        false
-    })
+    if answer.is_none() {
+        crate::logging::warn("could not read the default systemd target; treating this host as a desktop, as before IP-1128, and not reporting a role");
+    }
+    answer
 }
 
 /// `systemctl get-default`'s output, read: `graphical.target` is a desktop, any other unit is a server, and an empty
