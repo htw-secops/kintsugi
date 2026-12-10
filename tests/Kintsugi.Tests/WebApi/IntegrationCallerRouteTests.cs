@@ -93,9 +93,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.Equal("open", finding.GetProperty("state").GetString());
         Assert.Equal("test_source", finding.GetProperty("source").GetString());
         Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), finding.GetProperty("found_at").GetDateTimeOffset());
-        // Facts as received: the rating upper-cased, and CISA's due date from the CVE row. Neither is a fix-by date.
+        // Facts as received: the rating upper-cased, and CISA's due date from the CVE row, as a plain date. Neither is a fix-by date.
         Assert.Equal("CRITICAL", finding.GetProperty("exprt_rating").GetString());
-        Assert.Equal(new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), finding.GetProperty("kev_due_at").GetDateTimeOffset());
+        Assert.Equal("2026-11-22", finding.GetProperty("kev_due_date").GetString());
         // No Falcon settings saved, so the feed says the source is not known to be current.
         Assert.False(body.RootElement.GetProperty("source_ok").GetBoolean());
     }

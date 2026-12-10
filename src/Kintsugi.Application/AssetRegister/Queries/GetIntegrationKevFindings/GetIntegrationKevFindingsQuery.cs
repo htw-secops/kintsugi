@@ -28,7 +28,9 @@ public sealed record IntegrationKevFindingsResponse(
 /// (then only <c>hostname</c>, as the source names it, identifies the device). <c>found_at</c> is when the source first
 /// found it on the device, null for a row synced before that was kept; <c>first_seen_at</c> is only when this server's sync
 /// first saw it, so an age rule must use <c>found_at</c>. <c>exprt_rating</c> is the source's own risk word for the CVE (Falcon's
-/// ExPRT: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN), and <c>kev_due_at</c> is CISA's due date for it. Both are facts as received, null when
+/// ExPRT: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN), and <c>kev_due_date</c> is CISA's due date for it, a plain calendar date (<c>2026-11-22</c>), not a moment: a collector
+/// comparing "now" with a midnight would call a device overdue part-way through the due day itself. It is null whenever vulnerability
+/// assessment has not written the CVE row, which is where it comes from, so it is null on a server with that switched off. Both are facts as received, null when
 /// unknown, and neither is a fix-by date: the caller works that out. Null means unknown, never "not overdue".
 /// </summary>
 public sealed record IntegrationKevFinding(
@@ -43,7 +45,7 @@ public sealed record IntegrationKevFinding(
     [property: JsonPropertyName("found_at")] DateTimeOffset? FoundAt,
     [property: JsonPropertyName("first_seen_at")] DateTimeOffset FirstSeenAt,
     [property: JsonPropertyName("exprt_rating")] string? ExprtRating,
-    [property: JsonPropertyName("kev_due_at")] DateTimeOffset? KevDueAt,
+    [property: JsonPropertyName("kev_due_date")] DateOnly? KevDueDate,
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("mismatch")] bool Mismatch)
 {
@@ -84,7 +86,7 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
             .ToDictionary(h => h.Id, h => AssetRecord.NormalizeSerial(h.SerialNumber));
 
         var dueDates = (await _vulnerabilities.GetVulnerabilitiesByCveIdAsync(rows.Select(r => r.Cve).ToHashSet(), cancellationToken))
-            .ToDictionary(v => v.Key, v => v.Value.KevDueDateUtc, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(v => v.Key, v => v.Value.KevDueDateUtc is { } due ? DateOnly.FromDateTime(due.UtcDateTime) : (DateOnly?)null, StringComparer.OrdinalIgnoreCase);
 
         var findings = rows
             .Select(f => new IntegrationKevFinding(

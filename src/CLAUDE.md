@@ -2008,7 +2008,7 @@ property, because they are the register's documented contract and nothing cross-
 
 **Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by an integration caller (the board report's collector): every
 `HostKevFinding` as `source`, `cve`, `serial` (null when no host matched), `hostname`, product and versions, `kb`,
-`found_at`, `first_seen_at`, `exprt_rating` (Falcon's ExPRT word, kept raw and upper-cased; null if Falcon sent none, the field name confirmed against a live tenant 2026-12-09), `kev_due_at` (CISA's due date, read from the CVE's `Vulnerability` row at request time; null when no row), `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
+`found_at`, `first_seen_at`, `exprt_rating` (Falcon's ExPRT word, kept raw and upper-cased; null if Falcon sent none, the field name confirmed against a live tenant 2026-12-09), `kev_due_date` (CISA's due date as a plain date, `2026-11-22`, read from the CVE's `Vulnerability` row at request time; a date and not a moment, so "now > due" cannot call a device overdue part-way through the due day; null when no row, which includes every server with vulnerability assessment off, since only that writes the row), `state` (`open`, `stale_duplicate`, `unmatched`) and `mismatch`, beside `synced_at` and
 `source_ok`. **`synced_at` is the last *successful* read** (`FalconSettings.LastSuccessUtc`; a failed sync moves
 `LastSyncUtc` and leaves it), and **`source_ok` is true only when the last sync worked and that read was under 3 hours ago**
 (`MaxSyncAge`, the sync being hourly). False means the rows may be old or the source is off: a caller must not read an empty
