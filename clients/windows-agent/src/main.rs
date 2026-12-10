@@ -6,6 +6,7 @@
 // whose harness reports through the console.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod api_address;
 mod baseline;
 mod branding;
 mod browser_probe;
@@ -384,6 +385,8 @@ fn run_ui_agent() -> Result<()> {
 
     // The office default printer the service names, set once per sign-in as this person — see `printers`.
     std::thread::spawn(printers::set_default_for_this_sign_in);
+    // The Fujifilm Secure Print User ID, which the driver keeps per person — see `printers`.
+    std::thread::spawn(printers::fill_fujifilm_user_ids);
 
     // Blocks for the rest of the process's life. An error returned from `main` goes to a console
     // this process does not have, so the reason is logged here or nowhere (IP-993).

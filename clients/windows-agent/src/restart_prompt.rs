@@ -44,6 +44,8 @@ pub enum Command {
     Snooze(Snooze),
     /// "I'm busy": the once-per-cycle extension.
     Busy,
+    /// The person answered a notice's card, which starts the disk clean-up's hour (`disk_cleanup::note_answered`).
+    NoticeAnswered,
 }
 
 impl Command {
@@ -53,6 +55,7 @@ impl Command {
             Command::RestartNow => "restart-now".to_string(),
             Command::Snooze(choice) => format!("snooze-{}", choice.as_str()),
             Command::Busy => "busy".to_string(),
+            Command::NoticeAnswered => "notice-answered".to_string(),
         }
     }
 }
@@ -74,6 +77,7 @@ pub fn parse_request(body: &str) -> Option<(Command, bool)> {
         "poll" => Command::Poll,
         "restart-now" => Command::RestartNow,
         "busy" => Command::Busy,
+        "notice-answered" => Command::NoticeAnswered,
         other => Command::Snooze(Snooze::parse(other.strip_prefix("snooze-")?)?),
     };
     let presenting = match words.next() {
@@ -90,13 +94,16 @@ pub fn parse_request(body: &str) -> Option<(Command, bool)> {
 pub enum PromptView {
     None,
     /// The reminder, with the snooze choices the policy offers (`"1h"`, `"4h"`, `"tonight"`). For an advance-notice host
-    /// `restart_at` is when the restart will happen, and `heads_up` marks the one early notice.
+    /// `restart_at` is when the restart will happen, and `heads_up` marks the one early notice. `up_days` is set when the
+    /// restart is needed only because the host has been up that many days (the policy's `maxUptimeDays`), not for updates.
     Notify {
         snoozes: Vec<String>,
         #[serde(default)]
         restart_at: Option<i64>,
         #[serde(default)]
         heads_up: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        up_days: Option<u32>,
     },
     FinalWarning {
         restart_at: i64,
@@ -118,11 +125,17 @@ pub struct Reply {
     pub view: PromptView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// A one-off balloon on the tray icon that has nothing to do with restarting for updates, carried on this poll
-    /// because it is the tray's one regular conversation with the service: today only "a memory test will run at the
-    /// next restart" (`hardware_check::take_notice`). Answered whether or not the restart prompts are on.
+    /// A one-off notice that has nothing to do with restarting for updates, carried on this poll because it is the tray's
+    /// one regular conversation with the service: "a memory test will run at the next restart" as a balloon
+    /// (`hardware_check::take_notice`), and "your Downloads will be emptied in the next hour" as a card
+    /// (`disk_cleanup::take_notice`). Answered whether or not the restart prompts are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Notice>,
+    /// Kintsugi is installing Windows updates, which a shutdown would cancel (`restart_watch::installing_windows`), so the
+    /// tray holds a shutdown on Windows' own warning meanwhile (`tray_menu::set_installing`). Answered whether or not the
+    /// restart prompts are on, like `notice`; an older service never sends it, which reads as not installing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installing: bool,
 }
 
 /// A balloon's title and text.
@@ -130,6 +143,103 @@ pub struct Reply {
 pub struct Notice {
     pub title: String,
     pub text: String,
+    /// Set for a notice the person must not miss: shown as a popup card like the restart prompts instead of the balloon.
+    /// An older tray ignores it and shows the balloon, so the notice still arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup: Option<NoticePopup>,
+}
+
+/// What a notice's card says beyond its title ([`notice_card`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticePopup {
+    pub eyebrow: String,
+    pub body: String,
+    pub warning_title: String,
+    /// What the person should do, in the card's warning panel.
+    pub warning: String,
+    /// Adds an "Open Downloads" button, which opens the person's own Downloads folder ([`open_downloads`]). An older tray
+    /// ignores it and shows the card with OK alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_downloads: bool,
+}
+
+/// How long a notice's card stays up unanswered: as long as the disk clean-up waits for the answer before it gives up
+/// and runs with the days rule alone, so somebody away from their desk still finds it if they come back in time.
+const NOTICE_POPUP_TIMEOUT_SECS: u64 = crate::disk_cleanup::WARNING_LEAD_SECS;
+
+/// The button on a notice's card that opens Downloads, when [`NoticePopup::open_downloads`] puts it there.
+pub const OPEN_DOWNLOADS_BUTTON: usize = 0;
+
+/// A notice as a card: its title, the body, the warning panel, and OK, after "Open Downloads" when it has one. Laid out
+/// like the restart prompts, the action filled on the left. No button has the focus: answering is what tells the service
+/// the person read it, so a Return or Space typed as the card takes the foreground must not answer it for them.
+pub fn notice_card(title: &str, popup: &NoticePopup) -> Card {
+    let ok = Button { label: "OK".to_string(), style: ButtonStyle::Primary };
+    let buttons = if popup.open_downloads {
+        vec![Button { label: "Open Downloads".to_string(), style: ButtonStyle::Primary }, Button { style: ButtonStyle::Neutral, ..ok }]
+    } else {
+        vec![ok]
+    };
+    Card {
+        eyebrow: popup.eyebrow.clone(),
+        title: title.to_string(),
+        body: Some(popup.body.clone()),
+        rows: Vec::new(),
+        more: 0,
+        callout: Some(Callout { tone: Tone::Warning, title: Some(popup.warning_title.clone()), text: popup.warning.clone() }),
+        progress: None,
+        note: None,
+        footer_note: None,
+        buttons,
+        focused: NO_FOCUS,
+    }
+}
+
+/// `explorer.exe <profile>\Downloads`, from the Windows folder by full path: the folder the disk clean-up empties, which is
+/// the profile's own `Downloads` rather than wherever the person may have moved theirs to.
+fn open_downloads_command(system_root: &str, profile: &std::ffi::OsStr) -> (std::path::PathBuf, std::path::PathBuf) {
+    (std::path::Path::new(system_root).join("explorer.exe"), std::path::Path::new(profile).join("Downloads"))
+}
+
+/// Opens this person's Downloads folder in File Explorer. The tray runs as them, so `USERPROFILE` is their profile.
+fn open_downloads() {
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return logging::warn("could not open Downloads: USERPROFILE is not set");
+    };
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let (explorer, folder) = open_downloads_command(&system_root, &profile);
+    if let Err(err) = std::process::Command::new(explorer).arg(&folder).spawn() {
+        logging::warn(&format!("could not open {}: {err}", folder.display()));
+    }
+}
+
+/// Shows a notice: its card on a thread of its own, so it is never queued behind a restart prompt the person has not
+/// answered and is never held while they present, or else the balloon. A button pressed tells the service the person
+/// read it ([`Command::NoticeAnswered`]); a timeout or the close box tells it nothing. A card that cannot be drawn falls
+/// back to the balloon, which answers nothing either.
+fn show_notice(notice: Notice) {
+    let Some(popup) = notice.popup.clone() else {
+        tray_menu::notify(&notice.title, &notice.text);
+        return;
+    };
+    std::thread::spawn(move || {
+        popup::enable_dpi_awareness();
+        match popup::run_modal(notice_card(&notice.title, &popup), NOTICE_POPUP_TIMEOUT_SECS, &Branding::current()) {
+            Ok(Some(button)) => {
+                if let Err(err) = with_retries(CHOICE_ATTEMPTS, Duration::from_secs(2), || ask(Command::NoticeAnswered, presenting_now())) {
+                    logging::warn(&format!("could not tell the service the notice was answered: {err:#}"));
+                }
+                if button == OPEN_DOWNLOADS_BUTTON && popup.open_downloads {
+                    open_downloads();
+                }
+            }
+            Ok(None) => logging::info("the notice's card closed unanswered"),
+            Err(err) => {
+                logging::warn(&format!("could not show the notice as a card, showing it as a balloon: {err:#}"));
+                tray_menu::notify(&notice.title, &notice.text);
+            }
+        }
+    });
 }
 
 /// The screen an engine decision calls for. The quiet and forced restarts are not screens at all.
@@ -139,6 +249,7 @@ pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, n
             snoozes: policy.snooze_options.iter().map(|s| s.as_str().to_string()).collect(),
             restart_at: policy.shows_restart_time().then(|| policy.restart_time(state)),
             heads_up: *action == Action::HeadsUp,
+            up_days: None,
         },
         Action::FinalWarning { restart_at } => PromptView::FinalWarning {
             restart_at: *restart_at,
@@ -147,6 +258,16 @@ pub fn view_for(action: &Action, policy: &RestartPolicy, state: &RestartState, n
         },
         Action::Countdown { restart_at } => PromptView::Countdown { restart_at: *restart_at },
         Action::Nothing | Action::RestartQuietly | Action::ForceRestart => PromptView::None,
+    }
+}
+
+impl PromptView {
+    /// The same view, with a reminder saying the restart is for `up_days` days without one rather than for updates.
+    pub fn up_for(self, up_days: Option<u32>) -> PromptView {
+        match self {
+            PromptView::Notify { snoozes, restart_at, heads_up, .. } => PromptView::Notify { snoozes, restart_at, heads_up, up_days },
+            other => other,
+        }
     }
 }
 
@@ -161,8 +282,9 @@ pub fn minutes_phrase(minutes: i64) -> String {
 
 /// The reminder. Restart now is first and filled, but the keyboard focus is on the first snooze: Return should postpone,
 /// not close somebody's work. `restart_time` is the exact time, already in words, for a host that is told it
-/// ("Fri 5 Dec at 14:35"); `heads_up` is the one early notice, which leads with it.
-pub fn notify_card(snoozes: &[Snooze], restart_time: Option<&str>, heads_up: bool) -> Card {
+/// ("Fri 5 Dec at 14:35"); `heads_up` is the one early notice, which leads with it. `up_days` says the restart is for that
+/// many days without one, not for updates, which would be untrue then.
+pub fn notify_card(snoozes: &[Snooze], restart_time: Option<&str>, heads_up: bool, up_days: Option<u32>) -> Card {
     let mut buttons = vec![Button { label: "Restart now".to_string(), style: ButtonStyle::Primary }];
     buttons.extend(snoozes.iter().map(|choice| Button {
         label: match choice {
@@ -176,12 +298,18 @@ pub fn notify_card(snoozes: &[Snooze], restart_time: Option<&str>, heads_up: boo
     let (title, body, note) = match restart_time {
         Some(time) => (
             if heads_up { format!("Heads-up: restart on {time}") } else { format!("Your computer will restart on {time}") },
-            format!("Security updates are installed, and this computer will restart on {time} to finish them, whether or not you restart it yourself. If you are deploying software or running a long job, plan around that time, or restart when it suits you before then."),
+            match up_days {
+                Some(days) => format!("This computer has not restarted in {days} days, so it will restart on {time}, whether or not you restart it yourself. If you are deploying software or running a long job, plan around that time, or restart when it suits you before then."),
+                None => format!("Security updates are installed, and this computer will restart on {time} to finish them, whether or not you restart it yourself. If you are deploying software or running a long job, plan around that time, or restart when it suits you before then."),
+            },
             "You will be reminded as the time gets closer, and warned again shortly before.".to_string(),
         ),
         None => (
             "Please restart your computer".to_string(),
-            "Security updates are installed, but they only protect this computer after a restart. Save your work, then restart, or choose a time that suits you.".to_string(),
+            match up_days {
+                Some(days) => format!("This computer has not restarted in {days} days. Updates and fixes only take effect after a restart. Save your work, then restart, or choose a time that suits you."),
+                None => "Security updates are installed, but they only protect this computer after a restart. Save your work, then restart, or choose a time that suits you.".to_string(),
+            },
             "Restarting when you are away, overnight, is quietest. You will be reminded again.".to_string(),
         ),
     };
@@ -218,7 +346,7 @@ pub fn final_warning_card(minutes_left: i64, can_extend: bool, extension_hours: 
     Card {
         eyebrow: EYEBROW.to_string(),
         title: format!("Your computer will restart in {}", minutes_phrase(minutes_left)),
-        body: Some("These updates have waited as long as they can.".to_string()),
+        body: Some("This restart has waited as long as it can.".to_string()),
         rows: Vec::new(),
         more: 0,
         callout: Some(Callout { tone: Tone::Warning, title: Some("Save your work now".to_string()), text: CLOSES_LONG_RUNNING.to_string() }),
@@ -334,7 +462,7 @@ fn ask(command: Command, presenting: bool) -> anyhow::Result<Reply> {
         anyhow::bail!("the service could not answer the restart prompt request: {}", result.output);
     }
     if result.output.trim().is_empty() {
-        return Ok(Reply { view: PromptView::None, message: None, notice: None });
+        return Ok(Reply { view: PromptView::None, message: None, notice: None, installing: false });
     }
     Ok(serde_json::from_str(&result.output)?)
 }
@@ -374,11 +502,11 @@ fn show(view: PromptView) -> anyhow::Result<()> {
     let branding = Branding::current();
     match view {
         PromptView::None => {}
-        PromptView::Notify { snoozes, restart_at, heads_up } => {
+        PromptView::Notify { snoozes, restart_at, heads_up, up_days } => {
             let snoozes: Vec<Snooze> = snoozes.iter().filter_map(|word| Snooze::parse(word)).collect();
             logging::info(if heads_up { "showing the restart heads-up" } else { "showing the restart reminder" });
             let time = restart_at.map(format_local);
-            let card = notify_card(&snoozes, time.as_deref(), heads_up);
+            let card = notify_card(&snoozes, time.as_deref(), heads_up, up_days);
             if let Some(command) = popup::run_modal(card, REMINDER_TIMEOUT_SECS, &branding)?.and_then(|index| notify_choice(index, &snoozes)) {
                 act(command);
             }
@@ -432,10 +560,11 @@ pub(crate) fn next_to_show(held: &mut Option<PromptView>, incoming: PromptView, 
 /// "presenting" is reported while a card is up.
 fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Result<()> {
     let presenting = presenting_now();
-    let reply = ask(Command::Poll, presenting)?;
-    if let Some(notice) = &reply.notice {
+    let mut reply = ask(Command::Poll, presenting)?;
+    tray_menu::set_installing(reply.installing);
+    if let Some(notice) = reply.notice.take() {
         logging::info(&format!("showing a notice from the service: {}", notice.title));
-        tray_menu::notify(&notice.title, &notice.text);
+        show_notice(notice);
     }
     if let Some(view) = next_to_show(held, reply.view, presenting, now_epoch()) {
         if CARD_UP.swap(true, Ordering::SeqCst) {
@@ -469,12 +598,15 @@ pub fn spawn_ui() {
             std::thread::sleep(POLL_INTERVAL);
             match poll(&mut held, &to_ui) {
                 Ok(()) => failing = false,
-                // Once per outage: a stopped service would otherwise fill the log every 30 seconds.
-                Err(err) if !failing => {
-                    failing = true;
-                    logging::warn(&format!("the restart prompt poll failed: {err:#}"));
+                Err(err) => {
+                    // Nothing says an install is still running, so a stopped service leaves no shutdown warning behind.
+                    tray_menu::set_installing(false);
+                    // Once per outage: a stopped service would otherwise fill the log every 30 seconds.
+                    if !failing {
+                        failing = true;
+                        logging::warn(&format!("the restart prompt poll failed: {err:#}"));
+                    }
                 }
-                Err(_) => {}
             }
         }
     });
@@ -484,6 +616,30 @@ pub fn spawn_ui() {
 mod tests {
     use super::*;
     use crate::restart_policy::RestartPolicy;
+
+    fn popup(open_downloads: bool) -> NoticePopup {
+        NoticePopup { eyebrow: "E".to_string(), body: "B".to_string(), warning_title: "W".to_string(), warning: "w".to_string(), open_downloads }
+    }
+
+    #[test]
+    fn a_notice_card_has_ok_alone_unless_it_opens_downloads() {
+        let plain = notice_card("T", &popup(false));
+        assert_eq!(plain.buttons, [Button { label: "OK".to_string(), style: ButtonStyle::Primary }]);
+        assert_eq!(plain.focused, NO_FOCUS);
+        let card = notice_card("T", &popup(true));
+        assert_eq!(card.buttons.iter().map(|b| (b.label.as_str(), b.style)).collect::<Vec<_>>(), [("Open Downloads", ButtonStyle::Primary), ("OK", ButtonStyle::Neutral)]);
+        assert_eq!((card.buttons[OPEN_DOWNLOADS_BUTTON].label.as_str(), card.focused), ("Open Downloads", NO_FOCUS));
+        // A popup from before the button reads as one without it.
+        let older: NoticePopup = serde_json::from_str(r#"{"eyebrow":"E","body":"B","warning_title":"W","warning":"w"}"#).unwrap();
+        assert!(!older.open_downloads);
+    }
+
+    #[test]
+    fn open_downloads_opens_the_profiles_own_downloads_in_explorer_by_full_path() {
+        let (program, folder) = open_downloads_command(r"C:\Windows", std::ffi::OsStr::new(r"C:\Users\pat"));
+        assert_eq!(program, std::path::PathBuf::from(r"C:\Windows\explorer.exe"));
+        assert_eq!(folder, std::path::PathBuf::from(r"C:\Users\pat\Downloads"));
+    }
 
     #[test]
     fn a_request_body_round_trips_and_nothing_else_is_read() {
@@ -502,14 +658,16 @@ mod tests {
         let reply = Reply {
             view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true, extension_hours: 12 },
             message: Some("ok".to_string()),
-            notice: Some(Notice { title: "t".to_string(), text: "x".to_string() }),
+            notice: Some(Notice { title: "t".to_string(), text: "x".to_string(), popup: None }),
+            installing: true,
         };
 
         let json = serde_json::to_string(&reply).unwrap();
 
         assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), reply);
         assert_eq!(serde_json::to_value(PromptView::None).unwrap(), serde_json::json!({ "view": "none" }));
-        assert_eq!(serde_json::from_str::<Reply>(r#"{"view":{"view":"none"}}"#).unwrap().message, None);
+        let from_an_older_service = serde_json::from_str::<Reply>(r#"{"view":{"view":"none"}}"#).unwrap();
+        assert_eq!((from_an_older_service.message, from_an_older_service.installing), (None, false));
     }
 
     #[test]
@@ -521,7 +679,7 @@ mod tests {
         assert_eq!(view_for(&Action::Nothing, &policy, &state, now), PromptView::None);
         assert_eq!(view_for(&Action::RestartQuietly, &policy, &state, now), PromptView::None);
         assert_eq!(view_for(&Action::ForceRestart, &policy, &state, now), PromptView::None);
-        assert_eq!(view_for(&Action::Notify, &policy, &state, now), PromptView::Notify { snoozes: vec!["1h".into(), "4h".into(), "tonight".into()], restart_at: None, heads_up: false });
+        assert_eq!(view_for(&Action::Notify, &policy, &state, now), PromptView::Notify { snoozes: vec!["1h".into(), "4h".into(), "tonight".into()], restart_at: None, heads_up: false, up_days: None });
         assert_eq!(view_for(&Action::Countdown { restart_at: 9 }, &policy, &state, now), PromptView::Countdown { restart_at: 9 });
     }
 
@@ -556,7 +714,7 @@ mod tests {
     fn the_reminder_has_a_button_per_choice_and_focuses_a_postpone_not_the_restart() {
         let snoozes = [Snooze::OneHour, Snooze::FourHours, Snooze::Tonight];
 
-        let card = notify_card(&snoozes, None, false);
+        let card = notify_card(&snoozes, None, false, None);
 
         assert_eq!(card.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Restart now", "In 1 hour", "In 4 hours", "Tonight"]);
         assert_eq!(card.buttons[0].style, ButtonStyle::Primary);
@@ -564,7 +722,7 @@ mod tests {
         assert_eq!(notify_choice(0, &snoozes), Some(Command::RestartNow));
         assert_eq!(notify_choice(2, &snoozes), Some(Command::Snooze(Snooze::FourHours)));
         assert_eq!(notify_choice(4, &snoozes), None);
-        assert_eq!(notify_card(&[], None, false).buttons.len(), 1, "no snoozes offered: only Restart now");
+        assert_eq!(notify_card(&[], None, false, None).buttons.len(), 1, "no snoozes offered: only Restart now");
     }
 
     /// Goal 6: the final warning says what will close. So does the countdown, which is the last thing seen.
@@ -635,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_reminder_and_a_final_warning_are_held_while_presenting_and_shown_when_it_ends() {
-        let reminder = PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false };
+        let reminder = PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false, up_days: None };
         let warning = PromptView::FinalWarning { restart_at: 10_000, can_extend: true, extension_hours: 24 };
         let mut held = None;
 
@@ -657,7 +815,7 @@ mod tests {
         assert_eq!(next_to_show(&mut held, countdown.clone(), true, 4_000), Some(countdown));
 
         let mut held = Some(PromptView::Countdown { restart_at: 5_000 });
-        let softer = PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false };
+        let softer = PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None };
         assert_eq!(next_to_show(&mut held, softer, true, 4_000), Some(PromptView::Countdown { restart_at: 5_000 }), "nothing replaces a countdown");
     }
 
@@ -665,8 +823,8 @@ mod tests {
     fn a_reminder_for_a_host_that_is_told_the_time_leads_with_it_and_the_heads_up_says_so() {
         let snoozes = [Snooze::OneHour];
 
-        let reminder = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false);
-        let heads_up = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true);
+        let reminder = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false, None);
+        let heads_up = notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true, None);
 
         assert_eq!(reminder.title, "Your computer will restart on Fri 5 Dec at 02:00");
         assert_eq!(heads_up.title, "Heads-up: restart on Fri 5 Dec at 02:00");
@@ -675,7 +833,24 @@ mod tests {
             assert!(card.body.as_ref().unwrap().contains("Fri 5 Dec at 02:00"));
             assert_eq!(card.buttons.len(), 2, "still Restart now and the snooze");
         }
-        assert_eq!(notify_card(&snoozes, None, false).title, "Please restart your computer", "a standard host is not told a time");
+        assert_eq!(notify_card(&snoozes, None, false, None).title, "Please restart your computer", "a standard host is not told a time");
+    }
+
+    #[test]
+    fn a_restart_needed_only_for_uptime_says_so_and_never_claims_updates() {
+        let snoozes = [Snooze::OneHour];
+        for card in [notify_card(&snoozes, None, false, Some(9)), notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false, Some(9))] {
+            let body = card.body.unwrap();
+            assert!(body.contains("has not restarted in 9 days"), "{body}");
+            assert!(!body.contains("Security updates"), "{body}");
+        }
+        assert!(notify_card(&snoozes, None, false, None).body.unwrap().starts_with("Security updates"));
+
+        let reminder = PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None };
+        assert_eq!(reminder.clone().up_for(Some(9)), PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(9) });
+        assert_eq!(PromptView::Countdown { restart_at: 5 }.up_for(Some(9)), PromptView::Countdown { restart_at: 5 });
+        // Absent on the wire when not set, so an older tray reads exactly what it did.
+        assert!(!serde_json::to_string(&reminder).unwrap().contains("up_days"));
     }
 
     #[test]
@@ -707,7 +882,7 @@ mod tests {
     #[test]
     fn a_reply_from_an_older_service_without_the_new_fields_still_reads() {
         let reply: Reply = serde_json::from_str(r#"{"view":{"view":"notify","snoozes":["1h"]}}"#).unwrap();
-        assert_eq!(reply.view, PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false });
+        assert_eq!(reply.view, PromptView::Notify { snoozes: vec!["1h".into()], restart_at: None, heads_up: false, up_days: None });
         let warning: Reply = serde_json::from_str(r#"{"view":{"view":"final_warning","restart_at":9,"can_extend":true}}"#).unwrap();
         assert_eq!(warning.view, PromptView::FinalWarning { restart_at: 9, can_extend: true, extension_hours: 24 });
     }

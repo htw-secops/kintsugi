@@ -37,6 +37,7 @@ void main() {
     'createdAtUtc': '2026-12-08T01:02:03+00:00',
     'updatedAtUtc': '2026-12-08T02:03:04+00:00',
     'updatedBy': 'admin@example.com',
+    'printDefaults': '<psf:PrintTicket/>',
   };
 
   final packageJson = {
@@ -79,6 +80,7 @@ void main() {
       expect(printer.createdAtUtc, DateTime.utc(2026, 12, 8, 1, 2, 3).toLocal());
       expect(printer.updatedAtUtc, DateTime.utc(2026, 12, 8, 2, 3, 4).toLocal());
       expect(printer.updatedBy, 'admin@example.com');
+      expect(printer.printDefaults, '<psf:PrintTicket/>');
 
       final package = overview.driverPackages.single;
       expect(package.fileName, 'example-universal.zip');
@@ -210,6 +212,7 @@ void main() {
       networks: ['192.0.2.0/24'],
       networksActive: false,
       hostNames: ['TEST-PC-01'],
+      printDefaults: '<psf:PrintTicket/>',
     );
 
     expect(draft.toJson(), {
@@ -226,6 +229,7 @@ void main() {
       'networks': ['192.0.2.0/24'],
       'networksActive': false,
       'hostNames': ['TEST-PC-01'],
+      'printDefaults': '<psf:PrintTicket/>',
     });
   });
 

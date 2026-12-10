@@ -27,7 +27,9 @@
     '--cookie','.AspNetCore.Cookies=...'). The supported route is -OutputDir, a GitHub release, and
     the Clients screen's "Refresh clients", which needs no cookie here at all.
 
-    The version published is always this crate's own Cargo.toml version - bump that first. Run from
+    The version published is this crate's own Cargo.toml version, which CI stamps before calling
+    this. By hand, stamp it the same way first (`bash .github/scripts/agent-version.sh windows --write`
+    from Git Bash, and do not commit the result), or the archive is named <major>.<minor>.0. Run from
     a plain (non-elevated) shell; unlike install.ps1 this never needs administrator rights, since
     it's talking to the server over the network rather than touching this machine.
 

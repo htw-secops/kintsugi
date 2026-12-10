@@ -38,6 +38,27 @@ pub struct ServerRestartPolicy {
     /// from a server that predates it, which leaves the switch files alone deciding, as before. See [`Rollout`].
     #[serde(default)]
     pub rollout: Option<String>,
+    /// Up this many days counts as a restart needed (`RestartPolicySettings.MaxUptimeDays`); 0 or absent is off. See
+    /// [`days_up_past_limit`].
+    #[serde(default)]
+    pub max_uptime_days: Option<u32>,
+}
+
+/// The server's own ceiling for `maxUptimeDays` (`RestartPolicySettings.MaxMaxUptimeDays`).
+const MAX_UPTIME_DAYS: u32 = 90;
+
+/// How many whole days the host has been up, when that has reached `max_days`: the restart is then needed as if Windows had
+/// asked for one. `None` below the limit, and when the limit is unset, 0 or past the server's own ceiling, which is off.
+pub fn days_up_past_limit(uptime_secs: u64, max_days: Option<u32>) -> Option<u32> {
+    let max_days = max_days.filter(|days| (1..=MAX_UPTIME_DAYS).contains(days))?;
+    let days_up = uptime_secs / 86_400;
+    (days_up >= u64::from(max_days)).then(|| u32::try_from(days_up).unwrap_or(u32::MAX))
+}
+
+/// The fleet's uptime limit as the server last sent it, read from the saved file on every call like [`current_rollout`], so
+/// setting it back to 0 stops the next restart.
+pub fn current_max_uptime_days() -> Option<u32> {
+    load_from(&config::restart_policy_config_path()).and_then(|policy| policy.max_uptime_days)
 }
 
 /// The fleet's switch, which [`crate::restart_watch`] adds to this host's own switch files: the prompts are on where either
@@ -135,7 +156,26 @@ mod tests {
             treatment: "standard".to_string(),
             advance_notice_hours: 0,
             rollout: None,
+            max_uptime_days: None,
         }
+    }
+
+    #[test]
+    fn up_past_the_limit_is_a_restart_needed_and_off_or_out_of_range_is_never() {
+        const DAY: u64 = 86_400;
+        assert_eq!(days_up_past_limit(7 * DAY - 1, Some(7)), None, "six days and 23:59:59 is not seven");
+        assert_eq!(days_up_past_limit(7 * DAY, Some(7)), Some(7));
+        assert_eq!(days_up_past_limit(30 * DAY + 5, Some(7)), Some(30), "the days said are the days up, not the limit");
+        for off in [None, Some(0), Some(91)] {
+            assert_eq!(days_up_past_limit(365 * DAY, off), None, "{off:?}");
+        }
+
+        let sent: ServerRestartPolicy = serde_json::from_str(
+            r#"{"deadlineDays":1,"deadlineHours":8,"quietHours":"22:00-05:00","busyExtensionHours":0,"finalWarningMinutes":30,"countdownMinutes":5,"deferDuringCalls":true,"treatment":"standard","maxUptimeDays":7}"#,
+        )
+        .unwrap();
+        assert_eq!(sent.max_uptime_days, Some(7));
+        assert_eq!(standard().max_uptime_days, None, "a server that predates it sends none: off");
     }
 
     #[test]

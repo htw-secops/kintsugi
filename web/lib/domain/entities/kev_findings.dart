@@ -52,6 +52,9 @@ class HostKevFindings {
     this.falconMismatch = false,
     this.graceHours = 48,
     this.falconSynced = true,
+    this.falconState = 'ok',
+    this.falconError,
+    this.falconLastSyncUtc,
   });
 
   final List<KevFinding> open;
@@ -64,4 +67,9 @@ class HostKevFindings {
   /// Falcon is set up and its last sync worked. False means "nothing open" is not known to be true.
   /// Defaults to true so an older server, which does not send it, keeps the old wording.
   final bool falconSynced;
+
+  /// `ok`, `failed` (set up, but the last sync did not work) or `not_set_up`. Defaults to `ok` for an older server.
+  final String falconState;
+  final String? falconError;
+  final DateTime? falconLastSyncUtc;
 }

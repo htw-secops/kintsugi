@@ -349,6 +349,32 @@ so it can be assigned to one host while Master Daily audits the fleet. The two f
 values with the same data, which two baselines on one host may do. Keep the data the same: different
 data would leave one of them reporting drifted for good.
 
+### Delivery Optimization (IP-97)
+
+`baselines/delivery-optimization.json` makes PCs in one office share Windows update downloads, so an
+office pulls an update over its internet link about once rather than once per PC. Windows Update hands
+every download to Delivery Optimization, including the agent's own pre-download (`update_download.rs`),
+so nothing in the agent changes how it fetches. The baseline is the on/off switch: assigned to all
+Windows hosts it is on, unassigned it is off. **Unassigning stops Kintsugi enforcing but leaves the
+values as they are**, because the agent never deletes. To switch peering itself off, sign a version
+with `DODownloadMode` 0 (HTTP only), which is inside its range for exactly that reason.
+
+**`DORestrictPeerSelectionBy` 1 is the value that matters, and the only one enforce may write.**
+Delivery Optimization groups peers by public IP. Offices that share one internet exit share one public
+IP, so its default would have them peer with each other across the WAN: worse than not peering. 1
+keeps peers to the PC's own subnet. 0 is that default, and 2 (DNS-SD) is not guaranteed to stay in a
+subnet, so neither can be enforced. `DODownloadMode` stops at 1 for the same reason: 2 (Group) needs a
+group id, a string the list cannot write, and without one Windows falls back to a group as wide as the
+organisation; 3 peers with the internet.
+
+The other five values are why peering does anything: Windows caches nothing under 100 MB, never uploads
+on battery, and goes straight to the internet without waiting for a peer. The data is exactly what
+Master Daily's Delivery Optimization script wrote to the fleet from September 2026, so a PC it reached
+reports compliant with nothing rewritten, and retiring NinjaOne changes nothing on it.
+`MasterDailyFixtureTests` pins those values. `DODelayBackgroundDownloadFromHttp`'s ceiling of 300 seconds
+is set by `update_download.rs`: a PC with no peers (at home) waits the whole delay before using the
+internet, and the pre-download has ten minutes in all.
+
 **A version is a canonical JSON document, signed like a script and bound to the bytes reviewed.**
 `BaselineDocument.ToCanonicalJson` sorts items by key, omits nulls and escapes everything outside
 ASCII, so the same items always hash the same. `SignBaselineVersionCommandHandler` is
@@ -1429,8 +1455,9 @@ decide which failures get a draft, and each is there for a reason:
   the AI-researched scripts; a package manager's script is one text for every application it manages, and
   the AI refuses Linux. The prompt query answers "no prompt" for a managed-elsewhere application and when
   the AI is not configured, and the pass keeps that answer.
-- **Not `NetworkOrCertificate`, `FileInUse` or `DiskSpace`.** A repaired script fails the same way on the
-  next flaky network, open application or full disk; the agents retry those themselves.
+- **Not `NetworkOrCertificate`, `FileInUse`, `DiskSpace` or `BlockedByPolicy`.** A repaired script fails the
+  same way on the next flaky network, open application or full disk; the agents retry those themselves.
+  A policy block (MSI 1625, Smart App Control) is the PC refusing the installer, and no script gets past it.
 - **Failed at least twice, or on at least two hosts**, which separates a broken script from a bad afternoon.
 - **No draft yet, or a failure that *first* happened after the draft.** `FirstFailedUtc`, not
   `LastFailedUtc`: the signed script keeps failing every cycle until the draft is signed, so comparing the
@@ -1909,10 +1936,15 @@ report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_statu
 snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
 verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
 not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
-for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **It is not callable by a
-script**: it needs an administrator's session. If Horizon is ever to pull it unattended, the way in is an integration route (below:
-`/api/integration/v1/`, `[RequireIntegrationCaller]`, its own `=` location in nginx, a Google ID token from a caller named on
-Settings > Asset Register), not a new kind of credential; that is a decision about who may read the fleet, not something to add here.
+for "no restart needed" and for an agent too old to report it, because the server keeps no difference. **The admin route is not
+callable by a script**: it needs an administrator's session. Horizon pulls the same rows unattended from
+`GET /api/integration/v1/horizon-compliance` (`IntegrationController.HorizonCompliance`, same `GetHorizonComplianceQuery`,
+so the two cannot drift): `[RequireIntegrationCaller(CallerList.HorizonCompliance)]`, its own `=` location in nginx, a Google
+ID token from a caller named on Settings > Asset Register, no new kind of credential (see the next section). **It has its own
+caller list** (`AssetRegisterSettings.HorizonCallers`), because host health carries what the compliance feed does not (each
+device's last signed-in user and disk encryption): one shared list would have let Horizon's account read host health for every
+device, and the register's reader read the compliance feed. Only the token audience is shared (the saved `HealthAudience`, byte for byte, which is the host-health URL).
+The serial is sent as the host holds it, not upper-cased and trimmed as host health does, so the caller normalises.
 
 ## The asset register: pulled in, and host health read back (IP-1011)
 
@@ -2026,6 +2058,9 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
 ride on `PatchingPolicySettingsDto.WindowsDiskCleanup` to the Windows agent, which runs the clean-up (`disk_cleanup.rs`,
 see `clients/windows-agent/CLAUDE.md`). **It deletes stale user profiles and orphaned `C:\Users` folders**, which is why
 the switch is off after the migration and Settings > Patching Policy and the What's new entry both say so in words.
+**`deleteOldDownloads` means more on the agent than its name**: from the Windows agent release with `disk_cleanup::step`, an automatic run warns the one
+person signed in and an hour later empties their whole Downloads, and `downloadsDays` governs only everyone else and
+"Free up space now". Nothing on the server carries that difference, so the Patching Policy hint under the box says it.
 
 - **Limits live in the entity** (`SetWindowsDiskCleanup`, GB 1 to 500, days 7 to 3650), and the validator repeats them
   under `WindowsDiskCleanup.FreeSpaceGb` and the other keys so an error lands under its box. Seven days is the floor so
@@ -2071,6 +2106,13 @@ whether a call or presentation holds a restart back once. The values and their l
 (`RestartPolicySettings.Defaults()`, not stored). `GET` and `PUT /api/admin/settings/restart-policy` on
 `AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
 its department rules in one request. The agent can read none of it and write nothing.
+
+**`MaxUptimeDays` makes a PC up too long need a restart** (0, the default and the migration's value, is off; at most 90).
+It is set apart from the numbers (`SetMaxUptimeDays`, like `SetRollout`), because it decides what starts a restart rather
+than how one goes, and is off until set because on the day it is switched on most of the fleet is already past a week. It
+reaches every Windows host, exempt departments included (their treatment is what keeps them alone), as
+`HostRestartPolicyDto.maxUptimeDays`; the agent's half is "A PC up too long needs a restart too" in
+`clients/windows-agent/CLAUDE.md`. A `PUT` without it turns it off, as one without `Rollout` does.
 
 **A department can have a rule, and one hosts get the rest.** `RestartDepartmentRule` (`restart_department_rules`) names a
 department **exactly as the inventory spells it, compared ignoring case and surrounding spaces**, and gives it a
@@ -2322,7 +2364,8 @@ values never go there.
 The Printers screen (`AdminPrintersController`, `Kintsugi.Application/Printers/`) puts office printers on Windows PCs
 and keeps them right, replacing the NinjaOne printer script and Printer Installer Client (Vasion). A `Printer` is a
 queue name, the device's address, a Windows driver name in a `PrinterDriverPackage` (a zip an administrator uploads),
-the queue's defaults (colour, duplex, paper, secure print) and the queues it replaces. The Windows agent fetches its
+the queue's defaults (colour, duplex, paper, secure print, and optionally a captured print ticket) and the queues it
+replaces. The Windows agent fetches its
 printers on each hourly check-in (`GET /api/printers`), creates, adopts or corrects each queue, and reports
 (`POST /api/printer-results`); its half is in `clients/windows-agent/CLAUDE.md`. Real printers, addresses and offices
 are entered through the screen and live in the database only: this repository is public, so tests and fixtures use
@@ -2336,6 +2379,19 @@ make PCs delete a queue. `PrinterTests.TheSignedTextIsFixed` and the agent's `th
 same bytes. Networks and the PC list are not signed: the worst an edit there does is put an approved printer on
 another PC. The name, address and driver-name patterns on `Printer` are the boundary for the agent's PowerShell, which
 checks them again; widen one only with the agent.
+
+**Print defaults are a captured print ticket, signed on their own.** `Printer.PrintDefaults` is what
+`(Get-PrintConfiguration -PrinterName X).PrintTicketXML` prints for a queue an administrator set up by hand on the same
+driver. It carries the driver's whole DEVMODE in `ns0000:PageDevmodeSnapshot`, which is the only way to reach an option
+a driver keeps to itself. Fujifilm's Output Colour and Job Type are two: its drivers ignore the Windows colour flag that
+`Set-PrintConfiguration -Color` writes, which is how a Fujifilm queue reached PCs in colour and without Secure Print
+(December 2026). `PrintDefaultsSignature` covers `Printer.PrintDefaultsCanonicalTextFor` (name, driver name, the
+ticket's SHA-256), apart from `Signature`, so the printer's own text is unchanged and an agent that predates print
+defaults still verifies the printer and ignores both fields. Saving checks the ticket before anything changes
+(well-formed, a Print Schema `PrintTicket`, no DTD, at most 64 KB) and strips the BOM PowerShell's clipboard leaves; a
+blank box clears it. `PrinterTests.TheSignedDefaultsTextIsFixed` and the agent's `the_defaults_text_is_the_servers` pin
+the bytes. Secure print `Fujifilm` is now the ticket's Job Type plus each person's User ID, which the agent's tray fills;
+the `AccountMode` value the agent used to write, carried over from the NinjaOne script, was never read by those drivers.
 
 **Who gets a printer is one function, `PrinterAssignment.ServedTo`,** read by the agent's fetch, the screen's counts,
 the per-printer PC list and the host panel, so they cannot disagree. A Windows PC (never Windows Server, never a removed
@@ -2637,6 +2693,7 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
   blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
   for the old address) and never returned, logged or put into an error message. There is no settings screen in
   the admin UI yet; set it through the API.
+- The host page's `falconState` is `ok`, `not_set_up`, `not_synced_yet` (set up, first sync not run) or `failed`.
 
 
 ## Installing a missing security agent

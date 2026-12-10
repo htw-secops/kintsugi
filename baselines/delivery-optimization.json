@@ -1,0 +1,89 @@
+{
+  "name": "Windows Delivery Optimization (peer within the office)",
+  "items": [
+    {
+      "key": "do.download-mode",
+      "kind": "setting",
+      "scope": "machine",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "valueName": "DODownloadMode",
+      "valueType": "dword",
+      "data": "1",
+      "mode": "enforce",
+      "reason": "LAN peering: PCs share Windows update downloads with each other, so an office pulls an update over the internet link about once instead of once per PC. Set 0 (HTTP only) in a new version to switch peering off; enforce allows only 0 or 1."
+    },
+    {
+      "key": "do.peer-within-subnet",
+      "kind": "setting",
+      "scope": "machine",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "valueName": "DORestrictPeerSelectionBy",
+      "valueType": "dword",
+      "data": "1",
+      "mode": "enforce",
+      "reason": "Peer only with PCs in the same subnet. Without it Windows groups peers by public IP, and offices that share one internet exit would peer with each other across the WAN. Enforce allows only 1."
+    },
+    {
+      "key": "do.min-file-size-mb",
+      "kind": "setting",
+      "scope": "machine",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "valueName": "DOMinFileSizeToCache",
+      "valueType": "dword",
+      "data": "10",
+      "mode": "enforce",
+      "reason": "Cache files from 10 MB up for peers. Windows' default is 100 MB, which leaves most downloads unshared."
+    },
+    {
+      "key": "do.max-cache-age-seconds",
+      "kind": "setting",
+      "scope": "machine",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "valueName": "DOMaxCacheAge",
+      "valueType": "dword",
+      "data": "604800",
+      "mode": "enforce",
+      "reason": "Keep a cached file for 7 days (604800 seconds) so it can still be shared late in a patch cycle. Windows' default is 3 days."
+    },
+    {
+      "key": "do.max-cache-percent",
+      "kind": "setting",
+      "scope": "machine",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "valueName": "DOMaxCacheSize",
+      "valueType": "dword",
+      "data": "20",
+      "mode": "enforce",
+      "reason": "Let the cache use at most 20% of free disk, Windows' own default, pinned. Enforce allows 1 to 50."
+    },
+    {
+      "key": "do.min-battery-to-upload",
+      "kind": "setting",
+      "scope": "machine",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "valueName": "DOMinBatteryPercentageAllowedToUpload",
+      "valueType": "dword",
+      "data": "40",
+      "mode": "enforce",
+      "reason": "A laptop on battery above 40% still shares with its peers. By default Windows never uploads on battery, so an office of undocked laptops would have nobody to download from."
+    },
+    {
+      "key": "do.background-wait-seconds",
+      "kind": "setting",
+      "scope": "machine",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "valueName": "DODelayBackgroundDownloadFromHttp",
+      "valueType": "dword",
+      "data": "60",
+      "mode": "enforce",
+      "reason": "A background download waits up to 60 seconds for a peer before using the internet, so PCs that start at the same time don't all pull their own copy. Enforce allows 0 to 300."
+    }
+  ]
+}

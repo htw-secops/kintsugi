@@ -57,10 +57,10 @@ public class PrinterHandlerTests
 
     private Task<PrintersScreenDto> Save(
         PrinterDriverPackage package, string name = "OFFICE-COPIER", IReadOnlyList<string>? networks = null, bool active = true,
-        IReadOnlyList<string>? hosts = null, Guid? id = null) =>
+        IReadOnlyList<string>? hosts = null, Guid? id = null, string? printDefaults = null) =>
         new SavePrinterCommandHandler(Printers, Hosts, _signing.Object, _db, _sender.Object).Handle(
             new SavePrinterCommand(id, name, "192.0.2.10", package.Id, "Example PCL6 Driver", false, PrinterDuplex.TwoSidedLongEdge, "A4",
-                PrinterSecurePrint.None, [], "Example office", networks ?? ["192.0.2.0/24"], active, hosts ?? [], "admin"),
+                PrinterSecurePrint.None, [], "Example office", networks ?? ["192.0.2.0/24"], active, hosts ?? [], "admin", printDefaults),
             default);
 
     private Task<AgentPrintersDto> Fetch(Host host) =>
@@ -82,6 +82,34 @@ public class PrinterHandlerTests
         var printer = _db.Printers.Single();
         Assert.Equal("sig:" + printer.CanonicalText(package.Sha256).GetHashCode(), printer.Signature);
         Assert.Contains(package.Sha256, printer.CanonicalText(package.Sha256));
+    }
+
+    [Fact]
+    public async Task PrintDefaults_AreSignedOnTheirOwn_ServedWithThePrinter_AndClearedByABlankSave()
+    {
+        const string ticket =
+            "<psf:PrintTicket xmlns:psf=\"http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework\" version=\"1\"/>";
+        var package = await AddPackage();
+        var pc = AddHost("PC-1");
+
+        await Save(package, printDefaults: "﻿" + ticket);
+
+        var printer = _db.Printers.Single();
+        Assert.Equal(ticket, printer.PrintDefaults);
+        Assert.Equal("sig:" + printer.PrintDefaultsCanonicalText()!.GetHashCode(), printer.PrintDefaultsSignature);
+        // The printer's own signed text is untouched, so an agent that predates print defaults still verifies it.
+        Assert.Equal("sig:" + printer.CanonicalText(package.Sha256).GetHashCode(), printer.Signature);
+        var served = Assert.Single((await Fetch(pc)).Printers);
+        Assert.Equal(ticket, served.PrintDefaults);
+        Assert.Equal(printer.PrintDefaultsSignature, served.PrintDefaultsSignature);
+
+        await Assert.ThrowsAsync<DomainException>(() => Save(package, id: printer.Id, printDefaults: "<not-a-ticket/>"));
+
+        await Save(package, id: printer.Id);
+
+        served = Assert.Single((await Fetch(pc)).Printers);
+        Assert.Null(served.PrintDefaults);
+        Assert.Null(served.PrintDefaultsSignature);
     }
 
     [Fact]

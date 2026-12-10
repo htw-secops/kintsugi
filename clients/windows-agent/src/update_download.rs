@@ -29,7 +29,8 @@ const BUDGET: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Below this much free space on the system drive nothing is downloaded. A cumulative update needs
 /// several GB to download and unpack, so a drive that is nearly full is reported rather than filled.
-const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// `disk_cleanup::trigger` frees space below it too.
+pub(crate) const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
 /// On battery at or below this percentage nothing is downloaded. Plugged in, any charge is fine.
 const MIN_BATTERY_PERCENT: u8 = 30;
@@ -90,12 +91,16 @@ pub(crate) fn blocked_reason(free_bytes: Option<u64>, battery: Option<(bool, u8)
 }
 
 pub(crate) fn free_bytes_on_system_drive() -> Option<u64> {
+    system_drive_space().map(|(free, _)| free)
+}
+
+/// The system drive's free space and its size, in bytes.
+pub(crate) fn system_drive_space() -> Option<(u64, u64)> {
     let root = crate::win32::wide(&format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string())));
-    let mut free: u64 = 0;
-    // SAFETY: `root` is NUL-terminated and outlives the call; the two out-pointers we do not want are
-    // documented as optional.
-    let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then_some(free)
+    let (mut free, mut size): (u64, u64) = (0, 0);
+    // SAFETY: `root` is NUL-terminated and outlives the call; the out-pointer we do not want is documented as optional.
+    let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut size, std::ptr::null_mut()) };
+    (ok != 0).then_some((free, size))
 }
 
 /// `(on battery, percent)`; `None` when Windows does not say (255 is "unknown" for both fields).
@@ -525,7 +530,7 @@ mod tests {
 
     #[test]
     fn the_route_is_the_one_the_server_serves() {
-        let config = Config { api_base_url: "https://kintsugi.example.com/".to_string(), enrollment_token: None };
+        let config = Config { api_base_url: "https://kintsugi.example.com/".to_string(), fallback_api_base_url: None, api_base_url_from_env: false, enrollment_token: None };
         assert_eq!(config.update_downloads_url(), "https://kintsugi.example.com/api/update-downloads");
     }
 }

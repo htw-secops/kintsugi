@@ -50,6 +50,23 @@ public class RestartPolicyResolverTests
     }
 
     [Fact]
+    public void TheUptimeLimitIsOffUntilSet_AndReachesEveryDepartment()
+    {
+        Assert.Equal(0, RestartPolicyResolver.For(null, Fleet, []).MaxUptimeDays);
+
+        var weekly = RestartPolicySettings.Defaults();
+        weekly.SetMaxUptimeDays(7);
+        Assert.Equal(7, RestartPolicyResolver.For(null, weekly, []).MaxUptimeDays);
+        // An exempt department is sent it too; its treatment is what keeps it from being restarted.
+        var exempt = RestartPolicyResolver.For("Meeting Rooms", weekly, Rules);
+        Assert.Equal(("exempt", 7), (exempt.Treatment, exempt.MaxUptimeDays));
+
+        Assert.Throws<DomainException>(() => weekly.SetMaxUptimeDays(-1));
+        Assert.Throws<DomainException>(() => weekly.SetMaxUptimeDays(RestartPolicySettings.MaxMaxUptimeDays + 1));
+        Assert.Equal(7, weekly.MaxUptimeDays);
+    }
+
+    [Fact]
     public void AnUnknownRolloutIsRefused() =>
         Assert.Throws<DomainException>(() => RestartPolicySettings.Defaults().SetRollout((RestartRollout)7));
 
@@ -200,6 +217,9 @@ public class RestartPolicyValidationTests
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = [] }).IsValid, "at least one snooze option is required");
         Assert.False(_validator.Validate(Valid() with { Rollout = (RestartRollout)7 }).IsValid);
         Assert.True(_validator.Validate(Valid() with { Rollout = RestartRollout.Enforce }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { MaxUptimeDays = -1 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { MaxUptimeDays = 91 }).IsValid);
+        Assert.True(_validator.Validate(Valid() with { MaxUptimeDays = 7 }).IsValid);
         Assert.True(_validator.Validate(Valid() with { DeadlineHours = 8 }).IsValid, "an RMM's 8 hours");
         Assert.True(_validator.Validate(Valid() with { BusyExtensionHours = 0 }).IsValid, "no extension: the restart happens at the deadline");
         Assert.Equal(0, RestartPolicySettings.Create(8, "22:00-05:00", ["1h"], 0, 30, 5, true).BusyExtensionHours);
@@ -268,12 +288,13 @@ public class RestartPolicyHandlerTests
         _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
 
         var dto = await new UpdateRestartPolicySettingsCommandHandler(_repository.Object, _hosts.Object, _unit.Object).Handle(
-            new UpdateRestartPolicySettingsCommand(8, "23:00-04:00", ["1h"], 12, 45, 10, true, [new("Engineering", RestartTreatment.AdvanceNotice, 168, 48)], RestartRollout.Prompts),
+            new UpdateRestartPolicySettingsCommand(8, "23:00-04:00", ["1h"], 12, 45, 10, true, [new("Engineering", RestartTreatment.AdvanceNotice, 168, 48)], RestartRollout.Prompts, 7),
             CancellationToken.None);
 
         Assert.Equal(8, added!.DeadlineHours);
         Assert.Equal("1h", added.SnoozeOptions);
         Assert.Equal((RestartRollout.Prompts, RestartRollout.Prompts), (added.Rollout, dto.Rollout));
+        Assert.Equal((7, 7), (added.MaxUptimeDays, dto.MaxUptimeDays));
         Assert.Equal("Engineering", Assert.Single(replaced!).Department);
         Assert.Equal(new RestartDepartmentRuleDto("Engineering", RestartTreatment.AdvanceNotice, 168, 48), Assert.Single(dto.DepartmentRules));
         _unit.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
@@ -284,6 +305,7 @@ public class RestartPolicyHandlerTests
     {
         var existing = RestartPolicySettings.Defaults();
         existing.SetRollout(RestartRollout.Enforce);
+        existing.SetMaxUptimeDays(7);
         _repository.Setup(r => r.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(existing);
         _repository.Setup(r => r.GetRulesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
@@ -294,6 +316,7 @@ public class RestartPolicyHandlerTests
         Assert.Equal(10, existing.DeadlineHours);
         // A request that names no rollout switches it off rather than leaving whatever was there.
         Assert.Equal(RestartRollout.Off, existing.Rollout);
+        Assert.Equal(0, existing.MaxUptimeDays);
         _repository.Verify(r => r.AddSettingsAsync(It.IsAny<RestartPolicySettings>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

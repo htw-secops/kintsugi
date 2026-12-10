@@ -19,6 +19,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`HostRestartPolicyDto.rollout`** (`off`, `prompts`, `enforce`) is mirrored by the Windows agent's
   `restart_config::ServerRestartPolicy.rollout` and read by `Rollout::parse`, where anything else is Off. The admin UI
   reads the settings' `rollout` by name (`RestartRollout.wireName`). Only Windows hosts are sent a restart policy.
+- **`HostRestartPolicyDto.maxUptimeDays`** (0 is off, at most `RestartPolicySettings.MaxMaxUptimeDays`, 90) is mirrored by
+  `restart_config::ServerRestartPolicy.max_uptime_days` (`Option`, absent is off) and held to the same ceiling by
+  `days_up_past_limit`, where anything past it is off. The admin UI reads and writes `maxUptimeDays` in `restart_policy_mapper.dart`.
 - **`HostRestartPolicyDto.deadlineHours` and `deadlineDays` are both sent**, mirrored by `ServerRestartPolicy.deadline_hours`
   (`Option`, read first) and `deadline_days` (required by every agent before 0.78.0, so removing it from the DTO breaks their
   check-in parse). The admin UI and the update command carry hours only (`deadlineHours`).
@@ -28,6 +31,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `CreateHostResult`**, and both are `#[serde(default)]`, so a field the server moves or nests is read as
   absent with no error. `removalRequested` sat only inside `host` from the first commit until 2026-12, and
   no agent ever uninstalled itself; `CheckInAnswerShapeTests` now pins it.
+  `agentApiBaseUrl` (`CreateHostResult.AgentApiBaseUrl`, set by `HostsController.Create`) sits beside them and is read
+  the same way: absent or null means the agent keeps its address. It is followed by each agent's `api_address::follow`.
 - **`RegisterHostRequest` is the exception to "all three", deliberately, and the asymmetry is the
   point.** `operatingSystemId` is sent only by Linux (it is os-release's `ID`, which no other
   platform has) and `operatingSystemVersionId` only by Linux and Windows (VERSION_ID, and the
@@ -47,7 +52,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   reads; `snipe_url` lands in `AssetUrl`) and `IntegrationHostHealthResponse` (what host health answers). Nothing
   cross-checks them with the register. The admin UI mirrors `HostAssetDto` in `hostAssetFromJson` and
   `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
-  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`) are what put a field error under its box.
+  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`, `KevCallers[n]`) are what put a field error under its box.
 - **`IntegrationKevFindingsResponse` (`GET /api/integration/v1/kev-findings`) is mirrored by hand by the caller's collector**, snake_case, pinned
   per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) `found_at` may be null, and so may `exprt_rating` (the source's own risk word, upper-cased: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) and `kev_due_at` (CISA's due date, from the CVE row). They are facts as received, not a fix-by date: the caller works that out, and null means unknown, never "not overdue".
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
@@ -236,12 +241,15 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   refused. The Linux agent checks it for a deb; Windows and macOS check the vendor's signature and ignore it.
 - **The printer list is mirrored by hand with the Windows agent, and its signed text byte for byte** (IP-1089).
   `AgentPrintersDto` (`printers[]`, `defaultPrinter`) and `AgentPrinterDto` (`id`, `name`, `address`, `driverName`,
-  `driverSha256`, `driverSizeBytes`, `color`, `duplex`, `paper`, `securePrint`, `replaces`, `signature`;
+  `driverSha256`, `driverSizeBytes`, `color`, `duplex`, `paper`, `securePrint`, `replaces`, `signature`,
+  `printDefaults`, `printDefaultsSignature`;
   `Kintsugi.Application/Printers/PrinterDtos.cs`, `GET /api/printers`) and `ReportPrinterResultsCommand`
   (`results[]` of `printerId`, `state` `Installed|Failed`, `detail`; `POST /api/printer-results`) against
   `clients/windows-agent/src/printers.rs`. `duplex` (`OneSided|TwoSidedLongEdge|TwoSidedShortEdge`) and `securePrint`
   (`None|Canon|Fujifilm`) cross as names. `Printer.CanonicalTextFor` against the agent's rebuild, pinned by
-  `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`; the name, address and driver-name patterns
+  `PrinterTests.TheSignedTextIsFixed` and `the_signed_text_is_the_servers`, and `Printer.PrintDefaultsCanonicalTextFor`
+  against `defaults_canonical_text`, pinned by `PrinterTests.TheSignedDefaultsTextIsFixed` and
+  `the_defaults_text_is_the_servers` (`Printer.MaxPrintDefaultsLength` is `MAX_PRINT_DEFAULTS_CHARS`); the name, address and driver-name patterns
   on `Printer` are checked again by the agent before they reach PowerShell (`is_name`, `is_address`, `is_driver_name`,
   by hand), and `Printer.PaperSizes` and both enums' names are repeated there as closed lists (`PAPER_SIZES`,
   `DUPLEX_MODES`, `SECURE_PRINT`), so a new size or member needs the agent first or that printer is refused. The agent

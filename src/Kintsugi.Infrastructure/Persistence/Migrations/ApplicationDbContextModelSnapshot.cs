@@ -523,6 +523,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(5100)")
                         .HasDefaultValue("");
 
+                    b.Property<string>("HorizonCallers")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(5100)
+                        .HasColumnType("character varying(5100)")
+                        .HasDefaultValue("");
+
                     b.Property<string>("KevCallers")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -2757,6 +2764,14 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("PrintDefaults")
+                        .HasMaxLength(65536)
+                        .HasColumnType("character varying(65536)");
+
+                    b.Property<string>("PrintDefaultsSignature")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
                     b.Property<List<string>>("Replaces")
                         .IsRequired()
                         .HasColumnType("text[]");
@@ -2967,6 +2982,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<int>("FinalWarningMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MaxUptimeDays")
                         .HasColumnType("integer");
 
                     b.Property<string>("QuietHours")

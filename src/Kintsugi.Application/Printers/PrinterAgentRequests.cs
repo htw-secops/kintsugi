@@ -78,7 +78,7 @@ public class GetAgentPrintersQueryHandler : IRequestHandler<GetAgentPrintersQuer
                 var package = packages[p.DriverPackageId];
                 return new AgentPrinterDto(
                     p.Id, p.Name, p.Address, p.DriverName, package.Sha256, package.SizeBytes, p.Color, p.Duplex, p.Paper, p.SecurePrint,
-                    p.Replaces, p.Signature!);
+                    p.Replaces, p.Signature!, p.PrintDefaults, p.PrintDefaultsSignature);
             })
             .ToList();
 

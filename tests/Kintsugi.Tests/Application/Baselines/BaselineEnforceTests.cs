@@ -50,6 +50,7 @@ public class BaselineEnforceTests
 
     private const string SystemPolicies = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
     private const string ConsoleLock = @"SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51";
+    private const string DeliveryOptimization = BaselineItemRules.DeliveryOptimizationPath;
 
     private static BaselineItem IdleLock(string data, string mode = "enforce") =>
         Setting("lock.machine-inactivity-limit", data: data, valueName: "InactivityTimeoutSecs") with { Path = SystemPolicies, Mode = mode };
@@ -62,6 +63,10 @@ public class BaselineEnforceTests
     [InlineData(ConsoleLock, "ACSettingIndex", "1")]
     [InlineData(ConsoleLock, "DCSettingIndex", "1")]
     [InlineData(@"SOFTWARE\Policies\Google\Chrome", "WindowOcclusionEnabled", "1")]
+    [InlineData(DeliveryOptimization, "DODownloadMode", "0")]
+    [InlineData(DeliveryOptimization, "DODownloadMode", "1")]
+    [InlineData(DeliveryOptimization, "DORestrictPeerSelectionBy", "1")]
+    [InlineData(DeliveryOptimization, "DODelayBackgroundDownloadFromHttp", "300")]
     public void Validator_AcceptsEnforce_WithinTheValuesRange(string path, string valueName, string data)
     {
         var item = Setting("x", data: data, valueName: valueName) with { Path = path, Mode = "enforce" };
@@ -84,6 +89,13 @@ public class BaselineEnforceTests
     [InlineData(ConsoleLock, "ACSettingIndex", "0", "only at 1,")]
     [InlineData(ConsoleLock, "DCSettingIndex", "0", "only at 1,")]
     [InlineData(@"SOFTWARE\Policies\Google\Chrome", "WindowOcclusionEnabled", "2", "0 to 1")]
+    // IP-97: no group mode without a group id, no peering with the internet, no peer scope wider than the subnet.
+    [InlineData(DeliveryOptimization, "DODownloadMode", "2", "0 to 1")]
+    [InlineData(DeliveryOptimization, "DODownloadMode", "3", "0 to 1")]
+    [InlineData(DeliveryOptimization, "DORestrictPeerSelectionBy", "0", "only at 1")]
+    [InlineData(DeliveryOptimization, "DORestrictPeerSelectionBy", "2", "only at 1")]
+    [InlineData(DeliveryOptimization, "DODelayBackgroundDownloadFromHttp", "301", "0 to 300 seconds")]
+    [InlineData(DeliveryOptimization, "DOMaxCacheSize", "51", "1 to 50 percent of free disk")]
     public void Validator_RefusesEnforce_OutsideTheValuesRange(string path, string valueName, string data, string range)
     {
         var item = Setting("x", data: data, valueName: valueName) with { Path = path, Mode = "enforce" };

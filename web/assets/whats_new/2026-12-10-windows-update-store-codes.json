@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "A Windows cumulative update that fails with 0x80070306, 0x800F0993, 0x800F0989 or 0x800736B3 is now repaired by the next Windows agent itself, like other damaged update files: a second try, DISM, the update's full package from Microsoft's catalog, and last an in-place repair install. On Failed Updates it reads \"Windows' update files are damaged\" and stays out of the outstanding list while that runs, instead of \"An earlier base update is missing\" asking a person to install the package by hand."
+    }
+  ]
+}

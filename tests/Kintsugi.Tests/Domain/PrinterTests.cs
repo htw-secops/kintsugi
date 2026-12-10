@@ -32,6 +32,47 @@ public class PrinterTests
             printer.CanonicalText(Sha));
     }
 
+    private const string Ticket =
+        "<psf:PrintTicket xmlns:psf=\"http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework\" version=\"1\"/>";
+
+    /// <summary>
+    /// The text the print defaults' signature covers. <c>printers.rs</c>'s <c>the_defaults_text_is_the_servers</c> asserts
+    /// the same bytes, the ticket's SHA-256 included.
+    /// </summary>
+    [Fact]
+    public void TheSignedDefaultsTextIsFixed()
+    {
+        var printer = Make();
+        Assert.Null(printer.PrintDefaultsCanonicalText());
+
+        printer.SetPrintDefaults(Ticket);
+
+        Assert.Equal(
+            "kintsugi-printer-defaults-v1\nOFFICE-COPIER\nExample PCL6 Driver\na03476d109f6336490b53dfd335e3ca8c88d3040f3fa820f3590716006e76bf3",
+            printer.PrintDefaultsCanonicalText());
+    }
+
+    [Fact]
+    public void PrintDefaults_AreAPrintTicket_StoredWithoutTheBomPowerShellLeaves()
+    {
+        Assert.Equal(Ticket, Printer.NormalisePrintDefaults("﻿" + Ticket + "\r\n"));
+        Assert.Null(Printer.NormalisePrintDefaults("  "));
+        Assert.Null(Printer.NormalisePrintDefaults(null));
+
+        foreach (var bad in new[]
+                 {
+                     "not xml",
+                     "<PrintTicket/>",
+                     "<psf:PrintCapabilities xmlns:psf=\"http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework\"/>",
+                     "<!DOCTYPE x [<!ENTITY e \"boom\">]>" + Ticket,
+                     Ticket + "<second/>",
+                     Ticket.Replace("/>", ">" + new string(' ', Printer.MaxPrintDefaultsLength) + "</psf:PrintTicket>"),
+                 })
+        {
+            Assert.Throws<DomainException>(() => Printer.NormalisePrintDefaults(bad));
+        }
+    }
+
     [Fact]
     public void Renaming_RemovesTheOldQueue()
     {

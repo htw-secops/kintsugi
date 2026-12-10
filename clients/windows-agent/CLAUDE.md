@@ -405,7 +405,7 @@ patch cycle installs Windows updates and never restarts (`patch_cycle::execute`'
 with NinjaOne's patching off it is this policy's deadline that restarts a PC; without the rollout on, a PC that installed
 an update waits for its user. The
 engine lives in the service, not the tray, because the deadline is enforced with no tray running and only the service
-can restart the host. It reads: a restart needed (`os_update::reboot_pending`); idle, from each session's last input
+can restart the host. It reads: a restart needed (`os_update::reboot_pending`, or up for the policy's `maxUptimeDays`); idle, from each session's last input
 (`presence::idle_seconds`, `WTSINFOEX_LEVEL1.LastInputTime`; nobody logged on is idle, unreadable is busy); a call, from
 each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\...\CapabilityAccessManager\ConsentStore`
 (started, not stopped, and under 12 hours old, so a crashed program's leftover is not a call); device local time
@@ -474,12 +474,34 @@ goes out `advanceNoticeHours` before the deadline whether or not the reminders a
 deadline of its own, and **it is never restarted silently before that time**, so the announced time is the time. The
 warning, the countdown and the forced restart at the deadline are as for everyone.
 
+**A PC up too long needs a restart too** (0.84.0). The server's `maxUptimeDays` (Settings > Restart Policy, "Days without a
+restart"; 0, the default, is off, at most 90) makes a host up that many days count as needing a restart even when Windows asks
+for none (`restart_watch::up_too_long`, `restart_config::days_up_past_limit`). It opens the same cycle, with the same deadline,
+reminders, warning and forced restart, and a real restart (uptime back to nothing) ends it. Uptime is `GetTickCount64`, which
+counts sleep and survives a shutdown with Fast Startup, on purpose: a PC switched off every night has still not restarted.
+`carry_out` re-checks it with the registry keys right before restarting. Only the reminder's words differ: when Windows asks
+for no restart, the view carries `up_days` and the card says how many days instead of "Security updates are installed", which
+would be untrue. The final warning, the countdown, the plain-message notices and `shutdown.exe`'s own message no longer
+mention updates at all, so they are true for both. The cycle's report to the server does not say which it was.
+
 **A finished restart cycle is reported to the server** (`restart_watch::report_to_server`, called from the check-in beside the
 health report). When a cycle ends, `Saved::last_report` is kept and `report_sent` set false; the next check-in posts it to
 `POST /api/restart-reports` (required at, deadline, how it ended by the server's `RestartMethod` name, snoozes, extension
 and call grace, the times as RFC 3339 UTC) and sets `report_sent` once the server took it. A failed send is tried again at
 the next check-in, and the server keeps one report per cycle, so a repeat is harmless. A cycle with no recorded ending is
 dropped. Best-effort: it never fails the check-in. The server stores it as history and nothing acts on it.
+
+**A person's own shutdown is warned, not stopped, while Kintsugi installs Windows updates.** On Patch Tuesday, 9 Dec 2026,
+two people shut down from the Start menu partway through Kintsugi's install, and both installs were cancelled (0x800704C7,
+0x800F0820) and ran again, with another restart. The service cannot show anything in a session, and holding the shutdown
+in the service would not help: Windows Update cancels its install as soon as shutdown starts. So the tray does it. Every
+restart-prompt poll answers `Reply::installing` (`restart_watch::installing_windows`: the install mark, a feature upgrade,
+a repair install; not the download, which Windows keeps, nor the wusa check, which runs PowerShell), whether or not the
+prompts are on. While it is true the tray registers `ShutdownBlockReasonCreate` on its window and answers
+`WM_QUERYENDSESSION` with FALSE, so Windows stops a Shut down or Restart on its own "apps are preventing shutdown" page
+with `tray_menu::SHUTDOWN_WARNING` and "Shut down anyway". A sign-out (`ENDSESSION_LOGOFF`) goes through, since the
+service's install carries on with nobody signed in. A failed poll withdraws it, so a stopped service leaves nothing
+behind. It lags the install by up to a poll (30 seconds) at each end, and a held power button or a flat battery still wins.
 
 ## The in-place repair install (`repair_install.rs`)
 
@@ -640,10 +662,28 @@ say the rest; what is easy to break:
 - **Settings come from the patching policy** (`windowsDiskCleanup` on `GET /api/patching-policy`, `policy::DiskCleanupPolicy`,
   an `Option` so an older server's policy and an older agent's cache both read as off). The script takes them as
   `$deleteProfiles`, `$profileDays` and the rest, set by `disk_cleanup.rs` from validated numbers only, never text.
-- **Two ways in, and the switch gates only the first.** Automatic after the hourly check-in (below `freeSpaceGb`, or
-  `update_repair` left `repair-short-of-space` because the component-store repair waited for space), at most once a day.
+- **Two ways in, and the switch gates only the first.** Automatic after the hourly check-in (below `freeSpaceGb`, at 10% of
+  the drive's size free or less, under the 10 GB `update_download` needs, or `repair-short-of-space` left because the
+  component-store repair waited for space or `os_update::install` failed for it), at most once a day.
   Requested: the server's `disk-cleanup` action on a log-collection request (`hardware_check::DISK_CLEANUP`), from the
   device report's "Free up space now". It runs whatever the switch says and is not held by the day's limit, but stamps it.
+- **An automatic run empties the warned person's Downloads, an hour after they answer a popup warning**
+  (`disk_cleanup::step`). With Downloads in the policy, a run that is due first leaves the warning in `disk-cleanup.json`;
+  the tray's restart-prompt poll takes it (`take_notice`, chained after `hardware_check`'s in `restart_watch::answer`) and
+  stamps it shown. Pressing either of the card's buttons sends `notice-answered` (`Command::NoticeAnswered`, handled in
+  `restart_watch::answer` before the restart prompts), which stamps it answered (`note_answered`), and the first check-in
+  50 minutes or more after the *answer* runs with `$emptyDownloadsOf` set to that one profile folder. The hour runs from
+  the answer and not from the card going up, because a card on a PC left locked overnight was never read (review
+  of #255): a card that times out after its 50 minutes, or is closed with its close box, leaves the run to the days rule.
+  For the same reason no button has the focus, so a Return typed as the card takes the foreground cannot answer it. Only a PC with
+  exactly one person signed in, at the console, with a tray running, can be warned: with two, the warning could reach the
+  other one. Anyone else's Downloads, and every Downloads when nobody could be warned or the tray never took it, keep the
+  days rule. A warning over two hours old is given again. Both threads write the file, so every write goes through
+  `update_state` under its lock. The warning is a card like the restart prompts (`Notice.popup`, `restart_prompt::notice_card`),
+  on a thread of its own so it never waits behind an unanswered restart prompt and is never held while the person
+  presents; it stays up 50 minutes. A tray too old for the card ignores `popup` and shows the balloon (`Notice.text`),
+  which can never be answered, so it only ever leads to the days rule. The text names no storage product ("somewhere
+  safe, such as your cloud storage"): the card goes to every customer's fleet.
 - **Held, both ways**: on Windows Server, in maintenance, while a feature upgrade, a repair install, a Windows update or a
   `wusa` runs. A requested run held for a reason that passes reports `deferred`, so the action is asked again; a server
   reports `skipped`. Setup's folders are kept while a restart is pending or an upgrade or repair install is staged.
@@ -1116,7 +1156,7 @@ impersonates the test process's own user and round-trips the person's folder, hi
 ## The repair ladder for a damaged component store
 
 `update_repair.rs`. When `os_update::install` fails with one of `DAMAGED_STORE_CODES` (0x800F081F, 0x800F0831, 0x80073712,
-0x800F0922) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
+0x800F0922, and since December 2026 0x800F0993, 0x80070306, 0x800F0989, 0x800736B3) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
 through: **1** a second install, **2** `DISM /RestoreHealth` and install again, **3** the update's standalone `.msu` from the
 Microsoft Update Catalog, installed with `wusa`, and install again (what is left pending), **4** fail with
 `NEEDS_REPAIR: <KB>, <code> still fails after ...`, the original failure inside it. Step 4 goes to the server as the failed
@@ -1290,7 +1330,8 @@ is easy to break:
 - **What the script kept from NinjaOne's**: adoption by queue name, pnputil then `Add-PrinterDriver` by name then by the
   INF in the driver store that declares the model, the ARM64 fallback to `Microsoft PCL6 Class Driver`, the
   `IP_<address>` Standard TCP/IP port with WMI's `Win32_TCPIPPrinterPort` as the fallback, `Set-PrintConfiguration` only
-  where a setting differs, Canon `SecurePrintEnable` / Fujifilm `AccountMode`, and verification (queue there, on that
+  where a setting differs, Canon `SecurePrintEnable` (Fujifilm's `AccountMode` is no longer written: its drivers never
+  read it), and verification (queue there, on that
   driver and that port) before `Installed`. **Added**: an adopted queue on another port is re-pointed to
   `IP_<address>`, and one on another driver is moved to the configured one, unless it is on the ARM64 fallback and the
   configured driver still cannot be had. **A port already named `IP_<address>` that points at another host fails that
@@ -1309,6 +1350,24 @@ is easy to break:
   records the sign-in (the token's logon id plus the boot) in its own `default-printer-set.json`, so a tray restarted
   by a self-update does not set it again. A file naming none does nothing. The script unregisters NinjaOne's
   `HTW-SetDefaultPrinter` logon task whenever it is served at least one printer.
+- **Print defaults and the Fujifilm Secure Print User ID (9 Dec 2026).** A printer's captured print ticket
+  (`printDefaults`, signed apart over `defaults_canonical_text`; one that fails its check refuses the whole printer) is
+  applied with `Set-PrintConfiguration -PrintTicketXml` in place of colour, duplex and paper, and only while the queue
+  is on the configured driver: on the ARM64 fallback it would be another driver's DEVMODE. A Fujifilm driver rewrites
+  part of its private DEVMODE on every apply, so what reads back never equals the ticket. The script therefore keeps
+  `KintsugiPrintDefaults` (`<ticket SHA-256> <read-back SHA-256>`) in the queue's `PrinterDriverData`, gone with the
+  queue, and applies again only when either changes. The User ID is per person, in HKCU under the key the queue's
+  `PrinterDriverData\UserEntrySubPath` names (`Software\FUJIFILM\Print Driver Data\<driver>:<GUID>`, different for every
+  install), so it is the tray's: the service lists the Fujifilm secure print queues in `default-printer.json`
+  (`fujifilmSecurePrint`), and `fill_fujifilm_user_ids`, a thread of its own, fills an empty `UserInfo\SecurePrintUserID`
+  once a minute with the person's Google email before the `@`. The email is GCPW's (`outlook_signature::own_gcpw_email`;
+  `HKLM\SOFTWARE\Google\GCPW\Users` is readable by Users), because HTW's accounts are GCPW local accounts, for which
+  `GetUserNameExW(NameUserPrincipal)` has nothing. The driver ignores a value in a key it did not set up itself unless the
+  key's (default) value is its marker, REG_BINARY `40 00 00 00`, which the tray writes when it is absent. A User ID the
+  person set is never changed, and nobody's saved preferences (`HKCU\Printers\DevModePerUser`) are touched, so a person
+  who saved colour keeps it. Tested on the HP: the script as SYSTEM twice (applied, then left alone) and
+  `live_fujifilm_user_id_is_filled_once_and_marked` on a fresh key. Not tested here: a job released at a Fujifilm device
+  under a User ID with a dot in it.
 - **Tested on the HP test laptop as SYSTEM (8 Dec 2026)**, with `printers.ps1` byte for byte as `script_text` builds
   it, made-up queues on 192.0.2.x, and a package zipped from the laptop's own driver store (Canon Generic Plus PCL6,
   taken out of the spooler first): a fresh install from the package (pnputil, then `Add-PrinterDriver`), adoption,

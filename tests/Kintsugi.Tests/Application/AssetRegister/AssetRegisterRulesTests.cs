@@ -35,17 +35,17 @@ public class AssetRegisterRulesTests
     [Fact]
     public void KevCallers_AreTheirOwnList_AndNullKeepsIt()
     {
-        var settings = AssetRegisterSettings.Create(false, null, "https://x.example.com/", ["health@example.com"], [" KEV@Example.com ", "kev@example.com"]);
+        var settings = AssetRegisterSettings.Create(false, null, "https://x.example.com/", ["health@example.com"], kevCallers: [" KEV@Example.com ", "kev@example.com"]);
 
         Assert.Equal(["kev@example.com"], settings.KevCallerList);
         Assert.True(settings.IsKevCaller("Kev@example.com"));
         Assert.False(settings.IsKevCaller("health@example.com"));
         Assert.False(settings.IsHealthCaller("kev@example.com"));
 
-        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], null);
+        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], kevCallers: null);
         Assert.Equal(["kev@example.com"], settings.KevCallerList);
 
-        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], []);
+        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], kevCallers: []);
         Assert.Empty(settings.KevCallerList);
         Assert.False(settings.IsKevCaller("kev@example.com"));
     }
@@ -53,9 +53,9 @@ public class AssetRegisterRulesTests
     [Fact]
     public void KevCallers_MustBeEmailAddresses_AndAtMostTheCap()
     {
-        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], ["not-an-email"]));
+        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], kevCallers: ["not-an-email"]));
         var tooMany = Enumerable.Range(0, AssetRegisterSettings.MaxKevCallers + 1).Select(i => $"u{i}@example.com").ToList();
-        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], tooMany));
+        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], kevCallers: tooMany));
     }
 
     [Fact]
@@ -76,6 +76,22 @@ public class AssetRegisterRulesTests
         Assert.True(settings.IsHealthCaller("READER@example.com"));
         Assert.False(settings.IsHealthCaller("reader@example.com.evil.example"));
         Assert.False(settings.IsHealthCaller(null));
+    }
+
+    [Fact]
+    public void TheHorizonList_IsItsOwn_AndANullSaveKeepsIt()
+    {
+        var settings = AssetRegisterSettings.Create(false, null, "aud", ["health@example.com"], ["Horizon@Example.com"]);
+
+        Assert.True(settings.IsHorizonCaller("horizon@example.com"));
+        Assert.False(settings.IsHorizonCaller("health@example.com"));
+        Assert.False(settings.IsHealthCaller("horizon@example.com"));
+
+        settings.Update(false, null, "aud", ["health@example.com"], null);
+        Assert.Equal(["horizon@example.com"], settings.HorizonCallerList);
+
+        settings.Update(false, null, "aud", ["health@example.com"], []);
+        Assert.Empty(settings.HorizonCallerList);
     }
 
     [Theory]

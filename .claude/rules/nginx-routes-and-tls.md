@@ -16,8 +16,9 @@ configuration and the server. Nothing checks that they agree.
 - A new server-side route needs a `location` in `nginx/default.conf` *above* the SPA fallback, or
   nginx answers it with `index.html` — a 200 containing markup rather than a 404, which is
   considerably harder to diagnose. The fallback is deliberately the last block in the file.
-- `/api/integration/v1/host-health` (IP-1011) and `/api/integration/v1/kev-findings` each have their **own `=` location** too, GET only, `Cookie`
-  dropped; every other `/api/integration` path is a 404 from the regex after it. Its application half is
+- `/api/integration/v1/host-health` (IP-1011), `/api/integration/v1/horizon-compliance` and `/api/integration/v1/kev-findings` each
+  have their **own `=` location** too, GET only, `Cookie` dropped; every other `/api/integration` path is a
+  404 from the regex after them. Its application half is
   `[RequireIntegrationCaller]` on `IntegrationController`; `IntegrationCallerRouteTests` reads the
   location back out of `default.conf`. A new integration route needs both halves.
 - `/api/remote-control` is gated by its **own `=` location** in `nginx/default.conf`, not by the

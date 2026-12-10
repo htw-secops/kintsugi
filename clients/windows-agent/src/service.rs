@@ -301,6 +301,10 @@ struct RegisterHostResponse {
     /// server that predates it, which leaves the agreed defaults. See `restart_config`.
     #[serde(default)]
     restart_policy: Option<crate::restart_config::ServerRestartPolicy>,
+    /// The address the server wants its agents to use (`CreateHostResult.AgentApiBaseUrl`), followed by `api_address::follow`.
+    /// Absent from a server that predates it, or that has no `AGENT_API_BASE_URL`, which leaves the address alone.
+    #[serde(default)]
+    agent_api_base_url: Option<String>,
     #[serde(default)]
     host: Option<CheckInHost>,
 }
@@ -491,8 +495,22 @@ impl Agent {
             restart_because: restart.because,
             disk_encryption: Some(disk_encryption.to_string()),
         };
-        let host_response: RegisterHostResponse =
-            post_with_retry(&self.client, &self.config.register_host_url(), &host_request).context("failed to register host")?;
+        // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
+        // if it names another. See `api_address`.
+        let config_path = config::default_config_path();
+        let send = |base: &str, retry: bool| -> Result<RegisterHostResponse> {
+            let url = self.config.at(base).register_host_url();
+            post_with_attempts(&self.client, &url, &host_request, if retry { MAX_ATTEMPTS } else { 1 })
+        };
+        let (host_response, failed_over) =
+            crate::api_address::register(&self.config, &config_path, send).context("failed to register host")?;
+        let current = failed_over.clone().unwrap_or_else(|| self.config.clone());
+        let followed = crate::api_address::follow(&current, &config_path, host_response.agent_api_base_url.as_deref(), |base| {
+            send(base, false).map(|_| ())
+        });
+        if let Some(moved) = followed.or(failed_over) {
+            self.config = moved;
+        }
 
         if let Some(policy) = &host_response.restart_policy {
             crate::restart_config::store(policy);
@@ -1218,10 +1236,21 @@ pub fn get_with_retry(
 }
 
 pub fn post_with_retry<T: Serialize, R: serde::de::DeserializeOwned>(client: &reqwest::blocking::Client, url: &str, body: &T) -> Result<R> {
+    post_with_attempts(client, url, body, MAX_ATTEMPTS)
+}
+
+/// `post_with_retry` with its own number of attempts: one, for a check-in sent to a second address (`api_address`),
+/// which should say quickly whether that address works rather than spend the whole backoff finding out.
+fn post_with_attempts<T: Serialize, R: serde::de::DeserializeOwned>(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    body: &T,
+    attempts: u32,
+) -> Result<R> {
     let mut backoff = INITIAL_BACKOFF;
     let mut last_error = None;
 
-    for attempt in 1..=MAX_ATTEMPTS {
+    for attempt in 1..=attempts {
         match client.post(url).json(body).send() {
             Ok(response) if response.status().is_success() => {
                 let status = response.status();
@@ -1244,19 +1273,19 @@ pub fn post_with_retry<T: Serialize, R: serde::de::DeserializeOwned>(client: &re
                 // where "invalid peer certificate: UnknownIssuer" lives, and without it a server
                 // presenting an untrusted certificate is indistinguishable in this log from a
                 // network outage. That cost real time to diagnose once; don't drop the `#`.
-                logging::warn(&format!("attempt {attempt}/{MAX_ATTEMPTS} to {url} failed: {err:#}"));
+                logging::warn(&format!("attempt {attempt}/{attempts} to {url} failed: {err:#}"));
                 last_error = Some(err);
             }
         }
 
-        if attempt < MAX_ATTEMPTS {
+        if attempt < attempts {
             std::thread::sleep(backoff);
             backoff *= 2;
         }
     }
 
     Err(anyhow::anyhow!(
-        "failed after {MAX_ATTEMPTS} attempts: {}",
+        "failed after {attempts} attempts: {}",
         last_error.map(|e| e.to_string()).unwrap_or_default()
     ))
 }
@@ -1315,10 +1344,9 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     // whereas this loop spends its life asleep on a two-second timer. Sharing one would mean a
     // session request waiting for the next tick, and a frame stream inside the queue's poll.
     {
-        let remote_config = Config::load();
         let remote_serial = agent.serial_number().to_string();
         let remote_shutdown = shutdown.clone();
-        std::thread::spawn(move || crate::remote_control::run(remote_config, remote_serial, remote_shutdown));
+        std::thread::spawn(move || crate::remote_control::run(remote_serial, remote_shutdown));
     }
 
     // Runs immediately at startup — the counterpart to the macOS LaunchDaemon's RunAtLoad, and what

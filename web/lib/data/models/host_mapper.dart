@@ -58,6 +58,16 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       securityAgents: json['securityAgents'] as String?,
       securityAgentsReason: json['securityAgentsReason'] as String?,
       securityAgentDeviceIdChanged: json['securityAgentDeviceIdChanged'] as bool? ?? false,
+      securityTools: [
+        for (final t in (json['securityTools'] as List<dynamic>? ?? const []))
+          SecurityTool(
+            provider: (t as Map<String, dynamic>)['provider'] as String,
+            status: t['status'] as String? ?? 'unknown',
+            statusReason: t['statusReason'] as String?,
+            version: t['version'] as String?,
+            checkedUtc: dateTimeFromJson(t['checkedAtUtc']),
+          ),
+      ],
       diskEncryption: _text(json['diskEncryption'])?.toLowerCase(),
       asset: switch (json['asset']) {
         final Map<String, dynamic> asset => hostAssetFromJson(asset),

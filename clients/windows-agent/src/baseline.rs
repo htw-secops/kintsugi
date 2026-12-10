@@ -79,7 +79,7 @@ const SCHEMA: u32 = 1;
 /// (`enforceable`). Widening either is a reviewed change here and in the server's
 /// `BaselineItemRules.EnforceableValues`, whose test reads this block, so keep each entry on the
 /// `(r"…", "…", "…", n, n)` shape. The server's copy says why each range is what it is.
-const ENFORCEABLE: [(&str, &str, &str, u64, u64); 4] = [
+const ENFORCEABLE: [(&str, &str, &str, u64, u64); 11] = [
     // Master Daily section 17, the enforce pilot: Chrome keeps its file and folder pickers open.
     (r"SOFTWARE\Policies\Google\Chrome", "WindowOcclusionEnabled", "dword", 0, 1),
     // IP-926: "Interactive logon: Machine inactivity limit", in seconds. 0 is no lock at all.
@@ -87,6 +87,15 @@ const ENFORCEABLE: [(&str, &str, &str, u64, u64); 4] = [
     // IP-926: "Require a password when a computer wakes" (CONSOLELOCK), plugged in and on battery.
     (r"SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51", "ACSettingIndex", "dword", 1, 1),
     (r"SOFTWARE\Policies\Microsoft\Power\PowerSettings\0e796bdb-100d-47d6-a2d5-f7d2daa51f51", "DCSettingIndex", "dword", 1, 1),
+    // IP-97: Delivery Optimization peering, kept to the PC's own subnet. Never mode 2 or 3, never any peer
+    // scope but the subnet, and a background wait short enough for `update_download`'s ten-minute budget.
+    (r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", "dword", 0, 1),
+    (r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DORestrictPeerSelectionBy", "dword", 1, 1),
+    (r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DOMinFileSizeToCache", "dword", 1, 1024),
+    (r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DOMaxCacheAge", "dword", 86400, 2592000),
+    (r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DOMaxCacheSize", "dword", 1, 50),
+    (r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DOMinBatteryPercentageAllowedToUpload", "dword", 0, 100),
+    (r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODelayBackgroundDownloadFromHttp", "dword", 0, 300),
 ];
 
 /// Everything an `outlook-signature` item can ever make this agent write, as (target, path, value name,

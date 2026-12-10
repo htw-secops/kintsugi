@@ -34,6 +34,7 @@ public class UpdateRestartPolicySettingsCommandHandler : IRequestHandler<UpdateR
         }
 
         settings.SetRollout(request.Rollout);
+        settings.SetMaxUptimeDays(request.MaxUptimeDays);
 
         var rules = request.DepartmentRules
             .Select(r => RestartDepartmentRule.Create(r.Department, r.Treatment, r.DeadlineHours, r.AdvanceNoticeHours))

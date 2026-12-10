@@ -926,7 +926,7 @@ pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
     state.notified = true;
     state.save(&path);
     logging::info("hardware check: telling the person a memory test will run at the next restart");
-    Some(crate::restart_prompt::Notice { title: NOTICE_TITLE.to_string(), text: NOTICE_TEXT.to_string() })
+    Some(crate::restart_prompt::Notice { title: NOTICE_TITLE.to_string(), text: NOTICE_TEXT.to_string(), popup: None })
 }
 
 fn now_epoch() -> i64 {
@@ -1611,7 +1611,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Err("the checks took longer than the time budget".to_string())).unwrap();
 
-        let config = crate::config::Config { api_base_url: "https://kintsugi.example.com".into(), enrollment_token: None };
+        let config = crate::config::Config { api_base_url: "https://kintsugi.example.com".into(), fallback_api_base_url: None, api_base_url_from_env: false, enrollment_token: None };
         let hardware = finish(rx, Duration::from_secs(1), &actions(&[MEMORY_TEST, DEVICE_UPDATES, "firmware-update"]), &config, None, false).unwrap();
 
         assert_eq!(hardware.actions.iter().map(|a| (a.action.as_str(), a.outcome)).collect::<Vec<_>>(), vec![(MEMORY_TEST, "deferred"), (DEVICE_UPDATES, "deferred")]);

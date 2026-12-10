@@ -10,7 +10,7 @@ namespace Kintsugi.WebApi.Filters;
 /// <summary>
 /// Requires a Google-signed ID token from an allowed integration caller (IP-1011): another system reading this server
 /// with its own Workload Identity, never a person and never an agent. Today that is the asset register reading host
-/// health.
+/// health and Horizon reading the compliance feed, each against its own caller list.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,7 +26,7 @@ namespace Kintsugi.WebApi.Filters;
 /// The order is cheapest first, and every refusal is the same bare 401, since a reason would tell a prober which check
 /// it passed: no settings, no audience or no callers saved (refuse everyone — there is no "any caller" mode); no bearer
 /// token; a token that does not verify for the saved audience (<see cref="GoogleIdTokenVerifier"/>: signature, issuer,
-/// audience, lifetime); <c>email_verified</c> not true; an email not on <see cref="AssetRegisterSettings.HealthCallers"/>.
+/// audience, lifetime); <c>email_verified</c> not true; an email not on the route's caller list (<see cref="AssetRegisterSettings.HealthCallers"/> or <see cref="AssetRegisterSettings.HorizonCallers"/>).
 /// </para>
 /// <para>
 /// <strong>Every call is audited, refusals included</strong>, as one log line under <see cref="AuditEvent"/> naming the
@@ -38,10 +38,11 @@ namespace Kintsugi.WebApi.Filters;
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
 {
-    /// <summary>Which caller list a route checks. Each route must name one (no default, so a new route cannot quietly get the host-health callers), so being on one list never opens the other route.</summary>
+    /// <summary>Which caller list a route checks. Each route must name one (there is no default, so a new route cannot quietly get the host-health callers), so being on one list never opens another route.</summary>
     public enum CallerList
     {
         HostHealth,
+        HorizonCompliance,
         KevFindings,
     }
 
@@ -83,7 +84,12 @@ public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
     private static async Task<(string? Caller, string? Refusal)> DecideAsync(HttpContext http, CallerList list)
     {
         var settings = await http.RequestServices.GetRequiredService<IAssetRegisterSettingsRepository>().GetAsync(http.RequestAborted);
-        var callers = list == CallerList.KevFindings ? settings?.KevCallerList : settings?.HealthCallerList;
+        var callers = list switch
+        {
+            CallerList.HorizonCompliance => settings?.HorizonCallerList,
+            CallerList.KevFindings => settings?.KevCallerList,
+            _ => settings?.HealthCallerList,
+        };
         if (settings?.HealthAudience is null || callers is null || callers.Count == 0)
         {
             return (null, "no audience or callers are configured for this route");
@@ -107,7 +113,12 @@ public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
             return (verified.Email, "the token's email is not verified");
         }
 
-        var allowed = list == CallerList.KevFindings ? settings.IsKevCaller(verified.Email) : settings.IsHealthCaller(verified.Email);
+        var allowed = list switch
+        {
+            CallerList.HorizonCompliance => settings.IsHorizonCaller(verified.Email),
+            CallerList.KevFindings => settings.IsKevCaller(verified.Email),
+            _ => settings.IsHealthCaller(verified.Email),
+        };
         return allowed
             ? (verified.Email, null)
             : (verified.Email, "the caller is not on the allowed list");

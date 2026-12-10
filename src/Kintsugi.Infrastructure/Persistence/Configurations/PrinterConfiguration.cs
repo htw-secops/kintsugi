@@ -23,6 +23,8 @@ public class PrinterConfiguration : IEntityTypeConfiguration<Printer>
         builder.Property(p => p.AssignedHostIds);
         builder.Property(p => p.Office).HasMaxLength(Printer.MaxOfficeLength);
         builder.Property(p => p.Signature).HasMaxLength(256);
+        builder.Property(p => p.PrintDefaults).HasMaxLength(Printer.MaxPrintDefaultsLength);
+        builder.Property(p => p.PrintDefaultsSignature).HasMaxLength(256);
         builder.Property(p => p.CreatedBy).HasMaxLength(255);
         builder.Property(p => p.UpdatedBy).HasMaxLength(255);
         builder.HasIndex(p => p.Name).IsUnique();

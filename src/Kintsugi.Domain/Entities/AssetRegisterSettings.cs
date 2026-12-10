@@ -36,6 +36,8 @@ public class AssetRegisterSettings : BaseEntity
     /// <summary>Service accounts allowed to read host health. A handful in practice; the cap bounds the column.</summary>
     public const int MaxHealthCallers = 20;
 
+    /// <summary>Service accounts allowed to read the Horizon compliance feed. Its own cap, like its own list.</summary>
+    public const int MaxHorizonCallers = 20;
     /// <summary>Service accounts allowed to read the known-exploited findings feed. Its own cap, like its own list.</summary>
     public const int MaxKevCallers = 20;
 
@@ -64,6 +66,11 @@ public class AssetRegisterSettings : BaseEntity
     /// <summary>The caller emails allowed to read host health, lower-cased, one per line. Empty refuses every caller.</summary>
     public string HealthCallers { get; private set; } = string.Empty;
 
+    /// <summary>The caller emails allowed to read the Horizon compliance feed, lower-cased, one per line. A list of its
+    /// own, not <see cref="HealthCallers"/>: host health names every device's last signed-in user and disk encryption, which the
+    /// compliance feed does not, so one shared list would let Horizon read host health. Being allowed the one never allows the other. Empty refuses every caller. The audience is
+    /// shared (<see cref="HealthAudience"/>); the list is what says who may ask.</summary>
+    public string HorizonCallers { get; private set; } = string.Empty;
     /// <summary>The caller emails allowed to read the known-exploited findings feed, lower-cased, one per line. A list of its
     /// own, not <see cref="HealthCallers"/>: which hosts carry an exploitable vulnerability is more sensitive than whether
     /// an agent is installed, so being allowed the one never allows the other. Empty refuses every caller. The audience is
@@ -88,19 +95,20 @@ public class AssetRegisterSettings : BaseEntity
     }
 
     public static AssetRegisterSettings Create(
-        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? kevCallers = null)
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null, IEnumerable<string>? kevCallers = null)
     {
         var settings = new AssetRegisterSettings();
-        settings.Apply(enabled, endpointUrl, healthAudience, healthCallers, kevCallers);
+        settings.Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers, kevCallers);
         return settings;
     }
 
-    /// <param name="kevCallers">Null keeps the stored list, so a settings page that predates the list cannot clear it by
+    /// <param name="horizonCallers">Null keeps the stored list, so a settings page that predates the list cannot clear it by
     /// saving; an empty list clears it on purpose.</param>
+    /// <param name="kevCallers">The same for the known-exploited findings list.</param>
     public void Update(
-        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? kevCallers = null)
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null, IEnumerable<string>? kevCallers = null)
     {
-        Apply(enabled, endpointUrl, healthAudience, healthCallers, kevCallers ?? KevCallerList);
+        Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers ?? HorizonCallerList, kevCallers ?? KevCallerList);
         MarkUpdated();
     }
 
@@ -108,11 +116,15 @@ public class AssetRegisterSettings : BaseEntity
 
     public IReadOnlyList<string> HealthCallerList => Lines(HealthCallers);
 
+    public IReadOnlyList<string> HorizonCallerList => Lines(HorizonCallers);
     public IReadOnlyList<string> KevCallerList => Lines(KevCallers);
 
     /// <summary>Whether <paramref name="email"/> may read host health. Case-insensitive; an empty list allows nobody.</summary>
     public bool IsHealthCaller(string? email) => IsListed(HealthCallerList, email);
 
+    /// <summary>Whether <paramref name="email"/> may read the Horizon compliance feed. Case-insensitive; an empty list
+    /// allows nobody, and being a host-health caller does not count.</summary>
+    public bool IsHorizonCaller(string? email) => IsListed(HorizonCallerList, email);
     /// <summary>Whether <paramref name="email"/> may read the known-exploited findings feed. Case-insensitive; an empty list
     /// allows nobody, and being a host-health caller does not count.</summary>
     public bool IsKevCaller(string? email) => IsListed(KevCallerList, email);
@@ -175,7 +187,7 @@ public class AssetRegisterSettings : BaseEntity
     }
 
     private void Apply(
-        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? kevCallers)
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers, IEnumerable<string>? kevCallers)
     {
         var url = Normalize(endpointUrl);
         if (url is not null && (url.Length > MaxUrlLength || !IsHttpsUrl(url)))
@@ -190,11 +202,13 @@ public class AssetRegisterSettings : BaseEntity
         }
 
         var callers = NormalizeCallers(healthCallers, MaxHealthCallers, "host-health");
+        var horizon = NormalizeCallers(horizonCallers, MaxHorizonCallers, "Horizon-compliance");
         var kev = NormalizeCallers(kevCallers, MaxKevCallers, "known-exploited-findings");
 
         EndpointUrl = url;
         HealthAudience = audience;
         HealthCallers = string.Join('\n', callers);
+        HorizonCallers = string.Join('\n', horizon);
         KevCallers = string.Join('\n', kev);
         Enabled = enabled;
         if (Enabled && !IsConfigured)

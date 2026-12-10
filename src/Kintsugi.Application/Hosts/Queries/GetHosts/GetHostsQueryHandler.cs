@@ -127,6 +127,10 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                     SecurityAgents = coverage?.State,
                     SecurityAgentsReason = coverage?.Reason,
                     SecurityAgentDeviceIdChanged = idChanged.Contains(host.Id),
+                    SecurityTools = securityRows[host.Id]
+                        .OrderBy(r => r.Provider, StringComparer.Ordinal)
+                        .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc))
+                        .ToList(),
                 };
             })
             .ToList();

@@ -35,8 +35,13 @@ public class OperatingSystemUpdateFailureTests
     [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0x80073712: 2026-11 Security Update (KB5132061) (26200.9974)\r\ninstalled 1 update(s), result code 4\r\ninstall failed with result code 4", "Windows' update files are damaged")]
     // The repair ladder's last word wins over the damaged-store codes that are also in the text.
     [InlineData("Windows", "NEEDS_REPAIR: KB5132061, 0x800F081F still fails after a second install failed, then DISM ran. This host needs an in-place repair install of Windows: install result code 4, 0x800F081F: 2026-11 Cumulative Update (KB5132061)", "Kintsugi will reinstall Windows over itself")]
-    [InlineData("Windows", "install result code 4, 0x800F0993: 2026-10 Cumulative Update (KB5127648)", "An earlier base update is missing")]
-    [InlineData("Windows", "download result code 4, 0x80070306: 2026-10 Cumulative Update (KB5127648)", "An earlier base update is missing")]
+    // Patch Tuesday, 9 Dec 2026: the codes the agent's repair ladder took on then.
+    [InlineData("Windows", "install result code 4, 0x800F0993: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged")]
+    [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0x80070306: 2026-12 Security Update (KB5135566) (26300.10248)\r\ninstall result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137299)", "Windows' update files are damaged")]
+    [InlineData("Windows", "install result code 4, 0x800F0989: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged")]
+    [InlineData("Windows", "install result code 4, 0x800736B3: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged")]
+    // ...and the ladder's last word wins over them, as over the older codes.
+    [InlineData("Windows", "NEEDS_REPAIR: KB5135566, 0x80070306 still fails after a second install failed, then DISM ran: install result code 4, 0x80070306: 2026-12 Security Update (KB5135566)", "Kintsugi will reinstall Windows over itself")]
     [InlineData("macOS", "softwareupdate: not authorized to install", "macOS would not authorise the install")]
     [InlineData("Linux", "E: Could not get lock /var/lib/dpkg/lock-frontend - open (11: Resource temporarily unavailable)", "Another package manager is running")]
     [InlineData("Linux", "E: dpkg was interrupted, you must manually run 'dpkg --configure -a'", "An earlier install was interrupted")]
@@ -102,6 +107,8 @@ public class OperatingSystemUpdateFailureTests
     [InlineData("an in-place repair install was tried and did not take with Kintsugi's Windows ISO for en-US at build 26300: Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and setup could not copy CrowdStrike\\CSBoot.sys into the new Windows (setup's logs: C:\\ProgramData\\Kintsugi\\kintsugi-agent\\repair-media\\setup-logs). It is not tried again with that ISO; a newer one on the Clients screen is: NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Windows could not repair itself", false)]
     // repair_install.rs's record_failure wanting another repair install after one did not take: not "Kintsugi is reinstalling".
     [InlineData("an in-place repair install was tried and did not take (Windows rolled it back after the restart, setup result 0xC1900101-0x20017); Windows Update still fails on broken servicing, so another is wanted with an ISO this PC has not tried: NEEDS_REPAIR: KB5132061, 0x800F081F still fails: B", "Windows could not repair itself", false)]
+    // Patch Tuesday, 9 Dec 2026: a cumulative update on a PC upgraded in place. The ladder takes it now, so not a person's yet.
+    [InlineData("the Windows Update install exited with exit code: 1: install result code 4, 0x80070306: 2026-12 Security Update (KB5135566) (26300.10248)\r\ninstall result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137299)\r\nfailed 2 of 2 update(s)", "Windows' update files are damaged", true)]
     [InlineData("install result code 4, 0x800706BE: Windows 11, version 26H2", "Windows Update's service stopped", true)]
     [InlineData("restarted the Windows Update services, still failed: install result code 4, 0x800706BE: B", "Windows Update's service keeps stopping", false)]
     [InlineData("download result code 4, 0x80070002: Defender platform update", "A downloaded update was missing or damaged", true)]

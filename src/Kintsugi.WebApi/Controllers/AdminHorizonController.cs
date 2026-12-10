@@ -10,8 +10,9 @@ namespace Kintsugi.WebApi.Controllers;
 /// </summary>
 /// <remarks>
 /// Under <c>api/admin</c> and behind <c>[RequireAdminSession]</c>, so nginx's agent regex can never match it and nothing
-/// anonymous reaches it. That also means a script cannot call it: there is deliberately no machine-to-machine token yet, and
-/// adding one is a decision about a new credential, not something to slip in here (see "The Autonomy page" in src/CLAUDE.md).
+/// anonymous reaches it. That also means a script cannot call it. Horizon reads the same rows from
+/// <c>GET /api/integration/v1/horizon-compliance</c> (<see cref="IntegrationController"/>), with its own Google ID token
+/// from a caller named on Settings > Asset Register; there is no other machine-to-machine credential.
 /// </remarks>
 [ApiController]
 [Route("api/admin/horizon")]

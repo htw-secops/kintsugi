@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Baselines can now enforce Windows Delivery Optimization, so PCs in the same office share Windows update downloads instead of each pulling its own copy over the internet. Paste baselines/delivery-optimization.json into Baselines, sign it and assign it to every Windows host; unassign it to stop. PCs keep peers to their own subnet, never across offices, and enforcing needs the next Windows agent."
+    }
+  ]
+}

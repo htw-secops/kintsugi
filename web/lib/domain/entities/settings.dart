@@ -754,6 +754,7 @@ class AssetRegisterSettings extends Equatable {
     this.endpointUrl,
     this.healthAudience,
     this.healthCallers = const [],
+    this.horizonCallers = const [],
     this.kevCallers = const [],
     this.lastPullUtc,
     this.lastPullStatus,
@@ -773,6 +774,9 @@ class AssetRegisterSettings extends Equatable {
   /// Service-account emails allowed to read host health. Empty refuses everyone.
   final List<String> healthCallers;
 
+  /// Service-account emails allowed to read the Horizon compliance feed. A list of its own: a host-health caller
+  /// is not one by being on the other. Empty refuses everyone.
+  final List<String> horizonCallers;
   /// Service-account emails allowed to read the known-exploited findings feed. A list of its own: a host-health caller
   /// is not one by being on the other. Empty refuses everyone.
   final List<String> kevCallers;
@@ -794,6 +798,7 @@ class AssetRegisterSettings extends Equatable {
         endpointUrl,
         healthAudience,
         healthCallers,
+        horizonCallers,
         kevCallers,
         lastPullUtc,
         lastPullStatus,
@@ -946,6 +951,7 @@ class RestartPolicySettings extends Equatable {
     this.departmentRules = const [],
     this.knownDepartments = const [],
     this.rollout = RestartRollout.off,
+    this.maxUptimeDays = 0,
   });
 
   /// `RestartPolicySettings.AllowedSnoozeOptions` on the server, in the words the agent reads.
@@ -969,6 +975,9 @@ class RestartPolicySettings extends Equatable {
   /// Whether the policy shows anything or restarts anything, for every Windows PC. Off until an administrator chooses.
   final RestartRollout rollout;
 
+  /// A PC up this many days needs a restart as if it had installed updates. 0 is off.
+  final int maxUptimeDays;
+
   @override
   List<Object?> get props => [
         deadlineHours,
@@ -981,5 +990,6 @@ class RestartPolicySettings extends Equatable {
         departmentRules,
         knownDepartments,
         rollout,
+        maxUptimeDays,
       ];
 }
