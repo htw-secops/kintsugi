@@ -661,6 +661,17 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   eligible or held, and only `ISO_AFTER_SECS` (three days) after the PC was first seen stuck and, for no verdict, after the
   first repair. `repair_install::request_upgrade` makes the in-place install wanted with purpose `Upgrade`; asked again at
   most every three days, never while one is under way. See "The in-place repair install" for the cap and the gate.
+  **Never on a PC with CrowdStrike Falcon** (Shane, 10 Dec 2026, on Roman's review): the one ISO run so far rolled back
+  because setup could not copy Falcon's `CSBoot.sys` (below), and why is not understood. `falcon_from` reads the security
+  agent check this hour already ran (`security_agents::cached`, never a check of its own, which would take the hour's report
+  from `security_agents::run`): Ok, Stopped and Degraded are present, Missing is absent, and Unknown or no check yet since the
+  service started holds the rung for the hour. Only that rung: the appraiser repair, DISM/SFC and Windows Update's own offer
+  run on Falcon PCs as on any other. A skipped rung is `isoSkipped: "crowdstrikeFalcon"` in the report, `FALCON_ISO_SKIP` in
+  the log and in a failed repair's Failed Updates text, and an ISO upgrade still only wanted is called off. **The rung can
+  come back once the CSBoot.sys rollback is understood**: drop the `Falcon::Present` arm in `next_step`.
+- **Two DISM runs never overlap.** The investigation's `system-repair` action is deferred while `feature_update::running()`
+  (an upgrade, or this repair, holds the worker), and marks itself running (`hardware_check::system_repair_running`), which
+  `next_step` waits for. Both start on the service thread one after the other today, so the second guard only keeps it so.
 - **State and report.** `feature-upgrade-repair.json` (when first stuck, first and last repair, ISO request, the agent's own
   appraiser run, the last step, the last classification). Cleared once an upgrade is offered, the target is reached or the
   target is blanked (`nothing_to_move_to`), which also calls off an ISO upgrade still only wanted (`repair_install::cancel_upgrade`). `feature_repair::report` is
@@ -903,7 +914,8 @@ the device kept crashing past the step before (`DeviceRepairLadder` in `src/CLAU
   set`, so Windows' own boot-time check fixes the volume at the next restart, never a fix on a volume in use. Mains
   power only (no charge floor: it changes no firmware), never on a server, and killed at `SYSTEM_REPAIR_BUDGET` (75
   minutes). `done` follows DISM's exit (0 or 3010); SFC's code is reported as it is, since Microsoft documents none.
-  It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
+  It is deferred while the feature-upgrade worker runs (an upgrade, or `feature_repair`'s DISM), so two DISM runs never
+  overlap. It holds the service thread for that long, so check-ins wait behind it; the server gives a collection carrying
   fixes two hours (`CollectingTimeoutWithFixes`), and this budget plus the log read must stay under it. On the HP
   (2 Dec 2026) the script parsed cleanly and its scan answered `NoErrorsFound`; DISM and SFC were not run there.
 - `repair-install` calls `repair_install::request`, which makes an in-place repair install `Wanted` at once (one already

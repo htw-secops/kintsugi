@@ -1636,7 +1636,9 @@ what it can (`feature_repair.rs`; the rules are in `clients/windows-agent/CLAUDE
   the agent reads it (`host.windowsNoLongerServiced`). False on the Hosts list, which does not need it.
 - **`FeatureUpgradeStatus.Describe`** turns `windowsUpdateState.featureUpgrade` (kept as text, no migration) into the
   administrator's sentence: "Not eligible for Windows 11: <Windows' reason>", "Microsoft is holding the upgrade back from
-  this model", "Kintsugi is repairing Windows' upgrade check", "Upgrading from Kintsugi's Windows ISO". It is
+  this model", "Kintsugi is repairing Windows' upgrade check", "Upgrading from Kintsugi's Windows ISO". On a PC with
+  CrowdStrike Falcon, where the agent skips the ISO rung (`isoSkipped`), it adds `FeatureUpgradeStatus.FalconIsoSkip`: "Kintsugi's
+  ISO upgrade was not tried: CrowdStrike Falcon is present and the one ISO run so far rolled back on it". It is
   `HostDto.WindowsUpgrade` (the host page's "Windows upgrade" row) and is added after an `UNSUPPORTED_OS` reason, which
   reaches the Hosts list as the health reason. Anything unreadable is no status, never an error.
 - **Failed Updates.** `OperatingSystemUpdateFailure` has a row for each of the agent's two failures (the appraiser's repair,
