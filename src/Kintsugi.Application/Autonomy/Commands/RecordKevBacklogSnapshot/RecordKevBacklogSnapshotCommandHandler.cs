@@ -12,6 +12,7 @@ public class RecordKevBacklogSnapshotCommandHandler : IRequestHandler<RecordKevB
     private readonly IInstalledPackageRepository _installedPackages;
     private readonly IKevBacklogSnapshotRepository _snapshots;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IKevFindingRepository _kevFindings;
 
     public RecordKevBacklogSnapshotCommandHandler(
         IHostRepository hosts,
@@ -19,8 +20,10 @@ public class RecordKevBacklogSnapshotCommandHandler : IRequestHandler<RecordKevB
         IVulnerabilityRepository vulnerabilities,
         IInstalledPackageRepository installedPackages,
         IKevBacklogSnapshotRepository snapshots,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IKevFindingRepository kevFindings)
     {
+        _kevFindings = kevFindings;
         _hosts = hosts;
         _upgradePaths = upgradePaths;
         _vulnerabilities = vulnerabilities;
@@ -44,7 +47,7 @@ public class RecordKevBacklogSnapshotCommandHandler : IRequestHandler<RecordKevB
             return false;
         }
 
-        var p = await KevBacklog.LoadAsync(hosts, _upgradePaths, _vulnerabilities, _installedPackages, now, cancellationToken);
+        var p = await KevBacklog.LoadAsync(hosts, _upgradePaths, _vulnerabilities, _installedPackages, _kevFindings, now, cancellationToken);
         await _snapshots.AddAsync(
             KevBacklogSnapshot.Record(now, p.DevicesOpen, p.WithinTarget, p.Overdue, p.DueWithin7Days, p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices),
             cancellationToken);

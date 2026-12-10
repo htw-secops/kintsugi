@@ -916,6 +916,11 @@ so the exploited set is the default view and a list, everything else is a number
 `GetVulnerabilityOverviewQuery.KnownExploitedOnly` applies that filter *server-side* — the two are
 different questions of the database, not a client-side hide.
 
+**A finding can be marked not affected, per product, from its detail panel.** The "Not Affected…" button sits on
+the first row of each mapped product (never a package, which has no mapping) and asks for a reason. The decisions are
+listed under the table with Undo, because each one removes findings from every number on the page. Why it exists and
+what it changes on the server is in `src/CLAUDE.md`, "Vulnerability assessment".
+
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an
 empty findings table says which of the *three* empties it is — "nothing installed here is in

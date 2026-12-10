@@ -64,7 +64,8 @@ pub trait Steps {
     fn cut_short(&self) -> bool {
         false
     }
-    /// Whether the OS says a restart is needed now, read after the installs.
+    /// Whether the OS says a restart is needed now, read live each time: before the installs when a guard exists (to clear
+    /// one whose need a reboot met), and again after them to decide the restart.
     fn restart_needed(&mut self) -> bool;
     /// Keeps the run's finish time (RFC 3339, UTC) for the next registration.
     fn record_finished(&mut self, finished_utc: &str);
