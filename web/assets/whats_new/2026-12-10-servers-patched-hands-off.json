@@ -2,7 +2,7 @@
   "changes": [
     {
       "kind": "improved",
-      "text": "Kintsugi now recognises servers. The next Windows and Linux agents tell a Windows Server, or a Linux machine that starts without a desktop, apart from a laptop or desktop, and leave its patching alone: no update prompts, nothing installed on a schedule or in the background. An update you start for it with Patch now still runs. A later update lets you choose how each server is patched."
+      "text": "Kintsugi now recognises servers. The next Windows and Linux agents tell a Windows Server, or a Linux machine that starts without a desktop, apart from a laptop or desktop, and leave its patching alone: no update prompts, and nothing installed on a schedule or in the background, Chrome and Edge security updates included. An update you start for it with Patch now still runs. A later update lets you choose how each server is patched."
     }
   ]
 }
