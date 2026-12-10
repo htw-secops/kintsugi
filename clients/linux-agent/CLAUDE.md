@@ -62,7 +62,8 @@ graphical session for somebody to sit at; a server boots to `multi-user.target` 
 machine's own answer, so an SSH login does not change it, and it is read once per check-in (`check_in`) and again by
 the silent pass, never cached: the root service is a new process each hour. The parse
 (`is_server_default_target`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
-is never stood down by a failed read. **Only the root service asks it.** The per-user process does not: on a
+is never stood down by a failed read, and its answer is **not reported**: `server_answer` is `None` and
+`RegisterHostRequest.isServer` is omitted, so the server keeps the role it has. **Only the root service asks it.** The per-user process does not: on a
 `multi-user.target` box where somebody starts a desktop session by hand, that session's per-user process could still
 run its prompted cycle. Rare, and that person is at the keyboard to answer the prompt; gate the per-user scheduler on
 `is_server` too if a real server ever runs a desktop.

@@ -468,24 +468,34 @@ pub fn operating_system_build() -> Option<String> {
 ///
 /// A value that cannot be read, or is none of the three, is **not** a server. That keeps an end-user device behaving
 /// exactly as before whatever the registry says (IP-1128's hard limit), at the cost of a server whose key is unreadable
-/// being treated as a PC — which is how every server was treated before this existed, and is logged.
+/// being treated as a PC — which is how every server was treated before this existed, and is logged. The check-in then
+/// sends no `isServer` at all (see [`server_answer`]), so the server keeps the role it has.
 ///
 /// Mirrored by the Linux agent's `system_info::is_server`, which asks `systemctl get-default` instead; macOS has no
-/// server edition and never asks. Sent to the server as `RegisterHostRequest.isServer`, kept as `Host.Role`.
+/// server edition and never asks. Sent to the server through `server_answer` as `RegisterHostRequest.isServer`, kept as `Host.Role`.
 pub fn is_server() -> bool {
-    static IS_SERVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IS_SERVER.get_or_init(|| {
+    server_answer().unwrap_or(false)
+}
+
+/// What [`is_server`] decides from: `Some` when `ProductType` was read and recognised, `None` when it was not (logged
+/// once). This is what the check-in sends as `RegisterHostRequest.isServer`, so a failed read is *omitted* there rather
+/// than sent as `false`: the server keeps a stored role through a missing field, and a `false` would overwrite a known
+/// server with an end-user device because one registry read failed (Roman's review of #290). Locally a failed read
+/// still counts as a PC, through `is_server`.
+pub fn server_answer() -> Option<bool> {
+    static ANSWER: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| {
         let product_type: Option<String> = RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Control\ProductOptions", KEY_READ | KEY_WOW64_64KEY)
             .and_then(|key| key.get_value("ProductType"))
             .ok();
-        match product_type.as_deref().and_then(product_type_number) {
-            Some(number) => is_server_product_type(number),
-            None => {
-                crate::logging::warn(&format!("could not tell whether this is Windows Server (ProductType {product_type:?}); treating it as a PC"));
-                false
-            }
+        let answer = product_type.as_deref().and_then(product_type_number).map(is_server_product_type);
+        if answer.is_none() {
+            crate::logging::warn(&format!(
+                "could not tell whether this is Windows Server (ProductType {product_type:?}); treating it as a PC, and not reporting a role"
+            ));
         }
+        answer
     })
 }
 
