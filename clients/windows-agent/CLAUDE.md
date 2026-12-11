@@ -1369,7 +1369,11 @@ silent pass never installs a cumulative update). Now each file is named for the 
 wusa did not take it. The next attempt asks the catalog again, hashes the kept file again (`cached_or_fetched`) and checks
 its signature again, so nothing is trusted that this run did not check. Files for another update, or more than a week old,
 are deleted, and the folder goes once the package installed, the disk is short, or any install of Windows updates works
-(`update_repair::discard_packages`, from `os_update::install`).
+(`update_repair::discard_packages`, from `os_update::install`). **Keeping them must not cost the space checks** (IP-1182
+review): a reused package is checked for room to unpack (twice its size plus 2 GiB, `check_unpack_space`) before wusa
+gets it, so too little room is `NotEnoughSpace` and `REPAIR_BLOCKED`, never a failed repair. A low-disk block deletes them
+(`on_block`), and `tidy_kept_packages` runs after every hourly check-in to delete them all under the 10 GiB floor and the
+week-old ones otherwise: the step that used to delete them never runs on a disk that low.
 
 **The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
 `Search.aspx?q=<KB>` lists a row per product, architecture and Windows release, and **the row is picked by KB, product and

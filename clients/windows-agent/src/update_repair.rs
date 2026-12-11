@@ -552,9 +552,10 @@ impl Steps for RealSteps {
 
     fn blocked(&mut self) -> Option<String> {
         let reason = repair_blocked_reason()?;
-        if reason == crate::update_download::Blocked::LowDisk {
+        on_block(reason, || {
             mark_short_of_space();
-        }
+            discard_packages();
+        });
         Some(blocked_words(reason).to_string())
     }
 
@@ -722,7 +723,8 @@ fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool>
     discard_packages_except(dir, &paths);
     let downloads = http_client(DOWNLOAD_STALL)?;
     for (index, (file, path)) in files.iter().zip(&paths).enumerate() {
-        let reused = cached_or_fetched(path, &file.sha256, sha256_base64, |part| download(&downloads, &file.url, part, DOWNLOAD_TIMEOUT))
+        let room = |length| check_unpack_space(length, crate::update_download::free_bytes_on_system_drive());
+        let reused = cached_or_fetched(path, &file.sha256, sha256_base64, room, |part| download(&downloads, &file.url, part, DOWNLOAD_TIMEOUT))
             .with_context(|| format!("package {index}"))?;
         if reused {
             logging::info(&format!("package {index} of {kb} was downloaded and checked by an earlier attempt; using it again"));
@@ -760,14 +762,22 @@ pub(crate) fn package_file_name(sha256: &str) -> String {
 /// (IP-1182, Roman's review). The check is today's: the kept file is hashed again and must match the catalog, which is asked
 /// again on every attempt. A download goes to a `.part` file and becomes `path` only once its hash matches, so an
 /// interrupted or wrong download is never mistaken for a checked one; one that does not match is deleted.
+///
+/// `room` is asked about a kept package's length before it is used again, as `download` asks before a fresh one: a reuse
+/// skips the download, not the check. Without it a kept package went to wusa on whatever room the 10 GiB floor left, and
+/// wusa failing to unpack for space read as a damaged store (IP-1182 review). `room` raises [`NotEnoughSpace`], so the
+/// caller's answer is the same as for a download that had no room: `REPAIR_BLOCKED`, and the folder deleted.
 pub(crate) fn cached_or_fetched(
     path: &Path,
     sha256: &str,
     hash: impl Fn(&Path) -> Result<String>,
+    room: impl Fn(u64) -> Result<()>,
     fetch: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<bool> {
     if path.exists() {
         if hash(path).ok().as_deref() == Some(sha256) {
+            let length = std::fs::metadata(path).map(|meta| meta.len()).context("could not read the kept package's size")?;
+            room(length)?;
             return Ok(true);
         }
         let _ = std::fs::remove_file(path);
@@ -800,6 +810,43 @@ fn discard_packages_except(dir: &Path, keep: &[PathBuf]) {
             let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
         }
     }
+}
+
+/// What a block does besides waiting: low on disk, it frees what this module holds (`low_disk`, the kept packages among it),
+/// since packages kept for the next attempt must never be what keeps a PC under the floor that blocks that attempt (IP-1182
+/// review). A battery or a metered line keeps them: a download saved is the point then.
+pub(crate) fn on_block(reason: crate::update_download::Blocked, low_disk: impl FnOnce()) {
+    if reason == crate::update_download::Blocked::LowDisk {
+        low_disk();
+    }
+}
+
+/// Which kept packages go now: every one when the system drive is under `update_download::MIN_FREE_BYTES` (the repair's own
+/// floor, which they would otherwise hold it under), else those past [`KEEP_PACKAGE_SECS`]. `files` is each file and when it
+/// was written; a free-space reading that failed keeps them, as elsewhere here.
+pub(crate) fn packages_to_discard(files: &[(PathBuf, std::time::SystemTime)], free: Option<u64>, now: std::time::SystemTime) -> Vec<PathBuf> {
+    let low = free.is_some_and(|free| free < crate::update_download::MIN_FREE_BYTES);
+    files.iter().filter(|(_, modified)| low || package_expired(*modified, now)).map(|(path, _)| path.clone()).collect()
+}
+
+/// After each hourly check-in (`service::run_loop`): the expiry and the low-disk rule above, run whether or not an install
+/// does. They used to run only inside step 3, which a low disk stops before it starts, so nothing deleted them. Skipped
+/// while a wusa is still installing one of them.
+pub(crate) fn tidy_kept_packages() {
+    let dir = config::update_repair_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let files: Vec<(PathBuf, std::time::SystemTime)> = entries
+        .flatten()
+        .filter_map(|entry| Some((entry.path(), entry.metadata().and_then(|meta| meta.modified()).ok()?)))
+        .collect();
+    let gone = packages_to_discard(&files, crate::update_download::free_bytes_on_system_drive(), std::time::SystemTime::now());
+    if gone.is_empty() || package_install_running() {
+        return;
+    }
+    for path in &gone {
+        let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    }
+    logging::info(&format!("deleted {} kept update package file(s): a week old, or the system drive is low", gone.len()));
 }
 
 /// Deletes the kept packages once nothing needs them: an install of Windows updates went through. Called by
@@ -889,6 +936,17 @@ fn check_free_space(length: Option<u64>, free: Option<u64>) -> Result<()> {
         let needed = length.saturating_mul(UNPACK_FACTOR + 1).saturating_add(FREE_HEADROOM_BYTES);
         if free < needed {
             return Err(NotEnoughSpace(format!("the package is {length} bytes and needs {needed} free on the system drive, which has {free}")).into());
+        }
+    }
+    Ok(())
+}
+
+/// A kept package's own share of [`check_free_space`]: it is already on the disk, so wusa's unpacking and the headroom.
+fn check_unpack_space(length: u64, free: Option<u64>) -> Result<()> {
+    if let Some(free) = free {
+        let needed = length.saturating_mul(UNPACK_FACTOR).saturating_add(FREE_HEADROOM_BYTES);
+        if free < needed {
+            return Err(NotEnoughSpace(format!("the kept package is {length} bytes and needs {needed} free on the system drive to unpack, which has {free}")).into());
         }
     }
     Ok(())
@@ -1344,12 +1402,12 @@ mod tests {
             std::fs::write(part, b"package")?;
             Ok(())
         };
-        let first = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |p| {
+        let first = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |_| Ok(()), |p| {
             downloads += 1;
             fetch(p)
         });
         assert_eq!(first.unwrap(), false, "downloaded the first time");
-        let second = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |_| {
+        let second = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |_| Ok(()), |_| {
             downloads += 1;
             Ok(())
         });
@@ -1366,14 +1424,58 @@ mod tests {
         let path = dir.join(package_file_name("sha"));
         std::fs::write(&path, b"changed").unwrap();
         let hash = |p: &Path| -> Result<String> { Ok(String::from_utf8(std::fs::read(p)?)?) };
-        let reused = cached_or_fetched(&path, "good", hash, |part| Ok(std::fs::write(part, b"good")?)).unwrap();
+        let reused = cached_or_fetched(&path, "good", hash, |_| Ok(()), |part| Ok(std::fs::write(part, b"good")?)).unwrap();
         assert!(!reused, "a file that no longer matches is not used");
         assert_eq!(std::fs::read(&path).unwrap(), b"good");
 
         let other = dir.join(package_file_name("other"));
-        assert!(cached_or_fetched(&other, "good", hash, |part| Ok(std::fs::write(part, b"bad")?)).is_err());
+        assert!(cached_or_fetched(&other, "good", hash, |_| Ok(()), |part| Ok(std::fs::write(part, b"bad")?)).is_err());
         assert!(!other.exists() && !other.with_extension("part").exists(), "nothing unchecked is left behind");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reuse skips the download, not the space check (IP-1182 review): with too little room to unpack it is NotEnoughSpace,
+    /// which the ladder and the package-instead path answer with REPAIR_BLOCKED, not a failed repair.
+    #[test]
+    fn a_kept_package_is_not_used_again_without_room_to_unpack_it() {
+        let dir = temp_dir("room");
+        let path = dir.join(package_file_name("kept"));
+        std::fs::write(&path, b"package").unwrap();
+        let mut downloaded = false;
+        let err = cached_or_fetched(&path, "h", |_| Ok("h".into()), |length| check_unpack_space(length, Some(FREE_HEADROOM_BYTES)), |_| {
+            downloaded = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.chain().any(|cause| cause.is::<NotEnoughSpace>()), "not enough space, so REPAIR_BLOCKED");
+        assert!(!downloaded, "nothing downloaded either");
+        assert!(check_unpack_space(1 << 30, Some((1 << 30) * UNPACK_FACTOR + FREE_HEADROOM_BYTES)).is_ok());
+        assert!(check_unpack_space(1 << 30, None).is_ok(), "a failed reading passes, as for a download");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Kept packages never hold a PC under the floor that blocks the attempt that would use them (IP-1182 review): a low-disk
+    /// block frees them, a battery or metered block keeps them, and the hourly tidy takes all of them under the floor and
+    /// the week-old ones otherwise.
+    #[test]
+    fn a_low_disk_block_and_the_hourly_tidy_free_kept_packages() {
+        use crate::update_download::{Blocked, MIN_FREE_BYTES};
+        let mut freed = false;
+        on_block(Blocked::LowDisk, || freed = true);
+        assert!(freed, "a low disk frees the kept packages");
+        for reason in [Blocked::LowBattery, Blocked::Metered] {
+            let mut freed = false;
+            on_block(reason, || freed = true);
+            assert!(!freed, "only a low disk frees them");
+        }
+
+        let now = std::time::SystemTime::now();
+        let fresh = (PathBuf::from("fresh.msu"), now);
+        let old = (PathBuf::from("old.msu"), now - Duration::from_secs(KEEP_PACKAGE_SECS + 60));
+        let files = [fresh.clone(), old.clone()];
+        assert_eq!(packages_to_discard(&files, Some(MIN_FREE_BYTES - 1), now), vec![fresh.0.clone(), old.0.clone()], "under the floor, all go");
+        assert_eq!(packages_to_discard(&files, Some(MIN_FREE_BYTES * 2), now), vec![old.0.clone()], "otherwise only the week-old one");
+        assert_eq!(packages_to_discard(&files, None, now), vec![old.0], "a failed reading keeps the fresh one");
     }
 
     #[test]
