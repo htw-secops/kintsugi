@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "With the next macOS and Linux agents, an update script that runs as root uses the system's own tools ahead of Homebrew's or /usr/local's, so a program placed there by whoever owns that folder can no longer run as root. Homebrew updates still work as before."
+    },
+    {
+      "kind": "improved",
+      "text": "Scripts that \"Find Upgrade Paths\" writes for macOS and Linux now call system tools by their full path."
+    }
+  ]
+}
