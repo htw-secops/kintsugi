@@ -1564,7 +1564,9 @@ stops without marking anything, so drafting resumes where it left off when the l
 **A row that keeps failing is offered once a day, not every cycle.** `PatchRetryBackoff` leaves an upgrade row off a host's
 work list once its outstanding failure has `FreeAttempts` (5) failures and the last one is under 24 hours old. It is a backoff,
 not a park, because the cause is often outside Kintsugi and clears on its own (a stale winget hash). A different latest
-version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back.
+version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back. A
+failure whose output names a cause no retry can clear (`PatchRetryBackoff.WillRepeat`: an uninstaller that needs a click,
+an MSIX app winget cannot upgrade as SYSTEM) backs off after its second failure instead of its fifth.
 
 **Nothing but a real execution failure belongs here.** An application with no signed patchable path,
 the macOS daemon's `runs_as_root` refusal, an unreachable server — those are configuration problems
@@ -2759,6 +2761,24 @@ found none (`0x8A15002B`, which `--install` rightly counts as success) and insta
 and reported as reinstalled. A failed install is run once more after a minute; if that fails too, the failure's last
 line says the host no longer has the application, and `ApplicationUpdateFailure` titles it "Removed to reinstall, and
 the new version did not install". Every other retry is the agent's own schedule (`retry_state.rs`).
+
+**An uninstaller that can only wait for a click is never started (IP-1170).** winget's silent uninstall of an EXE runs
+the entry's `QuietUninstallString`, and when there is none the plain `UninstallString` (winget-cli `UninstallFlow.cpp`),
+which as SYSTEM waits in session 0 until it is killed: PDF Architect 9 held 28 PCs for 20 minutes an attempt, 374
+times, and HP Support Assistant 3. Reproduced on a test PC with the package's current build: its entry is
+`PDF_Architect_10_Installer.exe /uninstall` with no quiet string; the vendor's own `/quiet` exits 9 having removed
+nothing, and `/silent` and `/S` wait like the plain one, so no silent form exists to run instead.
+`Test-UninstallNeedsAClick` reads the HKLM entries of exactly that name, and when every one is an EXE uninstaller (not
+Windows Installer) with no quiet string, the reinstall stops before downloading anything, removes nothing, and says
+"uninstaller has no silent mode". `ApplicationUpdateFailure` titles that, and the older "still running after 20
+minutes", "Its uninstaller needs somebody to click"; the fix is a person at the PC.
+
+**Two more winget outcomes say why instead of a code (IP-1170).** `Resolve-Winget` uses only a `winget.exe` that
+starts (`Test-WingetStarts`): one PC failed three upgrades in a run with PowerShell's "not a valid application for this
+OS platform" and a stack trace, so now the next candidate is tried and, when none starts, the script's last line is
+"winget cannot be started on this PC". And `0x80070057` on an application installed as an MSIX package (an AppX
+package of that name for any user, or winget's manifest naming an msix installer: Claude, the new Teams) ends with
+"is installed as an MSIX package": an MSIX is registered per person, and winget as SYSTEM cannot upgrade it.
 
 **A third case reinstalls too (owner, 9 Dec 2026): an x64 or x86 MSI on an ARM64 PC that the ARM64 upgrade cannot
 remove.** winget takes an ARM64 PC to the ARM64 build, whose RemoveExistingProducts runs the old package's uninstall,
