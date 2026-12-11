@@ -2470,6 +2470,18 @@ an older signed script as `NoActionMode`, to be Taken and Signed on Upgrade Scri
 modes run brew as the user who owns the prefix, because every action row runs from the root daemon
 and Homebrew refuses root.
 
+**"Every host" can leave hosts out (IP-1179).** `SoftwareTitle.ExcludedHostIds` beside `AssignedToAllHosts`, set by
+`AssignSoftwareTitleCommand.ExcludedHostNames` (by name, checked like the named hosts: registered, the title's OS and role,
+all or nothing). `IsAssignedTo` is false for an excluded host, and every reader asks it (the work list through `AppliesTo`,
+the failure reconciler, `SoftwareCompliance` and the host page), so an exempt host is neither served the action nor
+counted, and a host that enrols later is covered. It was built so developers can keep the ChatGPT/Codex app a Prohibited
+title removes everywhere else; a named list of every other host was rejected because it misses each new PC. **Exclusions
+only exist beside all-hosts**: the entity, the validator and the handler refuse them with a named list, and a host both
+named and excluded, rather than keep a set that means nothing. The assignment replaces what was stored, so a writer that
+omits `excludedHostNames` clears them; the admin UI always sends it. **Not in `CanonicalActionText`**, like the rest of the
+assignment, so changing exclusions re-signs nothing (`TitleExclusionTests` pins the text). The `AddSoftwareTitleExclusions`
+migration gives every existing title `'{}'::uuid[]`.
+
 **Why the id and the secret values are signed.** The winget script is one signed text for every
 package; it reads the id from `--appId`. If the id came only from the database, that one signature
 would mean "install anything the database names". So each title carries an `ActionSignature` over

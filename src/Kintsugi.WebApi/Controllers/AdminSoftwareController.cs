@@ -76,7 +76,8 @@ public class AdminSoftwareController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<SoftwareScreenDto>> Assign(Guid id, AssignSoftwareTitleRequest request, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(
-            new AssignSoftwareTitleCommand(id, request.AllHosts, request.HostNames ?? Array.Empty<string>(), AdminIdentity.SignerOf(User)),
+            new AssignSoftwareTitleCommand(
+                id, request.AllHosts, request.HostNames ?? Array.Empty<string>(), AdminIdentity.SignerOf(User), request.ExcludedHostNames),
             cancellationToken));
 
     /// <summary>The Required and Self-service titles for one host's OS, with where the host stands on each:
@@ -145,7 +146,9 @@ public record CreateSoftwareTitleRequest(
 public record UpdateSoftwareTitleRequest(SoftwareMode Mode, string? DetectAs, IReadOnlyList<string>? SecretNames, bool? WaitForPrinters = null);
 
 /// <summary>The body of <c>PUT /api/admin/software/{id}/assignment</c>.</summary>
-public record AssignSoftwareTitleRequest(bool AllHosts, IReadOnlyList<string>? HostNames);
+/// <param name="ExcludedHostNames">Hosts an all-hosts assignment leaves out (IP-1179). Absent is none, and the assignment
+/// replaces what was stored, so the admin UI always sends it.</param>
+public record AssignSoftwareTitleRequest(bool AllHosts, IReadOnlyList<string>? HostNames, IReadOnlyList<string>? ExcludedHostNames = null);
 
 /// <summary>The body of <c>PUT /api/admin/software/secrets/{name}</c>.</summary>
 public record SetScriptSecretRequest(string? Value)
