@@ -156,10 +156,43 @@ public class KevBacklogTests
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();
         snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<KevBacklogSnapshot>());
 
-        var result = await new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, falcon.Object)
+        var result = await new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, falcon.Object, NoOwn())
             .Handle(new GetKevBacklogQuery(), CancellationToken.None);
 
         Assert.Equal((1, 0, 1), (result.Today.DevicesOpen, result.Today.Overdue, result.Today.WithinTarget));
+    }
+
+    [Fact]
+    public async Task WithoutFalconTheClockRunsFromKintsugisFirstSeenDate_NotCisasAddedDate()
+    {
+        var host = SeenHost("pc", DateTimeOffset.UtcNow);
+        var (hosts, upgradePaths, vulnerabilities, packages) = Sources(host);   // CISA added CVE-1 20 days ago: overdue by CISA
+        var snapshots = new Mock<IKevBacklogSnapshotRepository>();
+        snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<KevBacklogSnapshot>());
+        var seenYesterday = HostKevExposure.Create(host.Id, "cve-1", DateTimeOffset.UtcNow.AddDays(-1));
+
+        var result = await new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, NoFalcon(), NoOwn(seenYesterday))
+            .Handle(new GetKevBacklogQuery(), CancellationToken.None);
+
+        Assert.Equal((1, 0, 1), (result.Today.DevicesOpen, result.Today.Overdue, result.Today.WithinTarget));
+    }
+
+    [Fact]
+    public async Task FalconsFoundDateStillWinsOverKintsugisFirstSeenDate()
+    {
+        var host = SeenHost("pc", DateTimeOffset.UtcNow);
+        var (hosts, upgradePaths, vulnerabilities, packages) = Sources(host);
+        var snapshots = new Mock<IKevBacklogSnapshotRepository>();
+        snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<KevBacklogSnapshot>());
+        var falcon = new Mock<IKevFindingRepository>();
+        falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Finding(host.Id, "CVE-1", DateTimeOffset.UtcNow.AddDays(-30)) });
+        var seenYesterday = HostKevExposure.Create(host.Id, "CVE-1", DateTimeOffset.UtcNow.AddDays(-1));
+
+        var result = await new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, falcon.Object, NoOwn(seenYesterday))
+            .Handle(new GetKevBacklogQuery(), CancellationToken.None);
+
+        Assert.Equal((1, 1), (result.Today.DevicesOpen, result.Today.Overdue));
     }
 
     [Fact]
@@ -171,7 +204,7 @@ public class KevBacklogTests
         KevBacklogSnapshot? written = null;
         snapshots.Setup(r => r.AddAsync(It.IsAny<KevBacklogSnapshot>(), It.IsAny<CancellationToken>())).Callback<KevBacklogSnapshot, CancellationToken>((s, _) => written = s).Returns(Task.CompletedTask);
         snapshots.SetupSequence(r => r.ExistsForDateAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(false).ReturnsAsync(true);
-        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object, NoFalcon());
+        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object, NoFalcon(), NoOwn());
 
         Assert.True(await handler.Handle(new RecordKevBacklogSnapshotCommand(), CancellationToken.None));
         Assert.False(await handler.Handle(new RecordKevBacklogSnapshotCommand(), CancellationToken.None));
@@ -192,7 +225,7 @@ public class KevBacklogTests
             KevBacklogSnapshot.Record(today.AddDays(-1), 5, 3, 2, 1, 1, "CVE-1", 4),
             KevBacklogSnapshot.Record(today, 9, 9, 0, 0, 0, null, 0),   // today's stored row is replaced by the live point
         });
-        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, NoFalcon());
+        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, NoFalcon(), NoOwn());
 
         var result = await handler.Handle(new GetKevBacklogQuery(), CancellationToken.None);
 
@@ -217,7 +250,7 @@ public class KevBacklogTests
 
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();
         snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<KevBacklogSnapshot>());
-        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, NoFalcon());
+        var handler = new GetKevBacklogQueryHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, NoFalcon(), NoOwn());
 
         var result = await handler.Handle(new GetKevBacklogQuery(), CancellationToken.None);
 
@@ -231,7 +264,7 @@ public class KevBacklogTests
         hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<Host>());
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();
         snapshots.Setup(r => r.ExistsForDateAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
-        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object, NoFalcon());
+        var handler = new RecordKevBacklogSnapshotCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, snapshots.Object, new Mock<IUnitOfWork>().Object, NoFalcon(), NoOwn());
 
         Assert.False(await handler.Handle(new RecordKevBacklogSnapshotCommand(), CancellationToken.None));
 
@@ -298,6 +331,13 @@ public class KevBacklogTests
         var finding = HostKevFinding.Create("falcon", Guid.NewGuid().ToString(), found);
         finding.Refresh(hostId, state, cve, null, null, null, null, found, foundUtc: found);
         return finding;
+    }
+
+    private static IKevExposureRepository NoOwn(params HostKevExposure[] rows)
+    {
+        var own = new Mock<IKevExposureRepository>();
+        own.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(rows);
+        return own.Object;
     }
 
     /// <summary>Falcon not configured: no rows, so every device runs on CISA's date.</summary>

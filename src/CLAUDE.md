@@ -2392,10 +2392,11 @@ and the read are stable. There is deliberately no machine-to-machine token.
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a
 **14-day target counted from the day Falcon found the CVE on that device** (`HostKevFinding.FoundUtc`, or the sync's first sight of it,
 the earliest open row per device and CVE: `KevBacklog.FoundDates`), which is Horizon's and the CrowdStrike page's rule, so the pages
-agree (Shane, 10 Dec 2026; it counted from CISA's date until then). Where Falcon has not reported that CVE on that device, the clock
-falls back to the day CISA added the CVE (`KevDateAddedUtc` + 14; never CISA's own due date, which differs per entry). For those the
-clock is the CVE's, not the device's: Kintsugi does not record when a CVE first became open on a device, so a CVE added long ago is
-overdue on a device that only just got it. The days are whole UTC days, so on the boundary day the backlog can be a day behind the
+agree (Shane, 10 Dec 2026; it counted from CISA's date until then). Where Falcon has not reported that CVE on that device, the clock runs from the day Kintsugi's own
+assessment first saw it open there (`HostKevExposure.FirstSeenUtc`, `KevBacklog.OwnFoundDates`), so a server with no CrowdStrike works. On a
+new server every such clock starts at the first run (every 6 hours), so overdue is under-counted until history builds up. Only a CVE with
+neither date falls back to the day CISA added it (`KevDateAddedUtc` + 14; never CISA's own due date, which differs per entry), where a CVE
+added long ago is overdue on a device that only just got it. The days are whole UTC days, so on the boundary day the backlog can be a day behind the
 CrowdStrike page, which compares exact times. `KevBacklog.Compute` (pure) is the one
 rule; "open" is every live device running an affected version, **patched side included** (`HostCveExposure.LoadOpenExploitedAsync`:
 the Hosts list's per-installation split, with both buckets joined, because a KEV with no vendor fix or a stale `LatestVersion` must not
