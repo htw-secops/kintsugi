@@ -64,14 +64,17 @@ final class SoftwareTitleSaved extends SoftwareEvent {
 }
 
 final class SoftwareAssignmentSaved extends SoftwareEvent {
-  const SoftwareAssignmentSaved(this.id, {required this.allHosts, required this.hostNames});
+  const SoftwareAssignmentSaved(this.id, {required this.allHosts, required this.hostNames, this.excludedHostNames = const []});
 
   final String id;
   final bool allHosts;
   final List<String> hostNames;
 
+  /// Hosts an all-hosts assignment leaves out (IP-1179). Sent empty when [allHosts] is false.
+  final List<String> excludedHostNames;
+
   @override
-  List<Object?> get props => [id, allHosts, hostNames];
+  List<Object?> get props => [id, allHosts, hostNames, excludedHostNames];
 }
 
 final class SoftwareRunNowRequested extends SoftwareEvent {
@@ -226,7 +229,12 @@ class SoftwareBloc extends Bloc<SoftwareEvent, SoftwareState> {
     on<SoftwareAssignmentSaved>(
       (event, emit) => _write(
         emit,
-        () => _assignTitle(event.id, allHosts: event.allHosts, hostNames: event.hostNames),
+        () => _assignTitle(
+          event.id,
+          allHosts: event.allHosts,
+          hostNames: event.hostNames,
+          excludedHostNames: event.allHosts ? event.excludedHostNames : const [],
+        ),
         'Saved who ${_nameOf(event.id)} applies to. Hosts act at their next hourly check-in, or press Run now.',
       ),
     );

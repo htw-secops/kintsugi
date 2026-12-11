@@ -3549,6 +3549,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<List<Guid>>("ExcludedHostIds")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid[]")
+                        .HasDefaultValueSql("'{}'::uuid[]");
+
                     b.Property<string>("Mode")
                         .IsRequired()
                         .HasMaxLength(32)
