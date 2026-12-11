@@ -609,7 +609,9 @@ public class AiUpgradePathResearchClientTests
     [InlineData("Windows", "FILE_OPEN_REPARSE_POINT")]
     [InlineData("Windows", "Never check a path and then delete it by name")]
     [InlineData("Windows", "Never run anything named by a user's hive")]
+    [InlineData("Windows", "A bare prefix test also matches `C:\\Program Files Evil\\`")]
     [InlineData("macOS", "Never loop over `/Users/*` and `rm -rf` as root")]
+    [InlineData("macOS", "is still found in a Homebrew prefix, which a user can write")]
     [InlineData("Linux", "runuser -u <user>")]
     public void BuildDefaultPrompt_DrawsTheTrustBoundaryAroundWhatAUserCanWrite(string platform, string rule)
     {

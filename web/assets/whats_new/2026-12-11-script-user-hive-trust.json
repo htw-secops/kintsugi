@@ -2,7 +2,7 @@
   "changes": [
     {
       "kind": "improved",
-      "text": "Upgrade scripts the AI researches are now told never to run or delete anything a user can name. Their own registry entries and profile folders count, so a removal only acts on what an administrator installed. Each user's own files are handled only inside that user's profile, and never through a link."
+      "text": "Upgrade scripts the AI researches are now told never to run or delete anything a user can name. Their own registry entries and profile folders count, so a removal only acts on what an administrator installed. Each user's own files are handled only inside that user's profile, and never through a link. For an app installed for one person only, such as the user install of Visual Studio Code, the script deletes its folder in that person's profile rather than running the app's own uninstaller."
     },
     {
       "kind": "fixed",
