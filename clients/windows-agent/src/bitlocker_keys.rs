@@ -230,11 +230,15 @@ pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number
         return;
     }
     let rotator = crate::bitlocker::system::Rotator { client, config, serial_number };
-    let before: Vec<String> = keys.protectors.iter().map(|p| p.id.clone()).collect();
+    let mut before: Vec<String> = keys.protectors.iter().map(|p| p.id.clone()).collect();
     let mut rotated = 0;
     for old in &rotate {
         match rotate_one(old, &rotate, &before, &rotator) {
-            Ok(()) => rotated += 1,
+            // The next rotation starts from what the volume has now, so a replacement just confirmed is reused, not added to.
+            Ok(after) => {
+                before = after;
+                rotated += 1;
+            }
             // Both protectors stay, and the server keeps asking at every check-in until one works.
             Err(why) => logging::warn(&format!("could not rotate a revealed BitLocker recovery key; both passwords are kept: {why}")),
         }
@@ -265,8 +269,9 @@ pub(crate) trait Rotator {
 /// 3. `DeleteKeyProtector` on the old one.
 ///
 /// Never deleted first, never deleted while the replacement's escrow is unconfirmed, so the volume is never left without
-/// a numerical password the server holds. On any failure both stay, and the server asks again at the next check-in.
-pub(crate) fn rotate_one(old: &str, rotate: &[String], before: &[String], pc: &dyn Rotator) -> Result<(), String> {
+/// a numerical password the server holds. On any failure both stay, and the server asks again at the next check-in. On
+/// success, the volume's numerical passwords as they now are.
+pub(crate) fn rotate_one(old: &str, rotate: &[String], before: &[String], pc: &dyn Rotator) -> Result<Vec<String>, String> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if !before.iter().any(|id| same(id, old)) {
         return Err("the volume does not have that key".into());
@@ -294,12 +299,14 @@ pub(crate) fn rotate_one(old: &str, rotate: &[String], before: &[String], pc: &d
     if !confirmed {
         return Err("the server has not confirmed it holds the new recovery password".into());
     }
-    if !status.protectors.iter().any(|id| same(id, old)) {
-        return Ok(());
+    let remaining: Vec<String> = status.protectors.iter().filter(|id| !same(id, old)).cloned().collect();
+    if remaining.len() == status.protectors.len() {
+        return Ok(remaining);
     }
 
     // 3. Only now the old one.
-    pc.delete_protector(old).map_err(|err| format!("could not delete the revealed recovery password: {err}"))
+    pc.delete_protector(old).map_err(|err| format!("could not delete the revealed recovery password: {err}"))?;
+    Ok(remaining)
 }
 
 /// What the server holds of the system volume's recovery passwords: how many numerical-password protectors the volume
@@ -585,7 +592,7 @@ mod tests {
         }
     }
 
-    fn rotate(pc: &FakePc, old: &str) -> Result<(), String> {
+    fn rotate(pc: &FakePc, old: &str) -> Result<Vec<String>, String> {
         let before = pc.volume.borrow().clone();
         rotate_one(old, &[old.to_string()], &before, pc)
     }
@@ -637,10 +644,12 @@ mod tests {
         let pc = FakePc::new(&[ID_A, ID_B], &[ID_A, ID_B]);
         let both = [ID_A.to_string(), ID_B.to_string()];
         let before = pc.volume.borrow().clone();
-        rotate_one(ID_A, &both, &before, &pc).unwrap();
+        let after = rotate_one(ID_A, &both, &before, &pc).unwrap();
         assert_eq!(pc.calls(), ["add", "escrow", &format!("delete {ID_A}")]);
-        let before = pc.volume.borrow().clone();
-        rotate_one(ID_B, &both, &before, &pc).unwrap();
+        assert_eq!(after, [ID_B, ID_NEW]);
+        // The second starts from what the first left, so the new password is reused rather than another added.
+        rotate_one(ID_B, &both, &after, &pc).unwrap();
+        assert_eq!(pc.calls(), ["add", "escrow", &format!("delete {ID_A}"), "escrow", &format!("delete {ID_B}")]);
         assert_eq!(*pc.volume.borrow(), [ID_NEW], "the new one replaced both, and was confirmed before either went");
     }
 
