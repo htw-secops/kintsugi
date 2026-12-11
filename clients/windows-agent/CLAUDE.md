@@ -1004,7 +1004,11 @@ a Falcon CID shape, PEM blocks, bearer tokens and JWTs, and the value after name
 is written to the log was already scrubbed where it is written (`upgrade::redact`, `security_agents::redact`); this is
 the second pass. **A tray log is the person's file**, so it is read only when its path still resolves to that place under
 that profile (no junction) and it has one link (no hard link): either would let a standard user point this SYSTEM read
-at a file they cannot read. Why it exists: two PCs stopped installing Windows for three days with nothing on Failed
+at a file they cannot read. Those are checked **on the open handle** and the file is read through it (`open_tray_log`,
+opened with `FILE_FLAG_OPEN_REPARSE_POINT`), never checked by path and opened again, which left a moment to swap one in.
+The agent's log is read first, and **it is sent even when the event-log read fails**, with one "Kintsugi agent" Error
+entry saying why the event logs are missing (`log_collection::combine`); only when both give nothing does the collection
+fail as before. Why it exists: two PCs stopped installing Windows for three days with nothing on Failed
 Updates, and every line that would say why (a held cycle, a forced run with nothing to do, an install refused) is in
 these two files and not in Windows' event logs.
 
