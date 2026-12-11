@@ -245,7 +245,8 @@ pub fn report_failure(
 }
 
 /// [`report_failure`] without its shutdown check, for a caller that has decided a failure under a restart request is real
-/// after all: `feature_update`'s third failed try in a row under one (`feature_update::SHUTDOWN_DROPS_BEFORE_REPORT`).
+/// after all, or has already made that decision itself: `feature_update`'s `record_failure`, through
+/// `os_update::report_failed_unchecked`.
 pub fn send_failure_report(
     client: &reqwest::blocking::Client,
     config: &Config,
