@@ -167,6 +167,27 @@ public class AiUpgradePathResearchClientTests
         Assert.Equal(2, handler.Requests.Count);
     }
 
+    // IP-1165: PSScriptAnalyzer runs under pwsh 7 and accepts this, but the agent's Windows PowerShell 5.1 cannot run
+    // it, so --update failed on every PC while --update-version on the server kept reporting a new version.
+    [Fact]
+    public async Task GenerateScriptAsync_APowerShell7OnlyDraft_FailsValidation_WithOrWithoutTheAnalyzer()
+    {
+        const string pwsh7Only =
+            "# --appName --appId --update-version --update\n" +
+            "$r = Invoke-WebRequest -Uri 'https://github.com/o/r/releases/latest' -MaximumRedirection 0 -SkipHttpErrorCheck\n" +
+            "[Console]::Out.WriteLine(($r.Headers.Location -split '/')[-1])\n";
+        var handler = new QueueingHandler(_ => AnthropicTextResponse(pwsh7Only), _ => AnthropicTextResponse(pwsh7Only));
+        var request = new UpgradePathScriptGenerationRequest("Python Launcher", "Windows", new[] { "3.14.0" });
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() =>
+            CreateClient(handler).GenerateScriptAsync(AnthropicSettings, request, CancellationToken.None));
+
+        Assert.Contains("Windows PowerShell 5.1 check", ex.Message);
+        Assert.Contains("-SkipHttpErrorCheck exists only in PowerShell 7", ex.Message);
+        Assert.Contains("without -UseBasicParsing", ex.Message);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task GenerateScriptAsync_RecordsTheTokensItSpentAgainstTheApplication()
     {
@@ -581,6 +602,39 @@ public class AiUpgradePathResearchClientTests
         Assert.Contains("`KINTSUGI_SECRET_TEST_CID`, `KINTSUGI_SECRET_TEST_TOKEN`", prompt);
         Assert.Contains("Invoke-Expression", prompt);
         Assert.Contains("never its value", prompt);
+    }
+
+    [Theory]
+    [InlineData("Windows", "ProfileList")]
+    [InlineData("Windows", "FILE_OPEN_REPARSE_POINT")]
+    [InlineData("Windows", "Never check a path and then delete it by name")]
+    [InlineData("Windows", "Never run anything named by a user's hive")]
+    [InlineData("Windows", "A bare prefix test also matches `C:\\Program Files Evil\\`")]
+    [InlineData("macOS", "Never loop over `/Users/*` and `rm -rf` as root")]
+    [InlineData("macOS", "is still found in a Homebrew prefix, which a user can write")]
+    [InlineData("Linux", "runuser -u <user>")]
+    public void BuildDefaultPrompt_DrawsTheTrustBoundaryAroundWhatAUserCanWrite(string platform, string rule)
+    {
+        // IP-1165: removal scripts ran a user's own uninstall entry as SYSTEM and deleted the folders it named.
+        var prompt = CreateClient(new QueueingHandler()).BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest("Atera Agent", platform, Array.Empty<string>()));
+
+        Assert.Contains("Trust boundary", prompt);
+        Assert.Contains(rule, prompt);
+    }
+
+    [Fact]
+    public void BuildDefaultPrompt_ForWindows_AsksForWindowsPowerShell51_AndNoLongerSuggestsSkipHttpErrorCheck()
+    {
+        // The prompt once recommended -SkipHttpErrorCheck, which 5.1 lacks, for a check --update re-runs on the PC.
+        var prompt = CreateClient(new QueueingHandler()).BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest("Python Launcher", "Windows", Array.Empty<string>()));
+
+        Assert.Contains("Windows PowerShell 5.1", prompt);
+        Assert.Contains("-UseBasicParsing", prompt);
+        Assert.Contains("AllowAutoRedirect = $false", prompt);
+        Assert.Contains("Never use `-SkipHttpErrorCheck`", prompt);
+        Assert.DoesNotContain("-MaximumRedirection 0", prompt);
     }
 
     [Fact]
