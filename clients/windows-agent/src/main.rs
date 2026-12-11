@@ -8,6 +8,7 @@
 
 mod api_address;
 mod baseline;
+mod bitlocker_keys;
 mod branding;
 mod browser_probe;
 mod browser_prompt;

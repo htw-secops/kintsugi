@@ -76,6 +76,12 @@ public class HostEventRecorder : IHostEventRecorder
     public Task AssignedPersonRevealedAsync(Guid hostId, string actor, DateTimeOffset at, CancellationToken cancellationToken) =>
         Add(HostEvent.Record(hostId, HostEventKind.AssignedPersonRevealed, PersonSubject, at, actor: actor), cancellationToken);
 
+    /// <summary>The subject of a BitLocker reveal on the timeline.</summary>
+    public const string BitLockerSubject = "BitLocker recovery key";
+
+    public Task BitLockerKeyRevealedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken) =>
+        Add(HostEvent.Record(hostId, HostEventKind.BitLockerKeyRevealed, BitLockerSubject, at, actor: actor, detail: detail), cancellationToken);
+
     /// <summary>The subject every log-collection event carries, so they read as one thread on the timeline.</summary>
     public const string LogsSubject = "Device logs";
 

@@ -18,6 +18,7 @@ import '../entities/application.dart';
 import '../entities/autonomy.dart';
 import '../entities/device_report.dart';
 import '../entities/baseline.dart';
+import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
 import '../entities/host.dart';
@@ -810,4 +811,13 @@ abstract interface class PrinterRepository {
 
   /// Imports NinjaOne's `printer-config.json`, or says what it would do when [dryRun].
   Future<PrinterImportResult> import({required String json, required List<String> hostNames, required bool dryRun});
+}
+
+/// Escrowed BitLocker recovery keys (IP-1158). The lists never carry a password; [reveal] is the only call that does.
+abstract interface class BitLockerKeyRepository {
+  Future<List<BitLockerKey>> forHost(String hostId);
+
+  Future<List<BitLockerKey>> find(String search);
+
+  Future<RevealedBitLockerKey> reveal(String id, String reason);
 }

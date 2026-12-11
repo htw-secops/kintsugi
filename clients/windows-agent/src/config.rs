@@ -243,6 +243,12 @@ impl Config {
         format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Escrows the system volume's BitLocker recovery passwords — see `bitlocker_keys::escrow` and
+    /// Kintsugi.WebApi/Controllers/BitLockerKeysController.cs.
+    pub fn bitlocker_keys_url(&self) -> String {
+        format!("{}/api/bitlocker-keys", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Tells the server which security agents (CrowdStrike Falcon, ...) this PC has and how they are — see
     /// `security_agents::run` and Kintsugi.WebApi/Controllers/HostSecurityAgentsController.cs.
     pub fn security_agents_url(&self) -> String {
