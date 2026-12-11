@@ -293,7 +293,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `clients/windows-agent/src/bitlocker_keys.rs`, camelCase. `BitLockerKeyRules`' three patterns are repeated there as
   `is_protector_id`, `is_recovery_password` and `is_mount_point`, and `MaxProtectors` (32) stays above the agent's
   `MAX_PROTECTORS` (16): raise the server's first. `BitLockerKeysAnswer.rotate` (IP-1160) is `EscrowAnswer.rotate`,
-  `#[serde(default)]`, so an older server rotates nothing; an older agent ignores it and the server keeps asking. The admin UI mirrors `BitLockerKeyDto` and `RevealedBitLockerKeyDto` in
+  `#[serde(default)]`, so an older server rotates nothing; an older agent ignores it and the server keeps asking.
+  `EscrowAnswer.needed` is an `Option`: the plain escrow reads absent as nothing needed, but a confirmation
+  (`status_with`) refuses an answer without it. The admin UI mirrors `BitLockerKeyDto` and `RevealedBitLockerKeyDto` in
   `bitlocker_key_mapper.dart` (pinned by `test/data/bitlocker_key_mapper_test.dart`; `rotationPending` absent is false), and `HostDto.recoveryKeyEscrow`
   (`escrowed`, `missing`, or absent) in `host_mapper.dart`; an unknown word there is no signal, never a missing key.
 - **The `bitlocker` baseline item's data is mirrored by hand three times** (IP-1159). `BaselineItemRules.BitLockerData` /

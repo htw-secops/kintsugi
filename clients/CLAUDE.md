@@ -1043,7 +1043,9 @@ sending, against the same patterns as the server's `BitLockerKeyRules`. **The an
 a spare numerical password or adds one, escrows it, confirms with a fresh IDs-only question that the server holds it, and
 only then calls `DeleteKeyProtector` on the old one (`rotate_one`, behind the `Rotator` trait so a fake can refuse the
 escrow). Never delete first, never delete on an unconfirmed escrow, never leave the volume without a password the server
-holds. A failure leaves both and is logged; the server keeps asking. After a rotation an IDs-only report goes at once, so
+holds. A failure leaves both, is logged, and stops the rest of that check-in's rotations (`rotate_all`); the server keeps
+asking. A confirmation needs the answer's `needed` to be present: a 200 without it is an error there, never "the server
+holds everything", since that is what lets a protector be deleted or a disk encrypted. After a rotation an IDs-only report goes at once, so
 the server retires the old key without waiting an hour. FileVault (Jamf escrows it, and escrowing needs MDM)
 and LUKS (a new key slot needs an existing passphrase) stay reported states only. The server's half is "BitLocker recovery
 keys" in `src/CLAUDE.md`.

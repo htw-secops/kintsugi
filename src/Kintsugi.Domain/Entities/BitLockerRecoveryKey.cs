@@ -70,10 +70,12 @@ public class BitLockerRecoveryKey : BaseEntity
 
     public string? LastRevealedBy { get; private set; }
 
-    /// <summary>When a reveal asked the PC to replace this password (IP-1160), or null. A revealed password has been read
-    /// by a person, usually aloud or typed at a recovery screen, so it should stop working once the PC is back: the agent
-    /// adds a new password, escrows it, and only then deletes this one. Cleared when the PC reports the volume without this
-    /// protector (<see cref="Supersede"/>), which is the rotation completing.</summary>
+    /// <summary>When a reveal first asked the PC to replace this password (IP-1160), or null. A revealed password has been
+    /// read by a person, usually aloud or typed at a recovery screen, so it should stop working once the PC is back: the
+    /// agent adds a new password, escrows it, and only then deletes this one. **Never cleared**: a revealed password stays
+    /// a used one, so whenever the PC lists it as current again (a disk restored from an older image, or a report that
+    /// left it out because one read failed and then brought it back) it is asked for again. <see cref="RotationPending"/>
+    /// is what goes quiet once the PC stops listing it.</summary>
     public DateTimeOffset? RotationRequestedUtc { get; private set; }
 
     public bool IsCurrent => SupersededUtc is null;
@@ -119,7 +121,8 @@ public class BitLockerRecoveryKey : BaseEntity
     }
 
     /// <summary>The host reported the volume without this protector. The first time only: the date is when it went. True
-    /// when this completed a rotation a reveal asked for, whose request it clears.</summary>
+    /// when a reveal had asked for it to go, which is usually a finished rotation (IP-1160). The request is kept: if the PC
+    /// lists the key again (<see cref="Seen"/>), it is pending again.</summary>
     public bool Supersede(DateTimeOffset now)
     {
         if (SupersededUtc is not null)
@@ -127,10 +130,8 @@ public class BitLockerRecoveryKey : BaseEntity
             return false;
         }
         SupersededUtc = now;
-        var rotated = RotationRequestedUtc is not null;
-        RotationRequestedUtc = null;
         MarkUpdated();
-        return rotated;
+        return RotationRequestedUtc is not null;
     }
 
     /// <summary>The host's removal was requested. The row stays; the retention clock starts.</summary>
@@ -140,16 +141,13 @@ public class BitLockerRecoveryKey : BaseEntity
         MarkUpdated();
     }
 
-    /// <summary>Somebody read the password. A current key is also marked for rotation (IP-1160), keeping the first request's
-    /// time; a superseded one is already off the PC, so there is nothing to rotate.</summary>
+    /// <summary>Somebody read the password, so it is marked for rotation (IP-1160), keeping the first request's time. A
+    /// superseded key is marked too: it is off the PC now, but a restored image can bring it back, and then it must go.</summary>
     public void Revealed(string actor, DateTimeOffset now)
     {
         LastRevealedBy = actor.Length > MaxActorLength ? actor[..MaxActorLength] : actor;
         LastRevealedUtc = now;
-        if (IsCurrent)
-        {
-            RotationRequestedUtc ??= now;
-        }
+        RotationRequestedUtc ??= now;
         MarkUpdated();
     }
 

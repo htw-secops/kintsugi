@@ -47,8 +47,21 @@ public class HostEventPruneBackgroundService : BackgroundService
                 {
                     _logger.LogInformation("Removed {Count} collected device logs past their 30 days", removedLogs);
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Host activity cleanup failed");
+            }
 
-                // Superseded BitLocker keys and removed hosts' keys, 12 months on (IP-1158). Their reveals are kept.
+            // Superseded BitLocker keys and removed hosts' keys, 12 months on (IP-1158). Their reveals are kept. A try of its
+            // own, in its own scope, so a failed event or log prune does not skip the key prune that day, nor the other way.
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
                 var keys = scope.ServiceProvider.GetRequiredService<Kintsugi.Application.BitLockerKeys.BitLockerKeyPruner>();
                 var removedKeys = await keys.PruneAsync(DateTimeOffset.UtcNow, stoppingToken);
                 if (removedKeys > 0)
@@ -62,7 +75,7 @@ public class HostEventPruneBackgroundService : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Host activity cleanup failed");
+                _logger.LogError(ex, "BitLocker recovery key cleanup failed");
             }
 
             try

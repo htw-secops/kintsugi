@@ -1677,12 +1677,14 @@ the password or the reason. A key that cannot be decrypted is a 409 and records 
 
 **A revealed key is rotated, always** (IP-1160). A revealed password has been read by a person, usually aloud or typed
 at a recovery screen, so it should stop working once the PC is back; Intune does the same. There is no setting to turn
-this off, because a revealed key is a used key. `BitLockerRecoveryKey.Revealed` marks a current key `RotationRequestedUtc`
-(a superseded one is already off the PC). The escrow answer then carries `rotate`: the requested keys this very report
-lists for this volume, never one the PC no longer has. The agent adds a new password, escrows it, waits for a fresh
+this off, because a revealed key is a used key. `BitLockerRecoveryKey.Revealed` marks the key `RotationRequestedUtc`,
+superseded or not, and nothing clears it: `RotationPending` (requested and current) is what goes quiet once the PC stops
+listing it, so a revealed key that comes back (a restored image, or a report that left it out because one read failed)
+is asked for again. The escrow answer then carries `rotate`: the requested keys this very report lists for this volume,
+never one the PC no longer has. The agent adds a new password, escrows it, waits for a fresh
 question to confirm the server holds it, and only then deletes the old protector (`bitlocker_keys::rotate_one`). When a
-later report leaves the old ID out, the ordinary supersede retires it, `Supersede` clears the request, and the host gets
-a `BitLockerKeyRotated` event. A rotation that fails leaves both passwords and the server simply asks again at every
+later report leaves the old ID out, the ordinary supersede retires it and the host gets a `BitLockerKeyRotated` event,
+worded as what the server saw ("no longer on the PC after its reveal"), since a failed read looks the same. A rotation that fails leaves both passwords and the server simply asks again at every
 check-in. The admin UI shows "Rotation pending" (`BitLockerKeyDto.RotationPending`) until then. **NinjaOne's escrowed
 copy goes stale after a rotation**: that is accepted while Ninja is being retired (IP-1157), and Kintsugi's copy is the one
 to reveal.

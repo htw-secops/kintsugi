@@ -150,12 +150,14 @@ struct WireProtector<'a> {
     recovery_password: Option<&'a str>,
 }
 
-/// Mirrors `BitLockerKeysAnswer`. Absent reads as nothing needed, so an odd answer never sends a password, and as nothing
-/// to rotate, so an older server never has a protector deleted.
+/// Mirrors `BitLockerKeysAnswer`. `needed` absent is `None`: the ordinary escrow reads that as nothing needed, so an odd
+/// answer never sends a password, but a confirmation ([`status_with`]) refuses it, because "the server holds everything"
+/// is what lets the `bitlocker` item encrypt and a rotation delete a protector, and it must never be read into a missing
+/// field. `rotate` absent is nothing to rotate, so an older server never has a protector deleted.
 #[derive(Deserialize, Default)]
 struct EscrowAnswer {
     #[serde(default)]
-    needed: Vec<String>,
+    needed: Option<Vec<String>>,
     /// Revealed keys the server wants replaced (IP-1160): see [`rotate_one`].
     #[serde(default)]
     rotate: Vec<String>,
@@ -208,7 +210,7 @@ pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number
             return;
         }
     };
-    let needed = only_listed(first.needed, &keys);
+    let needed = only_listed(first.needed.unwrap_or_default(), &keys);
     let rotate = if needed.is_empty() {
         first.rotate
     } else {
@@ -230,19 +232,8 @@ pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number
         return;
     }
     let rotator = crate::bitlocker::system::Rotator { client, config, serial_number };
-    let mut before: Vec<String> = keys.protectors.iter().map(|p| p.id.clone()).collect();
-    let mut rotated = 0;
-    for old in &rotate {
-        match rotate_one(old, &rotate, &before, &rotator) {
-            // The next rotation starts from what the volume has now, so a replacement just confirmed is reused, not added to.
-            Ok(after) => {
-                before = after;
-                rotated += 1;
-            }
-            // Both protectors stay, and the server keeps asking at every check-in until one works.
-            Err(why) => logging::warn(&format!("could not rotate a revealed BitLocker recovery key; both passwords are kept: {why}")),
-        }
-    }
+    let before: Vec<String> = keys.protectors.iter().map(|p| p.id.clone()).collect();
+    let rotated = rotate_all(&rotate, before, &rotator);
     if rotated > 0 {
         logging::info(&format!("rotated {rotated} revealed BitLocker recovery key(s)"));
         // Tell the server now, IDs only, so the old key is superseded at once rather than at the next check-in.
@@ -250,6 +241,27 @@ pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number
             logging::warn(&format!("could not tell the server the rotated keys are gone: {err:#}"));
         }
     }
+}
+
+/// Each key in `rotate`, in turn, each starting from what the one before left, so a replacement just confirmed is reused
+/// rather than added to. Stops at the first failure: both of that key's passwords stay, the list the next would start from
+/// is no longer what the volume has, and whatever failed (usually the escrow) would fail again, adding a password each
+/// time. The server keeps asking at every check-in. How many were rotated.
+pub(crate) fn rotate_all(rotate: &[String], mut before: Vec<String>, pc: &dyn Rotator) -> usize {
+    let mut rotated = 0;
+    for old in rotate {
+        match rotate_one(old, rotate, &before, pc) {
+            Ok(after) => {
+                before = after;
+                rotated += 1;
+            }
+            Err(why) => {
+                logging::warn(&format!("could not rotate a revealed BitLocker recovery key; both passwords are kept: {why}"));
+                break;
+            }
+        }
+    }
+    rotated
 }
 
 /// The PC, for [`rotate_one`]: behind a trait so the order can be tested with a fake that refuses the escrow.
@@ -328,7 +340,10 @@ fn status_with(serial_number: &str, keys: &VolumeKeys, send: &dyn Fn(&EscrowRequ
     if protectors.is_empty() {
         return Ok(EscrowStatus { protectors, needed: Vec::new() });
     }
-    let needed = only_listed(send(&request_body(serial_number, keys, &[]))?.needed, keys);
+    let needed = send(&request_body(serial_number, keys, &[]))?
+        .needed
+        .context("the server's answer did not say which recovery keys it still needs")?;
+    let needed = only_listed(needed, keys);
     Ok(EscrowStatus { protectors, needed })
 }
 
@@ -461,10 +476,10 @@ mod tests {
 
     #[test]
     fn an_answer_with_no_needed_list_needs_nothing() {
-        assert!(serde_json::from_str::<EscrowAnswer>("{}").unwrap().needed.is_empty());
+        assert!(serde_json::from_str::<EscrowAnswer>("{}").unwrap().needed.is_none());
         assert!(serde_json::from_str::<EscrowAnswer>("{}").unwrap().rotate.is_empty(), "an older server rotates nothing");
         assert_eq!(serde_json::from_str::<EscrowAnswer>(&format!(r#"{{"needed":[],"rotate":["{ID_A}"]}}"#)).unwrap().rotate, [ID_A]);
-        assert_eq!(serde_json::from_str::<EscrowAnswer>(&format!(r#"{{"needed":["{ID_A}"]}}"#)).unwrap().needed, [ID_A]);
+        assert_eq!(serde_json::from_str::<EscrowAnswer>(&format!(r#"{{"needed":["{ID_A}"]}}"#)).unwrap().needed.unwrap(), [ID_A]);
     }
 
     /// A fake server for `confirm_with`: what it holds, and whether it keeps what it is sent.
@@ -491,7 +506,7 @@ mod tests {
                     (false, _) => needed.push(p.id.to_string()),
                 }
             }
-            Ok(EscrowAnswer { needed, rotate: Vec::new() })
+            Ok(EscrowAnswer { needed: Some(needed), rotate: Vec::new() })
         }
     }
 
@@ -525,11 +540,18 @@ mod tests {
     #[test]
     fn a_needed_id_this_volume_does_not_have_is_ignored() {
         let status = status_with("SERIAL-1", &keys(), &|_| {
-            Ok(EscrowAnswer { needed: vec!["{99999999-9999-9999-9999-999999999999}".to_string()], rotate: Vec::new() })
+            Ok(EscrowAnswer { needed: Some(vec!["{99999999-9999-9999-9999-999999999999}".to_string()]), rotate: Vec::new() })
         })
         .unwrap();
         assert!(status.needed.is_empty());
         assert_eq!(status.protectors, [ID_A, ID_B]);
+    }
+
+    #[test]
+    fn an_answer_without_needed_is_never_a_confirmation() {
+        // A 200 whose body says nothing about what the server still needs (a proxy's page, an older or broken server).
+        assert!(status_with("SERIAL-1", &keys(), &|_| Ok(EscrowAnswer::default())).is_err());
+        assert!(confirm_with("SERIAL-1", &keys(), &|_| Ok(EscrowAnswer::default())).is_err());
     }
 
     #[test]
@@ -637,6 +659,24 @@ mod tests {
         rotate(&pc, ID_A).unwrap();
         assert_eq!(pc.calls(), ["escrow", &format!("delete {ID_A}")]);
         assert_eq!(*pc.volume.borrow(), [ID_B]);
+    }
+
+    #[test]
+    fn a_spare_whose_escrow_the_server_refuses_is_not_a_replacement() {
+        // Last hour's attempt added ID_B and its escrow failed; the server still refuses it.
+        let pc = FakePc { server_keeps: false, ..FakePc::new(&[ID_A, ID_B], &[ID_A]) };
+        assert!(rotate(&pc, ID_A).unwrap_err().contains("not confirmed"));
+        assert_eq!(pc.calls(), ["escrow"], "no second password added, and nothing deleted");
+        assert_eq!(*pc.volume.borrow(), [ID_A, ID_B]);
+    }
+
+    #[test]
+    fn the_first_failed_rotation_stops_the_rest() {
+        let pc = FakePc { server_keeps: false, ..FakePc::new(&[ID_A, ID_B], &[ID_A, ID_B]) };
+        let both = [ID_A.to_string(), ID_B.to_string()];
+        let before = pc.volume.borrow().clone();
+        assert_eq!(rotate_all(&both, before, &pc), 0);
+        assert_eq!(pc.calls(), ["add", "escrow"], "one password added for A, none for B, nothing deleted");
     }
 
     #[test]
