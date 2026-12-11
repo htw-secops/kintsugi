@@ -1445,7 +1445,12 @@ an `ARP\...` id winget could not match), or its own package manager reports `Upd
 package that shares its name with another, like Node.js 24 against Node.js Current: see
 `.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Install and operating-system failures are never
-closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name both applies
+closed by an absence. One operating-system failure is closed by a boot (IP-1153): a `Windows` row whose cause is "Windows
+was shutting down" (`OperatingSystemUpdateFailure.IsShutdown`) closes as `NoLongerApplicable` once the host's reported
+`LastBootUtc` is after its `LastFailedUtc` (both the agent's clock), since a shutdown says nothing about the update and
+the next attempt that fails reopens it with the real cause. It used to wait for the next install that worked, for days,
+and for good on a PC that then went offline. A host that has reported no boot time is left alone. A failed *removal* is,
+with no grace period: once no Prohibited title of its name both applies
 to the host (`SoftwareTitle.AppliesTo`: assigned to it, for its role and OS) and detects anything on it
 (`SoftwareTitle.IsInstalledOn`), the work list never serves the removal again, so no success report can come, and it
 closes as `NoLongerApplicable` (without that, an Office 2010 removed by hand stayed on Failed Updates for good, and so
