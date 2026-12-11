@@ -433,12 +433,9 @@ pub fn tick(context: Context) {
                         format!("the Windows feature upgrade to {title} failed")
                     });
                     logging::error(&format!("{err:#}"));
-                    if under_shutdown {
-                        // `report_failed` would drop it, as it dropped the two before.
-                        os_update::report_failed_under_shutdown(&client, &config, &serial_number, &err);
-                    } else {
-                        os_update::report_failed(&client, &config, &serial_number, &err);
-                    }
+                    // Unchecked: `record_failure` has made the shutdown decision, and `report_failed` asking again would drop
+                    // the third under a restart, or one whose restart request landed in between.
+                    os_update::report_failed_unchecked(&client, &config, &serial_number, &err);
                 }
             },
         }
@@ -451,8 +448,9 @@ pub fn tick(context: Context) {
 enum Failure {
     /// No wait, no report: tried again at the next tick.
     Dropped,
-    /// Starts the three-day wait and is reported. `under_shutdown` when it is the [`SHUTDOWN_DROPS_BEFORE_REPORT`]th in a
-    /// row under a restart request, which `os_update::report_failed` would drop.
+    /// Starts the three-day wait and is reported (`os_update::report_failed_unchecked`, never re-asking `shutting_down`).
+    /// `under_shutdown` when it is the [`SHUTDOWN_DROPS_BEFORE_REPORT`]th in a row under a restart request, which the
+    /// failure's text then says.
     Real { under_shutdown: bool },
 }
 

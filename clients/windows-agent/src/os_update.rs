@@ -1122,9 +1122,11 @@ pub fn report_failed(
     crate::upgrade::report_failure(client, config, serial_number, OS_FAILURE_APPLICATION_NAME, &installed_version, None, error);
 }
 
-/// [`report_failed`] even while a restart or shutdown has been requested, which `report_failed` would drop: for a feature
-/// upgrade that has failed under one [`crate::feature_update::SHUTDOWN_DROPS_BEFORE_REPORT`] times in a row.
-pub fn report_failed_under_shutdown(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, error: &anyhow::Error) {
+/// [`report_failed`] without its shutdown check, for a failure the caller has already judged real: `feature_update`'s
+/// `record_failure` asks `shutting_down` once and decides, so asking again here would only open a window in which a
+/// restart request landing between the two calls starts the wait but drops the report. It is also how the
+/// [`crate::feature_update::SHUTDOWN_DROPS_BEFORE_REPORT`]th failure in a row under a restart request is filed at all.
+pub fn report_failed_unchecked(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, error: &anyhow::Error) {
     let installed_version = crate::system_info::operating_system().unwrap_or_else(|_| "unknown".to_string());
 
     crate::upgrade::send_failure_report(client, config, serial_number, OS_FAILURE_APPLICATION_NAME, &installed_version, None, error);
