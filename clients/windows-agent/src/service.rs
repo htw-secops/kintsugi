@@ -1673,6 +1673,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     // First: it empties Windows Update's download folder and must not run beside an install of Windows,
                     // which the two ticks after it may start on threads of their own. See `disk_cleanup`.
                     agent.clean_up_disk_if_due();
+                    // Kept standalone packages: a week old, or the drive low (IP-1182 review). See `update_repair`.
+                    crate::update_repair::tidy_kept_packages();
                     agent.tick_repair_install();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();
