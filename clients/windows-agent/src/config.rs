@@ -470,6 +470,12 @@ pub fn maker_bios_path() -> PathBuf {
     program_data_root().join("maker-bios.json")
 }
 
+/// When the `bitlocker` baseline item first saw the system volume suspended with no restart count left
+/// (`bitlocker::SuspensionRecord`, IP-1159), which is what its `suspendedDays` is counted from. Written by the service only.
+pub fn bitlocker_suspension_path() -> PathBuf {
+    program_data_root().join("bitlocker-suspension.json")
+}
+
 /// Where a BIOS package is downloaded and unpacked, emptied once HP's flasher has staged it — see `maker_bios`.
 pub fn maker_bios_dir() -> PathBuf {
     program_data_root().join("maker-bios")

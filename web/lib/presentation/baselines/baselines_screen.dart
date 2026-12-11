@@ -195,6 +195,12 @@ const outlookSignatureItemExample =
     r'"path": "Software\\Microsoft\\Office\\16.0\\Outlook", "valueName": "", "mode": "enforce", '
     r'"signatureName": "Example Signature"}';
 
+/// The shape `BaselineItemRules` accepts for a `bitlocker` item (IP-1159), with both data fields at their defaults:
+/// `suspendedDays` (1 to 30) and `encryptionMethod` (`xts-aes-128` or `xts-aes-256`).
+final bitLockerItemExample = '{"key": "disk.bitlocker", "kind": "bitlocker", "scope": "machine", "hive": "HKLM", '
+    r'"path": "SOFTWARE\\Policies\\Microsoft\\FVE", "valueName": "", '
+    '"data": "${BitLockerItemData.defaults.wire}", "mode": "audit"}';
+
 /// Asks for pasted JSON and hands it to [onImport]. The server validates it; a body it refuses comes
 /// back as the screen's error.
 Future<void> showImportDialog(
@@ -230,6 +236,16 @@ Future<void> showImportDialog(
             ),
             const SizedBox(height: 4),
             const CodeText(outlookSignatureItemExample, size: 11.5),
+            const SizedBox(height: 8),
+            const HintText(
+              'A BitLocker item (at most one per version) checks that the system drive is encrypted and its '
+              'recovery key is held by Kintsugi. Its data has two fields: suspendedDays (1 to 30, default 3), how '
+              'long protection may stay suspended with no restart count before enforce resumes it, and '
+              'encryptionMethod (xts-aes-128, the default, or xts-aes-256). Enforce turns BitLocker on only after the '
+              'key is escrowed, and never resumes a suspension Windows will end at a restart.',
+            ),
+            const SizedBox(height: 4),
+            CodeText(bitLockerItemExample, size: 11.5),
             const SizedBox(height: 12),
             KintsugiTextField(controller: controller, minLines: 12, maxLines: 20, hintText: '{"name": ..., "items": [...]}'),
           ],
