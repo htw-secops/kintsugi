@@ -13,6 +13,7 @@ use crate::health;
 use crate::identity::{self, AgentIdentity};
 use crate::log_collection;
 use crate::logging;
+use crate::msix_inventory;
 use crate::os_update;
 use crate::policy;
 use crate::queue::{self, Plan, PlannedApp, RequestHandler};
@@ -1480,12 +1481,22 @@ pub fn collect_installed_applications() -> Vec<InstalledApp> {
     let managers = system_info::scan_package_managers();
 
     let mut seen = HashSet::new();
-    system_info::scan_installed_programs(&managers.managed_keys)
+    let mut apps: Vec<InstalledApp> = system_info::scan_installed_programs(&managers.managed_keys)
         .into_iter()
         .chain(managers.apps)
         .chain(system_info::scan_microsoft_store())
         .filter(|app| seen.insert(app.clone()))
-        .collect()
+        .collect();
+    apps.extend(msix_rows_not_already_reported(&apps, msix_inventory::scan()));
+    apps
+}
+
+/// The MSIX rows (`msix_inventory`, IP-1179) whose name no other source has already reported, ignoring case. The
+/// registry, winget and the Store row each know their own applications better, and the server refuses a report that
+/// carries one name twice at one version, so a name already present stays with the row that has it.
+fn msix_rows_not_already_reported(reported: &[InstalledApp], msix: Vec<InstalledApp>) -> Vec<InstalledApp> {
+    let names: std::collections::HashSet<String> = reported.iter().map(|app| app.name.trim().to_lowercase()).collect();
+    msix.into_iter().filter(|app| !names.contains(&app.name.trim().to_lowercase())).collect()
 }
 
 /// A GET that survives the moment of packet loss a POST already survives.
@@ -1752,6 +1763,37 @@ mod tests {
         // all settles into the hourly rhythm rather than logging every few minutes forever.
         assert_eq!(retry_delay(4), None);
         assert_eq!(retry_delay(400), None);
+    }
+
+    /// IP-1179: an MSIX row whose name another source already reported is dropped, ignoring case, so one name
+    /// never reaches the server twice; every other MSIX row is added.
+    #[test]
+    fn an_msix_row_is_added_only_when_no_other_source_has_its_name() {
+        let app = |name: &str, version: &str| InstalledApp {
+            name: name.to_string(),
+            version: version.to_string(),
+            package_manager: None,
+            application_identifier: None,
+            available_version: None,
+            update_available: None,
+            per_user_only: None,
+        };
+        let reported = [app("Claude", "1.0.0"), app("Mozilla Firefox", "153.0")];
+        let msix = vec![app("claude", "1.0.0.0"), app("OpenAI.Codex", "26.1201.5006.0")];
+        let added = msix_rows_not_already_reported(&reported, msix);
+        let names: Vec<&str> = added.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["OpenAI.Codex"]);
+    }
+
+    /// The whole inventory as the check-in uploads it, printed as JSON. Ignored: it runs winget and PowerShell. Run it
+    /// as SYSTEM (a one-off scheduled task) to see what the service would send:
+    /// `<test exe> --ignored --exact service::tests::real_inventory_as_the_check_in_sends_it --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_inventory_as_the_check_in_sends_it() {
+        let apps = collect_installed_applications();
+        println!("{}", serde_json::to_string_pretty(&apps).expect("the inventory serialises"));
     }
 
     /// IP-994: `trayRunning` is left off when there is nothing to say, so the server keeps its last

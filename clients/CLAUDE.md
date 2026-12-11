@@ -88,7 +88,7 @@ original — then the others for what each platform forced to differ. The differ
 | Per-user half | LaunchAgent | logon-triggered task for `BUILTIN\Users` | systemd user unit, `graphical-session.target` |
 | Check-in schedule | rewrites its own plist, reloads launchd via a detached helper | computes its next wake in-process | rewrites its own `.timer`, `daemon-reload` |
 | Privilege handoff | queue: OS download, OS install, AI-researched scripts and App Store rows; Homebrew stays per-user, and a `pkg` cask leaves Homebrew to become an AI-researched row (see the macOS `CLAUDE.md`) | queue, everything | queue, everything |
-| Inventory | `/Applications` bundles + Homebrew + App Store (by receipt) | uninstall registry (3 views) + winget + Chocolatey | Flatpak + Snap as *applications*; dpkg/rpm reported separately as packages (see below) |
+| Inventory | `/Applications` bundles + Homebrew + App Store (by receipt) | uninstall registry (3 views) + winget + Chocolatey + third-party MSIX packages (`msix_inventory.rs`) | Flatpak + Snap as *applications*; dpkg/rpm reported separately as packages (see below) |
 | OS updates | `softwareupdate` | Windows Update Agent COM API, via PowerShell | apt / dnf / yum / zypper / pacman / apk |
 | Host identity | hardware serial, always present | SMBIOS serial, **often a placeholder** | DMI serial, **often a placeholder** |
 | Nobody logged in | nothing patches | the service's silent pass patches applications nobody has open, installs the waiting Windows update itself (not on Windows Server, not in maintenance) and runs "Patch now" itself; no prompted cycle | root service patches unattended — see below — except on a server |

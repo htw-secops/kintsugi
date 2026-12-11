@@ -1227,6 +1227,20 @@ subkey name and the server researches a `Windows`-bucket script for it like any 
 stay winget rows: an AppX package has no uninstall entry to fall back to. An `ARP\` row that is a per-user MSI keeps
 its id-less winget row, because the registry scan would report it machine-wide and patchable (IP-958).
 
+**A third-party Store or MSIX app is reported by `msix_inventory.rs`, because nothing else sees it** (IP-1179). It has
+no uninstall entry, and `winget list` as SYSTEM lists only SYSTEM's own packages: on the HP test laptop (Windows 11
+26H2) the ChatGPT desktop app installed for one user never appeared in it, so a Prohibited title for it read compliant
+on a PC that had it. One PowerShell pass after the Store row reads `Get-AppxPackage -AllUsers` (installed for some user)
+and the provisioned list from `AppxAllUserStore\Applications` (not `Get-AppxProvisionedPackage`, which costs a DISM
+start each hour), and reports one row per **package name** (`OpenAI.Codex`), the lowest version, with no identifier (so
+never patched) and `perUserOnly` unless provisioned. Package names, not display names: a display name is often an
+`ms-resource:` reference, and "ChatGPT" would collide with a browser web app's uninstall entry. Microsoft's own packages
+(`8wekyb3d8bbwe`, `cw5n1h2txyewy`), frameworks, resource and `System` packages are left out; on the HP that left 11
+rows. A name another source already reported keeps that source's row (`service::msix_rows_not_already_reported`), which
+happens when SYSTEM has a staged copy and winget lists it. A query that fails or is cut short (no `DONE` line) reports no
+MSIX rows that hour and logs why. A software title detects these rows by name or "detect as" prefix like any other.
+`service::tests::real_inventory_as_the_check_in_sends_it` (ignored) prints the whole inventory; run it as SYSTEM.
+
 ## Why a PC is behind: the Windows Update policy and last scan
 
 `update_diagnostics.rs` sends `windowsUpdate` on every check-in (`CreateHostCommand.WindowsUpdate`; the server's half, and
