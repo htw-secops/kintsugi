@@ -592,7 +592,8 @@ public class AiUpgradePathResearchClientTests
 
     [Theory]
     [InlineData("Windows", "ProfileList")]
-    [InlineData("Windows", "ReparsePoint")]
+    [InlineData("Windows", "FILE_OPEN_REPARSE_POINT")]
+    [InlineData("Windows", "Never check a path and then delete it by name")]
     [InlineData("Windows", "Never run anything named by a user's hive")]
     [InlineData("macOS", "Never loop over `/Users/*` and `rm -rf` as root")]
     [InlineData("Linux", "runuser -u <user>")]

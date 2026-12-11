@@ -1196,11 +1196,22 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               `C:\Users` (which includes `All Users`, a link to ProgramData) or from the user's hive. An
               `InstallLocation`, `UninstallString` folder or `Shell Folders` value from a user's hive is
               never trusted to name a folder outside that user's own profile.
-            - Before deleting, refuse a path if it, or any folder above it up to the drive root, has
-              `Attributes -band [IO.FileAttributes]::ReparsePoint`. Delete without following links:
-              enumerate the folder yourself, and remove a child that is a reparse point as a link
-              (`[IO.Directory]::Delete($path, $false)` or `[IO.File]::Delete`), never recursing into it.
-              Do not use `Remove-Item -Recurse` on a folder outside the script's own temporary directory.
+            - Never check a path and then delete it by name: in the gap between the two, a user who owns
+              the folder can swap a subfolder for a junction (holding the gap open with an oplock), and the
+              delete goes through it. Delete through handles instead, with a small C# helper compiled by
+              `Add-Type`, which Windows PowerShell 5.1 supports:
+              - Open each folder on the path with `NtCreateFile`, relative to the handle of the folder
+                before it (`OBJECT_ATTRIBUTES.RootDirectory`), with `FILE_OPEN_REPARSE_POINT`. Read
+                `FileAttributeTagInfo` from that handle, and refuse a reparse point whose tag is a name
+                surrogate (a junction, symbolic link or mount point).
+              - Inside the folder, list the children from its handle, then open each one relative to it
+                in the same way. Recurse only into a child whose own handle says it is a real folder, not
+                a link. Delete each entry through its handle with `SetFileInformationByHandle`
+                (`FileDispositionInfoEx`, flags DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE), so
+                a link is removed as itself and no attribute is ever changed.
+              - If the helper cannot be compiled, delete nothing and fail.
+              Never use `Remove-Item -Recurse` on a folder outside the script's own temporary directory. If
+              this is more than the job needs, leave per-user and ProgramData leftovers in place instead.
             - A shortcut sweep over a user's Desktop or Start Menu also stays inside that user's profile,
               does not descend into a junction or symbolic link, and leaves a `.lnk` alone if it is a link
               itself.
