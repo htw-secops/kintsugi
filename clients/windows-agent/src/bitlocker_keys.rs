@@ -285,7 +285,7 @@ mod tests {
         let printed = format!("{keys:?} {:?} {:#?}", keys.protectors[0], keys.protectors);
         assert!(printed.contains(ID_A));
         assert!(printed.contains("[redacted]"));
-        for password in [PW_A, PW_B, "111111"] {
+        for password in [PW_A, PW_B, "333333", "000033"] {
             assert!(!printed.contains(password), "{printed}");
         }
     }
