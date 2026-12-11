@@ -1028,6 +1028,11 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - No interactive prompts of any kind anywhere in the script — it always runs unattended,
                 as root from a LaunchDaemon (for `--update`) or on a plain Linux server (for
                 `--update-version`).
+              - Call every system tool by its absolute path (`/usr/bin/curl`, `/usr/bin/shasum`,
+                `/usr/sbin/installer`, `/usr/bin/hdiutil`), never by bare name. The script runs as root,
+                and Homebrew's prefixes on its `PATH` are writable by an ordinary user, so a bare name
+                could run whatever that user put there. Only `brew` is looked up by name, and it never
+                runs as root.
               """;
 
         if (target == TargetPlatform.Linux)
@@ -1039,6 +1044,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 - No interactive prompts of any kind anywhere in the script — it always runs unattended,
                   as root from a systemd service (for `--update`) or on the API server (for
                   `--update-version`).
+                - Call every system tool by its absolute path (`/usr/bin/curl`, `/usr/bin/sha256sum`,
+                  `/usr/bin/apt-get`), never by bare name. The script runs as root, and `/usr/local/bin`
+                  on its `PATH` is not always writable by root alone, so a bare name could run whatever
+                  someone else put there.
                 - It must pass shellcheck cleanly — in particular, quote every expansion, and don't
                   leave a variable assigned but never used.
                 """;
@@ -1184,6 +1193,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             - Run an uninstaller (`UninstallString`, `QuietUninstallString`, any `.exe`) only from an HKLM
               uninstall entry (either registry view), and only from a path under Program Files or
               Program Files (x86). Never run anything named by a user's hive or found in a user's profile.
+            - "Under" a folder means: take the full path (`[IO.Path]::GetFullPath`) and test it with
+              `StartsWith(<root> + '\', [StringComparison]::OrdinalIgnoreCase)`, the root with its trailing
+              backslash (`C:\Program Files\`). A bare prefix test also matches `C:\Program Files Evil\`,
+              which any user can create.
             - Give `msiexec` a product code and nothing else: `/x {GUID}`, with the GUID checked against
               `^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$`. Never pass argument text taken from
               the registry. A product code read from a user's hive is fine only for an application that
@@ -1238,7 +1251,8 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             decide what this script runs or deletes:
             - Never execute anything from a user's home folder, `/Users/Shared` or another directory a user
               can write. Call system tools by absolute path (`/usr/bin/curl`, `/usr/bin/codesign`), or set
-              `PATH=/usr/bin:/bin:/usr/sbin:/sbin` first: the agent's PATH may put a Homebrew prefix first.
+              `PATH=/usr/bin:/bin:/usr/sbin:/sbin` first: the agent searches the system directories first, but a
+              tool they lack is still found in a Homebrew prefix, which a user can write.
             - To remove per-user files, list real accounts with `dscl . -list /Users UniqueID` (500 or
               above), take each home from `dscl . -read /Users/<name> NFSHomeDirectory`, skip
               `/Users/Shared` and any home that is a symlink or not owned by that account, and run the `rm`

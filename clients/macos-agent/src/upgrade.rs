@@ -1056,11 +1056,13 @@ fn prepare_script_run(status: &UpgradeStatus, identity: &AgentIdentity) -> Resul
 /// on Intel. The same pair `system_info::find_brew_binary` probes, and for the same reason.
 const HOMEBREW_BIN_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
-/// What launchd hands a job when nothing sets `PATH` — used only if the inherited value is missing
-/// or empty, so a script still finds the system tools it can normally take for granted.
+/// What launchd hands a job when nothing sets `PATH`, and the root-owned directories every spawned
+/// script searches first, whatever it inherited.
 const LAUNCHD_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+const SYSTEM_BIN_DIRS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
-/// `PATH` for everything this module spawns.
+/// `PATH` for everything this module spawns: the system directories first, then Homebrew's
+/// prefixes, then anything else the process inherited.
 ///
 /// Both entry points below run under launchd, which gives a job the bare
 /// `/usr/bin:/bin:/usr/sbin:/sbin` and nothing of the logged-in user's shell configuration — so
@@ -1071,28 +1073,39 @@ const LAUNCHD_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// `HomebrewUpgradeScript.Build`) reported "homebrew is not installed" and *every*
 /// Homebrew-managed application failed to patch, on every Mac in the fleet.
 ///
-/// Prepended rather than substituted: an AI-authored `--update` script is told it may use whatever
-/// the platform provides, so it must still see everything launchd offered. The other two agents
-/// need no equivalent — a SYSTEM service inherits the machine-wide `PATH` both winget and
-/// Chocolatey install themselves onto (see the Windows agent's
+/// **Homebrew comes after the system, never before it** (IP-1171). The prefixes used to be
+/// prepended, and the root daemon runs signed scripts through here. But Homebrew's prefix belongs
+/// to whoever installed it and is group-writable by `admin` (`/usr/local/bin` too, on an Intel Mac
+/// with Homebrew), so a root script calling `curl`, `shasum` or `bash` by bare name ran whatever
+/// that user had put there: root for anyone who could write to Homebrew. Searched last, the
+/// prefixes can only supply names the system does not have — `brew` itself, which the Homebrew
+/// script then runs as its owner through `sudo -u`, never as root — and cannot replace one it does.
+/// The AI's script guidance asks root scripts to call system tools by absolute path as well (see
+/// the server's `AiUpgradePathResearchClient.BuildDefaultPrompt`), so a script stays safe on a host
+/// whose `PATH` someone has loosened by other means.
+///
+/// The other two agents need no Homebrew equivalent — a SYSTEM service inherits the machine-wide
+/// `PATH` both winget and Chocolatey install themselves onto (see the Windows agent's
 /// `system_info::scan_package_managers`), and systemd's compiled-in default already covers
-/// `/usr/local/bin` (see the Linux agent's `system_info::find_binary`).
+/// `/usr/local/bin` — but the Linux agent orders its own `PATH` system-first for the same reason
+/// (see the Linux agent's `upgrade::spawn_path`).
 fn spawn_path() -> String {
     let inherited = std::env::var("PATH").unwrap_or_default();
-    prepend_homebrew_prefixes(&inherited)
+    spawn_path_from(&inherited)
 }
 
-fn prepend_homebrew_prefixes(inherited: &str) -> String {
+fn spawn_path_from(inherited: &str) -> String {
     let inherited = if inherited.is_empty() { LAUNCHD_DEFAULT_PATH } else { inherited };
 
-    // Skipping the entries already there keeps a PATH that happens to name a Homebrew prefix from
-    // growing a duplicate every time this runs.
-    HOMEBREW_BIN_DIRS
+    // Skipping the entries already placed keeps a PATH that happens to name one of them from
+    // growing a duplicate, and from putting it back ahead of the system directories.
+    SYSTEM_BIN_DIRS
         .into_iter()
+        .chain(HOMEBREW_BIN_DIRS)
         .chain(
             inherited
                 .split(':')
-                .filter(|dir| !dir.is_empty() && !HOMEBREW_BIN_DIRS.contains(dir)),
+                .filter(|dir| !dir.is_empty() && !SYSTEM_BIN_DIRS.contains(dir) && !HOMEBREW_BIN_DIRS.contains(dir)),
         )
         .collect::<Vec<_>>()
         .join(":")
@@ -1754,38 +1767,79 @@ mod tests {
     }
 
     #[test]
-    fn prepend_homebrew_prefixes_puts_both_prefixes_ahead_of_launchds_own_path() {
-        // The exact value `launchctl print gui/<uid>/au.com.sharpblue.kintsugiagent-ui` reports as
-        // this job's default environment, which is what made the Homebrew script's `command -v
-        // brew` guard fail on a Mac with Homebrew installed.
-        let path = prepend_homebrew_prefixes("/usr/bin:/bin:/usr/sbin:/sbin");
+    fn spawn_path_puts_the_system_directories_ahead_of_homebrews_prefixes() {
+        // launchd's own default, which is what this job inherits. Homebrew still has to be on the
+        // PATH — the Homebrew script's `command -v brew` guard depends on it — but after the system.
+        let path = spawn_path_from("/usr/bin:/bin:/usr/sbin:/sbin");
 
-        assert_eq!(path, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        assert_eq!(path, "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
     }
 
     #[test]
-    fn prepend_homebrew_prefixes_keeps_everything_the_process_inherited() {
-        let path = prepend_homebrew_prefixes("/usr/bin:/somewhere/custom");
+    fn spawn_path_keeps_everything_the_process_inherited() {
+        let path = spawn_path_from("/usr/bin:/somewhere/custom");
 
         assert!(path.split(':').any(|dir| dir == "/somewhere/custom"));
     }
 
     #[test]
-    fn prepend_homebrew_prefixes_does_not_duplicate_a_prefix_already_present() {
-        // A PATH that already names a prefix (an interactive `brew`-configured shell, say) would
-        // otherwise grow a duplicate entry on every call.
-        let path = prepend_homebrew_prefixes("/usr/local/bin:/usr/bin:/opt/homebrew/bin");
+    fn spawn_path_moves_an_inherited_homebrew_prefix_behind_the_system() {
+        // An inherited PATH naming a prefix first (a `brew shellenv`-configured shell, say) must not
+        // carry that order into a script, nor grow a duplicate entry on every call.
+        let path = spawn_path_from("/usr/local/bin:/opt/homebrew/bin:/usr/bin:/somewhere/custom");
 
-        assert_eq!(path, "/opt/homebrew/bin:/usr/local/bin:/usr/bin");
+        assert_eq!(path, "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/somewhere/custom");
     }
 
     #[test]
-    fn prepend_homebrew_prefixes_falls_back_to_the_system_path_when_nothing_was_inherited() {
-        // An empty result would leave a script unable to find even `/usr/bin/curl`, which is a
-        // worse failure than the one being fixed.
-        let path = prepend_homebrew_prefixes("");
+    fn spawn_path_falls_back_to_the_system_path_when_nothing_was_inherited() {
+        // An empty result would leave a script unable to find even `/usr/bin/curl`.
+        let path = spawn_path_from("");
 
-        assert_eq!(path, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        assert_eq!(path, "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
+    }
+
+    /// The directory a bare `name` resolves to under `path`, with every directory read beneath
+    /// `root` rather than at `/`, so the test can plant files without touching the real prefixes.
+    fn resolves_from(path: &str, name: &str, root: &std::path::Path) -> Option<String> {
+        path.split(':')
+            .find(|dir| root.join(dir.trim_start_matches('/')).join(name).is_file())
+            .map(str::to_string)
+    }
+
+    fn fake_root(label: &str, files: &[&str]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("kintsugi-path-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "#!/bin/sh\n").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_tool_planted_in_homebrews_prefix_does_not_shadow_the_system_one() {
+        // IP-1171. /opt/homebrew is owned by whoever installed Homebrew and group-writable by
+        // admin, so a `curl` dropped there must not be what a root script calling `curl` runs.
+        let root = fake_root("shadow", &["usr/bin/curl", "opt/homebrew/bin/curl", "usr/local/bin/curl"]);
+
+        let resolved = resolves_from(&spawn_path_from(LAUNCHD_DEFAULT_PATH), "curl", &root);
+
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(resolved.as_deref(), Some("/usr/bin"));
+    }
+
+    #[test]
+    fn brew_is_still_found_in_homebrews_prefix() {
+        // The system has no `brew`, so moving the prefixes back must not hide it from the Homebrew
+        // script, which looks it up with `command -v brew`.
+        let root = fake_root("brew", &["opt/homebrew/bin/brew", "usr/bin/curl"]);
+
+        let resolved = resolves_from(&spawn_path_from(LAUNCHD_DEFAULT_PATH), "brew", &root);
+
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(resolved.as_deref(), Some("/opt/homebrew/bin"));
     }
 
     /// Software titles: action rows. A module of its own so its helpers cannot collide with the
