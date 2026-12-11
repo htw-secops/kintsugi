@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "A Windows log collection now includes Kintsugi's own log from the PC (sources \"Kintsugi agent\" and \"Kintsugi tray\"), so it shows what Kintsugi decided and why, such as a patch run held or an update refused, beside the System and Application logs. Anything secret is removed before it leaves the PC. It needs the next Windows agent."
+    },
+    {
+      "kind": "improved",
+      "text": "Failed Updates explains two more Windows Update errors in plain words: 0x80246016, \"The update would not download with nobody signed in\", which the next Windows agent works round by installing the update's standalone package from the Microsoft Update Catalog, and 0xC1900401, \"Windows Update found nothing to download for the update\"."
+    },
+    {
+      "kind": "fixed",
+      "text": "A Windows PC's waiting update on Hosts named only the Malicious Software Removal Tool when the cumulative update was waiting too. With the next Windows agent it names the cumulative update first and always says how many more are waiting."
+    }
+  ]
+}

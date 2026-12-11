@@ -1931,7 +1931,9 @@ shutdown. Kintsugi does not record its own restarts, so a system update (`OsUpda
 **Log collection** (`LogCollection`, migration `AddLogCollections`). An administrator asks, from the report, for one
 device's agent to read the operating system's own log (7 or 30 days, warnings and errors or everything). Like a
 forced patch run, **the server never pushes**: the agent finds the request at its next check-in, so the page says
-"waiting for the device to check in" (about an hour) rather than implying it is instant.
+"waiting for the device to check in" (about an hour) rather than implying it is instant. The Windows agent adds its own
+log to the same upload (IP-1182, `clients/windows-agent/CLAUDE.md`, "Log collection"), as ordinary entries from the
+sources "Kintsugi agent" and "Kintsugi tray", so nothing here changed for it.
 - Agent routes, **all three in nginx's exact-match regex**: `GET /api/log-collection-requests` (claims: moves the row to
   Collecting, so the log is not read twice), `POST /api/log-collection-results?serialNumber&collectionId` (raw gzip of
   JSON, not a JSON body), `POST /api/log-collection-failures`. `[RequireAgentIdentity]` ties each to the certificate's

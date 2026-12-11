@@ -298,6 +298,40 @@ public static class OperatingSystemUpdateFailure
                 "Windows Update's copy of an update it downloaded is missing or unusable.",
                 "Nothing, while Kintsugi repairs it: it empties Windows Update's download cache and downloads the update again.",
                 KintsugiRepairs: true)),
+        // 0x80246016 is WU_E_DM_UNAUTHORIZED_NO_USER in the Windows SDK's wuerror.h: Windows Update's download manager
+        // refused the download because nobody was signed in. Microsoft's published lists do not have it; "Common Windows
+        // Update errors" has its neighbour 0x80246017 (WU_E_DM_UNAUTHORIZED_LOCAL_USER). One PC failed KB5143579 with it
+        // twice in December 2026 (IP-1182). The Windows agent now installs the update's standalone package from the
+        // Microsoft Update Catalog instead, which does not use the download manager (update_repair.rs's
+        // install_package_instead), and says so at the start of the text when that failed too. That row first, since
+        // its text still holds the code.
+        new(Windows, ["standalone package from the microsoft update catalog was tried instead"],
+            new Cause("The update would not download, and its standalone package failed",
+                "Windows Update refused to download the update because nobody was signed in to the PC (0x80246016). Kintsugi "
+                + "then downloaded the update's standalone package from the Microsoft Update Catalog and installed it itself, and "
+                + "that did not work either.",
+                "Read the output below for why the package failed. Patching the PC while somebody is signed in lets Windows "
+                + "Update download it.")),
+        new(Windows, ["0x80246016"],
+            new Cause("The update would not download with nobody signed in",
+                "Windows Update refused to download the update because nobody was signed in to the PC (0x80246016). Nothing "
+                + "is wrong with the update or the PC.",
+                "Nothing, while Kintsugi works round it: the next Windows agent installs the update's standalone package from the "
+                + "Microsoft Update Catalog instead, which needs nobody signed in. It is listed as outstanding only if that has "
+                + "not worked within a week.",
+                KintsugiRepairs: true)),
+        // 0xC1900401 is MOSETUP_E_UA_NO_PACKAGES_TO_DOWNLOAD, "No packages to be downloaded", in Microsoft's "Windows 10
+        // upgrade resolution procedures" (Modern setup errors): Windows Update's update agent, which installs the newest
+        // cumulative updates the same way as an upgrade, found no package to fetch for the update it was installing.
+        // Microsoft documents no cause or fix. One PC failed KB5135566 with it in December 2026 (IP-1182). Kintsugi's next
+        // patch run searches and installs afresh, so nothing is done by hand at first.
+        new(Windows, ["0xc1900401"],
+            new Cause("Windows Update found nothing to download for the update",
+                "Windows Update's installer was installing the update and found no package to download for it (0xC1900401, "
+                + "\"No packages to be downloaded\"). Microsoft does not say why; usually Windows Update's record of the update "
+                + "is out of step with what it has downloaded.",
+                "Patch the PC again: Kintsugi's next run searches for the update afresh. If it keeps failing with this code, "
+                + "restart the PC and patch again, or install the update's standalone package from the Microsoft Update Catalog.")),
         // Seen on a real host: a Microsoft Store app's update (myHP) failing with this code on and off
         // for days, then installing by itself on a later try.
         new(Windows, ["0x80073d02"],

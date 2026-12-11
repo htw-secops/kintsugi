@@ -77,10 +77,16 @@ foreach ($update in $result.Updates) {
 }
 Write-Output ("COUNT=" + $updates.Count)
 Write-Output ("RESULT=" + [int]$result.ResultCode)
+# The titles of the updates that may restart first (the cumulative update), then the rest, each in Windows' own order: the first
+# title is what the server shows as the update waiting, and Windows lists the Malicious Software Removal Tool ahead of the
+# cumulative update it ships beside. Two passes rather than Sort-Object, which is not stable in Windows PowerShell 5.1.
+# RebootBehavior 0 is "never reboots"; 1 always does and 2 may.
 foreach ($update in $updates) {
-    Write-Output ("TITLE=" + $update.Title)
-    # RebootBehavior 0 is "never reboots"; 1 always does and 2 may.
+    if ($update.InstallationBehavior.RebootBehavior -ne 0) { Write-Output ("TITLE=" + $update.Title) }
+}
+foreach ($update in $updates) {
     if ($update.InstallationBehavior.RebootBehavior -eq 0) {
+        Write-Output ("TITLE=" + $update.Title)
         Write-Output ("NORESTART=" + $update.Identity.UpdateID + " " + $update.Identity.RevisionNumber)
     }
 }
@@ -381,10 +387,7 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(str::trim)
         .filter(|title| !title.is_empty());
 
-    let latest_version = first_title.map(|title| {
-        let description = if count > 1 { format!("{title} (+{} more)", count - 1) } else { title.to_string() };
-        truncate_to_char_boundary(&description, MAX_LATEST_VERSION_LENGTH)
-    });
+    let latest_version = first_title.map(|title| latest_version_text(title, count));
 
     let no_restart = stdout
         .lines()
@@ -394,6 +397,20 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .collect();
 
     OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported, upgrades }
+}
+
+/// What the server shows as the update waiting: the first title, and how many more are queued behind it. The title is
+/// what is cut to fit the column, never the count: a title such as "Windows Malicious Software Removal Tool x64 - v5.148
+/// (KB890830)" is 63 characters by itself, so cutting the whole text dropped "(+2 more)" and the cumulative update waiting
+/// behind it was nowhere on the screen (IP-1182).
+fn latest_version_text(title: &str, count: usize) -> String {
+    if count <= 1 {
+        return truncate_to_char_boundary(title, MAX_LATEST_VERSION_LENGTH);
+    }
+    let more = format!(" (+{} more)", count - 1);
+    let room = MAX_LATEST_VERSION_LENGTH.saturating_sub(more.len());
+    let title = truncate_to_char_boundary(title, room);
+    format!("{title}{more}")
 }
 
 /// Trims `value` to at most `max_bytes`, never mid-character. A Windows update title routinely runs
@@ -672,6 +689,8 @@ pub fn install() -> Result<InstallOutcome> {
     match install_and_repair() {
         Ok(outcome) => {
             crate::repair_install::note_success();
+            // A standalone package kept for another attempt is not needed any more (`update_repair::cached_or_fetched`).
+            crate::update_repair::discard_packages();
             Ok(outcome)
         }
         Err(failure) => {
@@ -710,6 +729,14 @@ fn install_and_repair() -> Result<InstallOutcome> {
     // a clear NEEDS_REPAIR. See `update_repair`.
     if let Some(store) = crate::update_repair::store_failure(&text) {
         let (outcome, fixed_by) = crate::update_repair::run_ladder(failure, &store, &mut crate::update_repair::RealSteps)?;
+        crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
+        return Ok(outcome);
+    }
+    // A download refused because nobody was signed in (0x80246016) gets the update's standalone package instead, which does
+    // not go through Windows Update's download manager. See `update_repair::install_package_instead`.
+    if let Some(refused) = crate::update_repair::no_user_download(&text) {
+        let (outcome, fixed_by) = crate::update_repair::install_package_instead(failure, &refused, &mut crate::update_repair::RealSteps)?;
+        crate::update_repair::clear_gave_up();
         crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
         return Ok(outcome);
     }
@@ -1584,6 +1611,31 @@ mod tests {
         let status = parse_search_output(stdout);
 
         assert_eq!(status.latest_version.as_deref(), Some("Cumulative Update (+2 more)"));
+    }
+
+    /// The two PCs that stopped installing Windows in December 2026 showed only the Malicious Software Removal Tool as their
+    /// waiting update: its title filled the column and the count of the others was cut off with it (IP-1182).
+    #[test]
+    fn a_long_first_title_is_shortened_and_the_count_of_the_rest_is_kept() {
+        let msrt = "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)";
+        let stdout = format!("COUNT=3\nTITLE={msrt}\nTITLE=Cumulative Update\nTITLE=Defender definitions\n");
+
+        let reported = parse_search_output(&stdout).latest_version.expect("a title");
+
+        assert!(reported.len() <= MAX_LATEST_VERSION_LENGTH, "{reported}");
+        assert!(reported.ends_with(" (+2 more)"), "{reported}");
+        assert!(msrt.starts_with(reported.trim_end_matches(" (+2 more)")), "{reported}");
+    }
+
+    /// The search names an update that may restart (the cumulative update) ahead of one that never does, so the first title,
+    /// the one the server shows, is the cumulative update and not the Malicious Software Removal Tool Windows lists first.
+    #[test]
+    fn the_search_lists_the_titles_of_updates_that_may_restart_first() {
+        let script = search_script();
+        let restarting = script.find("RebootBehavior -ne 0) { Write-Output (\"TITLE=\"").expect("a pass for updates that may restart");
+        let never = script.find("RebootBehavior -eq 0) {\n        Write-Output (\"TITLE=\"").expect("a pass for those that never restart");
+        assert!(restarting < never);
+        assert_eq!(script.matches("Write-Output (\"TITLE=\"").count(), 2, "each update's title is printed once");
     }
 
     #[test]
