@@ -1030,3 +1030,15 @@ protectors suspended (BIOS updates do this), part-way through encrypting or decr
 key waiting to be activated. `off` is a fully decrypted volume and nothing else. **Linux says `off`
 only when lsblk's answer reached a `disk`** with no `crypt` on the way, so an empty or unrecognised
 answer is `unknown` rather than a confident "not encrypted".
+
+**Windows also escrows the recovery passwords, and only Windows** (IP-1158, `bitlocker_keys.rs`). After each check-in that
+reported `on` or `suspended`, the service reads the system volume's numerical-password protectors through the same
+`Win32_EncryptableVolume` (`GetKeyProtectors` with type 3, then `GetKeyProtectorNumericalPassword` for each), as SYSTEM and
+killed after 60 s like the state read, and runs the two-step exchange on `POST /api/bitlocker-keys`: IDs first, then the
+passwords for exactly the IDs the answer's `needed` names. So an hourly check-in sends no secret once the server holds the
+keys. Like `state`, it never fails or delays the check-in: a failed read escrows nothing this time. **A password never
+reaches the log**: `Protector`'s `Debug` is hand-written (a test formats it), the wire structs derive none, and neither the
+script's stdout nor a response body is logged. A line whose ID or password is not BitLocker's shape is dropped before
+sending, against the same patterns as the server's `BitLockerKeyRules`. FileVault (Jamf escrows it, and escrowing needs MDM)
+and LUKS (a new key slot needs an existing passphrase) stay reported states only. The server's half is "BitLocker recovery
+keys" in `src/CLAUDE.md`.

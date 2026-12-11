@@ -20,6 +20,7 @@ import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
 import '../../domain/usecases/host_usecases.dart';
+import '../bitlocker/bitlocker_key_lookup_dialog.dart';
 import 'host_details_panel.dart';
 import 'host_hostname_cell.dart';
 import 'host_os_update.dart';
@@ -381,6 +382,13 @@ class _HostsViewState extends State<_HostsView> {
                     key: const Key('import-open'),
                     label: 'Import department and location',
                     onPressed: _import,
+                  ),
+                // IP-1158: the only way to a removed host's keys, and the quickest from a recovery screen's key ID.
+                if (bitLockerKeyLookupAvailable)
+                  SecondaryButton(
+                    key: const Key('bitlocker-lookup-open'),
+                    label: 'Find a BitLocker key',
+                    onPressed: () => showBitLockerKeyLookupDialog(context),
                   ),
                 SecondaryButton(
                   key: const Key('export-open'),

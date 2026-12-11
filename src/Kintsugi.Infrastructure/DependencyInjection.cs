@@ -45,6 +45,8 @@ public static class DependencyInjection
         services.AddScoped<IBaselineRepository, BaselineRepository>();
         services.AddScoped<IHostEventRepository, HostEventRepository>();
         services.AddScoped<IHostUpdateDownloadRepository, HostUpdateDownloadRepository>();
+        services.AddScoped<IBitLockerKeyRepository, BitLockerKeyRepository>();
+        services.AddSingleton<IBitLockerKeyProtector, Kintsugi.Infrastructure.Security.DataProtectionBitLockerKeyProtector>();
         services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();
         services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
         // Known-exploited findings from vulnerability sources (CrowdStrike Falcon first). A second source is one more

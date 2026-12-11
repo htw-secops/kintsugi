@@ -70,4 +70,8 @@ public enum HostEventKind
     /// <summary>An administrator pressed Do now on a server (IP-1130): it patches, and restarts if it needs to, at its next
     /// check-in. <c>Actor</c> is who. Appended, never reordered: the admin UI reads this enum by name.</summary>
     ServerPatchRunRequested,
+
+    /// <summary>An administrator revealed one of this device's BitLocker recovery passwords (IP-1158). <c>Actor</c> is who and
+    /// <c>Detail</c> the protector ID and their reason. The lasting record is <c>BitLockerKeyReveal</c>, which outlives the host.</summary>
+    BitLockerKeyRevealed,
 }

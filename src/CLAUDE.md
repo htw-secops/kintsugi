@@ -105,7 +105,8 @@ is reached from the import as well as the publish.
 **Removing a host is two-phase, and the soft-deleted row still owns its name.** The Hosts screen's
 delete is a *request*: `RequestHostRemoval` sets `DeletedAtUtc` (so the host vanishes from the list
 at once) and `RemovalRequested` (so the next check-in response tells the agent to uninstall itself).
-The row is hard-deleted only when the agent confirms via `POST /api/host-removed`.
+The row is hard-deleted only when the agent confirms via `POST /api/host-removed`. The host's BitLocker recovery keys are the exception to everything going with it: they are kept, unlinked, for 12
+months (see "BitLocker recovery keys").
 
 **The flag the agent acts on is `CreateHostResult.RemovalRequested`, at the top level of the check-in answer**, because
 that is where every agent's `RegisterHostResponse` reads it (`#[serde(default)]`, so a missing field reads false). For
@@ -986,6 +987,12 @@ label values named there (`/api/v2/logs` with `DD-API-KEY`, `/loki/api/v1/push` 
 operator granting a credential from those steps is entitled to have arrive. Change one and change
 the instructions with it.
 
+**What a shipper must send includes BitLocker reveals, from their own table** (IP-1158). A reveal of a recovery password
+is the event an auditor most wants and the one whose host may already be gone, so it is not left to the host timeline
+(which cascades with the host and is pruned): `bitlocker_key_reveals` holds who, when, why and which key of which serial,
+with no foreign keys and nothing deleting from it. Until a shipper exists, the controller also writes each reveal to the
+server log. See "BitLocker recovery keys".
+
 **Changing the provider drops the stored secret, unlike every other settings screen.** A blank secret
 on the way in means "keep the stored one" — the page never received the real value, so it cannot send
 it back unchanged — but that only holds for the *same* provider. A Datadog API key is not an AWS
@@ -1590,6 +1597,59 @@ start.
 **What it does not hold.** Only what the server saw. What the person at the host did (the warning
 appearing, a Delay click, a held cycle) is not here because no agent reports it. That would be new
 `HostEventKind` values and agent changes, in all three agents, with a privacy check first.
+
+## BitLocker recovery keys: escrow and an audited reveal (IP-1158)
+
+The Windows agent escrows the system volume's BitLocker recovery passwords, and an administrator can reveal one with a
+reason. It replaces NinjaOne's provisioning-package escrow, which goes with Ninja (IP-1157), and it covers the PCs Ninja
+never escrowed, including those Windows 11's automatic device encryption turned on by itself. IP-1159 (turn BitLocker on,
+resume a suspension) and IP-1160 (rotate after a reveal) build on this route and this storage. The agent's half is
+"Disk encryption" in `clients/CLAUDE.md`.
+
+**`POST /api/bitlocker-keys` is a two-step exchange, so a key crosses the wire once.** The agent sends the protector IDs
+(`ReportBitLockerKeysCommand`); `needed` in the answer lists the IDs the server does not hold **or holds but cannot
+decrypt**; the agent sends again with `recoveryPassword` for exactly those. The second half of `needed` is what makes a
+lost Data Protection key ring heal itself on every host that still checks in. A copy that decrypts is never overwritten by
+what an agent sends. Rows are matched by **serial number**, the certificate CN `[RequireAgentIdentity]` has already
+checked, not by host id, so a machine removed and enrolled again picks its keys back up (`BitLockerRecoveryKey.Seen`
+relinks them). A stored key of that volume that the report no longer lists is marked superseded, kept, and current again
+if it is listed later (a restored image). The route is in nginx's agent regex and the shapes are checked at the boundary
+(`BitLockerKeyRules`: a GUID in braces, exactly 8 groups of 6 `[0-9]` digits, `C:`), which the agent repeats before
+sending. No validator message repeats a value.
+
+**The password is encrypted with the Data Protection key ring, behind `IBitLockerKeyProtector`.**
+`DataProtectionBitLockerKeyProtector` (Infrastructure, which takes the ASP.NET shared framework for it) uses the fixed
+purpose `Kintsugi.BitLockerRecoveryKeys.v1`. Changing that string makes every stored password undecryptable, so a new
+scheme is a `v2` beside it. The ring is the `dataprotection-keys` volume, backed up apart from the database by IP-1161; a
+dedicated key in a secret store was rejected because every operator would need a new secret. `TryUnprotect` answers false
+rather than throwing, which is how the route knows to ask again.
+
+**A password never reaches a log or a list.** `BitLockerProtectorInput`, `ReportBitLockerKeysCommand` and
+`RevealedBitLockerKeyDto` write their own `ToString` (a record's generated one prints every property). `BitLockerKeyDto`,
+the only list shape, has no password field, and `BitLockerKeyTests.NoListDto_CarriesAPassword` serialises it. The reveal
+(`POST /api/admin/bitlocker-keys/{id}/reveal`) is the only route that returns one, with `Cache-Control: no-store`. The
+admin UI drops it when its dialog closes.
+
+**A reveal needs a reason and leaves three records, one of which outlives the host.** The name comes from the session
+(`DescribeRequester`), never the body (`RevealBitLockerKeyRequest` has only `Reason`, 5 to 500 characters). The handler
+sets the key's `LastRevealedUtc`/`LastRevealedBy`, which IP-1160 rotates on; writes a `BitLockerKeyRevealed` host event when
+the host still exists (detail: the key ID and the reason); and appends a `BitLockerKeyReveal` row. That last table has no
+foreign keys and copies the serial, hostname and key ID, because host events cascade with the host and are pruned by the
+activity retention, and the key row itself is pruned. Nothing deletes from it. The controller also logs the reveal, without
+the password or the reason. A key that cannot be decrypted is a 409 and records nothing, since nothing was read.
+
+**Removing a host keeps its keys** (the owner's decision, IP-1157: a laptop that comes back may need unlocking). `bitlocker_recovery_keys.HostId`
+is `ON DELETE SET NULL`, the one per-host table that does not cascade, and the row keeps its own serial and hostname.
+`RequestHostRemovalCommandHandler` stamps `HostRemovedUtc`, because the later hard delete leaves no date behind.
+`BitLockerKeyPruner.RetentionMonths` (12) then deletes a superseded key, or a removed host's key, 12 months on, daily from
+`HostEventPruneBackgroundService`. 12 is a pick, not the owner's decision; change the constant.
+
+**The lookup and the fleet signal.** `GET /api/admin/bitlocker-keys?search=` finds by key ID prefix (the recovery screen
+shows 8 characters; the brace is optional), serial or hostname, removed hosts included, at most 50. `HostDto.RecoveryKeyEscrow`
+and `HostActivityDto.RecoveryKeyEscrow` are `missing` for a Windows host whose `DiskEncryption` is `on` or `suspended` with
+no current key (`HostDto.RecoveryKeyEscrowOf`, the one rule), `escrowed` when it has one, and absent otherwise: macOS and
+Linux are never asked, since FileVault and LUKS are reported, not escrowed. The Hosts list reads the current-key host ids in
+one query per poll.
 
 ## Device health: a device that is failing, noticed early
 

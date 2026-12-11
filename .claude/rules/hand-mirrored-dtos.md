@@ -287,3 +287,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
   `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`) and
   `SaveOfficeAddressesRequest` (`{addresses}`) in `PrinterRepositoryImpl.saveOfficeAddresses`.
+- **The BitLocker escrow exchange is mirrored by hand with the Windows agent** (IP-1158). `ReportBitLockerKeysCommand`
+  (`serialNumber`, `mountPoint`, `protectors[]` of `id` and optional `recoveryPassword`) and `BitLockerKeysAnswer` (`needed`)
+  in `Kintsugi.Application/BitLockerKeys/` against `EscrowRequest`, `WireProtector` and `EscrowAnswer` in
+  `clients/windows-agent/src/bitlocker_keys.rs`, camelCase. `BitLockerKeyRules`' three patterns are repeated there as
+  `is_protector_id`, `is_recovery_password` and `is_mount_point`, and `MaxProtectors` (32) stays above the agent's
+  `MAX_PROTECTORS` (16): raise the server's first. The admin UI mirrors `BitLockerKeyDto` and `RevealedBitLockerKeyDto` in
+  `bitlocker_key_mapper.dart` (pinned by `test/data/bitlocker_key_mapper_test.dart`), and `HostDto.recoveryKeyEscrow`
+  (`escrowed`, `missing`, or absent) in `host_mapper.dart`; an unknown word there is no signal, never a missing key.

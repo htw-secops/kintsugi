@@ -21,6 +21,7 @@ import '../../domain/entities/host_activity.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
+import '../bitlocker/host_bitlocker_keys_panel.dart';
 import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
 
@@ -426,6 +427,15 @@ class _Overview extends StatelessWidget {
         if (data.isWindows && HostPrintersPanel.available) ...[
           const SizedBox(height: 16),
           HostPrintersPanel(key: ValueKey('printers-${data.hostId}'), hostId: data.hostId),
+        ],
+        // BitLocker recovery keys are escrowed by the Windows agent only (IP-1158); FileVault and LUKS are reported, never held.
+        if (data.isWindows && HostBitLockerKeysPanel.available) ...[
+          const SizedBox(height: 16),
+          HostBitLockerKeysPanel(
+            key: ValueKey('bitlocker-${data.hostId}'),
+            hostId: data.hostId,
+            notEscrowed: data.recoveryKeyNotEscrowed,
+          ),
         ],
       ],
     );

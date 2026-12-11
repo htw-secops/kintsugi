@@ -1,0 +1,323 @@
+//! Escrows the system volume's BitLocker recovery passwords with the server (IP-1158), so that a TPM reset or a BIOS
+//! update that drops a PC to the recovery screen is one reveal away from unlocking, not a lost disk. The server's half is
+//! `Kintsugi.WebApi/Controllers/BitLockerKeysController.cs` and "BitLocker recovery keys" in src/CLAUDE.md; the state
+//! word this follows is `disk_encryption::state`, and "Disk encryption" in clients/CLAUDE.md covers both.
+//!
+//! **A key crosses the wire once.** The exchange is two requests to `POST /api/bitlocker-keys`: the first names the
+//! protector IDs only, the server answers `needed` (the IDs it does not hold, or holds but can no longer decrypt), and
+//! only then is a second request sent carrying the recovery password for exactly those IDs. So an hourly check-in
+//! sends no secret at all once the server has it, and a server whose Data Protection key ring was lost asks again for
+//! every key of every host that still checks in.
+//!
+//! **A recovery password never reaches a log.** [`Protector`]'s `Debug` is written by hand and prints the ID only, the
+//! wire structs derive no `Debug`, nothing here logs the script's stdout or a response body, and a test formats a
+//! protector to prove it.
+
+use std::fmt;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::config::Config;
+use crate::logging;
+use crate::os_update::run_powershell_within;
+
+/// Reads the recovery passwords of `%SystemDrive%` through WMI's `Win32_EncryptableVolume`, the same class and the same
+/// numbers `disk_encryption::BITLOCKER_SCRIPT` reads, never `manage-bde -protectors -get`, whose text is translated on
+/// a non-English Windows. `GetKeyProtectors` with `KeyProtectorType = 3` lists only numerical-password protectors (a
+/// TPM or a startup key has no password to escrow); each ID is then asked for its `NumericalPassword`. The type is
+/// passed as `[uint32]`, the parameter's CIM type, rather than left to PowerShell's default `Int32`. Prints `MOUNT=` once and one
+/// `PROTECTOR=<id> <password>` line per protector whose read answered 0; anything that failed is left out, so a partial
+/// answer escrows what it can.
+const KEYS_SCRIPT: &str = r#"
+$volume = Get-CimInstance -Namespace 'root\CIMV2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter "DriveLetter = '$env:SystemDrive'" -ErrorAction Stop | Select-Object -First 1
+if (-not $volume) { exit 0 }
+Write-Output ('MOUNT=' + $volume.DriveLetter)
+$listed = Invoke-CimMethod -InputObject $volume -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]3 } -ErrorAction Stop
+if ($listed.ReturnValue -ne 0) { exit 0 }
+foreach ($id in @($listed.VolumeKeyProtectorID)) {
+    $read = Invoke-CimMethod -InputObject $volume -MethodName GetKeyProtectorNumericalPassword -Arguments @{ VolumeKeyProtectorID = $id } -ErrorAction SilentlyContinue
+    if ($read -and $read.ReturnValue -eq 0) { Write-Output ('PROTECTOR=' + $id + ' ' + $read.NumericalPassword) }
+}
+"#;
+
+/// The same budget as the state read, for the same reason: a hung WMI provider is killed rather than holding up the
+/// check-in.
+const KEYS_BUDGET: Duration = Duration::from_secs(60);
+
+/// More than any real volume carries (Windows allows a handful of numerical passwords per volume). A longer answer is
+/// cut here, and the server refuses past its own `MaxProtectors` (32), which stays above this.
+pub const MAX_PROTECTORS: usize = 16;
+
+/// One numerical-password protector of the system volume.
+pub struct Protector {
+    /// BitLocker's key protector ID: a GUID in braces, the same ID the recovery screen shows the start of.
+    pub id: String,
+    recovery_password: String,
+}
+
+/// Hand-written so that `{:?}` on a protector, or on anything holding one, cannot print the password.
+impl fmt::Debug for Protector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Protector").field("id", &self.id).field("recovery_password", &"[redacted]").finish()
+    }
+}
+
+/// What [`read`] found on the system volume.
+#[derive(Debug)]
+pub struct VolumeKeys {
+    /// The drive letter with its colon, `C:`.
+    pub mount_point: String,
+    pub protectors: Vec<Protector>,
+}
+
+/// The system volume's recovery passwords, or an empty list. Never an error: a failed read means nothing is escrowed
+/// this time, and the check-in it runs beside is never failed or delayed by it.
+pub fn read() -> Option<VolumeKeys> {
+    match run_powershell_within(KEYS_SCRIPT, KEYS_BUDGET) {
+        Ok(output) if output.status.success() => parse(&String::from_utf8_lossy(&output.stdout)),
+        // Only the exit status: stdout carries the passwords, and stderr is not needed to know the read failed.
+        Ok(output) => {
+            logging::warn(&format!("could not read the BitLocker recovery keys: PowerShell exited with {}", output.status));
+            None
+        }
+        Err(err) => {
+            logging::warn(&format!("could not run PowerShell to read the BitLocker recovery keys: {err:#}"));
+            None
+        }
+    }
+}
+
+/// [`KEYS_SCRIPT`]'s output as a mount point and its protectors. A line whose ID or password is not the shape BitLocker
+/// writes is dropped rather than sent, so the server's own check (`BitLockerKeyRules`) never has to refuse a request
+/// that would also have carried good keys.
+fn parse(stdout: &str) -> Option<VolumeKeys> {
+    let mount_point = stdout.lines().find_map(|line| line.trim().strip_prefix("MOUNT="))?.trim().to_string();
+    if !is_mount_point(&mount_point) {
+        return None;
+    }
+    let mut protectors: Vec<Protector> = Vec::new();
+    for line in stdout.lines() {
+        let Some(rest) = line.trim().strip_prefix("PROTECTOR=") else { continue };
+        let Some((id, password)) = rest.split_once(' ') else { continue };
+        let (id, password) = (id.trim(), password.trim());
+        if is_protector_id(id) && is_recovery_password(password) && !protectors.iter().any(|p| p.id.eq_ignore_ascii_case(id)) {
+            protectors.push(Protector { id: id.to_string(), recovery_password: password.to_string() });
+        }
+    }
+    protectors.truncate(MAX_PROTECTORS);
+    Some(VolumeKeys { mount_point, protectors })
+}
+
+/// `C:`: a drive letter and a colon, which is what `Win32_EncryptableVolume.DriveLetter` holds. Mirrors
+/// `BitLockerKeyRules.MountPointPattern`.
+pub fn is_mount_point(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// A GUID in braces, `{8-4-4-4-12}` hex digits. Mirrors `BitLockerKeyRules.ProtectorIdPattern`.
+pub fn is_protector_id(value: &str) -> bool {
+    let Some(inner) = value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) else { return false };
+    let groups: Vec<&str> = inner.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Exactly 8 groups of 6 digits joined by hyphens: the 48-digit recovery password `manage-bde` shows. Mirrors
+/// `BitLockerKeyRules.RecoveryPasswordPattern`.
+pub fn is_recovery_password(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 8 && groups.iter().all(|group| group.len() == 6 && group.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Mirrors `ReportBitLockerKeysCommand` (camelCase). No `Debug`: the second request carries passwords.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EscrowRequest<'a> {
+    serial_number: &'a str,
+    mount_point: &'a str,
+    protectors: Vec<WireProtector<'a>>,
+}
+
+/// Mirrors `BitLockerProtectorInput`. `recoveryPassword` is left out, not sent as null, in the first request.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireProtector<'a> {
+    id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_password: Option<&'a str>,
+}
+
+/// Mirrors `BitLockerKeysAnswer`. Absent reads as nothing needed, so an odd answer never sends a password.
+#[derive(Deserialize)]
+struct EscrowAnswer {
+    #[serde(default)]
+    needed: Vec<String>,
+}
+
+/// The request with a password for exactly the IDs in `needed`, and none for the rest. With `needed` empty it is the
+/// first request: IDs only.
+fn request_body<'a>(serial_number: &'a str, keys: &'a VolumeKeys, needed: &[String]) -> EscrowRequest<'a> {
+    EscrowRequest {
+        serial_number,
+        mount_point: &keys.mount_point,
+        protectors: keys
+            .protectors
+            .iter()
+            .map(|p| WireProtector {
+                id: &p.id,
+                recovery_password: needed.iter().any(|n| n.eq_ignore_ascii_case(&p.id)).then_some(p.recovery_password.as_str()),
+            })
+            .collect(),
+    }
+}
+
+/// One POST, answered with what the server still needs. Logs nothing: the caller says what failed, never with a body.
+fn send(client: &reqwest::blocking::Client, config: &Config, body: &EscrowRequest<'_>) -> Result<Vec<String>> {
+    let response = client.post(config.bitlocker_keys_url()).json(body).send().context("the request could not be sent")?;
+    if !response.status().is_success() {
+        anyhow::bail!("the server refused it (HTTP {})", response.status());
+    }
+    Ok(response.json::<EscrowAnswer>().context("the server's answer could not be read")?.needed)
+}
+
+/// The exchange, run after each check-in when `disk_encryption` is `on` or `suspended` (an `off` volume has no
+/// protectors, and an `unknown` one could not be read a moment ago). Best-effort: every failure is logged and
+/// swallowed, and an older server's 404 costs one request an hour.
+pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, disk_encryption: &str) {
+    if !matches!(disk_encryption, "on" | "suspended") {
+        return;
+    }
+    let Some(keys) = read() else { return };
+    if keys.protectors.is_empty() {
+        // Automatic device encryption with only a TPM protector looks like this, as does a read that failed part-way.
+        logging::info("BitLocker is on but the system volume has no recovery password to escrow");
+        return;
+    }
+    let needed = match send(client, config, &request_body(serial_number, &keys, &[])) {
+        Ok(needed) => needed,
+        Err(err) => {
+            logging::warn(&format!("could not tell the server which BitLocker recovery keys this PC has: {err:#}"));
+            return;
+        }
+    };
+    let needed: Vec<String> = needed.into_iter().filter(|id| keys.protectors.iter().any(|p| p.id.eq_ignore_ascii_case(id))).collect();
+    if needed.is_empty() {
+        return;
+    }
+    match send(client, config, &request_body(serial_number, &keys, &needed)) {
+        Ok(_) => logging::info(&format!("escrowed {} BitLocker recovery key(s) with the server", needed.len())),
+        Err(err) => logging::warn(&format!("could not escrow the BitLocker recovery keys: {err:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Made up: real IDs and passwords never go in this public repository.
+    const ID_A: &str = "{11111111-2222-3333-4444-555555555555}";
+    const ID_B: &str = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
+    const PW_A: &str = "111111-222222-333333-444444-555555-666666-777777-888888";
+    const PW_B: &str = "000011-000022-000033-000044-000055-000066-000077-000088";
+
+    fn keys() -> VolumeKeys {
+        parse(&format!("MOUNT=C:\r\nPROTECTOR={ID_A} {PW_A}\r\nPROTECTOR={ID_B} {PW_B}\r\n")).unwrap()
+    }
+
+    #[test]
+    fn the_scripts_output_is_read_as_a_mount_point_and_protectors() {
+        let keys = keys();
+        assert_eq!(keys.mount_point, "C:");
+        assert_eq!(keys.protectors.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [ID_A, ID_B]);
+        assert_eq!(keys.protectors[0].recovery_password, PW_A);
+    }
+
+    #[test]
+    fn a_volume_with_no_recovery_password_is_an_empty_list_and_no_volume_is_none() {
+        assert!(parse("MOUNT=C:\r\n").unwrap().protectors.is_empty());
+        assert!(parse("").is_none());
+        assert!(parse("MOUNT=\r\n").is_none());
+        assert!(parse("MOUNT=C:\\\r\n").is_none());
+    }
+
+    #[test]
+    fn a_line_that_is_not_the_shape_bitlocker_writes_is_dropped_and_a_repeat_is_kept_once() {
+        let keys = parse(&format!(
+            "MOUNT=C:\r\nPROTECTOR={ID_A} 12345\r\nPROTECTOR=not-a-guid {PW_A}\r\nPROTECTOR={ID_B}\r\nPROTECTOR={ID_B} {PW_B}\r\nPROTECTOR={ID_B} {PW_B}\r\n"
+        ))
+        .unwrap();
+        assert_eq!(keys.protectors.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [ID_B]);
+    }
+
+    #[test]
+    fn the_password_check_wants_exactly_eight_groups_of_six_digits() {
+        assert!(is_recovery_password(PW_A));
+        for bad in [
+            "",
+            "111111-222222-333333-444444-555555-666666-777777",
+            "111111-222222-333333-444444-555555-666666-777777-888888-999999",
+            "11111-222222-333333-444444-555555-666666-777777-888888",
+            "1111111-222222-333333-444444-555555-666666-777777-88888",
+            "11111a-222222-333333-444444-555555-666666-777777-888888",
+            "111111 222222 333333 444444 555555 666666 777777 888888",
+            "111111-222222-333333-444444-555555-666666-777777-888888\n",
+            "１１１１１１-222222-333333-444444-555555-666666-777777-888888",
+        ] {
+            assert!(!is_recovery_password(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_id_check_wants_a_guid_in_braces() {
+        assert!(is_protector_id(ID_A));
+        assert!(is_protector_id(&ID_B.to_lowercase()));
+        for bad in ["", "11111111-2222-3333-4444-555555555555", "{11111111-2222-3333-4444-55555555555}", "{11111111-2222-3333-4444-55555555555G}", "{11111111222233334444555555555555}"] {
+            assert!(!is_protector_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn debug_never_prints_a_recovery_password() {
+        let keys = keys();
+        let printed = format!("{keys:?} {:?} {:#?}", keys.protectors[0], keys.protectors);
+        assert!(printed.contains(ID_A));
+        assert!(printed.contains("[redacted]"));
+        for password in [PW_A, PW_B, "333333", "000033"] {
+            assert!(!printed.contains(password), "{printed}");
+        }
+    }
+
+    #[test]
+    fn the_first_request_carries_ids_only() {
+        let keys = keys();
+        let json = serde_json::to_value(request_body("SERIAL-1", &keys, &[])).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "serialNumber": "SERIAL-1", "mountPoint": "C:", "protectors": [{ "id": ID_A }, { "id": ID_B }] })
+        );
+    }
+
+    #[test]
+    fn the_second_request_carries_a_password_for_the_needed_ids_alone() {
+        let keys = keys();
+        let json = serde_json::to_value(request_body("SERIAL-1", &keys, &[ID_B.to_lowercase()])).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "serialNumber": "SERIAL-1",
+                "mountPoint": "C:",
+                "protectors": [{ "id": ID_A }, { "id": ID_B, "recoveryPassword": PW_B }]
+            })
+        );
+        assert!(!json.to_string().contains(PW_A));
+    }
+
+    #[test]
+    fn an_answer_with_no_needed_list_needs_nothing() {
+        assert!(serde_json::from_str::<EscrowAnswer>("{}").unwrap().needed.is_empty());
+        assert_eq!(serde_json::from_str::<EscrowAnswer>(&format!(r#"{{"needed":["{ID_A}"]}}"#)).unwrap().needed, [ID_A]);
+    }
+}

@@ -138,6 +138,7 @@ Four things that are easy to draw wrong and are load-bearing:
 | Nobody logged in | nothing patches | shell reachable, nothing patches | **the root service patches unattended** when the per-user heartbeat is stale |
 | Inventory | bundles + Homebrew + App Store | uninstall registry (3 views) + winget + Chocolatey | Flatpak + Snap as applications; dpkg/rpm reported separately as `packages` |
 | Extra OS facts | none — `sw_vers` already exact | `CurrentBuildNumber` + `UBR` | os-release `ID` + `VERSION_ID` |
+| BitLocker key escrow (IP-1158) | none: FileVault is reported, never escrowed | after registering, when BitLocker is on or suspended: `POST /api/bitlocker-keys` with protector IDs, then once more with the passwords the answer's `needed` names | none: LUKS is reported, never escrowed |
 
 The macOS per-user fetch is the deliberate exception, and only because that process holds an
 identity. Reintroducing a per-user fetch on Windows or Linux reproduces the 0.5.0 bug where every

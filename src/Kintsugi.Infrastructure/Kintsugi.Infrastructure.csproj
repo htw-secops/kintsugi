@@ -2,6 +2,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Kintsugi.Application\Kintsugi.Application.csproj" />
+    <!-- IDataProtectionProvider, for DataProtectionBitLockerKeyProtector. The shared framework the API already runs on, not a package. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>

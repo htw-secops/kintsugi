@@ -22,6 +22,7 @@ const _kindNames = [
   'AssignedPersonRevealed',
   'DiskCleanup',
   'ServerPatchRunRequested',
+  'BitLockerKeyRevealed',
 ];
 
 HostEventKind hostEventKindFromJson(Object? raw) =>
@@ -75,4 +76,5 @@ HostActivity hostActivityFromJson(Map<String, dynamic> json) => HostActivity(
       restartRequiredSinceUtc: dateTimeFromJson(json['restartRequiredSinceUtc']),
       restartRequiredBecause: json['restartRequiredBecause'] as String?,
       lastLoggedInUser: json['lastLoggedInUser'] as String?,
+      recoveryKeyNotEscrowed: json['recoveryKeyEscrow'] == 'missing',
     );

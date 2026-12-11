@@ -661,6 +661,10 @@ impl Agent {
         // Best-effort and read-only: it never fails the check-in.
         health::report_new_events(&self.client, &self.config, &self.serial_number);
 
+        // The system volume's BitLocker recovery passwords, escrowed with the server when BitLocker is on or suspended
+        // and the server does not already hold them (IP-1158). Best-effort like the line above: it never fails the check-in.
+        crate::bitlocker_keys::escrow(&self.client, &self.config, &self.serial_number, disk_encryption);
+
         // How the last restart cycle ended, if the server has not been told. Best-effort, like the line above.
         restart_watch::report_to_server(&self.client, &self.config, &self.serial_number);
 

@@ -42,4 +42,8 @@ public interface IHostEventRecorder
 
     /// <summary>An administrator revealed the full name and email of the person assigned to the host.</summary>
     Task AssignedPersonRevealedAsync(Guid hostId, string actor, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>An administrator revealed one of the host's BitLocker recovery passwords (IP-1158). <paramref name="detail"/> is
+    /// the protector ID and the reason, never the password.</summary>
+    Task BitLockerKeyRevealedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken);
 }
