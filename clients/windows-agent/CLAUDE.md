@@ -610,7 +610,11 @@ decision (1 Dec 2026).
   again on the copy, and that copy runs `setup.exe /auto upgrade /quiet /eula accept /noreboot /dynamicupdate disable
   /compat ignorewarning /telemetry disable /copylogs <setup-logs>`. **Nothing is mounted while setup runs** (IP-1154): see
   the evidence below. A failed copy or dismount is the script's exit 3, which puts the install back to wanted rather than
-  marking a good ISO tried. Dynamic Update is off because Windows Update is what is broken. `/noreboot` stages the
+  marking a good ISO tried. Three exit 3s in a row (`MAX_COPY_FAILURES`, `State::copy_failures`) stop the hourly retries:
+  back to idle, the media deleted, and the note says why ("copying Kintsugi's Windows ISO for setup failed 3 times in a
+  row (...)"), since a copy a security agent blocks every time would otherwise copy gigabytes every hour for good. Any
+  other result starts the count again; a later request (broken servicing in another boot, the repair ladder, or
+  `feature_repair` three days on) gets one more go. Dynamic Update is off because Windows Update is what is broken. `/noreboot` stages the
   repair, and `os_update::reboot_pending` then reports a restart through `awaiting_restart`, since setup sets neither
   registry key it reads. That restart is what the restart policy and prompts act on.
 - **What setup's log said, and BitLocker** (`after_setup`, IP-1154). Once setup exits 0 or 3, the ends of
@@ -626,6 +630,16 @@ decision (1 Dec 2026).
   clean log (`bitlocker_is_suspended_only_after_setups_log_shows_the_reseal_failed`), so a PC whose reseal worked keeps
   BitLocker on throughout. A suspend that fails is said in the note, and the repair goes on as before. A run that
   outlived `SETUP_BUDGET` and was settled by a later tick is not read.
+  **Only this run's lines count** (`lines_since`, the review of 11 Dec 2026). The Panther logs outlive a run: the first
+  rollback's reseal line was still in the live folder five days later, and Windows Update's own upgrade attempts write
+  there too. So the run's start is kept in local time, as setup stamps its lines (`State::setup_started_at`,
+  `GetLocalTime`), and only lines stamped from then on are read, for the suspend, the stage note and the rollback reason
+  alike; a line with no stamp is dropped. A state saved before it was kept has none, and every line is read for it.
+  The hour that repeats when daylight saving ends is not handled (a `shortcut:` comment says so).
+  **After the restart, BitLocker goes back on** (`bitlocker_after_restart`, as `maker_bios::tick` does): once `tick` has
+  settled the outcome, whichever it was, if this run suspended BitLocker and the system drive's protection is still off
+  with the volume fully encrypted, it is resumed and the agent's log says so. A resume that fails is logged and not
+  tried again.
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
