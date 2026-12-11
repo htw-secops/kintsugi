@@ -110,37 +110,45 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             return new UpgradePathScriptResult(UpgradePathStatus.NotFound, null, $"The AI did not produce a script for this application. It said: {SummarizeForNote(script)}");
         }
 
-        var (isValid, errors) = await ValidateDraftAsync(script, language, cancellationToken);
+        var (isValid, errors) = await ValidateScriptAsync(script, language, cancellationToken);
 
         // A script that downloads something, runs it and never checks it cannot be signed on this
         // server, so it counts as a failed validation: the one repair pass is told what to add. The
         // finding is kept apart from the analyzers' because of what happens if the repair does not fix
         // it — see below.
         var download = ScriptDownloadCheck.Analyze(script, language, request.Platform);
-        if (isValid && download.Verification != DownloadVerification.Unverified)
+
+        // A read that throws under Set-StrictMode (IP-1169) is the same kind of finding: the repair pass is
+        // told, but it never makes the original unusable. The check is text matching and flags reads of objects
+        // that are never $null too, so it must not cost a draft that passed every analyzer.
+        var strictMode = StrictModeFinding(script, language);
+        if (isValid && download.Verification != DownloadVerification.Unverified && strictMode is null)
         {
             _logger.LogInformation("Script generated for {ApplicationName} ({Platform}) passed validation on the first attempt", request.ApplicationName, request.Platform);
             return new UpgradePathScriptResult(UpgradePathStatus.Found, script, null);
         }
 
-        var findings = download.Verification == DownloadVerification.Unverified
-            ? string.Join("\n\n", new[] { errors, "Download check: " + download.Reason }.Where(part => !string.IsNullOrEmpty(part)))
-            : errors;
+        var downloadFinding = download.Verification == DownloadVerification.Unverified ? download.Reason : null;
+        var findings = JoinFindings(
+            errors,
+            downloadFinding is null ? null : "Download check: " + downloadFinding,
+            strictMode);
 
         _logger.LogWarning("Script generated for {ApplicationName} ({Platform}) failed validation, retrying once: {Errors}", request.ApplicationName, request.Platform, findings);
 
-        // The original is usable when only the download check failed: it passed every analyzer. In that case a
-        // repair that goes wrong (no script in the answer, prose, a script that fails validation) must not cost
-        // the original: it is kept, unsigned as every generated script starts, with the download finding in its
-        // notes, exactly as when the repair runs and the script is still unchecked. Before the download check
-        // existed that original was returned; losing it would be a regression this check introduced.
+        // The original is usable when it passed every analyzer, whatever the download and strict-mode checks
+        // said. In that case a repair that goes wrong (no script in the answer, prose, a script that fails
+        // validation) must not cost the original: it is kept, unsigned as every generated script starts, with
+        // those findings in its notes, exactly as when the repair runs and the script is still unchecked.
+        // Before either check existed that original was returned; losing it would be a regression they introduced.
         var originalIsUsable = isValid;
+        var originalNotes = JoinFindings(downloadFinding, strictMode);
         UpgradePathScriptResult KeepOriginal(string why)
         {
             _logger.LogWarning(
-                "The repair of the script for {ApplicationName} ({Platform}) did not produce a usable script ({Why}); keeping the original with the download finding",
+                "The repair of the script for {ApplicationName} ({Platform}) did not produce a usable script ({Why}); keeping the original with its findings",
                 request.ApplicationName, request.Platform, why);
-            return new UpgradePathScriptResult(UpgradePathStatus.Found, script, download.Reason);
+            return new UpgradePathScriptResult(UpgradePathStatus.Found, script, originalNotes);
         }
 
         var fixedScript = CleanScriptText(await AskProviderRawAsync(settings, AiFeature.ScriptRepair, BuildScriptFixPrompt(request, script, findings!), request.ApplicationName, cancellationToken));
@@ -161,7 +169,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 : throw new ExternalServiceException($"The model declined to correct the generated script. It said: {SummarizeForNote(fixedScript)}");
         }
 
-        var (fixedIsValid, fixedErrors) = await ValidateDraftAsync(fixedScript, language, cancellationToken);
+        var (fixedIsValid, fixedErrors) = await ValidateScriptAsync(fixedScript, language, cancellationToken);
         if (!fixedIsValid)
         {
             return originalIsUsable
@@ -169,17 +177,20 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 : throw new ExternalServiceException($"The generated script still failed validation after one self-correction attempt: {fixedErrors}");
         }
 
-        // Still downloading and running something unchecked after the repair: the script is kept, unsigned
-        // as every generated script starts, with the reason in its notes so the reviewer sees why it
-        // cannot be signed until the check is added. Not thrown: the script is otherwise valid, and the
-        // person can add the check by hand.
+        // Still downloading and running something unchecked, or still reading something that throws under
+        // Set-StrictMode, after the repair: the script is kept, unsigned as every generated script starts, with
+        // the reason in its notes so the reviewer sees what to look at before signing. Not thrown: the script
+        // is otherwise valid, and the person can fix it by hand.
         var fixedDownload = ScriptDownloadCheck.Analyze(fixedScript, language, request.Platform);
-        if (fixedDownload.Verification == DownloadVerification.Unverified)
+        var fixedNotes = JoinFindings(
+            fixedDownload.Verification == DownloadVerification.Unverified ? fixedDownload.Reason : null,
+            StrictModeFinding(fixedScript, language));
+        if (fixedNotes is not null)
         {
             _logger.LogWarning(
-                "Script for {ApplicationName} ({Platform}) still downloads an installer without checking it after one self-correction pass",
-                request.ApplicationName, request.Platform);
-            return new UpgradePathScriptResult(UpgradePathStatus.Found, fixedScript, fixedDownload.Reason);
+                "Script for {ApplicationName} ({Platform}) still has findings after one self-correction pass: {Notes}",
+                request.ApplicationName, request.Platform, fixedNotes);
+            return new UpgradePathScriptResult(UpgradePathStatus.Found, fixedScript, fixedNotes);
         }
 
         _logger.LogInformation("Script for {ApplicationName} ({Platform}) passed validation after one self-correction pass", request.ApplicationName, request.Platform);
@@ -187,23 +198,25 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
     }
 
     /// <summary>
-    /// <see cref="ValidateScriptAsync"/> plus <see cref="StrictModePropertyCheck"/> for a PowerShell draft, so the
-    /// one repair pass is told about a read that throws under <c>Set-StrictMode</c> on every PC. Kept apart from
-    /// <see cref="ValidateScriptAsync"/> so the two can change without touching each other (IP-1169).
+    /// <see cref="StrictModePropertyCheck"/>'s findings for a PowerShell draft as one block of text, or null when
+    /// there are none. Advisory, like the download check: it goes into the repair prompt and the script's notes,
+    /// and never makes a script that passed every analyzer unusable (IP-1169).
     /// </summary>
-    private static async Task<(bool IsValid, string? Errors)> ValidateDraftAsync(string script, ScriptLanguage language, CancellationToken cancellationToken)
+    private static string? StrictModeFinding(string script, ScriptLanguage language)
     {
-        var (isValid, errors) = await ValidateScriptAsync(script, language, cancellationToken);
-        var strictMode = language == ScriptLanguage.PowerShell
-            ? StrictModePropertyCheck.FindProblems(script)
-            : Array.Empty<string>();
-        if (strictMode.Count == 0)
+        if (language != ScriptLanguage.PowerShell)
         {
-            return (isValid, errors);
+            return null;
         }
 
-        var finding = "Set-StrictMode check:\n" + string.Join("\n", strictMode);
-        return (false, string.IsNullOrEmpty(errors) ? finding : errors + "\n\n" + finding);
+        var problems = StrictModePropertyCheck.FindProblems(script);
+        return problems.Count == 0 ? null : "Set-StrictMode check:\n" + string.Join("\n", problems);
+    }
+
+    private static string? JoinFindings(params string?[] parts)
+    {
+        var present = parts.Where(part => !string.IsNullOrEmpty(part)).ToList();
+        return present.Count == 0 ? null : string.Join("\n\n", present);
     }
 
     /// <summary>
