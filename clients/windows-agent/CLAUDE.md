@@ -506,8 +506,13 @@ back, and it does not tick live). The service leaves the screen in `restart-poli
 collected once, the final warning at most every five minutes, the countdown every time. A choice is another
 `RestartPrompt` request (`restart-now`, `snooze-1h`, `snooze-4h`, `snooze-tonight`, `busy`) and **is a prompt, never an
 instruction**: it is honoured only while a cycle is open, a snooze never reaches past the final warning, the extension
-is once per cycle and logged, and **Restart now goes through `queue::restart_decision`** (Windows' own countdown, and a
-locked or disconnected session on a shared machine defers it). `agent.exe --preview-popups` shows the three cards on
+is once per cycle and logged, and **Restart now goes through `queue::restart_now_decision`** (Windows' own countdown, and a
+locked, disconnected or unreadable session on a shared machine defers it). **When theirs is the only signed-in session,
+that countdown is Windows' one minute** (`MIN_RESTART_DELAY_SECONDS`, never `/t 0`), not the five minutes the admin's
+"Patch now" restart gives everybody at the desk (`queue::restart_decision`, `RESTART_DELAY_ATTENDED`, unchanged). Until
+IP-1180 (11 Dec 2026) Restart now shared that rule, and a person setting up new PCs, which restart several times, saved
+and closed everything, clicked it, and waited five minutes each time: they asked, after a card telling them to save their
+work, so five more minutes was only waiting. A second person at the desk did not click anything, so they still get five. `agent.exe --preview-popups` shows the three cards on
 any Windows PC.
 
 **The policy restarts the host itself only when enforcement is switched on** (the rollout `enforce`, or
