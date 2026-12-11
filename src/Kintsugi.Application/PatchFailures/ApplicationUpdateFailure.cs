@@ -50,6 +50,20 @@ public static class ApplicationUpdateFailure
     // The Windows and macOS agents' read-back after a script that exited 0 (upgrade.rs, check_version_after_patch).
     private static readonly Regex VersionUnchanged = new(@"exited successfully, but the application is still at version", RegexOptions.Compiled);
 
+    // A Windows script's own line when it found the application only in a person's hive, not machine-wide (IP-1169's
+    // Docker Desktop, DBeaver and Firefox scripts: "installed per user only (...)").
+    private static readonly Regex InstalledPerUserOnly = new(@"installed per user only", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The cause for an application installed for one person only (IP-1176): the Windows agent found it only in a user's own
+    /// hive. The work list serves no upgrade for it (<c>InstallationRules.IsServedAnUpgrade</c>), and the reconciler closes
+    /// its failure as no longer applicable, so this is what the row says about why it stopped.
+    /// </summary>
+    public static readonly OperatingSystemUpdateFailure.Cause PerUserOnly = new(
+        "Installed for one person only",
+        "This application is installed in one person's own account on this PC, not for the whole PC. Kintsugi updates applications as SYSTEM, which cannot update a copy that belongs to one person, so Kintsugi does not update it and has stopped trying. It still shows as out of date wherever Kintsugi reports it.",
+        "Most applications installed this way update themselves when they are opened, or the person can update it from inside the application. To have Kintsugi update it, reinstall it for the whole PC: uninstall it in the person's account, then install the machine-wide version (a Required software title can do this).");
+
     // What to do, only for the codes whose meaning leaves no doubt. Every other documented code still
     // gets Microsoft's description; a guessed remedy would be worse than none.
     private static readonly Dictionary<uint, string> FixFor = new()
@@ -62,10 +76,24 @@ public static class ApplicationUpdateFailure
         [0x8A15002B] = "Nothing to do: the application is already current.",
     };
 
+    /// <param name="applicationName">The failure's application.</param>
+    /// <param name="details">The output the agent captured.</param>
+    /// <param name="installedPerUserOnly">The host's inventory has this application for one person only
+    /// (<c>InstalledApplication.PerUserOnly</c>). That fact explains the failure whatever the output says, so it comes first.</param>
     /// <returns>The cause, or null for an operating-system update or an output nothing recognises.</returns>
-    public static OperatingSystemUpdateFailure.Cause? Explain(string applicationName, string? details)
+    public static OperatingSystemUpdateFailure.Cause? Explain(string applicationName, string? details, bool installedPerUserOnly = false)
     {
-        if (OperatingSystemUpdateFailure.IsOperatingSystem(applicationName) || string.IsNullOrWhiteSpace(details))
+        if (OperatingSystemUpdateFailure.IsOperatingSystem(applicationName))
+        {
+            return null;
+        }
+
+        if (installedPerUserOnly || (details is not null && InstalledPerUserOnly.IsMatch(details)))
+        {
+            return PerUserOnly;
+        }
+
+        if (string.IsNullOrWhiteSpace(details))
         {
             return null;
         }

@@ -1308,6 +1308,7 @@ fn scan_winget() -> PackageManagerScan {
     let mut managed_keys = ManagedKeys::default();
     let mut per_user = per_user_msi_names();
     per_user.extend(appx_package_names());
+    per_user.extend(per_user_registry_names());
 
     // --accept-source-agreements so a never-used winget doesn't block forever on a first-run
     // prompt; --disable-interactivity for the same reason. The listing is asked for in the fixed
@@ -1351,7 +1352,8 @@ fn is_arp_id(winget_id: &str) -> bool {
 /// another user's MSI (see [`per_user_msi_names`]), so it keeps the id-less winget row it had.
 ///
 /// `per_user` holds the lowercased names of what is installed for users one at a time: per-user
-/// MSIs and MSIX packages ([`appx_package_names`]). Such a row is reported without an id.
+/// MSIs, MSIX packages ([`appx_package_names`]) and names found only in user hives
+/// ([`per_user_registry_names`]). Such a row is reported without an id.
 fn winget_rows(packages: Vec<WingetPackage>, per_user: &HashSet<String>) -> PackageManagerScan {
     let mut apps = Vec::new();
     let mut managed_keys = ManagedKeys::default();
@@ -1372,10 +1374,11 @@ fn winget_rows(packages: Vec<WingetPackage>, per_user: &HashSet<String>) -> Pack
         managed_keys.insert(&package.name);
 
         // A per-user MSI or an MSIX package cannot be upgraded by this SYSTEM service, so it is reported
-        // without an id, which keeps it out of every patch cycle (see `per_user_msi_names`, `appx_package_names`).
+        // without an id, which keeps it out of every patch cycle (see `per_user_msi_names`, `appx_package_names`,
+        // `per_user_registry_names`).
         if per_user {
             crate::logging::info(&format!(
-                "winget lists {} as {}, but it is installed per user (an MSI held for one user, or an MSIX package); reported without an id, so it is not patched",
+                "winget lists {} as {}, but it is installed per user (an MSI held for one user, an MSIX package, or a name found only in a user's uninstall hive or SYSTEM's own profile); reported without an id, so it is not patched",
                 package.name, package.id
             ));
         }
@@ -1455,6 +1458,87 @@ fn per_user_msi_names() -> HashSet<String> {
 
     per_user.retain(|name| !other.contains(name));
     per_user
+}
+
+/// Lowercased names of the applications whose uninstall entry is in a person's own hive (or SYSTEM's own
+/// HKCU) and in neither HKLM view (IP-1176).
+///
+/// A winget package whose manifest says `Scope: user` (Logi Tune, IAP Desktop) is installed into the
+/// person's profile and registered under their HKCU. `winget list` run as SYSTEM still names it and pins
+/// its catalog id on it, so the row went out as an ordinary winget package, and claiming the name in
+/// [`ManagedKeys`] made [`scan_installed_programs`] skip the person's own entry before it could be
+/// flagged per user. Every hour the server-written winget script ran as SYSTEM, installed the package
+/// for SYSTEM, and left the person's copy where it was. A copy SYSTEM itself was given that way sits in
+/// SYSTEM's HKCU, which the scan of people's hives (`is_user_hive_sid`) leaves out, so it is read here too.
+///
+/// Matched the way [`ManagedKeys::claims`] matches a registry entry: under its raw `DisplayName` and the
+/// version-stripped name [`scan_installed_programs`] would report it by. A name either spelling of which
+/// an HKLM entry also carries is left out, so a per-user copy never hides a machine-wide one, which stays
+/// an ordinary winget row. Read-only (`KEY_READ`): nothing read from a user's hive or SYSTEM's profile is
+/// run, passed to anything or deleted (IP-1165). Best effort: an unreadable view adds nothing, which is
+/// the behaviour before this existed.
+fn per_user_registry_names() -> HashSet<String> {
+    let mut machine = Vec::new();
+    for flags in [KEY_READ | KEY_WOW64_64KEY, KEY_READ | KEY_WOW64_32KEY] {
+        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(UNINSTALL_KEY, flags) {
+            machine.extend(display_names(&key, flags));
+        }
+    }
+
+    let mut user = Vec::new();
+    // The service runs as SYSTEM, so this is SYSTEM's own hive.
+    if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL_KEY, KEY_READ) {
+        user.extend(display_names(&key, KEY_READ));
+    }
+    if let Ok(users) = RegKey::predef(HKEY_USERS).open_subkey_with_flags("", KEY_READ) {
+        for sid in users.enum_keys().flatten().filter(|sid| is_user_hive_sid(sid)) {
+            if let Ok(key) = users.open_subkey_with_flags(format!(r"{sid}\{UNINSTALL_KEY}"), KEY_READ) {
+                user.extend(display_names(&key, KEY_READ));
+            }
+        }
+    }
+
+    names_only_per_user(user, machine)
+}
+
+/// Every entry's `DisplayName` and `DisplayVersion` under one opened uninstall key. Only reads.
+fn display_names(uninstall: &RegKey, flags: u32) -> Vec<(String, Option<String>)> {
+    uninstall
+        .enum_keys()
+        .flatten()
+        .filter_map(|subkey_name| {
+            let subkey = uninstall.open_subkey_with_flags(&subkey_name, flags).ok()?;
+            let name: String = subkey.get_value("DisplayName").ok()?;
+            let version = subkey.get_value::<String, _>("DisplayVersion").ok();
+            Some((name, version))
+        })
+        .collect()
+}
+
+/// Both spellings an entry is matched under: its raw `DisplayName` and the version-stripped name, lowercased.
+fn entry_spellings(display_name: &str, display_version: Option<&str>) -> Vec<String> {
+    let raw = display_name.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let version = display_version.map(str::trim).filter(|v| !v.is_empty());
+    let mut spellings = vec![raw.to_lowercase(), display_name_without_version(raw, version).to_lowercase()];
+    spellings.dedup();
+    spellings
+}
+
+/// The rule of [`per_user_registry_names`] without the registry: every spelling of each per-user entry,
+/// unless either spelling of it is also a machine-wide entry's.
+fn names_only_per_user(
+    user: impl IntoIterator<Item = (String, Option<String>)>,
+    machine: impl IntoIterator<Item = (String, Option<String>)>,
+) -> HashSet<String> {
+    let machine: HashSet<String> = machine.into_iter().flat_map(|(name, version)| entry_spellings(&name, version.as_deref())).collect();
+    user.into_iter()
+        .map(|(name, version)| entry_spellings(&name, version.as_deref()))
+        .filter(|spellings| !spellings.iter().any(|spelling| machine.contains(spelling)))
+        .flatten()
+        .collect()
 }
 
 /// Where Windows lists every MSIX/AppX package installed for any user, one subkey per package full name.
@@ -2292,6 +2376,68 @@ mod tests {
         let verdicts: Vec<_> = scan.apps.iter().map(|app| (app.name.as_str(), app.update_available)).collect();
 
         assert_eq!(verdicts, vec![("Node.js", Some(false)), ("Git", Some(true))]);
+    }
+
+    /// `winget list` as SYSTEM, naming two `Scope: user` packages and one machine-wide one (IP-1176).
+    const WINGET_LIST_WITH_USER_SCOPE_ROWS: &str = concat!(
+        "Name         Id                        Version  Available Source\n",
+        "----------------------------------------------------------------\n",
+        "Logi Tune    Logitech.LogiTune         3.4.0    3.6.0     winget\n",
+        "IAP Desktop  Google.IAPDesktop         2.45.1   2.47.0    winget\n",
+        "Git          Git.Git                   2.50.0   2.51.0    winget\n",
+    );
+
+    fn hive_entry(name: &str, version: &str) -> (String, Option<String>) {
+        (name.to_string(), Some(version.to_string()))
+    }
+
+    #[test]
+    fn a_winget_row_found_only_in_a_users_hive_goes_out_per_user_only_and_without_an_id() {
+        // Logi Tune only in a person's hive; IAP Desktop only in SYSTEM's own HKCU, its name carrying its version.
+        let per_user = names_only_per_user(
+            [hive_entry("Logi Tune", "3.4.0"), hive_entry("IAP Desktop 2.45.1", "2.45.1")],
+            [hive_entry("Git", "2.50.0")],
+        );
+        let scan = winget_rows(parse_winget_list(WINGET_LIST_WITH_USER_SCOPE_ROWS), &per_user);
+
+        for name in ["Logi Tune", "IAP Desktop"] {
+            let app = scan.apps.iter().find(|app| app.name == name).expect("still reported as a winget row");
+            assert_eq!(app.per_user_only, Some(true), "{name}");
+            assert_eq!(app.application_identifier, None, "{name}: no id, so nothing is served for it");
+            assert_eq!(app.update_available, None, "{name}");
+            assert_eq!(app.package_manager.as_deref(), Some(WINGET_NAME), "{name}");
+        }
+        // Still claimed, so the person's own entry is not reported a second time by the registry scan.
+        assert!(scan.managed_keys.claims("Logi Tune", "Logi Tune"));
+
+        let git = scan.apps.iter().find(|app| app.name == "Git").unwrap();
+        assert_eq!(git.per_user_only, None);
+        assert_eq!(git.application_identifier.as_deref(), Some("Git.Git"));
+    }
+
+    #[test]
+    fn a_winget_row_also_found_machine_wide_stays_an_ordinary_winget_row() {
+        // The same names in a user hive *and* HKLM, under either spelling: the machine copy is served as before.
+        let per_user = names_only_per_user(
+            [hive_entry("Logi Tune", "3.4.0"), hive_entry("IAP Desktop", "2.45.1")],
+            [hive_entry("Logi Tune", "3.5.0"), hive_entry("IAP Desktop 2.46.0", "2.46.0")],
+        );
+        assert!(per_user.is_empty(), "{per_user:?}");
+
+        let scan = winget_rows(parse_winget_list(WINGET_LIST_WITH_USER_SCOPE_ROWS), &per_user);
+        for (name, id) in [("Logi Tune", "Logitech.LogiTune"), ("IAP Desktop", "Google.IAPDesktop")] {
+            let app = scan.apps.iter().find(|app| app.name == name).unwrap();
+            assert_eq!(app.per_user_only, None, "{name}");
+            assert_eq!(app.application_identifier.as_deref(), Some(id), "{name}");
+            assert_eq!(app.update_available, Some(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_per_user_registry_name_is_matched_under_both_spellings() {
+        let per_user = names_only_per_user([hive_entry("IAP Desktop 2.45.1", "2.45.1"), (" ".to_string(), None)], []);
+
+        assert_eq!(per_user, HashSet::from(["iap desktop 2.45.1".to_string(), "iap desktop".to_string()]));
     }
 
     #[test]

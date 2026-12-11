@@ -524,6 +524,17 @@ loop still cannot repeat a check-in that patched anything; and a Windows install
 disk** is dropped, since a stale `InstallLocation` would read as shut while the application runs
 from somewhere new.
 
+## An application installed for one person (Windows only)
+
+**The Windows agent says when it found an application only in per-user installs, and the server then serves it no
+upgrade** (`perUserOnly`, IP-941 and IP-1176). Every upgrade runs as SYSTEM (or root), which cannot update one
+person's own copy, so such a row failed at every check-in. The flag comes from `keep_one_per_name` for a registry
+entry, and from `scan_winget` for a winget row whose name is a per-user MSI, an MSIX package or an entry found only in
+user hives (`per_user_registry_names`); the details are in `clients/windows-agent/CLAUDE.md`. Machine-wide always wins
+for a registry entry: a per-user MSI or user-hive name that an HKLM entry also carries is never flagged. An MSIX
+package is the exception (`appx_package_names` is not checked against HKLM), because it has no uninstall entry to compare. Only the Windows agent sends the flag. The server's half is in
+`src/CLAUDE.md`.
+
 ## Reporting a failed upgrade
 
 A patch that *works* is reported by `upgrade::report_patch_result`; one that runs and **fails** is

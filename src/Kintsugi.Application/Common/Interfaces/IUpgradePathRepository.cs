@@ -116,6 +116,9 @@ public interface IUpgradePathRepository
 /// <param name="Platform">The bucket of the upgrade path this installation resolves to, null with none: what a
 /// forced run names (<c>PatchKnownExploitedCommand</c>).</param>
 /// <param name="Signed">Whether that path's script carries a signature, so an agent would run it.</param>
-public record InstallationPatchStatus(Guid HostId, string ApplicationName, string Version, bool? UpdateAvailable, string? Platform = null, bool Signed = false);
+/// <param name="PerUserOnly">Installed for one person only (<c>InstallationRules.IsServedAnUpgrade</c>): still counted as
+/// behind when it is, but no agent is served its upgrade, so nothing forces a run for it.</param>
+public record InstallationPatchStatus(
+    Guid HostId, string ApplicationName, string Version, bool? UpdateAvailable, string? Platform = null, bool Signed = false, bool PerUserOnly = false);
 
 public record UpgradePathStatusRow(string ApplicationName, string Platform, UpgradePathStatus Status);

@@ -1236,6 +1236,17 @@ those entries and `scan_winget` reports them with `perUserOnly: true` and no id,
 patch cycle while the server still shows them as behind. A name a machine-wide entry also carries is never
 treated this way.
 
+**A winget package installed for one person is flagged the same way** (IP-1176). A manifest with `Scope: user`
+(Logi Tune, IAP Desktop) installs into the person's profile and registers under their HKCU, yet `winget list` as
+SYSTEM names it with its catalog id, and claiming that name in `ManagedKeys` made the registry scan skip the person's
+own entry before it could be flagged. Every hour `winget upgrade` as SYSTEM installed the package for SYSTEM and left
+the person's copy where it was. `per_user_registry_names` collects the `DisplayName`s in every real user's hive
+(`is_user_hive_sid`) and in SYSTEM's own HKCU, under both spellings `ManagedKeys::claims` matches (raw and
+version-stripped), and drops any entry either spelling of which an HKLM view also carries; `scan_winget` adds them to
+the per-user set, so such a row goes out with `perUserOnly: true` and no id, as a per-user MSI does, and the server
+serves it nothing (`InstallationRules.IsServedAnUpgrade`). It only reads (`KEY_READ`): nothing from a user's hive or
+SYSTEM's profile is run, passed or deleted (IP-1165), and SYSTEM's leftover copies stay where they are.
+
 **A `winget list` row with an `ARP\...` id is not a winget package, and is left to the registry scan.** winget
 gives that id to an uninstall entry no source matches (PDFCreator: `ARP\Machine\X64\{8960FCDD-...}`). It cannot
 upgrade by it, and `upgrade::reject_unsafe_script_argument` refuses its backslashes, so as a winget row it failed a

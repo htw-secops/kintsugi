@@ -105,9 +105,11 @@ public class PatchFailureReconcilerTests
 
     /// A per-user-only Windows application reports the lowest version among the users signed in. User A
     /// failed to reach 1.91 and user B is on 1.91; once A signs out the inventory says 1.91, which is no proof
-    /// that A's update worked, so the failure stays open.
+    /// that A's update worked, so the failure is never closed as a false positive. Since IP-1176 the work list
+    /// serves such an application no upgrade at all, so it closes as no longer applicable instead: nothing
+    /// will run it again, and no success report will come.
     [Fact]
-    public async Task APerUserOnlyApplication_AtTheAttemptedVersion_StaysOutstanding()
+    public async Task APerUserOnlyApplication_AtTheAttemptedVersion_IsNotAFalsePositive_ButNoLongerApplicable()
     {
         var failure = PatchFailure.Open(_hostId, "Visual Studio Code", "Winget", "1.91.0", "1.90.0", "update failed", Now.AddDays(-2));
         Inventory(new InstalledApplication(_hostId, "Visual Studio Code", "1.91.0", perUserOnly: true));
@@ -115,9 +117,39 @@ public class PatchFailureReconcilerTests
 
         var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
 
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+        Assert.Equal(Now, failure.LastVerifiedUtc);
+    }
+
+    /// IP-1176: still behind, installed for one person only. The work list no longer serves it, so it will never
+    /// be retried and closes, rather than sitting on Failed Updates for good. Docker Desktop's per-user install.
+    [Fact]
+    public async Task APerUserOnlyApplication_StillBehind_ClosesAsNoLongerApplicable()
+    {
+        var failure = PatchFailure.Open(_hostId, "Docker Desktop", "Windows", "4.93.0", "4.99.0",
+            "Docker Desktop is installed per user only (found in a user hive)", Now.AddDays(-1));
+        Inventory(new InstalledApplication(_hostId, "Docker Desktop", "4.93.0", "Docker Desktop", perUserOnly: true));
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    /// The same application installed machine-wide is still served its upgrade, so its failure stays open.
+    [Fact]
+    public async Task AMachineWideApplication_StillBehind_StaysOutstanding()
+    {
+        var failure = PatchFailure.Open(_hostId, "Docker Desktop", "Windows", "4.93.0", "4.99.0", "exit 1", Now.AddDays(-1));
+        Inventory(new InstalledApplication(_hostId, "Docker Desktop", "4.93.0", "Docker Desktop"));
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
         Assert.Equal(new ReconcileResult(1, 0), result);
         Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
-        Assert.Equal(Now, failure.LastVerifiedUtc);
     }
 
     [Fact]
