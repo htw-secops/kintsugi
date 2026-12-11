@@ -1,6 +1,7 @@
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.HostActivity;
 using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.BitLockerKeys.Commands.ReportBitLockerKeys;
@@ -10,13 +11,16 @@ public class ReportBitLockerKeysCommandHandler : IRequestHandler<ReportBitLocker
     private readonly IHostRepository _hosts;
     private readonly IBitLockerKeyRepository _keys;
     private readonly IBitLockerKeyProtector _protector;
+    private readonly IHostEventRecorder _events;
     private readonly IUnitOfWork _unitOfWork;
 
-    public ReportBitLockerKeysCommandHandler(IHostRepository hosts, IBitLockerKeyRepository keys, IBitLockerKeyProtector protector, IUnitOfWork unitOfWork)
+    public ReportBitLockerKeysCommandHandler(
+        IHostRepository hosts, IBitLockerKeyRepository keys, IBitLockerKeyProtector protector, IHostEventRecorder events, IUnitOfWork unitOfWork)
     {
         _hosts = hosts;
         _keys = keys;
         _protector = protector;
+        _events = events;
         _unitOfWork = unitOfWork;
     }
 
@@ -76,12 +80,25 @@ public class ReportBitLockerKeysCommandHandler : IRequestHandler<ReportBitLocker
         // What this volume had before and no longer lists was removed or rotated on the PC. Kept, marked, and pruned
         // 12 months on: a disk restored from an older image still opens with it.
         var listedIds = listed.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        // A key gone after a reveal asked for it to go is a finished rotation (IP-1160): its request clears, and the host's
+        // timeline says so.
         foreach (var gone in stored.Values.Where(k => k.MountPoint == mountPoint && !listedIds.Contains(k.ProtectorId)))
         {
-            gone.Supersede(now);
+            if (gone.Supersede(now))
+            {
+                await _events.BitLockerKeyRotatedAsync(host.Id, $"{gone.ProtectorId} was replaced by a new recovery password", now, cancellationToken);
+            }
         }
 
+        // Revealed keys this volume still has. Only ones listed in this very report, so the agent is never asked to rotate
+        // a protector it does not have.
+        var rotate = stored.Values
+            .Where(k => k.MountPoint == mountPoint && k.RotationPending && listedIds.Contains(k.ProtectorId))
+            .Select(k => k.ProtectorId)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return new BitLockerKeysAnswer(needed);
+        return new BitLockerKeysAnswer(needed, rotate);
     }
 }

@@ -47,7 +47,7 @@ public class BitLockerKeyTests
     private BitLockerKeyRepository Keys => new(_db);
 
     private Task<BitLockerKeysAnswer> Report(params BitLockerProtectorInput[] protectors) =>
-        new ReportBitLockerKeysCommandHandler(new HostRepository(_db), Keys, _protector, _db)
+        new ReportBitLockerKeysCommandHandler(new HostRepository(_db), Keys, _protector, new HostEventRecorder(new HostEventRepository(_db)), _db)
             .Handle(new ReportBitLockerKeysCommand("SERIAL-1", "C:", protectors), CancellationToken.None);
 
     private Task<RevealedBitLockerKeyDto> Reveal(Guid id, string reason = "Recovery screen after a BIOS update", string actor = "admin@example.com") =>
@@ -116,6 +116,87 @@ public class BitLockerKeyTests
         // Listed again (a restored image): current once more.
         await Report(new(IdA), new(IdB));
         Assert.True((await _db.BitLockerRecoveryKeys.SingleAsync(k => k.ProtectorId == IdB.ToUpperInvariant())).IsCurrent);
+    }
+
+    [Fact]
+    public async Task AReveal_RequestsRotation_AndTheAnswerListsTheKey()
+    {
+        await EscrowBoth();
+        var key = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.ProtectorId == IdA);
+        Assert.Empty((await Report(new(IdA), new(IdB))).Rotate);
+
+        await Reveal(key.Id);
+
+        var stored = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.Id == key.Id);
+        Assert.NotNull(stored.RotationRequestedUtc);
+        Assert.True(stored.RotationPending);
+        Assert.Equal([IdA.ToUpperInvariant()], (await Report(new(IdA), new(IdB))).Rotate);
+        Assert.True(Assert.Single(BitLockerKeyDto.Ordered([stored]).Where(k => k.ProtectorId == IdA.ToUpperInvariant())).RotationPending);
+    }
+
+    [Fact]
+    public async Task Rotate_ListsOnlyCurrentKeysOfThisVolume_ThatThisReportNames()
+    {
+        await EscrowBoth();
+        var a = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.ProtectorId == IdA);
+        var b = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.ProtectorId == IdB.ToUpperInvariant());
+        await Reveal(a.Id);
+        await Reveal(b.Id);
+
+        // B is no longer on the volume: superseded in this report, so not listed.
+        var answer = await Report(new BitLockerProtectorInput(IdA));
+        Assert.Equal([IdA.ToUpperInvariant()], answer.Rotate);
+
+        // Another volume's report never names C:'s keys.
+        var other = await new ReportBitLockerKeysCommandHandler(new HostRepository(_db), Keys, _protector, new HostEventRecorder(new HostEventRepository(_db)), _db)
+            .Handle(new ReportBitLockerKeysCommand("SERIAL-1", "D:", [new(IdA)]), CancellationToken.None);
+        Assert.Empty(other.Rotate);
+    }
+
+    [Fact]
+    public async Task RevealingASupersededKey_RequestsNoRotation()
+    {
+        await EscrowBoth();
+        await Report(new BitLockerProtectorInput(IdA));
+        var b = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.ProtectorId == IdB.ToUpperInvariant());
+
+        await Reveal(b.Id);
+
+        Assert.Null((await _db.BitLockerRecoveryKeys.SingleAsync(k => k.Id == b.Id)).RotationRequestedUtc);
+    }
+
+    [Fact]
+    public async Task ACompletedRotation_SupersedesTheKey_ClearsTheRequest_AndRecordsTheEvent()
+    {
+        const string idNew = "{cccccccc-dddd-eeee-ffff-000000000000}";
+        const string pwNew = "000111-000222-000333-000444-000555-000666-000777-000888";
+        await EscrowBoth();
+        var a = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.ProtectorId == IdA);
+        await Reveal(a.Id);
+
+        // The agent adds a new password and escrows it, both old and new still on the volume.
+        Assert.Equal([idNew.ToUpperInvariant()], (await Report(new(IdA), new(IdB), new(idNew))).Needed);
+        var escrowed = await Report(new(IdA), new(IdB), new(idNew, pwNew));
+        Assert.Empty(escrowed.Needed);
+        Assert.Equal([IdA.ToUpperInvariant()], escrowed.Rotate);
+        Assert.DoesNotContain(await _db.HostEvents.ToListAsync(), e => e.Kind == HostEventKind.BitLockerKeyRotated);
+
+        // Then deletes the old one.
+        var after = await Report(new(IdB), new(idNew));
+        Assert.Empty(after.Rotate);
+
+        var stored = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.Id == a.Id);
+        Assert.False(stored.IsCurrent);
+        Assert.Null(stored.RotationRequestedUtc);
+        Assert.False(BitLockerKeyDto.From(stored).RotationPending);
+        var rotated = await _db.HostEvents.SingleAsync(e => e.Kind == HostEventKind.BitLockerKeyRotated);
+        Assert.Equal(_host.Id, rotated.HostId);
+        Assert.Contains(IdA, rotated.Detail);
+        Assert.Null(rotated.Actor);
+
+        // A key superseded without a request records nothing.
+        await Report(new BitLockerProtectorInput(idNew));
+        Assert.Single(await _db.HostEvents.Where(e => e.Kind == HostEventKind.BitLockerKeyRotated).ToListAsync());
     }
 
     [Fact]

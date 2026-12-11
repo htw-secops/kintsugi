@@ -150,11 +150,15 @@ struct WireProtector<'a> {
     recovery_password: Option<&'a str>,
 }
 
-/// Mirrors `BitLockerKeysAnswer`. Absent reads as nothing needed, so an odd answer never sends a password.
-#[derive(Deserialize)]
+/// Mirrors `BitLockerKeysAnswer`. Absent reads as nothing needed, so an odd answer never sends a password, and as nothing
+/// to rotate, so an older server never has a protector deleted.
+#[derive(Deserialize, Default)]
 struct EscrowAnswer {
     #[serde(default)]
     needed: Vec<String>,
+    /// Revealed keys the server wants replaced (IP-1160): see [`rotate_one`].
+    #[serde(default)]
+    rotate: Vec<String>,
 }
 
 /// The request with a password for exactly the IDs in `needed`, and none for the rest. With `needed` empty it is the
@@ -174,13 +178,14 @@ fn request_body<'a>(serial_number: &'a str, keys: &'a VolumeKeys, needed: &[Stri
     }
 }
 
-/// One POST, answered with what the server still needs. Logs nothing: the caller says what failed, never with a body.
-fn send(client: &reqwest::blocking::Client, config: &Config, body: &EscrowRequest<'_>) -> Result<Vec<String>> {
+/// One POST, answered with what the server still needs and what it wants rotated. Logs nothing: the caller says what
+/// failed, never with a body.
+fn send(client: &reqwest::blocking::Client, config: &Config, body: &EscrowRequest<'_>) -> Result<EscrowAnswer> {
     let response = client.post(config.bitlocker_keys_url()).json(body).send().context("the request could not be sent")?;
     if !response.status().is_success() {
         anyhow::bail!("the server refused it (HTTP {})", response.status());
     }
-    Ok(response.json::<EscrowAnswer>().context("the server's answer could not be read")?.needed)
+    response.json::<EscrowAnswer>().context("the server's answer could not be read")
 }
 
 /// The exchange, run after each check-in when `disk_encryption` is `on` or `suspended` (an `off` volume has no
@@ -196,21 +201,112 @@ pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number
         logging::info("BitLocker is on but the system volume has no recovery password to escrow");
         return;
     }
-    let needed = match send(client, config, &request_body(serial_number, &keys, &[])) {
-        Ok(needed) => needed,
+    let first = match send(client, config, &request_body(serial_number, &keys, &[])) {
+        Ok(answer) => answer,
         Err(err) => {
             logging::warn(&format!("could not tell the server which BitLocker recovery keys this PC has: {err:#}"));
             return;
         }
     };
-    let needed = only_listed(needed, &keys);
-    if needed.is_empty() {
+    let needed = only_listed(first.needed, &keys);
+    let rotate = if needed.is_empty() {
+        first.rotate
+    } else {
+        match send(client, config, &request_body(serial_number, &keys, &needed)) {
+            Ok(answer) => {
+                logging::info(&format!("escrowed {} BitLocker recovery key(s) with the server", needed.len()));
+                answer.rotate
+            }
+            Err(err) => {
+                logging::warn(&format!("could not escrow the BitLocker recovery keys: {err:#}"));
+                return;
+            }
+        }
+    };
+
+    // A revealed key is a used key (IP-1160): replace each one the server names, new password first.
+    let rotate = only_listed(rotate, &keys);
+    if rotate.is_empty() {
         return;
     }
-    match send(client, config, &request_body(serial_number, &keys, &needed)) {
-        Ok(_) => logging::info(&format!("escrowed {} BitLocker recovery key(s) with the server", needed.len())),
-        Err(err) => logging::warn(&format!("could not escrow the BitLocker recovery keys: {err:#}")),
+    let rotator = crate::bitlocker::system::Rotator { client, config, serial_number };
+    let mut before: Vec<String> = keys.protectors.iter().map(|p| p.id.clone()).collect();
+    let mut rotated = 0;
+    for old in &rotate {
+        match rotate_one(old, &rotate, &before, &rotator) {
+            // The next rotation starts from what the volume has now, so a replacement just confirmed is reused, not added to.
+            Ok(after) => {
+                before = after;
+                rotated += 1;
+            }
+            // Both protectors stay, and the server keeps asking at every check-in until one works.
+            Err(why) => logging::warn(&format!("could not rotate a revealed BitLocker recovery key; both passwords are kept: {why}")),
+        }
     }
+    if rotated > 0 {
+        logging::info(&format!("rotated {rotated} revealed BitLocker recovery key(s)"));
+        // Tell the server now, IDs only, so the old key is superseded at once rather than at the next check-in.
+        if let Err(err) = escrow_status(client, config, serial_number) {
+            logging::warn(&format!("could not tell the server the rotated keys are gone: {err:#}"));
+        }
+    }
+}
+
+/// The PC, for [`rotate_one`]: behind a trait so the order can be tested with a fake that refuses the escrow.
+pub(crate) trait Rotator {
+    /// Adds a numerical-password protector and returns its ID.
+    fn add_numerical_password(&self) -> Result<String, String>;
+    /// [`escrow_and_confirm`]: what the volume has, and what the server still needs, after the exchange.
+    fn escrow_and_confirm(&self) -> Result<EscrowStatus, String>;
+    fn delete_protector(&self, id: &str) -> Result<(), String>;
+}
+
+/// Replaces one revealed key (IP-1160), **adding before deleting and deleting only once the server has confirmed it holds
+/// the replacement**:
+/// 1. a replacement: a numerical password the server has not asked to rotate. One already on the volume (a spare left by
+///    an attempt whose escrow failed) is used rather than adding another each hour; otherwise one is added;
+/// 2. escrowed, and confirmed by a fresh question ([`escrow_and_confirm`]);
+/// 3. `DeleteKeyProtector` on the old one.
+///
+/// Never deleted first, never deleted while the replacement's escrow is unconfirmed, so the volume is never left without
+/// a numerical password the server holds. On any failure both stay, and the server asks again at the next check-in. On
+/// success, the volume's numerical passwords as they now are.
+pub(crate) fn rotate_one(old: &str, rotate: &[String], before: &[String], pc: &dyn Rotator) -> Result<Vec<String>, String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if !before.iter().any(|id| same(id, old)) {
+        return Err("the volume does not have that key".into());
+    }
+    let is_spare = |id: &str| !rotate.iter().any(|r| same(r, id));
+
+    // 1. The replacement.
+    let added = if before.iter().any(|id| is_spare(id)) {
+        None
+    } else {
+        let id = pc.add_numerical_password().map_err(|err| format!("could not add a new recovery password: {err}"))?;
+        if !is_protector_id(&id) {
+            return Err("Windows did not say which protector it added".into());
+        }
+        Some(id)
+    };
+
+    // 2. Escrowed and confirmed.
+    let status = pc.escrow_and_confirm().map_err(|err| format!("could not escrow the new recovery password: {err}"))?;
+    let held = |id: &str| status.protectors.iter().any(|p| same(p, id)) && !status.needed.iter().any(|n| same(n, id));
+    let confirmed = match &added {
+        Some(id) => held(id),
+        None => status.protectors.iter().any(|id| is_spare(id) && held(id)),
+    };
+    if !confirmed {
+        return Err("the server has not confirmed it holds the new recovery password".into());
+    }
+    let remaining: Vec<String> = status.protectors.iter().filter(|id| !same(id, old)).cloned().collect();
+    if remaining.len() == status.protectors.len() {
+        return Ok(remaining);
+    }
+
+    // 3. Only now the old one.
+    pc.delete_protector(old).map_err(|err| format!("could not delete the revealed recovery password: {err}"))?;
+    Ok(remaining)
 }
 
 /// What the server holds of the system volume's recovery passwords: how many numerical-password protectors the volume
@@ -227,12 +323,12 @@ pub fn escrow_status(client: &reqwest::blocking::Client, config: &Config, serial
     status_with(serial_number, &keys, &|body| send(client, config, body))
 }
 
-fn status_with(serial_number: &str, keys: &VolumeKeys, send: &dyn Fn(&EscrowRequest<'_>) -> Result<Vec<String>>) -> Result<EscrowStatus> {
+fn status_with(serial_number: &str, keys: &VolumeKeys, send: &dyn Fn(&EscrowRequest<'_>) -> Result<EscrowAnswer>) -> Result<EscrowStatus> {
     let protectors: Vec<String> = keys.protectors.iter().map(|p| p.id.clone()).collect();
     if protectors.is_empty() {
         return Ok(EscrowStatus { protectors, needed: Vec::new() });
     }
-    let needed = only_listed(send(&request_body(serial_number, keys, &[]))?, keys);
+    let needed = only_listed(send(&request_body(serial_number, keys, &[]))?.needed, keys);
     Ok(EscrowStatus { protectors, needed })
 }
 
@@ -245,7 +341,7 @@ pub fn escrow_and_confirm(client: &reqwest::blocking::Client, config: &Config, s
     confirm_with(serial_number, &keys, &|body| send(client, config, body))
 }
 
-fn confirm_with(serial_number: &str, keys: &VolumeKeys, send: &dyn Fn(&EscrowRequest<'_>) -> Result<Vec<String>>) -> Result<EscrowStatus> {
+fn confirm_with(serial_number: &str, keys: &VolumeKeys, send: &dyn Fn(&EscrowRequest<'_>) -> Result<EscrowAnswer>) -> Result<EscrowStatus> {
     let first = status_with(serial_number, keys, send)?;
     if first.needed.is_empty() {
         return Ok(first);
@@ -366,6 +462,8 @@ mod tests {
     #[test]
     fn an_answer_with_no_needed_list_needs_nothing() {
         assert!(serde_json::from_str::<EscrowAnswer>("{}").unwrap().needed.is_empty());
+        assert!(serde_json::from_str::<EscrowAnswer>("{}").unwrap().rotate.is_empty(), "an older server rotates nothing");
+        assert_eq!(serde_json::from_str::<EscrowAnswer>(&format!(r#"{{"needed":[],"rotate":["{ID_A}"]}}"#)).unwrap().rotate, [ID_A]);
         assert_eq!(serde_json::from_str::<EscrowAnswer>(&format!(r#"{{"needed":["{ID_A}"]}}"#)).unwrap().needed, [ID_A]);
     }
 
@@ -381,7 +479,7 @@ mod tests {
             FakeServer { held: std::cell::RefCell::new(held.iter().map(|s| s.to_string()).collect()), keeps, requests: Default::default() }
         }
 
-        fn answer(&self, body: &EscrowRequest<'_>) -> Result<Vec<String>> {
+        fn answer(&self, body: &EscrowRequest<'_>) -> Result<EscrowAnswer> {
             let json = serde_json::to_value(body).unwrap();
             self.requests.borrow_mut().push(json);
             let mut needed = Vec::new();
@@ -393,7 +491,7 @@ mod tests {
                     (false, _) => needed.push(p.id.to_string()),
                 }
             }
-            Ok(needed)
+            Ok(EscrowAnswer { needed, rotate: Vec::new() })
         }
     }
 
@@ -426,7 +524,10 @@ mod tests {
 
     #[test]
     fn a_needed_id_this_volume_does_not_have_is_ignored() {
-        let status = status_with("SERIAL-1", &keys(), &|_| Ok(vec!["{99999999-9999-9999-9999-999999999999}".to_string()])).unwrap();
+        let status = status_with("SERIAL-1", &keys(), &|_| {
+            Ok(EscrowAnswer { needed: vec!["{99999999-9999-9999-9999-999999999999}".to_string()], rotate: Vec::new() })
+        })
+        .unwrap();
         assert!(status.needed.is_empty());
         assert_eq!(status.protectors, [ID_A, ID_B]);
     }
@@ -434,5 +535,128 @@ mod tests {
     #[test]
     fn a_server_that_cannot_be_reached_is_an_error_not_a_confirmation() {
         assert!(confirm_with("SERIAL-1", &keys(), &|_| anyhow::bail!("connection refused")).is_err());
+    }
+
+    /// A fake PC for `rotate_one`: what the volume has, what the server holds, and every call in order.
+    struct FakePc {
+        volume: std::cell::RefCell<Vec<String>>,
+        held: std::cell::RefCell<Vec<String>>,
+        server_keeps: bool,
+        fail: Option<String>,
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    const ID_NEW: &str = "{CCCCCCCC-DDDD-EEEE-FFFF-000000000000}";
+
+    impl FakePc {
+        fn new(volume: &[&str], held: &[&str]) -> Self {
+            FakePc {
+                volume: std::cell::RefCell::new(volume.iter().map(|s| s.to_string()).collect()),
+                held: std::cell::RefCell::new(held.iter().map(|s| s.to_string()).collect()),
+                server_keeps: true,
+                fail: None,
+                calls: Default::default(),
+            }
+        }
+        fn call(&self, name: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(name.to_string());
+            if self.fail.as_deref() == Some(name) {
+                return Err("refused".into());
+            }
+            Ok(())
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl Rotator for FakePc {
+        fn add_numerical_password(&self) -> Result<String, String> {
+            self.call("add")?;
+            self.volume.borrow_mut().push(ID_NEW.to_string());
+            Ok(ID_NEW.to_string())
+        }
+        fn escrow_and_confirm(&self) -> Result<EscrowStatus, String> {
+            self.call("escrow")?;
+            let protectors = self.volume.borrow().clone();
+            if self.server_keeps {
+                self.held.borrow_mut().extend(protectors.iter().cloned());
+            }
+            let needed = protectors.iter().filter(|p| !self.held.borrow().contains(p)).cloned().collect();
+            Ok(EscrowStatus { protectors, needed })
+        }
+        fn delete_protector(&self, id: &str) -> Result<(), String> {
+            self.call(&format!("delete {id}"))?;
+            self.volume.borrow_mut().retain(|p| p != id);
+            Ok(())
+        }
+    }
+
+    fn rotate(pc: &FakePc, old: &str) -> Result<Vec<String>, String> {
+        let before = pc.volume.borrow().clone();
+        rotate_one(old, &[old.to_string()], &before, pc)
+    }
+
+    #[test]
+    fn a_revealed_key_is_replaced_in_order_add_escrow_delete() {
+        let pc = FakePc::new(&[ID_A], &[ID_A]);
+        rotate(&pc, ID_A).unwrap();
+        assert_eq!(pc.calls(), ["add", "escrow", &format!("delete {ID_A}")]);
+        assert_eq!(*pc.volume.borrow(), [ID_NEW]);
+    }
+
+    #[test]
+    fn nothing_is_deleted_when_the_server_refuses_the_escrow() {
+        let pc = FakePc { server_keeps: false, ..FakePc::new(&[ID_A], &[ID_A]) };
+        assert!(rotate(&pc, ID_A).unwrap_err().contains("not confirmed"));
+        assert_eq!(pc.calls(), ["add", "escrow"]);
+        assert_eq!(*pc.volume.borrow(), [ID_A, ID_NEW], "both passwords stay");
+    }
+
+    #[test]
+    fn nothing_is_deleted_when_adding_or_escrowing_fails() {
+        for step in ["add", "escrow"] {
+            let pc = FakePc { fail: Some(step.to_string()), ..FakePc::new(&[ID_A], &[ID_A]) };
+            assert!(rotate(&pc, ID_A).is_err(), "{step}");
+            assert!(!pc.calls().iter().any(|c| c.starts_with("delete")), "{step}: {:?}", pc.calls());
+            assert!(pc.volume.borrow().contains(&ID_A.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_failed_delete_leaves_both_and_is_an_error() {
+        let pc = FakePc { fail: Some(format!("delete {ID_A}")), ..FakePc::new(&[ID_A], &[ID_A]) };
+        assert!(rotate(&pc, ID_A).is_err());
+        assert_eq!(*pc.volume.borrow(), [ID_A, ID_NEW]);
+    }
+
+    #[test]
+    fn a_spare_left_by_an_earlier_attempt_is_used_rather_than_adding_another() {
+        // Last hour's attempt added ID_B and its escrow failed; this time the server takes it.
+        let pc = FakePc::new(&[ID_A, ID_B], &[ID_A]);
+        rotate(&pc, ID_A).unwrap();
+        assert_eq!(pc.calls(), ["escrow", &format!("delete {ID_A}")]);
+        assert_eq!(*pc.volume.borrow(), [ID_B]);
+    }
+
+    #[test]
+    fn two_revealed_keys_are_never_each_others_replacement() {
+        let pc = FakePc::new(&[ID_A, ID_B], &[ID_A, ID_B]);
+        let both = [ID_A.to_string(), ID_B.to_string()];
+        let before = pc.volume.borrow().clone();
+        let after = rotate_one(ID_A, &both, &before, &pc).unwrap();
+        assert_eq!(pc.calls(), ["add", "escrow", &format!("delete {ID_A}")]);
+        assert_eq!(after, [ID_B, ID_NEW]);
+        // The second starts from what the first left, so the new password is reused rather than another added.
+        rotate_one(ID_B, &both, &after, &pc).unwrap();
+        assert_eq!(pc.calls(), ["add", "escrow", &format!("delete {ID_A}"), "escrow", &format!("delete {ID_B}")]);
+        assert_eq!(*pc.volume.borrow(), [ID_NEW], "the new one replaced both, and was confirmed before either went");
+    }
+
+    #[test]
+    fn a_key_the_volume_does_not_have_is_left_alone() {
+        let pc = FakePc::new(&[ID_B], &[ID_B]);
+        assert!(rotate_one(ID_A, &[ID_A.to_string()], &[ID_B.to_string()], &pc).is_err());
+        assert!(pc.calls().is_empty());
     }
 }

@@ -22,6 +22,8 @@ BitLockerKey bitLockerKeyFromJson(Map<String, dynamic> json) => BitLockerKey(
       hostRemoved: json['hostRemoved'] as bool? ?? false,
       lastRevealedUtc: dateTimeFromJson(json['lastRevealedUtc']),
       lastRevealedBy: _text(json['lastRevealedBy']),
+      // Absent (an older server) is no rotation asked for.
+      rotationPending: json['rotationPending'] as bool? ?? false,
     );
 
 List<BitLockerKey> bitLockerKeysFromJson(Object? raw) => listFromJson(raw, bitLockerKeyFromJson);

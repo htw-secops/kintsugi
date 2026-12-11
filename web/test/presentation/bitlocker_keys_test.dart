@@ -18,7 +18,8 @@ import 'package:kintsugi_web/presentation/hosts/hosts_filters.dart';
 // Made up: real key IDs and recovery passwords never go in this public repository.
 const _password = '111111-222222-333333-444444-555555-666666-777777-888888';
 
-BitLockerKey _key({String id = 'k1', bool current = true, bool removed = false, String? revealedBy}) => BitLockerKey(
+BitLockerKey _key({String id = 'k1', bool current = true, bool removed = false, String? revealedBy, bool rotationPending = false}) =>
+    BitLockerKey(
       id: id,
       hostId: removed ? null : 'h1',
       hostname: 'pc-1',
@@ -32,6 +33,7 @@ BitLockerKey _key({String id = 'k1', bool current = true, bool removed = false, 
       hostRemoved: removed,
       lastRevealedUtc: revealedBy == null ? null : DateTime.utc(2026, 12, 10),
       lastRevealedBy: revealedBy,
+      rotationPending: rotationPending,
     );
 
 class _FakeRepository implements BitLockerKeyRepository {
@@ -218,6 +220,26 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.textContaining('Key not escrowed'), findsOneWidget);
+  });
+
+  testWidgets('a revealed key the PC still has reads Rotation pending until it is superseded', (tester) async {
+    repository.keys = [
+      _key(revealedBy: 'admin@example.com', rotationPending: true),
+      _key(id: 'k2', current: false, revealedBy: 'admin@example.com'),
+    ];
+    locator.registerSingleton(GetHostBitLockerKeys(repository));
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: const Scaffold(body: SingleChildScrollView(child: HostBitLockerKeysPanel(hostId: 'h1', notEscrowed: false))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('ROTATION PENDING'), findsOneWidget);
+    expect(find.text('SUPERSEDED'), findsOneWidget);
+    expect(find.text('CURRENT'), findsNothing);
   });
 
   test('the Recovery key filter tells a missing key from one that does not apply', () {

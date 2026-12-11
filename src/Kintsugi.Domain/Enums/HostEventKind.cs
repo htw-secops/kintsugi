@@ -74,4 +74,9 @@ public enum HostEventKind
     /// <summary>An administrator revealed one of this device's BitLocker recovery passwords (IP-1158). <c>Actor</c> is who and
     /// <c>Detail</c> the protector ID and their reason. The lasting record is <c>BitLockerKeyReveal</c>, which outlives the host.</summary>
     BitLockerKeyRevealed,
+
+    /// <summary>A BitLocker recovery password revealed earlier was replaced on the device (IP-1160): the agent added a new
+    /// one, the server confirmed it holds it, and the old one is gone from the volume. <c>Detail</c> is the old key ID.
+    /// Appended, never reordered: the admin UI reads this enum by name.</summary>
+    BitLockerKeyRotated,
 }

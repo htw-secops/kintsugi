@@ -879,6 +879,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(38)
                         .HasColumnType("character varying(38)");
 
+                    b.Property<DateTimeOffset?>("RotationRequestedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("SerialNumber")
                         .IsRequired()
                         .HasMaxLength(128)

@@ -23,6 +23,7 @@ const _kindNames = [
   'DiskCleanup',
   'ServerPatchRunRequested',
   'BitLockerKeyRevealed',
+  'BitLockerKeyRotated',
 ];
 
 HostEventKind hostEventKindFromJson(Object? raw) =>

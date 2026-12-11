@@ -17,6 +17,7 @@ class BitLockerKey extends Equatable {
     required this.hostRemoved,
     required this.lastRevealedUtc,
     required this.lastRevealedBy,
+    this.rotationPending = false,
   });
 
   final String id;
@@ -40,6 +41,10 @@ class BitLockerKey extends Equatable {
   final DateTime? lastRevealedUtc;
   final String? lastRevealedBy;
 
+  /// A reveal asked the PC to replace this key and it still has it (IP-1160): shown as "Rotation pending" until the PC
+  /// reports the volume without it.
+  final bool rotationPending;
+
   /// The part of [protectorId] the recovery screen shows: its first 8 characters, without the brace.
   String get shortId {
     final bare = protectorId.replaceAll(RegExp(r'[{}]'), '');
@@ -61,6 +66,7 @@ class BitLockerKey extends Equatable {
         hostRemoved,
         lastRevealedUtc,
         lastRevealedBy,
+        rotationPending,
       ];
 }
 

@@ -36,7 +36,10 @@ enum HostEventKind {
 
   /// An administrator revealed one of the host's BitLocker recovery passwords (IP-1158). The detail is the key ID and
   /// their reason, never the password.
-  bitLockerKeyRevealed;
+  bitLockerKeyRevealed,
+
+  /// A revealed BitLocker recovery password was replaced on the device (IP-1160). The detail is the old key ID.
+  bitLockerKeyRotated;
 
   /// The filter tab it falls under.
   HostEventGroup get group => switch (this) {
@@ -118,6 +121,7 @@ class HostEvent extends Equatable {
       HostEventKind.diskCleanup => subject.isEmpty ? 'Disk clean-up' : subject,
       HostEventKind.serverPatchRunRequested => 'Do now requested',
       HostEventKind.bitLockerKeyRevealed => 'BitLocker recovery key revealed',
+      HostEventKind.bitLockerKeyRotated => 'Revealed BitLocker recovery key replaced',
     };
   }
 

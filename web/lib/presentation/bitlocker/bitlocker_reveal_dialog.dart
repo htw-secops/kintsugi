@@ -96,6 +96,11 @@ class _RevealDialogState extends State<_RevealDialog> {
                     'The reveal is recorded with your name and this reason, on the host\'s activity timeline and in '
                     'the BitLocker reveal record, which is kept even after the host is removed.',
                   ),
+                  const SizedBox(height: 4),
+                  const HintText(
+                    'A revealed key is a used key: once the PC checks in again, it gets a new recovery key, and this one '
+                    'stops working. Unlock the PC with it before then.',
+                  ),
                 ] else ...[
                   _PasswordBox(password: revealed.recoveryPassword),
                   const SizedBox(height: 8),
@@ -169,6 +174,7 @@ Widget bitLockerKeysTable(
   final chipWidth = [
     StatusChip.widthFor(context, 'Current'),
     StatusChip.widthFor(context, 'Superseded'),
+    StatusChip.widthFor(context, 'Rotation pending'),
   ].reduce((a, b) => a > b ? a : b);
   return KintsugiTable(
     minWidth: showHost ? 980 : 820,
@@ -197,9 +203,14 @@ Widget bitLockerKeysTable(
               ),
             Text(key.mountPoint),
             LocalTimestamp(key.firstEscrowedUtc),
-            key.current
-                ? const StatusChip('Current', statusKey: 'up-to-date')
-                : const StatusChip('Superseded', statusKey: 'unknown'),
+            !key.current
+                ? const StatusChip('Superseded', statusKey: 'unknown')
+                : key.rotationPending
+                    ? const Tooltip(
+                        message: 'This key was revealed. The PC replaces it with a new one, escrowed first, at its next check-in.',
+                        child: StatusChip('Rotation pending', statusKey: 'update-available'),
+                      )
+                    : const StatusChip('Current', statusKey: 'up-to-date'),
             key.lastRevealedUtc == null
                 ? const NoValue()
                 : Column(
