@@ -1361,6 +1361,16 @@ install, no DISM, nothing remembered and no `NEEDS_REPAIR`: the store is not dam
 no KB leaves the failure as it was; a package that fails puts `the update's standalone package from the Microsoft Update
 Catalog was tried instead` in front of it, which `OperatingSystemUpdateFailure` matches.
 
+**A checked package is kept for the next attempt (IP-1182, Roman's review).** Step 3 used to empty
+`config::update_repair_dir()` before and after every attempt, so each install that failed again downloaded the package
+again (up to 8 GiB; at most once a day here, since the tray's cycle and the unattended install are daily, and the hourly
+silent pass never installs a cumulative update). Now each file is named for the catalog's SHA-256
+(`package_file_name`), downloaded to a `.part` file that becomes the package only once its hash matches, and kept when
+wusa did not take it. The next attempt asks the catalog again, hashes the kept file again (`cached_or_fetched`) and checks
+its signature again, so nothing is trusted that this run did not check. Files for another update, or more than a week old,
+are deleted, and the folder goes once the package installed, the disk is short, or any install of Windows updates works
+(`update_repair::discard_packages`, from `os_update::install`).
+
 **The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
 `Search.aspx?q=<KB>` lists a row per product, architecture and Windows release, and **the row is picked by KB, product and
 architecture** (`pick_update`, against this PC's build and architecture read from the registry), never by the failed update's
@@ -1377,7 +1387,7 @@ installed in that order. If Microsoft changes either page, step 3 fails and the 
 **Nothing from the catalog is trusted on its word.** A file is used only if its address is https on `*.delivery.mp.microsoft.com`
 or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 equals the catalog's, and
 `Get-AuthenticodeSignature` says Valid with `O=Microsoft Corporation`; every file is checked before the first is installed.
-It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
+It is kept in `config::update_repair_dir()` inside the locked state directory, and kept for the next attempt only when wusa did not take it (see "A checked package is kept" above). Only a validated KB, an
 update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check was run on a real Windows 11 PC (1 Dec 2026) against the 533 MB checkpoint package for KB5132061 x64 from the live catalog: its SHA-256 matched the catalog's, and `Get-AuthenticodeSignature` said `Valid` with the signer `CN=Microsoft Corporation, O=Microsoft Corporation`, which is what `signature_is_microsofts` accepts. The package is a WIM (it starts `MSWIM`), not a CAB. Step 3 was run on a real PC (2 Dec 2026, an HP on Windows 11 26H2): the catalog search, both downloads, both hashes and both signatures were right, and it found the two faults fixed below.
 
 **It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, through `system_info::is_server`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.
