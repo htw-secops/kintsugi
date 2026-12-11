@@ -1453,6 +1453,24 @@ decimal an exit status prints) and flattens every other number, so two winget er
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.
 
+**An installed version the agent cannot read is judged against what Kintsugi last installed there** (IP-1152).
+An application whose uninstall entry has no DisplayVersion is inventoried as "Unknown" (winget) or "unknown" (the
+Windows and macOS agents' own fallback). Both usual verdicts call that behind whatever the latest is, before an install
+and after it: winget orders Unknown below every version and fills its Available column, and `VersionComparer.IsNewer`
+says yes to a version it cannot read. The agent's read-back takes an unreadable version on the script's word, so each
+install was reported as a success and the next inventory said "Unknown" again: Google Cloud SDK was reinstalled at
+595.0.0 on every hourly server run, and any Windows PC or Mac with such an app looped the same way through its own patch
+cycles, which read the same work list. So `UpgradePathRepository.GetStatusesAsync` looks up the newest
+`ApplicationPatched` event for that host and application, only for apps whose version is unreadable (most hosts have
+none, so no query), and `InstallationRules.UpdateAvailableSinceKintsugiInstall` offers only a latest version newer than
+the one that event recorded. Before Kintsugi has ever installed it, the usual verdict stands and it is installed once; a
+genuinely newer release, a security fix included, is still offered and installed, and then remembered; a newest event
+with no readable version ("removed") settles nothing; a readable installed version is never second-guessed. The events
+live for the activity retention (6 months by default), after which the app is installed once more. Only the agent's
+work list changes: the inventory row still reads "Unknown", and the host page's pending list, the Hosts and Patch Health
+counts and Vanta still read the agent's own verdict, because Kintsugi still cannot *prove* the installed copy is
+current; they show it, they no longer cause a reinstall.
+
 **`Platform` is resolved by the server, never sent by the agent.** It is an `UpgradePath` platform
 *bucket* (see "Platform buckets" above), not an operating system, and it is half the key the failing
 script is stored under. An agent deriving it from its own OS would send "macOS" for a Homebrew row and
