@@ -1017,7 +1017,8 @@ pub const OS_FAILURE_APPLICATION_NAME: &str = "Windows";
 /// update is the common case, and restarting a computer for a signature file buys nothing. The delay is
 /// chosen by the service, never by the request (`queue::restart_decision`): five minutes when everybody
 /// logged on is at their desk, one when nobody is logged on at all — and no restart at all while anybody
-/// is logged on but locked or disconnected.
+/// is logged on but locked or disconnected. The restart cards' "Restart now" (`restart_watch::restart_now`) comes here too,
+/// through `queue::restart_now_decision`: one minute when the person who clicked it is the only one signed in (IP-1180).
 ///
 /// `shutdown.exe /r /t` rather than a restart API, so Windows itself shows the countdown and the
 /// message to whoever is signed in, with nothing for this agent to draw. The command line is fixed
