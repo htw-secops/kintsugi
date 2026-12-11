@@ -20,8 +20,9 @@
 //! `token=` or `"password":`. **Read-only**: files are opened for reading and nothing is written.
 //!
 //! **A tray log is a file its person can write**, so it is read only where `install.ps1`'s tray writes it, under that
-//! person's profile, and only when the path still resolves there and the file has a single link: a junction or hard link
-//! cannot point this SYSTEM read at a file the person could not read themselves.
+//! person's profile, and only through a handle that was checked once open ([`open_tray_log`]): its final path is still
+//! there and it is a plain file with a single name, so a junction, symbolic link or hard link cannot point this SYSTEM
+//! read at a file the person could not read themselves, not even by swapping one in after a check.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -51,20 +52,20 @@ const TRAY_LOG_UNDER_PROFILE: [&str; 5] = ["AppData", "Local", "Kintsugi", "kint
 pub(crate) fn read(since: i64, detail: Detail) -> Vec<LogEntry> {
     let secrets: Vec<String> = crate::config::Config::load().enrollment_token.into_iter().collect();
     let mut entries = Vec::new();
-    if let Some(text) = read_tail(&crate::config::service_log_path(), MAX_TAIL_BYTES) {
+    if let Some(text) = std::fs::File::open(crate::config::service_log_path()).ok().and_then(|file| read_tail(file, MAX_TAIL_BYTES)) {
         entries.extend(parse(&text, since, detail, SERVICE_SOURCE, &secrets));
     }
-    for path in tray_logs() {
-        if let Some(text) = read_tail(&path, MAX_TAIL_BYTES) {
+    for file in tray_logs() {
+        if let Some(text) = read_tail(file, MAX_TAIL_BYTES) {
             entries.extend(parse(&text, since, detail, TRAY_SOURCE, &secrets));
         }
     }
     entries
 }
 
-/// The last `max` bytes of `path`, from the first whole line in them.
-fn read_tail(path: &Path, max: u64) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+/// The last `max` bytes of `file`, from the first whole line in them. Reads through the handle it is given, so what was
+/// checked when it was opened (`open_tray_log`) is what is read.
+fn read_tail(mut file: std::fs::File, max: u64) -> Option<String> {
     let length = file.metadata().ok()?.len();
     let start = length.saturating_sub(max);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -74,18 +75,15 @@ fn read_tail(path: &Path, max: u64) -> Option<String> {
     Some(if start > 0 { text.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default() } else { text })
 }
 
-/// Each profile's tray log that is safe to read (see the module's last paragraph).
-fn tray_logs() -> Vec<PathBuf> {
+/// Each profile's tray log that is safe to read (see the module's last paragraph), already open.
+fn tray_logs() -> Vec<std::fs::File> {
     let Some(users) = users_root() else { return Vec::new() };
     let Ok(profiles) = std::fs::read_dir(&users) else { return Vec::new() };
     profiles
         .flatten()
         // A junction ("Default User", "All Users") is not a profile of its own.
         .filter(|profile| profile.file_type().is_ok_and(|kind| kind.is_dir() && !kind.is_symlink()))
-        .filter_map(|profile| {
-            let path = TRAY_LOG_UNDER_PROFILE.iter().fold(profile.path(), |path, part| path.join(part));
-            safe_tray_log(&profile.path(), &path).then_some(path)
-        })
+        .filter_map(|profile| open_tray_log(&profile.path()))
         .collect()
 }
 
@@ -98,15 +96,31 @@ fn users_root() -> Option<PathBuf> {
     })
 }
 
-/// Whether `log` resolves to exactly the tray log's place under `profile`, with no junction or link on the way, and is a
-/// plain file with one link.
-fn safe_tray_log(profile: &Path, log: &Path) -> bool {
-    let (Ok(real_profile), Ok(real_log)) = (std::fs::canonicalize(profile), std::fs::canonicalize(log)) else { return false };
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: open a symbolic link or junction itself rather than what it points at.
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// `FILE_ATTRIBUTE_REPARSE_POINT` and `FILE_ATTRIBUTE_DIRECTORY`.
+const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
+/// The tray log under `profile`, opened once and checked on that same handle, or `None`. Checking a path and then opening
+/// it again left a moment in which its person could swap in a junction or a link (IP-1182 review). So the file is opened
+/// without following a reparse point at its last step, and the handle must be a plain file with one name whose final path
+/// is exactly the tray log's place under the profile: a junction earlier in the path moves the final path, a symbolic link
+/// at the end is itself a reparse point, and a hard link has two names. It is then read through this handle.
+fn open_tray_log(profile: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let real_profile = std::fs::canonicalize(profile).ok()?;
     let expected = TRAY_LOG_UNDER_PROFILE.iter().fold(real_profile, |path, part| path.join(part));
-    if !same_path(&expected, &real_log) {
-        return false;
-    }
-    std::fs::symlink_metadata(log).is_ok_and(|meta| meta.is_file()) && single_link(log)
+    let log = TRAY_LOG_UNDER_PROFILE.iter().fold(profile.to_path_buf(), |path, part| path.join(part));
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(&log).ok()?;
+    let (attributes, links) = handle_information(&file)?;
+    let final_path = final_path(&file)?;
+    acceptable(&final_path, &expected, attributes, links).then_some(file)
+}
+
+/// The rule [`open_tray_log`] applies to what the handle says, pure so its refusals are tested on their own.
+fn acceptable(final_path: &Path, expected: &Path, attributes: u32, links: u32) -> bool {
+    same_path(final_path, expected) && attributes & (ATTRIBUTE_REPARSE_POINT | ATTRIBUTE_DIRECTORY) == 0 && links == 1
 }
 
 /// Paths compared as Windows does, ignoring letter case.
@@ -114,15 +128,29 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-/// Whether the file has exactly one name. A hard link to another file would otherwise be read as SYSTEM.
-fn single_link(path: &Path) -> bool {
+/// `(attributes, number of names)` of the open file.
+fn handle_information(file: &std::fs::File) -> Option<(u32, u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-    let Ok(file) = std::fs::File::open(path) else { return false };
     // SAFETY: a zeroed BY_HANDLE_FILE_INFORMATION is a valid out buffer, and the handle is open for the call.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } != 0;
-    ok && info.nNumberOfLinks == 1
+    ok.then_some((info.dwFileAttributes, info.nNumberOfLinks))
+}
+
+/// The open file's final path, in the `\\?\C:\...` form `std::fs::canonicalize` gives.
+fn final_path(file: &std::fs::File) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buffer = vec![0u16; 1024];
+    // SAFETY: the buffer's length is passed with it, and the handle is open for the call. Flags 0: the normalised name with
+    // its drive letter (FILE_NAME_NORMALIZED | VOLUME_NAME_DOS).
+    let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as _, buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length])))
 }
 
 /// The log's text as entries since `since`, newest first, at most [`MAX_ENTRIES_PER_FILE`]. A line is
@@ -394,10 +422,45 @@ At line:4 char:1
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("service.log");
         std::fs::write(&path, LOG).unwrap();
-        let tail = read_tail(&path, 100).unwrap();
+        let tail = read_tail(std::fs::File::open(&path).unwrap(), 100).unwrap();
         assert!(tail.starts_with("2026-12-10 01:00:00 UTC"), "{tail}");
-        assert_eq!(read_tail(&path, 1 << 20).unwrap(), LOG);
+        assert_eq!(read_tail(std::fs::File::open(&path).unwrap(), 1 << 20).unwrap(), LOG);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the handle says decides, whatever the path looked like: elsewhere, a link, a folder or a second name is refused.
+    #[test]
+    fn a_tray_log_handle_is_refused_unless_it_is_a_plain_file_with_one_name_in_its_place() {
+        let expected = Path::new(r"\\?\C:\Users\person\AppData\Local\Kintsugi\kintsugi-agent\agent.log");
+        assert!(acceptable(expected, expected, 0x20, 1), "a plain file in its place");
+        assert!(acceptable(Path::new(r"\\?\c:\users\PERSON\appdata\local\kintsugi\kintsugi-agent\AGENT.LOG"), expected, 0x20, 1), "letter case is not a difference");
+        assert!(!acceptable(Path::new(r"\\?\C:\Windows\System32\config\agent.log"), expected, 0x20, 1), "a junction moved it");
+        assert!(!acceptable(expected, expected, 0x20 | ATTRIBUTE_REPARSE_POINT, 1), "a symbolic link at the end");
+        assert!(!acceptable(expected, expected, ATTRIBUTE_DIRECTORY, 1), "a folder");
+        assert!(!acceptable(expected, expected, 0x20, 2), "a hard link to another file");
+    }
+
+    /// Through the real open: a plain tray log is read through the handle that was checked, a profile with none gives
+    /// nothing, and once the file has a second name it is refused.
+    #[test]
+    fn a_real_tray_log_is_opened_once_and_checked_on_its_handle() {
+        let root = std::env::temp_dir().join(format!("kintsugi-tray-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = root.join("person");
+        let log = TRAY_LOG_UNDER_PROFILE.iter().fold(profile.clone(), |path, part| path.join(part));
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, LOG).unwrap();
+
+        let opened = open_tray_log(&profile).expect("a plain tray log in its place");
+        assert_eq!(read_tail(opened, 1 << 20).as_deref(), Some(LOG), "read through the handle that was checked");
+
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(open_tray_log(&other).is_none(), "no tray log there");
+
+        std::fs::hard_link(&log, root.join("second-name.log")).unwrap();
+        assert!(open_tray_log(&profile).is_none(), "a file with two names is refused");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Plants each kind of secret in a line and checks none of it reaches the upload.
