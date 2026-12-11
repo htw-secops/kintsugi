@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "The known-exploited backlog now counts the 14 days from the day Kintsugi first saw the issue on the device when CrowdStrike has no date for it, so it works without CrowdStrike. On a new server, overdue counts start low and build up."}]}
