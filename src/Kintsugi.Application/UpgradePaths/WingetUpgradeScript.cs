@@ -103,9 +103,13 @@ public static class WingetUpgradeScript
             # Why the last Resolve-Winget found a winget.exe it could not start, or $null.
             $script:WingetStartFailure = $null
 
-            # Whether winget.exe at $Path starts and answers --version.
+            # Whether winget.exe at $Path starts and answers --version. 'Continue' here because under the script's 'Stop',
+            # Windows PowerShell 5.1 turns any line a native command writes to stderr into a terminating error, which would
+            # read as "cannot start"; a program Windows will not load still throws (ApplicationFailedException), which is the
+            # one failure this is for. Both checked on Windows PowerShell 5.1.
             function Test-WingetStarts {
                 param([string] $Path)
+                $ErrorActionPreference = 'Continue'
                 try {
                     $null = @(& $Path --version 2>$null)
                     return $true
@@ -680,7 +684,7 @@ public static class WingetUpgradeScript
                     $script:FailureSummary = "not reinstalled: $why, and $AppName's uninstaller has no silent mode (its uninstall entry has no QuietUninstallString), so it would wait for a click nobody can give; nothing was removed"
                     return $Code
                 }
-                $work =Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-reinstall-' + [guid]::NewGuid().ToString('N'))
+                $work = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-reinstall-' + [guid]::NewGuid().ToString('N'))
                 try {
                     New-Item -ItemType Directory -Path $work -Force | Out-Null
                     [Console]::Out.WriteLine("$why, so the new version is downloaded and checked before the installed one is removed")
@@ -812,7 +816,13 @@ public static class WingetUpgradeScript
                 try {
                     if (@(Get-AppxPackage -AllUsers -Name $AppName -ErrorAction Stop).Count -gt 0) { return $true }
                 } catch { }
-                $shown = @(& $winget show --exact --id $AppId --source $source --accept-source-agreements --disable-interactivity 2>$null)
+                # 'Continue' and a try for the reason Test-WingetStarts gives: a stderr line must not end the run in a stack trace.
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $shown = @(& $winget show --exact --id $AppId --source $source --accept-source-agreements --disable-interactivity 2>$null)
+                } catch {
+                    return $false
+                }
                 return [bool] (@($shown | Where-Object { "$_" -match '^\s*Installer Type:\s*msix\s*$' }).Count -gt 0)
             }
 

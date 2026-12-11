@@ -1649,6 +1649,34 @@ public class UpgradeScriptTests
     }
 
     /// <summary>
+    /// Under the script's 'Stop', Windows PowerShell 5.1 turns a native command's stderr line into a terminating error even
+    /// when it is redirected, so winget writing a warning would end the run in a stack trace (review of IP-1170). Pwsh 7 no
+    /// longer does that for a native command, so the stand-in writes its stderr line with Write-Error, which 'Stop' turns
+    /// into a terminating error in both.
+    /// </summary>
+    [Fact]
+    public void WingetScript_AStderrLineFromWinget_EndsNothingInTheMsixOrStartChecks()
+    {
+        var result = WingetFunctions("""
+            $ErrorActionPreference = 'Stop'
+            $AppName = 'MSTeams'; $AppId = 'Microsoft.Teams'; $source = 'winget'
+            function Get-AppxPackage { param([switch] $AllUsers, [string] $Name, $ErrorAction) }
+            function NoisyWinget { Write-Error 'a warning on stderr'; '  Installer Type: msix' }
+            $winget = 'NoisyWinget'
+            "msix=$(Test-InstalledAsMsix)"
+            "starts=$(Test-WingetStarts -Path 'NoisyWinget')"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Contains("msix=True", result.Value.Output);
+        Assert.Contains("starts=True", result.Value.Output);
+    }
+
+    /// <summary>
     /// PowerShell 7.7 ships only as an MSIX, so a server's PowerShell 7.4.7 MSI failed 0x8A15008E on every run (Dec 2026),
     /// and Kintsugi never swaps PowerShell's MSI out (scheduled tasks run pwsh.exe by its path). A package it will not swap
     /// gets the newest version its installed technology can take instead: 7.6.9, the long-term release, still has an MSI.
