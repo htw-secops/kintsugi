@@ -716,11 +716,15 @@ the Upgrades category, because in one batch a feature upgrade took a security up
   while the wait runs; the server offers Patch now on the host for it and lists the PC under the Autonomy cause
   `feature-upgrade-retry`, whose Patch now reaches them all. An older agent sends no `retryPausedSince`, so it is never
   offered a Patch now that would not lift its wait.
-- **Only a try that ran and failed starts the wait** (`starts_pause`). A refusal because another install of Windows was
+- **Only a try that ran and failed starts the wait** (`record_failure`). A refusal because another install of Windows was
   running (`os_update::NotStarted`, from `feature_upgrade_refusal`, which also gives `decide` its `other_install` reason,
   wusa included) and a try cut short by a restart or shutdown (`upgrade::shutting_down`) are neither reported nor waited
   for. Before IP-1177 both waited, and the shutdown case was never on Failed Updates because `report_failure` drops it,
   which is why most of the 25H2 PCs held in December 2026 had a wait and no failure row.
+  `shutting_down` answers yes for 15 minutes after a restart request, so a real failure in that time is dropped too: the
+  drops are counted in `feature-update.json` (`shutdown_drops`), and the third in a row (`SHUTDOWN_DROPS_BEFORE_REPORT`)
+  starts the wait and is filed through `os_update::report_failed_under_shutdown`, which skips the check that dropped the
+  others. A success or a failure that starts the wait resets the count; a refusal leaves it.
 - **Reported at every check-in, so the admin UI can show it.** The search's upgrades never reach the server otherwise, and on
   10 Dec 2026 a 25H2 PC whose Windows Update listed "Windows 11, version 26H2" showed only a Defender update on Pending
   updates, so it read as if Kintsugi had missed the upgrade (it was held behind the ordinary updates, as designed).
