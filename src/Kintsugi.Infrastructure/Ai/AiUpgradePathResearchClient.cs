@@ -110,7 +110,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             return new UpgradePathScriptResult(UpgradePathStatus.NotFound, null, $"The AI did not produce a script for this application. It said: {SummarizeForNote(script)}");
         }
 
-        var (isValid, errors) = await ValidateScriptAsync(script, language, cancellationToken);
+        var (isValid, errors) = await ValidateDraftAsync(script, language, cancellationToken);
 
         // A script that downloads something, runs it and never checks it cannot be signed on this
         // server, so it counts as a failed validation: the one repair pass is told what to add. The
@@ -161,7 +161,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 : throw new ExternalServiceException($"The model declined to correct the generated script. It said: {SummarizeForNote(fixedScript)}");
         }
 
-        var (fixedIsValid, fixedErrors) = await ValidateScriptAsync(fixedScript, language, cancellationToken);
+        var (fixedIsValid, fixedErrors) = await ValidateDraftAsync(fixedScript, language, cancellationToken);
         if (!fixedIsValid)
         {
             return originalIsUsable
@@ -184,6 +184,26 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
 
         _logger.LogInformation("Script for {ApplicationName} ({Platform}) passed validation after one self-correction pass", request.ApplicationName, request.Platform);
         return new UpgradePathScriptResult(UpgradePathStatus.Found, fixedScript, null);
+    }
+
+    /// <summary>
+    /// <see cref="ValidateScriptAsync"/> plus <see cref="StrictModePropertyCheck"/> for a PowerShell draft, so the
+    /// one repair pass is told about a read that throws under <c>Set-StrictMode</c> on every PC. Kept apart from
+    /// <see cref="ValidateScriptAsync"/> so the two can change without touching each other (IP-1169).
+    /// </summary>
+    private static async Task<(bool IsValid, string? Errors)> ValidateDraftAsync(string script, ScriptLanguage language, CancellationToken cancellationToken)
+    {
+        var (isValid, errors) = await ValidateScriptAsync(script, language, cancellationToken);
+        var strictMode = language == ScriptLanguage.PowerShell
+            ? StrictModePropertyCheck.FindProblems(script)
+            : Array.Empty<string>();
+        if (strictMode.Count == 0)
+        {
+            return (isValid, errors);
+        }
+
+        var finding = "Set-StrictMode check:\n" + string.Join("\n", strictMode);
+        return (false, string.IsNullOrEmpty(errors) ? finding : errors + "\n\n" + finding);
     }
 
     /// <summary>
@@ -995,6 +1015,21 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         var generalRequirements = isWindows
             ? """
               - Start with `Set-StrictMode -Version Latest` and `$ErrorActionPreference = 'Stop'`.
+                Under strict mode, reading a property that is not there, or any property of `$null`, is
+                a terminating error, and it is the commonest way these scripts fail on every PC:
+                - Read an optional property (from JSON, a web response, `Get-ItemProperty`) through
+                  `$obj.PSObject.Properties['Name']`, never `$obj.Name`, and only after checking
+                  `$obj` is not `$null`. `Get-ItemProperty` returns nothing for a registry key with no
+                  values, and every PC's Uninstall key has several (`AddressBook`, `IE40`). Reading
+                  uninstall values with the key's own `$key.GetValue('DisplayName')`, which returns
+                  `$null` for a missing value, avoids the problem.
+                - A function that outputs nothing, passed as an argument (`-Entries (Get-Entry)`),
+                  arrives as `$null`, and `@($null)` has one element, not none. Drop `$null` before
+                  reading properties: `@(@($Entries) | Where-Object { $null -ne $_ })`. Use `.Key` and
+                  `.Value` only on a hashtable's own `.GetEnumerator()` entries.
+                - As SYSTEM, `HKCU:` is SYSTEM's own hive and holds no signed-in user's installs, so
+                  never fall back to it. When `--update` finds no machine-wide (HKLM) entry, fail with
+                  a message saying it is not installed machine-wide.
               - Parse `--appName`, `--appId`, `--update-version`, and `--update` out of `$args`
                 yourself — PowerShell's own `param()` binding cannot express double-dashed names, and
                 this exact CLI shape is fixed by what invokes the script. `--appName` and `--appId` are
