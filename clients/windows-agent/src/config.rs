@@ -243,6 +243,12 @@ impl Config {
         format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Escrows the system volume's BitLocker recovery passwords — see `bitlocker_keys::escrow` and
+    /// Kintsugi.WebApi/Controllers/BitLockerKeysController.cs.
+    pub fn bitlocker_keys_url(&self) -> String {
+        format!("{}/api/bitlocker-keys", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Tells the server which security agents (CrowdStrike Falcon, ...) this PC has and how they are — see
     /// `security_agents::run` and Kintsugi.WebApi/Controllers/HostSecurityAgentsController.cs.
     pub fn security_agents_url(&self) -> String {
@@ -462,6 +468,12 @@ pub fn repair_media_dir() -> PathBuf {
 /// The maker BIOS step's state (`maker_bios::State`: a staged BIOS, and the packages tried), written by the service only.
 pub fn maker_bios_path() -> PathBuf {
     program_data_root().join("maker-bios.json")
+}
+
+/// When the `bitlocker` baseline item first saw the system volume suspended with no restart count left
+/// (`bitlocker::SuspensionRecord`, IP-1159), which is what its `suspendedDays` is counted from. Written by the service only.
+pub fn bitlocker_suspension_path() -> PathBuf {
+    program_data_root().join("bitlocker-suspension.json")
 }
 
 /// Where a BIOS package is downloaded and unpacked, emptied once HP's flasher has staged it — see `maker_bios`.

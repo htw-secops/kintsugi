@@ -15,6 +15,7 @@ public static class BaselineItemRules
     public const string KindFact = "fact";
     public const string KindOutlookSignature = "outlook-signature";
     public const string KindGoogleMdm = "google-mdm";
+    public const string KindBitLocker = "bitlocker";
     public const string ScopeMachine = "machine";
     public const string ScopeUser = "user";
     public const string HiveMachine = "HKLM";
@@ -142,6 +143,59 @@ public static class BaselineItemRules
         && int.TryParse(data, NumberStyles.None, CultureInfo.InvariantCulture, out var days)
         && days is >= GoogleMdmMinStaleDays and <= GoogleMdmMaxStaleDays;
 
+    /// <summary>The one key path a <c>bitlocker</c> item names: BitLocker's own policy key. Nothing is read from or written to
+    /// it; what the item reads (WMI's <c>Win32_EncryptableVolume</c> and <c>Win32_Tpm</c>) and the two things enforce may do are
+    /// fixed in the agent (<c>bitlocker.rs</c>), not the document's to choose. A path is still named so the item has the same
+    /// shape as every other.</summary>
+    public const string BitLockerPath = @"SOFTWARE\Policies\Microsoft\FVE";
+
+    /// <summary>
+    /// How long an indefinite BitLocker suspension may last, in days, before enforce resumes it (IP-1159).
+    /// </summary>
+    /// <remarks>
+    /// The floor is a day, so a technician who suspended protection to work on a PC has the rest of the day; the ceiling
+    /// is a month, because a suspended volume keeps its key in the clear on the disk and is not protected at all. A
+    /// suspension that still has a reboot count is never resumed whatever this says: that is Windows Update, a repair
+    /// install or HP's BIOS flasher doing its job, and it resumes by itself.
+    /// </remarks>
+    public const int BitLockerMinSuspendedDays = 1;
+    public const int BitLockerMaxSuspendedDays = 30;
+    public const int BitLockerDefaultSuspendedDays = 3;
+
+    /// <summary>The encryption methods enforce may turn BitLocker on with: XTS-AES, the only ones Windows 10 1511 and later
+    /// recommend for an OS volume. The first is the default, and Windows' own.</summary>
+    public static readonly IReadOnlyList<string> BitLockerEncryptionMethods = new[] { "xts-aes-128", "xts-aes-256" };
+
+    /// <summary>A <c>bitlocker</c> item's data with both fields at their defaults.</summary>
+    public static readonly string BitLockerDefaultData = BitLockerData(BitLockerDefaultSuspendedDays, BitLockerEncryptionMethods[0]);
+
+    /// <summary>A <c>bitlocker</c> item's data: <c>suspendedDays=&lt;n&gt;;encryptionMethod=&lt;method&gt;</c>, both fields, in
+    /// that order. One fixed spelling, so the signed document and its hash say the same thing whoever wrote it, and the
+    /// agent (<c>bitlocker::parse_data</c>) needs no parser more forgiving than this one.</summary>
+    public static string BitLockerData(int suspendedDays, string encryptionMethod) =>
+        $"suspendedDays={suspendedDays.ToString(CultureInfo.InvariantCulture)};encryptionMethod={encryptionMethod}";
+
+    private static readonly Regex BitLockerDataPattern = new(
+        @"^suspendedDays=(?<days>[1-9][0-9]?);encryptionMethod=(?<method>[a-z0-9-]{1,20})\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>The two fields of a <c>bitlocker</c> item's data, or null when it is not exactly the shape
+    /// <see cref="BitLockerData"/> writes with values in range.</summary>
+    public static (int SuspendedDays, string EncryptionMethod)? ParseBitLockerData(string? data)
+    {
+        if (data is null)
+            return null;
+        var match = BitLockerDataPattern.Match(data);
+        if (!match.Success)
+            return null;
+        var days = int.Parse(match.Groups["days"].Value, NumberStyles.None, CultureInfo.InvariantCulture);
+        var method = match.Groups["method"].Value;
+        if (days is < BitLockerMinSuspendedDays or > BitLockerMaxSuspendedDays || !BitLockerEncryptionMethods.Contains(method))
+            return null;
+        return (days, method);
+    }
+
+    public static bool IsValidBitLockerData(string? data) => ParseBitLockerData(data) is not null;
+
     /// <summary>The one key path an <c>outlook-signature</c> item names: Outlook 2016 and later's own key under
     /// the person's HKCU. It is fixed because the item's real targets are <see cref="SignatureWrites"/>, which
     /// sit under it and under Office's common mail settings, and nothing about them is the document's to choose.</summary>
@@ -265,8 +319,8 @@ public class BaselineItemValidator : AbstractValidator<BaselineItem>
         RuleFor(i => i.Key).NotEmpty().MaximumLength(BaselineItemRules.MaxKeyLength)
             .Matches(BaselineItemRules.KeyPattern).WithMessage("An item key is lower-case letters, digits, '.', '_' and '-'.");
         RuleFor(i => i.Kind).Must(k => k is BaselineItemRules.KindSetting or BaselineItemRules.KindFact
-                or BaselineItemRules.KindOutlookSignature or BaselineItemRules.KindGoogleMdm)
-            .WithMessage("An item's kind is 'setting', 'fact', 'outlook-signature' or 'google-mdm'.");
+                or BaselineItemRules.KindOutlookSignature or BaselineItemRules.KindGoogleMdm or BaselineItemRules.KindBitLocker)
+            .WithMessage("An item's kind is 'setting', 'fact', 'outlook-signature', 'google-mdm' or 'bitlocker'.");
         RuleFor(i => i.SignatureName).Null().When(i => i.Kind != BaselineItemRules.KindOutlookSignature)
             .WithMessage("Only an outlook-signature item names a signature.");
         RuleFor(i => i.Scope).Must(s => s is BaselineItemRules.ScopeMachine or BaselineItemRules.ScopeUser)
@@ -345,6 +399,23 @@ public class BaselineItemValidator : AbstractValidator<BaselineItem>
                 .WithMessage("A google-mdm item's mode is 'audit' or 'enforce'.");
         });
 
+        // The item names its policy (check, or also act), how long an indefinite suspension may last and the method to
+        // encrypt with. What it reads, and the two things enforce can do (turn BitLocker on, resume an old suspension), are
+        // fixed in the agent with their guards: see bitlocker.rs (IP-1159).
+        When(i => i.Kind == BaselineItemRules.KindBitLocker, () =>
+        {
+            RuleFor(i => i.Scope).Equal(BaselineItemRules.ScopeMachine).WithMessage("A bitlocker item is machine scope.");
+            RuleFor(i => i.Path).Equal(BaselineItemRules.BitLockerPath)
+                .WithMessage($@"A bitlocker item's path is exactly {BaselineItemRules.BitLockerPath}.");
+            RuleFor(i => i.ValueName).Equal(string.Empty).WithMessage("A bitlocker item names no value.");
+            RuleFor(i => i.ValueType).Null().WithMessage("A bitlocker item has no valueType: it writes no value.");
+            RuleFor(i => i.Secret).Null().WithMessage("A bitlocker item has no secret.");
+            RuleFor(i => i.Data).Must(BaselineItemRules.IsValidBitLockerData)
+                .WithMessage($"A bitlocker item's data is suspendedDays=<{BaselineItemRules.BitLockerMinSuspendedDays} to {BaselineItemRules.BitLockerMaxSuspendedDays}>;encryptionMethod=<{string.Join(" or ", BaselineItemRules.BitLockerEncryptionMethods)}>, for example {BaselineItemRules.BitLockerDefaultData}.");
+            RuleFor(i => i.Mode).Must(m => m is BaselineItemRules.ModeAudit or BaselineItemRules.ModeEnforce)
+                .WithMessage("A bitlocker item's mode is 'audit' or 'enforce'.");
+        });
+
         When(i => i.Kind == BaselineItemRules.KindFact, () =>
         {
             RuleFor(i => i.ValueType).Null().WithMessage("A fact is only read, so it has no valueType.");
@@ -379,6 +450,11 @@ public class BaselineItemsValidator : AbstractValidator<IReadOnlyList<BaselineIt
         RuleFor(items => items)
             .Must(items => items.Count(i => i is not null && i.IsGoogleMdm) <= 1)
             .WithMessage("A baseline holds at most one google-mdm item.");
+
+        // There is one system volume per PC, and two items could disagree about how to encrypt it.
+        RuleFor(items => items)
+            .Must(items => items.Count(i => i is not null && i.IsBitLocker) <= 1)
+            .WithMessage("A baseline holds at most one bitlocker item.");
 
         RuleFor(items => items)
             .Must(items => DuplicatesOf(SettingTargets(items), StringComparer.OrdinalIgnoreCase).Count == 0)

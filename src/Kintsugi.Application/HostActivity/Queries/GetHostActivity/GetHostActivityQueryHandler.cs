@@ -18,14 +18,19 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
     private readonly IHostActivitySettingsRepository _settings;
     private readonly IInstalledApplicationRepository _applications;
     private readonly IPatchFailureRepository _failures;
+    private readonly IBitLockerKeyRepository? _bitLockerKeys;
 
+    /// <param name="bitLockerKeys">For the "Key not escrowed" signal (IP-1158). Optional so a test that does not ask about
+    /// keys need not supply one; the container always does.</param>
     public GetHostActivityQueryHandler(
         IHostRepository hosts,
         IHostEventRepository events,
         IHostActivitySettingsRepository settings,
         IInstalledApplicationRepository applications,
-        IPatchFailureRepository failures)
+        IPatchFailureRepository failures,
+        IBitLockerKeyRepository? bitLockerKeys = null)
     {
+        _bitLockerKeys = bitLockerKeys;
         _hosts = hosts;
         _events = events;
         _settings = settings;
@@ -80,6 +85,7 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             .Where(e => e.Kind is HostEventKind.ApplicationPatched or HostEventKind.OperatingSystemPatched)
             .ToList();
 
+        var keys = _bitLockerKeys is null ? [] : await _bitLockerKeys.GetForHostAsync(host.Id, cancellationToken) ?? [];
         return new HostActivityDto(
             host.Id,
             host.Hostname,
@@ -95,7 +101,8 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             patched.Count(e => e.OccurredUtc >= now.AddDays(-30)),
             host.RestartRequiredSinceUtc,
             host.RestartRequiredBecause,
-            host.LastLoggedInUser);
+            host.LastLoggedInUser,
+            Hosts.HostDto.RecoveryKeyEscrowOf(host.OperatingSystem, host.DiskEncryption, keys.Any(k => k.IsCurrent)));
     }
 
     /// <summary>What a pending application installed for one person only says (IP-1176): Kintsugi serves it no update.</summary>

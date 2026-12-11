@@ -32,7 +32,14 @@ enum HostEventKind {
   diskCleanup,
 
   /// An administrator pressed Do now on a server (IP-1130). Appended, as `HostEventKind` is on the server.
-  serverPatchRunRequested;
+  serverPatchRunRequested,
+
+  /// An administrator revealed one of the host's BitLocker recovery passwords (IP-1158). The detail is the key ID and
+  /// their reason, never the password.
+  bitLockerKeyRevealed,
+
+  /// A revealed BitLocker recovery password was replaced on the device (IP-1160). The detail is the old key ID.
+  bitLockerKeyRotated;
 
   /// The filter tab it falls under.
   HostEventGroup get group => switch (this) {
@@ -113,6 +120,8 @@ class HostEvent extends Equatable {
       HostEventKind.assignedPersonRevealed => 'Assigned person revealed',
       HostEventKind.diskCleanup => subject.isEmpty ? 'Disk clean-up' : subject,
       HostEventKind.serverPatchRunRequested => 'Do now requested',
+      HostEventKind.bitLockerKeyRevealed => 'BitLocker recovery key revealed',
+      HostEventKind.bitLockerKeyRotated => 'Revealed BitLocker recovery key replaced',
     };
   }
 
@@ -182,6 +191,7 @@ class HostActivity extends Equatable {
     this.restartRequiredSinceUtc,
     this.restartRequiredBecause,
     this.lastLoggedInUser,
+    this.recoveryKeyNotEscrowed = false,
   });
 
   final String hostId;
@@ -204,6 +214,10 @@ class HostActivity extends Equatable {
   /// Who was logged on at the last check-in that found anybody. See `HostSummary.lastLoggedInUser`.
   final String? lastLoggedInUser;
 
+  /// `HostActivityDto.recoveryKeyEscrow` is `missing` (IP-1158): BitLocker is on or suspended on this Windows PC and
+  /// Kintsugi holds no current recovery key. The host page's "Key not escrowed".
+  final bool recoveryKeyNotEscrowed;
+
   /// Tries across the open failures, which is the number worth showing: one failure that has
   /// happened five times is five failed tries.
   int get failedTries => openFailures.fold(0, (sum, f) => sum + f.failureCount);
@@ -214,6 +228,6 @@ class HostActivity extends Equatable {
   List<Object?> get props => [
         hostId, hostname, operatingSystem, agentVersion, status, lastSeenUtc, retentionMonths,
         events, pendingUpdates, openFailures, lastPatchedUtc, patchedLast30Days,
-        restartRequiredSinceUtc, restartRequiredBecause, lastLoggedInUser,
+        restartRequiredSinceUtc, restartRequiredBecause, lastLoggedInUser, recoveryKeyNotEscrowed,
       ];
 }

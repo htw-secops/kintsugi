@@ -7,11 +7,13 @@ namespace Kintsugi.Application.Hosts.Commands.RequestHostRemoval;
 public class RequestHostRemovalCommandHandler : IRequestHandler<RequestHostRemovalCommand, Unit>
 {
     private readonly IHostRepository _hostRepository;
+    private readonly IBitLockerKeyRepository _bitLockerKeys;
     private readonly IUnitOfWork _unitOfWork;
 
-    public RequestHostRemovalCommandHandler(IHostRepository hostRepository, IUnitOfWork unitOfWork)
+    public RequestHostRemovalCommandHandler(IHostRepository hostRepository, IBitLockerKeyRepository bitLockerKeys, IUnitOfWork unitOfWork)
     {
         _hostRepository = hostRepository;
+        _bitLockerKeys = bitLockerKeys;
         _unitOfWork = unitOfWork;
     }
 
@@ -21,6 +23,13 @@ public class RequestHostRemovalCommandHandler : IRequestHandler<RequestHostRemov
             ?? throw new NotFoundException($"No host is registered with id '{request.Id}'.");
 
         host.RequestRemoval();
+        // The host's BitLocker keys stay (IP-1158: a laptop that comes back may need unlocking); this starts their
+        // 12 months. The hard delete later only clears their HostId, which is why the clock starts here.
+        foreach (var key in await _bitLockerKeys.GetTrackedForHostAsync(host.Id, cancellationToken) ?? [])
+        {
+            key.HostRemoved(DateTimeOffset.UtcNow);
+        }
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return Unit.Value;

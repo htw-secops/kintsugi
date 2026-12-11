@@ -1255,6 +1255,39 @@ subkey name and the server researches a `Windows`-bucket script for it like any 
 stay winget rows: an AppX package has no uninstall entry to fall back to. An `ARP\` row that is a per-user MSI keeps
 its id-less winget row, because the registry scan would report it machine-wide and patchable (IP-958).
 
+## Turning BitLocker on: the `bitlocker` baseline item (`bitlocker.rs`, IP-1159)
+
+Judged in `baseline::evaluate_with` like `google-mdm`, against `bitlocker::system::System`, which holds the check-in's
+client so the item can use IP-1158's escrow exchange. Audit reads and reports; enforce does one of two things, and the
+module docs list every guard. What is easy to break:
+
+- **The order is the safety property.** Recovery password, escrow **confirmed** by a fresh IDs-only question
+  (`bitlocker_keys::escrow_and_confirm`; the answer to the request that carried the password is not taken as proof),
+  TPM protector, `Encrypt`. `nothing_is_encrypted_when_the_server_refuses_the_escrow` proves it with a fake server that
+  does not keep the key. A protector added by a failed attempt is reused next time, never added to, and never deleted.
+- **Only WMI, only fixed calls.** `ProtectKeyWithNumericalPassword`, `ProtectKeyWithTPM` (`FVE_E_PROTECTOR_EXISTS` is
+  success), `Encrypt` with `EncryptionFlags` 1 and a method number from the compiled-in `METHODS` (6 or 7), and
+  `EnableKeyProtectors`. Nothing from the document but that number reaches a script, and never `manage-bde`, whose text is
+  translated.
+- **Nothing while Windows is serviced** (`System::servicing`): `repair_install::pending` (wanted, running or staged),
+  `feature_update::running`, `os_update::install_running`, `maker_bios::awaiting_restart`, and any `reboot_pending`, which
+  is the only sign a feature upgrade is staged. A PC waiting for a restart is turned on after it.
+- **The server guard is the baseline fetch.** `System::server_answered` is whether `baseline::refresh` got this
+  check-in's copy from the server rather than the cache. The escrow status cannot be the guard: on a PC with no recovery
+  password it asks the server nothing.
+- **One item acts per check-in** (`claim_enforce`, a `Cell` on the one `System` built per check-in), the rest audit.
+- **A resume needs a usable TPM and a TPM protector** (`TPMPROTECTORS=`, the count of key protector types 1, 4, 5 and 6,
+  absent when any read failed). `EnableKeyProtectors` needs only some protector, so without these it could bring
+  protection back on the recovery password alone. The HP answered `TPMPROTECTORS=1`.
+- **A resume needs a plain 0 from `GetSuspendCount`.** On the HP (build 26300, 11 Dec 2026, protection on) the method
+  answered `ERROR_NOT_SUPPORTED` (0x80070032) *and* printed a count of 0, so `Suspend::from_answer` reads the return value
+  first. Microsoft documents the count as restarts left (0 to 15) and does not say what 0 means; it is read as
+  `-RebootCount 0`, "until resumed". A suspended volume's answer has not been watched on a real PC: the card forbids
+  suspending one.
+- **Tests.** The decisions and their order run against `Fake` anywhere the agent builds; the scripts' output formats were
+  read on the HP (`the_scripts_output_is_read` holds its real answer). No real protector was added, no volume encrypted and
+  no suspension resumed by this agent yet: that is the reviewer's real-world acceptance, on the HP, with Shane's go-ahead.
+
 ## Why a PC is behind: the Windows Update policy and last scan
 
 `update_diagnostics.rs` sends `windowsUpdate` on every check-in (`CreateHostCommand.WindowsUpdate`; the server's half, and

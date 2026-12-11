@@ -1041,3 +1041,35 @@ protectors suspended (BIOS updates do this), part-way through encrypting or decr
 key waiting to be activated. `off` is a fully decrypted volume and nothing else. **Linux says `off`
 only when lsblk's answer reached a `disk`** with no `crypt` on the way, so an empty or unrecognised
 answer is `unknown` rather than a confident "not encrypted".
+
+**Windows also escrows the recovery passwords, and only Windows** (IP-1158, `bitlocker_keys.rs`). After each check-in that
+reported `on` or `suspended`, the service reads the system volume's numerical-password protectors through the same
+`Win32_EncryptableVolume` (`GetKeyProtectors` with type 3, then `GetKeyProtectorNumericalPassword` for each), as SYSTEM and
+killed after 60 s like the state read, and runs the two-step exchange on `POST /api/bitlocker-keys`: IDs first, then the
+passwords for exactly the IDs the answer's `needed` names. So an hourly check-in sends no secret once the server holds the
+keys. Like `state`, it never fails or delays the check-in: a failed read escrows nothing this time. **A password never
+reaches the log**: `Protector`'s `Debug` is hand-written (a test formats it), the wire structs derive none, and neither the
+script's stdout nor a response body is logged. A line whose ID or password is not BitLocker's shape is dropped before
+sending, against the same patterns as the server's `BitLockerKeyRules`. **The answer's `rotate` lists revealed keys to replace** (IP-1160): for each, the agent uses
+a spare numerical password or adds one, escrows it, confirms with a fresh IDs-only question that the server holds it, and
+only then calls `DeleteKeyProtector` on the old one (`rotate_one`, behind the `Rotator` trait so a fake can refuse the
+escrow). Never delete first, never delete on an unconfirmed escrow, never leave the volume without a password the server
+holds. A failure leaves both, is logged, and stops the rest of that check-in's rotations (`rotate_all`); the server keeps
+asking. A confirmation needs the answer's `needed` to be present: a 200 without it is an error there, never "the server
+holds everything", since that is what lets a protector be deleted or a disk encrypted. After a rotation an IDs-only report goes at once, so
+the server retires the old key without waiting an hour. FileVault (Jamf escrows it, and escrowing needs MDM)
+and LUKS (a new key slot needs an existing passphrase) stay reported states only. The server's half is "BitLocker recovery
+keys" in `src/CLAUDE.md`.
+
+**Windows also turns BitLocker on, and resumes a suspension left open, but only for a baseline's `bitlocker` item in
+enforce** (IP-1159, `bitlocker.rs`; the server's half is "The BitLocker item" in `src/CLAUDE.md`). Why: with NinjaOne gone
+nothing else would. The order is fixed and is the point: a recovery password, then escrowed and **confirmed** (a fresh
+IDs-only question answers nothing `needed`, `bitlocker_keys::escrow_and_confirm`), then the TPM protector, then
+`Encrypt`, used space only. A key the server has not confirmed is never relied on. Guards: a ready TPM (`Win32_Tpm`), the
+OS volume fully decrypted, nothing being serviced (a repair install, feature upgrade, Windows update or HP BIOS flash
+running, staged or waiting for its restart, or any pending restart), and the server answering. Resuming needs
+`GetSuspendCount` to answer a plain 0 (no restarts left) on a fully encrypted volume, `suspendedDays` since the agent first
+saw it (`bitlocker-suspension.json`), nothing serviced and the key confirmed. **A suspension that still counts restarts is
+never resumed**: Windows Update, IP-1154's repair install and HP's BIOS flasher suspend that way and Windows resumes them.
+`GetSuspendCount` answers `ERROR_NOT_SUPPORTED` when protection is not suspended, and on the HP test laptop printed a
+count of 0 beside it, so the return value decides. macOS and Linux have no such item.

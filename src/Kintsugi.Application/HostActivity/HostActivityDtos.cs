@@ -49,6 +49,7 @@ public record HostActivityDto(
     int PatchedLast30Days,
     DateTimeOffset? RestartRequiredSinceUtc = null,
     string? RestartRequiredBecause = null,
-    string? LastLoggedInUser = null);
+    string? LastLoggedInUser = null,
+    string? RecoveryKeyEscrow = null);
 
 public record HostActivitySettingsDto(int RetentionMonths);
