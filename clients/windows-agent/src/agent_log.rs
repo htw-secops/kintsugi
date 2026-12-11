@@ -416,12 +416,14 @@ At line:4 char:1
             "client_secret=s3cr3t-value; api-key: k-123456".to_string(),
             "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY----- after".to_string(),
         ];
-        for line in &planted {
+        // The messages name positions, never the text: printing a planted secret is the very leak
+        // CodeQL's rust/cleartext-logging flags, test or not.
+        for (i, line) in planted.iter().enumerate() {
             let scrubbed = scrub(line, &[token.to_string()]);
-            for secret in [token, cid, jwt, "AbCdEf0123", "hunter2hunter2", "abcdef0123456789abcdef", "s3cr3t-value", "k-123456", "MIIEvQIBADANBg"] {
-                assert!(!scrubbed.contains(secret), "{secret} survived in {scrubbed}");
+            for (j, secret) in [token, cid, jwt, "AbCdEf0123", "hunter2hunter2", "abcdef0123456789abcdef", "s3cr3t-value", "k-123456", "MIIEvQIBADANBg"].into_iter().enumerate() {
+                assert!(!scrubbed.contains(secret), "secret {j} survived the scrub of planted line {i}");
             }
-            assert!(scrubbed.contains(REDACTED), "{scrubbed}");
+            assert!(scrubbed.contains(REDACTED), "planted line {i} was not redacted");
         }
         // What an administrator needs stays.
         let plain = "could not take session 3's token for a user: access denied; signature check passed for KB5143579";
