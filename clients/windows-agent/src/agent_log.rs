@@ -346,9 +346,11 @@ fn redact_named_values(text: &str) -> String {
             let line_end = text[i..].find('\n').map_or(text.len(), |at| i + at);
             let (start, end) = match bytes.get(i) {
                 // A quoted value is the whole of it, spaces included: `"password":"two words"`.
+                // A quote with a backslash before it is part of the value (`"a\"b c"`), not its end (IP-1182 review).
                 Some(&quote) if quote == b'"' || quote == b'\'' => {
                     let start = i + 1;
-                    (start, text[start..line_end].find(quote as char).map_or(line_end, |at| start + at))
+                    let close = (start..line_end).find(|&at| bytes[at] == quote && bytes[at - 1] != b'\\');
+                    (start, close.unwrap_or(line_end))
                 }
                 // A header's value runs to the end of the line: `Authorization: Basic <base64>`, or a cookie's several
                 // `a=b; c=d` pairs, which the first space or `;` would otherwise cut short.
@@ -364,7 +366,9 @@ fn redact_named_values(text: &str) -> String {
     let mut out = String::new();
     let mut copied = 0;
     for (start, end) in cuts {
+        // A cut that starts inside the last one extends it: "sig=a/cookie:s=1;t=2" redacts to the end of the line.
         if start < copied {
+            copied = copied.max(end);
             continue;
         }
         out.push_str(&text[copied..start]);
@@ -527,6 +531,17 @@ At line:4 char:1
         }
         assert_eq!(scrub("Cookie: a=b; c=d\nnext line stays", &[]), "Cookie: [redacted]\nnext line stays", "only to the end of its line");
         assert_eq!(scrub("{\"password\":\"two words\",\"user\":\"x\"}", &[]), "{\"password\":\"[redacted]\",\"user\":\"x\"}");
+    }
+
+    /// Two cuts that overlap make one, and an escaped quote does not end a quoted value (IP-1182 review).
+    #[test]
+    fn overlapping_cuts_merge_and_an_escaped_quote_stays_inside_the_value() {
+        let overlapping = scrub("sig=a/cookie:s=1;t=2", &[]);
+        assert!(!overlapping.contains("t=2"), "the cookie's value was cut short in case 0");
+        assert_eq!(overlapping, "sig=[redacted]");
+        let escaped = scrub("{\"password\":\"a\\\"b c\",\"user\":\"x\"}", &[]);
+        assert!(!escaped.contains("b c"), "part of the quoted value survived in case 1");
+        assert_eq!(escaped, "{\"password\":\"[redacted]\",\"user\":\"x\"}");
     }
 
     #[test]
