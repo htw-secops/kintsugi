@@ -55,7 +55,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::cper;
-use crate::os_update::{run_powershell_within, timed_out, UTF8_OUTPUT};
+use crate::os_update::{run_powershell_file_within, run_powershell_within, timed_out, UTF8_OUTPUT};
 use crate::{config, logging};
 
 pub const MEMORY_TEST: &str = "memory-test";
@@ -338,8 +338,11 @@ pub fn finish(
     fit(&mut hardware, MAX_HARDWARE_BYTES).then_some(hardware)
 }
 
+/// Runs the pass from a file, never inline (IP-1163): it carries [`MACHINE_PROBE`]'s WMI/CIM reads, which CrowdStrike
+/// Falcon refuses as SYSTEM PowerShell's `-Command` (see `os_update::run_powershell_file_within`). Its own path,
+/// [`config::hardware_check_script_path`], so it never meets the hardware inventory's file.
 fn read(since: i64, budget: Duration) -> Result<Pass, String> {
-    let output = run_powershell_within(&script(since), budget).map_err(|e| {
+    let output = run_powershell_file_within(&config::hardware_check_script_path(), &script(since), budget).map_err(|e| {
         if timed_out(&e) {
             "the checks took longer than the time budget".to_string()
         } else {
@@ -1198,6 +1201,44 @@ mod tests {
              DEVICE_INSTALLED=2026-09-16T07:47:38.0000000Z|HP Firmware Driver Update (1.5.4.0)\n\
              DEVICE_INSTALLED=2026-09-16T07:47:36.0000000Z|HP Development Company, L.P. Keyboard Driver Update (8.10.52.511)\n"
         )
+    }
+
+    /// IP-1163: the pass carries `MACHINE_PROBE`, which Falcon blocks on SYSTEM PowerShell's command line, so `read` runs
+    /// it from a file of its own in the state directory and the command carries only that file's path.
+    #[test]
+    fn read_runs_the_pass_from_its_own_file_never_inline() {
+        use crate::os_update::{powershell_file_command, write_powershell_file, POWERSHELL};
+        let path = config::hardware_check_script_path();
+        let state = config::hardware_inventory_state_path().to_string_lossy().into_owned();
+        let in_state_dir = state.strip_suffix("hardware-inventory.json").unwrap().to_string() + "hardware-check.ps1";
+        assert_eq!(path.to_string_lossy(), in_state_dir, "in the agent's state directory");
+        assert_ne!(path, config::hardware_inventory_script_path(), "never the hardware inventory's file");
+
+        let command = powershell_file_command(&path);
+        assert_eq!(command.get_program(), POWERSHELL);
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path.to_string_lossy()]);
+        for inline in ["-Command", "-EncodedCommand", "-c", "-ec", "-enc", "-e"] {
+            assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case(inline)), "{inline}");
+        }
+        assert!(!args.iter().any(|arg| arg.contains("Get-CimInstance")), "no script text on the command line");
+
+        // And `read` is the one that launches it: its body calls the file runner with this path and never the inline one.
+        // A source check, because `read` itself spawns PowerShell and cannot run under Wine or on a CI runner's terms.
+        let source = include_str!("hardware_check.rs").replace("\r\n", "\n");
+        let start = source.find("\nfn read(since: i64, budget: Duration)").expect("read is where it was");
+        let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("run_powershell_file_within(&config::hardware_check_script_path(), &script(since), budget)"), "{body}");
+        assert!(!body.contains("run_powershell_within("), "{body}");
+
+        // What it writes: the BOM, then the pass unchanged, which still starts with the UTF-8 output line.
+        let file = std::env::temp_dir().join(format!("kintsugi-hardware-check-test-{}.ps1", std::process::id()));
+        write_powershell_file(&file, &script(1_700_000_000)).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+        assert!(bytes[3..].starts_with(UTF8_OUTPUT.as_bytes()));
+        assert_eq!(&bytes[3..], script(1_700_000_000).as_bytes());
     }
 
     #[test]

@@ -607,7 +607,7 @@ fn script_text(input_path: &Path) -> Result<String> {
 }
 
 /// A script or its input as Windows PowerShell 5.1 reads a UTF-8 file: without the BOM it reads the file in the ANSI code
-/// page. Shared with `hardware_inventory::collect`, which writes its pass the same way.
+/// page. Shared with `os_update::write_powershell_file`, which writes the hardware inventory's and hardware check's passes.
 pub(crate) fn with_bom(text: &str) -> Vec<u8> {
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(text.as_bytes());
