@@ -1847,8 +1847,16 @@ mod tests {
 mod real_windows {
     use super::*;
 
+    /// `read` writes its pass into the agent's state directory (IP-1163), which the service and `install.ps1` create and
+    /// lock on an installed PC; a CI runner has none. The helper deliberately does not create it, since one made there
+    /// would inherit `%ProgramData%`'s ACL, so a real-machine test makes it first.
+    fn state_directory_exists() {
+        std::fs::create_dir_all(config::hardware_check_script_path().parent().unwrap()).expect("the state directory");
+    }
+
     #[test]
     fn the_real_pass_runs_and_is_understood() {
+        state_directory_exists();
         // The health report's first look-back, so a test machine's last crash is likely in it.
         let since = now_epoch() - 30 * DAY;
 
@@ -1869,6 +1877,7 @@ mod real_windows {
     #[test]
     #[ignore = "changes the machine when KINTSUGI_HARDWARE_ACTIONS is set"]
     fn the_requested_actions_run_as_log_collection_runs_them() {
+        state_directory_exists();
         let actions: Vec<String> = std::env::var("KINTSUGI_HARDWARE_ACTIONS").unwrap_or_default().split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect();
 
         let config = crate::config::Config::load();

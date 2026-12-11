@@ -279,7 +279,8 @@ pub(crate) fn run_powershell_within(script: &str, budget: std::time::Duration) -
 /// process at creation ("Access is denied", a "ReconCommands" detection), which is right of it, since SYSTEM PowerShell
 /// with recon commands on its command line is what a hijacked agent would run, and there is no Falcon exclusion, by
 /// decision (IP-1134, 11 Dec 2026). Used by `hardware_inventory::collect` and `hardware_check::read`; each caller has a
-/// path of its own in `config`, so two passes never share a file. `printers.rs::execute` predates it and writes an input
+/// path of its own in `config`, so two passes never share a file. It never creates the state directory: on an installed PC
+/// the service and `install.ps1` have made and locked it, and one made here would inherit `%ProgramData%`'s ACL. `printers.rs::execute` predates it and writes an input
 /// file beside its script, so it keeps its own copy of the pattern.
 pub(crate) fn run_powershell_file_within(path: &Path, script: &str, budget: std::time::Duration) -> Result<std::process::Output> {
     if let Err(err) = write_powershell_file(path, script) {
