@@ -88,7 +88,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var finding = body.RootElement.GetProperty("findings").EnumerateArray().Single();
+        var finding = body.RootElement.GetProperty("findings").EnumerateArray().Single(f => f.GetProperty("source").GetString() == "test_source");
         Assert.Equal("5CG4123ABC", finding.GetProperty("serial").GetString());
         Assert.Equal("CVE-2099-0001", finding.GetProperty("cve").GetString());
         Assert.Equal("open", finding.GetProperty("state").GetString());
@@ -97,8 +97,26 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         // Facts as received: the rating upper-cased, and CISA's due date from the CVE row, as a plain date. Neither is a fix-by date.
         Assert.Equal("CRITICAL", finding.GetProperty("exprt_rating").GetString());
         Assert.Equal("2026-11-22", finding.GetProperty("kev_due_date").GetString());
-        // No Falcon settings saved, so the feed says the source is not known to be current.
-        Assert.False(body.RootElement.GetProperty("source_ok").GetBoolean());
+        // No Falcon settings saved, but Kintsugi's own record was refreshed just now, so the feed is current.
+        Assert.True(body.RootElement.GetProperty("source_ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AKevCaller_AlsoGetsKintsugisOwnRows_WithNoScannerInvolved()
+    {
+        var response = await Get(KevPath, Factory.Token(email: KevCaller));
+
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var own = body.RootElement.GetProperty("findings").EnumerateArray().Single(f => f.GetProperty("source").GetString() == "kintsugi");
+        Assert.Equal("5CG4123ABC", own.GetProperty("serial").GetString());
+        Assert.Equal("PC-1", own.GetProperty("hostname").GetString());
+        Assert.Equal("CVE-2099-0002", own.GetProperty("cve").GetString());
+        Assert.Equal("open", own.GetProperty("state").GetString());
+        // The age is the day Kintsugi first saw it, and what it cannot know is null, never made up.
+        Assert.Equal(Factory.OwnFirstSeen, own.GetProperty("found_at").GetDateTimeOffset());
+        Assert.Equal(JsonValueKind.Null, own.GetProperty("exprt_rating").ValueKind);
+        Assert.Equal(JsonValueKind.Null, own.GetProperty("product").ValueKind);
+        Assert.False(own.GetProperty("mismatch").GetBoolean());
     }
 
     [Fact]
@@ -315,6 +333,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             });
         }
 
+        public static readonly DateTimeOffset OwnFirstSeen = new(2026, 11, 20, 0, 0, 0, TimeSpan.Zero);
+
         protected override IHost CreateHost(IHostBuilder builder)
         {
             var host = base.CreateHost(builder);
@@ -336,6 +356,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 cve.ApplyKevEntry(null, new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), false, null, null);
                 db.Vulnerabilities.Add(cve);
                 db.HostKevFindings.Add(finding);
+                var exposure = HostKevExposure.Create(pc.Id, "CVE-2099-0002", OwnFirstSeen);
+                exposure.Seen(DateTimeOffset.UtcNow);
+                db.HostKevExposures.Add(exposure);
                 db.SaveChanges();
                 _seeded = true;
             }

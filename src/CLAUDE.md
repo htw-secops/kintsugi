@@ -2191,6 +2191,17 @@ first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not 
 sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
 until the next sync fills it.
 
+**Kintsugi's own rows (no scanner needed).** The same route also returns one row per exploited CVE that Kintsugi's own
+NIST-based assessment finds open on a device (`HostCveExposure.LoadOpenExploitedAsync`), with `source` `kintsugi`. They come from
+`HostKevExposure` (`host_kev_exposures`), kept by `RecordKevExposuresCommand`, which `KpiSnapshotBackgroundService` runs every 6 hours:
+a new row is stamped with that moment, a still-open one is refreshed, a closed one is deleted, and an empty fleet changes nothing.
+`found_at` and `first_seen_at` are both that first-seen moment, because the assessment never kept when a CVE became open: on a new
+server every row starts its clock at the first run, so age is under-counted until history builds up. Product, versions, `kb` and
+`exprt_rating` are null (null is unknown, as ever), and `mismatch` is always false (that comparison is Falcon's). `source_ok` is true when
+Falcon's last sync is current **or** an own row was refreshed within 12 hours; an empty own record cannot show it ran, so with Falcon
+off and nothing open `source_ok` is false. Falcon rows are unchanged and still appear when it is configured, so a caller reads
+the `source` it trusts. The backlog page's 14-day rule is not changed by this.
+
 **The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
 caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
 fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never
