@@ -230,8 +230,8 @@ public class PatchFailureReconciler
     /// <summary>
     /// Whether the agent will never run this failure's patch again, so no success report will ever close it:
     /// the application is gone from an inventory that would have listed it, it is still there with no
-    /// identifier the agent will pass to a Script row's <c>--appId</c>, or its own package manager says it has
-    /// no update pending.
+    /// identifier the agent will pass to a Script row's <c>--appId</c>, its own package manager says it has
+    /// no update pending, or it is installed for one person only (<see cref="InstallationRules.IsServedAnUpgrade"/>).
     /// </summary>
     /// <remarks>
     /// "Would have listed it" is the guard against a scan that half-failed. A package-manager failure counts an
@@ -269,6 +269,13 @@ public class PatchFailureReconciler
             var managerRow = inventory.FirstOrDefault(a =>
                 a.ParentApplicationId is null && string.Equals(PackageManagerCatalog.Canonicalize(a.Name), manager, StringComparison.OrdinalIgnoreCase));
             return managerRow is not null && inventory.Any(a => a.ParentApplicationId == managerRow.Id);
+        }
+
+        // Installed for one person only: the work list serves it no upgrade (InstallationRules.IsServedAnUpgrade), so the
+        // agent will never run this patch again and no success report will come (IP-1176). Failed Updates says why.
+        if (!InstallationRules.IsServedAnUpgrade(AsRule(installed)))
+        {
+            return true;
         }
 
         // The host's own package manager says nothing is pending for this installation, so the work list
