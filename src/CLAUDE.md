@@ -1675,6 +1675,18 @@ foreign keys and copies the serial, hostname and key ID, because host events cas
 activity retention, and the key row itself is pruned. Nothing deletes from it. The controller also logs the reveal, without
 the password or the reason. A key that cannot be decrypted is a 409 and records nothing, since nothing was read.
 
+**A revealed key is rotated, always** (IP-1160). A revealed password has been read by a person, usually aloud or typed
+at a recovery screen, so it should stop working once the PC is back; Intune does the same. There is no setting to turn
+this off, because a revealed key is a used key. `BitLockerRecoveryKey.Revealed` marks a current key `RotationRequestedUtc`
+(a superseded one is already off the PC). The escrow answer then carries `rotate`: the requested keys this very report
+lists for this volume, never one the PC no longer has. The agent adds a new password, escrows it, waits for a fresh
+question to confirm the server holds it, and only then deletes the old protector (`bitlocker_keys::rotate_one`). When a
+later report leaves the old ID out, the ordinary supersede retires it, `Supersede` clears the request, and the host gets
+a `BitLockerKeyRotated` event. A rotation that fails leaves both passwords and the server simply asks again at every
+check-in. The admin UI shows "Rotation pending" (`BitLockerKeyDto.RotationPending`) until then. **NinjaOne's escrowed
+copy goes stale after a rotation**: that is accepted while Ninja is being retired (IP-1157), and Kintsugi's copy is the one
+to reveal.
+
 **Removing a host keeps its keys** (the owner's decision, IP-1157: a laptop that comes back may need unlocking). `bitlocker_recovery_keys.HostId`
 is `ON DELETE SET NULL`, the one per-host table that does not cascade, and the row keeps its own serial and hostname.
 `RequestHostRemovalCommandHandler` stamps `HostRemovedUtc`, because the later hard delete leaves no date behind.

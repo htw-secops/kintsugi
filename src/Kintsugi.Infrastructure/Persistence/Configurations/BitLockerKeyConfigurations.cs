@@ -11,6 +11,7 @@ public class BitLockerRecoveryKeyConfiguration : IEntityTypeConfiguration<BitLoc
         builder.ToTable("bitlocker_recovery_keys");
         builder.HasKey(k => k.Id);
         builder.Ignore(k => k.IsCurrent);
+        builder.Ignore(k => k.RotationPending);
         builder.Property(k => k.SerialNumber).HasMaxLength(BitLockerRecoveryKey.MaxSerialNumberLength).IsRequired();
         builder.Property(k => k.Hostname).HasMaxLength(BitLockerRecoveryKey.MaxHostnameLength).IsRequired();
         builder.Property(k => k.MountPoint).HasMaxLength(8).IsRequired();

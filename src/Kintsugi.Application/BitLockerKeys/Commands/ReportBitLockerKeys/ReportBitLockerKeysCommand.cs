@@ -26,5 +26,8 @@ public record ReportBitLockerKeysCommand(string SerialNumber, string MountPoint,
         $"ReportBitLockerKeysCommand {{ SerialNumber = {SerialNumber}, MountPoint = {MountPoint}, Protectors = [{string.Join(", ", Protectors ?? [])}] }}";
 }
 
-/// <summary>The IDs the agent should send again with their password. Read by the agent's <c>EscrowAnswer</c>.</summary>
-public record BitLockerKeysAnswer(IReadOnlyList<string> Needed);
+/// <summary>What the agent should do next, read by the agent's <c>EscrowAnswer</c>.</summary>
+/// <param name="Needed">The IDs to send again with their password.</param>
+/// <param name="Rotate">The IDs of revealed keys this volume still has (IP-1160): replace each with a new password, escrow
+/// that, and only then delete the old one. Empty for an agent that has nothing to rotate; an older agent ignores it.</param>
+public record BitLockerKeysAnswer(IReadOnlyList<string> Needed, IReadOnlyList<string> Rotate);

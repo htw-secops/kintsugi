@@ -496,8 +496,10 @@ if ($activated.ReturnValue -eq 0) { Write-Output ('ACTIVATED=' + $activated.IsAc
 if ($ready.ReturnValue -eq 0) { Write-Output ('READY=' + $ready.IsReady) }
 "#;
 
-    /// One `Win32_EncryptableVolume` method on the system volume, its return value printed as `RESULT=`. The method
-    /// and its arguments are fixed here; the only number that changes is the encryption method, from `METHODS`.
+    /// One `Win32_EncryptableVolume` method on the system volume, its return value printed as `RESULT=` and, for a method
+    /// that adds a protector, the new protector's ID as `ID=` (IP-1160's rotation must know which one it added; an ID is
+    /// not a secret). The method and its arguments are fixed here; what changes is the encryption method, from `METHODS`,
+    /// and a protector ID to delete, checked by `bitlocker_keys::is_protector_id` first.
     fn action_script(call: &str) -> String {
         format!(
             r#"
@@ -505,10 +507,12 @@ $volume = Get-CimInstance -Namespace 'root\CIMV2\Security\MicrosoftVolumeEncrypt
 if (-not $volume) {{ Write-Output 'RESULT=none'; exit 0 }}
 $answer = {call}
 Write-Output ('RESULT=' + $answer.ReturnValue)
+if ($answer.ReturnValue -eq 0 -and $answer.VolumeKeyProtectorID) {{ Write-Output ('ID=' + $answer.VolumeKeyProtectorID) }}
 "#
         )
     }
 
+    /// Windows generates the password; `bitlocker_keys::read` reads it for the escrow, never this script.
     const ADD_PASSWORD: &str = "Invoke-CimMethod -InputObject $volume -MethodName ProtectKeyWithNumericalPassword -ErrorAction Stop";
     const ADD_TPM: &str = "Invoke-CimMethod -InputObject $volume -MethodName ProtectKeyWithTPM -ErrorAction Stop";
     const RESUME: &str = "Invoke-CimMethod -InputObject $volume -MethodName EnableKeyProtectors -ErrorAction Stop";
@@ -520,6 +524,36 @@ Write-Output ('RESULT=' + $answer.ReturnValue)
 
     const READ_BUDGET: Duration = Duration::from_secs(60);
     const ACTION_BUDGET: Duration = Duration::from_secs(120);
+
+    /// The real PC for IP-1160's rotation (`bitlocker_keys::rotate_one`), on the same fixed WMI calls as the item.
+    pub(crate) struct Rotator<'a> {
+        pub client: &'a reqwest::blocking::Client,
+        pub config: &'a Config,
+        pub serial_number: &'a str,
+    }
+
+    impl bitlocker_keys::Rotator for Rotator<'_> {
+        fn add_numerical_password(&self) -> Result<String, String> {
+            let stdout = act(ADD_PASSWORD, &[])?;
+            value(&stdout, "ID=").map(str::to_owned).ok_or_else(|| "Windows did not say which protector it added".into())
+        }
+
+        fn escrow_and_confirm(&self) -> Result<EscrowStatus, String> {
+            bitlocker_keys::escrow_and_confirm(self.client, self.config, self.serial_number).map_err(|err| format!("{err:#}"))
+        }
+
+        fn delete_protector(&self, id: &str) -> Result<(), String> {
+            // A GUID in braces and nothing else reaches the script, inside single quotes.
+            if !bitlocker_keys::is_protector_id(id) {
+                return Err("not a protector ID".into());
+            }
+            act(
+                &format!("Invoke-CimMethod -InputObject $volume -MethodName DeleteKeyProtector -Arguments @{{ VolumeKeyProtectorID = '{id}' }} -ErrorAction Stop"),
+                &[],
+            )
+            .map(|_| ())
+        }
+    }
 
     pub(crate) struct System<'a> {
         pub client: &'a reqwest::blocking::Client,
@@ -539,10 +573,11 @@ Write-Output ('RESULT=' + $answer.ReturnValue)
         stdout.lines().find_map(|line| line.trim().strip_prefix(key)).map(str::trim)
     }
 
-    fn act(call: &str, ok: &[u32]) -> Result<(), String> {
+    /// The method's output, when it answered 0 or one of `ok`.
+    fn act(call: &str, ok: &[u32]) -> Result<String, String> {
         let stdout = run(&action_script(call), ACTION_BUDGET)?;
         match value(&stdout, "RESULT=").and_then(|v| v.parse::<u32>().ok()) {
-            Some(code) if code == 0 || ok.contains(&code) => Ok(()),
+            Some(code) if code == 0 || ok.contains(&code) => Ok(stdout),
             Some(code) => Err(format!("Windows answered 0x{code:08X}")),
             None => Err("Windows gave no answer".into()),
         }
@@ -584,11 +619,11 @@ Write-Output ('RESULT=' + $answer.ReturnValue)
         }
 
         fn add_numerical_password(&self) -> Result<(), String> {
-            act(ADD_PASSWORD, &[])
+            act(ADD_PASSWORD, &[]).map(|_| ())
         }
 
         fn add_tpm_protector(&self) -> Result<(), String> {
-            act(ADD_TPM, &[PROTECTOR_EXISTS])
+            act(ADD_TPM, &[PROTECTOR_EXISTS]).map(|_| ())
         }
 
         fn encrypt(&self, method_number: u32) -> Result<(), String> {
@@ -602,10 +637,11 @@ Write-Output ('RESULT=' + $answer.ReturnValue)
                 ),
                 &[],
             )
+            .map(|_| ())
         }
 
         fn resume(&self) -> Result<(), String> {
-            act(RESUME, &[])
+            act(RESUME, &[]).map(|_| ())
         }
 
         fn now(&self) -> u64 {

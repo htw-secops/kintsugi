@@ -70,7 +70,16 @@ public class BitLockerRecoveryKey : BaseEntity
 
     public string? LastRevealedBy { get; private set; }
 
+    /// <summary>When a reveal asked the PC to replace this password (IP-1160), or null. A revealed password has been read
+    /// by a person, usually aloud or typed at a recovery screen, so it should stop working once the PC is back: the agent
+    /// adds a new password, escrows it, and only then deletes this one. Cleared when the PC reports the volume without this
+    /// protector (<see cref="Supersede"/>), which is the rotation completing.</summary>
+    public DateTimeOffset? RotationRequestedUtc { get; private set; }
+
     public bool IsCurrent => SupersededUtc is null;
+
+    /// <summary>A reveal asked for this key to be replaced, and the PC still has it.</summary>
+    public bool RotationPending => RotationRequestedUtc is not null && IsCurrent;
 
     private BitLockerRecoveryKey()
     {
@@ -109,14 +118,19 @@ public class BitLockerRecoveryKey : BaseEntity
         MarkUpdated();
     }
 
-    /// <summary>The host reported the volume without this protector. The first time only: the date is when it went.</summary>
-    public void Supersede(DateTimeOffset now)
+    /// <summary>The host reported the volume without this protector. The first time only: the date is when it went. True
+    /// when this completed a rotation a reveal asked for, whose request it clears.</summary>
+    public bool Supersede(DateTimeOffset now)
     {
-        if (SupersededUtc is null)
+        if (SupersededUtc is not null)
         {
-            SupersededUtc = now;
-            MarkUpdated();
+            return false;
         }
+        SupersededUtc = now;
+        var rotated = RotationRequestedUtc is not null;
+        RotationRequestedUtc = null;
+        MarkUpdated();
+        return rotated;
     }
 
     /// <summary>The host's removal was requested. The row stays; the retention clock starts.</summary>
@@ -126,10 +140,16 @@ public class BitLockerRecoveryKey : BaseEntity
         MarkUpdated();
     }
 
+    /// <summary>Somebody read the password. A current key is also marked for rotation (IP-1160), keeping the first request's
+    /// time; a superseded one is already off the PC, so there is nothing to rotate.</summary>
     public void Revealed(string actor, DateTimeOffset now)
     {
         LastRevealedBy = actor.Length > MaxActorLength ? actor[..MaxActorLength] : actor;
         LastRevealedUtc = now;
+        if (IsCurrent)
+        {
+            RotationRequestedUtc ??= now;
+        }
         MarkUpdated();
     }
 

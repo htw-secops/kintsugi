@@ -9,6 +9,8 @@ namespace Kintsugi.Application.BitLockerKeys;
 /// </summary>
 /// <param name="HostId">The host it belongs to; null once the host's row was deleted.</param>
 /// <param name="HostRemoved">The host was removed (its row deleted, or its removal requested).</param>
+/// <param name="RotationPending">A reveal asked the PC to replace this key and it still has it (IP-1160). The admin UI shows
+/// "Rotation pending" until the PC reports the volume without it.</param>
 public record BitLockerKeyDto(
     Guid Id,
     Guid? HostId,
@@ -22,7 +24,8 @@ public record BitLockerKeyDto(
     DateTimeOffset? SupersededUtc,
     bool HostRemoved,
     DateTimeOffset? LastRevealedUtc,
-    string? LastRevealedBy)
+    string? LastRevealedBy,
+    bool RotationPending)
 {
     public static BitLockerKeyDto From(BitLockerRecoveryKey key) => new(
         key.Id,
@@ -37,7 +40,8 @@ public record BitLockerKeyDto(
         key.SupersededUtc,
         key.HostId is null || key.HostRemovedUtc is not null,
         key.LastRevealedUtc,
-        key.LastRevealedBy);
+        key.LastRevealedBy,
+        key.RotationPending);
 
     /// <summary>Current keys first, then the newest escrowed.</summary>
     public static IReadOnlyList<BitLockerKeyDto> Ordered(IEnumerable<BitLockerRecoveryKey> keys) => keys

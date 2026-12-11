@@ -27,6 +27,19 @@ void main() {
     expect(key.hostRemoved, isTrue);
     expect(key.current, isFalse);
     expect(key.shortId, '11111111');
+    expect(key.rotationPending, isFalse, reason: 'absent is no rotation asked for');
+  });
+
+  test('reads rotationPending', () {
+    final key = bitLockerKeyFromJson({
+      'id': 'k',
+      'protectorId': '{x}',
+      'firstEscrowedUtc': '2026-12-01T00:00:00Z',
+      'lastSeenUtc': '2026-12-01T00:00:00Z',
+      'current': true,
+      'rotationPending': true,
+    });
+    expect(key.rotationPending, isTrue);
   });
 
   test('an absent current flag reads as superseded, never as a held key', () {
@@ -43,5 +56,6 @@ void main() {
     expect(hostFromJson(host(null)).recoveryKeyEscrow, isNull);
 
     expect(hostEventKindFromJson('BitLockerKeyRevealed'), HostEventKind.bitLockerKeyRevealed);
+    expect(hostEventKindFromJson('BitLockerKeyRotated'), HostEventKind.bitLockerKeyRotated);
   });
 }

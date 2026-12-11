@@ -46,4 +46,8 @@ public interface IHostEventRecorder
     /// <summary>An administrator revealed one of the host's BitLocker recovery passwords (IP-1158). <paramref name="detail"/> is
     /// the protector ID and the reason, never the password.</summary>
     Task BitLockerKeyRevealedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>A revealed BitLocker recovery password was replaced on the host (IP-1160). <paramref name="detail"/> names the
+    /// old key ID, never a password. No actor: the agent did it, because a reveal asked.</summary>
+    Task BitLockerKeyRotatedAsync(Guid hostId, string detail, DateTimeOffset at, CancellationToken cancellationToken);
 }
