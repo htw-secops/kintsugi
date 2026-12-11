@@ -56,6 +56,20 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // WindowsUpdate: why a Windows host is or is not getting updates (the Windows Update policy and the last update
 // scan), read-only, from the Windows agent only (clients/windows-agent/src/update_diagnostics.rs). Null from every
 // other agent and from an older Windows one changes nothing - see Host.RecordWindowsUpdate.
+//
+// IsServer: whether the agent detected that it runs on a server (IP-1128) — ProductType on Windows
+// (system_info::is_server), on Linux `graphical.target` as the default target and display-manager.service loaded (both is
+// an end-user device, anything else a server). Neither agent patches a server by itself, so this is the
+// server's record of a decision the agent has already made, kept as Host.Role. The macOS agent never sends it (a Mac is
+// never a server), and neither does an agent built before it; null keeps the stored role — see Host.RecordRole.
+//
+// ServerRunFinishedUtc: when this server's agent last finished a server patch run (IP-1130 stores it; the agents send it from
+// IP-1131). It rides on the next check-in rather than a route of its own, so nginx's agent regex needs no change. Null keeps
+// what is stored. A finish after the pending Do now clears it — see Host.RecordServerRunFinished.
+//
+// LastBootUtc: when the host last booted (IP-1131), sent by the Windows and Linux agents (GetTickCount64, /proc/stat's
+// btime) and shown by the Servers view as uptime. Null (macOS, an older agent, a failed read) keeps what is stored — see
+// Host.RecordLastBoot.
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -74,7 +88,10 @@ public record CreateHostCommand(
     bool? TrayRunning = null,
     string? DiskEncryption = null,
     WindowsUpdateReport? WindowsUpdate = null,
-    [property: JsonConverter(typeof(HardwareInventoryJsonConverter))] HardwareInventory? HardwareInventory = null) : IRequest<CreateHostResult>, IAgentScopedRequest
+    [property: JsonConverter(typeof(HardwareInventoryJsonConverter))] HardwareInventory? HardwareInventory = null,
+    bool? IsServer = null,
+    DateTimeOffset? ServerRunFinishedUtc = null,
+    DateTimeOffset? LastBootUtc = null) : IRequest<CreateHostResult>, IAgentScopedRequest
 {
     /// <summary>The address the check-in reached the server from, set by HostsController from the connection and never
     /// read from the body: an agent cannot vouch for where it is, which is the point of PrinterSettings.Admits.</summary>
@@ -108,4 +125,12 @@ public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedChec
     /// fleet between the server's own ports (8443 to 443, IP-1110) and nowhere else.
     /// </summary>
     public string? AgentApiBaseUrl { get; init; }
+
+    /// <summary>
+    /// For a server only (IP-1130): its patch mode and whether it may patch now, decided here at each check-in by
+    /// <see cref="ServerPatchDecision"/> so the window, its time zone and Do now are judged in one place. Null for an
+    /// end-user device, whose agent runs the end-user cycle and never reads it. Read at the top level, beside
+    /// <see cref="RestartPolicy"/>, by the agents' server patch run (IP-1131). CheckInAnswerShapeTests pins where it lands.
+    /// </summary>
+    public ServerPatchingDto? ServerPatching { get; init; }
 }

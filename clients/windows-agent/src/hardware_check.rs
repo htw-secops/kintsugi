@@ -1031,9 +1031,10 @@ impl Machinery for Host<'_> {
     }
 
     fn is_server(&self, pass: &Pass) -> bool {
+        // The pass's own WMI reading when it has one, through the same rule; otherwise the registry's (IP-1128).
         match pass.product_type {
-            Some(product_type) => product_type != 1,
-            None => crate::system_info::operating_system().is_ok_and(|os| os.contains("Server")),
+            Some(product_type) => crate::system_info::is_server_product_type(product_type),
+            None => crate::system_info::is_server(),
         }
     }
 

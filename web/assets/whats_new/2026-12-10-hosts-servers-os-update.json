@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "The Servers view on Hosts has an OS update column showing whether each server has an operating-system update waiting or needs a restart."
+    },
+    {
+      "kind": "fixed",
+      "text": "Flipping the \"End-user devices | Servers\" switch keeps the search and filters you arrived with, such as a link to one serial number, instead of clearing them."
+    }
+  ]
+}

@@ -3,12 +3,13 @@ using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.SoftwareTitles.Queries.GetSoftware;
 using Kintsugi.Application.UpgradePaths;
+using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Exceptions;
 
 namespace Kintsugi.Application.SoftwareTitles.Commands.AssignSoftwareTitle;
 
 /// <remarks>The validation is <c>AssignBaselineCommandHandler</c>'s, copied rather than shared so the
-/// two can change apart: all or nothing, and every named host must be on the title's OS.</remarks>
+/// two can change apart: all or nothing, every named host must be on the title's OS, and of the title's role.</remarks>
 public class AssignSoftwareTitleCommandHandler : IRequestHandler<AssignSoftwareTitleCommand, SoftwareScreenDto>
 {
     private readonly ISoftwareTitleRepository _titles;
@@ -32,6 +33,7 @@ public class AssignSoftwareTitleCommandHandler : IRequestHandler<AssignSoftwareT
         var hostIds = new List<Guid>();
         var unknown = new List<string>();
         var wrongOs = new List<string>();
+        var wrongRole = new List<string>();
         foreach (var name in request.HostNames.Select(n => n.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var host = await _hosts.GetByHostnameAsync(name, cancellationToken);
@@ -44,6 +46,11 @@ public class AssignSoftwareTitleCommandHandler : IRequestHandler<AssignSoftwareT
             else if (!PlatformBucket.From(host.OperatingSystem).Equals(title.OperatingSystem, StringComparison.OrdinalIgnoreCase))
             {
                 wrongOs.Add($"{name} ({host.OperatingSystem ?? "unknown OS"})");
+            }
+            // Likewise a host of the other role (IP-1141): an end-user title is never served to a server, nor the reverse.
+            else if (host.Role != title.Role)
+            {
+                wrongRole.Add(name);
             }
             else
             {
@@ -61,6 +68,12 @@ public class AssignSoftwareTitleCommandHandler : IRequestHandler<AssignSoftwareT
         if (wrongOs.Count > 0)
         {
             problems.Add($"'{title.Name}' is for {title.OperatingSystem} hosts, and these are not: " + string.Join(", ", wrongOs) + ".");
+        }
+
+        if (wrongRole.Count > 0)
+        {
+            problems.Add($"'{title.Name}' is a rule for {SoftwareTitle.RoleName(title.Role)}, and these are not: "
+                + string.Join(", ", wrongRole) + ".");
         }
 
         if (problems.Count > 0)

@@ -48,7 +48,7 @@ Loki, Cloud Logging, CloudWatch, Azure Monitor, Splunk HEC, or generic HTTP).
 
 | Piece | What it is |
 |---|---|
-| `src/` | ASP.NET Core 8 API, Clean Architecture (`Domain` ← `Application` ← `Infrastructure` ← `WebApi`) with MediatR handlers |
+| `src/` | ASP.NET Core 10 API, Clean Architecture (`Domain` ← `Application` ← `Infrastructure` ← `WebApi`) with MediatR handlers |
 | `web/` | Flutter web admin UI, Clean Architecture + BLoC — compiled into the nginx image and served as static files |
 | `nginx/` | The only ingress. Terminates TLS, serves the UI, verifies each agent's client certificate |
 | `clients/macos-agent`, `clients/windows-agent`, `clients/linux-agent` | The three Rust agents — the same program in different clothes |
@@ -273,11 +273,11 @@ from a Mac, how to exercise the Wayland capture backend without a compositor, an
 nothing enforces. The commands:
 
 ```bash
-# Backend (needs the .NET SDK 8 — every csproj targets net8.0)
+# Backend (needs the .NET SDK 10 — every csproj targets net10.0)
 dotnet build Kintsugi.sln
 dotnet test tests/Kintsugi.Tests/Kintsugi.Tests.csproj
 
-# EF Core migrations. dotnet-ef is a *local* tool, pinned to 8.0.10.
+# EF Core migrations. dotnet-ef is a *local* tool, pinned to 10.0.16.
 dotnet tool restore
 dotnet ef migrations add <Name> --project src/Kintsugi.Infrastructure --startup-project src/Kintsugi.WebApi
 

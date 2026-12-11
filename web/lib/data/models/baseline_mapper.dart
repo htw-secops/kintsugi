@@ -5,6 +5,7 @@ library;
 import '../../core/network/json_reader.dart';
 import '../../domain/entities/baseline.dart';
 import '../../domain/entities/enums.dart';
+import 'host_mapper.dart';
 
 const _stateNames = ['Compliant', 'Drifted', 'NotApplicable', 'Error'];
 
@@ -36,6 +37,7 @@ BaselineSummary baselineSummaryFromJson(Map<String, dynamic> json) => BaselineSu
       settingCount: _int(json['settingCount']),
       totals: complianceCountsFromJson(json['totals']),
       assignedApplicationName: _nonBlank(json['assignedApplicationName']),
+      role: hostRoleFromJson(json['role']),
     );
 
 String? _nonBlank(Object? raw) => raw is String && raw.trim().isNotEmpty ? raw : null;
@@ -91,6 +93,7 @@ BaselineDetail baselineDetailFromJson(Map<String, dynamic> json) => BaselineDeta
       ),
       assignedApplicationName: _nonBlank(json['assignedApplicationName']),
       assignedApplicationHostCount: _int(json['assignedApplicationHostCount']),
+      role: hostRoleFromJson(json['role']),
     );
 
 BaselineHostDetail baselineHostDetailFromJson(Map<String, dynamic> json) => BaselineHostDetail(

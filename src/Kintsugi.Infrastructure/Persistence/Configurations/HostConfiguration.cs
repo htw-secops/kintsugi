@@ -18,6 +18,16 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Property(h => h.IpAddress).HasMaxLength(45);
         builder.Property(h => h.PublicIpAddress).HasMaxLength(45);
         builder.Property(h => h.Status).HasConversion<string>().HasMaxLength(32);
+        // By name, like Status, so a role can be added without renumbering. The AddHostRole migration fills the rows already
+        // there with EndUserDevice: every host is one until its agent says otherwise (IP-1128).
+        builder.Property(h => h.Role).HasConversion<string>().HasMaxLength(32);
+        // IP-1130. By name too, and a new column defaults every existing row to Manual: nothing patches until somebody says.
+        builder.Property(h => h.PatchMode).HasConversion<string>().HasMaxLength(32);
+        builder.Property(h => h.PatchWindowDay).HasConversion<string>().HasMaxLength(16);
+        builder.Property(h => h.PatchWindowTimeZone).HasMaxLength(ServerPatchWindow.MaxTimeZoneLength);
+        // Worked out from the columns above, never stored.
+        builder.Ignore(h => h.PatchWindow);
+        builder.Ignore(h => h.PatchRunPending);
         builder.Property(h => h.OperatingSystemLatestVersion).HasMaxLength(64);
         builder.Property(h => h.RestartRequiredBecause).HasMaxLength(Host.MaxRestartBecauseLength);
         builder.Property(h => h.AgentVersion).HasMaxLength(64);

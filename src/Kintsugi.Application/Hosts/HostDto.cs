@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -60,8 +61,40 @@ public record HostDto(
     bool WindowsNoLongerServiced = false,
     HardwareInventory? HardwareInventory = null,
     DateTimeOffset? HardwareInventoryReportedUtc = null,
-    SnipeIt.SnipeItOfficePlacement? Office = null)
+    SnipeIt.SnipeItOfficePlacement? Office = null,
+    HostRole Role = HostRole.EndUserDevice)
 {
+    // IP-1130. The five patching fields below are nullable and left out of the JSON when null, so the check-in answer can
+    // drop them (CreateHostCommandHandler.ForAgent sets all five to null): an agent reads its word on patching from the
+    // top-level serverPatching, never from here, and an end-user device's answer stays as it was before IP-1130.
+    // HostDto.FromEntity always sets PatchMode and PatchRunPending, so the admin UI still gets both on every host.
+    // CheckInAnswerShapeTests pins both halves.
+
+    /// <summary>When this server may patch itself (IP-1130), by name. Manual on every end-user device, where it means
+    /// nothing. Read by <c>host_mapper.dart</c>, which reads a name it does not know, or none, as Manual.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ServerPatchMode? PatchMode { get; init; }
+
+    /// <summary>The saved weekly window, or null when none has been saved. Kept when the mode is not Window.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ServerPatchWindowDto? PatchWindow { get; init; }
+
+    /// <summary>When Do now was last pressed, and whether it is still waiting for a run to finish after it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? PatchRunRequestedUtc { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PatchRunPending { get; init; }
+
+    /// <summary>When the server's agent last reported a server patch run finished: "Last patched".</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LastServerRunFinishedUtc { get; init; }
+
+    /// <summary>When the host last booted (IP-1131), which the Servers view shows as uptime. Null (never reported) leaves
+    /// it out of the JSON, and the check-in answer always drops it (ForAgent), so an agent's answer is unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LastBootUtc { get; init; }
+
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
     /// only ever records that the host was online at its last check-in, and the Hosts screen
@@ -149,6 +182,41 @@ public record HostDto(
             host.WarrantyCheckedUtc,
             WindowsUpgrade: upgrade,
             HardwareInventory: includeHardware ? HardwareInventory.FromStored(host.HardwareInventoryJson) : null,
-            HardwareInventoryReportedUtc: includeHardware ? host.HardwareInventoryReportedUtc : null);
+            HardwareInventoryReportedUtc: includeHardware ? host.HardwareInventoryReportedUtc : null)
+        {
+            // Last in the record and set by name, so the positional list above needs no placeholder for the
+            // fields between them. On the wire by name (HostRole's converter), read by host_mapper.dart.
+            Role = host.Role,
+            PatchMode = host.PatchMode,
+            PatchWindow = ServerPatchWindowDto.From(host.PatchWindow),
+            PatchRunRequestedUtc = host.PatchRunRequestedUtc,
+            PatchRunPending = host.PatchRunPending,
+            LastServerRunFinishedUtc = host.LastServerRunFinishedUtc,
+            LastBootUtc = host.LastBootUtc,
+        };
     }
+}
+
+/// <summary>
+/// A server's weekly window on the wire (IP-1130): <c>day</c> by name (<c>Sunday</c>), <c>start</c> as <c>HH:mm</c> wall-clock
+/// time in <c>timeZone</c>, an IANA name. The same shape is read back by <c>SetServerPatchModeCommand</c> and written and
+/// read by the admin UI's <c>host_mapper.dart</c> and <c>HostRepositoryImpl.setPatchMode</c>.
+/// </summary>
+public record ServerPatchWindowDto(string Day, string Start, int Hours, string TimeZone)
+{
+    public static ServerPatchWindowDto? From(ServerPatchWindow? window) => window is null
+        ? null
+        : new(window.Day.ToString(), window.Start.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), window.Hours, window.TimeZone);
+}
+
+/// <summary>
+/// The check-in answer's word to a server (IP-1130), at the top level of <c>CreateHostResult</c> as <c>serverPatching</c>:
+/// its mode by name, and whether it may patch now (<see cref="ServerPatchDecision"/>). Sent only to a server; null for an
+/// end-user device. The agents act on <c>patchNow</c> in IP-1131 and never decide it themselves.
+/// </summary>
+public record ServerPatchingDto(ServerPatchMode Mode, bool PatchNow)
+{
+    public static ServerPatchingDto? For(Host host, DateTimeOffset now) => host.Role == HostRole.Server
+        ? new(host.PatchMode, ServerPatchDecision.PatchNow(host, now))
+        : null;
 }

@@ -143,8 +143,10 @@ impl Target {
         let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ | KEY_WOW64_64KEY)
             .context("could not read this PC's Windows build")?;
-        let installation_type: String = key.get_value("InstallationType").unwrap_or_default();
-        if is_server_installation(&installation_type) {
+        // On a server the same build number belongs to another product (Server 2025 is build 26100, the same as Windows 11
+        // 24H2), and `pick_update` would take the client package. `system_info::is_server` replaced this step's own
+        // `InstallationType` reading (IP-1128).
+        if crate::system_info::is_server() {
             anyhow::bail!("this is Windows Server, and the catalog step only knows the client editions");
         }
         let build: String = key.get_value("CurrentBuildNumber").context("could not read this PC's Windows build")?;
@@ -157,11 +159,6 @@ impl Target {
         };
         Ok(Target { build: build.trim().parse().context("could not read this PC's Windows build")?, arch })
     }
-}
-
-/// `InstallationType` is "Client", "Server" or "Server Core".
-fn is_server_installation(installation_type: &str) -> bool {
-    installation_type.trim().to_ascii_lowercase().starts_with("server")
 }
 
 /// The feature release a Windows build is, as the catalog writes it in a title ("24H2", lower case here). Builds that
@@ -1054,17 +1051,6 @@ mod tests {
         assert!(!printed("", "metered"));
         assert!(!printed("Unrestricted", "metered"));
         assert!(printed("yes", "yes") && !printed("no", "yes"));
-    }
-
-    /// The catalog step knows client Windows only: on a server the same build number belongs to another product (Server 2025
-    /// is build 26100, the same as Windows 11 24H2), and `pick_update` would take the client package.
-    #[test]
-    fn windows_server_is_not_a_target() {
-        assert!(is_server_installation("Server"));
-        assert!(is_server_installation("Server Core"));
-        assert!(is_server_installation(" server "));
-        assert!(!is_server_installation("Client"));
-        assert!(!is_server_installation(""));
     }
 
     /// A real catalog answer (30 Nov 2026) listed this package for KB5132061 on x64, and the old 4 GiB cap refused it.

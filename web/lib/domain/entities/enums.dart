@@ -23,6 +23,44 @@ enum AgentUpdateState {
   bool get isBehind => this == behind || this == notUpdating;
 }
 
+/// Mirrors `HostRole` (IP-1128): what the host's own agent detected it to be. A **name** on the wire
+/// (`EndUserDevice`, `Server`), so declaration order here is free; anything unrecognised, or a server too
+/// old to send it, reads as an end-user device, which is what every host was before servers existed.
+enum HostRole {
+  endUserDevice,
+  server;
+
+  /// The C# member's name, which is what arrives.
+  String get wireName => switch (this) {
+        HostRole.endUserDevice => 'EndUserDevice',
+        HostRole.server => 'Server',
+      };
+}
+
+/// Mirrors `ServerPatchMode` (IP-1130): when a server may patch itself. By name on the wire; `host_mapper.dart` reads a
+/// name it does not know as [manual], the mode that does nothing by itself.
+enum ServerPatchMode {
+  manual,
+  anytime,
+  window;
+
+  /// The C# member's name, which is what arrives and what the mode route is sent.
+  String get wireName => switch (this) {
+        ServerPatchMode.manual => 'Manual',
+        ServerPatchMode.anytime => 'Anytime',
+        ServerPatchMode.window => 'Window',
+      };
+
+  String get label => switch (this) {
+        ServerPatchMode.manual => 'Manual',
+        ServerPatchMode.anytime => 'Anytime',
+        ServerPatchMode.window => 'Maintenance window',
+      };
+
+  /// Whether Do now means anything: Anytime patches at the next check-in anyway, and the server refuses it there.
+  bool get takesDoNow => this != ServerPatchMode.anytime;
+}
+
 /// Mirrors `HostStatus`. Sent as an ordinal.
 enum HostStatus {
   unknown,

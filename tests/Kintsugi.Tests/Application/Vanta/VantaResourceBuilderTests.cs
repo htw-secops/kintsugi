@@ -253,15 +253,29 @@ public class VantaResourceBuilderTests
     }
 
     [Fact]
-    public void Build_ReportsEveryComponentAsAHostRatherThanGuessingAMachineRole()
+    public void Build_SendsAServerAsServerAndEveryOtherHostAsWorkstation_ByRoleNotOperatingSystem()
     {
+        // A Windows server and a Linux server, beside a Linux desktop and a Mac: the operating system says nothing
+        // about which is which, so only the role the agent reported (Host.Role, IP-1128) may decide.
+        var windowsServer = CheckedInHost(hostname: "win-srv", serial: "S1", operatingSystem: "Windows Server 2022 Datacenter");
+        windowsServer.RecordRole(true);
+        var linuxServer = CheckedInHost(hostname: "lin-srv", serial: "S2", operatingSystem: "Debian GNU/Linux 12 (Linux)");
+        linuxServer.RecordRole(true);
+        var linuxDesktop = CheckedInHost(hostname: "lin-desk", serial: "D1", operatingSystem: "Ubuntu 24.04 LTS (Linux)");
+        linuxDesktop.RecordRole(false);
+        // A Mac, whose agent never reports a role: stored as an end-user device, so a workstation.
+        var mac = CheckedInHost();
+
         var snapshot = VantaResourceBuilder.Build(
-            new[] { CheckedInHost(), CheckedInHost(hostname: "srv-01", serial: "S1", operatingSystem: "Debian GNU/Linux 12 (Linux)") },
+            new[] { windowsServer, linuxServer, linuxDesktop, mac },
             Array.Empty<UpgradeStatusDto>(),
             Settings);
 
-        // Kintsugi records an operating system, not a role. Mapping Linux to SERVER and macOS to
-        // WORKSTATION would file evidence under a category this system cannot actually determine.
-        Assert.All(snapshot.Components, c => Assert.Equal("HOST", c.TargetType));
+        var byName = snapshot.Components.ToDictionary(c => c.Name, c => c.TargetType);
+        Assert.Equal("SERVER", byName["win-srv"]);
+        Assert.Equal("SERVER", byName["lin-srv"]);
+        Assert.Equal("WORKSTATION", byName["lin-desk"]);
+        Assert.Equal("WORKSTATION", byName["mac-01"]);
+        Assert.DoesNotContain(snapshot.Components, c => c.TargetType == "HOST");
     }
 }

@@ -711,6 +711,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -875,6 +880,44 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("cpe_mappings", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.CveNotAffected", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CpeMappingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CveId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("DecidedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CpeMappingId", "CveId")
+                        .IsUnique();
+
+                    b.ToTable("cve_not_affected", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.DeviceInvestigation", b =>
@@ -1261,11 +1304,17 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(45)
                         .HasColumnType("character varying(45)");
 
+                    b.Property<DateTimeOffset?>("LastBootUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("LastLoggedInUser")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
                     b.Property<DateTimeOffset?>("LastSeenUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastServerRunFinishedUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Location")
@@ -1309,6 +1358,28 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("PatchMode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("PatchRunRequestedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PatchWindowDay")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int?>("PatchWindowHours")
+                        .HasColumnType("integer");
+
+                    b.Property<TimeOnly?>("PatchWindowStart")
+                        .HasColumnType("time without time zone");
+
+                    b.Property<string>("PatchWindowTimeZone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("PublicIpAddress")
                         .HasMaxLength(45)
                         .HasColumnType("character varying(45)");
@@ -1322,6 +1393,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTimeOffset?>("RestartRequiredSinceUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<string>("SerialNumber")
                         .IsRequired()
@@ -3464,6 +3540,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<List<string>>("SecretNames")
                         .IsRequired()
                         .HasColumnType("text[]");
@@ -3476,7 +3557,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Name", "Platform")
+                    b.HasIndex("Name", "Platform", "Role")
                         .IsUnique();
 
                     b.ToTable("software_titles", "patching");
@@ -3907,6 +3988,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.CpeAssessment", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.CpeMapping", null)
+                        .WithMany()
+                        .HasForeignKey("CpeMappingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.CveNotAffected", b =>
                 {
                     b.HasOne("Kintsugi.Domain.Entities.CpeMapping", null)
                         .WithMany()

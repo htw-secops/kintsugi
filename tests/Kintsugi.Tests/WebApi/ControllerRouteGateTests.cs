@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -148,6 +149,9 @@ public class ControllerRouteGateTests : IClassFixture<ControllerRouteGateTests.R
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
+                // EF Core 9+ keeps each AddDbContext's configure action as its own service and replays it when the options
+                // are built, so removing the options alone still leaves UseNpgsql applied beside UseInMemoryDatabase.
+                services.RemoveAll<IDbContextOptionsConfiguration<ApplicationDbContext>>();
                 services.AddDbContext<ApplicationDbContext>(options => options.UseInMemoryDatabase("route-gate"));
 
                 services.Configure<KeyManagementOptions>(options =>

@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY Kintsugi.sln ./
@@ -16,7 +16,11 @@ ARG SERVER_VERSION
 RUN dotnet publish src/Kintsugi.WebApi/Kintsugi.WebApi.csproj -c Release -o /app --no-restore \
     -p:ServerVersion="$SERVER_VERSION"
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+# The floating 10.0 tag rather than a digest: nothing in this repo moves a digest pin (there is no Dependabot
+# docker entry, and Dependabot skips tag@digest anyway), so a pin would freeze the runtime at whichever
+# servicing release it named and every rebuild would miss the next month's .NET security fixes. The tag
+# follows them on each rebuild. Since .NET 10 it is Ubuntu 24.04, not Debian: see PowerShell below.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
 # shellcheck + bash validate and run the bash upgrade scripts (macOS hosts, Homebrew); pwsh +
@@ -32,24 +36,21 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl shellcheck bash ca-certificates libarchive-tools \
     && rm -rf /var/lib/apt/lists/*
 
-# PowerShell isn't in Debian's own archives — installed from Microsoft's package feed, whose
-# component path tracks the base image's Debian release.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gnupg \
-    && curl -fsSL https://packages.microsoft.com/config/debian/12/packages-microsoft-prod.deb -o /tmp/packages-microsoft-prod.deb \
-    && dpkg -i /tmp/packages-microsoft-prod.deb \
-    && rm /tmp/packages-microsoft-prod.deb \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends powershell \
-    && apt-get purge -y gnupg \
-    && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
+# PowerShell is copied out of the SDK image the build stage already runs on, rather than installed from
+# Microsoft's apt feed as it was on .NET 8's Debian 12 base. .NET 10's images are Ubuntu 24.04, and
+# Microsoft's Ubuntu 24.04 feed publishes PowerShell for amd64 only: installing from it would make this
+# image unbuildable on an arm64 machine (an Apple Silicon Mac running `docker compose up --build`), which
+# the Debian feed never was. The SDK image ships PowerShell on every architecture it is published for, as
+# the PowerShell .NET tool under /usr/share/powershell, running on the same /usr/share/dotnet runtime this
+# image has. It is the LTS line on the SDK's own .NET, and it moves with the floating 10.0 tag above, so
+# rebuilding picks up its security fixes the same way it picks up the runtime's.
+COPY --from=build /usr/share/powershell /usr/share/powershell
+RUN ln -s /usr/share/powershell/pwsh /usr/bin/pwsh
 
 # The Claude Agent SDK provider (AiProvider.ClaudeAgentSdk) drives Claude by running this binary
 # as a subprocess — the SDK's documented interface for a host language it publishes no library for,
-# and there is no C# one. Installed from Anthropic's own signed apt repository for the same reason
-# PowerShell comes from Microsoft's feed rather than being vendored: the package manager owns the
-# key check and the upgrade path. The `stable` channel is deliberate — it lags about a week and
+# and there is no C# one. Installed from Anthropic's own signed apt repository rather than vendored,
+# because the package manager owns the key check and the upgrade path. The `stable` channel is deliberate — it lags about a week and
 # skips releases with known regressions, and package-manager installs never auto-update themselves,
 # so the version answering research runs only ever changes when this image is rebuilt.
 #
