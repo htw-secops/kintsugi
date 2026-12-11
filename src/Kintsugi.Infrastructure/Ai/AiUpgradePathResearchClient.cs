@@ -738,13 +738,17 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               any Windows-only capability (no registry access, no `Get-CimInstance`/WMI, no COM, no
               `winget`, no `Get-Package`, no `[System.Windows.*]`) or touch anything on the filesystem:
               - Determine the current latest stable released version using only `Invoke-RestMethod` /
-                `Invoke-WebRequest` and plain text processing. For a GitHub-hosted project, the simplest
-                reliable approach is `Invoke-WebRequest -Uri
-                'https://github.com/<owner>/<repo>/releases/latest' -MaximumRedirection 0
-                -SkipHttpErrorCheck` and reading the last segment of the `Location` response header,
-                which names the latest tag with no JSON parsing and no API rate limit at all — prefer
-                this kind of redirect trick over parsing a JSON API response. Use your own judgement
-                based on where this application is actually distributed.
+                `Invoke-WebRequest -UseBasicParsing` and plain text processing. `--update` re-runs this
+                same check on the PC under Windows PowerShell 5.1, so write it for 5.1 too (see the
+                general requirements). For a GitHub-hosted project, the simplest reliable approach is to
+                request `https://github.com/<owner>/<repo>/releases/latest` without following the
+                redirect and read the last segment of the `Location` response header, which names the
+                latest tag with no JSON parsing and no API rate limit at all. Do it with
+                `[System.Net.HttpWebRequest]::Create($url)` with `AllowAutoRedirect = $false` and
+                `Method = 'HEAD'`, then `$response.Headers['Location']` (dispose the response), which
+                works in both 5.1 and `pwsh`. Never use `-SkipHttpErrorCheck`, which 5.1 does not have.
+                Prefer this kind of redirect trick over parsing a JSON API response. Use your own
+                judgement based on where this application is actually distributed.
               - On success, print ONLY the bare version string to stdout (nothing else — no labels, no
                 extra lines) and exit 0. Use `[Console]::Out.WriteLine($version)` rather than
                 `Write-Host`, so nothing but the version can reach stdout.
@@ -855,8 +859,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - Verify what was downloaded before installing it. Use the vendor's published checksum
                 when there is one (`Get-FileHash -Algorithm SHA256` against it). Whether or not there
                 is, check the installer's Authenticode signature with `Get-AuthenticodeSignature`: its
-                `Status` must be `Valid`, and the signer's subject should match the `Publisher` the
-                uninstall registry key records for the installed application. A missing or invalid
+                `Status` must be `Valid`, and the signer's CN or O must equal the vendor's publisher
+                name exactly, written into the script as a constant (the `Publisher` the HKLM uninstall
+                entry records is where to find that name while researching). Never a substring or prefix
+                test: "Micro" is a substring of "Microsoft Corporation". A missing or invalid
                 signature, or a different publisher, is a fatal error — never something to install
                 anyway. The Kintsugi signature on this script covers the script's text, not what the
                 script downloads; this step is the only thing that does.
@@ -1007,6 +1013,13 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - It must pass PSScriptAnalyzer at Warning severity — in particular, use approved
                 verb-noun names for any function you define, and don't leave a variable assigned but
                 never used.
+              - Every mode except `--update-version` runs on the PC under Windows PowerShell 5.1
+                (`powershell.exe`), never PowerShell 7, so the whole script must run there. That rules
+                out PowerShell 7's additions: `-SkipHttpErrorCheck`, `-SkipCertificateCheck`,
+                `-ResponseHeadersVariable`, `-StatusCodeVariable`, `ConvertFrom-Json -AsHashtable`,
+                `ForEach-Object -Parallel`, the `? :` ternary, `??`, `?.`, and `&&` / `||` between
+                commands. Pass `-UseBasicParsing` to every `Invoke-WebRequest`: without it, 5.1 running as
+                SYSTEM fails because Internet Explorer's engine is not set up for SYSTEM.
               """
             : """
               - Start with `#!/bin/bash` and `set -euo pipefail`.
@@ -1070,6 +1083,8 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             {{updateSection}}
 
             {{ActionModesSection(target, request.SecretNames)}}
+
+            {{UntrustedInputRules(target)}}
 
             {{UpdateOutputAndVerificationRules(target)}}
 
@@ -1141,6 +1156,85 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             {{secretSection}}
             """;
     }
+
+    /// <summary>
+    /// What a script running as SYSTEM or root may take from places an ordinary user can write. Every mode but
+    /// <c>--update-version</c> runs with the highest privilege on the PC, so a value a user wrote that decides
+    /// what the script runs or deletes is a privilege escalation, not a bug.
+    /// </summary>
+    /// <remarks>
+    /// Written after three approved Windows removal scripts (IP-1165, 2026-12-11) read uninstall entries
+    /// from every user's own registry hive. One ran the entry's UninstallString as SYSTEM. Two deleted
+    /// whatever folder the entry named, checked only by its shape. A standard user on a test PC got SYSTEM
+    /// to run their program and to delete another user's folder, using only a fake HKCU entry. The Windows
+    /// agent's own inventory reads those per-user entries too (<c>system_info.rs</c>), so the user's fake
+    /// entry is also what got the removal served to their PC. There is no lint for this in
+    /// <c>WindowsPowerShellCompatibilityCheck</c>: whether a value reaches a delete is data flow, which text
+    /// matching cannot see, and refusing every script that reads a user hive would refuse the legitimate
+    /// per-user clean-ups these rules allow.
+    /// </remarks>
+    private static string UntrustedInputRules(TargetPlatform target) => target switch
+    {
+        TargetPlatform.Windows => """
+            Trust boundary: every mode but `--update-version` runs as SYSTEM, and any standard user can write
+            their own registry hive (`HKCU:`, which is `HKEY_USERS\<their SID>`, uninstall entries and
+            `Shell Folders` included) and anything in their own profile, and can turn a folder there into a
+            junction. So nothing read from those places may decide what this script runs, passes as
+            arguments, or deletes:
+            - Run an uninstaller (`UninstallString`, `QuietUninstallString`, any `.exe`) only from an HKLM
+              uninstall entry (either registry view), and only from a path under Program Files or
+              Program Files (x86). Never run anything named by a user's hive or found in a user's profile.
+            - Give `msiexec` a product code and nothing else: `/x {GUID}`, with the GUID checked against
+              `^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$`. Never pass argument text taken from
+              the registry. A product code read from a user's hive is fine only for an application that
+              really installs per user, because that user could name any product on the PC.
+            - Delete a folder only if it is under Program Files, Program Files (x86) or ProgramData, and
+              both the first folder below that root and the folder itself are named for this application,
+              or if it is exactly `<that user's profile>\AppData\Local\<expected name>` (or `Roaming`).
+              Take that profile from `ProfileImagePath` under
+              `HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>`, never by listing
+              `C:\Users` (which includes `All Users`, a link to ProgramData) or from the user's hive. An
+              `InstallLocation`, `UninstallString` folder or `Shell Folders` value from a user's hive is
+              never trusted to name a folder outside that user's own profile.
+            - Before deleting, refuse a path if it, or any folder above it up to the drive root, has
+              `Attributes -band [IO.FileAttributes]::ReparsePoint`. Delete without following links:
+              enumerate the folder yourself, and remove a child that is a reparse point as a link
+              (`[IO.Directory]::Delete($path, $false)` or `[IO.File]::Delete`), never recursing into it.
+              Do not use `Remove-Item -Recurse` on a folder outside the script's own temporary directory.
+            - A shortcut sweep over a user's Desktop or Start Menu also stays inside that user's profile,
+              does not descend into a junction or symbolic link, and leaves a `.lnk` alone if it is a link
+              itself.
+            - The script's own working files go in a new directory with a random name under `$env:TEMP`,
+              never at a fixed or predictable path: SYSTEM's `TEMP` is a folder where any user can create
+              files.
+            """,
+        TargetPlatform.Linux => """
+            Trust boundary: every mode but `--update-version` runs as root, and any user can write their own
+            home directory and create symbolic links in it (and in `/tmp`). So nothing in a user's home may
+            decide what this script runs or deletes:
+            - Never execute anything from a user's home directory, or from a directory a user can write.
+              Call system tools by absolute path (`/usr/bin/curl`), or set
+              `PATH=/usr/sbin:/usr/bin:/sbin:/bin` first.
+            - To remove per-user files, take home directories from `getent passwd` (UID 1000 or above,
+              home under `/home`), and run the `rm` as that user (`runuser -u <user> -- rm -rf ...`), so a
+              symlink they planted can only reach what they could delete themselves. Never `rm -rf`,
+              `chown -R` or `chmod -R` as root on a path under a user's home.
+            - Working files go in a directory made with `mktemp -d`, never at a fixed path in `/tmp`.
+            """,
+        _ => """
+            Trust boundary: every mode but `--update-version` runs as root, and any user can write their own
+            home folder and `/Users/Shared`, and create symbolic links there. So nothing in those places may
+            decide what this script runs or deletes:
+            - Never execute anything from a user's home folder, `/Users/Shared` or another directory a user
+              can write. Call system tools by absolute path (`/usr/bin/curl`, `/usr/bin/codesign`), or set
+              `PATH=/usr/bin:/bin:/usr/sbin:/sbin` first: the agent's PATH may put a Homebrew prefix first.
+            - To remove per-user files, list real accounts with `dscl . -list /Users UniqueID` (500 or
+              above), take each home from `dscl . -read /Users/<name> NFSHomeDirectory`, skip
+              `/Users/Shared` and any home that is a symlink or not owned by that account, and run the `rm`
+              as that account (`sudo -u <name> rm -rf ...`). Never loop over `/Users/*` and `rm -rf` as root.
+            - Working files go in a directory made with `mktemp -d`, never at a fixed path in `/tmp`.
+            """
+    };
 
     /// <summary>
     /// What `--update` must print and when it must stop, so a failed patch can be diagnosed from its
@@ -1293,7 +1387,12 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // applies, so a draft that passes here is never refused there for being cut off.
         var incomplete = await ScriptSyntaxCheck.FindProblemAsync(script, language, cancellationToken);
 
-        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk && incomplete is null)
+        // PSScriptAnalyzer runs under pwsh 7 here, so it accepts what the agent's Windows PowerShell 5.1 cannot run.
+        var windows51 = language == ScriptLanguage.PowerShell
+            ? WindowsPowerShellCompatibilityCheck.FindProblems(script)
+            : Array.Empty<string>();
+
+        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk && incomplete is null && windows51.Count == 0)
         {
             return (true, null);
         }
@@ -1303,6 +1402,11 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         if (incomplete is not null)
         {
             errorParts.Add("Completeness check: " + incomplete);
+        }
+
+        if (windows51.Count > 0)
+        {
+            errorParts.Add("Windows PowerShell 5.1 check:\n" + string.Join("\n", windows51));
         }
 
         if (missingCliTokens.Count > 0)

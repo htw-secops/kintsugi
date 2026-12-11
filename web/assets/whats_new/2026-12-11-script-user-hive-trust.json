@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Upgrade scripts the AI researches are now told never to run or delete anything a user can name. Their own registry entries and profile folders count, so a removal only acts on what an administrator installed. Each user's own files are handled only inside that user's profile, and never through a link."
+    },
+    {
+      "kind": "fixed",
+      "text": "A Windows script the AI researches is now checked for Windows PowerShell 5.1, which runs it on every PC. Before, a script could use PowerShell 7-only options and still pass. It then showed a new version under Upgrade Scripts while every update on a PC failed."
+    }
+  ]
+}
