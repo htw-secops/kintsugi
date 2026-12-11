@@ -78,10 +78,10 @@ public class BitLockerKeysController : ControllerBase
         Response.Headers.CacheControl = "no-store";
         Response.Headers.Pragma = "no-cache";
 
-        // To the server's own log too, for whoever reads that stream. Never the password, and not the reason, which is free
-        // text and is kept in bitlocker_key_reveals.
-        _logger.LogWarning(
-            "BitLocker recovery key {KeyId} ({ProtectorId}) was revealed by {Actor}", revealed.Id, revealed.ProtectorId, actor);
+        // To the server's own log too, for whoever reads that stream. Never the password; not the reason, which is free
+        // text; and not the administrator, whose email is personal data the log stream need not carry. Who and why are in
+        // bitlocker_key_reveals and the host's timeline, found by this key's id.
+        _logger.LogWarning("BitLocker recovery key {KeyId} ({ProtectorId}) was revealed", revealed.Id, revealed.ProtectorId);
         return Ok(revealed);
     }
 }
