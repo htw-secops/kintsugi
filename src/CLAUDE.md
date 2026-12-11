@@ -1693,6 +1693,13 @@ scheme is a `v2` beside it. The ring is the `dataprotection-keys` volume, backed
 dedicated key in a secret store was rejected because every operator would need a new secret. `TryUnprotect` answers false
 rather than throwing, which is how the route knows to ask again.
 
+**The ring and the database must never be backed up, copied or shared together.** The ring is plain XML on disk
+(`PersistKeysToFileSystem("/data/dataprotection-keys")` in `Program.cs`, with no `ProtectKeysWith...`), so anyone holding
+the ring and a database dump can decrypt every escrowed recovery key. Their separation is the only thing protecting the
+keys at rest: keep the ring's backup apart from the database's, never attach both to one support case or copy, and never
+put the ring in the database or the database on the ring's volume. Protecting the ring itself, with a certificate
+(`ProtectKeysWithCertificate`) or a cloud KMS key, is the later step that would lift this rule.
+
 **A password never reaches a log or a list.** `BitLockerProtectorInput`, `ReportBitLockerKeysCommand` and
 `RevealedBitLockerKeyDto` write their own `ToString` (a record's generated one prints every property). `BitLockerKeyDto`,
 the only list shape, has no password field, and `BitLockerKeyTests.NoListDto_CarriesAPassword` serialises it. The reveal

@@ -103,6 +103,11 @@ class _RevealDialogState extends State<_RevealDialog> {
                   ),
                 ] else ...[
                   _PasswordBox(password: revealed.recoveryPassword),
+                  const SizedBox(height: 4),
+                  const HintText(
+                    'If you copy it, clear your clipboard once you have used it.',
+                    key: Key('bitlocker-clipboard-note'),
+                  ),
                   const SizedBox(height: 8),
                   Row(
                     children: [

@@ -242,7 +242,9 @@ Future<void> showImportDialog(
               'recovery key is held by Kintsugi. Its data has two fields: suspendedDays (1 to 30, default 3), how '
               'long protection may stay suspended with no restart count before enforce resumes it, and '
               'encryptionMethod (xts-aes-128, the default, or xts-aes-256). Enforce turns BitLocker on only after the '
-              'key is escrowed, and never resumes a suspension Windows will end at a restart.',
+              'key is escrowed, and never resumes a suspension Windows will end at a restart. It encrypts used space '
+              'only, as Windows does by itself: on a PC in use for years, free space can still hold old deleted files '
+              'in plaintext until something writes over them.',
             ),
             const SizedBox(height: 4),
             CodeText(bitLockerItemExample, size: 11.5),
