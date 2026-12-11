@@ -34,7 +34,11 @@ use std::collections::HashMap;
 use crate::system_info::InstalledApp;
 
 /// The query. Lines out: `INSTALLED<TAB><name><TAB><version><TAB><publisher id>` for a package at least one user has
-/// installed, `PROVISIONED<TAB><full name>` for every provisioned package, then `DONE`. Without `DONE` the output was
+/// installed, `PROVISIONED<TAB><full name>` for every provisioned package that is not a framework or resource package,
+/// then `DONE`. The provisioned list is registry key names, which carry no "is a framework" flag, so the script leaves
+/// out every name Windows lists as a framework or resource package (`-PackageTypeFilter Framework, Resource`: a
+/// provisioned package is staged, so `-AllUsers` lists it even when no user has it yet), and [`split_full_name`] refuses
+/// a resource-shaped name again (Roman's review of #357). Without `DONE` the output was
 /// cut short and none of it is used. Windows PowerShell 5.1, as SYSTEM.
 pub const MSIX_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
@@ -44,9 +48,14 @@ foreach ($p in @(Get-AppxPackage -AllUsers -PackageTypeFilter Main)) {
     if ($users -eq 0) { continue }
     Write-Output ("INSTALLED`t{0}`t{1}`t{2}" -f $p.Name, $p.Version, $p.PublisherId)
 }
+$notApps = @{}
+foreach ($p in @(Get-AppxPackage -AllUsers -PackageTypeFilter Framework, Resource)) { $notApps[$p.PackageFullName] = $true }
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications'
 if (Test-Path -LiteralPath $key) {
-    foreach ($k in @(Get-ChildItem -LiteralPath $key)) { Write-Output ("PROVISIONED`t" + $k.PSChildName) }
+    foreach ($k in @(Get-ChildItem -LiteralPath $key)) {
+        if ($notApps.ContainsKey($k.PSChildName)) { continue }
+        Write-Output ("PROVISIONED`t" + $k.PSChildName)
+    }
 }
 Write-Output 'DONE'
 "#;
@@ -59,10 +68,22 @@ const MSIX_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
 const MICROSOFT_PUBLISHER_IDS: [&str; 2] = ["8wekyb3d8bbwe", "cw5n1h2txyewy"];
 
 /// The MSIX/AppX applications on this PC, for the inventory. Empty when the query fails, which is logged.
+///
+/// It runs inside every inventory collection, so on the hourly check-in and after each patch's version re-read. How long
+/// it took is logged, so a PC where it is slow shows in that PC's own log (Roman's review of #357: on the test PC, warm,
+/// the query and its tests finished in under two seconds).
 pub fn scan() -> Vec<InstalledApp> {
+    let started = std::time::Instant::now();
     match crate::os_update::run_powershell_within(MSIX_SCRIPT, MSIX_BUDGET) {
         Ok(output) if output.status.success() => match parse(&String::from_utf8_lossy(&output.stdout)) {
-            Some(apps) => apps,
+            Some(apps) => {
+                crate::logging::info(&format!(
+                    "listed {} MSIX application(s) in {:.1}s",
+                    apps.len(),
+                    started.elapsed().as_secs_f64()
+                ));
+                apps
+            }
             None => {
                 crate::logging::warn("could not list the MSIX applications: the query's output was cut short");
                 Vec::new()
@@ -159,13 +180,20 @@ pub fn parse(stdout: &str) -> Option<Vec<InstalledApp>> {
     )
 }
 
-/// A package full name's name, version and publisher id: `<name>_<version>_<arch>_<resource>_<publisher id>`, where
-/// only the resource part may be empty. `None` for anything not shaped like one.
+/// A package full name's name, version and publisher id: `<name>_<version>_<arch>_<resource>_<publisher id>`. `None`
+/// for anything not shaped like one, and for a **resource package**, whose resource part names what it holds
+/// (`split.scale-125`, `split.language-fr`). Only an empty resource part (a plain package) or `~` (a bundle, as
+/// `OpenAI.ChatGPT-Desktop_2026.709.1617.0_neutral_~_2p2nqsd0c76g0` is) is an application. A framework's name is shaped
+/// like an application's, so the script leaves those out by what Windows says they are.
 fn split_full_name(full_name: &str) -> Option<(&str, &str, &str)> {
     let parts: Vec<&str> = full_name.trim().split('_').collect();
     match parts.as_slice() {
-        [name, version, arch, _resource, publisher_id]
-            if !name.is_empty() && !version.is_empty() && !arch.is_empty() && !publisher_id.is_empty() =>
+        [name, version, arch, resource, publisher_id]
+            if !name.is_empty()
+                && !version.is_empty()
+                && !arch.is_empty()
+                && !publisher_id.is_empty()
+                && (resource.is_empty() || *resource == "~") =>
         {
             Some((name, version, publisher_id))
         }
@@ -283,6 +311,30 @@ mod tests {
         let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
         assert_eq!(names, ["OpenAI.ChatGPT-Desktop"]);
         assert_eq!(apps[0].version, "2026.709.1617.0");
+    }
+
+    /// Roman's review of #357: a provisioned resource package's full name names what it holds, and is not an
+    /// application. Real shapes: a resource split of an app, a language pack, and a bundle (`~`) beside a plain package,
+    /// which are both applications.
+    #[test]
+    fn a_provisioned_resource_package_is_not_an_application_but_a_bundle_is() {
+        let apps = parse(
+            "PROVISIONED\tExample.App_1.2.3.0_neutral_split.scale-125_abcdefghijk12\n\
+             PROVISIONED\tExample.App_1.2.3.0_neutral_split.language-fr_abcdefghijk12\n\
+             PROVISIONED\tOpenAI.ChatGPT-Desktop_2026.709.1617.0_neutral_~_2p2nqsd0c76g0\n\
+             PROVISIONED\tOpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\n\
+             DONE\n",
+        )
+        .unwrap();
+        let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["OpenAI.ChatGPT-Desktop", "OpenAI.Codex"]);
+    }
+
+    #[test]
+    fn the_script_leaves_frameworks_and_resources_out_of_the_provisioned_list() {
+        // A framework's full name looks like an application's, so this is the script's job, by Windows' own answer.
+        assert!(MSIX_SCRIPT.contains("-PackageTypeFilter Framework, Resource"));
+        assert!(MSIX_SCRIPT.contains("$notApps.ContainsKey($k.PSChildName)"));
     }
 
     #[test]
