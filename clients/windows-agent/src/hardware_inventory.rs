@@ -28,12 +28,15 @@
 //! and on one whose eUICC subtree has not been created yet it starts the Local Profile Assistant (both are demand-start
 //! services Windows starts itself when a person opens the cellular settings).
 
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::hardware_check::{line_value, parse_machine, MACHINE_PROBE, SHOW_FUNCTION};
-use crate::os_update::{run_powershell_within, UTF8_OUTPUT};
+use crate::os_update::{run_within, POWERSHELL, UTF8_OUTPUT};
+use crate::printers::with_bom;
 use crate::{config, logging};
 
 /// The longest text kept in any field, under the server's `HardwareInventory.MaxText` (255) so the server never has to
@@ -159,8 +162,23 @@ pub struct Sent {
 
 /// Reads this PC's inventory, or `None` when the pass could not run at all (logged). Best-effort: it never fails the
 /// check-in.
+///
+/// The pass is written to [`config::hardware_inventory_script_path`] and run with `-File`, then deleted whether it
+/// succeeded, failed or was killed at [`BUDGET`]: the pattern of `printers.rs::execute`. **Never inline**: as
+/// `-Command <script>` CrowdStrike Falcon refused the process at creation ("Access is denied", a ReconCommands
+/// detection) on the HP test laptop, which is right of it, since SYSTEM PowerShell with recon commands on its command
+/// line is what a hijacked agent would run. There is no Falcon exclusion, by decision (IP-1134, 11 Dec 2026), so nothing
+/// of the script may reach the command line: no `-Command`, no `-EncodedCommand`.
 pub fn collect() -> Option<HardwareInventory> {
-    match run_powershell_within(&script(), BUDGET) {
+    let path = config::hardware_inventory_script_path();
+    if let Err(err) = write_script(&path) {
+        logging::warn(&format!("could not read the hardware inventory: could not write {}: {err}", path.display()));
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    let output = run_within(command(&path), BUDGET);
+    let _ = std::fs::remove_file(&path);
+    match output {
         Ok(output) if output.status.success() => Some(parse(&String::from_utf8_lossy(&output.stdout))),
         Ok(output) => {
             logging::warn(&format!("could not read the hardware inventory: {}", String::from_utf8_lossy(&output.stderr).trim()));
@@ -171,6 +189,18 @@ pub fn collect() -> Option<HardwareInventory> {
             None
         }
     }
+}
+
+/// The pass, with a BOM so Windows PowerShell 5.1 reads the file as UTF-8 (see `printers::with_bom`).
+fn write_script(path: &Path) -> std::io::Result<()> {
+    std::fs::write(path, with_bom(&script()))
+}
+
+/// The launch, with the flags `printers.rs::execute` uses; the script is only ever the file at `path`.
+fn command(path: &Path) -> Command {
+    let mut command = Command::new(POWERSHELL);
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(path);
+    command
 }
 
 /// The inventory to put on this check-in, if it is due: see [`due`].
@@ -795,6 +825,32 @@ mod tests {
         assert!(due("{\"a\":2}", Some(&sent), 1_000_000 + 3600), "changed");
         assert!(due("{\"a\":1}", Some(&sent), 1_000_000 + RESEND_AFTER_SECS), "a day old");
         assert!(due("{\"a\":1}", Some(&sent), 1_000_000 - 60), "a stamp from a clock that was ahead");
+    }
+
+    /// IP-1134: Falcon blocks the pass when it is on the command line, so the command carries only the file's path.
+    #[test]
+    fn collect_runs_the_pass_from_a_file_never_inline() {
+        let path = config::hardware_inventory_script_path();
+        let command = command(&path);
+        assert_eq!(command.get_program(), POWERSHELL);
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path.to_string_lossy()]);
+        let state = config::hardware_inventory_state_path().to_string_lossy().into_owned();
+        let in_state_dir = state.strip_suffix("hardware-inventory.json").unwrap().to_string() + "hardware-inventory.ps1";
+        assert_eq!(path.to_string_lossy(), in_state_dir, "beside the inventory's state, in the agent's state directory");
+        for inline in ["-Command", "-EncodedCommand", "-c", "-ec", "-enc", "-e"] {
+            assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case(inline)), "{inline}");
+        }
+        assert!(!args.iter().any(|arg| arg.contains("Get-CimInstance")), "no script text on the command line");
+
+        // What collect writes: the BOM, then the pass, which itself starts with the UTF-8 output line.
+        let file = std::env::temp_dir().join(format!("kintsugi-hardware-inventory-test-{}.ps1", std::process::id()));
+        write_script(&file).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+        assert!(bytes[3..].starts_with(UTF8_OUTPUT.as_bytes()));
+        assert_eq!(&bytes[3..], script().as_bytes());
     }
 
     #[test]

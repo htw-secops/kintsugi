@@ -1159,11 +1159,22 @@ ported, not the code. The server's half is "What the PC is made of" in `src/CLAU
   The diagonal comes from the EDID's centimetres; the resolution is the largest listed mode. The script also raised each
   monitor's resolution to the graphics card's current one, which is a setting, not a fact about the monitor, so that is
   not ported. WmiMonitorID's texts are printed as their UTF-16 codes and decoded here, so no text can break a line.
+- **Run from a file, never inline** (IP-1156). `collect` writes the pass, with a BOM, to `hardware-inventory.ps1`
+  (`config::hardware_inventory_script_path`, beside `hardware-inventory.json`), runs it with `-File` through
+  `os_update::run_within` and deletes it after success, failure or the two-minute kill alike: `printers.rs::execute`'s
+  pattern, with its launch flags. As `-Command <script>` CrowdStrike Falcon refused the process at creation on the HP
+  test laptop ("Access is denied", os error 5; a "ReconCommands" detection), on the command line's *content*: SYSTEM
+  PowerShell with WMI, MDM-bridge and `netsh mbn` reads inline is what a hijacked agent would run, and the block is right.
+  So there is **no Falcon exclusion, by decision** (IP-1134, 11 Dec 2026): one for `kintsugi-agent.exe` would blind Falcon
+  on every PC to exactly that. The `-File` run launched, as Ninja's file-based "Snipe bitbucket" launcher always has.
+  `collect_runs_the_pass_from_a_file_never_inline` pins that no `-Command`/`-EncodedCommand` and no script text reaches
+  the command line. `hardware_check::read` still launches its pass (which includes the same `MACHINE_PROBE`) inline
+  through `os_update::run_powershell_within`; it is a separate launch, not changed here.
 - **Sent when changed or a day old** (`due`): collected every check-in (one PowerShell pass, killed at two minutes),
   compared with `hardware-inventory.json`, which is written only after the server answered the check-in. An inventory with
   no fact in it is never sent.
-- **Not verified on a real PC yet**: the whole pass has run only through its parsers' tests; the output formats are the
-  script's and WMI's documented ones.
+- **Verified on one real PC only**: the HP test laptop, as SYSTEM with `-File` (10 Dec 2026, 4.3 s, correct machine
+  facts, no monitor attached, no modem). An external monitor, a modem and which IMEI is the eSIM's are still untested.
 
 ## Why a PC is behind: the Windows Update policy and last scan
 
