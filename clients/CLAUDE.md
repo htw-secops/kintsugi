@@ -1042,3 +1042,16 @@ script's stdout nor a response body is logged. A line whose ID or password is no
 sending, against the same patterns as the server's `BitLockerKeyRules`. FileVault (Jamf escrows it, and escrowing needs MDM)
 and LUKS (a new key slot needs an existing passphrase) stay reported states only. The server's half is "BitLocker recovery
 keys" in `src/CLAUDE.md`.
+
+**Windows also turns BitLocker on, and resumes a suspension left open, but only for a baseline's `bitlocker` item in
+enforce** (IP-1159, `bitlocker.rs`; the server's half is "The BitLocker item" in `src/CLAUDE.md`). Why: with NinjaOne gone
+nothing else would. The order is fixed and is the point: a recovery password, then escrowed and **confirmed** (a fresh
+IDs-only question answers nothing `needed`, `bitlocker_keys::escrow_and_confirm`), then the TPM protector, then
+`Encrypt`, used space only. A key the server has not confirmed is never relied on. Guards: a ready TPM (`Win32_Tpm`), the
+OS volume fully decrypted, nothing being serviced (a repair install, feature upgrade, Windows update or HP BIOS flash
+running, staged or waiting for its restart, or any pending restart), and the server answering. Resuming needs
+`GetSuspendCount` to answer a plain 0 (no restarts left) on a fully encrypted volume, `suspendedDays` since the agent first
+saw it (`bitlocker-suspension.json`), nothing serviced and the key confirmed. **A suspension that still counts restarts is
+never resumed**: Windows Update, IP-1154's repair install and HP's BIOS flasher suspend that way and Windows resumes them.
+`GetSuspendCount` answers `ERROR_NOT_SUPPORTED` when protection is not suspended, and on the HP test laptop printed a
+count of 0 beside it, so the return value decides. macOS and Linux have no such item.

@@ -295,3 +295,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `MAX_PROTECTORS` (16): raise the server's first. The admin UI mirrors `BitLockerKeyDto` and `RevealedBitLockerKeyDto` in
   `bitlocker_key_mapper.dart` (pinned by `test/data/bitlocker_key_mapper_test.dart`), and `HostDto.recoveryKeyEscrow`
   (`escrowed`, `missing`, or absent) in `host_mapper.dart`; an unknown word there is no signal, never a missing key.
+- **The `bitlocker` baseline item's data is mirrored by hand three times** (IP-1159). `BaselineItemRules.BitLockerData` /
+  `ParseBitLockerData` (`suspendedDays=<1-30>;encryptionMethod=<xts-aes-128|xts-aes-256>`, one spelling, both fields)
+  against `bitlocker::parse_data` and `METHODS` in the Windows agent, held by `BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules`,
+  and against `BitLockerItemData` in `web/lib/domain/entities/baseline.dart`, which nothing cross-checks. A method the
+  server adds is refused by an older agent, which reports the item as an error rather than guessing.

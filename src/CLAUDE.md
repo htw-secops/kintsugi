@@ -1598,12 +1598,49 @@ start.
 appearing, a Delay click, a held cycle) is not here because no agent reports it. That would be new
 `HostEventKind` values and agent changes, in all three agents, with a privacy check first.
 
+### The BitLocker item (IP-1159)
+
+`bitlocker` asks whether the system volume is BitLocker-encrypted and whether the server holds its recovery key. It is
+judged once per host, like `google-mdm` (`BaselineItem.IsMachineJudged`), and a baseline holds at most one.
+
+**Why it exists.** NinjaOne turned BitLocker on through a provisioning package and escrowed the key itself. With Ninja
+going (IP-1157), a PC that is off would stay off, and one a technician suspended by hand would stay suspended, its key in
+the clear on the disk, until somebody noticed.
+
+**What the document says.** The mode, and as `data` exactly `suspendedDays=<1 to 30>;encryptionMethod=<xts-aes-128 or
+xts-aes-256>` (`BaselineItemRules.BitLockerData` writes it, `ParseBitLockerData` reads it; the defaults are 3 and
+`xts-aes-128`, Windows' own). One fixed spelling, so the signed document and its hash say the same thing whoever wrote it.
+The path is fixed at `BitLockerPath`, BitLocker's policy key, though nothing reads or writes it; there is no value name,
+type or secret. The agent repeats both ranges and the method list in `bitlocker.rs` and refuses again before acting;
+`BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules` reads that file and fails if they differ.
+
+**What enforce does**, fixed in `clients/windows-agent/src/bitlocker.rs`, each only when every guard there holds:
+
+- **BitLocker off:** a numerical-password protector (one left by an earlier attempt is reused), escrowed through
+  `/api/bitlocker-keys` and **confirmed by a fresh IDs-only question that lists nothing as `needed`**, then the TPM
+  protector, then `Encrypt` (used space only, the item's method). A disk whose key the server has not confirmed it holds
+  is never encrypted. Guards first: a TPM present, enabled, activated and ready; the OS volume, fully decrypted; no repair
+  install, feature upgrade, Windows update or HP BIOS flash running, staged or waiting for its restart; the server answering.
+  A failed step stops there and leaves what it added: a spare protector on a decrypted volume is harmless.
+- **Protection suspended with no restart count** (`GetSuspendCount` answers 0) on a fully encrypted volume, for longer
+  than `suspendedDays` since the agent first saw it, with nothing being serviced and the key confirmed escrowed:
+  `EnableKeyProtectors`. **A suspension with a restart count is never resumed**: that is Windows Update, a repair install
+  or HP's BIOS flasher, and Windows resumes it at the count's end. An answer Windows does not give plainly is left alone.
+
+Audit reports `on; key escrowed` (Compliant), `on; key not escrowed` or `on; no recovery password`, `off`, encrypting or
+suspended (Drifted), and changes nothing. Every attempt is reported (`corrected`), and a guard that held enforce back is
+in the observed text (`off; not turned on: no usable TPM`), so a guard that changes is reported too.
+
+**Enforce does not widen `EnforceableValues`.** The item writes no registry value, so `IsEnforceable` is false for it and
+the list keeps its 11 entries; `BitLockerItemTests` holds both.
+
 ## BitLocker recovery keys: escrow and an audited reveal (IP-1158)
 
 The Windows agent escrows the system volume's BitLocker recovery passwords, and an administrator can reveal one with a
 reason. It replaces NinjaOne's provisioning-package escrow, which goes with Ninja (IP-1157), and it covers the PCs Ninja
 never escrowed, including those Windows 11's automatic device encryption turned on by itself. IP-1159 (turn BitLocker on,
-resume a suspension) and IP-1160 (rotate after a reveal) build on this route and this storage. The agent's half is
+resume a suspension: "The BitLocker item" under Device baselines) and IP-1160 (rotate after a reveal) build on this route
+and this storage. The agent's half is
 "Disk encryption" in `clients/CLAUDE.md`.
 
 **`POST /api/bitlocker-keys` is a two-step exchange, so a key crosses the wire once.** The agent sends the protector IDs

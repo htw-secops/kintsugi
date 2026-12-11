@@ -83,6 +83,43 @@ abstract final class BaselineItemKinds {
 
   /// Whether the PC's Google Windows device management enrolment still syncs, judged once per host.
   static const googleMdm = 'google-mdm';
+
+  /// Whether the system volume is BitLocker-encrypted with its recovery key escrowed, judged once per host
+  /// (IP-1159). Enforce turns BitLocker on, or resumes an old suspension with no restart count.
+  static const bitLocker = 'bitlocker';
+}
+
+/// A `bitlocker` item's two data fields, as the server's `BaselineItemRules.ParseBitLockerData` reads them:
+/// `suspendedDays=<1 to 30>;encryptionMethod=<xts-aes-128|xts-aes-256>`.
+class BitLockerItemData extends Equatable {
+  const BitLockerItemData({required this.suspendedDays, required this.encryptionMethod});
+
+  static const minSuspendedDays = 1;
+  static const maxSuspendedDays = 30;
+  static const encryptionMethods = ['xts-aes-128', 'xts-aes-256'];
+  static const defaults = BitLockerItemData(suspendedDays: 3, encryptionMethod: 'xts-aes-128');
+
+  /// How long an indefinite suspension may last before enforce resumes it.
+  final int suspendedDays;
+  final String encryptionMethod;
+
+  static final _pattern = RegExp(r'^suspendedDays=([1-9][0-9]?);encryptionMethod=([a-z0-9-]+)$');
+
+  /// The data's two fields, or null when it is not exactly the shape the server accepts.
+  static BitLockerItemData? tryParse(String? data) {
+    final match = data == null ? null : _pattern.firstMatch(data);
+    if (match == null) return null;
+    final days = int.parse(match.group(1)!);
+    final method = match.group(2)!;
+    if (days < minSuspendedDays || days > maxSuspendedDays || !encryptionMethods.contains(method)) return null;
+    return BitLockerItemData(suspendedDays: days, encryptionMethod: method);
+  }
+
+  /// The data string, exactly as the server writes it (`BaselineItemRules.BitLockerData`).
+  String get wire => 'suspendedDays=$suspendedDays;encryptionMethod=$encryptionMethod';
+
+  @override
+  List<Object?> get props => [suspendedDays, encryptionMethod];
 }
 
 /// One item of a signed baseline document, exactly as the server's `BaselineItem` writes it.
@@ -104,7 +141,7 @@ class BaselineItem extends Equatable {
 
   final String key;
 
-  /// `setting`, `fact`, `outlook-signature` or `google-mdm`: see [BaselineItemKinds].
+  /// `setting`, `fact`, `outlook-signature`, `google-mdm` or `bitlocker`: see [BaselineItemKinds].
   final String kind;
 
   /// `machine` or `user`.
@@ -131,12 +168,14 @@ class BaselineItem extends Equatable {
 
   bool get isGoogleMdm => kind == BaselineItemKinds.googleMdm;
 
+  bool get isBitLocker => kind == BaselineItemKinds.bitLocker;
+
   /// Judged once per signed-in person rather than once per host. Decided by kind, not by [scope], as
   /// the server's `BaselineItem.IsPerPerson` is: a user-scope *setting* is still judged per host.
   bool get isPerPerson => isOutlookSignature;
 
   /// Has a state to count (the server's `IsJudged`). Facts are only reported.
-  bool get isJudged => isSetting || isGoogleMdm || isPerPerson;
+  bool get isJudged => isSetting || isGoogleMdm || isBitLocker || isPerPerson;
 
   /// [mode] as shown, with the default spelt out.
   String get modeLabel => mode ?? 'audit';
@@ -146,19 +185,31 @@ class BaselineItem extends Equatable {
       ? '$modeLabel · per user'
       : isGoogleMdm
           ? '$modeLabel · synced in the last ${data ?? '?'} days'
-          : secret != null
+          : isBitLocker
+              ? _bitLockerExpected
+              : secret != null
               ? 'secret: $secret'
               : '${data ?? ''} (${valueType ?? '?'})';
 
   /// What the item checks: `HKLM\path\valueName`, the way a reader would type it into regedit; or, for an
   /// `outlook-signature` item, the signature's name, since the values it writes are the agent's fixed list
-  /// (`BaselineItemRules.SignatureWrites`); or, for a `google-mdm` item, what it is about, since what it
-  /// reads is fixed in the agent.
+  /// (`BaselineItemRules.SignatureWrites`); or, for a `google-mdm` or `bitlocker` item, what it is about,
+  /// since what it reads is fixed in the agent.
   String get location => isOutlookSignature
       ? 'Outlook signature "${signatureName ?? ''}"'
       : isGoogleMdm
           ? 'Google device management enrolment'
-          : '$hive\\$path${valueName.isEmpty ? '' : '\\$valueName'}';
+          : isBitLocker
+              ? 'BitLocker on the system drive'
+              : '$hive\\$path${valueName.isEmpty ? '' : '\\$valueName'}';
+
+  String get _bitLockerExpected {
+    final parsed = BitLockerItemData.tryParse(data);
+    return parsed == null
+        ? '$modeLabel · on, key escrowed'
+        : '$modeLabel · on, key escrowed · ${parsed.encryptionMethod.toUpperCase()} · '
+            'resume after ${parsed.suspendedDays} day${parsed.suspendedDays == 1 ? '' : 's'} suspended';
+  }
 
   @override
   List<Object?> get props =>

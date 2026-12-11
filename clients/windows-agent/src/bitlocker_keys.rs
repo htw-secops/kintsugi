@@ -203,7 +203,7 @@ pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number
             return;
         }
     };
-    let needed: Vec<String> = needed.into_iter().filter(|id| keys.protectors.iter().any(|p| p.id.eq_ignore_ascii_case(id))).collect();
+    let needed = only_listed(needed, &keys);
     if needed.is_empty() {
         return;
     }
@@ -211,6 +211,54 @@ pub fn escrow(client: &reqwest::blocking::Client, config: &Config, serial_number
         Ok(_) => logging::info(&format!("escrowed {} BitLocker recovery key(s) with the server", needed.len())),
         Err(err) => logging::warn(&format!("could not escrow the BitLocker recovery keys: {err:#}")),
     }
+}
+
+/// What the server holds of the system volume's recovery passwords: how many numerical-password protectors the volume
+/// has, and which of them the server still lists as `needed`. The first half of the exchange alone, IDs only, so asking
+/// sends no secret. Read by the `bitlocker` baseline item's audit (IP-1159).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EscrowStatus {
+    pub protectors: Vec<String>,
+    pub needed: Vec<String>,
+}
+
+pub fn escrow_status(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) -> Result<EscrowStatus> {
+    let keys = read().context("the system volume's recovery passwords could not be read")?;
+    status_with(serial_number, &keys, &|body| send(client, config, body))
+}
+
+fn status_with(serial_number: &str, keys: &VolumeKeys, send: &dyn Fn(&EscrowRequest<'_>) -> Result<Vec<String>>) -> Result<EscrowStatus> {
+    let protectors: Vec<String> = keys.protectors.iter().map(|p| p.id.clone()).collect();
+    if protectors.is_empty() {
+        return Ok(EscrowStatus { protectors, needed: Vec::new() });
+    }
+    let needed = only_listed(send(&request_body(serial_number, keys, &[]))?, keys);
+    Ok(EscrowStatus { protectors, needed })
+}
+
+/// Escrows the system volume's recovery passwords and asks again, IDs only, to see that the server now holds them:
+/// the IDs the volume has and the server still lists as `needed` after the exchange. Empty means every one is held.
+/// The `bitlocker` item encrypts only after this answers with nothing outstanding, and IP-1160's rotation deletes an
+/// old protector only after it does, so **a key the server has not confirmed it holds is never relied on**.
+pub fn escrow_and_confirm(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) -> Result<EscrowStatus> {
+    let keys = read().context("the system volume's recovery passwords could not be read")?;
+    confirm_with(serial_number, &keys, &|body| send(client, config, body))
+}
+
+fn confirm_with(serial_number: &str, keys: &VolumeKeys, send: &dyn Fn(&EscrowRequest<'_>) -> Result<Vec<String>>) -> Result<EscrowStatus> {
+    let first = status_with(serial_number, keys, send)?;
+    if first.needed.is_empty() {
+        return Ok(first);
+    }
+    send(&request_body(serial_number, keys, &first.needed))?;
+    // The answer to the request that carried the passwords is not taken as proof: only a fresh question is.
+    status_with(serial_number, keys, send)
+}
+
+/// `needed`, less any ID this volume does not have, so an odd answer can neither send a password for something else nor
+/// count as outstanding forever.
+fn only_listed(needed: Vec<String>, keys: &VolumeKeys) -> Vec<String> {
+    needed.into_iter().filter(|id| keys.protectors.iter().any(|p| p.id.eq_ignore_ascii_case(id))).collect()
 }
 
 #[cfg(test)]
@@ -319,5 +367,72 @@ mod tests {
     fn an_answer_with_no_needed_list_needs_nothing() {
         assert!(serde_json::from_str::<EscrowAnswer>("{}").unwrap().needed.is_empty());
         assert_eq!(serde_json::from_str::<EscrowAnswer>(&format!(r#"{{"needed":["{ID_A}"]}}"#)).unwrap().needed, [ID_A]);
+    }
+
+    /// A fake server for `confirm_with`: what it holds, and whether it keeps what it is sent.
+    struct FakeServer {
+        held: std::cell::RefCell<Vec<String>>,
+        keeps: bool,
+        requests: std::cell::RefCell<Vec<serde_json::Value>>,
+    }
+
+    impl FakeServer {
+        fn new(held: &[&str], keeps: bool) -> Self {
+            FakeServer { held: std::cell::RefCell::new(held.iter().map(|s| s.to_string()).collect()), keeps, requests: Default::default() }
+        }
+
+        fn answer(&self, body: &EscrowRequest<'_>) -> Result<Vec<String>> {
+            let json = serde_json::to_value(body).unwrap();
+            self.requests.borrow_mut().push(json);
+            let mut needed = Vec::new();
+            for p in &body.protectors {
+                let held = self.held.borrow().iter().any(|h| h.eq_ignore_ascii_case(p.id));
+                match (held, p.recovery_password) {
+                    (true, _) => {}
+                    (false, Some(_)) if self.keeps => self.held.borrow_mut().push(p.id.to_string()),
+                    (false, _) => needed.push(p.id.to_string()),
+                }
+            }
+            Ok(needed)
+        }
+    }
+
+    #[test]
+    fn a_key_the_server_already_holds_is_confirmed_without_sending_a_password() {
+        let server = FakeServer::new(&[ID_A, ID_B], true);
+        let status = confirm_with("SERIAL-1", &keys(), &|b| server.answer(b)).unwrap();
+        assert!(status.needed.is_empty());
+        assert_eq!(server.requests.borrow().len(), 1);
+        assert!(!server.requests.borrow()[0].to_string().contains("recoveryPassword"));
+    }
+
+    #[test]
+    fn a_new_key_is_sent_and_then_asked_about_again() {
+        let server = FakeServer::new(&[ID_A], true);
+        let status = confirm_with("SERIAL-1", &keys(), &|b| server.answer(b)).unwrap();
+        assert!(status.needed.is_empty());
+        let requests = server.requests.borrow();
+        assert_eq!(requests.len(), 3, "ask, send, ask again");
+        assert!(requests[1].to_string().contains(PW_B) && !requests[1].to_string().contains(PW_A));
+        assert!(!requests[2].to_string().contains("recoveryPassword"));
+    }
+
+    #[test]
+    fn a_server_that_does_not_keep_the_key_leaves_it_outstanding() {
+        let server = FakeServer::new(&[ID_A], false);
+        let status = confirm_with("SERIAL-1", &keys(), &|b| server.answer(b)).unwrap();
+        assert_eq!(status.needed, [ID_B]);
+    }
+
+    #[test]
+    fn a_needed_id_this_volume_does_not_have_is_ignored() {
+        let status = status_with("SERIAL-1", &keys(), &|_| Ok(vec!["{99999999-9999-9999-9999-999999999999}".to_string()])).unwrap();
+        assert!(status.needed.is_empty());
+        assert_eq!(status.protectors, [ID_A, ID_B]);
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_reached_is_an_error_not_a_confirmation() {
+        assert!(confirm_with("SERIAL-1", &keys(), &|_| anyhow::bail!("connection refused")).is_err());
     }
 }
