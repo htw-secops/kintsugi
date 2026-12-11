@@ -998,7 +998,9 @@ backend only.
 `hardware_check.rs` and `cper.rs` (0.43.0). The server's automatic investigation of an Unstable Windows
 host adds `hardwareCheck: true` and `actions` (`memory-test`, `device-updates`) to the log-collection
 request it already makes. `log_collection` then runs one read-only PowerShell pass **beside** the log read, inside the same
-five-minute budget (38 seconds on the HP, most of it the Windows Update search), runs the actions after
+five-minute budget (38 seconds on the HP, most of it the Windows Update search), from a file rather than inline
+(`os_update::run_powershell_file_within`, IP-1163: Falcon blocks its `MACHINE_PROBE` on the command line; see "Run from a
+file, never inline" under the hardware inventory), runs the actions after
 both, and uploads a `hardware` object with the log, capped at 32 KB by dropping the oldest fatal errors
 and shutdowns. A log read that fails reports the failure and runs no action, so nothing changes without
 its outcome reaching the server. The actions are the only things in log collection that change the
@@ -1256,17 +1258,22 @@ ported, not the code. The server's half is "What the PC is made of" in `src/CLAU
   The diagonal comes from the EDID's centimetres; the resolution is the largest listed mode. The script also raised each
   monitor's resolution to the graphics card's current one, which is a setting, not a fact about the monitor, so that is
   not ported. WmiMonitorID's texts are printed as their UTF-16 codes and decoded here, so no text can break a line.
-- **Run from a file, never inline** (IP-1156). `collect` writes the pass, with a BOM, to `hardware-inventory.ps1`
-  (`config::hardware_inventory_script_path`, beside `hardware-inventory.json`), runs it with `-File` through
-  `os_update::run_within` and deletes it after success, failure or the two-minute kill alike: `printers.rs::execute`'s
-  pattern, with its launch flags. As `-Command <script>` CrowdStrike Falcon refused the process at creation on the HP
+- **Run from a file, never inline** (IP-1156, IP-1163). `collect` writes the pass, with a BOM, to `hardware-inventory.ps1`
+  (`config::hardware_inventory_script_path`, beside `hardware-inventory.json`), runs it with `-File` and deletes it after
+  success, failure or the two-minute kill alike, through `os_update::run_powershell_file_within`: `printers.rs::execute`'s
+  pattern and launch flags, lifted into one helper. As `-Command <script>` CrowdStrike Falcon refused the process at creation on the HP
   test laptop ("Access is denied", os error 5; a "ReconCommands" detection), on the command line's *content*: SYSTEM
   PowerShell with WMI, MDM-bridge and `netsh mbn` reads inline is what a hijacked agent would run, and the block is right.
   So there is **no Falcon exclusion, by decision** (IP-1134, 11 Dec 2026): one for `kintsugi-agent.exe` would blind Falcon
   on every PC to exactly that. The `-File` run launched, as Ninja's file-based "Snipe bitbucket" launcher always has.
   `collect_runs_the_pass_from_a_file_never_inline` pins that no `-Command`/`-EncodedCommand` and no script text reaches
-  the command line. `hardware_check::read` still launches its pass (which includes the same `MACHINE_PROBE`) inline
-  through `os_update::run_powershell_within`; it is a separate launch, not changed here.
+  the command line. `hardware_check::read`, whose pass carries the same `MACHINE_PROBE`, goes through the same helper
+  with a file of its own (`hardware-check.ps1`, `config::hardware_check_script_path`), so the two never share a path;
+  `read_runs_the_pass_from_its_own_file_never_inline` pins it. **The rule for new code: a SYSTEM PowerShell pass that
+  inventories the machine (WMI/CIM hardware or system reads) goes through `run_powershell_file_within` with its own
+  path in `config`, never `run_powershell_within`.** Under `-File` a script's exit code is 0 unless it exits or throws,
+  where `-Command` also failed on a last command that set `$?` false; both passes run with `SilentlyContinue` and parse
+  their `KEY=value` lines either way.
 - **Sent when changed or a day old** (`due`): collected every check-in (one PowerShell pass, killed at two minutes),
   compared with `hardware-inventory.json`, which is written only after the server answered the check-in. An inventory with
   no fact in it is never sent.

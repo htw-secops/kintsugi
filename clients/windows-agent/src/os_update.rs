@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
@@ -269,6 +270,40 @@ pub(crate) fn run_powershell_within(script: &str, budget: std::time::Duration) -
     let mut command = Command::new(POWERSHELL);
     command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
     run_within(command, budget)
+}
+
+/// [`run_powershell_within`] with the script in a file rather than on the command line: `script` is written, with a BOM,
+/// to `path` in the agent's state directory, run with `-File` ([`powershell_file_command`]) and deleted afterwards,
+/// whether it succeeded, failed, timed out or could not be written. **A SYSTEM pass that inventories the machine (WMI/CIM
+/// hardware or system reads) goes through this, never inline**: as `-Command <script>` CrowdStrike Falcon refuses such a
+/// process at creation ("Access is denied", a "ReconCommands" detection), which is right of it, since SYSTEM PowerShell
+/// with recon commands on its command line is what a hijacked agent would run, and there is no Falcon exclusion, by
+/// decision (IP-1134, 11 Dec 2026). Used by `hardware_inventory::collect` and `hardware_check::read`; each caller has a
+/// path of its own in `config`, so two passes never share a file. It never creates the state directory: on an installed PC
+/// the service and `install.ps1` have made and locked it, and one made here would inherit `%ProgramData%`'s ACL. `printers.rs::execute` predates it and writes an input
+/// file beside its script, so it keeps its own copy of the pattern.
+pub(crate) fn run_powershell_file_within(path: &Path, script: &str, budget: std::time::Duration) -> Result<std::process::Output> {
+    if let Err(err) = write_powershell_file(path, script) {
+        let _ = std::fs::remove_file(path);
+        return Err(anyhow::Error::new(err).context(format!("could not write {}", path.display())));
+    }
+    let output = run_within(powershell_file_command(path), budget);
+    let _ = std::fs::remove_file(path);
+    output
+}
+
+/// The script as [`run_powershell_file_within`] writes it: with a BOM, so Windows PowerShell 5.1 reads the file as UTF-8
+/// (see `printers::with_bom`).
+pub(crate) fn write_powershell_file(path: &Path, script: &str) -> std::io::Result<()> {
+    std::fs::write(path, crate::printers::with_bom(script))
+}
+
+/// The launch [`run_powershell_file_within`] makes, with `printers.rs::execute`'s flags: the script is only ever the file
+/// at `path`, so no `-Command`, no `-EncodedCommand` and no script text reaches the command line.
+pub(crate) fn powershell_file_command(path: &Path) -> Command {
+    let mut command = Command::new(POWERSHELL);
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(path);
+    command
 }
 
 /// Runs `command` with its output captured, polls for it to finish and kills it at the deadline. Both

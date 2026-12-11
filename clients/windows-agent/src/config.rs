@@ -403,6 +403,13 @@ pub fn hardware_inventory_script_path() -> PathBuf {
     program_data_root().join("hardware-inventory.ps1")
 }
 
+/// The unstable-device investigation's hardware check pass, written for one run and deleted after it
+/// (`hardware_check::read`, through `os_update::run_powershell_file_within`), for the reason
+/// [`hardware_inventory_script_path`] gives. A name of its own, so the two passes never share a file.
+pub fn hardware_check_script_path() -> PathBuf {
+    program_data_root().join("hardware-check.ps1")
+}
+
 /// Where the time of the last health report is kept, so the next one reads only what is new.
 pub fn health_state_path() -> PathBuf {
     program_data_root().join("health-reported")
