@@ -1269,11 +1269,35 @@ ported, not the code. The server's half is "What the PC is made of" in `src/CLAU
   `collect_runs_the_pass_from_a_file_never_inline` pins that no `-Command`/`-EncodedCommand` and no script text reaches
   the command line. `hardware_check::read`, whose pass carries the same `MACHINE_PROBE`, goes through the same helper
   with a file of its own (`hardware-check.ps1`, `config::hardware_check_script_path`), so the two never share a path;
-  `read_runs_the_pass_from_its_own_file_never_inline` pins it. **The rule for new code: a SYSTEM PowerShell pass that
+  `read_runs_the_pass_from_its_own_file_never_inline` pins it. IP-1166 moved the other three SYSTEM passes with WMI/CIM
+  hardware reads the same way, each with its own file beside the others and a test pinning it through
+  `os_update::assert_runs_from_its_own_file`:
+
+  | Pass | When | File (`config::`) | Budget |
+  |---|---|---|---|
+  | `hardware_inventory::collect` | every check-in | `hardware-inventory.ps1` (`hardware_inventory_script_path`) | 2 min |
+  | `hardware_check::read` | an unstable-device investigation | `hardware-check.ps1` (`hardware_check_script_path`) | the collection's |
+  | `disk_encryption::state` (`Win32_EncryptableVolume`) | every check-in | `disk-encryption.ps1` (`disk_encryption_script_path`) | 60 s |
+  | `system_info::read_firmware_identity` (`Win32_ComputerSystemProduct`, BIOS, BaseBoard, SystemEnclosure) | `Agent::new`, only when the registry serial is missing | `firmware-identity.ps1` (`firmware_identity_script_path`) | 2 min |
+  | `maker_bios::tick` (`Win32_BIOS`, BitLocker resume) | the first check-in after a staged HP BIOS's restart | `maker-bios-check.ps1` (`maker_bios_check_script_path`) | 60 s |
+
+  The firmware pass had no budget before (`run_powershell` waits for ever); it got the inventory's two minutes rather
+  than BitLocker's one because it runs at service start, when WMI may still be starting, and a pass killed there falls
+  to the lower rungs of the serial chain. **Every one needs the state directory to exist, and the helper never makes
+  it**: `install.ps1` makes and locks it before its first `--check-in`, and the service's `logging::init` (its log is
+  there) runs before `Agent::new`, so even the firmware read at the first start has it. A write that fails is an error
+  like a PowerShell that would not start: BitLocker says `unknown`, the firmware read finds nothing (the chain goes on to
+  `MachineGuid`, as it always did when that pass failed), and the maker BIOS's read waits for the next check-in. The BIOS
+  flash itself (`maker_bios::stage`) still runs inline and was left out on purpose: its command line carries no
+  `Get-CimInstance`/WMI query, only the SoftPaq's signature check, BitLocker's cmdlets and HP's flasher.
+  **The rule for new code: a SYSTEM PowerShell pass that
   inventories the machine (WMI/CIM hardware or system reads) goes through `run_powershell_file_within` with its own
   path in `config`, never `run_powershell_within`.** Under `-File` a script's exit code is 0 unless it exits or throws,
   where `-Command` also failed on a last command that set `$?` false; both passes run with `SilentlyContinue` and parse
-  their `KEY=value` lines either way.
+  their `KEY=value` lines either way. Of IP-1166's three, BitLocker's is the only one that reads the exit code, and its
+  only failures are `-ErrorAction Stop` throws, which end a `-File` run with 1 as before (and leave no numbers, which is
+  `unknown` anyway); the firmware pass ends in `ConvertTo-Json` with every query `SilentlyContinue`, so exits 0 in both
+  forms; `maker_bios::tick` ignores the code. So no script gained an explicit `exit`.
 - **Sent when changed or a day old** (`due`): collected every check-in (one PowerShell pass, killed at two minutes),
   compared with `hardware-inventory.json`, which is written only after the server answered the check-in. An inventory with
   no fact in it is never sent.

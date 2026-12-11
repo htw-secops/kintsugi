@@ -410,6 +410,26 @@ pub fn hardware_check_script_path() -> PathBuf {
     program_data_root().join("hardware-check.ps1")
 }
 
+/// BitLocker's state on the system drive (`disk_encryption::state`, every check-in), written for one run and deleted after
+/// it through `os_update::run_powershell_file_within`, for the reason [`hardware_inventory_script_path`] gives
+/// (`Win32_EncryptableVolume` is a WMI read; IP-1166). A name of its own, so no two passes share a file.
+pub fn disk_encryption_script_path() -> PathBuf {
+    program_data_root().join("disk-encryption.ps1")
+}
+
+/// The SMBIOS identity fields (`system_info::read_firmware_identity`, only when the registry serial is missing), written
+/// for one run and deleted after it, for the reason [`hardware_inventory_script_path`] gives (IP-1166). A name of its own.
+pub fn firmware_identity_script_path() -> PathBuf {
+    program_data_root().join("firmware-identity.ps1")
+}
+
+/// The maker BIOS's after-the-restart read (`maker_bios::tick`: `Win32_BIOS` and BitLocker), written for one run and
+/// deleted after it, for the reason [`hardware_inventory_script_path`] gives (IP-1166). A name of its own, and not in
+/// the maker BIOS's download folder, which the flash empties.
+pub fn maker_bios_check_script_path() -> PathBuf {
+    program_data_root().join("maker-bios-check.ps1")
+}
+
 /// Where the time of the last health report is kept, so the next one reads only what is new.
 pub fn health_state_path() -> PathBuf {
     program_data_root().join("health-reported")
