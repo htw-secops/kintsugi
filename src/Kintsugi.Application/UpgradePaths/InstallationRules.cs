@@ -79,4 +79,40 @@ public static class InstallationRules
             && partsA.Concat(partsB).All(part => part.Length > 0 && part.All(char.IsAsciiDigit))
             && partsA[..^1].SequenceEqual(partsB[..^1]);
     }
+
+    /// <summary>
+    /// Whether an installation whose version cannot be read is behind, judged against the version Kintsugi itself last
+    /// installed on this host: true or false when that settles it, null when it does not apply and the usual verdict
+    /// (the package manager's, then the version comparison) stands.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An application whose uninstall entry has no DisplayVersion is reported as "Unknown" (winget) or "unknown" (the
+    /// agent's own fallback), and both usual verdicts call that behind whatever the latest is: winget orders Unknown
+    /// below every version and sets the Available column, and <see cref="VersionComparer.IsNewer"/> says yes to a version
+    /// it cannot read. Neither changes after an install, because the install does not add the DisplayVersion either. So
+    /// Google Cloud SDK on a Windows server was reinstalled at 595.0.0 at every hourly check-in, each one reported as a
+    /// success (the agent's read-back takes an unreadable version on the script's word), and the next inventory said
+    /// "Unknown" again (IP-1152).
+    /// </para>
+    /// <para>
+    /// The fix is to remember what was installed rather than to trust a reading that cannot change: once a Kintsugi
+    /// install of this application on this host succeeded and reported a readable version (the newest ApplicationPatched
+    /// event for it), only a latest version newer than that is offered. So it is installed once, not every run, and a
+    /// genuinely newer release (a security fix included) is still offered and installed, after which that one is
+    /// remembered. Before Kintsugi has ever installed it, nothing is known and the usual verdict stands, so it is
+    /// installed once as before. A readable installed version is never second-guessed: this applies only when the
+    /// inventory cannot say. Visibility is unchanged: the inventory row still reads "Unknown", and the host page's
+    /// pending list (the agent's own verdict, <see cref="Kintsugi.Domain.Entities.InstalledApplication.UpdateAvailable"/>)
+    /// still lists it.
+    /// </para>
+    /// </remarks>
+    /// <param name="installedVersion">The version the inventory reports.</param>
+    /// <param name="latestVersion">The upgrade path's latest version.</param>
+    /// <param name="lastInstalledByKintsugi">The version the newest successful Kintsugi install of it on this host
+    /// reported, or null when there is none (or it reported no readable version, such as "removed").</param>
+    public static bool? UpdateAvailableSinceKintsugiInstall(string installedVersion, string? latestVersion, string? lastInstalledByKintsugi) =>
+        VersionComparer.IsReadable(installedVersion) || !VersionComparer.IsReadable(lastInstalledByKintsugi)
+            ? null
+            : VersionComparer.IsNewer(latestVersion, lastInstalledByKintsugi!);
 }

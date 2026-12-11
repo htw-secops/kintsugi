@@ -958,4 +958,98 @@ public class UpgradePathRepositoryTests
         Assert.Equal("#!/bin/bash\n# majority\n", result!.Script);
         Assert.Equal("signed:majority", result.Signature);
     }
+    /// <summary>
+    /// The Google Cloud SDK case (IP-1152): a winget package whose uninstall entry has no DisplayVersion is listed as
+    /// "Unknown" with 595.0.0 in the Available column, so winget's own verdict says an update is pending, and says it
+    /// again after every install. The host's ApplicationPatched event is what settles it.
+    /// </summary>
+    private static Host UnknownVersionWingetHost(ApplicationDbContext context, string latest)
+    {
+        var host = new Host("server-1", "SERIAL-1", "Microsoft Windows Server 2022");
+        context.Hosts.Add(host);
+        AddManagedApplication(context, host.Id, "Google Cloud SDK", "Unknown", PackageManagerCatalog.Winget, updateAvailable: true);
+        context.UpgradePaths.Add(UpgradePath.Create(
+            "Google Cloud SDK", PlatformBucket.ForPackageManager(PackageManagerCatalog.Winget), UpgradePathStatus.Found, latest,
+            UpgradeMethod.Script, null, null, null, null, null, "winget...\n"));
+        return host;
+    }
+
+    [Fact]
+    public async Task GetStatusesAsync_UnknownInstalledVersion_IsOfferedBeforeKintsugiHasInstalledIt()
+    {
+        await using var context = CreateContext();
+        UnknownVersionWingetHost(context, "595.0.0");
+        await context.SaveChangesAsync();
+
+        var result = await new UpgradePathRepository(context).GetStatusesAsync("SERIAL-1", CancellationToken.None);
+
+        Assert.True(result.Single(s => s.ApplicationName == "Google Cloud SDK").UpdateAvailable);
+    }
+
+    [Fact]
+    public async Task GetStatusesAsync_UnknownInstalledVersion_IsNotOfferedAgainAfterASuccessfulInstall()
+    {
+        await using var context = CreateContext();
+        var host = UnknownVersionWingetHost(context, "595.0.0");
+        context.HostEvents.Add(HostEvent.Record(
+            host.Id, HostEventKind.ApplicationPatched, "Google Cloud SDK", DateTimeOffset.UtcNow.AddHours(-1), fromVersion: "Unknown", toVersion: "595.0.0"));
+        await context.SaveChangesAsync();
+
+        var result = await new UpgradePathRepository(context).GetStatusesAsync("SERIAL-1", CancellationToken.None);
+
+        var row = result.Single(s => s.ApplicationName == "Google Cloud SDK");
+        Assert.False(row.UpdateAvailable);
+        // Still on the work list and still reading Unknown: settled, not hidden.
+        Assert.Equal("Unknown", row.InstalledVersion);
+    }
+
+    [Fact]
+    public async Task GetStatusesAsync_UnknownInstalledVersion_IsStillOfferedAGenuinelyNewerRelease()
+    {
+        await using var context = CreateContext();
+        var host = UnknownVersionWingetHost(context, "596.0.0");
+        context.HostEvents.Add(HostEvent.Record(
+            host.Id, HostEventKind.ApplicationPatched, "Google Cloud SDK", DateTimeOffset.UtcNow.AddDays(-2), fromVersion: "Unknown", toVersion: "595.0.0"));
+        await context.SaveChangesAsync();
+
+        var result = await new UpgradePathRepository(context).GetStatusesAsync("SERIAL-1", CancellationToken.None);
+
+        Assert.True(result.Single(s => s.ApplicationName == "Google Cloud SDK").UpdateAvailable);
+    }
+
+    [Fact]
+    public async Task GetStatusesAsync_UnknownInstalledVersion_IsJudgedByTheNewestInstall_OnThisHostOnly()
+    {
+        await using var context = CreateContext();
+        var host = UnknownVersionWingetHost(context, "596.0.0");
+        var other = new Host("server-2", "SERIAL-2", "Microsoft Windows Server 2022");
+        context.Hosts.Add(other);
+        context.HostEvents.AddRange(
+            HostEvent.Record(host.Id, HostEventKind.ApplicationPatched, "Google Cloud SDK", DateTimeOffset.UtcNow.AddDays(-3), toVersion: "596.0.0"),
+            // The newest event is the latest word: a removal since then means nothing Kintsugi installed is there now.
+            HostEvent.Record(host.Id, HostEventKind.ApplicationPatched, "Google Cloud SDK", DateTimeOffset.UtcNow.AddDays(-1), toVersion: "removed"),
+            // Another host's install says nothing about this one.
+            HostEvent.Record(other.Id, HostEventKind.ApplicationPatched, "Google Cloud SDK", DateTimeOffset.UtcNow, toVersion: "596.0.0"));
+        await context.SaveChangesAsync();
+
+        var result = await new UpgradePathRepository(context).GetStatusesAsync("SERIAL-1", CancellationToken.None);
+
+        Assert.True(result.Single(s => s.ApplicationName == "Google Cloud SDK").UpdateAvailable);
+    }
+
+    [Fact]
+    public async Task GetStatusesAsync_AReadableInstalledVersion_IsNotSettledByAnEarlierInstall()
+    {
+        await using var context = CreateContext();
+        var host = new Host("host-1", "SERIAL-1", "macOS 15.0");
+        context.Hosts.Add(host);
+        context.InstalledApplications.Add(new InstalledApplication(host.Id, "Firefox", "128.0"));
+        context.UpgradePaths.Add(UpgradePath.Create("Firefox", "macOS", UpgradePathStatus.Found, "129.0", UpgradeMethod.Script, null, null, null, null, null));
+        context.HostEvents.Add(HostEvent.Record(host.Id, HostEventKind.ApplicationPatched, "Firefox", DateTimeOffset.UtcNow, toVersion: "129.0"));
+        await context.SaveChangesAsync();
+
+        var result = await new UpgradePathRepository(context).GetStatusesAsync("SERIAL-1", CancellationToken.None);
+
+        Assert.True(result.Single().UpdateAvailable);
+    }
 }
