@@ -34,6 +34,22 @@ public static class ApplicationUpdateFailure
     // would name the first (PDF Architect 9 on 27 hosts showed 0x8A150114 while 0x8A150011 stopped every run).
     private static readonly Regex ReinstallDownloadFailed = new(@"could not download the new version \((0x[0-9A-Fa-f]{8})\)", RegexOptions.Compiled);
 
+    // The winget script's last line when the reinstall stopped before removing anything because the installed version's
+    // uninstaller has no silent mode (PDF Architect 9, whose uninstaller waited in session 0 until it was
+    // killed, 374 times on 28 PCs). Before the script checked, the same thing read as the uninstall "still running after
+    // 20 minutes", and older scripts and other uninstallers can still say that.
+    private static readonly Regex UninstallNeedsAClick = new(@"uninstaller has no silent mode|the uninstall of .+ was still running after 20 minutes and was stopped", RegexOptions.Compiled);
+
+    // winget.exe would not start at all: the script's own line, or the PowerShell error an older script printed with a
+    // stack trace (one PC, three applications in one run, Dec 2026).
+    private static readonly Regex WingetCannotStart = new(@"winget cannot be started on this PC|winget\.exe.{0,200}is not a valid application for this OS platform", RegexOptions.Compiled | RegexOptions.Singleline);
+
+    // The winget script's last line for 0x80070057 on an application installed as an MSIX package (Claude, the new Teams).
+    private static readonly Regex InstalledAsMsix = new(@"is installed as an MSIX package", RegexOptions.Compiled);
+
+    // The Windows and macOS agents' read-back after a script that exited 0 (upgrade.rs, check_version_after_patch).
+    private static readonly Regex VersionUnchanged = new(@"exited successfully, but the application is still at version", RegexOptions.Compiled);
+
     // What to do, only for the codes whose meaning leaves no doubt. Every other documented code still
     // gets Microsoft's description; a guessed remedy would be worse than none.
     private static readonly Dictionary<uint, string> FixFor = new()
@@ -60,6 +76,38 @@ public static class ApplicationUpdateFailure
                 "Removed to reinstall, and the new version did not install",
                 "winget could not upgrade this application in place, so the old version was removed to install the new one, and that install failed twice. This host no longer has the application.",
                 "Read the output below for why the install failed, fix that, then install the application again: a Required software title for it, or the vendor's installer.");
+        }
+
+        if (UninstallNeedsAClick.IsMatch(details))
+        {
+            return new OperatingSystemUpdateFailure.Cause(
+                "Its uninstaller needs somebody to click",
+                "winget cannot upgrade this application in place, so Kintsugi would remove the old version and install the new one. The old version's uninstaller has no silent mode: run unattended it waits for a click nobody can give, so Kintsugi does not start it, and the old version is still installed.",
+                "Uninstall the old version at the PC (Settings > Apps, signed in as an administrator), then install the new one with a Required software title or the vendor's installer. Kintsugi tries this at most once a day meanwhile.");
+        }
+
+        if (WingetCannotStart.IsMatch(details))
+        {
+            return new OperatingSystemUpdateFailure.Cause(
+                "winget could not be started",
+                "Windows would not run winget.exe on this PC (\"not a valid application for this OS platform\"), so no winget update could start. App Installer, which carries winget, was part-way through an update, or its files are damaged.",
+                "Usually nothing: the next cycle tries again once App Installer has finished updating. If it keeps failing, reinstall App Installer on the PC from the Microsoft Store.");
+        }
+
+        if (InstalledAsMsix.IsMatch(details))
+        {
+            return new OperatingSystemUpdateFailure.Cause(
+                "Kintsugi cannot update this MSIX app",
+                "The application is installed as an MSIX package, which Windows keeps separately for each person who uses the PC. Kintsugi runs winget as SYSTEM, and winget cannot upgrade a per-person MSIX package from there (0x80070057, \"the parameter is incorrect\"). Nothing on the PC is wrong.",
+                "Nothing on the PC: the application updates itself, or through the Microsoft Store, when the person uses it. Kintsugi tries this at most once a day. To stop the attempts, mark the application as managed elsewhere.");
+        }
+
+        if (VersionUnchanged.IsMatch(details))
+        {
+            return new OperatingSystemUpdateFailure.Cause(
+                "The update ran, but the version did not change",
+                "The update script finished without an error, yet the PC still reports the old version. Usual reasons: two copies of the application are installed side by side and the update reached the other one (an older Visual C++ runtime beside the new one), the installed copy belongs to one person and the update was installed for the whole PC, the installer hands the work to a background updater that had not finished, or the new version is waiting for a restart.",
+                "Look on the PC at Settings > Apps for two entries of this application or one installed for a single person. Restart if an update is waiting. If it is still behind after that, remove the extra copy.");
         }
 
         if (ReinstallDownloadFailed.Match(details) is { Success: true } download)

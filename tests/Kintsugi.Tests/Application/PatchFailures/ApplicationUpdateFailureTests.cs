@@ -150,4 +150,47 @@ public class ApplicationUpdateFailureTests
     {
         Assert.Null(ApplicationUpdateFailure.Explain(application, details));
     }
+
+    /// <summary>The reinstall stopped before removing anything: the old version's uninstaller cannot run silently (IP-1170).</summary>
+    [Theory]
+    [InlineData("not reinstalled: the installer cannot upgrade the installed PDF Architect 9 in place (0x8A150114), and PDF Architect 9's uninstaller has no silent mode (its uninstall entry has no QuietUninstallString), so it would wait for a click nobody can give; nothing was removed")]
+    [InlineData("the new version is downloaded and signed, so the installed HP Support Assistant is removed\nthe uninstall of HP Support Assistant was still running after 20 minutes and was stopped\nnot reinstalled: ... (0x8A15008E), and winget still lists HP Support Assistant three minutes after its uninstall was stopped after 20 minutes")]
+    public void AnUninstallerThatWaitsForAClick_IsSaidSo_NotTheWingetCode(string details)
+    {
+        var cause = ApplicationUpdateFailure.Explain("PDF Architect 9", details);
+
+        Assert.Equal("Its uninstaller needs somebody to click", cause!.Title);
+        Assert.Contains("old version is still installed", cause.Explanation);
+    }
+
+    [Theory]
+    [InlineData("winget cannot be started on this PC: C:\\Program Files\\WindowsApps\\x\\winget.exe could not be started (Program 'winget.exe' failed to run: The specified executable is not a valid application for this OS platform.)")]
+    // What an older script printed: PowerShell's own error and a stack trace.
+    [InlineData("Program 'winget.exe' failed to run: The specified executable is not a valid application for this OS platform.At line:1 char:1\n+ & $winget @arguments")]
+    public void AWingetThatWillNotStart_IsSaidSo(string details)
+    {
+        Assert.Equal("winget could not be started", ApplicationUpdateFailure.Explain("LibreOffice 26.2.4.2", details)!.Title);
+    }
+
+    [Fact]
+    public void AnMsixAppWingetCannotUpgradeAsSystem_IsSaidSo()
+    {
+        var cause = ApplicationUpdateFailure.Explain(
+            "MSTeams",
+            "winget upgrade ...\nnot upgraded: MSTeams is installed as an MSIX package, which Windows keeps for each user, and winget running as SYSTEM cannot upgrade it (0x80070057); it updates itself, or through the Microsoft Store");
+
+        Assert.Equal("Kintsugi cannot update this MSIX app", cause!.Title);
+        Assert.Contains("managed elsewhere", cause.SuggestedFix);
+    }
+
+    [Theory]
+    [InlineData("Microsoft Visual C++ 2005 Redistributable (x64)", "the update script for Microsoft Visual C++ 2005 Redistributable (x64) exited successfully, but the application is still at version 8.0.59192, expected 8.0.61000: nothing was installed, or the installer is still running or waiting for a restart")]
+    [InlineData("android-studio", "the update script for android-studio exited successfully, but the application is still at version 2025.1.1.13: nothing was installed, or the installer is still running or waiting for a restart")]
+    public void AnUpdateThatLeftTheVersionWhereItWas_IsExplained(string application, string details)
+    {
+        var cause = ApplicationUpdateFailure.Explain(application, details);
+
+        Assert.Equal("The update ran, but the version did not change", cause!.Title);
+        Assert.Contains("side by side", cause.Explanation);
+    }
 }
