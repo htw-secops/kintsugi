@@ -184,6 +184,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text(_password), findsOneWidget);
+    expect(find.byKey(const Key('bitlocker-clipboard-note')), findsOneWidget, reason: 'the password comes with the clipboard note');
     expect(repository.reveals, [('k1', 'Recovery screen after a BIOS update')]);
     expect(find.byKey(const Key('bitlocker-reveal')), findsNothing, reason: 'one reveal per dialog');
     await tester.tap(find.byKey(const Key('bitlocker-copy')));

@@ -1119,9 +1119,6 @@ mod tests {
         assert!(check(known).items.is_empty());
     }
 
-    /// The real write path against the real registry: what it writes is what `read_machine_value` reads.
-    /// A developer's unelevated shell skips rather than fails. CI (which sets `CI`) never skips: its
-    /// runner is elevated, and a passing test's output is hidden, so a skip there would look like a pass.
     /// A PC that must not be asked about BitLocker: every test document without a `bitlocker` item goes through it.
     pub(crate) struct NoBitLocker;
 
@@ -1292,6 +1289,9 @@ mod tests {
         assert_eq!(item_of(&second, "disk.bitlocker").observed.as_deref(), Some("off"), "judged as audit");
     }
 
+    /// The real write path against the real registry: what it writes is what `read_machine_value` reads.
+    /// A developer's unelevated shell skips rather than fails. CI (which sets `CI`) never skips: its
+    /// runner is elevated, and a passing test's output is hidden, so a skip there would look like a pass.
     #[test]
     fn write_machine_value_round_trips_through_the_registry() {
         let path = format!(r"SOFTWARE\Kintsugi-agent-test-{}", std::process::id());
