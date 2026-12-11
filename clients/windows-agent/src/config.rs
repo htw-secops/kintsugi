@@ -396,6 +396,13 @@ pub fn hardware_inventory_state_path() -> PathBuf {
     program_data_root().join("hardware-inventory.json")
 }
 
+/// The hardware inventory's PowerShell pass, written for one run and deleted after it (`hardware_inventory::collect`):
+/// it runs with `-File`, never inline, because CrowdStrike Falcon blocks SYSTEM PowerShell carrying those recon commands
+/// on its command line (IP-1134, 11 Dec 2026). The sibling of [`printers_script_path`], for the same reason of shape.
+pub fn hardware_inventory_script_path() -> PathBuf {
+    program_data_root().join("hardware-inventory.ps1")
+}
+
 /// Where the time of the last health report is kept, so the next one reads only what is new.
 pub fn health_state_path() -> PathBuf {
     program_data_root().join("health-reported")
