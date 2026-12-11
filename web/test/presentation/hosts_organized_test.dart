@@ -650,31 +650,43 @@ void main() {
   });
 
   group('the filters the person chooses', () {
-    testWidgets('+ Add filter lists the fields, then the values with counts, and applies as a chip', (tester) async {
+    testWidgets('+ Add filter shows the quick fields as ticks that apply at once, and lists the other fields', (tester) async {
       await pump(tester);
 
       await tester.tap(find.byKey(const Key('add-filter')));
       await tester.pumpAndSettle();
-      for (final field in ['connection', 'updates', 'cves', 'departmentSet', 'locationSet', 'organization', 'department',
-          'location', 'system', 'model', 'status', 'health']) {
+      for (final field in ['departmentSet', 'locationSet', 'organization', 'department', 'location', 'system', 'model',
+          'status', 'health']) {
         expect(find.byKey(Key('filter-field-$field')), findsOneWidget, reason: field);
       }
+      expect(find.byKey(const Key('quick-connection-Online')), findsOneWidget);
+      expect(find.byKey(const Key('quick-securityAgents-Not expected')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('quick-connection-Online')), matching: find.text('2')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('quick-connection-Not online')), matching: find.text('2')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('filter-field-connection')));
+      // No Apply: the tick filters at once, and the menu stays open for the next one.
+      await tester.tap(find.byKey(const Key('quick-connection-Not online')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('filter-value-Online')), findsOneWidget);
-      expect(find.byKey(const Key('filter-value-Not online')), findsOneWidget);
-      expect(find.descendant(of: find.byKey(const Key('filter-value-Online')), matching: find.text('2')), findsOneWidget);
-      expect(find.descendant(of: find.byKey(const Key('filter-value-Not online')), matching: find.text('2')), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('filter-value-Not online')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('filter-apply')));
-      await tester.pumpAndSettle();
-
       expect(find.text('Connection: Not online'), findsOneWidget);
       expect(order(tester), ['bravo', 'delta']);
       expect(find.text('2 of 4 host(s) match the filters'), findsOneWidget);
+      expect(find.byKey(const Key('quick-updates-With updates')), findsOneWidget);
+
+      // A second value of the same field is OR; a tick in another field is AND.
+      await tester.tap(find.byKey(const Key('quick-connection-Online')));
+      await tester.pumpAndSettle();
+      expect(find.text('Connection: Not online, Online'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('quick-connection-Online')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('quick-updates-None')));
+      await tester.pumpAndSettle();
+      expect(find.text('Updates: None'), findsOneWidget);
+      expect(find.text('Connection: Not online'), findsOneWidget);
+
+      // Unticking the last value removes the chip.
+      await tester.tap(find.byKey(const Key('quick-updates-None')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('chip-updates')), findsNothing);
     });
 
     testWidgets('a two-option field offers exactly its two values', (tester) async {
@@ -696,11 +708,18 @@ void main() {
       Future<void> choose(String field, String value) async {
         await tester.tap(find.byKey(const Key('add-filter')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(Key('filter-field-$field')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(Key('filter-value-$value')));
-        await tester.pump();
-        await tester.tap(find.byKey(const Key('filter-apply')));
+        if (field == 'connection') {
+          await tester.tap(find.byKey(Key('quick-$field-$value')));
+          await tester.pumpAndSettle();
+          // The menu stays open after a tick; a press anywhere else closes it.
+          await tester.tapAt(const Offset(4, 4));
+        } else {
+          await tester.tap(find.byKey(Key('filter-field-$field')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(Key('filter-value-$value')));
+          await tester.pump();
+          await tester.tap(find.byKey(const Key('filter-apply')));
+        }
         await tester.pumpAndSettle();
       }
 

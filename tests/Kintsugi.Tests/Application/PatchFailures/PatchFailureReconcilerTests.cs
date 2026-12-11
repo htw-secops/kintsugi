@@ -15,18 +15,27 @@ public class PatchFailureReconcilerTests
     private readonly Mock<IUpgradePathRepository> _paths = new();
     private readonly Mock<ISoftwareTitleRepository> _titles = new();
     private readonly Mock<IHostRepository> _hosts = new();
-    private readonly Guid _hostId = Guid.NewGuid();
+    private readonly Host _host = new("pc-1", "SERIAL-1", "Windows 11 Pro");
+    private Guid _hostId => _host.Id;
 
-    public PatchFailureReconcilerTests() =>
+    public PatchFailureReconcilerTests()
+    {
         _titles.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _hosts.Setup(r => r.GetByIdAsync(_host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(_host);
+    }
 
     private PatchFailureReconciler Create() => new(_failures.Object, _installed.Object, _paths.Object, _titles.Object, _hosts.Object);
 
     private void Titles(params SoftwareTitle[] titles) =>
         _titles.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(titles);
 
-    private static SoftwareTitle Prohibited(string name, string? detectAs = null) =>
-        SoftwareTitle.Create(name, "Windows", null, "Windows", null, detectAs, SoftwareMode.Prohibited, [], "admin@example.com");
+    /// <summary>A Prohibited Windows title for end-user devices, assigned to every Windows host unless told otherwise.</summary>
+    private static SoftwareTitle Prohibited(string name, string? detectAs = null, bool assigned = true)
+    {
+        var title = SoftwareTitle.Create(name, "Windows", null, "Windows", null, detectAs, SoftwareMode.Prohibited, [], "admin@example.com");
+        title.Assign(assigned, [], "admin@example.com");
+        return title;
+    }
 
     private PatchFailure Failure(string app, string? attempted) =>
         PatchFailure.Open(_hostId, app, "Homebrew", "1.0", attempted, "exit 1", Now.AddDays(-2));
@@ -244,6 +253,8 @@ public class PatchFailureReconcilerTests
     {
         var failure = PatchFailure.Open(_hostId, "Zoho Assist", "Windows", null, marker, "uninstaller exited 1603", Now.AddDays(-2));
         Inventory(new InstalledApplication(_hostId, "Zoho Assist", "5.0.1"));
+        // The removal is still served (see AFailedRemoval_TheTitleNoLongerApplies_ClosesAsNoLongerApplicable for when not).
+        Titles(Prohibited("Zoho Assist"));
         _paths.Setup(r => r.GetAllForApplicationAsync("Zoho Assist", It.IsAny<CancellationToken>()))
             .ReturnsAsync([UpgradePath.Create("Zoho Assist", "Windows", UpgradePathStatus.Found, "5.0.1", UpgradeMethod.Script, null, null, null, null, null, script: "x")]);
         // The precondition the fix exists for: on versions alone this row reads as up to date.
@@ -283,6 +294,61 @@ public class PatchFailureReconcilerTests
         var failure = PatchFailure.Open(_hostId, "Zoho Assist", "Windows", null, "removed", "uninstaller exited 1603", Now.AddHours(-1));
         Inventory(new InstalledApplication(_hostId, "Zoho Assist Unattended Agent", "5.0.1"));
         Titles(Prohibited("Zoho Assist", detectAs: "Zoho Assist"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// <summary>
+    /// The software is still there, but the work list no longer serves its removal to this host, so no success report
+    /// will ever come. A server kept a Splashtop removal failure for good after IP-1141 made the title an end-user
+    /// devices' one: the app was still listed (its uninstaller long gone), the title still detected it, and the row
+    /// could never close.
+    /// </summary>
+    [Fact]
+    public async Task AFailedRemoval_TheTitleIsNoLongerForThisHostsRole_ClosesAsNoLongerApplicable()
+    {
+        _host.RecordRole(isServer: true);
+        var failure = PatchFailure.Open(_hostId, "Splashtop Software Updater", "Windows", null, "removed", "ERROR: Uninstaller not found", Now.AddHours(-1));
+        Inventory(new InstalledApplication(_hostId, "Splashtop Software Updater", "1.5.6.16"));
+        Titles(Prohibited("Splashtop Software Updater"));
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    /// Unassigned from the host, or deleted outright: either way the removal is not served any more.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailedRemoval_TheTitleNoLongerApplies_ClosesAsNoLongerApplicable(bool titleExists)
+    {
+        var failure = PatchFailure.Open(_hostId, "Zoho Assist", "Windows", null, "removed", "uninstaller exited 1603", Now.AddHours(-1));
+        Inventory(new InstalledApplication(_hostId, "Zoho Assist", "5.0.1"));
+        if (titleExists)
+        {
+            Titles(Prohibited("Zoho Assist", assigned: false));
+        }
+
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    /// A host that is not there to look at (removed meanwhile) has no work list to compare with, so nothing is closed.
+    [Fact]
+    public async Task AFailedRemoval_AnUnknownHost_StaysOutstanding()
+    {
+        var failure = PatchFailure.Open(Guid.NewGuid(), "Zoho Assist", "Windows", null, "removed", "uninstaller exited 1603", Now.AddHours(-1));
+        _installed.Setup(r => r.GetByHostIdAsync(failure.HostId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new InstalledApplication(failure.HostId, "Google Chrome", "143.0")]);
         NoPaths();
 
         await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
@@ -375,6 +441,7 @@ public class PatchFailureReconcilerTests
     public async Task AShutdownFailure_OnAHostTheServerCannotFind_StaysOpen()
     {
         var failure = WindowsFailure(ShutDown);
+        _hosts.Setup(r => r.GetByIdAsync(_hostId, It.IsAny<CancellationToken>())).ReturnsAsync((Host?)null);
         Inventory();
         NoPaths();
 
