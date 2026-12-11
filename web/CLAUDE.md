@@ -669,6 +669,12 @@ failed), as "Patch now" is. A refusal from stale state is shown as "Run now was 
 same PUT would otherwise replace the value with nobody having said so. A title's `platform` is
 always its OS (`Windows`, `macOS` or `Linux`); `packageManager` is what says which kind it is.
 
+**"Except these hosts" appears only while "Every … host" is ticked** (IP-1179), and it is the form's last box, so showing or
+hiding it never moves the boxes above (an element that moves loses what was typed into it). Unticking sends no exemptions.
+`SoftwareTitle.excludedHostNames` reads absent as none, the row then says "All hosts except N", and
+`SoftwareRepositoryImpl.assign` always sends `excludedHostNames`, because the server reads a missing list as "none" and
+would clear them.
+
 **The assignment form is the Software screen's own, not Baselines'.** `_AssignmentForm` in
 `baseline_screen.dart` is private, and IP-875 was changing it while this was built. When a shared
 assignment widget exists, replace both with it. A mode the client does not recognise maps to

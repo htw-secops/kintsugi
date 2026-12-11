@@ -68,7 +68,8 @@ public class GetSoftwareQueryHandler : IRequestHandler<GetSoftwareQuery, Softwar
                 counts.GetValueOrDefault(SoftwareHostState.NotApplicable),
                 script.State,
                 title.WaitForPrinters,
-                title.Role));
+                title.Role,
+                fleet.HostNamesOf(title.ExcludedHostIds)));
         }
 
         return new SoftwareScreenDto(dtos, secrets);

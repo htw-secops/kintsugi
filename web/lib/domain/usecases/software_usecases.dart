@@ -44,8 +44,13 @@ class AssignSoftwareTitle {
 
   final SoftwareRepository _repository;
 
-  Future<SoftwareOverview> call(String id, {required bool allHosts, required List<String> hostNames}) =>
-      _repository.assign(id, allHosts: allHosts, hostNames: hostNames);
+  Future<SoftwareOverview> call(
+    String id, {
+    required bool allHosts,
+    required List<String> hostNames,
+    List<String> excludedHostNames = const [],
+  }) =>
+      _repository.assign(id, allHosts: allHosts, hostNames: hostNames, excludedHostNames: excludedHostNames);
 }
 
 /// Asks every host still pending on a title to act within the minute rather than at its next

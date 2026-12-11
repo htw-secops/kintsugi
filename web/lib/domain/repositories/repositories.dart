@@ -403,7 +403,14 @@ abstract interface class SoftwareRepository {
     bool waitForPrinters = false,
   });
 
-  Future<SoftwareOverview> assign(String id, {required bool allHosts, required List<String> hostNames});
+  /// [excludedHostNames] are hosts an all-hosts assignment leaves out (IP-1179); the server refuses them without
+  /// [allHosts].
+  Future<SoftwareOverview> assign(
+    String id, {
+    required bool allHosts,
+    required List<String> hostNames,
+    required List<String> excludedHostNames,
+  });
 
   Future<SoftwareRunNowResult> runNow(String id);
 

@@ -198,7 +198,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
   the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
   the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it
-  decides whether the server serves the uninstall row, not what the row says.
+  decides whether the server serves the uninstall row, not what the row says. `SoftwareTitleDto.excludedHostNames`
+  (IP-1179) is read the same way, as empty when absent, and `assign` always sends `excludedHostNames` for the same reason:
+  the assignment replaces what is stored. No agent sees exclusions either.
 - **The package entries are source-package names, and that is a contract not a convention.** The
   server hands them straight to OSV, which keys on source packages: `libssl3` answers 0
   vulnerabilities on Ubuntu 22.04 where `openssl` answers 48. An agent "helpfully" switched to
