@@ -1479,11 +1479,14 @@ current; they show it, they no longer cause a reinstall.
 
 **An application installed for one person only is served no upgrade at all** (IP-1176). The Windows agent reads every
 signed-in user's uninstall hive and flags an application it found only there, never machine-wide, `perUserOnly`
-(`InstalledApplication.PerUserOnly`; a per-user MSI or MSIX package that winget lists gets it too). Every upgrade runs as
+(`InstalledApplication.PerUserOnly`; a per-user MSI or MSIX package that winget lists gets it too, and, from the Windows
+agent released with IP-1176, a winget row whose name is in a user hive or SYSTEM's own HKCU and in neither HKLM view:
+`system_info::per_user_registry_names`). Every upgrade runs as
 SYSTEM, which cannot update one person's copy: an AI-written script finds no machine-wide install and exits 1
 ("installed per user only": Docker Desktop, DBeaver, Firefox), and the server-written winget script installs a
 `Scope: user` package for SYSTEM and leaves the person's copy where it was (Logi Tune, IAP Desktop). So each failed at
-every hourly check-in for ever. Running the update as the signed-in person was rejected in IP-941, and IP-1165 forbids
+every hourly check-in for ever. The winget kind is covered only once a PC runs that agent: an older one claims the name for
+the winget row and never flags it, and the server cannot tell such a row apart. Running the update as the signed-in person was rejected in IP-941, and IP-1165 forbids
 SYSTEM acting on anything read from a user hive, so the decision is the work list's: `InstallationRules.IsServedAnUpgrade`
 is false for such a row and `UpgradePathRepository.GetStatusesAsync` leaves it out, as it leaves out an application
 another tool patches. Four things follow, each pinned by `PerUserOnlyInstallTests`:

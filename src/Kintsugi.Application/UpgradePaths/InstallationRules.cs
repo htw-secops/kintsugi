@@ -29,7 +29,9 @@ public static class InstallationRules
     /// themselves: an AI-written script finds no machine-wide install and exits 1 ("installed per user only", IP-1169's
     /// Docker Desktop, DBeaver and Firefox scripts), and winget as SYSTEM installs a Scope: user package for SYSTEM and
     /// leaves the person's copy where it was (Logi Tune, IAP Desktop, IP-1170). So the row failed at every hourly check-in
-    /// for ever. Running the update as the signed-in person was rejected in IP-941, and IP-1165 forbids SYSTEM acting on
+    /// for ever. The second kind reaches this rule only from the Windows agent that flags a winget row whose name is in a
+    /// user hive and in no HKLM view (<c>system_info::per_user_registry_names</c>); an older agent sends it as an ordinary
+    /// winget row, which this cannot tell apart. Running the update as the signed-in person was rejected in IP-941, and IP-1165 forbids SYSTEM acting on
     /// anything taken from a user hive, so the work list leaves the upgrade out instead. An application installed both
     /// machine-wide and per user is not per-user-only (the agent sends the flag only when no machine-wide copy exists), so
     /// the machine copy is still served. Only the upgrade: a software title's removal of a per-user app is an action row,
