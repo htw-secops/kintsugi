@@ -1620,12 +1620,19 @@ type or secret. The agent repeats both ranges and the method list in `bitlocker.
   `/api/bitlocker-keys` and **confirmed by a fresh IDs-only question that lists nothing as `needed`**, then the TPM
   protector, then `Encrypt` (used space only, the item's method). A disk whose key the server has not confirmed it holds
   is never encrypted. Guards first: a TPM present, enabled, activated and ready; the OS volume, fully decrypted; no repair
-  install, feature upgrade, Windows update or HP BIOS flash running, staged or waiting for its restart; the server answering.
+  install, feature upgrade, Windows update or HP BIOS flash running, staged or waiting for its restart; the server having
+  answered this check-in's baseline fetch (not the cached copy), since a PC with no recovery password yet asks the escrow
+  route nothing until the password exists.
   A failed step stops there and leaves what it added: a spare protector on a decrypted volume is harmless.
 - **Protection suspended with no restart count** (`GetSuspendCount` answers 0) on a fully encrypted volume, for longer
-  than `suspendedDays` since the agent first saw it, with nothing being serviced and the key confirmed escrowed:
-  `EnableKeyProtectors`. **A suspension with a restart count is never resumed**: that is Windows Update, a repair install
+  than `suspendedDays` since the agent first saw it, with nothing being serviced, a usable TPM, at least one TPM-based
+  protector on the volume, and the key confirmed escrowed: `EnableKeyProtectors`. Without the TPM checks, protection would
+  come back on the recovery password alone, which is the recovery screen at every boot. **A suspension with a restart count is never resumed**: that is Windows Update, a repair install
   or HP's BIOS flasher, and Windows resumes it at the count's end. An answer Windows does not give plainly is left alone.
+
+**One acts per check-in.** A host can be served several baselines, each with a `bitlocker` item; only the first in
+enforce acts (`claim_enforce`), and the rest are judged as audit, so a failed turn-on is not retried within the
+check-in and two encryption methods never race. Which is first follows the order the server serves the baselines in.
 
 Audit reports `on; key escrowed` (Compliant), `on; key not escrowed` or `on; no recovery password`, `off`, encrypting or
 suspended (Drifted), and changes nothing. Every attempt is reported (`corrected`), and a guard that held enforce back is
@@ -1677,12 +1684,14 @@ the password or the reason. A key that cannot be decrypted is a 409 and records 
 
 **A revealed key is rotated, always** (IP-1160). A revealed password has been read by a person, usually aloud or typed
 at a recovery screen, so it should stop working once the PC is back; Intune does the same. There is no setting to turn
-this off, because a revealed key is a used key. `BitLockerRecoveryKey.Revealed` marks a current key `RotationRequestedUtc`
-(a superseded one is already off the PC). The escrow answer then carries `rotate`: the requested keys this very report
-lists for this volume, never one the PC no longer has. The agent adds a new password, escrows it, waits for a fresh
+this off, because a revealed key is a used key. `BitLockerRecoveryKey.Revealed` marks the key `RotationRequestedUtc`,
+superseded or not, and nothing clears it: `RotationPending` (requested and current) is what goes quiet once the PC stops
+listing it, so a revealed key that comes back (a restored image, or a report that left it out because one read failed)
+is asked for again. The escrow answer then carries `rotate`: the requested keys this very report lists for this volume,
+never one the PC no longer has. The agent adds a new password, escrows it, waits for a fresh
 question to confirm the server holds it, and only then deletes the old protector (`bitlocker_keys::rotate_one`). When a
-later report leaves the old ID out, the ordinary supersede retires it, `Supersede` clears the request, and the host gets
-a `BitLockerKeyRotated` event. A rotation that fails leaves both passwords and the server simply asks again at every
+later report leaves the old ID out, the ordinary supersede retires it and the host gets a `BitLockerKeyRotated` event,
+worded as what the server saw ("no longer on the PC after its reveal"), since a failed read looks the same. A rotation that fails leaves both passwords and the server simply asks again at every
 check-in. The admin UI shows "Rotation pending" (`BitLockerKeyDto.RotationPending`) until then. **NinjaOne's escrowed
 copy goes stale after a rotation**: that is accepted while Ninja is being retired (IP-1157), and Kintsugi's copy is the one
 to reveal.

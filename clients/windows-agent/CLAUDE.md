@@ -1244,6 +1244,13 @@ module docs list every guard. What is easy to break:
 - **Nothing while Windows is serviced** (`System::servicing`): `repair_install::pending` (wanted, running or staged),
   `feature_update::running`, `os_update::install_running`, `maker_bios::awaiting_restart`, and any `reboot_pending`, which
   is the only sign a feature upgrade is staged. A PC waiting for a restart is turned on after it.
+- **The server guard is the baseline fetch.** `System::server_answered` is whether `baseline::refresh` got this
+  check-in's copy from the server rather than the cache. The escrow status cannot be the guard: on a PC with no recovery
+  password it asks the server nothing.
+- **One item acts per check-in** (`claim_enforce`, a `Cell` on the one `System` built per check-in), the rest audit.
+- **A resume needs a usable TPM and a TPM protector** (`TPMPROTECTORS=`, the count of key protector types 1, 4, 5 and 6,
+  absent when any read failed). `EnableKeyProtectors` needs only some protector, so without these it could bring
+  protection back on the recovery password alone. The HP answered `TPMPROTECTORS=1`.
 - **A resume needs a plain 0 from `GetSuspendCount`.** On the HP (build 26300, 11 Dec 2026, protection on) the method
   answered `ERROR_NOT_SUPPORTED` (0x80070032) *and* printed a count of 0, so `Suspend::from_answer` reads the return value
   first. Microsoft documents the count as restarts left (0 to 15) and does not say what 0 means; it is read as

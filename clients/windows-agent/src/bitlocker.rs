@@ -118,6 +118,10 @@ pub(crate) struct Volume {
     pub protection: Option<u32>,
     pub conversion: Option<u32>,
     pub suspend: Suspend,
+    /// How many TPM-based protectors the volume has (TPM, TPM and PIN, TPM and startup key, all three), or `None` when
+    /// any of the four reads failed. A resume needs at least one: without one, protection comes back on the recovery
+    /// password alone, which is the recovery screen at every boot.
+    pub tpm_protectors: Option<u32>,
 }
 
 impl Volume {
@@ -176,6 +180,15 @@ pub(crate) trait BitLockerSystem {
     /// When an indefinite suspension was first seen, if one was.
     fn suspension_first_seen(&self) -> Option<u64>;
     fn record_suspension(&self, first_seen: Option<u64>);
+    /// Whether the server answered in this check-in, or why it is taken not to have. The turn-on guard: on a PC with no
+    /// recovery password yet, the escrow status asks the server nothing, so it cannot be the check.
+    fn server_answered(&self) -> Result<(), String>;
+    /// Whether this item may act in this check-in. A host can be served several baselines, each with a `bitlocker` item:
+    /// only the first one in enforce acts, so a failed turn-on is not tried again within the check-in and two encryption
+    /// methods never race. The rest are judged as audit.
+    fn claim_enforce(&self) -> bool {
+        true
+    }
 }
 
 /// What one `bitlocker` item is on this PC, after turning BitLocker on or resuming an old suspension if `enforce` and
@@ -277,9 +290,12 @@ fn turn_on(key: &str, volume: &Volume, settings: &Settings, system: &dyn BitLock
         return held("Windows is being serviced", why);
     }
     // The server answering is a guard of its own: nothing is added to a PC whose key could not be escrowed now.
+    if let Err(why) = system.server_answered() {
+        return held("server unreachable", why);
+    }
     let before = match system.escrow_status() {
         Ok(status) => status,
-        Err(err) => return held("server unreachable", format!("the server could not be asked about the recovery key: {err}")),
+        Err(err) => return held("recovery key unchecked", format!("could not check the volume's recovery passwords with the server: {err}")),
     };
 
     // From here on something may have changed on the PC, so every outcome is reported.
@@ -376,10 +392,10 @@ fn suspended(key: &str, volume: &Volume, settings: &Settings, first_seen: Option
             false,
         );
     }
-    resume_if_stale(key, settings, since, observed, system)
+    resume_if_stale(key, volume, settings, since, observed, system)
 }
 
-fn resume_if_stale(key: &str, settings: &Settings, since: u64, observed: Option<String>, system: &dyn BitLockerSystem) -> ItemResult {
+fn resume_if_stale(key: &str, volume: &Volume, settings: &Settings, since: u64, observed: Option<String>, system: &dyn BitLockerSystem) -> ItemResult {
     let held = |why: String| {
         result(
             key,
@@ -391,6 +407,21 @@ fn resume_if_stale(key: &str, settings: &Settings, since: u64, observed: Option<
     };
     if let Some(why) = system.servicing() {
         return held(why);
+    }
+    // EnableKeyProtectors needs only some protector, so a TPM that is gone, cleared or swapped, or a volume with no TPM
+    // protector at all, would bring protection back on the recovery password alone: the recovery screen at every boot.
+    match system.tpm() {
+        Ok(tpm) => {
+            if let Some(why) = tpm.unusable() {
+                return held(why.into());
+            }
+        }
+        Err(err) => return held(format!("could not read the TPM: {err}")),
+    }
+    match volume.tpm_protectors {
+        Some(0) => return held("the volume has no TPM protector".into()),
+        None => return held("could not read the volume's TPM protectors".into()),
+        Some(_) => {}
     }
     // Protection back on is a recovery screen that may one day need this key, so the server must hold it first.
     match system.escrow_and_confirm() {
@@ -481,6 +512,12 @@ if ($protection.ReturnValue -eq 0) { Write-Output ('PROTECTION=' + $protection.P
 if ($conversion.ReturnValue -eq 0) { Write-Output ('CONVERSION=' + $conversion.ConversionStatus) }
 $suspend = Invoke-CimMethod -InputObject $volume -MethodName GetSuspendCount -ErrorAction SilentlyContinue
 if ($suspend) { Write-Output ('SUSPEND=' + $suspend.ReturnValue + ' ' + $suspend.SuspendCount) }
+$tpmCount = 0; $tpmRead = $true
+foreach ($type in 1, 4, 5, 6) {
+    $listed = Invoke-CimMethod -InputObject $volume -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]$type } -ErrorAction SilentlyContinue
+    if ($listed -and $listed.ReturnValue -eq 0) { $tpmCount += @($listed.VolumeKeyProtectorID | Where-Object { $_ }).Count } else { $tpmRead = $false }
+}
+if ($tpmRead) { Write-Output ('TPMPROTECTORS=' + $tpmCount) }
 "#;
 
     /// `IsEnabled`, `IsActivated` and `IsReadyInformation`, each only when its method answered 0. No TPM instance at
@@ -559,6 +596,10 @@ if ($answer.ReturnValue -eq 0 -and $answer.VolumeKeyProtectorID) {{ Write-Output
         pub client: &'a reqwest::blocking::Client,
         pub config: &'a Config,
         pub serial_number: &'a str,
+        /// The baselines came from the server in this check-in, not from the cache (`baseline::refresh`).
+        pub server_answered: bool,
+        /// A `bitlocker` item in enforce has acted in this check-in (`claim_enforce`).
+        pub enforced: std::cell::Cell<bool>,
     }
 
     fn run(script: &str, budget: Duration) -> Result<String, String> {
@@ -644,6 +685,18 @@ if ($answer.ReturnValue -eq 0 -and $answer.VolumeKeyProtectorID) {{ Write-Output
             act(RESUME, &[]).map(|_| ())
         }
 
+        fn server_answered(&self) -> Result<(), String> {
+            if self.server_answered {
+                Ok(())
+            } else {
+                Err("the server did not answer this check-in's baseline fetch, so the cached copy is in use".into())
+            }
+        }
+
+        fn claim_enforce(&self) -> bool {
+            !self.enforced.replace(true)
+        }
+
         fn now(&self) -> u64 {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
         }
@@ -684,7 +737,13 @@ pub(crate) fn parse_volume(stdout: &str) -> Volume {
             Suspend::from_answer(return_value, count)
         })
         .unwrap_or(Suspend::Unknown);
-    Volume { volume_type: number("VOLUMETYPE="), protection: number("PROTECTION="), conversion: number("CONVERSION="), suspend }
+    Volume {
+        volume_type: number("VOLUMETYPE="),
+        protection: number("PROTECTION="),
+        conversion: number("CONVERSION="),
+        suspend,
+        tpm_protectors: number("TPMPROTECTORS="),
+    }
 }
 
 /// `TPM_SCRIPT`'s output. Anything not plainly `True` is false.
@@ -706,15 +765,15 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     fn off() -> Volume {
-        Volume { volume_type: Some(0), protection: Some(0), conversion: Some(0), suspend: Suspend::NotSuspended }
+        Volume { volume_type: Some(0), protection: Some(0), conversion: Some(0), suspend: Suspend::NotSuspended, tpm_protectors: Some(0) }
     }
 
     fn on() -> Volume {
-        Volume { volume_type: Some(0), protection: Some(1), conversion: Some(1), suspend: Suspend::NotSuspended }
+        Volume { volume_type: Some(0), protection: Some(1), conversion: Some(1), suspend: Suspend::NotSuspended, tpm_protectors: Some(1) }
     }
 
     fn suspended(restarts: u32) -> Volume {
-        Volume { volume_type: Some(0), protection: Some(0), conversion: Some(1), suspend: Suspend::Restarts(restarts) }
+        Volume { volume_type: Some(0), protection: Some(0), conversion: Some(1), suspend: Suspend::Restarts(restarts), tpm_protectors: Some(1) }
     }
 
     fn ready() -> Tpm {
@@ -782,11 +841,22 @@ mod tests {
         fn servicing(&self) -> Option<String> {
             self.servicing.clone()
         }
+        /// As `bitlocker_keys::status_with`: a volume with no recovery password asks the server nothing.
         fn escrow_status(&self) -> Result<EscrowStatus, String> {
+            if self.protectors.borrow().is_empty() {
+                return Ok(self.status());
+            }
             if !self.reachable {
                 return Err("connection refused".into());
             }
             Ok(self.status())
+        }
+        fn server_answered(&self) -> Result<(), String> {
+            if self.reachable {
+                Ok(())
+            } else {
+                Err("the server did not answer this check-in".into())
+            }
         }
         fn escrow_and_confirm(&self) -> Result<EscrowStatus, String> {
             self.did("escrow")?;
@@ -1056,6 +1126,38 @@ mod tests {
     }
 
     #[test]
+    fn an_old_suspension_is_not_resumed_without_a_usable_tpm_or_a_tpm_protector() {
+        let old = |fake: Fake| {
+            fake.first_seen.set(Some(NOW));
+            fake.protectors.borrow_mut().push("{A}".into());
+            Fake { now: NOW + 10 * DAY_SECS, ..fake }
+        };
+        let cases: Vec<(&str, Fake)> = vec![
+            ("TPM not ready", old(Fake { tpm: Ok(Tpm { ready: false, ..ready() }), ..Fake::new(suspended(0)) })),
+            ("no TPM", old(Fake { tpm: Ok(Tpm::default()), ..Fake::new(suspended(0)) })),
+            ("TPM unreadable", old(Fake { tpm: Err("WMI".into()), ..Fake::new(suspended(0)) })),
+            ("no TPM protector", old(Fake::new(Volume { tpm_protectors: Some(0), ..suspended(0) }))),
+            ("TPM protectors unreadable", old(Fake::new(Volume { tpm_protectors: None, ..suspended(0) }))),
+        ];
+        for (why, fake) in cases {
+            let result = judge("disk", Some(DATA), true, &fake);
+            assert!(fake.actions().is_empty(), "{why}: {:?}", fake.actions());
+            assert_eq!(result.state, DRIFTED, "{why}");
+            assert!(result.detail.unwrap().contains("not resumed"), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_server_guard_is_real_on_a_pc_with_no_recovery_password_yet() {
+        // escrow_status asks the server nothing here, so only server_answered can stop it.
+        let fake = Fake { reachable: false, ..Fake::new(off()) };
+        assert!(fake.escrow_status().is_ok());
+        let result = judge("disk", Some(DATA), true, &fake);
+        assert!(fake.actions().is_empty());
+        assert_eq!(result.observed.as_deref(), Some("off; not turned on: server unreachable"));
+    }
+
+    #[test]
     fn a_first_seen_date_in_the_future_counts_as_now() {
         let fake = Fake::new(suspended(0));
         fake.first_seen.set(Some(NOW + 100 * DAY_SECS));
@@ -1069,7 +1171,7 @@ mod tests {
     fn the_scripts_output_is_read() {
         assert_eq!(
             parse_volume("VOLUMETYPE=0\r\nPROTECTION=1\r\nCONVERSION=1\r\nSUSPEND=2147942450 \r\n"),
-            Volume { volume_type: Some(0), protection: Some(1), conversion: Some(1), suspend: Suspend::NotSuspended }
+            Volume { volume_type: Some(0), protection: Some(1), conversion: Some(1), suspend: Suspend::NotSuspended, tpm_protectors: None }
         );
         // The HP test laptop's own answer (build 26300, protection on): a count of 0 beside ERROR_NOT_SUPPORTED, which
         // must never read as an indefinite suspension.
@@ -1079,6 +1181,14 @@ mod tests {
         );
         assert_eq!(parse_volume("PROTECTION=0\r\nCONVERSION=1\r\nSUSPEND=0 0\r\n").suspend, Suspend::Restarts(0));
         assert_eq!(parse_volume("SUSPEND=0 2\r\n").suspend, Suspend::Restarts(2));
+        assert_eq!(parse_volume("TPMPROTECTORS=1\r\n").tpm_protectors, Some(1));
+        // The HP's whole answer once TPMPROTECTORS was added (11 Dec 2026): one TPM protector.
+        assert_eq!(
+            parse_volume("VOLUMETYPE=0\r\nPROTECTION=1\r\nCONVERSION=1\r\nSUSPEND=2147942450 0\r\nTPMPROTECTORS=1\r\n").tpm_protectors,
+            Some(1)
+        );
+        assert_eq!(parse_volume("TPMPROTECTORS=0\r\n").tpm_protectors, Some(0));
+        assert_eq!(parse_volume("PROTECTION=1\r\n").tpm_protectors, None, "a failed read is not none");
         assert_eq!(parse_volume("SUSPEND=0 \r\n").suspend, Suspend::Unknown);
         assert_eq!(parse_volume("SUSPEND=0 16\r\n").suspend, Suspend::Unknown);
         assert_eq!(parse_volume("SUSPEND=2147483648 0\r\n").suspend, Suspend::Unknown);

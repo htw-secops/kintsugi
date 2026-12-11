@@ -154,7 +154,7 @@ public class BitLockerKeyTests
     }
 
     [Fact]
-    public async Task RevealingASupersededKey_RequestsNoRotation()
+    public async Task RevealingASupersededKey_AsksForRotationOnlyIfItComesBack()
     {
         await EscrowBoth();
         await Report(new BitLockerProtectorInput(IdA));
@@ -162,7 +162,31 @@ public class BitLockerKeyTests
 
         await Reveal(b.Id);
 
-        Assert.Null((await _db.BitLockerRecoveryKeys.SingleAsync(k => k.Id == b.Id)).RotationRequestedUtc);
+        var stored = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.Id == b.Id);
+        Assert.NotNull(stored.RotationRequestedUtc);
+        Assert.False(stored.RotationPending, "off the PC, so nothing to rotate now");
+        Assert.Empty((await Report(new BitLockerProtectorInput(IdA))).Rotate);
+
+        // A disk restored from an older image lists it again: it is a used key, so it goes.
+        Assert.Equal([IdB.ToUpperInvariant()], (await Report(new(IdA), new(IdB))).Rotate);
+    }
+
+    [Fact]
+    public async Task ARevealedKeyLeftOutOfOneReport_IsAskedForAgainWhenItComesBack()
+    {
+        await EscrowBoth();
+        var a = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.ProtectorId == IdA);
+        await Reveal(a.Id);
+
+        // One read failed and the report left A out: superseded, and the timeline says only that it is gone.
+        await Report(new BitLockerProtectorInput(IdB));
+        var gone = await _db.HostEvents.SingleAsync(e => e.Kind == HostEventKind.BitLockerKeyRotated);
+        Assert.DoesNotContain("replaced", gone.Detail);
+
+        // The next report brings it back unrotated: it is pending again and listed in rotate.
+        var back = await Report(new(IdA), new(IdB));
+        Assert.Equal([IdA.ToUpperInvariant()], back.Rotate);
+        Assert.True((await _db.BitLockerRecoveryKeys.SingleAsync(k => k.Id == a.Id)).RotationPending);
     }
 
     [Fact]
@@ -187,7 +211,7 @@ public class BitLockerKeyTests
 
         var stored = await _db.BitLockerRecoveryKeys.SingleAsync(k => k.Id == a.Id);
         Assert.False(stored.IsCurrent);
-        Assert.Null(stored.RotationRequestedUtc);
+        Assert.False(stored.RotationPending);
         Assert.False(BitLockerKeyDto.From(stored).RotationPending);
         var rotated = await _db.HostEvents.SingleAsync(e => e.Kind == HostEventKind.BitLockerKeyRotated);
         Assert.Equal(_host.Id, rotated.HostId);

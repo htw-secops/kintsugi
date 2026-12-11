@@ -80,13 +80,14 @@ public class ReportBitLockerKeysCommandHandler : IRequestHandler<ReportBitLocker
         // What this volume had before and no longer lists was removed or rotated on the PC. Kept, marked, and pruned
         // 12 months on: a disk restored from an older image still opens with it.
         var listedIds = listed.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        // A key gone after a reveal asked for it to go is a finished rotation (IP-1160): its request clears, and the host's
-        // timeline says so.
+        // A revealed key gone from the volume is usually a finished rotation (IP-1160), and the host's timeline says so. It
+        // is worded as what the server saw, not as a replacement: a report that left the key out because one read failed
+        // looks the same, and the key is asked for again if it comes back.
         foreach (var gone in stored.Values.Where(k => k.MountPoint == mountPoint && !listedIds.Contains(k.ProtectorId)))
         {
             if (gone.Supersede(now))
             {
-                await _events.BitLockerKeyRotatedAsync(host.Id, $"{gone.ProtectorId} was replaced by a new recovery password", now, cancellationToken);
+                await _events.BitLockerKeyRotatedAsync(host.Id, $"{gone.ProtectorId} is no longer on the PC after its reveal", now, cancellationToken);
             }
         }
 
