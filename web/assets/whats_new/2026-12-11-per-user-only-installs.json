@@ -5,6 +5,10 @@
       "text": "An application installed for one person only, rather than for the whole PC (a per-user Docker Desktop, DBeaver or Firefox, say), is no longer sent an update every hour that cannot reach it. Kintsugi updates as SYSTEM, which cannot update one person's copy, so it now leaves such an application alone instead of failing on it at every check-in."
     },
     {
+      "kind": "fixed",
+      "text": "The next Windows agent also recognises a winget application installed into one person's profile (Logi Tune and IAP Desktop, say), which winget still listed as an ordinary package. Once a PC runs it, those stop failing too and read \"Installed for one person only\"."
+    },
+    {
       "kind": "improved",
       "text": "Failed Updates and the host's Pending updates say so in plain words: \"Installed for one person only\", with what to do (let it update itself, have the person update it in the app, or reinstall it for the whole PC). The open failures for these applications close by themselves, and the application still counts as out of date on Hosts, Patch Health, Applications and Vulnerabilities."
     }
