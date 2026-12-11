@@ -131,11 +131,13 @@ class PendingUpdate extends Equatable {
     this.isFeatureUpgrade = false,
     this.note,
     this.installing = false,
+    this.retryPausedSince,
   });
 
   final String name;
 
-  /// The Windows updates Patch now installs. Never a feature upgrade, which it leaves alone.
+  /// The Windows updates Patch now installs. Never a feature upgrade, which Patch now does not install, though it lifts
+  /// the wait after a failed try ([retryPausedSince]).
   final bool isOperatingSystem;
   final String? currentVersion;
   final String? availableVersion;
@@ -153,9 +155,13 @@ class PendingUpdate extends Equatable {
   /// A feature upgrade the agent is installing now.
   final bool installing;
 
+  /// When a feature upgrade's last try failed, while the agent waits three days before trying again. Patch now lifts
+  /// that wait, so the page offers it. Null otherwise, and from an agent too old to lift it.
+  final DateTime? retryPausedSince;
+
   @override
   List<Object?> get props =>
-      [name, isOperatingSystem, currentVersion, availableVersion, failed, isFeatureUpgrade, note, installing];
+      [name, isOperatingSystem, currentVersion, availableVersion, failed, isFeatureUpgrade, note, installing, retryPausedSince];
 }
 
 /// Everything the host activity page shows. Mirrors `HostActivityDto`.

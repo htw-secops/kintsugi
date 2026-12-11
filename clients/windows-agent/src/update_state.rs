@@ -254,6 +254,7 @@ mod tests {
                 title: None,
                 waiting: Some("this PC is on battery".into()),
                 installing: false,
+                retry_paused_since: None,
             }),
             ..UpdateState::default()
         };

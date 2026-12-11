@@ -123,13 +123,19 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             var installing = upgrade.TryGetProperty("installing", out var flag) && flag.ValueKind == JsonValueKind.True;
             var title = Text(upgrade, "title");
             var why = title is null ? FeatureUpgradeStatus.Describe(json, host.OperatingSystem) : null;
+            var pausedSince = installing ? null : RetryPausedSince(upgrade);
             var note = installing
                 ? "Installing now. A restart finishes it."
                 : (why ?? Text(upgrade, "waiting")) is { } waiting
                     ? Sentence(waiting)
                     : "Due: Kintsugi starts it straight after the check-in.";
+            if (pausedSince is not null)
+            {
+                note += " Patch now lifts the three-day wait and tries it again straight away.";
+            }
+
             return new PendingUpdateDto(
-                "Windows", "FeatureUpgrade", host.OperatingSystem, title ?? $"Release {target}", false, note, installing);
+                "Windows", "FeatureUpgrade", host.OperatingSystem, title ?? $"Release {target}", false, note, installing, pausedSince);
         }
         catch (JsonException)
         {
@@ -139,6 +145,16 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
         static string? Text(JsonElement element, string name) =>
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
                 ? value.GetString()!.Trim()
+                : null;
+
+        // Epoch seconds from the agent's feature_update::Report::retry_paused_since; anything else is read as no wait.
+        static DateTimeOffset? RetryPausedSince(JsonElement element) =>
+            element.TryGetProperty("retryPausedSince", out var value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt64(out var seconds)
+            && seconds > 0
+            && seconds < 253402300800 // DateTimeOffset's own limit, year 9999
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds)
                 : null;
 
         // The agent's reasons are clauses written for its log ("the ordinary Windows updates waiting go in first").

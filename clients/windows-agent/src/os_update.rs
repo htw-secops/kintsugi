@@ -536,24 +536,48 @@ const FEATURE_UPGRADE_RUNNING: &str = "a Windows feature upgrade is installing; 
 /// Windows Update keeps what it downloaded, so a later go resumes rather than starting over.
 pub const FEATURE_UPGRADE_BUDGET: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
 
+/// Why [`install_feature_upgrade`] did not start: another install of Windows was running when it came to start. Nothing ran,
+/// so `feature_update::tick` neither files it on Failed Updates nor starts the three-day retry pause for it; the next hourly
+/// tick tries again. Before IP-1177 these were reported as failed upgrades and paused like one.
+#[derive(Debug)]
+pub struct NotStarted(pub String);
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the feature upgrade did not start: {}", self.0)
+    }
+}
+
+impl std::error::Error for NotStarted {}
+
 /// Downloads and installs the one feature upgrade `id` names (see `feature_update`), alone: never in a batch with the
 /// security updates it once took down with it. Never restarts: Windows finishes it at the next restart, which the restart
-/// policy orders. Refused while anything else is installing Windows, as the ordinary install is.
+/// policy orders. Refused while anything else is installing Windows, as the ordinary install is, with a [`NotStarted`].
 pub fn install_feature_upgrade(id: &str) -> Result<InstallOutcome> {
     if !is_update_id(id) {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
     }
-    if let Some(reason) = crate::repair_install::blocks_updates() {
-        anyhow::bail!("{reason}");
-    }
-    if install_running() {
-        anyhow::bail!("a Windows update install is running; the feature upgrade waits for it");
-    }
-    if crate::update_repair::package_install_running() {
-        anyhow::bail!("{WUSA_RUNNING}");
+    if let Some(reason) = feature_upgrade_refusal() {
+        return Err(NotStarted(reason.to_string()).into());
     }
     crate::logging::info(&format!("installing the Windows feature upgrade {id}"));
     install_marked(&feature_upgrade_script(id), FEATURE_UPGRADE_BUDGET, run_install)
+}
+
+/// Another install of Windows running now, which a feature upgrade waits for: the repair install, an update install, or a
+/// `wusa` the repair ladder started. `feature_update::decide` asks it first (`other_install`), so the hourly report gives
+/// the reason; [`install_feature_upgrade`] asks again as it starts, since one may have begun in between.
+pub(crate) fn feature_upgrade_refusal() -> Option<&'static str> {
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        return Some(reason);
+    }
+    if install_running() {
+        return Some("a Windows update install is running");
+    }
+    if crate::update_repair::package_install_running() {
+        return Some(WUSA_RUNNING);
+    }
+    None
 }
 
 const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";

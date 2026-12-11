@@ -115,6 +115,13 @@ fn unattended_run(requested: &[ForcedPatchRun], patchable: &[String]) -> Unatten
     run
 }
 
+/// Whether the forced runs collected include Patch now for the host, the run named `Windows`
+/// (`os_update::OS_FAILURE_APPLICATION_NAME`): the one that also lifts the feature upgrade's retry pause. An
+/// application's forced run does not: it names one title, and a Windows upgrade is not what was asked for.
+fn feature_update_requested(runs: &[ForcedPatchRun]) -> bool {
+    runs.iter().any(|run| run.application_name.eq_ignore_ascii_case(os_update::OS_FAILURE_APPLICATION_NAME))
+}
+
 /// Writes the last known tray state to `config::tray_status_path` for NinjaOne's daily script, which
 /// keeps the `kintsugiAgent` field true (see `install.ps1`) and cannot ask the server. `None` writes
 /// nothing, so the file keeps the last answer, as the server does. Best-effort: a failure is logged.
@@ -470,6 +477,9 @@ pub struct Agent {
     /// Whether the last hourly check-in's answer said this Windows Server may patch now (`server_patch::should_run`), for
     /// `run_server_patch` after it. Taken by that run, so one answer starts at most one run. Never set on a PC.
     server_patch_now: bool,
+    /// Set when an administrator's Patch now lifted the feature upgrade's retry pause (`feature_update::lift_retry_pause`),
+    /// so `run_loop` tries the upgrade straight away rather than at the next hourly check-in. Taken by that try.
+    feature_update_now: bool,
 }
 
 impl Agent {
@@ -500,6 +510,7 @@ impl Agent {
             offered_upgrades: Vec::new(),
             windows_no_longer_serviced: false,
             server_patch_now: false,
+            feature_update_now: false,
         })
     }
 
@@ -747,6 +758,17 @@ impl Agent {
     pub fn tick_feature_update(&self) {
         let target = cached_target_release();
         crate::feature_update::tick(self.feature_update_context(target.as_deref()));
+    }
+
+    /// The feature upgrade's try after a Patch now lifted its retry pause, once: `run_loop` calls this every pass, and it
+    /// does something only on the pass after `RequestHandler::forced_patch_runs` set `feature_update_now`. The same
+    /// [`Agent::tick_feature_update`] as the hourly one, so every other rule still holds; when one does (the Windows
+    /// updates Patch now is installing go first, a restart, battery), the next hourly tick tries again, the pause gone.
+    pub fn tick_feature_update_if_lifted(&mut self) {
+        if std::mem::take(&mut self.feature_update_now) {
+            logging::info("an administrator's Patch now lifted the feature upgrade's retry pause; trying it now");
+            self.tick_feature_update();
+        }
     }
 
     /// What `feature_update` decides on, for the check-in's report of it and for the tick after.
@@ -1369,7 +1391,15 @@ impl RequestHandler for Agent {
             return Ok(Vec::new());
         }
 
-        forced_patch_run::collect(&self.client, &self.config, &self.serial_number)
+        let runs = forced_patch_run::collect(&self.client, &self.config, &self.serial_number)?;
+        // Patch now for the host (the run named "Windows") also lifts the feature upgrade's three-day retry pause: an
+        // administrator asking for the PC's Windows updates now asks for its upgrade too. Here, where both the tray's poll
+        // and the unattended one collect it, and in the service, which owns the state file. Only the pause: the upgrade
+        // still waits for everything else `feature_update::decide` and its host checks wait for.
+        if feature_update_requested(&runs) && crate::feature_update::lift_retry_pause() {
+            self.feature_update_now = true;
+        }
+        Ok(runs)
     }
 
     /// Runs one application's upgrade.
@@ -1716,6 +1746,12 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         }
 
         queue::process_queue(&config::queue_dir(), &mut agent, &mut restart_authorisation);
+
+        // After both places a Patch now is collected (the unattended poll above, the tray's through the queue), and under
+        // the hourly tick's own conditions: not while a self-update waits for this service to restart, nor when stopping.
+        if !agent.was_removed() && !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+            agent.tick_feature_update_if_lifted();
+        }
 
         // After the queue rather than only after the hourly check-in: a queue-triggered check-in
         // (see `RequestHandler::check_in`) can learn of a removal too. A drain against the directory
@@ -2067,5 +2103,13 @@ mod tests {
             }
         );
         assert_eq!(unattended_run(&[], &patchable), UnattendedRun::default());
+    }
+
+    #[test]
+    fn only_patch_now_for_the_host_lifts_the_feature_upgrades_retry_pause() {
+        let forced = |name: &str| ForcedPatchRun { id: name.to_string(), application_name: name.to_string(), platform: "Windows".to_string() };
+        assert!(feature_update_requested(&[forced("Zoom"), forced("windows")]));
+        assert!(!feature_update_requested(&[forced("Zoom"), forced("Windows App")]), "an application's run is not Patch now for the host");
+        assert!(!feature_update_requested(&[]));
     }
 }

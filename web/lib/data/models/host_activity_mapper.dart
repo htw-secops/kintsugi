@@ -49,6 +49,7 @@ PendingUpdate pendingUpdateFromJson(Map<String, dynamic> json) => PendingUpdate(
       isFeatureUpgrade: json['kind'] == 'FeatureUpgrade',
       note: json['note'] as String?,
       installing: json['installing'] as bool? ?? false,
+      retryPausedSince: dateTimeFromJson(json['retryPausedSince']),
     );
 
 HostStatus _statusFromJson(Object? raw) => enumFromJson(
