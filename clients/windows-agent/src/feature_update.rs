@@ -20,6 +20,14 @@
 //! on Windows Server, only on mains power, and not on a metered line or with too little disk or battery
 //! (`update_repair::repair_blocked`, the same rules as the repair ladder's download). A failure waits three days
 //! ([`RETRY_AFTER_FAILURE_SECS`]): it is on Failed Updates, filed under `Windows` like any failed Windows update.
+//!
+//! **Patch now lifts that wait, and only that** ([`lift_retry_pause`], IP-1177). An administrator's Patch now for the host
+//! (the forced run named `Windows`, collected by the service) clears the last failure, and the service tries the upgrade at
+//! once (`Agent::tick_feature_update_if_lifted`) under every other rule here; whatever still holds it is tried again at
+//! the next hourly tick. The automatic path keeps its three days. Nothing else starts the wait but a try that ran and
+//! failed: a try refused because another install was running ([`os_update::NotStarted`]) or cut short by a restart or
+//! shutdown is not a failure of the upgrade, is not reported, and does not wait ([`record_failure`]), until the third such
+//! shutdown in a row ([`SHUTDOWN_DROPS_BEFORE_REPORT`]), which is reported and waited for like any failure.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -154,8 +162,8 @@ pub fn decide(inputs: &Inputs) -> Decision {
     if let Some(reason) = inputs.other_install {
         return skip(reason);
     }
-    if inputs.last_failed.is_some_and(|failed| inputs.now < failed.saturating_add(RETRY_AFTER_FAILURE_SECS)) {
-        return skip("the last try failed less than three days ago, and the failure is on Failed Updates");
+    if retry_paused(inputs).is_some() {
+        return skip(RETRY_WAIT);
     }
     match &inputs.upgrade {
         Some((id, title)) => Decision::Install(id.clone(), title.clone()),
@@ -163,14 +171,43 @@ pub fn decide(inputs: &Inputs) -> Decision {
     }
 }
 
-/// What this keeps between hours: only when the last try failed.
+/// [`decide`]'s reason while the three-day wait after a failure runs.
+const RETRY_WAIT: &str = "the last try failed less than three days ago, and the failure is on Failed Updates";
+
+/// When the last try failed, while the three-day wait after it still runs; `None` once it is over or with no failure.
+fn retry_paused(inputs: &Inputs) -> Option<u64> {
+    inputs.last_failed.filter(|failed| inputs.now < failed.saturating_add(RETRY_AFTER_FAILURE_SECS))
+}
+
+/// How many failed tries in a row under a restart or shutdown request (`upgrade::shutting_down`) are dropped before the
+/// next is treated as a real failure: reported and waited for. `shutting_down` holds for 15 minutes after a request, so a
+/// real failure that lands in that time is dropped too, and on a PC restarted that often it would never be seen (Roman's
+/// review of #347).
+pub const SHUTDOWN_DROPS_BEFORE_REPORT: u32 = 3;
+
+/// What this keeps between hours: when the last try failed, and how many tries in a row a restart has cut short.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
     last_failed: Option<u64>,
+    /// Failed tries in a row dropped because Windows was shutting down ([`record_failure`]). Defaulted, so a
+    /// feature-update.json written before it still loads.
+    #[serde(default)]
+    shutdown_drops: u32,
 }
 
 impl State {
+    /// An upgrade that installed: no wait, and the run of tries cut short by a restart is over.
+    fn installed(&mut self) {
+        self.last_failed = None;
+        self.shutdown_drops = 0;
+    }
+
+    /// Forgets the last failure, so [`decide`] no longer waits for it. Whether there was one to forget.
+    fn lift_pause(&mut self) -> bool {
+        self.last_failed.take().is_some()
+    }
+
     fn load() -> Self {
         std::fs::read_to_string(config::feature_update_state_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
@@ -181,6 +218,19 @@ impl State {
             logging::warn(&format!("could not save the feature upgrade's state: {err:#}"));
         }
     }
+}
+
+/// Lifts the three-day wait after a failed feature upgrade, for an administrator's Patch now (`service`'s
+/// `forced_patch_runs`). Whether a wait was lifted, so the service tries the upgrade now only when there was one. Nothing
+/// else is touched: [`decide`] and [`host_blocks`] still hold the upgrade for everything else they hold it for.
+pub fn lift_retry_pause() -> bool {
+    let mut state = State::load();
+    if !state.lift_pause() {
+        return false;
+    }
+    state.save();
+    logging::info("an administrator's Patch now lifted the feature upgrade's three-day wait after its last failure");
+    true
 }
 
 /// This PC's own feature release, from `DisplayVersion` ("25H2"), which Windows 10 21H2 and every Windows 11 carry.
@@ -254,6 +304,12 @@ pub struct Report {
     pub waiting: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub installing: bool,
+    /// When the last try failed (epoch seconds), while the three-day wait after it runs, whatever else holds the upgrade
+    /// too. An administrator's Patch now lifts it (IP-1177), so the server offers Patch now for it and lists the PC under
+    /// its own cause on the Autonomy page (`GetHostActivityQueryHandler.FeatureUpgradeRow`, `AutonomyCauseAnalyzer`).
+    /// Sent only by an agent that lifts it, so the server never offers a Patch now that would not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_paused_since: Option<u64>,
 }
 
 /// Longest title passed on: Windows Update's own text, which the server keeps inside a 4000-character column.
@@ -294,6 +350,7 @@ fn summarise(inputs: &Inputs, decision: &Decision, held: Option<String>) -> Opti
         title: inputs.upgrade.as_ref().map(|(_, title)| title.chars().take(MAX_TITLE_LENGTH).collect()),
         waiting,
         installing,
+        retry_paused_since: retry_paused(inputs),
     })
 }
 
@@ -357,19 +414,67 @@ pub fn tick(context: Context) {
         let mut state = State::load();
         match os_update::install_feature_upgrade(&id) {
             Ok(outcome) => {
-                state.last_failed = None;
+                state.installed();
                 logging::info(&format!("the Windows feature upgrade to {title} is installed; a restart finishes it"));
                 os_update::report_patched(&client, &config, &serial_number, outcome.reboot_required);
             }
-            Err(err) => {
-                state.last_failed = Some(now_epoch());
-                let err = err.context(format!("the Windows feature upgrade to {title} failed"));
-                logging::error(&format!("{err:#}"));
-                os_update::report_failed(&client, &config, &serial_number, &err);
-            }
+            Err(err) => match record_failure(&mut state, &err, crate::upgrade::shutting_down, now_epoch()) {
+                Failure::Dropped => {
+                    // Not reported either: `upgrade::report_failure` drops a failure under a shutdown, and a refusal ran nothing.
+                    logging::info(&format!(
+                        "the Windows feature upgrade to {title} did not finish, through no fault of its own, and is tried again at the next tick ({} of {SHUTDOWN_DROPS_BEFORE_REPORT} in a row cut short by a restart): {err:#}",
+                        state.shutdown_drops
+                    ));
+                }
+                Failure::Real { under_shutdown } => {
+                    let err = err.context(if under_shutdown {
+                        format!("the Windows feature upgrade to {title} failed ({SHUTDOWN_DROPS_BEFORE_REPORT} tries in a row while a restart was requested)")
+                    } else {
+                        format!("the Windows feature upgrade to {title} failed")
+                    });
+                    logging::error(&format!("{err:#}"));
+                    if under_shutdown {
+                        // `report_failed` would drop it, as it dropped the two before.
+                        os_update::report_failed_under_shutdown(&client, &config, &serial_number, &err);
+                    } else {
+                        os_update::report_failed(&client, &config, &serial_number, &err);
+                    }
+                }
+            },
         }
         state.save();
     });
+}
+
+/// What [`record_failure`] made of a failed try.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// No wait, no report: tried again at the next tick.
+    Dropped,
+    /// Starts the three-day wait and is reported. `under_shutdown` when it is the [`SHUTDOWN_DROPS_BEFORE_REPORT`]th in a
+    /// row under a restart request, which `os_update::report_failed` would drop.
+    Real { under_shutdown: bool },
+}
+
+/// Records a failed try in `state`, and says whether it starts the three-day wait: only one that ran and failed for the
+/// upgrade's own reasons, which is also the only kind filed on Failed Updates. Not one refused because another install of
+/// Windows was running ([`os_update::NotStarted`]), which leaves the count alone, and not one Windows cut short by a restart
+/// or shutdown (`shutting_down`, asked only for a failure that ran), which is counted, until the
+/// [`SHUTDOWN_DROPS_BEFORE_REPORT`]th in a row is taken as real. Both used to start the wait, and neither was on Failed
+/// Updates: a refusal was reported, but a try killed by a shutdown was not (`upgrade::report_failure` drops it), so the
+/// wait's reason pointed at a failure nobody could find. A failure that starts the wait resets the count.
+fn record_failure(state: &mut State, err: &anyhow::Error, shutting_down: impl FnOnce() -> bool, now: u64) -> Failure {
+    if err.downcast_ref::<os_update::NotStarted>().is_some() {
+        return Failure::Dropped;
+    }
+    let under_shutdown = shutting_down();
+    if under_shutdown && state.shutdown_drops + 1 < SHUTDOWN_DROPS_BEFORE_REPORT {
+        state.shutdown_drops += 1;
+        return Failure::Dropped;
+    }
+    state.shutdown_drops = 0;
+    state.last_failed = Some(now);
+    Failure::Real { under_shutdown }
 }
 
 /// Whether there is no release to move this PC to: no target (blank, or not a release) or one this PC has reached. Then
@@ -384,13 +489,7 @@ fn nothing_to_move_to(target: Option<Release>, current: Option<Release>) -> bool
 
 /// Another install of Windows that must finish first, if one is running.
 fn other_install() -> Option<&'static str> {
-    if let Some(reason) = crate::repair_install::blocks_updates() {
-        return Some(reason);
-    }
-    if os_update::install_running() {
-        return Some("a Windows update install is running");
-    }
-    None
+    os_update::feature_upgrade_refusal()
 }
 
 pub(crate) fn now_epoch() -> u64 {
@@ -534,6 +633,111 @@ mod tests {
         assert!(matches!(decide(&Inputs { last_failed: Some(now - 3600), ..due() }), Decision::Skip(_)));
         assert!(matches!(decide(&Inputs { last_failed: Some(now - RETRY_AFTER_FAILURE_SECS + 1), ..due() }), Decision::Skip(_)));
         assert!(matches!(decide(&Inputs { last_failed: Some(now - RETRY_AFTER_FAILURE_SECS), ..due() }), Decision::Install(..)));
+    }
+
+    /// IP-1177: Patch now lifts the wait, and a due PC then installs at once.
+    #[test]
+    fn patch_now_lifts_the_wait_and_a_due_pc_installs() {
+        let now = due().now;
+        let mut state = State { last_failed: Some(now - 3600), ..State::default() };
+        assert!(matches!(decide(&Inputs { last_failed: state.last_failed, ..due() }), Decision::Skip(_)), "waiting before Patch now");
+        assert!(state.lift_pause());
+        assert_eq!(state, State::default());
+        assert_eq!(decide(&Inputs { last_failed: state.last_failed, ..due() }), Decision::Install(UPGRADE_26H2.into(), "Windows 11, version 26H2".into()));
+        assert!(!state.lift_pause(), "nothing left to lift, so the service does not try it again");
+    }
+
+    /// Only the wait: whatever else holds the upgrade still holds it after Patch now.
+    #[test]
+    fn patch_now_lifts_nothing_but_the_wait() {
+        let lifted = || Inputs { last_failed: None, ..due() };
+        for held in [
+            Inputs { restart_pending: true, ..lifted() },
+            Inputs { quality_update_waiting: true, ..lifted() },
+            Inputs { in_maintenance: true, ..lifted() },
+            Inputs { is_server: true, ..lifted() },
+            Inputs { other_install: Some("a Windows update install is running"), ..lifted() },
+        ] {
+            assert!(matches!(decide(&held), Decision::Skip(_)), "{held:?}");
+        }
+        // On battery, metered or short of disk is [`host_blocks`]' to say, after `decide`: the report says why it waits.
+        let on_battery = summary(lifted(), Some("this PC is on battery")).unwrap();
+        assert_eq!((on_battery.waiting.as_deref(), on_battery.installing), (Some("this PC is on battery"), false));
+    }
+
+    #[test]
+    fn the_report_says_when_the_wait_began_while_it_runs() {
+        let now = due().now;
+        let paused = summary(Inputs { last_failed: Some(now - 3600), ..due() }, None).unwrap();
+        assert_eq!(paused.waiting.as_deref(), Some(RETRY_WAIT));
+        assert_eq!(paused.retry_paused_since, Some(now - 3600));
+        assert!(serde_json::to_string(&paused).unwrap().ends_with(&format!(r#","retryPausedSince":{}}}"#, now - 3600)));
+        // Also behind another hold, since Patch now lifts it either way.
+        let behind = summary(Inputs { last_failed: Some(now - 3600), quality_update_waiting: true, ..due() }, None).unwrap();
+        assert_eq!(behind.retry_paused_since, Some(now - 3600));
+        assert_eq!(summary(Inputs { last_failed: Some(now - RETRY_AFTER_FAILURE_SECS), ..due() }, None).unwrap().retry_paused_since, None, "over");
+        assert_eq!(summary(due(), None).unwrap().retry_paused_since, None);
+    }
+
+    #[test]
+    fn the_wait_is_unchanged_without_patch_now() {
+        let now = due().now;
+        let state = State { last_failed: Some(now - 3600), ..State::default() };
+        assert!(matches!(decide(&Inputs { last_failed: state.last_failed, ..due() }), Decision::Skip(_)));
+        assert_eq!(RETRY_AFTER_FAILURE_SECS, 3 * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn only_a_try_that_ran_and_failed_starts_the_wait() {
+        let now = due().now;
+        let failed = anyhow::anyhow!("the Windows Update install exited with exit code: 1: 0xC1900101");
+        let mut state = State::default();
+        assert_eq!(record_failure(&mut state, &failed, || false, now), Failure::Real { under_shutdown: false });
+        assert_eq!(state.last_failed, Some(now));
+
+        let mut state = State { shutdown_drops: 1, ..State::default() };
+        let refused: anyhow::Error = os_update::NotStarted("a Windows update install is running".into()).into();
+        assert_eq!(record_failure(&mut state, &refused, || panic!("a refusal ran nothing, so the event log is not asked"), now), Failure::Dropped);
+        let refused = refused.context("the Windows feature upgrade to Windows 11, version 26H2 failed");
+        assert_eq!(record_failure(&mut state, &refused, || false, now), Failure::Dropped, "found through context");
+        assert_eq!(state, State { shutdown_drops: 1, ..State::default() }, "a refusal neither waits nor touches the count");
+    }
+
+    /// Roman's review of #347: a real failure inside `shutting_down`'s 15 minutes is dropped, so on a PC restarted a lot
+    /// it would never be seen. Two in a row are dropped; the third is reported and waited for.
+    #[test]
+    fn the_third_failure_in_a_row_under_a_restart_is_reported_and_waited_for() {
+        let now = due().now;
+        let failed = anyhow::anyhow!("the Windows Update install exited with exit code: 1");
+        let mut state = State::default();
+        assert_eq!(record_failure(&mut state, &failed, || true, now), Failure::Dropped);
+        assert_eq!(record_failure(&mut state, &failed, || true, now), Failure::Dropped);
+        assert_eq!((state.shutdown_drops, state.last_failed), (2, None), "no wait yet");
+        assert_eq!(record_failure(&mut state, &failed, || true, now), Failure::Real { under_shutdown: true });
+        assert_eq!(state, State { last_failed: Some(now), shutdown_drops: 0 }, "waits, and the count starts again");
+        assert_eq!(SHUTDOWN_DROPS_BEFORE_REPORT, 3);
+    }
+
+    #[test]
+    fn two_drops_then_a_success_leave_no_wait_and_no_count() {
+        let now = due().now;
+        let failed = anyhow::anyhow!("the Windows Update install exited with exit code: 1");
+        let mut state = State::default();
+        record_failure(&mut state, &failed, || true, now);
+        record_failure(&mut state, &failed, || true, now);
+        assert_eq!(state.shutdown_drops, 2);
+        state.installed();
+        assert_eq!(state, State::default());
+        // So the next drop is the first again, not the third.
+        assert_eq!(record_failure(&mut state, &failed, || true, now), Failure::Dropped);
+        assert_eq!(state.shutdown_drops, 1);
+    }
+
+    #[test]
+    fn a_state_file_from_before_the_count_still_loads() {
+        let old: State = serde_json::from_str(r#"{"last_failed":1765328400}"#).unwrap();
+        assert_eq!(old, State { last_failed: Some(1_765_328_400), shutdown_drops: 0 });
+        assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
     }
 
     fn summary(inputs: Inputs, held: Option<&str>) -> Option<Report> {

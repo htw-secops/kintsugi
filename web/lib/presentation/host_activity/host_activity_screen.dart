@@ -99,12 +99,14 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
   }
 
   /// The row Patch now's dialog describes. Null when this host cannot take it: Windows only, and
-  /// only with an operating system update waiting or failed, because that is all the install does.
+  /// only with an operating system update waiting or failed, because that is all the install does,
+  /// or a feature upgrade waiting out the three days after a failed try, which Patch now lifts (IP-1177).
   HealthItem? _patchNowItem(HostActivity data) {
     if (!data.isWindows) return null;
     final osFailure = data.openFailures.where((f) => f.isOperatingSystemUpdate).firstOrNull;
     final osPending = data.pendingUpdates.any((p) => p.isOperatingSystem);
-    if (osFailure == null && !osPending) return null;
+    final upgradeWaiting = data.pendingUpdates.any((p) => p.isFeatureUpgrade && p.retryPausedSince != null);
+    if (osFailure == null && !osPending && !upgradeWaiting) return null;
 
     return HealthItem(
       key: data.hostId,
@@ -115,7 +117,7 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
       hostname: data.hostname,
       operatingSystem: data.operatingSystem,
       subject: windowsPatchNowName,
-      cause: osFailure?.causeTitle ?? 'Updates waiting',
+      cause: osFailure?.causeTitle ?? (osPending || !upgradeWaiting ? 'Updates waiting' : 'Feature upgrade retry wait'),
       explanation: osFailure?.causeExplanation ?? '',
       suggestedFix: osFailure?.suggestedFix ?? '',
       tries: osFailure?.failureCount ?? 0,

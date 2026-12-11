@@ -708,6 +708,23 @@ the Upgrades category, because in one batch a feature upgrade took a security up
 - **Finished by a restart it does not order.** Staged and reported as patched with a restart required
   (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
   A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+- **Patch now lifts the three-day wait, and nothing else** (IP-1177). The service's `forced_patch_runs`, which both the
+  tray's poll and the unattended one go through, sees the run named `Windows` (Patch now for the host), clears
+  `last_failed` (`feature_update::lift_retry_pause`) and sets `feature_update_now`; `run_loop` then runs the ordinary
+  `tick_feature_update` once (`tick_feature_update_if_lifted`), so every hold in `decide` and `host_blocks` still applies,
+  and whatever still holds it is tried at the next hourly tick. The check-in reports `retryPausedSince` (epoch seconds)
+  while the wait runs; the server offers Patch now on the host for it and lists the PC under the Autonomy cause
+  `feature-upgrade-retry`, whose Patch now reaches them all. An older agent sends no `retryPausedSince`, so it is never
+  offered a Patch now that would not lift its wait.
+- **Only a try that ran and failed starts the wait** (`record_failure`). A refusal because another install of Windows was
+  running (`os_update::NotStarted`, from `feature_upgrade_refusal`, which also gives `decide` its `other_install` reason,
+  wusa included) and a try cut short by a restart or shutdown (`upgrade::shutting_down`) are neither reported nor waited
+  for. Before IP-1177 both waited, and the shutdown case was never on Failed Updates because `report_failure` drops it,
+  which is why most of the 25H2 PCs held in December 2026 had a wait and no failure row.
+  `shutting_down` answers yes for 15 minutes after a restart request, so a real failure in that time is dropped too: the
+  drops are counted in `feature-update.json` (`shutdown_drops`), and the third in a row (`SHUTDOWN_DROPS_BEFORE_REPORT`)
+  starts the wait and is filed through `os_update::report_failed_under_shutdown`, which skips the check that dropped the
+  others. A success or a failure that starts the wait resets the count; a refusal leaves it.
 - **Reported at every check-in, so the admin UI can show it.** The search's upgrades never reach the server otherwise, and on
   10 Dec 2026 a 25H2 PC whose Windows Update listed "Windows 11, version 26H2" showed only a Defender update on Pending
   updates, so it read as if Kintsugi had missed the upgrade (it was held behind the ordinary updates, as designed).

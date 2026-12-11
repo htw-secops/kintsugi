@@ -241,6 +241,20 @@ pub fn report_failure(
         logging::info(&format!("not reporting the failed patch of {application_name}: Windows is shutting down ({error:#})"));
         return;
     }
+    send_failure_report(client, config, serial_number, application_name, installed_version, attempted_version, error);
+}
+
+/// [`report_failure`] without its shutdown check, for a caller that has decided a failure under a restart request is real
+/// after all: `feature_update`'s third failed try in a row under one (`feature_update::SHUTDOWN_DROPS_BEFORE_REPORT`).
+pub fn send_failure_report(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    serial_number: &str,
+    application_name: &str,
+    installed_version: &str,
+    attempted_version: Option<&str>,
+    error: &anyhow::Error,
+) {
 
     // The host's own clock, not the server's arrival time: a host that patched overnight and could
     // not reach the server until morning would otherwise report the failure as having happened
