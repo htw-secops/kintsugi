@@ -1374,10 +1374,11 @@ fn winget_rows(packages: Vec<WingetPackage>, per_user: &HashSet<String>) -> Pack
         managed_keys.insert(&package.name);
 
         // A per-user MSI or an MSIX package cannot be upgraded by this SYSTEM service, so it is reported
-        // without an id, which keeps it out of every patch cycle (see `per_user_msi_names`, `appx_package_names`).
+        // without an id, which keeps it out of every patch cycle (see `per_user_msi_names`, `appx_package_names`,
+        // `per_user_registry_names`).
         if per_user {
             crate::logging::info(&format!(
-                "winget lists {} as {}, but it is installed per user (an MSI held for one user, or an MSIX package); reported without an id, so it is not patched",
+                "winget lists {} as {}, but it is installed per user (an MSI held for one user, an MSIX package, or a name found only in a user's uninstall hive or SYSTEM's own profile); reported without an id, so it is not patched",
                 package.name, package.id
             ));
         }
