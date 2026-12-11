@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Windows upgrade scripts the AI researches are now checked for two mistakes that made scripts fail on every PC with \"The property ... cannot be found on this object\": reading a registry entry that has no values, and looking for an install in the SYSTEM account's own registry. A new draft with either is sent back for repair before it reaches Upgrade Scripts."
+    }
+  ]
+}
