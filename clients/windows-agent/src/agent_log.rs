@@ -23,6 +23,9 @@
 //! person's profile, and only through a handle that was checked once open ([`open_tray_log`]): its final path is still
 //! there and it is a plain file with a single name, so a junction, symbolic link or hard link cannot point this SYSTEM
 //! read at a file the person could not read themselves, not even by swapping one in after a check.
+//!
+//! **A tray log is not evidence of what Kintsugi did.** Its person can write to it, so any line from "Kintsugi tray" may
+//! have been written by them; the service's `service.log` is the one only SYSTEM and administrators can change.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -230,6 +233,9 @@ const SECRET_NAMES: [&str; 14] = [
     "customer_id",
 ];
 
+/// Names whose value is everything to the end of the line, not one word: an HTTP header's (IP-1182, Roman's review).
+const LINE_VALUE_NAMES: [&str; 2] = ["authorization", "cookie"];
+
 /// `text` with anything that could be a credential replaced by `[redacted]`. See the module's comment for what.
 pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_string();
@@ -334,13 +340,23 @@ fn redact_named_values(text: &str) -> String {
                 continue;
             }
             i += 1;
-            while matches!(bytes.get(i), Some(b' ') | Some(b'"') | Some(b'\'')) {
+            while bytes.get(i) == Some(&b' ') {
                 i += 1;
             }
-            let start = i;
-            let len = text[start..].find(ends_value).unwrap_or(text.len() - start);
-            if len > 0 && &text[start..start + len] != REDACTED {
-                cuts.push((start, start + len));
+            let line_end = text[i..].find('\n').map_or(text.len(), |at| i + at);
+            let (start, end) = match bytes.get(i) {
+                // A quoted value is the whole of it, spaces included: `"password":"two words"`.
+                Some(&quote) if quote == b'"' || quote == b'\'' => {
+                    let start = i + 1;
+                    (start, text[start..line_end].find(quote as char).map_or(line_end, |at| start + at))
+                }
+                // A header's value runs to the end of the line: `Authorization: Basic <base64>`, or a cookie's several
+                // `a=b; c=d` pairs, which the first space or `;` would otherwise cut short.
+                _ if LINE_VALUE_NAMES.contains(&name) => (i, line_end),
+                _ => (i, text[i..].find(ends_value).map_or(text.len(), |at| i + at)),
+            };
+            if end > start && &text[start..end] != REDACTED {
+                cuts.push((start, end));
             }
         }
     }
@@ -492,6 +508,25 @@ At line:4 char:1
         let plain = "could not take session 3's token for a user: access denied; signature check passed for KB5143579";
         assert_eq!(scrub(plain, &[]), plain);
         assert_eq!(scrub("design=wide config: on", &[]), "design=wide config: on");
+    }
+
+    /// Roman's three cases (IP-1182 review): a header's value is the whole rest of its line, and a quoted value is the whole
+    /// of its quotes. Messages name positions only, as above.
+    #[test]
+    fn a_headers_whole_value_and_a_quoted_value_with_spaces_are_redacted() {
+        let cases = [
+            ("Authorization: Basic dXNlcjpwYXNzd29yZA==", ["Basic", "dXNlcjpwYXNzd29yZA=="]),
+            ("Cookie: session=s3ss10n-id; csrf=c5rf-t0ken", ["s3ss10n-id", "c5rf-t0ken"]),
+            ("rejected: {\"password\":\"two words\",\"user\":\"x\"}", ["two words", "words"]),
+        ];
+        for (i, (line, secrets)) in cases.iter().enumerate() {
+            let scrubbed = scrub(line, &[]);
+            for (j, secret) in secrets.iter().enumerate() {
+                assert!(!scrubbed.contains(secret), "secret {j} survived the scrub of case {i}");
+            }
+        }
+        assert_eq!(scrub("Cookie: a=b; c=d\nnext line stays", &[]), "Cookie: [redacted]\nnext line stays", "only to the end of its line");
+        assert_eq!(scrub("{\"password\":\"two words\",\"user\":\"x\"}", &[]), "{\"password\":\"[redacted]\",\"user\":\"x\"}");
     }
 
     #[test]

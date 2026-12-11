@@ -665,6 +665,8 @@ pub fn install() -> Result<InstallOutcome> {
     match install_and_repair() {
         Ok(outcome) => {
             crate::repair_install::note_success();
+            // A standalone package kept for another attempt is not needed any more (`update_repair::cached_or_fetched`).
+            crate::update_repair::discard_packages();
             Ok(outcome)
         }
         Err(failure) => {

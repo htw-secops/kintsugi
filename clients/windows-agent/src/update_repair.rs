@@ -523,12 +523,24 @@ impl Steps for RealSteps {
         let kb = failure.kb.as_deref().context("no KB number")?;
         let target = Target::this_pc()?;
         let dir = config::update_repair_dir();
-        // Whatever an earlier attempt left; never reused, so a file here was not checked by this run.
-        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).context("could not create the folder for the package")?;
+        // A package an earlier attempt left is kept for the next one, which hashes it again (`cached_or_fetched`), unless
+        // it is more than a week old.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let now = std::time::SystemTime::now();
+            for entry in entries.flatten() {
+                if entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|modified| package_expired(modified, now)) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
         let result = fetch_check_and_install(kb, target, &dir);
-        let _ = std::fs::remove_dir_all(&dir);
-        if result.as_ref().is_err_and(|err| err.chain().any(|cause| cause.is::<NotEnoughSpace>())) {
+        let short_of_space = result.as_ref().is_err_and(|err| err.chain().any(|cause| cause.is::<NotEnoughSpace>()));
+        // Kept only when wusa did not take it, for the next attempt; installed, or short of room, it goes.
+        if result.is_ok() || short_of_space {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        if short_of_space {
             mark_short_of_space();
         }
         result
@@ -704,20 +716,101 @@ fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool>
     let files = in_install_order(parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?);
 
     // All are downloaded and checked before the first is installed: a bad second file must not leave a half-installed pair.
+    // A package an earlier attempt downloaded is used again when it still has the catalog's SHA-256 (`cached_or_fetched`),
+    // and every file, kept or fresh, has its signature checked again here.
+    let paths: Vec<PathBuf> = files.iter().map(|file| dir.join(package_file_name(&file.sha256))).collect();
+    discard_packages_except(dir, &paths);
     let downloads = http_client(DOWNLOAD_STALL)?;
-    let mut paths = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        let path = dir.join(format!("package-{index}.msu"));
-        download(&downloads, &file.url, &path, DOWNLOAD_TIMEOUT)?;
-        let actual = sha256_base64(&path)?;
-        if actual != file.sha256 {
-            anyhow::bail!("package {index} does not match the catalog's SHA-256");
+    for (index, (file, path)) in files.iter().zip(&paths).enumerate() {
+        let reused = cached_or_fetched(path, &file.sha256, sha256_base64, |part| download(&downloads, &file.url, part, DOWNLOAD_TIMEOUT))
+            .with_context(|| format!("package {index}"))?;
+        if reused {
+            logging::info(&format!("package {index} of {kb} was downloaded and checked by an earlier attempt; using it again"));
         }
-        check_signature(&path)?;
-        paths.push(path);
+        if let Err(err) = check_signature(path) {
+            let _ = std::fs::remove_file(path);
+            return Err(err);
+        }
     }
 
     install_all(&paths, install_msu)
+}
+
+/// How long a downloaded package is kept for another attempt. A package that has not been used in a week belongs to an update
+/// that has been superseded or installed some other way.
+const KEEP_PACKAGE_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// A package's file name from the catalog's SHA-256 (base64), so a file is only ever taken for the package it was checked as.
+/// The base64 is made safe for a file name, and for the single-quoted path `check_signature` puts in its script.
+pub(crate) fn package_file_name(sha256: &str) -> String {
+    let safe: String = sha256
+        .chars()
+        .filter_map(|c| match c {
+            '+' => Some('-'),
+            '/' => Some('_'),
+            c if c.is_ascii_alphanumeric() => Some(c),
+            _ => None,
+        })
+        .collect();
+    format!("package-{safe}.msu")
+}
+
+/// The package at `path` when an earlier attempt left it and it still hashes to `sha256` (`Ok(true)`), or a fresh download
+/// (`Ok(false)`). Each attempt used to download it again, up to 8 GiB, for as long as the install after it kept failing
+/// (IP-1182, Roman's review). The check is today's: the kept file is hashed again and must match the catalog, which is asked
+/// again on every attempt. A download goes to a `.part` file and becomes `path` only once its hash matches, so an
+/// interrupted or wrong download is never mistaken for a checked one; one that does not match is deleted.
+pub(crate) fn cached_or_fetched(
+    path: &Path,
+    sha256: &str,
+    hash: impl Fn(&Path) -> Result<String>,
+    fetch: impl FnOnce(&Path) -> Result<()>,
+) -> Result<bool> {
+    if path.exists() {
+        if hash(path).ok().as_deref() == Some(sha256) {
+            return Ok(true);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    let part = path.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let fetched = fetch(&part).and_then(|()| hash(&part));
+    match fetched {
+        Ok(actual) if actual == sha256 => {
+            std::fs::rename(&part, path).context("could not keep the checked package")?;
+            Ok(false)
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(&part);
+            anyhow::bail!("it does not match the catalog's SHA-256")
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&part);
+            Err(err)
+        }
+    }
+}
+
+/// Deletes every file in `dir` but `keep`: another update's packages, and anything else left there.
+fn discard_packages_except(dir: &Path, keep: &[PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !keep.iter().any(|kept| kept == &path) {
+            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        }
+    }
+}
+
+/// Deletes the kept packages once nothing needs them: an install of Windows updates went through. Called by
+/// `os_update::install` on success.
+pub(crate) fn discard_packages() {
+    let _ = std::fs::remove_dir_all(config::update_repair_dir());
+}
+
+/// Whether a kept package is too old to use again ([`KEEP_PACKAGE_SECS`]).
+fn package_expired(modified: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(modified).is_ok_and(|age| age.as_secs() > KEEP_PACKAGE_SECS)
 }
 
 /// The catalog hands the two files of a 24H2-and-later update back in no stable order (the same update id came back
@@ -1231,6 +1324,66 @@ mod tests {
     #[test]
     fn the_ladder_fits_inside_what_callers_wait() {
         assert!(os_update::PROMPTED_INSTALL_WORST_CASE > MSU_STEP_WORST_CASE + Duration::from_secs((4 * 60 + 45) * 60));
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kintsugi-update-repair-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A package an earlier attempt downloaded and that still has the catalog's hash is used again, not downloaded again
+    /// (IP-1182, Roman's review).
+    #[test]
+    fn a_checked_package_from_an_earlier_attempt_is_used_again() {
+        let dir = temp_dir("reuse");
+        let path = dir.join(package_file_name("abc+/="));
+        let mut downloads = 0;
+        let fetch = |part: &Path| -> Result<()> {
+            std::fs::write(part, b"package")?;
+            Ok(())
+        };
+        let first = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |p| {
+            downloads += 1;
+            fetch(p)
+        });
+        assert_eq!(first.unwrap(), false, "downloaded the first time");
+        let second = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |_| {
+            downloads += 1;
+            Ok(())
+        });
+        assert_eq!(second.unwrap(), true, "used again the second time");
+        assert_eq!(downloads, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The kept file is hashed again: one that no longer matches is downloaded afresh, and a download that does not match is
+    /// deleted rather than kept.
+    #[test]
+    fn a_kept_package_that_no_longer_matches_is_downloaded_again_and_a_bad_download_is_not_kept() {
+        let dir = temp_dir("mismatch");
+        let path = dir.join(package_file_name("sha"));
+        std::fs::write(&path, b"changed").unwrap();
+        let hash = |p: &Path| -> Result<String> { Ok(String::from_utf8(std::fs::read(p)?)?) };
+        let reused = cached_or_fetched(&path, "good", hash, |part| Ok(std::fs::write(part, b"good")?)).unwrap();
+        assert!(!reused, "a file that no longer matches is not used");
+        assert_eq!(std::fs::read(&path).unwrap(), b"good");
+
+        let other = dir.join(package_file_name("other"));
+        assert!(cached_or_fetched(&other, "good", hash, |part| Ok(std::fs::write(part, b"bad")?)).is_err());
+        assert!(!other.exists() && !other.with_extension("part").exists(), "nothing unchecked is left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_package_file_name_is_safe_and_a_week_old_package_goes() {
+        let name = package_file_name("Ab+/c9==");
+        assert_eq!(name, "package-Ab-_c9.msu");
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)), "safe in check_signature's quotes");
+        let now = std::time::SystemTime::now();
+        assert!(!package_expired(now - Duration::from_secs(KEEP_PACKAGE_SECS - 60), now));
+        assert!(package_expired(now - Duration::from_secs(KEEP_PACKAGE_SECS + 60), now));
     }
 
     /// Each call takes the next scripted answer; `None` is a failure.
