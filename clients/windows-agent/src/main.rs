@@ -61,6 +61,7 @@ mod install_security_agent;
 mod security_agents;
 mod security_install;
 mod security_probe;
+mod server_patch;
 mod secure_attention;
 mod self_removal;
 mod self_service;
@@ -673,6 +674,53 @@ fn prompt_can_be_seen(held_for: &mut Option<String>) -> bool {
     }
 }
 
+/// What one idle tick of `run_scheduler` starts, given what is waiting. The whole of the tick's decision, pure so it is
+/// pinned by tests; `run_scheduler` only gathers the inputs and hands the schedule state to whichever cycle this names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TickStart {
+    /// An administrator's forced run (`spawn_forced_cycle`).
+    Forced,
+    /// The naturally due cycle, with its prompt (`spawn_cycle(patch_cycle::run, ..)`).
+    Due,
+    /// Failed patches whose backoff is over (`spawn_retry_cycle`).
+    Retry,
+}
+
+/// The order is the decision: a forced run first (the emergency path), then a due cycle whose prompt can be seen, then
+/// a retry while nothing is due. `prompt_can_be_seen` is asked only when the due cycle is otherwise next, because it logs
+/// a hold as it begins and ends.
+///
+/// **On a server only a forced run starts** (IP-1128). The prompted cycle would put its dialog in front of whoever
+/// connected over RDP and then, when the delays ran out, patch and restart a server mid-day by itself; a retry patches by
+/// itself too. A server's patching is its administrators' to start from the admin console, so `is_server` stops both
+/// and leaves the forced run, which is exactly that. With `is_server` false this is the decision the loop always made.
+fn what_to_start(
+    is_server: bool,
+    forced_waiting: bool,
+    state_free: bool,
+    due: bool,
+    retries_due: bool,
+    prompt_can_be_seen: impl FnOnce() -> bool,
+) -> Option<TickStart> {
+    if !state_free {
+        return None;
+    }
+    if forced_waiting {
+        return Some(TickStart::Forced);
+    }
+    if is_server {
+        return None;
+    }
+    if due {
+        return prompt_can_be_seen().then_some(TickStart::Due);
+    }
+    retries_due.then_some(TickStart::Retry)
+}
+
+/// What the tray says when "Install updates now" reaches the scheduler on a server — the popup greys it there
+/// (`tray_menu::panel`), so this is a click already on its way. The popup's own line says the same.
+pub(crate) const SERVER_PATCHED_FROM_CONSOLE: &str = "Kintsugi patches this server from the admin console.";
+
 /// The background half of `run_ui_agent` — see its doc comment for why this is a separate thread.
 /// Reports its state to the menu via `report` at every meaningful transition, and treats a "Patch
 /// Now" click the same as a naturally due cycle except it skips the confirm/delay step entirely (see
@@ -716,6 +764,12 @@ fn run_scheduler(
     // that cycle (see `spawn_cycle`), so there is nothing to start a second one with — and an
     // instruction the server has already marked collected has nowhere else to come back from.
     let mut pending_forced: Vec<String> = Vec::new();
+
+    // Read once: an edition does not change while the tray runs. See `what_to_start` for what it stops.
+    let is_server = system_info::is_server();
+    if is_server {
+        logging::info("this is Windows Server: the tray starts no patch cycle by itself, only an administrator's forced run");
+    }
 
     loop {
         // Takes the schedule state back from a cycle that has finished, and says so. Reporting
@@ -763,6 +817,10 @@ fn run_scheduler(
         // the menu wakes this immediately instead of sitting unnoticed for up to AGENT_POLL_INTERVAL,
         // which from the menu just looks like the item did nothing.
         match menu_rx.recv_timeout(AGENT_POLL_INTERVAL) {
+            Ok(MenuAction::PatchNow) if is_server => {
+                logging::info("Patch Now ignored: this is Windows Server, patched from the admin console");
+                dialogs::notify("Not on a server", SERVER_PATCHED_FROM_CONSOLE);
+            }
             Ok(MenuAction::PatchNow) => {
                 logging::info("scheduler received the Patch Now signal");
                 match state.take() {
@@ -801,13 +859,19 @@ fn run_scheduler(
                 // ordering: a forced run does not register a completed cycle (see
                 // `patch_cycle::run_forced`), so a cycle that was due stays due and the next tick
                 // starts it.
-                if !pending_forced.is_empty() && state.is_some() {
-                    let owned = state.take().expect("just checked that the state is here");
+                let due = state.as_ref().is_some_and(|current| current.is_due());
+                let retries = state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).unwrap_or_default();
+                let start = what_to_start(is_server, !pending_forced.is_empty(), state.is_some(), due, !retries.is_empty(), || {
+                    prompt_can_be_seen(&mut held_for)
+                });
+                if start == Some(TickStart::Forced) {
+                    let owned = state.take().expect("what_to_start checked that the state is here");
                     in_flight = Some(spawn_forced_cycle(&current_policy, owned, report, std::mem::take(&mut pending_forced)));
-                } else if state.as_ref().is_some_and(|current| current.is_due()) && prompt_can_be_seen(&mut held_for) {
-                    let owned = state.take().expect("just checked that the state is here");
+                } else if start == Some(TickStart::Due) {
+                    let owned = state.take().expect("what_to_start checked that the state is here");
                     in_flight = Some(spawn_cycle(patch_cycle::run, &current_policy, owned, report));
-                } else if let Some(names) = state.as_ref().filter(|current| !current.is_due()).map(|current| current.due_retries()).filter(|names| !names.is_empty()) {
+                } else if start == Some(TickStart::Retry) {
+                    let names = retries;
                     // A failed patch whose backoff is over, while the scheduled cycle is not due. It
                     // goes through `run_retry`: no confirm/delay dialog (the person already agreed to
                     // this patch, so a retry must neither ask again nor spend the delay budget), no
@@ -817,7 +881,7 @@ fn run_scheduler(
                     // Not held for `prompt_can_be_seen`: it shows nothing, and a locked screen is the best
                     // time for it.
                     logging::info(&format!("retrying failed patch(es): {}", names.join(", ")));
-                    let owned = state.take().expect("just checked that the state is here");
+                    let owned = state.take().expect("what_to_start checked that the state is here");
                     in_flight = Some(spawn_retry_cycle(&current_policy, owned, report, names));
                 }
             }
@@ -829,5 +893,49 @@ fn run_scheduler(
                 std::thread::sleep(AGENT_POLL_INTERVAL);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{what_to_start, TickStart};
+
+    /// Every combination of the tick's inputs on an end-user device, against the chain of `if`s the loop ran before
+    /// IP-1128 — so "the non-server path is unchanged" is checked rather than asserted.
+    #[test]
+    fn an_end_user_device_decides_exactly_as_before() {
+        let before = |forced: bool, free: bool, due: bool, retries: bool, seen: bool| {
+            if forced && free {
+                Some(TickStart::Forced)
+            } else if free && due && seen {
+                Some(TickStart::Due)
+            } else if free && !due && retries {
+                Some(TickStart::Retry)
+            } else {
+                None
+            }
+        };
+        for bits in 0..32u8 {
+            let [forced, free, due, retries, seen] = [0, 1, 2, 3, 4].map(|bit| bits & (1 << bit) != 0);
+            assert_eq!(what_to_start(false, forced, free, due, retries, || seen), before(forced, free, due, retries, seen), "{bits:05b}");
+        }
+    }
+
+    /// IP-1128: on a server a due cycle and a retry never start, whatever else is true, and nothing asks whether a
+    /// prompt could be seen (that would log a hold for a cycle that is never coming).
+    #[test]
+    fn a_server_starts_no_cycle_by_itself() {
+        for bits in 0..16u8 {
+            let [free, due, retries, seen] = [0, 1, 2, 3].map(|bit| bits & (1 << bit) != 0);
+            let start = what_to_start(true, false, free, due, retries, || panic!("asked whether a prompt could be seen on a server"));
+            assert_eq!(start, None, "{bits:04b}, seen {seen}");
+        }
+    }
+
+    /// An administrator's forced run is the one thing that still patches a server.
+    #[test]
+    fn a_server_still_runs_a_forced_run() {
+        assert_eq!(what_to_start(true, true, true, true, true, || true), Some(TickStart::Forced));
+        assert_eq!(what_to_start(true, true, false, false, false, || true), None, "not while a cycle holds the state");
     }
 }

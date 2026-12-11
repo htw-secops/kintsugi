@@ -161,9 +161,21 @@ fn fetch_plan(client: &reqwest::blocking::Client, config: &Config, serial_number
     core::parse_plan_response(&response.text().context("could not read the response")?)
 }
 
+/// Why the browser update pass stands down on this host, or `None` to run it (IP-1128). On a server it does nothing: it
+/// updates a browser by itself, and on a server only an administrator's forced run patches anything. Nothing is lost,
+/// because a server's own patch run (IP-1131) installs every pending application, browsers included. Pure, so it is
+/// pinned by tests; kept identical in the Linux agent's `browser_probe`.
+fn server_hold(is_server: bool) -> Option<&'static str> {
+    is_server.then_some("this is a server, patched only from the admin console")
+}
+
 /// What the service calls after each hourly check-in: fetch the plan, look, start the updaters that are due. Never fails
 /// and never panics out; a failed fetch or an empty plan does nothing.
-pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
+pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, is_server: bool) {
+    if let Some(reason) = server_hold(is_server) {
+        logging::info(&format!("browser updates: skipped: {reason}"));
+        return;
+    }
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let plan = match fetch_plan(client, config, serial_number) {
             Ok(plan) => plan,
@@ -431,6 +443,13 @@ fn loaded_version(pid: u32, dll: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
+
+    /// IP-1128: the pass stands down on a server, and runs on a PC exactly as before.
+    #[test]
+    fn the_pass_stands_down_on_a_server_and_runs_elsewhere() {
+        assert!(server_hold(true).is_some());
+        assert_eq!(server_hold(false), None);
+    }
 
     const NOW: i64 = 1_800_000_000;
     const FIXED: &str = "131.0.6778.108";

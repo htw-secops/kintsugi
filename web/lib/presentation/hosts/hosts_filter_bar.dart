@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/buttons.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
 import 'hosts_filters.dart';
 
@@ -13,8 +14,9 @@ import 'hosts_filters.dart';
 /// There is no fixed set of dropdowns. The person picks the field they need (any of
 /// [HostFilterField.values]), then one or more of its values; the pair becomes a chip they can edit
 /// (press its text) or remove (its ×). Several values of one field are OR, several fields are AND.
-/// The five two-option fields (Connection, Updates, CVEs, Department set, Location set) are ordinary
-/// fields in that menu, with exactly their two values and counts.
+/// Updates, Security agents, Connection and CVEs are not picked one by one: the menu opens on
+/// "Quick filters", a tick box per value, and a tick applies at once. The other fields (Department set,
+/// Location set and the rest) stay under "More filters".
 class HostsFilterBar extends StatefulWidget {
   const HostsFilterBar({
     super.key,
@@ -23,13 +25,18 @@ class HostsFilterBar extends StatefulWidget {
     required this.onSet,
     required this.onClear,
     required this.trailing,
+    this.role = HostRole.endUserDevice,
   });
 
   final HostFilters filters;
 
-  /// Every host, not just the ones the filters leave: the number beside each value says how many hosts
-  /// have it, so choosing a value never makes the other values' numbers shrink.
+  /// Every host on the chosen side, not just the ones the filters leave: the number beside each value says how
+  /// many hosts have it, so choosing a value never makes the other values' numbers shrink.
   final List<HostSummary> hosts;
+
+  /// The side of the "End-user devices | Servers" switch showing. Only the fields that side offers are in the
+  /// menu ([HostFilterField.appliesTo]): a server has no department or location to filter by.
+  final HostRole role;
 
   /// Sets one field to exactly these values; an empty set removes its chip.
   final void Function(HostFilterField field, Set<String> values) onSet;
@@ -132,7 +139,7 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
                 side: BorderSide(color: palette.border),
               ),
               child: SizedBox(
-                width: 300,
+                width: field == null ? 460 : 300,
                 child: field == null ? _buildFieldList(context) : _buildValueList(context, field),
               ),
             ),
@@ -152,11 +159,18 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _MenuTitle('Filter by', palette: palette),
+          _MenuTitle('Quick filters: tick any, they apply at once', palette: palette),
+          Wrap(
+            children: [for (final field in _quickFields) _buildQuickGroup(context, field)],
+          ),
+          const Divider(height: 12),
+          _MenuTitle('More filters', palette: palette),
           // The asset fields only once a register lists some host: on a server without one they would be
           // three fields with nothing in them.
           for (final field in HostFilterField.values)
-            if (!field.isAsset || hasAssets || widget.filters.isActive(field))
+            if (!_quickFields.contains(field) &&
+                field.appliesTo(widget.role) &&
+                (!field.isAsset || hasAssets || widget.filters.isActive(field)))
               InkWell(
                 key: Key('filter-field-${field.name}'),
                 onTap: () => _openValues(field),
@@ -171,6 +185,57 @@ class _HostsFilterBarState extends State<HostsFilterBar> {
                   ),
                 ),
               ),
+        ],
+      ),
+    );
+  }
+
+  /// The fields a person reaches for most, open in the menu with a checkbox per value. A tick sets the
+  /// filter at once (no Apply), and ticks in different fields are AND, in one field OR, as everywhere else.
+  static const _quickFields = [
+    HostFilterField.updates,
+    HostFilterField.securityAgents,
+    HostFilterField.connection,
+    HostFilterField.cves,
+  ];
+
+  Widget _buildQuickGroup(BuildContext context, HostFilterField field) {
+    final palette = context.palette;
+    final chosen = widget.filters.valuesOf(field);
+
+    return SizedBox(
+      width: 220,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _MenuTitle(field.label, palette: palette),
+          for (final entry in countHostValues(field, widget.hosts))
+            InkWell(
+              key: Key('quick-${field.name}-${entry.key}'),
+              onTap: () => widget.onSet(
+                field,
+                chosen.contains(entry.key) ? chosen.difference({entry.key}) : {...chosen, entry.key},
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Row(
+                  children: [
+                    // Display only: the row is the one control, so it is the one Tab stop and Space works on it.
+                    ExcludeFocus(
+                      child: IgnorePointer(
+                        child: Checkbox(
+                          value: chosen.contains(entry.key),
+                          onChanged: (_) {},
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                    ),
+                    Expanded(child: Text(entry.key)),
+                    Text('${entry.value}', style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

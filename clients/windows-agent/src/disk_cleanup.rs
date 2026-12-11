@@ -502,7 +502,7 @@ pub(crate) fn tick(context: &Context) {
         repair_short_of_space: short_of_space,
         last_run: state.last_run,
         now,
-        is_server: is_server(),
+        is_server: crate::system_info::is_server(),
         in_maintenance: context.in_maintenance,
         busy: busy(),
         has_identity: context.has_identity,
@@ -609,7 +609,7 @@ pub(crate) fn run_requested(in_maintenance: bool) -> (&'static str, String) {
         repair_short_of_space: false,
         last_run: None,
         now: now_epoch(),
-        is_server: is_server(),
+        is_server: crate::system_info::is_server(),
         in_maintenance,
         busy: busy(),
         has_identity: true,
@@ -725,10 +725,6 @@ pub fn preview() -> Result<()> {
     let result = execute(&policy, true, None, &script_path, None)?;
     println!("\n{}", summary(&result));
     Ok(())
-}
-
-fn is_server() -> bool {
-    crate::system_info::operating_system().is_ok_and(|os| os.contains("Server"))
 }
 
 /// What else is changing Windows right now, if anything.

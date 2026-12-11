@@ -55,6 +55,25 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`, `KevCallers[n]`) are what put a field error under its box.
 - **`IntegrationKevFindingsResponse` (`GET /api/integration/v1/kev-findings`) is mirrored by hand by the caller's collector**, snake_case, pinned
   per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) `found_at` may be null, and so may `exprt_rating` (the source's own risk word, upper-cased: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) and `kev_due_date` (CISA's due date as a plain date like `2026-11-22`, from the CVE row; null when vulnerability assessment is off, since that writes the row). They are facts as received, not a fix-by date: the caller works that out, and null means unknown, never "not overdue".
+- **`RegisterHostRequest.isServer` (IP-1128) is sent by Windows and Linux, never macOS**, mirrored by
+  `CreateHostCommand.IsServer` (`bool?`) and kept as `Host.Role`. Each agent sends `true` or `false` when it could read the
+  answer and **omits the field when it could not** (`Option<bool>` with `skip_serializing_if`, from
+  `system_info::server_answer`), because absent (a Mac, an older agent, a failed read) keeps the stored role and a `false`
+  would overwrite a known server. Locally the agent still treats a failed read as a PC. `HostDto.Role` goes out by name (`EndUserDevice`, `Server`) and is read by
+  `host_mapper.dart` against `HostRole.wireName`.
+- **`CreateHostResult.serverPatching` (IP-1130) is `{ mode, patchNow }`, only for a server** (null for an end-user device),
+  at the top level beside `restartPolicy`. `mode` goes by name (`ServerPatchMode`: `Manual`, `Anytime`, `Window`). The
+  Windows and Linux agents read it (`server_patch::ServerPatching`, both fields `#[serde(default)]`) as absent-means-don't-patch: an older
+  server sends none, and an end-user device ignores it. **`RegisterHostRequest.serverRunFinishedUtc`**
+  (`CreateHostCommand.ServerRunFinishedUtc`, RFC 3339 UTC) is the agent's word that a server run finished; it clears a pending Do now.
+  Sent by those two agents from `server_patch::load_finished`, omitted before the first run. **`RegisterHostRequest.lastBootUtc`**
+  (IP-1131, `CreateHostCommand.LastBootUtc`, RFC 3339 UTC, Windows and Linux only, omitted when unreadable) is kept as `Host.LastBootUtc`
+  through a null, sent to the admin UI as `HostDto.lastBootUtc` (`host_mapper.dart`, the Servers view's uptime) and dropped from the
+  check-in answer by `ForAgent`, like the five patch-mode fields.
+  The check-in answer's `host` omits all five of HostDto's patch-mode fields below, so an agent never reads them there.
+  The admin UI reads `HostDto.patchMode` (unknown or absent is Manual), `patchWindow` (`ServerPatchWindowDto`: `day` by name, `start`
+  as `HH:mm`, `hours`, `timeZone`), `patchRunRequestedUtc`, `patchRunPending` and `lastServerRunFinishedUtc` in
+  `host_mapper.dart`, and writes the same window shape in `serverPatchModeToJson`.
 - **`RegisterHostRequest.diskEncryption` is the opposite case: all three agents send it**, mirrored by
   `CreateHostCommand.DiskEncryption` (each agent's `disk_encryption.rs`; see "Disk encryption" in
   clients/CLAUDE.md). It is a **string, not an enum**, on both ends (`on`/`off`/`suspended`/`unknown`),
@@ -65,9 +84,14 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`CreateHostCommand.WindowsUpdateState` is a Windows-only exception too.** The Windows agent's
   `update_state::UpdateState` (restart pending, last scan and result, Windows Update policy) is sent as a nested
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
-  longer one ignored rather than refused). Nothing judges it yet, and the build and revision are deliberately not in
+  longer one ignored rather than refused). Nothing judges it, and the build and revision are deliberately not in
   it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
-  struct changes what a later reader of the JSON finds; nothing cross-checks the two.
+  struct changes what a later reader of the JSON finds; nothing cross-checks the two. **Two parts of it are read by
+  name.** `featureUpgrade` (`feature_repair::Report`) is `FeatureUpgradeStatus.Describe`'s (see `src/CLAUDE.md`).
+  `pendingFeatureUpgrade` (`feature_update::Report`: `target`, `title`, `waiting`, `installing`) becomes the
+  "Feature upgrade" row on a host's Pending updates in `GetHostActivityQueryHandler.FeatureUpgradeRow`, which the admin UI
+  reads as `PendingUpdateDto`'s `kind` `FeatureUpgrade`, `note` and `installing` (`pendingUpdateFromJson`). Pinned on the
+  agent by `the_pending_feature_upgrade_goes_under_the_name_the_server_reads` and on the server by `HostActivityTests`.
 - **`CreateHostCommand.HardwareInventory` is Windows-only too, and typed** (IP-1135). The `HardwareInventory` record
   (`Kintsugi.Application/Hosts/HardwareInventory.cs`: `machine`, `cellular`, `monitors`, camelCase) mirrors
   `clients/windows-agent/src/hardware_inventory.rs` field for field, and the admin UI reads it back from `HostDto` in

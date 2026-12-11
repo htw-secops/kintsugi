@@ -1412,8 +1412,23 @@ public class UpgradeScriptTests
                 $script:lists++
                 $global:LASTEXITCODE = if ($script:present) { 0 } else { -1978335212 }
             }
+            # winget show --versions: a header, then the versions newest first.
+            if ($args[0] -eq 'show') {
+                $global:LASTEXITCODE = $script:showCode
+                @('Found PowerShell [Microsoft.PowerShell]', 'Version', '-------') + $script:versions
+            }
+            # winget upgrade --version: answered per version, 0x8A15002B (nothing newer) for one not set.
+            if ($args[0] -eq 'upgrade') {
+                $version = $args[[array]::IndexOf($args, '--version') + 1]
+                $script:upgrades += $version
+                $global:LASTEXITCODE = if ($script:upgradeAnswers.ContainsKey($version)) { $script:upgradeAnswers[$version] } else { -1978335189 }
+            }
         }
         $winget = 'FakeWinget'
+        $script:showCode = 0
+        $script:versions = @('9.2.0.0', '9.1.0.0')
+        $script:upgradeAnswers = @{}
+        $script:upgrades = @()
         $script:signatureStatus = 'Valid'
         $script:dependencyInside = $null
         $script:insideStatus = 'Valid'
@@ -1459,7 +1474,9 @@ public class UpgradeScriptTests
     // Never removed, whatever the code: Edge and the Google Credential Provider both reached the uninstall in Dec 2026.
     [InlineData(-1978335090, "$AppId = 'Microsoft.Edge'", "code=-1978335090 calls= slept=0 downloads=0")]
     [InlineData(-1978335090, "$AppId = 'Microsoft.Edge.Beta'", "code=-1978335090 calls= slept=0 downloads=0")]
-    [InlineData(-1978335090, "$AppId = 'Google.CredentialProviderForWindows'", "and Kintsugi never uninstalls PDF Architect 9, which updates itself")]
+    [InlineData(-1978335090, "$AppId = 'Google.CredentialProviderForWindows'", "no newer version of PDF Architect 9 comes in the installed one's technology, and Kintsugi never uninstalls PDF Architect 9")]
+    [InlineData(-1978334956, "$AppId = 'Google.CredentialProviderForWindows'", "code=-1978334956 calls= slept=0 downloads=0")]
+    [InlineData(-1978334956, "$AppId = 'Google.CredentialProviderForWindows'", "(0x8A150114), and Kintsugi never uninstalls PDF Architect 9")]
     // A dependency .zip has no signature of its own: the installer inside it is what is checked (HP Support Assistant 9).
     [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
     [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'; $script:insideStatus = 'NotSigned'", "the downloaded Runtime.msix has no valid signature (status NotSigned), so the installed one was kept")]
@@ -1504,6 +1521,51 @@ public class UpgradeScriptTests
         {
             Assert.Contains("download=download --exact --id pdfforge.PDFArchitect --source winget --download-directory ", output);
         }
+    }
+
+    /// <summary>
+    /// PowerShell 7.7 ships only as an MSIX, so a server's PowerShell 7.4.7 MSI failed 0x8A15008E on every run (Dec 2026),
+    /// and Kintsugi never swaps PowerShell's MSI out (scheduled tasks run pwsh.exe by its path). A package it will not swap
+    /// gets the newest version its installed technology can take instead: 7.6.9, the long-term release, still has an MSI.
+    /// Versions are tried newest first, six at most, and only for 0x8A15008E.
+    /// </summary>
+    [Theory]
+    // what goes wrong, expected in the output
+    [InlineData("", "code=0 calls= slept=0 downloads=0 upgrades=7.7.1.0|7.7.0.0|7.6.9.0 end")]
+    [InlineData("", "upgraded PowerShell 7.4.7.0-x64 to 7.6.9.0, the newest version its installed technology can take")]
+    // Already on 7.6.9: nothing newer suits the MSI, and the failure says so.
+    [InlineData("$script:upgradeAnswers.Remove('7.6.9.0')", "code=-1978335090 calls= slept=0 downloads=0 upgrades=7.7.1.0|7.7.0.0|7.6.9.0 end")]
+    [InlineData("$script:upgradeAnswers.Remove('7.6.9.0')", "no newer version of PowerShell 7.4.7.0-x64 comes in the installed one's technology, and Kintsugi never uninstalls PowerShell 7.4.7.0-x64")]
+    // The version that suits ran and failed: that failure is the one reported.
+    [InlineData("$script:upgradeAnswers['7.6.9.0'] = 1603", "code=1603 calls= slept=0 downloads=0 upgrades=7.7.1.0|7.7.0.0|7.6.9.0 end")]
+    // No installer for this host is the next one down too.
+    [InlineData("$script:upgradeAnswers['7.7.0.0'] = -1978335216", "code=0 calls= slept=0 downloads=0 upgrades=7.7.1.0|7.7.0.0|7.6.9.0 end")]
+    [InlineData("$script:showCode = -1978335212", "code=-1978335090 calls= slept=0 downloads=0 upgrades= end")]
+    [InlineData("$script:versions = @('7.9.0.0', '7.8.2.0', '7.8.1.0', '7.8.0.0') + $script:versions; foreach ($v in @('7.9.0.0', '7.8.2.0', '7.8.1.0', '7.8.0.0')) { $script:upgradeAnswers[$v] = -1978335090 }", "code=-1978335090 calls= slept=0 downloads=0 upgrades=7.9.0.0|7.8.2.0|7.8.1.0|7.8.0.0|7.7.1.0|7.7.0.0 end")]
+    // Only for 0x8A15008E: the other code is left as it was.
+    [InlineData("$reinstallCode = -1978334956", "code=-1978334956 calls= slept=0 downloads=0 upgrades= end")]
+    // A package Kintsugi does reinstall goes on to the reinstall, as before.
+    [InlineData("$AppId = 'pdfforge.PDFArchitect'", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1 upgrades= end")]
+    public void WingetScript_UpgradesWithinTheInstalledTechnology_WhatItWillNotSwap(string mischief, string expected)
+    {
+        var result = WingetFunctions($$"""
+            {{ReinstallHarness}}
+            $AppName = 'PowerShell 7.4.7.0-x64'
+            $AppId = 'Microsoft.PowerShell'
+            $script:versions = @('7.7.1.0', '7.7.0.0', '7.6.9.0', '7.6.8.0', '7.4.7.0')
+            $script:upgradeAnswers = @{ '7.7.1.0' = -1978335090; '7.7.0.0' = -1978335090; '7.6.9.0' = 0 }
+            $reinstallCode = -1978335090
+            {{mischief}}
+            $code = Invoke-ReinstallForUpgrade -Code $reinstallCode
+            "code=$code calls=$($script:calls -join '|') slept=$($script:slept) downloads=$($script:downloads.Count) upgrades=$($script:upgrades -join '|') end"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Contains(expected, result.Value.Output);
     }
 
     // What a Surface Pro 9 showed on 9 Dec 2026, on top of ReinstallHarness: DisplayLink 10.1's x64 package installed, the

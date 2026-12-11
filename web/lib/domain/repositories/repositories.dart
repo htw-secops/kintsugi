@@ -103,6 +103,16 @@ abstract interface class HostHardwareRepository {
   Future<HostHardware> forHost(String hostId);
 }
 
+/// A server's patch mode and Do now (IP-1130). Apart from [HostRepository] so that the Hosts screen's test doubles need
+/// nothing new.
+abstract interface class ServerPatchingRepository {
+  /// Sets the mode. [window] is sent, and needed, only for [ServerPatchMode.window].
+  Future<void> setMode(String hostId, ServerPatchMode mode, {ServerPatchWindow? window});
+
+  /// Do now: the server patches, and restarts if it needs to, at its next check-in.
+  Future<void> requestRun(String hostId);
+}
+
 abstract interface class RemoteControlRepository {
   /// Opens a session of the given kind. A screen session asks the host's user first; a shell
   /// session asks nobody. Returns at once either way — the answer arrives through [session], which
@@ -681,6 +691,12 @@ abstract interface class VulnerabilityRepository {
 
   /// Returns several subjects to the queue at once, discarding what each was matched against.
   Future<BulkMappingResult> resetMappings(List<String> ids);
+
+  /// Says a CVE does not affect a product at any version, and removes the findings it produced.
+  Future<void> markCveNotAffected({required String cpeMappingId, required String cveId, required String reason});
+
+  /// Withdraws that decision. The findings come back at the next assessment run.
+  Future<void> removeCveNotAffected(String id);
 
   Future<VulnerabilityRunStatus> readRunStatus();
 

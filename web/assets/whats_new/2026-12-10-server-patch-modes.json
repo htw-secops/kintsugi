@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Each server now has a patch mode, set in its details panel in the Hosts page's Servers view: Anytime, Maintenance window (a weekly day, start time and length, in your browser's time zone, which daylight saving doesn't move) or Manual. Every server starts in Manual. Maintenance mode still holds all of them."
+    },
+    {
+      "kind": "new",
+      "text": "Do now, in Maintenance window and Manual mode, asks a server to patch at its next check-in, within the hour, and restart if an update needs it. The Servers view has a Mode column showing the mode, when Kintsugi last patched the server, and a Do now still waiting. Kintsugi decides at each server's hourly check-in whether it may patch, and servers act on that from the next Windows and Linux agents."
+    }
+  ]
+}

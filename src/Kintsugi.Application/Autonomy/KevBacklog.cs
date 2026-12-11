@@ -1,6 +1,7 @@
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Hosts;
 using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Autonomy;
 
@@ -16,16 +17,17 @@ public record KevBacklogPoint(
 
 /// <summary>
 /// The KEV backlog: devices that still have a Known Exploited Vulnerability open, split by whether 14 days have passed
-/// since CISA added that CVE to its list. One rule, here, for the daily record and the live "today" point.
+/// since it was found on that device. One rule, here, for the daily record and the live "today" point.
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>The target is 14 days from the day CISA added the CVE to its list</b> (<see cref="Vulnerability.KevDateAddedUtc"/>),
-/// It is neither CISA's own due date (which differs per entry) nor Horizon's rule: Horizon, and the CrowdStrike page, count 14
-/// days from the day Falcon first found the vulnerability on that device, so the two can disagree. A device
-/// is overdue when any open exploited CVE on it is past that, and it is counted once however many it has. The clock is the
-/// CVE's, not the device's: Kintsugi does not record when a CVE first became open on a device, so a CVE added long ago
-/// counts as overdue on a device that only just acquired it. A CVE with no added date never makes a device overdue.
+/// <b>The target is 14 days from the day CrowdStrike Falcon found the CVE on that device</b> (<see cref="HostKevFinding.FoundUtc"/>,
+/// or the sync's first sight of it when Falcon sent no date), the rule Horizon and the CrowdStrike page use, so the pages agree
+/// (Shane's decision, 10 Dec 2026). Where Falcon has not reported that CVE on that device, the clock falls back to the day CISA
+/// added it to its list (<see cref="Vulnerability.KevDateAddedUtc"/>): Kintsugi does not record when a CVE first became open on
+/// a device, so for those a CVE added long ago counts as overdue on a device that only just acquired it. It is never CISA's own
+/// due date, which differs per entry. A device is overdue when any open exploited CVE on it is past its target, and it is
+/// counted once however many it has. A CVE with neither date never makes a device overdue.
 /// </para>
 /// <para>
 /// "Open" is every live device running an affected version of software CVE mapping has assessed, whether or not
@@ -35,7 +37,7 @@ public record KevBacklogPoint(
 /// </remarks>
 public static class KevBacklog
 {
-    /// <summary>Days from the day CISA added a CVE until a device that still has it open is overdue.</summary>
+    /// <summary>Days from the day a CVE was found on a device (or CISA added it) until a device that still has it open is overdue.</summary>
     public const int TargetDays = 14;
 
     public const int DueSoonDays = 7;
@@ -45,7 +47,8 @@ public static class KevBacklog
         IReadOnlyList<Host> hosts,
         IReadOnlyDictionary<Guid, HashSet<string>> openByHost,
         IReadOnlyList<KevListing> exploited,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        IReadOnlyDictionary<(Guid HostId, string Cve), DateTimeOffset>? foundByHostAndCve = null)
     {
         var dueByCve = exploited.ToDictionary(
             v => v.CveId,
@@ -69,6 +72,11 @@ public static class KevBacklog
                 if (!dueByCve.TryGetValue(cve, out var due))
                 {
                     continue;   // not on the exploited list
+                }
+
+                if (foundByHostAndCve is not null && foundByHostAndCve.TryGetValue((host.Id, cve.ToUpperInvariant()), out var found))
+                {
+                    due = found.UtcDateTime.Date.AddDays(TargetDays);
                 }
 
                 any = true;
@@ -103,17 +111,29 @@ public static class KevBacklog
         return new KevBacklogPoint(open, open - overdue, overdue, dueSoon, notSeen, top?.Key, top?.Value ?? 0);
     }
 
-    /// <summary>Reads what the Hosts list reads and works out today's point.</summary>
+    /// <summary>
+    /// When Falcon found each open CVE on each device it matched: the date the CrowdStrike page counts from
+    /// (<c>FalconSummaryHandler</c>), the earliest where there are two rows. The CVE is upper-cased for the lookup.
+    /// </summary>
+    public static IReadOnlyDictionary<(Guid HostId, string Cve), DateTimeOffset> FoundDates(IEnumerable<HostKevFinding> findings) =>
+        findings
+            .Where(f => f.State == KevFindingState.Open && f.HostId is not null)
+            .GroupBy(f => (HostId: f.HostId!.Value, Cve: f.Cve.ToUpperInvariant()))
+            .ToDictionary(g => g.Key, g => g.Min(f => f.FoundUtc ?? f.FirstSeenUtc));
+
+    /// <summary>Reads what the Hosts list reads, and Falcon's found dates, and works out today's point.</summary>
     public static async Task<KevBacklogPoint> LoadAsync(
         IReadOnlyList<Host> hosts,
         IUpgradePathRepository upgradePaths,
         IVulnerabilityRepository vulnerabilities,
         IInstalledPackageRepository installedPackages,
+        IKevFindingRepository kevFindings,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         var open = await HostCveExposure.LoadOpenExploitedAsync(hosts, upgradePaths, vulnerabilities, installedPackages, cancellationToken);
         var exploited = await vulnerabilities.GetKevListingsAsync(cancellationToken);
-        return Compute(hosts, open, exploited, now);
+        var found = FoundDates(await kevFindings.GetAllReadOnlyAsync(cancellationToken));
+        return Compute(hosts, open, exploited, now, found);
     }
 }

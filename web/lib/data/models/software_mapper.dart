@@ -10,6 +10,7 @@ library;
 import '../../core/network/json_reader.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/software_title.dart';
+import 'host_mapper.dart';
 import 'application_mapper.dart';
 
 SoftwareMode? softwareModeFromJson(Object? raw) => raw is String
@@ -46,6 +47,7 @@ SoftwareTitle softwareTitleFromJson(Map<String, dynamic> json) => SoftwareTitle(
       notApplicableCount: _int(json['notApplicableCount']),
       scriptState: softwareScriptStateFromJson(json['scriptState']),
       waitForPrinters: json['waitForPrinters'] as bool? ?? false,
+      role: hostRoleFromJson(json['role']),
     );
 
 /// Reads a `ScriptSecretSummaryDto`. Reads nothing else: if a server ever sent a `value` here it

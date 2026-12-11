@@ -37,7 +37,9 @@ public class GetHostSoftwareQueryHandler : IRequestHandler<GetHostSoftwareQuery,
             ?? throw new NotFoundException($"No host with id '{request.HostId}'.");
         var osBucket = PlatformBucket.From(host.OperatingSystem);
         var titles = (await _titles.GetAllAsync(cancellationToken))
-            .Where(t => t.Mode != SoftwareMode.Prohibited && string.Equals(t.OperatingSystem, osBucket, StringComparison.OrdinalIgnoreCase))
+            // The host's own role's titles only (IP-1141): the push refuses the others (SoftwareTitle.WhyNotInstallableOn).
+            .Where(t => t.Mode != SoftwareMode.Prohibited && t.Role == host.Role
+                && string.Equals(t.OperatingSystem, osBucket, StringComparison.OrdinalIgnoreCase))
             .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (titles.Count == 0)
@@ -66,7 +68,7 @@ public class GetHostSoftwareQueryHandler : IRequestHandler<GetHostSoftwareQuery,
                 : HostSoftwareState.NotInstalled;
             var script = await scripts.ResolveAsync(title, cancellationToken);
             result.Add(new HostSoftwareTitleDto(
-                title.Id, title.Name, title.PackageManager, title.Mode, title.IsAssignedTo(host.Id, osBucket), state, script.State));
+                title.Id, title.Name, title.PackageManager, title.Mode, title.IsAssignedTo(host.Id, osBucket, host.Role), state, script.State));
         }
 
         return result;

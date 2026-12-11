@@ -4,6 +4,8 @@ using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMappings;
+using Kintsugi.Application.Vulnerabilities.Commands.MarkCveNotAffected;
+using Kintsugi.Application.Vulnerabilities.Commands.RemoveCveNotAffected;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.SetCpeMappingNotApplicable;
@@ -215,6 +217,31 @@ public class AdminVulnerabilitiesController : ControllerBase
         return NoContent();
     }
 
+    /// <summary>Records that a CVE does not affect a product at any version, whatever NVD answers, and removes the
+    /// findings it produced. The name on the decision comes from the session, never the body.</summary>
+    [HttpPost("not-affected")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> MarkNotAffected([FromBody] MarkCveNotAffectedRequest request, CancellationToken cancellationToken)
+    {
+        await _sender.Send(
+            new MarkCveNotAffectedCommand(request.CpeMappingId, request.CveId, request.Reason, AdminRemoteControlController.DescribeRequester(User)),
+            cancellationToken);
+        return NoContent();
+    }
+
+    /// <summary>Withdraws a not-affected decision. Its findings come back at the next assessment run.</summary>
+    [HttpDelete("not-affected/{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RemoveNotAffected(Guid id, CancellationToken cancellationToken)
+    {
+        await _sender.Send(new RemoveCveNotAffectedCommand(id), cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>What the last or current assessment run is doing.</summary>
     [HttpGet("run")]
     [ProducesResponseType(typeof(VulnerabilityRunStatusDto), StatusCodes.Status200OK)]
@@ -271,3 +298,5 @@ public record ConfirmCpeMappingRequest(string Vendor, string Product);
 public record BulkCpeMappingRequest(IReadOnlyList<Guid>? Ids);
 
 public record SetCpeMappingNotApplicableRequest(string? Notes);
+
+public record MarkCveNotAffectedRequest(Guid CpeMappingId, string CveId, string Reason);

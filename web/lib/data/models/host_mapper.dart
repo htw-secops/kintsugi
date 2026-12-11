@@ -77,7 +77,37 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       warrantySource: _text(json['warrantySource']),
       warrantyCheckedUtc: dateTimeFromJson(json['warrantyCheckedUtc']),
       windowsUpgrade: _text(json['windowsUpgrade']),
+      // By name. A server older than IP-1128 sends nothing, which is an end-user device, as every host was then.
+      role: hostRoleFromJson(json['role']),
+      // IP-1130. By name, and a name this build does not know (a mode a later server adds, or none from an older server)
+      // reads as Manual: the mode that does nothing by itself is the one to show when unsure.
+      patchMode: enumFromJson(
+        json['patchMode'],
+        ServerPatchMode.values,
+        [for (final mode in ServerPatchMode.values) mode.wireName],
+        ServerPatchMode.manual,
+      ),
+      patchWindow: switch (json['patchWindow']) {
+        final Map<String, dynamic> window => serverPatchWindowFromJson(window),
+        _ => null,
+      },
+      patchRunRequestedUtc: dateTimeFromJson(json['patchRunRequestedUtc']),
+      patchRunPending: json['patchRunPending'] as bool? ?? false,
+      lastServerRunFinishedUtc: dateTimeFromJson(json['lastServerRunFinishedUtc']),
+      // IP-1131. Absent (macOS, an older agent, never reported) is null: uptime unknown.
+      lastBootUtc: dateTimeFromJson(json['lastBootUtc']),
     );
+
+/// Reads `ServerPatchWindowDto`: the day by name, the start as `HH:mm`, an IANA zone. Anything malformed is no window
+/// rather than a wrong one, so the editor starts empty instead of showing a day nobody chose.
+ServerPatchWindow? serverPatchWindowFromJson(Map<String, dynamic> json) {
+  final day = ServerPatchWindow.dayNames.indexWhere((name) => name.toLowerCase() == _text(json['day'])?.toLowerCase());
+  final start = _text(json['start']);
+  final hours = (json['hours'] as num?)?.toInt();
+  final zone = _text(json['timeZone']);
+  if (day < 0 || start == null || !RegExp(r'^\d{2}:\d{2}$').hasMatch(start) || hours == null || zone == null) return null;
+  return ServerPatchWindow(day: day + 1, start: start, hours: hours, timeZone: zone);
+}
 
 /// Reads `HostDto.asset`. Every field may be absent or null: an older server sends no `asset` at all,
 /// and the register itself leaves most of them blank for a device it knows little about.
@@ -138,4 +168,14 @@ HostProfileImportResult importResultFromJson(Map<String, dynamic> json) => HostP
       matched: (json['matched'] as num?)?.toInt() ?? 0,
       notFound: (json['notFound'] as num?)?.toInt() ?? 0,
       updated: (json['updated'] as num?)?.toInt() ?? 0,
+    );
+
+/// A `HostRole` by its name (IP-1128), as a host, a software title and a baseline all send it (IP-1141). Anything this
+/// build does not know, or nothing from a server that predates the field, is an end-user device: what every host and
+/// every rule was before servers existed.
+HostRole hostRoleFromJson(Object? raw) => enumFromJson(
+      raw,
+      HostRole.values,
+      [for (final role in HostRole.values) role.wireName],
+      HostRole.endUserDevice,
     );

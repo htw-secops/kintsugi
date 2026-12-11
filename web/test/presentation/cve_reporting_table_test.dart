@@ -25,7 +25,10 @@ void main() {
 
   setUp(() {
     repository = _FakeVulnerabilityRepository();
-    locator.registerSingleton(GetVulnerabilityOverview(repository));
+    locator
+      ..registerSingleton(GetVulnerabilityOverview(repository))
+      ..registerSingleton(MarkCveNotAffected(repository))
+      ..registerSingleton(RemoveCveNotAffected(repository));
   });
 
   tearDown(() => locator.reset());
@@ -54,6 +57,82 @@ void main() {
     expect(find.text('PLATFORM'), findsOneWidget);
     expect(find.text('SCORE'), findsOneWidget);
     expect(find.text('DETAILS'), findsOneWidget);
+  });
+
+  group('not affected', () {
+    // The case that prompted it: NVD matched a 2011 Flash Player CVE to every Acrobat version, so
+    // the fleet's only known-exploited finding could never be patched away.
+    testWidgets('is offered once per product, never for a package, and sends the reason', (tester) async {
+      repository.findings = [
+        _finding('CVE-2011-0609', subjects: const [
+          AffectedSubject(
+            cpeMappingId: 'm1',
+            subjectKind: VulnerabilitySubjectKind.application,
+            displayName: 'Adobe Acrobat (64-bit)',
+            version: '26.003.22210',
+            hostCount: 517,
+          ),
+          AffectedSubject(
+            cpeMappingId: 'm1',
+            subjectKind: VulnerabilitySubjectKind.application,
+            displayName: 'Adobe Acrobat (64-bit)',
+            version: '26.003.22182',
+            hostCount: 4,
+          ),
+          AffectedSubject(
+            cpeMappingId: '',
+            subjectKind: VulnerabilitySubjectKind.operatingSystemPackage,
+            displayName: 'openssl',
+            version: '3.0.11-1',
+            hostCount: 1,
+          ),
+        ]),
+      ];
+
+      await pumpScreen(tester);
+      await tester.tap(find.byTooltip('CVE detail'));
+      await tester.pumpAndSettle();
+      expect(find.text('Not Affected…'), findsOneWidget);
+
+      await tester.tap(find.text('Not Affected…'));
+      await tester.pumpAndSettle();
+      // Nothing is sent without a reason.
+      await tester.tap(find.text('Mark Not Affected'));
+      await tester.pumpAndSettle();
+      expect(repository.marked, isEmpty);
+
+      await tester.enterText(find.byType(TextField).last, ' NVD limits it to Acrobat 9 and 10 ');
+      await tester.pump();
+      final asked = repository.queries.length;
+      await tester.tap(find.text('Mark Not Affected'));
+      await tester.pumpAndSettle();
+
+      expect(repository.marked, [('m1', 'CVE-2011-0609', 'NVD limits it to Acrobat 9 and 10')]);
+      // The decision removes findings, so the list is asked for again.
+      expect(repository.queries.length, asked + 1);
+    });
+
+    testWidgets('lists the decisions in force, and Undo withdraws one', (tester) async {
+      repository.notAffected = const [
+        CveNotAffected(
+          id: 'd1',
+          cpeMappingId: 'm1',
+          displayName: 'Adobe Acrobat (64-bit)',
+          cveId: 'CVE-2011-0609',
+          reason: 'Flash Player bug',
+          decidedBy: 'admin@example.com',
+          decidedUtc: null,
+        ),
+      ];
+
+      await pumpScreen(tester);
+      expect(find.text('CVE-2011-0609 · Adobe Acrobat (64-bit)'), findsOneWidget);
+
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+
+      expect(repository.removed, ['d1']);
+    });
   });
 
   group('the detail panel', () {
@@ -514,6 +593,7 @@ VulnerabilityFinding _finding(
   String? severity = 'HIGH',
   bool derived = false,
   String? description,
+  List<AffectedSubject>? subjects,
 }) =>
     VulnerabilityFinding(
       cveId: cveId,
@@ -531,7 +611,7 @@ VulnerabilityFinding _finding(
       kevShortDescription: null,
       kevRequiredAction: null,
       hostCount: 3,
-      affectedSubjects: const [
+      affectedSubjects: subjects ?? const [
         AffectedSubject(
           cpeMappingId: '',
           subjectKind: VulnerabilitySubjectKind.application,
@@ -584,8 +664,20 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
       page: clampTo ?? query.page,
       pageSize: pageSize,
       filteredCount: total,
+      notAffected: notAffected,
     );
   }
+
+  List<CveNotAffected> notAffected = const [];
+  final List<(String, String, String)> marked = [];
+  final List<String> removed = [];
+
+  @override
+  Future<void> markCveNotAffected({required String cpeMappingId, required String cveId, required String reason}) async =>
+      marked.add((cpeMappingId, cveId, reason));
+
+  @override
+  Future<void> removeCveNotAffected(String id) async => removed.add(id);
 
   @override
   Future<List<CpeMapping>> readMappings() => throw UnimplementedError();

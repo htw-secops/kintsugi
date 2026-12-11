@@ -16,7 +16,9 @@ public class GetHorizonComplianceQueryHandler : IRequestHandler<GetHorizonCompli
 
     public async Task<IReadOnlyList<HorizonComplianceRow>> Handle(GetHorizonComplianceQuery request, CancellationToken cancellationToken)
     {
-        var hosts = await _hostRepository.GetAllAsync(cancellationToken);
+        // End-user devices only (IP-1129): the board's Windows compliance figure is the fleet's, and a server is
+        // patched on its own terms. See Hosts.FleetFigures.
+        var hosts = Hosts.FleetFigures.EndUserDevices(await _hostRepository.GetAllAsync(cancellationToken));
         var baselines = await _baselineRepository.GetAllAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
 

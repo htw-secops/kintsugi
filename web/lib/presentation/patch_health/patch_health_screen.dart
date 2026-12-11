@@ -76,7 +76,8 @@ class _PatchHealthScreenState extends State<PatchHealthScreen> {
       if (!mounted) return;
       setState(() {
         _items = buildHealthItems(failures: failures, hosts: hosts);
-        _fleetSize = hosts.length;
+        // End-user devices only, as the rows are (IP-1129).
+        _fleetSize = endUserDevices(hosts).length;
         _autoResolved = autoResolvedToday(failures, DateTime.now());
       });
     } on ApiException catch (error) {
