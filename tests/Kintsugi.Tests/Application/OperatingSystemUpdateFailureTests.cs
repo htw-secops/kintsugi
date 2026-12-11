@@ -4,6 +4,10 @@ namespace Kintsugi.Tests.Application;
 
 public class OperatingSystemUpdateFailureTests
 {
+    /// <summary>What the Windows agent printed for KB5143579 on a PC nobody was signed in to, December 2026.</summary>
+    private const string NoUserDownload =
+        "the Windows Update install exited with exit code: 1: download result code 4, 0x80246016: 2026-12 Cumulative Update for Windows 11 (KB5143579)\r\nfailed 1 of 1 update(s)";
+
     [Theory]
     [InlineData("Windows", "Windows Update")]
     [InlineData("macOS", "macOS update")]
@@ -46,6 +50,12 @@ public class OperatingSystemUpdateFailureTests
     // that was cut short.
     [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0x800F0991: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged")]
     [InlineData("Windows", InterruptedByDeadline, "Kintsugi's repair of Windows Update was interrupted")]
+    // IP-1182: a download refused with nobody signed in (0x80246016, WU_E_DM_UNAUTHORIZED_NO_USER), as an older agent
+    // reports it and as the agent that installs the standalone package instead reports it when that failed too; and the
+    // update agent finding nothing to download (0xC1900401, MOSETUP_E_UA_NO_PACKAGES_TO_DOWNLOAD).
+    [InlineData("Windows", NoUserDownload, "The update would not download with nobody signed in")]
+    [InlineData("Windows", "the update's standalone package from the Microsoft Update Catalog was tried instead and failed (wusa exit code 0x80070005: Access is denied): " + NoUserDownload, "The update would not download, and its standalone package failed")]
+    [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0xC1900401: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows Update found nothing to download for the update")]
     [InlineData("macOS", "softwareupdate: not authorized to install", "macOS would not authorise the install")]
     [InlineData("Linux", "E: Could not get lock /var/lib/dpkg/lock-frontend - open (11: Resource temporarily unavailable)", "Another package manager is running")]
     [InlineData("Linux", "E: dpkg was interrupted, you must manually run 'dpkg --configure -a'", "An earlier install was interrupted")]
@@ -137,6 +147,11 @@ public class OperatingSystemUpdateFailureTests
     [InlineData(InterruptedOffline, "Kintsugi's repair of Windows Update was interrupted", true)]
     [InlineData(InterruptedWithRestart, "Kintsugi's repair of Windows Update was interrupted", true)]
     [InlineData("install result code 4, 0x800F0991: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged", true)]
+    // IP-1182: the agent still has the standalone package to try for a refused download; once that failed too, and for an
+    // update agent that found nothing to download, it is a person's.
+    [InlineData(NoUserDownload, "The update would not download with nobody signed in", true)]
+    [InlineData("the update's standalone package from the Microsoft Update Catalog was tried instead and failed (no standalone package): " + NoUserDownload, "The update would not download, and its standalone package failed", false)]
+    [InlineData("install result code 4, 0xC1900401: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows Update found nothing to download for the update", false)]
     public void AWindowsFailureIsAPersonsOnlyOnceTheAgentHasNoRepairLeft(string details, string title, bool kintsugiRepairs)
     {
         var cause = OperatingSystemUpdateFailure.Explain("Windows", details);

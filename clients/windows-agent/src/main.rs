@@ -6,6 +6,7 @@
 // whose harness reports through the console.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod agent_log;
 mod api_address;
 mod baseline;
 mod branding;

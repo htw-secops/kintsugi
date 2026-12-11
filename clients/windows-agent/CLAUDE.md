@@ -993,6 +993,21 @@ redirected output in the OEM code page and the agent decodes it as UTF-8. The re
 GET, so it reaches the admin at the next hourly check-in, not instantly. Uses `flate2` with the pure-Rust
 backend only.
 
+**The agent's own log goes with it (IP-1182, `agent_log.rs`).** The service's `service.log` and each person's tray
+`agent.log` (`%LOCALAPPDATA%\Kintsugi\kintsugi-agent`, under every profile in the Users folder) are read in the same
+thread and budget, for the request's days and its detail (INFO is "Information"), and added as entries in the event
+log's shape with the source **"Kintsugi agent"** or **"Kintsugi tray"**, so the server and the admin UI needed no
+change. A line with no timestamp is the rest of the line before it. Only the last 16 MiB of each file is read
+(`service.log` is never rotated) and at most 5,000 entries from each, so the upload's shared 20,000 is not taken from the
+event logs. **Every line is scrubbed** (`agent_log::scrub`, tested by planting each kind): the enrollment token's value,
+a Falcon CID shape, PEM blocks, bearer tokens and JWTs, and the value after names such as `token=` or `"password":`. What
+is written to the log was already scrubbed where it is written (`upgrade::redact`, `security_agents::redact`); this is
+the second pass. **A tray log is the person's file**, so it is read only when its path still resolves to that place under
+that profile (no junction) and it has one link (no hard link): either would let a standard user point this SYSTEM read
+at a file they cannot read. Why it exists: two PCs stopped installing Windows for three days with nothing on Failed
+Updates, and every line that would say why (a held cycle, a forced run with nothing to do, an install refused) is in
+these two files and not in Windows' event logs.
+
 ## Hardware checks and fixes for an unstable-device investigation
 
 `hardware_check.rs` and `cper.rs` (0.43.0). The server's automatic investigation of an Unstable Windows
@@ -1332,6 +1347,15 @@ Microsoft Update Catalog, installed with `wusa`, and install again (what is left
 Windows update, where `OperatingSystemUpdateFailure` has a row for the marker ("Needs an in-place repair install"). The step
 that fixed an install is logged ("was fixed by ..."); a fix is reported to the server as the ordinary success, with no field
 for the step. Any other failure keeps its old path (`repair_for`: the Windows Update services restart, or none).
+
+**A download refused because nobody was signed in gets step 3 alone (IP-1182).** 0x80246016 (WU_E_DM_UNAUTHORIZED_NO_USER
+in the SDK's wuerror.h; Microsoft's published lists have only its neighbour 0x80246017) is Windows Update's download
+manager refusing to fetch with no user signed in, so a PC patched by the unattended paths could fail it for ever.
+`update_repair::install_package_instead` installs the update's standalone package (the same `Steps::msu`, which downloads
+from the catalog itself and installs with `wusa` as SYSTEM), then installs once more for the rest of the batch. No second
+install, no DISM, nothing remembered and no `NEEDS_REPAIR`: the store is not damaged. Blocked (battery, metered, disk) or
+no KB leaves the failure as it was; a package that fails puts `the update's standalone package from the Microsoft Update
+Catalog was tried instead` in front of it, which `OperatingSystemUpdateFailure` matches.
 
 **The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
 `Search.aspx?q=<KB>` lists a row per product, architecture and Windows release, and **the row is picked by KB, product and
