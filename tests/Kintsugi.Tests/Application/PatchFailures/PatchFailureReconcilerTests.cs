@@ -394,6 +394,78 @@ public class PatchFailureReconcilerTests
     {
         Assert.Equal(expected, PatchFailureReconciler.IsActionFailure(attempted));
     }
+
+    // IP-1153: "Windows was shutting down" says nothing about the update, so a boot since the failure closes it.
+    private const string ShutDown = "the Windows Update install exited with exit code: 1: A system shutdown is in progress.";
+
+    private PatchFailure WindowsFailure(string details) =>
+        PatchFailure.Open(_hostId, "Windows", "Windows", "26300.10200", null, details, Now.AddDays(-3));
+
+    private void Booted(DateTimeOffset? bootedUtc)
+    {
+        var host = new Host("pc-1", "SERIAL-1", "Windows 11");
+        host.RecordLastBoot(bootedUtc, Now);
+        _hosts.Setup(r => r.GetByIdAsync(_hostId, It.IsAny<CancellationToken>())).ReturnsAsync(host);
+    }
+
+    [Fact]
+    public async Task AShutdownFailure_ClosesOnceThePcHasBootedSince()
+    {
+        var failure = WindowsFailure(ShutDown);
+        Booted(Now.AddDays(-2));
+        Inventory();
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    [Theory]
+    [InlineData(-4)] // booted before it failed: the same boot the shutdown was part of, or older
+    [InlineData(null)] // an agent that does not report its boot, or a host the server no longer has
+    public async Task AShutdownFailure_StaysOpenWithNoBootSinceIt(int? bootedDaysAgo)
+    {
+        var failure = WindowsFailure(ShutDown);
+        Booted(bootedDaysAgo is { } days ? Now.AddDays(days) : null);
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    [Fact]
+    public async Task AShutdownFailure_OnAHostTheServerCannotFind_StaysOpen()
+    {
+        var failure = WindowsFailure(ShutDown);
+        _hosts.Setup(r => r.GetByIdAsync(_hostId, It.IsAny<CancellationToken>())).ReturnsAsync((Host?)null);
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// A boot says nothing about any other cause: a damaged store fails again after a restart, and the shutdown row is only
+    /// the one that matched first.
+    [Theory]
+    [InlineData("install result code 4, 0x800F0991: 2026-12 Security Update (KB5135566) (26300.10248)")]
+    [InlineData("install result code 4, 0x800F081F: A\r\ndownload result code 4, 0x8007045B: B")]
+    public async Task AnotherWindowsFailure_IsNotClosedByABoot(string details)
+    {
+        var failure = WindowsFailure(details);
+        Booted(Now.AddDays(-2));
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
 }
 
 public class FailureClassifierTests

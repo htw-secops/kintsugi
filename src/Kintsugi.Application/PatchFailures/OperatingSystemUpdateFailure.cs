@@ -107,6 +107,12 @@ public static class OperatingSystemUpdateFailure
     public static bool IsDiskSpace(string applicationName, string details) => Explain(applicationName, details)?.Title == DiskSpaceTitle;
 
     /// <summary>
+    /// Whether this is the Windows failure that a shutdown cut short, which says nothing about the update itself.
+    /// <c>PatchFailureReconciler</c> closes it once the PC has booted since (IP-1153).
+    /// </summary>
+    public static bool IsShutdown(string applicationName, string details) => Explain(applicationName, details)?.Title == ShutdownTitle;
+
+    /// <summary>
     /// Whether this is the Windows agent's own feature-upgrade repair failing (<c>feature_repair.rs</c>, IP-1125): Windows'
     /// upgrade check could not be repaired, or the in-place upgrade from Kintsugi's ISO did not take. A check-in that finds
     /// no ordinary update waiting says nothing about either, so <c>CreateHostCommandHandler</c> does not close these rows.
@@ -121,6 +127,7 @@ public static class OperatingSystemUpdateFailure
     private static readonly string[] FeatureUpgradeMarkers = [AppraiserRepairMarker, IsoUpgradeMarker];
 
     private const string DiskSpaceTitle = "Not enough disk space";
+    private const string ShutdownTitle = "Windows was shutting down";
 
     private sealed record Rule(string? AppliesTo, string[] Markers, Cause Cause);
 
@@ -218,6 +225,17 @@ public static class OperatingSystemUpdateFailure
                 + "Microsoft's ISO, keeping files and apps, and asks for a restart. That needs an ISO for this Windows build and language on the "
                 + "Clients screen. The KB and error code are at the start of the output below.",
                 KintsugiRepairs: true)),
+        // The ladder stopped because a step was cut short (update_repair.rs's REPAIR_INTERRUPTED, IP-1153): it ran out of time or
+        // lost the network, which says nothing about the store. Four PCs ended in NEEDS_REPAIR in December 2026 with no step
+        // ever finishing. The agent tries again at the next install, and the third interrupted run in a row carries on to
+        // NEEDS_REPAIR as before, so the week's grace is plenty. The text carries no error code, so no row below can match it.
+        new(Windows, ["REPAIR_INTERRUPTED"],
+            new Cause("Kintsugi's repair of Windows Update was interrupted",
+                "Windows' update store is damaged, and Kintsugi was repairing it when a step did not finish: the PC slept, shut "
+                + "down or lost its network part-way, or the step ran out of time. That is not counted as a repair that failed.",
+                "Nothing, while Kintsugi repairs it: it carries on at the next install. After three interrupted tries in a row it "
+                + "goes through every step regardless. It is listed as outstanding only if that has not worked within a week.",
+                KintsugiRepairs: true)),
         // 0x800f0922 (CBS_E_INSTALLERS_FAILED) is in the agent's DAMAGED_STORE_CODES too, so it gets the same repairs.
         // 0x80070bc9 is not: it is in the restart row above.
         //
@@ -227,8 +245,9 @@ public static class OperatingSystemUpdateFailure
         // ladder's third step, so the row went, and it had to: it sat above NEEDS_REPAIR and the repair install's rows, so a
         // ladder working on one of these codes would have read as a person's job at every stage. 0x800f0989
         // (PSFX_E_MATCHING_BINARY_MISSING) and 0x800736b3 (ERROR_SXS_ASSEMBLY_NOT_FOUND) matched nothing. On Patch Tuesday,
-        // 9 Dec 2026, 13 PCs failed KB5135566 with one of the four.
-        new(Windows, ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3"],
+        // 9 Dec 2026, 13 PCs failed KB5135566 with one of the four. 0x800f0991 is undocumented; six PCs failed the same update
+        // with it in the next two days and it joined the ladder with them (IP-1153; the agent's DAMAGED_STORE_CODES says why).
+        new(Windows, ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3", "0x800f0991"],
             new Cause("Windows' update files are damaged",
                 "Part of Windows' own update store is corrupt or missing, so the update cannot be applied.",
                 "Nothing, while Kintsugi repairs it. It runs DISM, and if the update still fails after a restart it reinstalls Windows "
@@ -248,12 +267,15 @@ public static class OperatingSystemUpdateFailure
         // after shutdown.exe logged Kintsugi's own restart, then the restart itself, and two batches carried 0x800F0820 beside
         // 0x8007045B. The agent never cancels an install (its budgets kill PowerShell, which prints no result), so a
         // cancellation in its output is Windows'.
+        // PatchFailureReconciler closes this row once the PC has booted since its last failure (IP-1153), so it no longer waits
+        // for the next install that works: days, and for good on a PC that then went offline.
         new(Windows, ["0x8007045b", "0x8024001e", "a system shutdown is in progress", "0x800704c7", "0x800f0820", "0x8024000b"],
-            new Cause("Windows was shutting down",
+            new Cause(ShutdownTitle,
                 "Windows, or its Windows Update service, was shutting down while the update ran, so it stopped part-way "
                 + "or Windows cancelled it. Nothing is wrong with the update itself.",
-                "Nothing: Kintsugi tries again at the next patch run. It is listed as outstanding only if it keeps happening for "
-                + "two days: then look for something restarting the PC, or stopping the Windows Update service, during updates.",
+                "Nothing: the row closes once the PC has restarted, and Kintsugi tries again at the next patch run. It is listed as "
+                + "outstanding only if it keeps happening for two days: then look for something restarting the PC, or stopping the "
+                + "Windows Update service, during updates.",
                 KintsugiRepairs: true) { Grace = TimeSpan.FromDays(2) }),
         // The agent's other two repairs run inside the same install, so a failure that went through one already says so
         // ("…, still failed"). Without that the repair is still to come: the silent pass never repairs (the prompted install

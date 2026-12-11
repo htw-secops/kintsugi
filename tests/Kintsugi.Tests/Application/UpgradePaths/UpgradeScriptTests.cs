@@ -1452,6 +1452,8 @@ public class UpgradeScriptTests
         }
         $script:slept = 0
         function Start-Sleep { param([int] $Seconds) $script:slept += $Seconds }
+        $script:needsAClick = $false
+        function Test-UninstallNeedsAClick { param([string] $Name) $script:needsAClick }
         """;
 
     /// <summary>
@@ -1481,6 +1483,9 @@ public class UpgradeScriptTests
     [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
     [InlineData(-1978335090, "$script:dependencyInside = 'Runtime.msix'; $script:insideStatus = 'NotSigned'", "the downloaded Runtime.msix has no valid signature (status NotSigned), so the installed one was kept")]
     [InlineData(-1978335090, "$script:dependencyInside = 'readme.txt'; $script:downloadedName = $null", "holds no installer, so the installed one was kept")]
+    // An uninstaller that can only wait for a click is never started, and nothing is downloaded for it (PDF Architect 9).
+    [InlineData(-1978334956, "$script:needsAClick = $true", "code=-1978334956 calls= slept=0 downloads=0")]
+    [InlineData(-1978334956, "$script:needsAClick = $true", "summary=not reinstalled: the installer cannot upgrade the installed PDF Architect 9 in place (0x8A150114), and PDF Architect 9's uninstaller has no silent mode (its uninstall entry has no QuietUninstallString), so it would wait for a click nobody can give; nothing was removed")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(1603)", "code=1603 calls=uninstall/20 slept=0")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(1603)", "summary=not reinstalled: the installer cannot upgrade the installed PDF Architect 9 in place (0x8A150114), and winget uninstall exited with 0x00000643")]
     [InlineData(-1978334956, "$script:answers.uninstall = @(-1978335212)", "code=0 calls=uninstall/20|install/25 slept=0")]
@@ -1521,6 +1526,154 @@ public class UpgradeScriptTests
         {
             Assert.Contains("download=download --exact --id pdfforge.PDFArchitect --source winget --download-directory ", output);
         }
+    }
+
+    /// <summary>
+    /// winget's silent uninstall runs an EXE entry's QuietUninstallString, and the plain UninstallString when it has none,
+    /// which as SYSTEM waits for a click until it is killed (PDF Architect 9, reproduced on a test PC). Only every entry of
+    /// the application's exact name being such an entry holds the uninstall back; an MSI, a quiet string or no entry at
+    /// all leaves it to winget.
+    /// </summary>
+    [Theory]
+    // the uninstall entries under that name (subkey|QuietUninstallString|WindowsInstaller, ';' between them), expected
+    [InlineData("PDF Architect 9||", "click=True")]
+    [InlineData("PDF Architect 9||;{1257F3FE-07EB-4784-8CAF-63D0A973E145}||", "click=False")]
+    [InlineData("PDF Architect 9|uninstall.exe /S|", "click=False")]
+    [InlineData("SomeApp||1", "click=False")]
+    [InlineData("", "click=False")]
+    public void WingetScript_HoldsBackOnlyAnUninstallThatCanOnlyWaitForAClick(string entries, string expected)
+    {
+        var result = WingetFunctions($$"""
+            $script:entries = @(foreach ($e in @('{{entries}}' -split ';' | Where-Object { $_ })) {
+                $f = $e -split '\|', 3
+                $values = [ordered]@{ DisplayName = 'PDF Architect 9'; UninstallString = 'C:\ProgramData\PDF Architect 9\Installation\PDF_Architect_9_Installer.exe /uninstall' }
+                if ($f[1]) { $values.QuietUninstallString = $f[1] }
+                if ($f[2]) { $values.WindowsInstaller = [int] $f[2] }
+                [pscustomobject]@{ PSChildName = $f[0]; PSPath = "fake:$($f[0])"; Values = [pscustomobject] $values }
+            })
+            # Only the 64-bit view holds them, as on the test PC.
+            function Get-ChildItem { param([string] $LiteralPath, $ErrorAction) if ($LiteralPath -notmatch 'WOW6432Node') { $script:entries } }
+            function Get-ItemProperty { param([string] $LiteralPath, $ErrorAction) ($script:entries | Where-Object { $_.PSPath -eq $LiteralPath }).Values }
+            "click=$(Test-UninstallNeedsAClick -Name 'PDF Architect 9')"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains(expected, result.Value.Output);
+    }
+
+    /// <summary>
+    /// One PC failed three upgrades in a run with "winget.exe is not a valid application for this OS platform" and a stack
+    /// trace. A winget.exe that will not start is passed over for the next candidate, and when none starts, the failure
+    /// says so in a line of its own.
+    /// </summary>
+    [Theory]
+    // which candidates start (newest first), expected
+    [InlineData("1.30.320.0=no;1.29.30.0=yes", "picked=1.29.30.0 failure=")]
+    [InlineData("1.30.320.0=yes;1.29.30.0=yes", "picked=1.30.320.0 failure=")]
+    [InlineData("1.30.320.0=no", "picked= failure=")]
+    public void WingetScript_UsesOnlyAWingetThatStarts(string candidates, string expected)
+    {
+        var result = WingetFunctions($$"""
+            $env:ProgramFiles = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+            $env:PROCESSOR_ARCHITECTURE = 'AMD64'
+            $script:starts = @{}
+            foreach ($c in '{{candidates}}' -split ';') {
+                $version, $answer = $c -split '='
+                $dir = New-Item -ItemType Directory -Force -Path (Join-Path $env:ProgramFiles "WindowsApps/Microsoft.DesktopAppInstaller_$($version)_x64__8wekyb3d8bbwe")
+                $exe = Join-Path $dir.FullName 'winget.exe'
+                Set-Content -LiteralPath $exe -Value 'x'
+                $script:starts[$exe] = ($answer -eq 'yes')
+            }
+            function Test-WingetStarts { param([string] $Path)
+                if ($script:starts[$Path]) { return $true }
+                if (-not $script:WingetStartFailure) { $script:WingetStartFailure = "$Path could not be started (not a valid application for this OS platform)" }
+                return $false
+            }
+            function Get-Command { }
+            $picked = Resolve-Winget
+            $version = if ($picked) { [regex]::Match($picked, 'DesktopAppInstaller_([\d.]+)_').Groups[1].Value } else { '' }
+            "picked=$version failure=$(if ($script:WingetStartFailure -and -not $picked) { 'set' })"
+            Remove-Item -LiteralPath $env:ProgramFiles -Recurse -Force
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains(expected.Replace("picked= failure=", "picked= failure=set", StringComparison.Ordinal), result.Value.Output);
+    }
+
+    [Fact]
+    public void WingetScript_SaysWhenNoWingetStarts_InsteadOfAStackTrace()
+    {
+        var script = WingetUpgradeScript.Build();
+
+        Assert.Contains("winget cannot be started on this PC: $($script:WingetStartFailure)", script);
+        Assert.True(
+            script.IndexOf("winget cannot be started on this PC", StringComparison.Ordinal)
+                < script.IndexOf("'winget is not installed (it ships with App Installer", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Claude and the new Teams are MSIX packages, kept per user, and winget as SYSTEM fails them 0x80070057 every run.
+    /// The failure says why; any other app with that code, or an MSIX failing some other way, keeps its own failure.
+    /// </summary>
+    [Theory]
+    // code, the AppX package for that name present, winget show's installer type, expected summary
+    [InlineData(-2147024809, true, "exe", "summary=not upgraded: MSTeams is installed as an MSIX package")]
+    [InlineData(-2147024809, false, "msix", "summary=not upgraded: MSTeams is installed as an MSIX package")]
+    [InlineData(-2147024809, false, "exe", "summary= ")]
+    [InlineData(-1978335159, true, "msix", "summary= ")]
+    public void WingetScript_SaysAnMsixAppCannotBeUpgradedAsSystem(int code, bool appx, string type, string expected)
+    {
+        var result = WingetFunctions($$"""
+            $AppName = 'MSTeams'; $AppId = 'Microsoft.Teams'; $source = 'winget'
+            function Get-AppxPackage { param([switch] $AllUsers, [string] $Name, $ErrorAction) if (${{(appx ? "true" : "false")}}) { [pscustomobject]@{ Name = $Name } } }
+            function FakeWinget { 'Found Microsoft Teams [Microsoft.Teams]'; 'Installer:'; '  Installer Type: {{type}}' }
+            $winget = 'FakeWinget'
+            $code = {{code}}
+            $script:FailureSummary = $null
+            if ($code -eq -2147024809 -and (Test-InstalledAsMsix)) { $script:FailureSummary = 'not upgraded: ' + $AppName + ' is installed as an MSIX package' }
+            "summary=$($script:FailureSummary) "
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains(expected, result.Value.Output);
+        Assert.Contains("if ($code -eq -2147024809 -and (Test-InstalledAsMsix)) {", WingetUpgradeScript.Build());
+    }
+
+    /// <summary>
+    /// Under the script's 'Stop', Windows PowerShell 5.1 turns a native command's stderr line into a terminating error even
+    /// when it is redirected, so winget writing a warning would end the run in a stack trace (review of IP-1170). Pwsh 7 no
+    /// longer does that for a native command, so the stand-in writes its stderr line with Write-Error, which 'Stop' turns
+    /// into a terminating error in both.
+    /// </summary>
+    [Fact]
+    public void WingetScript_AStderrLineFromWinget_EndsNothingInTheMsixOrStartChecks()
+    {
+        var result = WingetFunctions("""
+            $ErrorActionPreference = 'Stop'
+            $AppName = 'MSTeams'; $AppId = 'Microsoft.Teams'; $source = 'winget'
+            function Get-AppxPackage { param([switch] $AllUsers, [string] $Name, $ErrorAction) }
+            function NoisyWinget { Write-Error 'a warning on stderr'; '  Installer Type: msix' }
+            $winget = 'NoisyWinget'
+            "msix=$(Test-InstalledAsMsix)"
+            "starts=$(Test-WingetStarts -Path 'NoisyWinget')"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Contains("msix=True", result.Value.Output);
+        Assert.Contains("starts=True", result.Value.Output);
     }
 
     /// <summary>

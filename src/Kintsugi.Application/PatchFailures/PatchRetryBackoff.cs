@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -39,6 +40,21 @@ public static class PatchRetryBackoff
     /// room to clear without waiting.</summary>
     public const int FreeAttempts = 5;
 
+    /// <summary>Failures before a row backs off when its output names a cause no retry can clear
+    /// (<see cref="WillRepeat"/>): the second one is the proof it was not a passing fault.</summary>
+    public const int FreeAttemptsWhenItWillRepeat = 2;
+
+    // Outputs whose next attempt on the same host can only end the same way, because what stops it is on the PC and no
+    // retry changes it: an uninstaller that waits for a click (PDF Architect 9: 374 runs on 28 PCs, each holding the PC
+    // for 20 minutes before it was stopped), and an MSIX app winget cannot upgrade as SYSTEM (Claude, the new Teams).
+    // The texts are the winget script's (WingetUpgradeScript), and ApplicationUpdateFailure explains the same ones.
+    private static readonly Regex WillRepeatOutput = new(
+        @"uninstaller has no silent mode|the uninstall of .+ was still running after 20 minutes and was stopped|is installed as an MSIX package",
+        RegexOptions.Compiled);
+
+    /// <summary>Whether <paramref name="details"/> names a cause the next attempt cannot clear.</summary>
+    public static bool WillRepeat(string? details) => details is not null && WillRepeatOutput.IsMatch(details);
+
     /// <summary>How long a backed-off row waits since its last failure before it is offered again.</summary>
     public static readonly TimeSpan Interval = TimeSpan.FromHours(24);
 
@@ -50,7 +66,7 @@ public static class PatchRetryBackoff
     /// <param name="nowUtc">The time to judge against.</param>
     public static bool IsWaiting(PatchFailure failure, string? latestVersion, DateTimeOffset nowUtc) =>
         failure.Resolution == PatchFailureResolution.Outstanding
-        && failure.FailureCount >= FreeAttempts
+        && failure.FailureCount >= (WillRepeat(failure.Details) ? FreeAttemptsWhenItWillRepeat : FreeAttempts)
         // A different target is a different attempt. No recorded target counts as the same one.
         && (failure.AttemptedVersion is null
             || string.Equals(failure.AttemptedVersion, latestVersion, StringComparison.OrdinalIgnoreCase))

@@ -1452,7 +1452,12 @@ an `ARP\...` id winget could not match), or its own package manager reports `Upd
 package that shares its name with another, like Node.js 24 against Node.js Current: see
 `.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Install and operating-system failures are never
-closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name both applies
+closed by an absence. One operating-system failure is closed by a boot (IP-1153): a `Windows` row whose cause is "Windows
+was shutting down" (`OperatingSystemUpdateFailure.IsShutdown`) closes as `NoLongerApplicable` once the host's reported
+`LastBootUtc` is after its `LastFailedUtc` (both the agent's clock), since a shutdown says nothing about the update and
+the next attempt that fails reopens it with the real cause. It used to wait for the next install that worked, for days,
+and for good on a PC that then went offline. A host that has reported no boot time is left alone. A failed *removal* is,
+with no grace period: once no Prohibited title of its name both applies
 to the host (`SoftwareTitle.AppliesTo`: assigned to it, for its role and OS) and detects anything on it
 (`SoftwareTitle.IsInstalledOn`), the work list never serves the removal again, so no success report can come, and it
 closes as `NoLongerApplicable` (without that, an Office 2010 removed by hand stayed on Failed Updates for good, and so
@@ -1460,6 +1465,24 @@ did a server's Splashtop removal once IP-1141 made its title an end-user devices
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.
+
+**An installed version the agent cannot read is judged against what Kintsugi last installed there** (IP-1152).
+An application whose uninstall entry has no DisplayVersion is inventoried as "Unknown" (winget) or "unknown" (the
+Windows and macOS agents' own fallback). Both usual verdicts call that behind whatever the latest is, before an install
+and after it: winget orders Unknown below every version and fills its Available column, and `VersionComparer.IsNewer`
+says yes to a version it cannot read. The agent's read-back takes an unreadable version on the script's word, so each
+install was reported as a success and the next inventory said "Unknown" again: Google Cloud SDK was reinstalled at
+595.0.0 on every hourly server run, and any Windows PC or Mac with such an app looped the same way through its own patch
+cycles, which read the same work list. So `UpgradePathRepository.GetStatusesAsync` looks up the newest
+`ApplicationPatched` event for that host and application, only for apps whose version is unreadable (most hosts have
+none, so no query), and `InstallationRules.UpdateAvailableSinceKintsugiInstall` offers only a latest version newer than
+the one that event recorded. Before Kintsugi has ever installed it, the usual verdict stands and it is installed once; a
+genuinely newer release, a security fix included, is still offered and installed, and then remembered; a newest event
+with no readable version ("removed") settles nothing; a readable installed version is never second-guessed. The events
+live for the activity retention (6 months by default), after which the app is installed once more. Only the agent's
+work list changes: the inventory row still reads "Unknown", and the host page's pending list, the Hosts and Patch Health
+counts and Vanta still read the agent's own verdict, because Kintsugi still cannot *prove* the installed copy is
+current; they show it, they no longer cause a reinstall.
 
 **`Platform` is resolved by the server, never sent by the agent.** It is an `UpgradePath` platform
 *bucket* (see "Platform buckets" above), not an operating system, and it is half the key the failing
@@ -1548,7 +1571,9 @@ stops without marking anything, so drafting resumes where it left off when the l
 **A row that keeps failing is offered once a day, not every cycle.** `PatchRetryBackoff` leaves an upgrade row off a host's
 work list once its outstanding failure has `FreeAttempts` (5) failures and the last one is under 24 hours old. It is a backoff,
 not a park, because the cause is often outside Kintsugi and clears on its own (a stale winget hash). A different latest
-version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back.
+version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back. A
+failure whose output names a cause no retry can clear (`PatchRetryBackoff.WillRepeat`: an uninstaller that needs a click,
+an MSIX app winget cannot upgrade as SYSTEM) backs off after its second failure instead of its fifth.
 
 **Nothing but a real execution failure belongs here.** An application with no signed patchable path,
 the macOS daemon's `runs_as_root` refusal, an unreachable server — those are configuration problems
@@ -2854,6 +2879,24 @@ found none (`0x8A15002B`, which `--install` rightly counts as success) and insta
 and reported as reinstalled. A failed install is run once more after a minute; if that fails too, the failure's last
 line says the host no longer has the application, and `ApplicationUpdateFailure` titles it "Removed to reinstall, and
 the new version did not install". Every other retry is the agent's own schedule (`retry_state.rs`).
+
+**An uninstaller that can only wait for a click is never started (IP-1170).** winget's silent uninstall of an EXE runs
+the entry's `QuietUninstallString`, and when there is none the plain `UninstallString` (winget-cli `UninstallFlow.cpp`),
+which as SYSTEM waits in session 0 until it is killed: PDF Architect 9 held 28 PCs for 20 minutes an attempt, 374
+times, and HP Support Assistant 3. Reproduced on a test PC with the package's current build: its entry is
+`PDF_Architect_10_Installer.exe /uninstall` with no quiet string; the vendor's own `/quiet` exits 9 having removed
+nothing, and `/silent` and `/S` wait like the plain one, so no silent form exists to run instead.
+`Test-UninstallNeedsAClick` reads the HKLM entries of exactly that name, and when every one is an EXE uninstaller (not
+Windows Installer) with no quiet string, the reinstall stops before downloading anything, removes nothing, and says
+"uninstaller has no silent mode". `ApplicationUpdateFailure` titles that, and the older "still running after 20
+minutes", "Its uninstaller needs somebody to click"; the fix is a person at the PC.
+
+**Two more winget outcomes say why instead of a code (IP-1170).** `Resolve-Winget` uses only a `winget.exe` that
+starts (`Test-WingetStarts`): one PC failed three upgrades in a run with PowerShell's "not a valid application for this
+OS platform" and a stack trace, so now the next candidate is tried and, when none starts, the script's last line is
+"winget cannot be started on this PC". And `0x80070057` on an application installed as an MSIX package (an AppX
+package of that name for any user, or winget's manifest naming an msix installer: Claude, the new Teams) ends with
+"is installed as an MSIX package": an MSIX is registered per person, and winget as SYSTEM cannot upgrade it.
 
 **A third case reinstalls too (owner, 9 Dec 2026): an x64 or x86 MSI on an ARM64 PC that the ARM64 upgrade cannot
 remove.** winget takes an ARM64 PC to the ARM64 build, whose RemoveExistingProducts runs the old package's uninstall,

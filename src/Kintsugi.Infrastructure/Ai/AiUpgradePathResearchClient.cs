@@ -1015,6 +1015,11 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - No interactive prompts of any kind anywhere in the script — it always runs unattended,
                 as root from a LaunchDaemon (for `--update`) or on a plain Linux server (for
                 `--update-version`).
+              - Call every system tool by its absolute path (`/usr/bin/curl`, `/usr/bin/shasum`,
+                `/usr/sbin/installer`, `/usr/bin/hdiutil`), never by bare name. The script runs as root,
+                and Homebrew's prefixes on its `PATH` are writable by an ordinary user, so a bare name
+                could run whatever that user put there. Only `brew` is looked up by name, and it never
+                runs as root.
               """;
 
         if (target == TargetPlatform.Linux)
@@ -1026,6 +1031,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 - No interactive prompts of any kind anywhere in the script — it always runs unattended,
                   as root from a systemd service (for `--update`) or on the API server (for
                   `--update-version`).
+                - Call every system tool by its absolute path (`/usr/bin/curl`, `/usr/bin/sha256sum`,
+                  `/usr/bin/apt-get`), never by bare name. The script runs as root, and `/usr/local/bin`
+                  on its `PATH` is not always writable by root alone, so a bare name could run whatever
+                  someone else put there.
                 - It must pass shellcheck cleanly — in particular, quote every expansion, and don't
                   leave a variable assigned but never used.
                 """;

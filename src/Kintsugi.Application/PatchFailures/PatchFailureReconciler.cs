@@ -85,6 +85,8 @@ public class PatchFailureReconciler
         // Read only when a failed removal is among the failures, which most check-ins have none of.
         IReadOnlyList<SoftwareTitle>? titles = null;
         var hostsById = new Dictionary<Guid, Host?>();
+        // Read only for a "Windows was shutting down" row, the one failure a boot closes.
+        var bootByHost = new Dictionary<Guid, DateTimeOffset?>();
 
         foreach (var failure in failures)
         {
@@ -163,6 +165,27 @@ public class PatchFailureReconciler
                 }
 
                 if (host is not null && IsRemovalNoLongerServed(failure.ApplicationName, host, inventory, titles))
+                {
+                    failure.Resolve(PatchFailureResolution.NoLongerApplicable);
+                    resolved++;
+                }
+
+                continue;
+            }
+
+            // "Windows was shutting down" says nothing about the update (OperatingSystemUpdateFailure), so once the PC has booted
+            // since its last failure the shutdown is over: the row closes, and a next attempt that fails opens it again with the
+            // real cause. It used to wait for the next install that worked, which kept it on Patch Health for days, and for good
+            // on a PC that then went offline (IP-1153). Both times are the agent's clock. No reported boot leaves it alone.
+            if (OperatingSystemUpdateFailure.IsShutdown(failure.ApplicationName, failure.Details))
+            {
+                if (!bootByHost.TryGetValue(failure.HostId, out var booted))
+                {
+                    booted = (await _hosts.GetByIdAsync(failure.HostId, cancellationToken))?.LastBootUtc;
+                    bootByHost[failure.HostId] = booted;
+                }
+
+                if (booted > failure.LastFailedUtc)
                 {
                     failure.Resolve(PatchFailureResolution.NoLongerApplicable);
                     resolved++;

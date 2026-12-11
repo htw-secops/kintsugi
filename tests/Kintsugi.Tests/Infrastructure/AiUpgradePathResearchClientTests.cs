@@ -541,6 +541,20 @@ public class AiUpgradePathResearchClientTests
     }
 
     [Theory]
+    [InlineData("macOS", "`/usr/bin/shasum`")]
+    [InlineData("Linux", "`/usr/bin/sha256sum`")]
+    public void BuildDefaultPrompt_AsksARootScriptToCallSystemToolsByAbsolutePath(string platform, string example)
+    {
+        // IP-1171: a bare name in a root script resolves through PATH, and a directory on it that an
+        // ordinary user can write (Homebrew's prefix on a Mac) turns that into a way to run as root.
+        var prompt = CreateClient(new QueueingHandler()).BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest("Firefox", platform, Array.Empty<string>()));
+
+        Assert.Contains("Call every system tool by its absolute path", prompt);
+        Assert.Contains(example, prompt);
+    }
+
+    [Theory]
     [InlineData("macOS", "script.sh --appName <name> --appId <id> --install")]
     [InlineData("Windows", "script.ps1 --appName <name> --appId <id> --install")]
     [InlineData("Linux", "script.sh --appName <name> --appId <id> --uninstall")]
