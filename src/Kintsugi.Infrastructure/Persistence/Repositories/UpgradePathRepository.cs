@@ -133,6 +133,15 @@ public class UpgradePathRepository : IUpgradePathRepository
             }
 
             var row = new InstallationRules.Installation(app.Name, app.Version, app.ApplicationIdentifier, app.ParentApplicationId, app.UpdateAvailable, app.PerUserOnly);
+
+            // Installed for one person only: SYSTEM cannot update it, so no script is served for it at all, as for an
+            // application another tool patches (IP-1176). A software title's removal of it is an action row, added by
+            // GetUpgradeStatusesQueryHandler apart from this, and is still served.
+            if (!InstallationRules.IsServedAnUpgrade(row))
+            {
+                continue;
+            }
+
             var updateAvailable = (InstallationRules.UpdateAvailableSinceKintsugiInstall(
                         app.Version, path.LatestVersion, lastInstalled.GetValueOrDefault(app.Name))
                     ?? ComputeUpdateAvailable(path, app.Version, app.UpdateAvailable))
@@ -455,7 +464,7 @@ public class UpgradePathRepository : IUpgradePathRepository
         // Fleet-wide, but bounded by total installed-application rows (like GetSummariesAsync's
         // join below), not by anything larger — safe to pull into memory for the per-host matching.
         var installed = await _context.InstalledApplications
-            .Join(_context.Hosts, a => a.HostId, h => h.Id, (a, h) => new { a.HostId, a.Name, a.Version, a.UpdateAvailable, a.ParentApplicationId, h.OperatingSystem })
+            .Join(_context.Hosts, a => a.HostId, h => h.Id, (a, h) => new { a.HostId, a.Name, a.Version, a.UpdateAvailable, a.ParentApplicationId, a.PerUserOnly, h.OperatingSystem })
             .ToListAsync(cancellationToken);
 
         // Only the columns the verdict needs, and whether a signed script exists. The entity's Script is the bulk of the table (the shared
@@ -483,7 +492,7 @@ public class UpgradePathRepository : IUpgradePathRepository
                 ? (bool?)null
                 : InstallationUpdateStatus(path.LatestVersion, app.Version, app.UpdateAvailable) == true;
 
-            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable, path?.Platform, path?.Signed == true));
+            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable, path?.Platform, path?.Signed == true, app.PerUserOnly));
         }
 
         return statuses;

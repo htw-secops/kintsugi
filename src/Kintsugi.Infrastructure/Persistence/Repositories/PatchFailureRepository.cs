@@ -104,6 +104,15 @@ public class PatchFailureRepository : IPatchFailureRepository
             // letting ToDictionary throw. See UpgradePathRepository's own note on this.
             .ToDictionary(g => g.Key, g => g.First());
 
+        // Which failing applications the host's inventory has for one person only (IP-1176), so the row can say why
+        // Kintsugi stopped. Only per-user rows are read, which on most fleets are few.
+        var perUserOnly = (await _context.InstalledApplications
+                .Where(a => a.PerUserOnly)
+                .Select(a => new { a.HostId, a.Name })
+                .ToListAsync(cancellationToken))
+            .Select(a => (a.HostId, Name: a.Name.ToLowerInvariant()))
+            .ToHashSet();
+
         // How many *outstanding* rows share each signature: the same failure on many devices is one
         // problem, and the screen says so.
         var outstandingBySignature = rows
@@ -140,7 +149,8 @@ public class PatchFailureRepository : IPatchFailureRepository
                     x.Failure.FailureCategory,
                     x.Failure.FailureSignature,
                     x.Failure.FailureSignature is { } sig && outstandingBySignature.TryGetValue(sig, out var n) ? n : 1,
-                    path?.CandidateDraftedUtc);
+                    path?.CandidateDraftedUtc,
+                    perUserOnly.Contains((x.Failure.HostId, x.Failure.ApplicationName.ToLowerInvariant())));
             })
             // Outstanding first, then most recent — the screen's default view is the top of this
             // list, so the ordering is what makes it a queue rather than an archive.

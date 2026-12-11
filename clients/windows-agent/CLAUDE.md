@@ -506,8 +506,13 @@ back, and it does not tick live). The service leaves the screen in `restart-poli
 collected once, the final warning at most every five minutes, the countdown every time. A choice is another
 `RestartPrompt` request (`restart-now`, `snooze-1h`, `snooze-4h`, `snooze-tonight`, `busy`) and **is a prompt, never an
 instruction**: it is honoured only while a cycle is open, a snooze never reaches past the final warning, the extension
-is once per cycle and logged, and **Restart now goes through `queue::restart_decision`** (Windows' own countdown, and a
-locked or disconnected session on a shared machine defers it). `agent.exe --preview-popups` shows the three cards on
+is once per cycle and logged, and **Restart now goes through `queue::restart_now_decision`** (Windows' own countdown, and a
+locked, disconnected or unreadable session on a shared machine defers it). **When theirs is the only signed-in session,
+that countdown is Windows' one minute** (`MIN_RESTART_DELAY_SECONDS`, never `/t 0`), not the five minutes the admin's
+"Patch now" restart gives everybody at the desk (`queue::restart_decision`, `RESTART_DELAY_ATTENDED`, unchanged). Until
+IP-1180 (11 Dec 2026) Restart now shared that rule, and a person setting up new PCs, which restart several times, saved
+and closed everything, clicked it, and waited five minutes each time: they asked, after a card telling them to save their
+work, so five more minutes was only waiting. A second person at the desk did not click anything, so they still get five. `agent.exe --preview-popups` shows the three cards on
 any Windows PC.
 
 **The policy restarts the host itself only when enforcement is switched on** (the rollout `enforce`, or
@@ -708,6 +713,23 @@ the Upgrades category, because in one batch a feature upgrade took a security up
 - **Finished by a restart it does not order.** Staged and reported as patched with a restart required
   (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
   A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+- **Patch now lifts the three-day wait, and nothing else** (IP-1177). The service's `forced_patch_runs`, which both the
+  tray's poll and the unattended one go through, sees the run named `Windows` (Patch now for the host), clears
+  `last_failed` (`feature_update::lift_retry_pause`) and sets `feature_update_now`; `run_loop` then runs the ordinary
+  `tick_feature_update` once (`tick_feature_update_if_lifted`), so every hold in `decide` and `host_blocks` still applies,
+  and whatever still holds it is tried at the next hourly tick. The check-in reports `retryPausedSince` (epoch seconds)
+  while the wait runs; the server offers Patch now on the host for it and lists the PC under the Autonomy cause
+  `feature-upgrade-retry`, whose Patch now reaches them all. An older agent sends no `retryPausedSince`, so it is never
+  offered a Patch now that would not lift its wait.
+- **Only a try that ran and failed starts the wait** (`record_failure`). A refusal because another install of Windows was
+  running (`os_update::NotStarted`, from `feature_upgrade_refusal`, which also gives `decide` its `other_install` reason,
+  wusa included) and a try cut short by a restart or shutdown (`upgrade::shutting_down`) are neither reported nor waited
+  for. Before IP-1177 both waited, and the shutdown case was never on Failed Updates because `report_failure` drops it,
+  which is why most of the 25H2 PCs held in December 2026 had a wait and no failure row.
+  `shutting_down` answers yes for 15 minutes after a restart request, so a real failure in that time is dropped too: the
+  drops are counted in `feature-update.json` (`shutdown_drops`), and the third in a row (`SHUTDOWN_DROPS_BEFORE_REPORT`)
+  starts the wait and is filed through `os_update::report_failed_under_shutdown`, which skips the check that dropped the
+  others. A success or a failure that starts the wait resets the count; a refusal leaves it.
 - **Reported at every check-in, so the admin UI can show it.** The search's upgrades never reach the server otherwise, and on
   10 Dec 2026 a 25H2 PC whose Windows Update listed "Windows 11, version 26H2" showed only a Defender update on Pending
   updates, so it read as if Kintsugi had missed the upgrade (it was held behind the ordinary updates, as designed).
@@ -993,6 +1015,25 @@ redirected output in the OEM code page and the agent decodes it as UTF-8. The re
 GET, so it reaches the admin at the next hourly check-in, not instantly. Uses `flate2` with the pure-Rust
 backend only.
 
+**The agent's own log goes with it (IP-1182, `agent_log.rs`).** The service's `service.log` and each person's tray
+`agent.log` (`%LOCALAPPDATA%\Kintsugi\kintsugi-agent`, under every profile in the Users folder) are read in the same
+thread and budget, for the request's days and its detail (INFO is "Information"), and added as entries in the event
+log's shape with the source **"Kintsugi agent"** or **"Kintsugi tray"**, so the server and the admin UI needed no
+change. A line with no timestamp is the rest of the line before it. Only the last 16 MiB of each file is read
+(`service.log` is never rotated) and at most 5,000 entries from each, so the upload's shared 20,000 is not taken from the
+event logs. **Every line is scrubbed** (`agent_log::scrub`, tested by planting each kind): the enrollment token's value,
+a Falcon CID shape, PEM blocks, bearer tokens and JWTs, and the value after names such as `token=` or `"password":`. What
+is written to the log was already scrubbed where it is written (`upgrade::redact`, `security_agents::redact`); this is
+the second pass. **A tray log is the person's file**, so it is read only when its path still resolves to that place under
+that profile (no junction) and it has one link (no hard link): either would let a standard user point this SYSTEM read
+at a file they cannot read. Those are checked **on the open handle** and the file is read through it (`open_tray_log`,
+opened with `FILE_FLAG_OPEN_REPARSE_POINT`), never checked by path and opened again, which left a moment to swap one in.
+The agent's log is read first, and **it is sent even when the event-log read fails**, with one "Kintsugi agent" Error
+entry saying why the event logs are missing (`log_collection::combine`); only when both give nothing does the collection
+fail as before. Why it exists: two PCs stopped installing Windows for three days with nothing on Failed
+Updates, and every line that would say why (a held cycle, a forced run with nothing to do, an install refused) is in
+these two files and not in Windows' event logs.
+
 ## Hardware checks and fixes for an unstable-device investigation
 
 `hardware_check.rs` and `cper.rs` (0.43.0). The server's automatic investigation of an Unstable Windows
@@ -1219,6 +1260,17 @@ those entries and `scan_winget` reports them with `perUserOnly: true` and no id,
 patch cycle while the server still shows them as behind. A name a machine-wide entry also carries is never
 treated this way.
 
+**A winget package installed for one person is flagged the same way** (IP-1176). A manifest with `Scope: user`
+(Logi Tune, IAP Desktop) installs into the person's profile and registers under their HKCU, yet `winget list` as
+SYSTEM names it with its catalog id, and claiming that name in `ManagedKeys` made the registry scan skip the person's
+own entry before it could be flagged. Every hour `winget upgrade` as SYSTEM installed the package for SYSTEM and left
+the person's copy where it was. `per_user_registry_names` collects the `DisplayName`s in every real user's hive
+(`is_user_hive_sid`) and in SYSTEM's own HKCU, under both spellings `ManagedKeys::claims` matches (raw and
+version-stripped), and drops any entry either spelling of which an HKLM view also carries; `scan_winget` adds them to
+the per-user set, so such a row goes out with `perUserOnly: true` and no id, as a per-user MSI does, and the server
+serves it nothing (`InstallationRules.IsServedAnUpgrade`). It only reads (`KEY_READ`): nothing from a user's hive or
+SYSTEM's profile is run, passed or deleted (IP-1165), and SYSTEM's leftover copies stay where they are.
+
 **A `winget list` row with an `ARP\...` id is not a winget package, and is left to the registry scan.** winget
 gives that id to an uninstall entry no source matches (PDFCreator: `ARP\Machine\X64\{8960FCDD-...}`). It cannot
 upgrade by it, and `upgrade::reject_unsafe_script_argument` refuses its backslashes, so as a winget row it failed a
@@ -1226,6 +1278,39 @@ patch every cycle. `winget_rows` now neither reports nor claims it, so `scan_ins
 subkey name and the server researches a `Windows`-bucket script for it like any unmanaged program. `MSIX\...` rows
 stay winget rows: an AppX package has no uninstall entry to fall back to. An `ARP\` row that is a per-user MSI keeps
 its id-less winget row, because the registry scan would report it machine-wide and patchable (IP-958).
+
+## Turning BitLocker on: the `bitlocker` baseline item (`bitlocker.rs`, IP-1159)
+
+Judged in `baseline::evaluate_with` like `google-mdm`, against `bitlocker::system::System`, which holds the check-in's
+client so the item can use IP-1158's escrow exchange. Audit reads and reports; enforce does one of two things, and the
+module docs list every guard. What is easy to break:
+
+- **The order is the safety property.** Recovery password, escrow **confirmed** by a fresh IDs-only question
+  (`bitlocker_keys::escrow_and_confirm`; the answer to the request that carried the password is not taken as proof),
+  TPM protector, `Encrypt`. `nothing_is_encrypted_when_the_server_refuses_the_escrow` proves it with a fake server that
+  does not keep the key. A protector added by a failed attempt is reused next time, never added to, and never deleted.
+- **Only WMI, only fixed calls.** `ProtectKeyWithNumericalPassword`, `ProtectKeyWithTPM` (`FVE_E_PROTECTOR_EXISTS` is
+  success), `Encrypt` with `EncryptionFlags` 1 and a method number from the compiled-in `METHODS` (6 or 7), and
+  `EnableKeyProtectors`. Nothing from the document but that number reaches a script, and never `manage-bde`, whose text is
+  translated.
+- **Nothing while Windows is serviced** (`System::servicing`): `repair_install::pending` (wanted, running or staged),
+  `feature_update::running`, `os_update::install_running`, `maker_bios::awaiting_restart`, and any `reboot_pending`, which
+  is the only sign a feature upgrade is staged. A PC waiting for a restart is turned on after it.
+- **The server guard is the baseline fetch.** `System::server_answered` is whether `baseline::refresh` got this
+  check-in's copy from the server rather than the cache. The escrow status cannot be the guard: on a PC with no recovery
+  password it asks the server nothing.
+- **One item acts per check-in** (`claim_enforce`, a `Cell` on the one `System` built per check-in), the rest audit.
+- **A resume needs a usable TPM and a TPM protector** (`TPMPROTECTORS=`, the count of key protector types 1, 4, 5 and 6,
+  absent when any read failed). `EnableKeyProtectors` needs only some protector, so without these it could bring
+  protection back on the recovery password alone. The HP answered `TPMPROTECTORS=1`.
+- **A resume needs a plain 0 from `GetSuspendCount`.** On the HP (build 26300, 11 Dec 2026, protection on) the method
+  answered `ERROR_NOT_SUPPORTED` (0x80070032) *and* printed a count of 0, so `Suspend::from_answer` reads the return value
+  first. Microsoft documents the count as restarts left (0 to 15) and does not say what 0 means; it is read as
+  `-RebootCount 0`, "until resumed". A suspended volume's answer has not been watched on a real PC: the card forbids
+  suspending one.
+- **Tests.** The decisions and their order run against `Fake` anywhere the agent builds; the scripts' output formats were
+  read on the HP (`the_scripts_output_is_read` holds its real answer). No real protector was added, no volume encrypted and
+  no suspension resumed by this agent yet: that is the reviewer's real-world acceptance, on the HP, with Shane's go-ahead.
 
 **A third-party Store or MSIX app is reported by `msix_inventory.rs`, because nothing else sees it** (IP-1179). It has
 no uninstall entry, and `winget list` as SYSTEM lists only SYSTEM's own packages: on the HP test laptop (Windows 11
@@ -1347,6 +1432,25 @@ Windows update, where `OperatingSystemUpdateFailure` has a row for the marker ("
 that fixed an install is logged ("was fixed by ..."); a fix is reported to the server as the ordinary success, with no field
 for the step. Any other failure keeps its old path (`repair_for`: the Windows Update services restart, or none).
 
+**A download refused because nobody was signed in gets step 3 alone (IP-1182).** 0x80246016 (WU_E_DM_UNAUTHORIZED_NO_USER
+in the SDK's wuerror.h; Microsoft's published lists have only its neighbour 0x80246017) is Windows Update's download
+manager refusing to fetch with no user signed in, so a PC patched by the unattended paths could fail it for ever.
+`update_repair::install_package_instead` installs the update's standalone package (the same `Steps::msu`, which downloads
+from the catalog itself and installs with `wusa` as SYSTEM), then installs once more for the rest of the batch. No second
+install, no DISM, nothing remembered and no `NEEDS_REPAIR`: the store is not damaged. Blocked (battery, metered, disk) or
+no KB leaves the failure as it was; a package that fails puts `the update's standalone package from the Microsoft Update
+Catalog was tried instead` in front of it, which `OperatingSystemUpdateFailure` matches.
+
+**A checked package is kept for the next attempt (IP-1182, Roman's review).** Step 3 used to empty
+`config::update_repair_dir()` before and after every attempt, so each install that failed again downloaded the package
+again (up to 8 GiB; at most once a day here, since the tray's cycle and the unattended install are daily, and the hourly
+silent pass never installs a cumulative update). Now each file is named for the catalog's SHA-256
+(`package_file_name`), downloaded to a `.part` file that becomes the package only once its hash matches, and kept when
+wusa did not take it. The next attempt asks the catalog again, hashes the kept file again (`cached_or_fetched`) and checks
+its signature again, so nothing is trusted that this run did not check. Files for another update, or more than a week old,
+are deleted, and the folder goes once the package installed, the disk is short, or any install of Windows updates works
+(`update_repair::discard_packages`, from `os_update::install`).
+
 **The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
 `Search.aspx?q=<KB>` lists a row per product, architecture and Windows release, and **the row is picked by KB, product and
 architecture** (`pick_update`, against this PC's build and architecture read from the registry), never by the failed update's
@@ -1363,7 +1467,7 @@ installed in that order. If Microsoft changes either page, step 3 fails and the 
 **Nothing from the catalog is trusted on its word.** A file is used only if its address is https on `*.delivery.mp.microsoft.com`
 or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 equals the catalog's, and
 `Get-AuthenticodeSignature` says Valid with `O=Microsoft Corporation`; every file is checked before the first is installed.
-It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
+It is kept in `config::update_repair_dir()` inside the locked state directory, and kept for the next attempt only when wusa did not take it (see "A checked package is kept" above). Only a validated KB, an
 update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check was run on a real Windows 11 PC (1 Dec 2026) against the 533 MB checkpoint package for KB5132061 x64 from the live catalog: its SHA-256 matched the catalog's, and `Get-AuthenticodeSignature` said `Valid` with the signer `CN=Microsoft Corporation, O=Microsoft Corporation`, which is what `signature_is_microsofts` accepts. The package is a WIM (it starts `MSWIM`), not a CAB. Step 3 was run on a real PC (2 Dec 2026, an HP on Windows 11 26H2): the catalog search, both downloads, both hashes and both signatures were right, and it found the two faults fixed below.
 
 **It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, through `system_info::is_server`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.

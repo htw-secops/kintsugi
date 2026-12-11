@@ -17,6 +17,8 @@ namespace Kintsugi.Application.PatchFailures;
 /// <param name="RepairDraftedUtc">When Kintsugi drafted a repair for this path's script in the
 /// background, waiting for a human to sign it; null when none is waiting. The draft itself is read by
 /// <c>GET /api/admin/patch-failures/{id}/repair-draft</c> when the row is opened.</param>
+/// <param name="InstalledPerUserOnly">The host's inventory has this application for one person only, so Kintsugi
+/// serves it no upgrade and the cause says so (<see cref="ApplicationUpdateFailure.PerUserOnly"/>).</param>
 /// <remarks>
 /// Hand-mirrored into <c>web/lib/data/models/patch_failure_mapper.dart</c>; see
 /// <c>.claude/rules/hand-mirrored-dtos.md</c>. Nothing in CI cross-checks the two.
@@ -43,7 +45,8 @@ public record PatchFailureDto(
     string? FailureCategory = null,
     string? FailureSignature = null,
     int SameFailureCount = 1,
-    DateTimeOffset? RepairDraftedUtc = null)
+    DateTimeOffset? RepairDraftedUtc = null,
+    bool InstalledPerUserOnly = false)
 {
     /// <summary>
     /// Whether the screen can offer this row the fix flow at all — an AI repair or a hand edit both
@@ -70,7 +73,7 @@ public record PatchFailureDto(
 
     // An operating-system failure always has a cause; an application one only when its output says why.
     private OperatingSystemUpdateFailure.Cause? Cause =>
-        OperatingSystemUpdateFailure.Explain(ApplicationName, Details) ?? ApplicationUpdateFailure.Explain(ApplicationName, Details);
+        OperatingSystemUpdateFailure.Explain(ApplicationName, Details) ?? ApplicationUpdateFailure.Explain(ApplicationName, Details, InstalledPerUserOnly);
 
     /// <summary>Why the update failed, in a few words. Null for an application whose output says nothing clear.</summary>
     public string? CauseTitle => Cause?.Title;

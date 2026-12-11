@@ -19,6 +19,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<BaselineVersion> BaselineVersions => Set<BaselineVersion>();
     public DbSet<HostBaselineItemState> HostBaselineItemStates => Set<HostBaselineItemState>();
     public DbSet<HostUpdateDownload> HostUpdateDownloads => Set<HostUpdateDownload>();
+    public DbSet<BitLockerRecoveryKey> BitLockerRecoveryKeys => Set<BitLockerRecoveryKey>();
+    public DbSet<BitLockerKeyReveal> BitLockerKeyReveals => Set<BitLockerKeyReveal>();
     public DbSet<HostSecurityAgent> HostSecurityAgents => Set<HostSecurityAgent>();
     public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
     public DbSet<HostKevFinding> HostKevFindings => Set<HostKevFinding>();

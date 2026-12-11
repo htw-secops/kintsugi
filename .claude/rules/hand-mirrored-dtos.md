@@ -198,7 +198,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
   the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
   the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it
-  decides whether the server serves the uninstall row, not what the row says.
+  decides whether the server serves the uninstall row, not what the row says. `SoftwareTitleDto.excludedHostNames`
+  (IP-1179) is read the same way, as empty when absent, and `assign` always sends `excludedHostNames` for the same reason:
+  the assignment replaces what is stored. No agent sees exclusions either.
 - **The package entries are source-package names, and that is a contract not a convention.** The
   server hands them straight to OSV, which keys on source packages: `libssl3` answers 0
   vulnerabilities on Ubuntu 22.04 where `openssl` answers 48. An agent "helpfully" switched to
@@ -287,3 +289,19 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
   `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`) and
   `SaveOfficeAddressesRequest` (`{addresses}`) in `PrinterRepositoryImpl.saveOfficeAddresses`.
+- **The BitLocker escrow exchange is mirrored by hand with the Windows agent** (IP-1158). `ReportBitLockerKeysCommand`
+  (`serialNumber`, `mountPoint`, `protectors[]` of `id` and optional `recoveryPassword`) and `BitLockerKeysAnswer` (`needed`)
+  in `Kintsugi.Application/BitLockerKeys/` against `EscrowRequest`, `WireProtector` and `EscrowAnswer` in
+  `clients/windows-agent/src/bitlocker_keys.rs`, camelCase. `BitLockerKeyRules`' three patterns are repeated there as
+  `is_protector_id`, `is_recovery_password` and `is_mount_point`, and `MaxProtectors` (32) stays above the agent's
+  `MAX_PROTECTORS` (16): raise the server's first. `BitLockerKeysAnswer.rotate` (IP-1160) is `EscrowAnswer.rotate`,
+  `#[serde(default)]`, so an older server rotates nothing; an older agent ignores it and the server keeps asking.
+  `EscrowAnswer.needed` is an `Option`: the plain escrow reads absent as nothing needed, but a confirmation
+  (`status_with`) refuses an answer without it. The admin UI mirrors `BitLockerKeyDto` and `RevealedBitLockerKeyDto` in
+  `bitlocker_key_mapper.dart` (pinned by `test/data/bitlocker_key_mapper_test.dart`; `rotationPending` absent is false), and `HostDto.recoveryKeyEscrow`
+  (`escrowed`, `missing`, or absent) in `host_mapper.dart`; an unknown word there is no signal, never a missing key.
+- **The `bitlocker` baseline item's data is mirrored by hand three times** (IP-1159). `BaselineItemRules.BitLockerData` /
+  `ParseBitLockerData` (`suspendedDays=<1-30>;encryptionMethod=<xts-aes-128|xts-aes-256>`, one spelling, both fields)
+  against `bitlocker::parse_data` and `METHODS` in the Windows agent, held by `BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules`,
+  and against `BitLockerItemData` in `web/lib/domain/entities/baseline.dart`, which nothing cross-checks. A method the
+  server adds is refused by an older agent, which reports the item as an error rather than guessing.

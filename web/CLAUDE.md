@@ -669,6 +669,12 @@ failed), as "Patch now" is. A refusal from stale state is shown as "Run now was 
 same PUT would otherwise replace the value with nobody having said so. A title's `platform` is
 always its OS (`Windows`, `macOS` or `Linux`); `packageManager` is what says which kind it is.
 
+**"Except these hosts" appears only while "Every … host" is ticked** (IP-1179), and it is the form's last box, so showing or
+hiding it never moves the boxes above (an element that moves loses what was typed into it). Unticking sends no exemptions.
+`SoftwareTitle.excludedHostNames` reads absent as none, the row then says "All hosts except N", and
+`SoftwareRepositoryImpl.assign` always sends `excludedHostNames`, because the server reads a missing list as "none" and
+would clear them.
+
 **The assignment form is the Software screen's own, not Baselines'.** `_AssignmentForm` in
 `baseline_screen.dart` is private, and IP-875 was changing it while this was built. When a shared
 assignment widget exists, replace both with it. A mode the client does not recognise maps to
@@ -1125,6 +1131,14 @@ silently re-maps every value.
 - **Software and Baselines have the same switch** (IP-1141): `HostRoleSwitch` (`presentation/hosts/host_role_switch.dart`), the one widget all three pages use, with the same keys and the same `?role=servers` (`hostRoleFromQuery`, `Routes.softwareFor`, `Routes.baselinesFor`). There it counts rules, not hosts. Each title and baseline carries `role` (by name, `hostRoleFromJson`; anything unknown is an end-user one), and the screen lists only the chosen side's; the server already counts only hosts of a rule's role, so nothing is filtered by host here. Add Software and Import Baseline send the side as `role` (a pasted baseline's own `role` is overridden: the switch is what the administrator was looking at). The Servers side opens empty with an empty state saying its rules act on servers only. Unlike `/hosts`, those two routes are **unkeyed**: there is no other query to key on, so go_router reuses the screen when only `role` changes, and `didUpdateWidget` follows it, keeping the loaded list. The switch flips the side in the screen's own state and then writes the address through `GoRouter.maybeOf`, so the screen tests can pump it without a router. Secrets on the Software screen are shared by both sides and sit above the switch.
 - **Fleet figures count end-user devices only** (IP-1129). The server's `Hosts/FleetFigures` covers the Autonomy page, its daily KPI snapshots and the Horizon feed. In the browser, the Hosts tiles (by the switch) and Patch Health (`endUserDevices` in `patch_health_model.dart`) do the same. Vanta still gets every host, as `SERVER` or `WORKSTATION`.
 - **The table has twelve columns, sized to fit a 1,600px page with no sideways scroll** (the approved mockup's, fewer than the old table): Select, Hostname, Serial, Model (OS beneath), Department, Location, Health, Updates, CVEs, Status, Last uptime, Actions. Each flexible column is a `_ColumnWidth(min, flex)`: never below what its cell needs on one line, and sharing the rest. Hostname and Serial never wrap (ellipsis). **Do not add a column back without taking a width from another**: the minimums add up to about 1,470 and `minWidth` is 1,500. OS update, IP address, agent version and failed-patch count are not columns; they are rows of the details panel (`HostOsUpdate` is the old OS Update cell, moved to its own file), and the IP address is also on the hover card. CVEs is one column: the badge is the count *not confirmed fixed* (`unpatchedCveCount`, the one that alerts) and the count confirmed already up to date is in its tooltip and the panel.
+- **BitLocker recovery keys** (IP-1158, `presentation/bitlocker/`). A Windows host's page has `HostBitLockerKeysPanel` (loads
+  itself, shown only when `GetHostBitLockerKeys` is registered, like the Printers panel) with "Key not escrowed" from
+  `HostActivity.recoveryKeyNotEscrowed`; the details panel shows the same chip from `HostSummary.recoveryKeyEscrow`, and the
+  Hosts page's "Recovery key" filter lists Not escrowed, Escrowed and Not applicable. "Find a BitLocker key" sits beside
+  Export data on the Hosts page because a removed host has no host page. **The password lives only in the reveal dialog**:
+  `BitLockerRevealCubit` is created by the dialog and closed with it, and drops the password as it closes;
+  `RevealedBitLockerKey.toString` is redacted (the app's `Equatable` states print their props). Reveal stays disabled until
+  the reason has 5 characters, the server's floor, and a dialog reveals once.
 - The activity timeline has two more event kinds, `HostProfileChanged` and `AssignedPersonRevealed`. New kinds are appended to the enum so the existing ordinals do not move.
 
 ## Restart Policy (Settings)

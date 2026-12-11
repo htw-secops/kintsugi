@@ -101,9 +101,25 @@ pub(crate) struct StoreFailure {
 /// The first update in `failure` that failed with a damaged-store code, or `None` when none did (the ladder is not used).
 /// `failure` is the install script's output (`install result code 4, 0x800F081F: <title>`) inside the error text.
 pub(crate) fn store_failure(failure: &str) -> Option<StoreFailure> {
+    failure_with(failure, &os_update::DAMAGED_STORE_CODES)
+}
+
+/// The first update in `failure` whose download Windows Update refused because nobody was signed in
+/// ([`NO_USER_DOWNLOAD_CODE`]), or `None`. Read the same way as [`store_failure`].
+pub(crate) fn no_user_download(failure: &str) -> Option<StoreFailure> {
+    failure_with(failure, &[NO_USER_DOWNLOAD_CODE])
+}
+
+/// 0x80246016, which the Windows SDK's wuerror.h names WU_E_DM_UNAUTHORIZED_NO_USER: Windows Update's download manager
+/// refused the download because no user was signed in. Lower case, as the failure text is matched. See
+/// [`install_package_instead`].
+pub(crate) const NO_USER_DOWNLOAD_CODE: &str = "0x80246016";
+
+/// The first update in `failure` that failed with one of `codes` (lower case).
+fn failure_with(failure: &str, codes: &[&str]) -> Option<StoreFailure> {
     for line in failure.lines() {
         let lower = line.to_ascii_lowercase();
-        let Some((code, at)) = os_update::DAMAGED_STORE_CODES.iter().find_map(|code| lower.find(code).map(|at| (*code, at))) else {
+        let Some((code, at)) = codes.iter().find_map(|code| lower.find(code).map(|at| (*code, at))) else {
             continue;
         };
         let title = lower
@@ -394,6 +410,55 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
     Err(first.context(message))
 }
 
+/// What leads the failure when the standalone package was tried for a download Windows Update refused and did not work.
+/// `OperatingSystemUpdateFailure` matches on it.
+pub(crate) const PACKAGE_INSTEAD_FAILED: &str = "the update's standalone package from the Microsoft Update Catalog was tried instead";
+
+/// For a download Windows Update refused because nobody was signed in ([`NO_USER_DOWNLOAD_CODE`], IP-1182): the update's
+/// standalone package from the Microsoft Update Catalog instead, then one more install for anything else in the batch.
+///
+/// **Why the package.** The refusal is the download manager's: Windows Update would not fetch the content in a session with
+/// no user. The package step ([`Steps::msu`]) never goes through it: it downloads over HTTPS from the catalog itself,
+/// checks the hash and Microsoft's signature, and installs with `wusa` as SYSTEM, which needs nobody signed in. It is the
+/// ladder's own third step, unchanged; none of the ladder's other steps run here (the store is not damaged, so a second
+/// install, DISM or a repair install would fix nothing), and nothing is remembered: no give-up, no `NEEDS_REPAIR`.
+///
+/// `Err` is the first failure, with what was tried in front of it, so the server still sees the code. Waiting for a battery,
+/// a metered line or disk space, or a failure with no KB in it, leaves the first failure as it was: the next install tries again.
+pub(crate) fn install_package_instead(
+    first: anyhow::Error,
+    refused: &StoreFailure,
+    steps: &mut dyn Steps,
+) -> Result<(os_update::InstallOutcome, &'static str)> {
+    let Some(kb) = refused.kb.as_deref() else {
+        return Err(first);
+    };
+    if let Some(why) = steps.blocked() {
+        logging::warn(&format!("Windows Update refused to download {kb} with nobody signed in; its standalone package waits: {why}"));
+        return Err(first);
+    }
+    logging::warn(&format!(
+        "Windows Update refused to download {kb} with nobody signed in ({}); installing its standalone package from the Microsoft Update Catalog instead",
+        refused.hresult
+    ));
+    let wants_restart = match steps.msu(refused) {
+        Ok(wants_restart) => wants_restart,
+        Err(err) => return Err(first.context(format!("{PACKAGE_INSTEAD_FAILED} and failed ({})", short(&err)))),
+    };
+    match steps.install() {
+        Ok(mut outcome) => {
+            outcome.reboot_required |= wants_restart;
+            Ok((outcome, "the standalone package from the Microsoft Update Catalog"))
+        }
+        // wusa's restart must survive a failure of the rest of the batch (`os_update::failure_needs_restart`).
+        Err(err) if wants_restart => Err(err.context(format!(
+            "{PACKAGE_INSTEAD_FAILED} and installed {kb} ({}), and the install after it still failed",
+            os_update::REBOOT_REQUIRED_MARKER
+        ))),
+        Err(err) => Err(err.context(format!("{PACKAGE_INSTEAD_FAILED} and installed {kb}, and the install after it still failed"))),
+    }
+}
+
 /// Ends this run of the ladder because `step` was cut short: no further step (the killed one's DISM, wusa or Windows Update
 /// work may still be running, as they are started to outlive the kill), no `NEEDS_REPAIR` and no give-up. A new error, not
 /// `first.context(..)`, and `tried` goes to the log only: both carry HRESULTs, which `repair_install::is_servicing_broken`
@@ -458,12 +523,24 @@ impl Steps for RealSteps {
         let kb = failure.kb.as_deref().context("no KB number")?;
         let target = Target::this_pc()?;
         let dir = config::update_repair_dir();
-        // Whatever an earlier attempt left; never reused, so a file here was not checked by this run.
-        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).context("could not create the folder for the package")?;
+        // A package an earlier attempt left is kept for the next one, which hashes it again (`cached_or_fetched`), unless
+        // it is more than a week old.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let now = std::time::SystemTime::now();
+            for entry in entries.flatten() {
+                if entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|modified| package_expired(modified, now)) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
         let result = fetch_check_and_install(kb, target, &dir);
-        let _ = std::fs::remove_dir_all(&dir);
-        if result.as_ref().is_err_and(|err| err.chain().any(|cause| cause.is::<NotEnoughSpace>())) {
+        let short_of_space = result.as_ref().is_err_and(|err| err.chain().any(|cause| cause.is::<NotEnoughSpace>()));
+        // Kept only when wusa did not take it, for the next attempt; installed, or short of room, it goes.
+        if result.is_ok() || short_of_space {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        if short_of_space {
             mark_short_of_space();
         }
         result
@@ -639,20 +716,101 @@ fn fetch_check_and_install(kb: &str, target: Target, dir: &Path) -> Result<bool>
     let files = in_install_order(parse_download(&dialog).context("the catalog's download answer was not one that can be trusted")?);
 
     // All are downloaded and checked before the first is installed: a bad second file must not leave a half-installed pair.
+    // A package an earlier attempt downloaded is used again when it still has the catalog's SHA-256 (`cached_or_fetched`),
+    // and every file, kept or fresh, has its signature checked again here.
+    let paths: Vec<PathBuf> = files.iter().map(|file| dir.join(package_file_name(&file.sha256))).collect();
+    discard_packages_except(dir, &paths);
     let downloads = http_client(DOWNLOAD_STALL)?;
-    let mut paths = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        let path = dir.join(format!("package-{index}.msu"));
-        download(&downloads, &file.url, &path, DOWNLOAD_TIMEOUT)?;
-        let actual = sha256_base64(&path)?;
-        if actual != file.sha256 {
-            anyhow::bail!("package {index} does not match the catalog's SHA-256");
+    for (index, (file, path)) in files.iter().zip(&paths).enumerate() {
+        let reused = cached_or_fetched(path, &file.sha256, sha256_base64, |part| download(&downloads, &file.url, part, DOWNLOAD_TIMEOUT))
+            .with_context(|| format!("package {index}"))?;
+        if reused {
+            logging::info(&format!("package {index} of {kb} was downloaded and checked by an earlier attempt; using it again"));
         }
-        check_signature(&path)?;
-        paths.push(path);
+        if let Err(err) = check_signature(path) {
+            let _ = std::fs::remove_file(path);
+            return Err(err);
+        }
     }
 
     install_all(&paths, install_msu)
+}
+
+/// How long a downloaded package is kept for another attempt. A package that has not been used in a week belongs to an update
+/// that has been superseded or installed some other way.
+const KEEP_PACKAGE_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// A package's file name from the catalog's SHA-256 (base64), so a file is only ever taken for the package it was checked as.
+/// The base64 is made safe for a file name, and for the single-quoted path `check_signature` puts in its script.
+pub(crate) fn package_file_name(sha256: &str) -> String {
+    let safe: String = sha256
+        .chars()
+        .filter_map(|c| match c {
+            '+' => Some('-'),
+            '/' => Some('_'),
+            c if c.is_ascii_alphanumeric() => Some(c),
+            _ => None,
+        })
+        .collect();
+    format!("package-{safe}.msu")
+}
+
+/// The package at `path` when an earlier attempt left it and it still hashes to `sha256` (`Ok(true)`), or a fresh download
+/// (`Ok(false)`). Each attempt used to download it again, up to 8 GiB, for as long as the install after it kept failing
+/// (IP-1182, Roman's review). The check is today's: the kept file is hashed again and must match the catalog, which is asked
+/// again on every attempt. A download goes to a `.part` file and becomes `path` only once its hash matches, so an
+/// interrupted or wrong download is never mistaken for a checked one; one that does not match is deleted.
+pub(crate) fn cached_or_fetched(
+    path: &Path,
+    sha256: &str,
+    hash: impl Fn(&Path) -> Result<String>,
+    fetch: impl FnOnce(&Path) -> Result<()>,
+) -> Result<bool> {
+    if path.exists() {
+        if hash(path).ok().as_deref() == Some(sha256) {
+            return Ok(true);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    let part = path.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let fetched = fetch(&part).and_then(|()| hash(&part));
+    match fetched {
+        Ok(actual) if actual == sha256 => {
+            std::fs::rename(&part, path).context("could not keep the checked package")?;
+            Ok(false)
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(&part);
+            anyhow::bail!("it does not match the catalog's SHA-256")
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&part);
+            Err(err)
+        }
+    }
+}
+
+/// Deletes every file in `dir` but `keep`: another update's packages, and anything else left there.
+fn discard_packages_except(dir: &Path, keep: &[PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !keep.iter().any(|kept| kept == &path) {
+            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        }
+    }
+}
+
+/// Deletes the kept packages once nothing needs them: an install of Windows updates went through. Called by
+/// `os_update::install` on success.
+pub(crate) fn discard_packages() {
+    let _ = std::fs::remove_dir_all(config::update_repair_dir());
+}
+
+/// Whether a kept package is too old to use again ([`KEEP_PACKAGE_SECS`]).
+fn package_expired(modified: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(modified).is_ok_and(|age| age.as_secs() > KEEP_PACKAGE_SECS)
 }
 
 /// The catalog hands the two files of a 24H2-and-later update back in no stable order (the same update id came back
@@ -1168,6 +1326,66 @@ mod tests {
         assert!(os_update::PROMPTED_INSTALL_WORST_CASE > MSU_STEP_WORST_CASE + Duration::from_secs((4 * 60 + 45) * 60));
     }
 
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kintsugi-update-repair-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A package an earlier attempt downloaded and that still has the catalog's hash is used again, not downloaded again
+    /// (IP-1182, Roman's review).
+    #[test]
+    fn a_checked_package_from_an_earlier_attempt_is_used_again() {
+        let dir = temp_dir("reuse");
+        let path = dir.join(package_file_name("abc+/="));
+        let mut downloads = 0;
+        let fetch = |part: &Path| -> Result<()> {
+            std::fs::write(part, b"package")?;
+            Ok(())
+        };
+        let first = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |p| {
+            downloads += 1;
+            fetch(p)
+        });
+        assert_eq!(first.unwrap(), false, "downloaded the first time");
+        let second = cached_or_fetched(&path, "hash-of-package", |_| Ok("hash-of-package".into()), |_| {
+            downloads += 1;
+            Ok(())
+        });
+        assert_eq!(second.unwrap(), true, "used again the second time");
+        assert_eq!(downloads, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The kept file is hashed again: one that no longer matches is downloaded afresh, and a download that does not match is
+    /// deleted rather than kept.
+    #[test]
+    fn a_kept_package_that_no_longer_matches_is_downloaded_again_and_a_bad_download_is_not_kept() {
+        let dir = temp_dir("mismatch");
+        let path = dir.join(package_file_name("sha"));
+        std::fs::write(&path, b"changed").unwrap();
+        let hash = |p: &Path| -> Result<String> { Ok(String::from_utf8(std::fs::read(p)?)?) };
+        let reused = cached_or_fetched(&path, "good", hash, |part| Ok(std::fs::write(part, b"good")?)).unwrap();
+        assert!(!reused, "a file that no longer matches is not used");
+        assert_eq!(std::fs::read(&path).unwrap(), b"good");
+
+        let other = dir.join(package_file_name("other"));
+        assert!(cached_or_fetched(&other, "good", hash, |part| Ok(std::fs::write(part, b"bad")?)).is_err());
+        assert!(!other.exists() && !other.with_extension("part").exists(), "nothing unchecked is left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_package_file_name_is_safe_and_a_week_old_package_goes() {
+        let name = package_file_name("Ab+/c9==");
+        assert_eq!(name, "package-Ab-_c9.msu");
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)), "safe in check_signature's quotes");
+        let now = std::time::SystemTime::now();
+        assert!(!package_expired(now - Duration::from_secs(KEEP_PACKAGE_SECS - 60), now));
+        assert!(package_expired(now - Duration::from_secs(KEEP_PACKAGE_SECS + 60), now));
+    }
+
     /// Each call takes the next scripted answer; `None` is a failure.
     struct Scripted {
         /// When set, `msu` fails for lack of disk space, as `check_free_space` does.
@@ -1260,6 +1478,64 @@ mod tests {
         fn interrupted(&mut self, _: &StoreFailure, count: u32) {
             self.interrupted_now = Some(count);
         }
+    }
+
+    /// What the install script printed for KB5143579 on a PC nobody was signed in to, in December 2026 (IP-1182).
+    const NO_USER: &str = "the Windows Update install exited with exit code: 1: download result code 4, 0x80246016: 2026-12 Cumulative Update for Windows 11 (KB5143579)\nfailed 1 of 1 update(s)";
+
+    #[test]
+    fn a_download_refused_for_no_signed_in_user_is_recognised_with_its_kb() {
+        let refused = no_user_download(NO_USER).expect("recognised");
+        assert_eq!(refused.hresult, "0x80246016");
+        assert_eq!(refused.kb.as_deref(), Some("KB5143579"));
+        assert!(store_failure(NO_USER).is_none(), "not a damaged store: the ladder is not for it");
+        assert!(no_user_download(FAILURE).is_none());
+    }
+
+    /// The package goes round the download manager that refused, then one install takes the rest of the batch. None of the
+    /// ladder's other steps run and nothing is remembered.
+    #[test]
+    fn a_refused_download_installs_the_standalone_package_instead() {
+        let mut steps = Scripted::new(vec![true], true, Some(true));
+        let (outcome, fixed) = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut steps).unwrap();
+        assert!(fixed.contains("standalone package"));
+        assert!(outcome.reboot_required, "wusa asked for a restart");
+        assert_eq!(steps.calls, ["msu", "install"]);
+        assert!(!steps.remembered && !steps.forgot && steps.interrupted_now.is_none());
+    }
+
+    #[test]
+    fn a_package_that_fails_leaves_the_code_in_the_failure_and_says_what_was_tried() {
+        let mut steps = Scripted::new(vec![], true, None);
+        let err = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut steps).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.starts_with(PACKAGE_INSTEAD_FAILED), "{text}");
+        assert!(text.contains("0x80246016"), "the server still sees the code: {text}");
+        assert!(!text.contains(NEEDS_REPAIR), "{text}");
+        assert_eq!(steps.calls, ["msu"]);
+    }
+
+    #[test]
+    fn a_restart_wusa_asked_for_survives_the_install_after_it_failing() {
+        let mut steps = Scripted::new(vec![false], true, Some(true));
+        let err = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut steps).unwrap_err();
+        assert!(os_update::failure_needs_restart(&err), "{err:#}");
+    }
+
+    /// A battery, a metered line or a full disk waits, and with no KB there is no package to look for: the failure goes
+    /// to the server as it was, and nothing runs.
+    #[test]
+    fn a_blocked_host_or_a_failure_with_no_kb_tries_nothing() {
+        let mut blocked = Scripted::new(vec![], true, Some(false));
+        blocked.blocked = Some("it is on battery".into());
+        let err = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut blocked).unwrap_err();
+        assert_eq!(format!("{err:#}"), NO_USER);
+        assert!(blocked.calls.is_empty());
+
+        let mut no_kb = Scripted::new(vec![], true, Some(false));
+        let refused = StoreFailure { kb: None, ..no_user_download(NO_USER).unwrap() };
+        install_package_instead(anyhow!("x"), &refused, &mut no_kb).unwrap_err();
+        assert!(no_kb.calls.is_empty());
     }
 
     fn ladder(steps: &mut Scripted) -> Result<(os_update::InstallOutcome, &'static str)> {

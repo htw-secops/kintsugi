@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
+using Kintsugi.Application.UpgradePaths;
 
 namespace Kintsugi.Application.Hosts;
 
@@ -91,6 +92,31 @@ public record HostDto(
     /// it out of the JSON, and the check-in answer always drops it (ForAgent), so an agent's answer is unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? LastBootUtc { get; init; }
+
+    /// <summary>
+    /// Whether Kintsugi holds a current BitLocker recovery key for this host (IP-1158): <c>escrowed</c> or <c>missing</c>,
+    /// and null (left out) where the question does not arise, a host that is not Windows or whose BitLocker is not on or
+    /// suspended. <c>missing</c> is the "Key not escrowed" signal, the number to watch while escrow moves off NinjaOne. Set
+    /// by the Hosts list and the single-host read through <see cref="WithRecoveryKey"/>; read by <c>host_mapper.dart</c>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryKeyEscrow { get; init; }
+
+    public const string RecoveryKeyEscrowed = "escrowed";
+    public const string RecoveryKeyMissing = "missing";
+
+    /// <summary>This DTO with <see cref="RecoveryKeyEscrow"/> worked out from whether the host holds a current key. Only a
+    /// Windows host with BitLocker on or suspended is asked: FileVault and LUKS are reported, never escrowed (IP-1157).</summary>
+    public HostDto WithRecoveryKey(bool hasCurrentKey) => this with
+    {
+        RecoveryKeyEscrow = RecoveryKeyEscrowOf(OperatingSystem, DiskEncryption, hasCurrentKey),
+    };
+
+    /// <summary>The one rule behind <see cref="RecoveryKeyEscrow"/>, shared with the host page's <c>HostActivityDto</c>.</summary>
+    public static string? RecoveryKeyEscrowOf(string? operatingSystem, string? diskEncryption, bool hasCurrentKey) =>
+        diskEncryption is "on" or "suspended" && PlatformBucket.From(operatingSystem) == PlatformBucket.Windows
+            ? (hasCurrentKey ? RecoveryKeyEscrowed : RecoveryKeyMissing)
+            : null;
 
     /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
