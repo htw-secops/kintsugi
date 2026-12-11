@@ -45,8 +45,11 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
         var events = await _events.GetForHostAsync(host.Id, MaxEvents, cancellationToken);
         var retention = (await _settings.GetAsync(cancellationToken))?.RetentionMonths ?? HostActivitySettings.DefaultRetentionMonths;
 
-        var openFailures = (await _failures.GetAllAsync(cancellationToken))
-            .Where(f => f.HostId == host.Id && f.Resolution == PatchFailureResolution.Outstanding)
+        var hostFailures = (await _failures.GetAllAsync(cancellationToken))
+            .Where(f => f.HostId == host.Id)
+            .ToList();
+        var openFailures = hostFailures
+            .Where(f => f.Resolution == PatchFailureResolution.Outstanding)
             .OrderByDescending(f => f.LastFailedUtc)
             .ToList();
         var failingNames = openFailures.Select(f => f.ApplicationName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -64,10 +67,14 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
         }
 
         var apps = await _applications.GetByHostIdAsync(host.Id, cancellationToken);
+        // An application installed for one person only is served no update (IP-1176), and its agent never says one is
+        // pending, so it is listed here only once Kintsugi has tried and failed on it, with the note saying why it stopped.
+        var everFailed = hostFailures.Select(f => f.ApplicationName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         pending.AddRange(apps
-            .Where(a => a.UpdateAvailable == true)
+            .Where(a => a.UpdateAvailable == true || (a.PerUserOnly && everFailed.Contains(a.Name)))
             .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(a => new PendingUpdateDto(a.Name, "Application", a.Version, null, failingNames.Contains(a.Name))));
+            .Select(a => new PendingUpdateDto(
+                a.Name, "Application", a.Version, null, failingNames.Contains(a.Name), a.PerUserOnly ? PerUserOnlyNote : null)));
 
         var patched = events
             .Where(e => e.Kind is HostEventKind.ApplicationPatched or HostEventKind.OperatingSystemPatched)
@@ -90,6 +97,10 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             host.RestartRequiredBecause,
             host.LastLoggedInUser);
     }
+
+    /// <summary>What a pending application installed for one person only says (IP-1176): Kintsugi serves it no update.</summary>
+    public const string PerUserOnlyNote =
+        "Installed for one person only, so Kintsugi does not update it: it updates itself, the person updates it in the app, or reinstall it for the whole PC.";
 
     /// <summary>
     /// The Windows feature upgrade the agent says it is moving this host to, and where it stands: the

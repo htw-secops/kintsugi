@@ -1477,6 +1477,32 @@ work list changes: the inventory row still reads "Unknown", and the host page's 
 counts and Vanta still read the agent's own verdict, because Kintsugi still cannot *prove* the installed copy is
 current; they show it, they no longer cause a reinstall.
 
+**An application installed for one person only is served no upgrade at all** (IP-1176). The Windows agent reads every
+signed-in user's uninstall hive and flags an application it found only there, never machine-wide, `perUserOnly`
+(`InstalledApplication.PerUserOnly`; a per-user MSI or MSIX package that winget lists gets it too). Every upgrade runs as
+SYSTEM, which cannot update one person's copy: an AI-written script finds no machine-wide install and exits 1
+("installed per user only": Docker Desktop, DBeaver, Firefox), and the server-written winget script installs a
+`Scope: user` package for SYSTEM and leaves the person's copy where it was (Logi Tune, IAP Desktop). So each failed at
+every hourly check-in for ever. Running the update as the signed-in person was rejected in IP-941, and IP-1165 forbids
+SYSTEM acting on anything read from a user hive, so the decision is the work list's: `InstallationRules.IsServedAnUpgrade`
+is false for such a row and `UpgradePathRepository.GetStatusesAsync` leaves it out, as it leaves out an application
+another tool patches. Four things follow, each pinned by `PerUserOnlyInstallTests`:
+
+- **Machine-wide still wins.** The agent sends the flag only when no machine-wide copy exists (`keep_one_per_name`), so an
+  application installed both ways is served the script for the machine copy.
+- **Only the upgrade.** A software title's removal is an action row (`GetUpgradeStatusesQueryHandler`), not touched by this,
+  so a Prohibited per-user application is still removed the ways IP-1165 allows (`msiexec /x {GUID}`, the exact AppData folder).
+- **Still visible.** `GetInstallationPatchStatusesAsync`, `GetSummariesAsync` and `GetOutdatedStatusesAsync` judge it as
+  before, so the Hosts, Patch Health and Autonomy counts, the Applications screen, the Vulnerabilities screens, the KEV
+  backlog and Vanta still show a vulnerable per-user copy as behind. `InstallationPatchStatus.PerUserOnly` carries the flag
+  so `PatchKnownExploitedCommand` forces no run that the work list would not serve.
+- **Its failures close and say why.** `PatchFailureReconciler.WillNeverBeRetried` closes an outstanding failure on such a row
+  as `NoLongerApplicable` (never as a false positive: its version is no proof), and `ApplicationUpdateFailure.PerUserOnly`
+  ("Installed for one person only", read from the inventory through `PatchFailureDto.InstalledPerUserOnly`, or from a
+  script's own "installed per user only" line) says what to do: it updates itself, the person updates it in the app, or
+  reinstall it for the whole PC. The host page's Pending updates lists a per-user application Kintsugi has failed on with
+  the same advice (`GetHostActivityQueryHandler.PerUserOnlyNote`).
+
 **`Platform` is resolved by the server, never sent by the agent.** It is an `UpgradePath` platform
 *bucket* (see "Platform buckets" above), not an operating system, and it is half the key the failing
 script is stored under. An agent deriving it from its own OS would send "macOS" for a Homebrew row and
