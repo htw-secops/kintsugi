@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "On the Hosts page, + Add filter now opens Updates, Security agents, Connection and CVEs together. Tick as many values as you need and the table filters at once, with no Apply button."}]}
