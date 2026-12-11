@@ -288,7 +288,7 @@ public class Printer : BaseEntity
         }
 
         // The typed address must be the network's own first address. Checked here rather than left to TryParse, which
-        // refuses host bits on .NET 8 and masks them off on later runtimes.
+        // refused host bits on .NET 8 and masks them off on later runtimes, so the rule must not rest on the runtime.
         if (!IPNetwork.TryParse(text, out var network) || network.BaseAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
             || !IPAddress.TryParse(text.Split('/')[0], out var typed) || !typed.Equals(network.BaseAddress))
         {

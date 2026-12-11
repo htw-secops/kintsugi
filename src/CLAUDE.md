@@ -313,6 +313,11 @@ messages, and are not in the agent. They are also the start of a generic shape �
 a friendly name, a unit and an allowed range — that a settings catalogue another organisation could
 pick from would grow out of.
 
+**A baseline is for end-user devices or for servers, never both** (`Baseline.Role`, IP-1141). Its three targets (every
+Windows host, named hosts, hosts with an application) each mean hosts of that role, the Baselines screen shows one
+role at a time, and every baseline made before IP-1141 is an end-user one. See "Servers have their own rules" under
+Software titles.
+
 ### The idle screen lock (IP-926)
 
 What locks a Windows laptop that is signed in through GCPW and has no domain or Entra join:
@@ -642,7 +647,8 @@ that seeding exists only to carry deployments off variables that used to be ther
 were.
 
 **Two of the spec's thirteen resource types are synced, and the eleven omissions include two that
-look like the obvious fit.** A host becomes a `VulnerableComponent`; each out-of-date application on
+look like the obvious fit.** A host becomes a `VulnerableComponent` (`targetType` `SERVER` for a host whose agent reported
+it is one, `WORKSTATION` otherwise: by `Host.Role`, never by operating system; IP-1129); each out-of-date application on
 it, and each pending OS update, becomes a `PackageVulnerabilityConnectors` record naming that
 component. What is *not* synced is `macos_user_computer` and `windows_user_computer`, and the reason
 is not effort: every one of `drives`, `users`, `systemScreenlockPolicies`, `isManaged` and
@@ -716,6 +722,23 @@ configurations actually cover it — verified against the live API: Firefox answ
 `versionEndExcluding`, and nothing should start. Re-implementing that matching locally would be a
 second, divergent opinion about which versions a CVE affects, against a source that already has
 one.
+
+**The one exception is an administrator's "not affected", and it is per product, never per version.**
+NVD's API does not always keep to its own record. CVE-2011-0609 (Flash Player, 2011) lists Acrobat 9.0–9.4.2,
+10.0 and 10.0.1, yet `virtualMatchString` returned it for every Acrobat version asked, 1.0 and 26.003.22210 alike,
+while CVE-2021-28550 answered 0 for the same CPE (checked 10 Dec 2026). It was the fleet's only known-exploited
+finding, so it forced Acrobat patch runs on hundreds of hosts that no update could clear. `CveNotAffected`
+(mapping, CVE, reason, who) is a person saying so from the CVE Reporting detail panel, with a reason required. It
+covers every version because the decision is about the product: a per-version one would have to be made again at
+every release. Two places enforce it, and both are needed. `MarkCveNotAffectedCommandHandler` deletes the existing
+`vulnerability_matches` rows and lowers each assessment's counts in the same save, and the assessment stage drops the
+CVE from NVD's answer before `ReplaceMatchesAsync`, so the next run does not bring it back. It reads the decisions per version, after NVD
+has answered, not once per run, so one made during an hour-long run holds for the versions still to come. Two marks at once both pass the
+"already exists" check; the unique index refuses the second, and the handler answers that with the same 409. Every reader downstream
+(the findings, the KEV backlog, `PatchKnownExploitedCommand`, the repair drafter) reads `vulnerability_matches`, so
+none of them needs to know. Undo deletes the decision and puts every version of the product at the head of the queue
+(`CpeAssessment.MarkDue`), because only NVD can put the matches back. Packages have no such override: OSV answers per
+distribution and has not misfired this way. The name on a decision comes from the session, never the body.
 
 **What is left is name → CPE, and it is a human decision.** NVD's own dictionary keyword-search
 ranks Slackware Linux first for "slack" and ZoomText first for "zoom", and the inventory carries a
@@ -1422,10 +1445,11 @@ an `ARP\...` id winget could not match), or its own package manager reports `Upd
 package that shares its name with another, like Node.js 24 against Node.js Current: see
 `.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Install and operating-system failures are never
-closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name detects
-anything on the host (`SoftwareTitle.IsInstalledOn`, the Software screen's own rule), the work list never serves the
-removal again, so no success report can come, and it closes as `NoLongerApplicable` (without that, an Office 2010
-removed by hand stayed on Failed Updates for good). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
+closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name both applies
+to the host (`SoftwareTitle.AppliesTo`: assigned to it, for its role and OS) and detects anything on it
+(`SoftwareTitle.IsInstalledOn`), the work list never serves the removal again, so no success report can come, and it
+closes as `NoLongerApplicable` (without that, an Office 2010 removed by hand stayed on Failed Updates for good, and so
+did a server's Splashtop removal once IP-1141 made its title an end-user devices' one, the app still listed). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.
@@ -1908,6 +1932,65 @@ The device report shows the step, the try and whether it ran, then the next step
 `AddRepairLadderSwitchesAndRetries` set both new switches on for a saved settings row and every earlier investigation to
 its first try. Not built here: a newer BIOS from Dell or Lenovo is still named, never installed (HP's is step 2).
 
+## A host's role: end-user device or server (IP-1128)
+
+**`Host.Role` is what the host's own agent detected, never what an administrator set.** The Windows agent asks
+`ProductType`, and the Linux agent whether the default target is `graphical.target` **and** `display-manager.service` is
+loaded (both is an end-user device: a machine that boots to a login screen; anything else is a server), each through one `system_info::is_server`, and both send
+`isServer` on every check-in (`CreateHostCommand.IsServer`, `Host.RecordRole`). The agent has already acted on it
+before the server hears: on a server neither agent patches anything by itself — no tray prompt, no silent pass, no
+browser update pass, no Linux unattended cycle — and only a forced run from the admin UI, or the server patch run the
+server orders (IP-1131, below), patches it (see the agents' `CLAUDE.md` files). So the
+column is a record of the agent's decision, and nothing on the server changes what an agent does with it yet.
+
+- **Null keeps the stored role**, as `TrayRunning` and `DiskEncryption` do. macOS never sends it (a Mac is never a
+  server) and neither does an agent built before IP-1128. Falling back to `EndUserDevice` instead would flip a server
+  back to a laptop each time an old build checked in.
+- **Every host starts as `EndUserDevice`**, and the `AddHostRole` migration fills existing rows with that word, not the
+  `""` EF generated: the column is stored by name, and `""` is no `HostRole`, so every row would have failed to load.
+- **By name on the wire too** (`HostRole` carries `JsonStringEnumConverter`, unlike `HostStatus`), read by
+  `host_mapper.dart`, where anything unrecognised is an end-user device.
+- **No override**, deliberately (IP-1127): one waits until a real server is detected wrong. How each server is patched
+  (anytime, a weekly window, or only on request) is decided here and sent in the check-in answer: see the next section.
+- **The role also picks the host's rule set** (IP-1141): software titles and baselines are each for one role, and act
+  only on hosts of it. See "Servers have their own rules" under Software titles.
+
+## A server's patch mode, its window and Do now (IP-1130)
+
+**The Kintsugi server decides when a server patches; the agent never does.** `Host.PatchMode` is `Manual` (every host
+starts there, and the `AddServerPatchMode` migration fills existing rows with that word, for `AddHostRole`'s reason),
+`Anytime` or `Window`. On every check-in from a server, `CreateHostCommandHandler` sends `serverPatching { mode, patchNow }`
+at the top level of `CreateHostResult`, from one pure function, `ServerPatchDecision.PatchNow`:
+`!inMaintenance && (Anytime || (Window && inside the window) || Do now pending)`. An end-user device gets `null`. The
+Windows and Linux agents act on it from IP-1131 (`server_patch.rs`, see `clients/CLAUDE.md`): OS updates, every pending
+application, then a restart only if the OS needs one, so a `patchNow` true at every check-in (Anytime, or each hour inside
+a window) is harmless. They also send `lastBootUtc` (`Host.RecordLastBoot`, kept through a null, a boot beyond the
+10-minute skew ignored), which `HostDto.LastBootUtc` carries to the Servers view as uptime and `ForAgent` drops.
+
+- **The window is wall-clock time in an IANA zone** (`ServerPatchWindow`: day, start, 1 to 24 hours, the admin's browser's
+  zone). Both servers are GCP VMs on UTC, so device local time would put it 10 or 11 hours off, and a fixed UTC time would
+  move an hour at each daylight-saving change. The length is elapsed time. A start in the hour a clock skips opens when the
+  clock would have read it, and one in the hour it repeats opens at its first occurrence. `ServerPatchDecisionTests` pins
+  both of Sydney's changes. A stored zone the server no longer knows reads as no window (never open), not as an exception
+  on the check-in.
+- **Do now** (`POST /api/admin/server-patching/{id}/do-now`) is accepted in Window or Manual mode only, and not in
+  maintenance mode (Patch now's reason). It writes the `ServerPatchRunRequested` timeline event (appended to
+  `HostEventKind`). It is pending until the agent's check-in carries `serverRunFinishedUtc` later than the request
+  (`Host.RecordServerRunFinished`, which ignores a time more than 10 minutes ahead of the server's clock). That rides on the
+  check-in, so there is no new agent route and no nginx regex change. A mode change is a `HostProfileChanged` event, as
+  maintenance mode is.
+- **Do now's clearing trusts the agent's clock**, within the 10-minute guard: a finish is compared with the server-side
+  request time, so an agent clock up to 10 minutes fast can clear a Do now pressed just after a run, and a slow one can
+  patch once more than asked. That is fine for NTP-synced GCP VMs. Echoing a request id back in the check-in, instead of a
+  time, would make it exact.
+- **A Do now still waiting when maintenance mode starts fires when maintenance ends.** Maintenance holds everything, and
+  a hold is not a cancel: only a new press is refused during maintenance. There is no way to cancel a waiting Do now yet.
+- **The check-in answer's `host` carries none of HostDto's five patch-mode fields** (`ForAgent` nulls them, and HostDto
+  leaves a null one out of the JSON), so an end-user device's answer is what it was before IP-1130 apart from a null
+  `serverPatching`. An agent reads its patching from `serverPatching` alone (`CheckInAnswerShapeTests`).
+- **An end-user device is refused** both routes (`Host.SetPatchMode` and `RequestPatchRun` throw, so the answer is a 400).
+  Both routes live under `/api/admin/` with `[RequireAdminSession]` (`ServerPatchingRouteTests`).
+
 ## Host inventory: department, location, model and the assigned person
 
 `Host` has six optional fields no agent ever sets: `Organization`, `Department`, `Location`, `Model`,
@@ -2030,8 +2113,8 @@ Snipe model on.
 
 ## The Horizon compliance feed
 
-`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per device for the Horizon board
-report, keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
+`GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per **end-user device** for the
+Horizon board report (a server is not a row: `Hosts/FleetFigures`, IP-1129), keyed by serial number: `serial`, `hostname`, `build`, `compliance_status`, `reboot_required`, `last_seen`. The names are
 snake_case on purpose, as the report asks for them, and are a contract with it. `compliance_status` is `WindowsPatchCompliance`'s
 verdict (so the report and the Hosts screen cannot disagree, and `DETECTION_MISMATCH` shows up in both), null for a host that is
 not Windows. `build` is the running build with its revision, the value the server already holds. `reboot_required` is false both
@@ -2388,6 +2471,11 @@ there. Drop the days only once no agent before 0.78.0 is left.
 
 ## The Autonomy page: why patching is slow, and who started each patch
 
+**Servers are not in any of it** (IP-1129). `AutonomyInputs.LoadAsync` keeps end-user devices only (`Hosts/FleetFigures`), so
+the page, its daily `KpiSnapshot` rows, a cause's devices and Patch now by cause never count or reach a server, and a server's
+failures, updates and health events go with it. A server is patched on its own terms (IP-1127). The KEV backlog still counts
+every host: it reads `IHostRepository` itself.
+
 `GET /api/admin/autonomy?period=7d|30d|month&month=yyyy-MM` (admin session, under `api/admin`, so outside
 nginx's agent regex) builds the page from `host_events`, the hosts, the open failures and the daily KPI
 snapshots. It reads what the server already records, so it covers macOS, Linux and Windows hosts alike.
@@ -2434,9 +2522,13 @@ and the read are stable. There is deliberately no machine-to-machine token.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a
-**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14; not CISA's own due date, which differs per entry, and
-**not Horizon's rule**: Horizon and the CrowdStrike page count 14 days from the day Falcon first found it on the device, so the numbers can differ). The clock is the CVE's, not the device's: Kintsugi does not record when
-a CVE first became open on a device, so a CVE added long ago is overdue on a device that only just got it. `KevBacklog.Compute` (pure) is the one
+**14-day target counted from the day Falcon found the CVE on that device** (`HostKevFinding.FoundUtc`, or the sync's first sight of it,
+the earliest open row per device and CVE: `KevBacklog.FoundDates`), which is Horizon's and the CrowdStrike page's rule, so the pages
+agree (Shane, 10 Dec 2026; it counted from CISA's date until then). Where Falcon has not reported that CVE on that device, the clock
+falls back to the day CISA added the CVE (`KevDateAddedUtc` + 14; never CISA's own due date, which differs per entry). For those the
+clock is the CVE's, not the device's: Kintsugi does not record when a CVE first became open on a device, so a CVE added long ago is
+overdue on a device that only just got it. The days are whole UTC days, so on the boundary day the backlog can be a day behind the
+CrowdStrike page, which compares exact times. `KevBacklog.Compute` (pure) is the one
 rule; "open" is every live device running an affected version, **patched side included** (`HostCveExposure.LoadOpenExploitedAsync`:
 the Hosts list's per-installation split, with both buckets joined, because a KEV with no vendor fix or a stale `LatestVersion` must not
 vanish; the Vulnerabilities screen counts the same way). The match reads are narrowed to exploited CVEs in SQL so a call is cheap on the
@@ -2445,7 +2537,8 @@ however many CVEs it has; the 14th day itself is still within target. `KpiSnapsh
 `kev_backlog_snapshots` (unique per day), with the within/overdue split **decided that day and stored**, so nothing later
 recolours history. **Never back-filled**: which devices a CVE affects is worked out when asked and the inventory is rebuilt on
 every report, so a past day cannot be reconstructed, and the chart starts the day it is first recorded. The response adds
-today's point worked out live, and drops today's stored row in its favour. A CVE with no added date never makes a device overdue.
+today's point worked out live, and drops today's stored row in its favour. A CVE with neither date never makes a device overdue.
+Days already recorded keep the split they were stored with, so the chart steps on the day the rule changed.
 
 **KPI band history (change it here, every time).** A snapshot stores only the value, so changing a band recolours all
 of history: the trend charts (`autonomy_screen.dart`, `autonomy_report.dart`) draw today's green as the target line across
@@ -2597,6 +2690,38 @@ script; Homebrew `pkg` casks need `sudo` and fail. A classic-confinement snap is
 that kind of snap needs by definition. Approved scripts are published to the approval
 repository, so confirm it is private before signing a custom script that carries a tenant id; secret
 values never go there.
+
+### Servers have their own rules (IP-1141)
+
+**Every `SoftwareTitle` and `Baseline` carries a `Role` (`HostRole`), and acts only on hosts of that role.** Shane's
+decision (10 Dec 2026), after a Windows server enrolled and was given every fleet rule aimed at "all Windows hosts".
+Rules written for laptops must not act on servers, and a Prohibited rule is exactly what removes the remote-access
+tool a server is run through.
+
+- **In `Domain`, not the handlers.** `SoftwareTitle.IsAssignedTo`/`AppliesTo`, `WhyNotInstallableOn` and
+  `Baseline.AppliesTo` take the host's role and return false (or a refusal) on a mismatch, so "all hosts" / "all
+  Windows hosts" means all hosts *of that role*, and a host named in `AssignedHostIds` drops out the moment its agent
+  reports the other role. Every reader goes through them: the work list (`GetUpgradeStatusesQueryHandler`, assigned
+  rows and pushes alike), `SoftwareCompliance` (the Software screen's counts and Run now), `BaselineCompliance`
+  (`AssignedTo` for `/api/baseline`, results and people; `ApplicableHosts` for every count) and the host page's
+  Install software (`GetHostSoftwareQueryHandler`, `InstallSoftwareTitleOnHostCommand`).
+- **The assignment validators refuse a host of the other role**, all or nothing like the OS check, naming the hosts.
+- **Fixed at creation**, like a title's name and platform. Changing a live rule's role would start or stop it on every
+  host of both sets at once; make a new one instead. `POST /api/admin/software` and `/api/admin/baselines` take an
+  optional `role` (by name), and omitted is `EndUserDevice`, so `baselines/master-daily.json` still pastes as it is.
+- **A title's unique key is (name, platform, role)**, so a servers' title may share a name with an end-user one. The two
+  then share the one script under (name, platform), which is why `ISoftwareTitleRepository.FindAsync` without a role
+  (script lookups, failure reports) takes either. Baseline names stay unique across both roles.
+- **The `AddSoftwareTitleAndBaselineRole` migration makes every existing row `EndUserDevice`**, by name (the `""` EF
+  generates is no `HostRole`), so the servers' set starts empty and no server is touched until someone writes a rule for
+  servers.
+- **No agent release.** Titles reach an agent only as work-list rows and baselines only as the `/api/baseline` answer,
+  both built here on every check-in. Every agent's `act_on_assigned` acts on nothing when the work-list fetch fails and
+  rewrites the Self-service menu from each fetch; the Windows agent's baseline cache is replayed only when its fetch
+  fails, and an empty 200 overwrites it. So a host is given the other set on its first check-in after its role changes.
+- **Nothing is reverted.** What a rule did before it stopped applying (an installed driver, a registry value) stays. A
+  removal failure the work list no longer serves stays outstanding until someone resolves it: `PatchFailureReconciler`
+  reads detection, not assignment.
 
 ## Printers: office printers on Windows PCs (IP-1089)
 
@@ -2786,6 +2911,17 @@ installer log has Error 1723 *and* RemoveExistingProducts failing, WMI says Wind
 under x64 emulation, where `PROCESSOR_ARCHITECTURE` is AMD64), exactly one product has the name, and its cached MSI's
 Template is another platform. The reinstall then also requires an ARM64 MSI in winget's download before it removes
 anything. Same safeguards as the two codes; it is a third trigger, not a second path.
+
+**What `Test-NeverUninstalled` names is never reinstalled, and gets the newest version of its own technology
+instead.** Browsers and WebView2, the Google Credential Provider, Office and (since 11 Dec 2026) PowerShell 7, whose
+MSI is the `pwsh.exe` scheduled tasks and scripts run by its path. For `0x8A15008E`, `Invoke-UpgradeWithinTechnology`
+tries `winget upgrade --version` for the newest versions `winget show --versions` lists, six at most, and stops at the
+first that installs: PowerShell 7.7 ships only as an MSIX, and a server's 7.4.7 MSI failed every run; this takes it to
+7.6.9, the long-term release and the newest version with an MSI. Once nothing newer suits the installed technology the failure says so and
+stays: Kintsugi has no way yet to treat that version as current for the host, so the row is retried on the usual
+backoff (`PatchRetryBackoff`) and left to a person. That is the owner's choice for PowerShell (11 Dec 2026): a server
+stays on the 7.6 long-term release and its "7.6.9 → 7.7.x" row is accepted, rather than building a per-host version
+hold or swapping it to the MSIX by hand. Do not "fix" the row by letting the reinstall swap PowerShell.
 
 **When winget no longer lists the installed version**, its `winget download` fails (`0x8A150017`: winget-pkgs prunes
 old versions, and LibreOffice 7.6.7.2 had been gone since July 2024), so `Save-RetiredMsiFromKintsugi` asks

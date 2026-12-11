@@ -47,7 +47,8 @@ public class GetBaselineQueryHandler : IRequestHandler<GetBaselineQuery, Baselin
             BaselineCompliance.PerItem(items, applicable.Select(h => h.Id).ToList(), states, counted),
             BaselineCompliance.PerHost(items, applicable, states, counted),
             baseline.AssignedApplicationName,
-            // The same test ApplicableHosts applies to that target: live, Windows, holding the application.
-            hosts.Count(h => h.DeletedAtUtc is null && BaselineCompliance.IsWindows(h) && withApplication.Contains(h.Id)));
+            // The same test ApplicableHosts applies to that target: live, Windows, of the baseline's role, holding the application.
+            hosts.Count(h => h.DeletedAtUtc is null && BaselineCompliance.IsWindows(h) && h.Role == baseline.Role && withApplication.Contains(h.Id)),
+            baseline.Role);
     }
 }

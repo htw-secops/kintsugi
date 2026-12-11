@@ -254,6 +254,83 @@ public class GetHostActivityQueryHandlerTests
         Assert.Single(result.OpenFailures);
     }
 
+    /// <summary>A 25H2 PC on 10 Dec 2026: Windows Update offered it 26H2, the agent held it behind the ordinary
+    /// updates, and Pending updates showed only the Defender update, so it read as if Kintsugi had not seen the upgrade.</summary>
+    [Fact]
+    public async Task PendingUpdates_ListTheFeatureUpgradeTheAgentReports_WithWhyItWaits()
+    {
+        _host.RecordWindowsUpdateState(
+            """{"rebootPending":false,"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","waiting":"the ordinary Windows updates waiting go in first"}}""");
+
+        var result = await Handler().Handle(new GetHostActivityQuery(_host.Id), CancellationToken.None);
+
+        Assert.Equal(["OperatingSystem", "FeatureUpgrade"], result.PendingUpdates.Select(p => p.Kind));
+        var upgrade = result.PendingUpdates[1];
+        Assert.Equal("Windows", upgrade.Name);
+        Assert.Equal("Windows 11 Pro", upgrade.CurrentVersion);
+        Assert.Equal("Windows 11, version 26H2", upgrade.AvailableVersion);
+        Assert.Equal("The ordinary Windows updates waiting go in first.", upgrade.Note);
+        Assert.False(upgrade.Failed);
+        Assert.False(upgrade.Installing);
+    }
+
+    [Theory]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","installing":true}}""", "Windows 11, version 26H2", "Installing now. A restart finishes it.", true)]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2"}}""", "Windows 11, version 26H2", "Due: Kintsugi starts it straight after the check-in.", false)]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","waiting":"Windows Update offers this PC no feature upgrade up to the target."}}""", "Release 26H2", "Windows Update offers this PC no feature upgrade up to the target.", false)]
+    public void FeatureUpgradeRow_SaysWhereTheUpgradeStands(string json, string available, string note, bool installing)
+    {
+        _host.RecordWindowsUpdateState(json);
+
+        var row = GetHostActivityQueryHandler.FeatureUpgradeRow(_host);
+
+        Assert.NotNull(row);
+        Assert.Equal(available, row.AvailableVersion);
+        Assert.Equal(note, row.Note);
+        Assert.Equal(installing, row.Installing);
+    }
+
+    /// <summary>Nothing offered: the agent's separate <c>featureUpgrade</c> report of why (IP-1125) is the better reason.</summary>
+    [Fact]
+    public void FeatureUpgradeRow_WithNothingOffered_GivesFeatureRepairsReason()
+    {
+        _host.RecordWindowsUpdateState(
+            """{"pendingFeatureUpgrade":{"target":"26H2","waiting":"Windows Update offers this PC no feature upgrade up to the target"},"featureUpgrade":{"target":"26H2","class":"heldByMicrosoft"}}""");
+
+        var row = GetHostActivityQueryHandler.FeatureUpgradeRow(_host);
+
+        Assert.NotNull(row);
+        Assert.Equal("Release 26H2", row.AvailableVersion);
+        Assert.Equal("Microsoft is holding the upgrade back from this model.", row.Note);
+    }
+
+    /// <summary>The repair's report alone is <c>FeatureUpgradeStatus</c>'s, shown on the Hosts page, not a row here.</summary>
+    [Fact]
+    public void FeatureUpgradeRow_IsNotMadeFromFeatureRepairsReportAlone()
+    {
+        _host.RecordWindowsUpdateState("""{"featureUpgrade":{"target":"26H2","class":"heldByMicrosoft"}}""");
+
+        Assert.Null(GetHostActivityQueryHandler.FeatureUpgradeRow(_host));
+    }
+
+    [Theory]
+    [InlineData("""{"rebootPending":true}""")]
+    [InlineData("""{"pendingFeatureUpgrade":null}""")]
+    [InlineData("""{"pendingFeatureUpgrade":{"title":"Windows 11, version 26H2"}}""")]
+    [InlineData("""{"pendingFeatureUpgrade":"26H2"}""")]
+    [InlineData("""[1,2]""")]
+    [InlineData("""{"pendingFeatureUpgrade":""")]
+    public void FeatureUpgradeRow_IsNullWhenTheAgentReportsNoneOrNothingReadable(string json)
+    {
+        _host.RecordWindowsUpdateState(json);
+
+        Assert.Null(GetHostActivityQueryHandler.FeatureUpgradeRow(_host));
+    }
+
+    [Fact]
+    public void FeatureUpgradeRow_IsNullForAHostThatNeverSentAState() =>
+        Assert.Null(GetHostActivityQueryHandler.FeatureUpgradeRow(_host));
+
     [Fact]
     public async Task LastPatched_AndTheThirtyDayCount_AreDerivedFromPatchEventsOnly()
     {

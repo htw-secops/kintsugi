@@ -102,6 +102,8 @@ void main() {
       final repo = _Vulns();
       final bloc = VulnerabilitiesBloc(
         getOverview: GetVulnerabilityOverview(repo),
+        markNotAffected: MarkCveNotAffected(repo),
+        removeNotAffected: RemoveCveNotAffected(repo),
         initialQuery: const VulnerabilityQuery(knownExploitedOnly: false, cveSearch: 'CVE-2026-1'),
       );
       addTearDown(bloc.close);

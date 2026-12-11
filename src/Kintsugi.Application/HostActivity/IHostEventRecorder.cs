@@ -36,6 +36,10 @@ public interface IHostEventRecorder
     /// or assigned person. <paramref name="detail"/> names the fields, never their values.</summary>
     Task HostProfileChangedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken);
 
+    /// <summary>An administrator pressed Do now on a server (IP-1130). <paramref name="detail"/> says what the server's mode
+    /// is, so the timeline reads the same after the mode changes.</summary>
+    Task ServerPatchRunRequestedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken);
+
     /// <summary>An administrator revealed the full name and email of the person assigned to the host.</summary>
     Task AssignedPersonRevealedAsync(Guid hostId, string actor, DateTimeOffset at, CancellationToken cancellationToken);
 }

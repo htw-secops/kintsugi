@@ -400,7 +400,7 @@ fn parse_result(stdout: &str) -> Option<ScriptResult> {
 
 /// What the check-in does with printers: fetch, check, install, remove, report. Best-effort: it never fails the check-in.
 pub fn run(client: &reqwest::blocking::Client, config: &Config, identity: Option<&AgentIdentity>, serial_number: &str) {
-    if crate::system_info::operating_system().is_ok_and(|os| os.contains("Server")) {
+    if crate::system_info::is_server() {
         return;
     }
     let Some(identity) = identity else {

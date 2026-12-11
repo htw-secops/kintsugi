@@ -55,6 +55,67 @@ queue-triggered patch can land inside an unattended cycle and two `apt-get` runs
 dpkg lock with no useful error.
 
 
+## A server patches nothing by itself (IP-1128)
+
+**A Linux host is a desktop only when its default target is `graphical.target` *and* `display-manager.service`
+exists; everything else is a server** (`system_info::is_server`). The target alone is not enough: `graphical.target`
+is systemd's default and Ubuntu Server's too, so a headless Ubuntu 24.04 VM reports it with no display manager and no X
+or Wayland sessions at all. The first rule (target only) called the real Linux server a PC, which would have run the
+unattended `apt` cycle on it at any hour; it was caught while enrolling it (IP-1132), before the agent went on. Every
+display manager (gdm, sddm, lightdm) installs the `display-manager.service` alias when it is enabled, so "graphical and
+a display manager" is a machine that boots to a login screen. It is read with `systemctl show -p LoadState
+display-manager.service`, only when the target is graphical: `loaded` is a desktop, `not-found` a server, and any other
+state (`masked`, a failed call) unknown. Both are the machine's own answers, so an SSH login does not change them, and
+they are read once per check-in (`check_in`) and again by the silent pass, never cached: the root service is a new
+process each hour. The rule (`server_from`) is pure and tested. A `systemctl` that cannot answer is **not** a server, so a desktop
+is never stood down by a failed read, and its answer is **not reported**: `server_answer` is `None` and
+`RegisterHostRequest.isServer` is omitted, so the server keeps the role it has. **Only the root service asks it.** The per-user process does not: on a
+`multi-user.target` box where somebody starts a desktop session by hand, that session's per-user process could still
+run its prompted cycle. Rare, and that person is at the keyboard to answer the prompt; gate the per-user scheduler on
+`is_server` too if a real server ever runs a desktop.
+
+**Before, a headless server was simply "nobody logged in".** `patch_unattended_if_nobody_is_logged_in` ran the whole
+scheduled cycle (`apt`/`dnf` upgrade plus applications) whenever it fell due, at any hour, retried what failed, and
+the silent pass patched every closed application each hour. On a server it now collects an administrator's forced
+runs exactly as before and then stops (`UnattendedPlan`), logging one line saying why; the silent pass logs the same
+reason and returns, and so does the browser update pass (`browser_probe::server_hold`, which a server's own patch run
+replaces: IP-1131 installs every pending application, browsers included). A desktop nobody is logged in to is
+unchanged. Software titles, inventory, the OS update search, restart-needed reporting and the remote shell are
+untouched. The answer travels as
+`RegisterHostRequest.isServer` and is kept by the server as `Host.Role`; how a server is patched is the server's
+decision: see the next section.
+
+## The server patch run (IP-1131)
+
+**The root service patches a server only when the check-in answer says `serverPatching.patchNow`**, which the Kintsugi
+server decides from the server's mode, window, a waiting Do now and maintenance, and sends only to a server. Absent or
+false is no run; a desktop ignores the field (`server_patch::should_run`). `run_server_patch` is the last step of the
+timer's check-in (after `self_update`, because it may end in a reboot that stops the unit), never of "Check In Now",
+and only with an identity and a policy, so `run_daemon`'s retry, which repeats a check-in only while no policy exists,
+can never repeat one. It is `server_patch::run`, the file shared byte for byte with the Windows agent:
+
+1. the OS upgrade, then every pending application: the plan `run_unattended` would act on (`ServiceHandler::plan`,
+   titles dropped), with no `is_due` gate, no per-user heartbeat check and no schedule change, the OS first as on
+   Windows. Each step reports its own outcome;
+2. the finish time written to `/var/lib/kintsugi-agent/server-run-finished`, before any reboot, and sent as
+   `serverRunFinishedUtc` in every later registration, which clears Do now and is Last patched;
+3. `systemctl reboot`, **only if `os_update::restart_state()` says a restart is required**: `/var/run/reboot-required`
+   (or a newer kernel where nothing writes that flag) on Debian and Ubuntu, `needs-restarting -r` on the RHEL family.
+   A host that cannot say is not restarted. Running at every check-in is harmless for the same reason.
+
+**One restart per need, never one per run** (review finding 1): a run that orders a restart keeps the time it did in
+`server-run-restart-ordered` beside the finish time, and `server_patch::restart_decision` orders no second restart while
+the OS still asks for one, whether the host has booted since (the flag outlived the reboot: logged, and left to an
+administrator, who sees Restart Needed) or not (one is already under way). The guard is saved before the order (a `systemctl reboot` can stop the agent before a
+later write) and removed if the order is refused, and it clears as soon as a run finds no restart needed, checked
+**before** the installs: in Manual or Window mode no run may come between the reboot that met the need and the next Do
+now, and a guard left over would skip the restart that run's updates really need. Without it a
+server in Anytime mode, or inside its window, would restart every hour on a flag a restart cannot clear: on plain Debian, a newer kernel in `/boot` that GRUB does not boot, which `restart_state_from` reports as required forever.
+
+**The root service also sends `lastBootUtc`** (`system_info::last_boot_utc`: `btime` in `/proc/stat`) on every
+registration, which the Servers view shows as uptime.
+
+
 ## Remote control: a fourth root unit, and two backends
 
 **Linux takes the same split, and two things about it are specific to the platform.**
@@ -283,6 +344,9 @@ collection can only reach as far back as the host's journal retention (a volatil
 `CLAUDE.md` for the contract, the schedule and the rules; never edit it here). `browser_probe.rs` is the root half and
 `browser_prompt.rs` the per-user agent's. After the security agent report in `register_and_report` (root, with an identity,
 best-effort) the service fetches the plan (`POST /api/browser-updates`) and looks at every install of a listed browser.
+**Not on a server** (`server_hold`, IP-1128): the pass returns before fetching anything, because it updates a browser by
+itself and a server is patched only from the admin console. Its own patch run (IP-1131) takes the browsers with
+everything else.
 
 - **Installs found:** the vendor packages `google-chrome-stable` (`/opt/google/chrome`) and `microsoft-edge-stable`
   (`/opt/microsoft/msedge`), asked of the host's own manager (`dpkg-query`, or `rpm -q` on dnf, yum and zypper hosts; pacman

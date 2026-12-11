@@ -5,6 +5,7 @@ import 'package:kintsugi_web/data/models/agent_package_mapper.dart';
 import 'package:kintsugi_web/data/models/host_mapper.dart';
 import 'package:kintsugi_web/data/models/patch_failure_mapper.dart';
 import 'package:kintsugi_web/data/models/settings_mapper.dart';
+import 'package:kintsugi_web/data/models/software_mapper.dart';
 import 'package:kintsugi_web/data/models/upgrade_path_mapper.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/patch_failure.dart';
@@ -78,6 +79,13 @@ void main() {
       expect(counted.patchedCveCount, 2);
       expect(uncounted.unpatchedCveCount, 0);
       expect(uncounted.patchedCveCount, 0);
+    });
+
+    test('reads role by name, and an older server sending none is an end-user device (IP-1128)', () {
+      expect(hostFromJson({'id': 'a', 'role': 'Server'}).role, HostRole.server);
+      expect(hostFromJson({'id': 'a', 'role': 'EndUserDevice'}).role, HostRole.endUserDevice);
+      expect(hostFromJson({'id': 'a'}).role, HostRole.endUserDevice);
+      expect(hostFromJson({'id': 'a', 'role': 'Appliance'}).role, HostRole.endUserDevice);
     });
   });
 
@@ -633,4 +641,12 @@ void main() {
     });
   });
 
+  test('a software title reads its role by name, and anything else is an end-user title (IP-1141)', () {
+    HostRole roleOf(Object? role) => softwareTitleFromJson({'id': 't', 'name': 'n', 'platform': 'Windows', 'role': role}).role;
+
+    expect(roleOf('Server'), HostRole.server);
+    expect(roleOf('EndUserDevice'), HostRole.endUserDevice);
+    expect(roleOf(null), HostRole.endUserDevice);
+    expect(roleOf('Kiosk'), HostRole.endUserDevice);
+  });
 }

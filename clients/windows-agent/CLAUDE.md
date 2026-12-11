@@ -123,6 +123,88 @@ because self-update never re-runs `install.ps1`. It stops new files only: one a 
 is still theirs, so a host suspected of it needs those removed by hand.
 
 
+## Windows Server: one check, and nothing patched by itself (IP-1128)
+
+**`system_info::is_server` is the only answer to "is this a server", and it reads `ProductType`.** There used to be
+three: the product name containing "Server" (disk clean-up, feature upgrades, the unattended install, printers, the
+restart watch, Windows Update policy), `InstallationType` (`update_repair`'s catalog step) and WMI's `ProductType`
+(`hardware_check`). Three readings of one fact can disagree, and the name is a display string Microsoft has renamed
+before. `HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions\ProductType` is where WMI's number comes from (`WinNT`
+is 1, a workstation; `LanmanNT` and `ServerNT` are servers), it sits beside the key `operating_system` already reads,
+and the tray asks it whenever the popup opens, so it is cached for the life of the process. `hardware_check` still uses
+its own pass's WMI number when it has one, through `is_server_product_type`, so the rule is written once. **A value
+that cannot be read is a PC**, and is logged, but is **not reported**: `server_answer` is `None` and
+`RegisterHostRequest.isServer` is omitted, so the server keeps the role it has rather than turning a known server into
+an end-user device over one failed read (Roman's review of #290): that keeps every end-user device behaving as it did whatever the registry
+says, at the price of an unreadable server being treated the way every server was before. **Windows 10/11 Enterprise
+multi-session (Azure Virtual Desktop) reports `ProductType` 3 and so counts as a server** although people work at it: no
+tray cycle, no silent pass, no feature upgrade, no repair. The old checks called it a PC (its name has no "Server", and
+its `InstallationType` is "Client"). Accepted because HTW runs no AVD; if it ever does, treat `InstallationType` "Client"
+as a workstation in `is_server` rather than adding a second check beside it.
+
+**On a server the agent starts no patching of its own.** Before, the tray's prompted cycle had no server check at all:
+an RDP login got the patch dialog, and when the delays ran out it patched and restarted the server mid-day. And the
+service's silent pass patched every closed application each hour. Now:
+
+- the tray's tick (`what_to_start` in `main.rs`) starts only an administrator's forced run: no due cycle, no dialog,
+  no retry, and it never asks `presence` whether a prompt could be seen;
+- "Install updates now" is greyed, and the status line says "Kintsugi patches this server from the admin console"
+  (`tray_menu::patch_line`), except while a forced run shows its own progress;
+- the service's silent pass (`silent_pass_hold`) returns before anything, the no-restart Windows updates included;
+- the hourly browser update pass (`browser_probe::server_hold`) starts no Chrome or Edge updater.
+
+**Priority updates need no gate of their own.** `priority_updates` only orders an install something else started (the
+prompted cycle, the unattended install, a forced run); it never installs. On a server the first two are already closed,
+so the only install it can order there is an administrator's forced run named `Windows`, which keeps its order.
+
+Unchanged, deliberately: forced runs from the admin UI (the tray's and `run_forced_patch_runs_unattended`), software
+titles, inventory, the Windows update search and its report, restart-needed reporting and the remote shell. Every
+earlier "never on a server" rule (the unattended install, feature upgrades, disk clean-up, BIOS and drivers, repair
+installs, printers, Windows Update policy) stays as it was, now asking `is_server`. The agent sends the answer as
+`RegisterHostRequest.isServer`, and the server keeps it as `Host.Role`. How a server *is* patched (anytime, a weekly
+window, or only on request) is the server's decision, not the agent's: see the next section.
+
+## The server patch run: the server says when, the service does it (IP-1131)
+
+**The service patches Windows Server only when the check-in answer says `serverPatching.patchNow`.** The Kintsugi server
+decides it at every check-in from the server's mode (Anytime, a weekly window in an IANA zone, Manual), a waiting Do now
+and maintenance mode (`ServerPatchDecision.PatchNow`), and sends it only to a server. The agent never repeats the rule:
+the GCP VMs run on UTC, and the window written twice in two agents was the design rejected. Absent (an older server) or
+false is no run, so a server stays as hands-off as IP-1128 left it. A PC ignores the field whatever it says
+(`server_patch::should_run`).
+
+**A run** (`Agent::run_server_patch`, last in `run_loop` after the hourly check-in, never after "Check In Now", which gives
+up long before a run ends) is `server_patch::run`, one pure sequence shared byte for byte with the Linux agent:
+
+1. Windows quality updates through the ordinary WUA install (`RequestHandler::install_os_updates`), whose script skips
+   the Upgrades category, so a feature upgrade is never part of it;
+2. every pending application on the verified work list, upgrades only (titles are `act_on_assigned`'s), **without** the
+   silent pass's "is it open" check, each through `patch_application`, which re-verifies and reports it;
+3. the finish time written to `server-run-finished` in the state directory, before any restart, and sent as
+   `serverRunFinishedUtc` in every later registration, which is how the server clears Do now and shows Last patched;
+4. `shutdown /r /t 60` (`os_update::restart`), **only if `os_update::reboot_pending()`**. No restart policy, no prompt:
+   a server's restart was decided when the administrator chose its mode.
+
+**One restart per need, never one per run** (review finding 1): a run that orders a restart keeps the time it did in
+`server-run-restart-ordered` beside the finish time, and `server_patch::restart_decision` orders no second restart while
+the OS still asks for one, whether the host has booted since (the flag outlived the reboot: logged, and left to an
+administrator, who sees Restart Needed) or not (one is already under way). The guard is saved before the order (a `systemctl reboot` can stop the agent before a
+later write) and removed if the order is refused, and it clears as soon as a run finds no restart needed, checked
+**before** the installs: in Manual or Window mode no run may come between the reboot that met the need and the next Do
+now, and a guard left over would skip the restart that run's updates really need. Without it a
+server in Anytime mode, or inside its window, would restart every hour on a flag a restart cannot clear: a CBS or Windows Update key left by a failed or rolled-back update, which `reboot_pending` reads with no boot-time check.
+
+Failures are reported exactly as on every other path, and a failed step does not stop the next. It keeps the service's
+usual holds (`server_run_hold`): maintenance (which the server already folds into `patchNow`), a self-update waiting for
+the service to restart, Windows shutting down or a restart already counting down, and a `wusa` from an earlier repair
+still installing. Because the restart is only-if-needed, running at every check-in (Anytime, or every hour inside a
+window) does no harm. Everything else a server stands down from stays down: feature upgrades, disk clean-up, BIOS and
+drivers, repair installs, printers, the Windows Update policy and restart-policy prompts.
+
+**The service also sends `lastBootUtc`** (`system_info::last_boot_utc`: the clock less `GetTickCount64`) on every
+registration, server or not, which the Servers view shows as uptime, so an administrator can see whether a run restarted.
+
+
 ## Self-update and restarting the service
 
 **The Windows service cannot restart itself, and the hand-off that does it has to be watched.** A
@@ -626,6 +708,17 @@ the Upgrades category, because in one batch a feature upgrade took a security up
 - **Finished by a restart it does not order.** Staged and reported as patched with a restart required
   (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
   A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+- **Reported at every check-in, so the admin UI can show it.** The search's upgrades never reach the server otherwise, and on
+  10 Dec 2026 a 25H2 PC whose Windows Update listed "Windows 11, version 26H2" showed only a Defender update on Pending
+  updates, so it read as if Kintsugi had missed the upgrade (it was held behind the ordinary updates, as designed).
+  `feature_update::report` runs `decide` (plus the power, disk and metered checks when it would install) against the
+  check-in's own search and the cached policy, and the check-in sends the result as `pendingFeatureUpgrade` inside
+  `windowsUpdateState` (`target`, the offered `title`, `waiting` with the reason, `installing`); absent with no target or
+  the target reached. It sits beside `feature_repair`'s `featureUpgrade`, which explains only an upgrade Windows Update
+  does not offer. The server turns it into a "Feature upgrade" row (`GetHostActivityQueryHandler.FeatureUpgradeRow`),
+  using `feature_repair`'s explanation as the reason when nothing is offered. The other reasons are `decide`'s and
+  `host_blocks`' own strings, so rewording one rewords the admin UI too. "Installing" is said only of an offered upgrade:
+  the worker flag is also held by `feature_repair`'s appraiser repair.
 - **Not verified on a real PC yet**: that Windows Update's search offers the upgrade to a PC with automatic updates off by
   policy, and how long staging takes. The pre-download pass (`update_download`) still leaves upgrades out, so the download
   happens inside the install.
@@ -668,10 +761,14 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   service started holds the rung for the hour. Only that rung: the appraiser repair, DISM/SFC and Windows Update's own offer
   run on Falcon PCs as on any other. A skipped rung is `isoSkipped: "crowdstrikeFalcon"` in the report, `FALCON_ISO_SKIP` in
   the log and in a failed repair's Failed Updates text, and an ISO upgrade still only wanted is called off. **`repair_install`
-  checks Falcon again itself** (`upgrade_may_leave_wanted`), before an upgrade leaves Wanted and right before setup starts,
-  and calls it off unless Falcon is Absent: each hour moves the install along *before* `feature_repair` runs, and Kintsugi's
-  own security install can put Falcon on in between, so `feature_repair`'s call-off alone could come an hour late. **The rung can
-  come back once the CSBoot.sys rollback is understood**: drop the `Falcon::Present` arm in `next_step`.
+  checks Falcon again itself** (`upgrade_may_leave_wanted`), before an upgrade leaves Wanted and right before setup starts:
+  each hour moves the install along *before* `feature_repair` runs, and Kintsugi's own security install can put Falcon on in
+  between, so `feature_repair`'s call-off alone could come an hour late. Present calls it off at both checks and only Absent
+  lets it go on. **Unknown waits at the first and calls off only at the second** (`Check`): after every service start the
+  cache is empty until the security agent check runs, which is after the install tick, so calling off there cost a
+  non-Falcon PC `feature_repair`'s three-day backoff after every reboot or self-update. The ISO still never starts without
+  an Absent result. **The rung can come back once the CSBoot.sys rollback is understood**: drop the `Falcon::Present` arms in
+  `next_step` and `upgrade_may_leave_wanted`.
 - **Two DISM runs never overlap.** The investigation's `system-repair` action is deferred while `feature_update::running()`
   (an upgrade, or this repair, holds the worker), and marks itself running (`hardware_check::system_repair_running`), which
   `next_step` waits for. Both start on the service thread one after the other today, so the second guard only keeps it so.
@@ -1308,7 +1405,7 @@ or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 e
 It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
 update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check was run on a real Windows 11 PC (1 Dec 2026) against the 533 MB checkpoint package for KB5132061 x64 from the live catalog: its SHA-256 matched the catalog's, and `Get-AuthenticodeSignature` said `Valid` with the signer `CN=Microsoft Corporation, O=Microsoft Corporation`, which is what `signature_is_microsofts` accepts. The package is a WIM (it starts `MSWIM`), not a CAB. Step 3 was run on a real PC (2 Dec 2026, an HP on Windows 11 26H2): the catalog search, both downloads, both hashes and both signatures were right, and it found the two faults fixed below.
 
-**It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, `InstallationType` is `Server` or `Server Core`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.
+**It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, through `system_info::is_server`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.
 
 **Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 8 GiB (`Content-Length` refused above it, and the copy stopped at it; it was 4 GiB until a live answer for KB5132061 x64 listed a 4.73 GB file) and each download has a total deadline of 90 minutes, checked after every chunk in `copy_capped` (reqwest's blocking `.timeout()` restarts on every read, so it cannot bound a transfer; the client's own timeout is a 5-minute stall limit instead), and a catalog answer with more than two files is refused. A download also needs free space: its length times three (download plus wusa's unpacking) plus 2 GB, read when the file starts, so the second file counts what the first took. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (294 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 594 minutes, so a test pins that it stays above. **Each of the ladder's own installs is killed after `os_update::LADDER_INSTALL_BUDGET` (60 minutes)**, the figure that worst case counts; the first install, the one that failed, is `os_update::install`'s ordinary one and has no deadline of its own.
 
@@ -1384,6 +1481,8 @@ anyhow only; the one allowed difference is its `log` line). It holds the server 
 `{"browsers":[{"app","fixed_version","cves"}]}`, written in its module doc), the numeric version compare, `decide`
 (relaunch, run the updater, or nothing) and the relaunch schedule. `browser_probe.rs` is Windows's half (finding installs,
 running versions, starting updaters, the hourly pass and the prompt answers) and `browser_prompt.rs` the tray's.
+**The hourly pass does nothing on Windows Server** (`browser_probe::server_hold`, IP-1128): it starts an updater by
+itself, and a server is patched only from the admin console; its own patch run (IP-1131) takes the browsers too.
 After each hourly check-in the service fetches the plan (a failure or an empty plan does nothing, and is logged) and
 looks at every install of a listed browser: per machine (`Program Files`, `Program Files (x86)`) and per user
 (`C:\Users\<profile>\AppData\Local`, every real profile; the service is SYSTEM, so HKCU is not anybody's).

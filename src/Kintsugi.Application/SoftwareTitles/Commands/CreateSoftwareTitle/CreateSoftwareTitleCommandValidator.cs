@@ -18,6 +18,7 @@ public class CreateSoftwareTitleCommandValidator : AbstractValidator<CreateSoftw
             .WithMessage("A package-manager title needs the package id the manager knows it by.");
         RuleFor(c => c.DetectAs).MaximumLength(SoftwareTitle.MaxDetectAsLength);
         RuleFor(c => c.Mode).IsInEnum();
+        RuleFor(c => c.Role).IsInEnum();
         RuleFor(c => c.SecretNames).ValidSecretNames();
         RuleFor(c => c.WaitForPrinters)
             .Must((c, _) => SoftwareTitle.WhyCannotWaitForPrinters(c.Mode, OperatingSystemOf(c)) is null)

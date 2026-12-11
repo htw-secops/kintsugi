@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 
 import '../../core/widgets/kintsugi_table.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
 
 /// What a text field shows for a host that has no value for it. A filter value rather than an empty
@@ -58,6 +59,18 @@ enum HostFilterField {
 
   bool get isTwoOption => fixedValues != null;
 
+  /// Whether this field is offered on [role]'s side of the page. A server has no department, location or
+  /// organisation (it is nobody's desk), so those five fields are end-user devices' only, as their columns are.
+  bool appliesTo(HostRole role) => role == HostRole.endUserDevice || !_endUserOnly.contains(this);
+
+  static const _endUserOnly = {
+    HostFilterField.departmentSet,
+    HostFilterField.locationSet,
+    HostFilterField.organization,
+    HostFilterField.department,
+    HostFilterField.location,
+  };
+
   /// Whether "Not set" is offered as a value of this field, and as a bar of "Where it fails".
   ///
   /// False for the model, and on purpose. Nothing fills a host's model yet: it comes from an import
@@ -96,6 +109,18 @@ enum HostFilterField {
         HostFilterField.assetStatus => host.asset?.status ?? hostNotSet,
       };
 }
+
+/// The side of the Hosts page a link asks for: `?role=servers` is the Servers view, and anything else (no `role`,
+/// or a value this build does not know) is End-user devices, the side the page opens on.
+HostRole hostRoleFromQuery(Map<String, String> query) =>
+    query['role'] == hostRoleServersQuery ? HostRole.server : HostRole.endUserDevice;
+
+/// The `role` value that selects the Servers view: `/hosts?role=servers`.
+const hostRoleServersQuery = 'servers';
+
+/// What the `/hosts` route keys its screen on: the query without `role`. See the route in `app_router.dart`.
+String hostsRouteKey(Map<String, String> query) =>
+    Uri(queryParameters: {for (final e in query.entries) if (e.key != 'role') e.key: e.value}).query;
 
 /// The filters a link asks for: `?health=Pending,Problem`. Only [HostHealthState] labels are taken, so a
 /// mistyped or stale link opens the page with no filter rather than one that matches nothing.
@@ -149,6 +174,11 @@ class HostFilters extends Equatable {
   }
 
   HostFilters without(HostFilterField field) => withValues(field, const []);
+
+  /// These filters less any field [role]'s side does not offer, so a link such as `?role=servers&health=Problem`
+  /// keeps its health filter and can never apply one the Servers view has no chip for.
+  HostFilters forRole(HostRole role) =>
+      HostFilters({for (final e in selected.entries) if (e.key.appliesTo(role)) e.key: e.value});
 
   /// Adds [value] to the field's values, or takes it out when it is already there. How a click on a
   /// group's name works: Department = HR, click Technology too, and both are chosen.
@@ -230,6 +260,14 @@ enum HostGroupBy {
 
   final String label;
   final HostFilterField field;
+
+  /// Whether "Where it fails" offers this grouping on [role]'s side: a server has no department or location.
+  bool appliesTo(HostRole role) => field.appliesTo(role);
+
+  /// What "Where it fails" groups by when [role]'s side opens: department for end-user devices, as always, and
+  /// system for servers.
+  static HostGroupBy defaultFor(HostRole role) =>
+      role == HostRole.server ? HostGroupBy.system : HostGroupBy.department;
 }
 
 /// One bar of "Where it fails": how many hosts of a group are in each of the three states.

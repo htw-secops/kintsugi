@@ -451,6 +451,18 @@ pub fn unattended_os_update_path() -> PathBuf {
     program_data_root().join("unattended-os-update.json")
 }
 
+/// When this server last finished a server patch run (IP-1131), RFC 3339 UTC, sent as `serverRunFinishedUtc` in every
+/// registration after it — see `server_patch`. Written by the service only, and only on Windows Server.
+pub fn server_run_finished_path() -> PathBuf {
+    program_data_root().join("server-run-finished")
+}
+
+/// When a server patch run last ordered a restart that is still guarded (IP-1131), in epoch seconds: no second restart
+/// is ordered for the same need — see `server_patch::restart_decision`. Removed once the OS stops asking for a restart.
+pub fn server_run_restart_ordered_path() -> PathBuf {
+    program_data_root().join("server-run-restart-ordered")
+}
+
 /// Which Windows Update policy values Kintsugi set, and what was there before — see `windows_update_policy`. Written by
 /// the service only, and read on removal and uninstall to put them back.
 pub fn windows_update_policy_path() -> PathBuf {

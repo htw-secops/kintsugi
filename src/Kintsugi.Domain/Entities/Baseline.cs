@@ -1,4 +1,5 @@
 using Kintsugi.Domain.Common;
+using Kintsugi.Domain.Enums;
 using Kintsugi.Domain.Exceptions;
 
 namespace Kintsugi.Domain.Entities;
@@ -20,6 +21,11 @@ namespace Kintsugi.Domain.Entities;
 /// <strong>Assignment is "every Windows host", a list of hosts, or "Windows hosts with application X
 /// installed"</strong>, in any combination. Host ids rather than names, so renaming a machine does not take it out of its baseline;
 /// a removed host's id just stops matching anything.
+/// </para>
+/// <para>
+/// <strong>Every baseline is for one <see cref="HostRole"/></strong> (IP-1141), the same rule as <see cref="SoftwareTitle"/>:
+/// an idle screen lock written for laptops must not be enforced on a server. Each of the three targets above means hosts
+/// <em>of this baseline's role</em>, and the role is fixed at creation.
 /// </para>
 /// </remarks>
 public class Baseline : BaseEntity
@@ -48,18 +54,27 @@ public class Baseline : BaseEntity
 
     public string? AssignedBy { get; private set; }
 
+    /// <summary>The kind of host this baseline acts on. Every baseline made before IP-1141 is an end-user one (the
+    /// AddSoftwareTitleAndBaselineRole migration).</summary>
+    public HostRole Role { get; private set; } = HostRole.EndUserDevice;
+
     private Baseline()
     {
     }
 
-    public static Baseline Create(string name, string? createdBy)
+    public static Baseline Create(string name, string? createdBy, HostRole role = HostRole.EndUserDevice)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             throw new DomainException("A baseline needs a name.");
         }
 
-        return new Baseline { Name = name.Trim(), CreatedBy = createdBy };
+        if (!Enum.IsDefined(role))
+        {
+            throw new DomainException($"'{role}' is not a kind of host a baseline can be for.");
+        }
+
+        return new Baseline { Name = name.Trim(), CreatedBy = createdBy, Role = role };
     }
 
     /// <summary>Replaces who this baseline applies to. An empty assignment is allowed: it is how a
@@ -80,13 +95,15 @@ public class Baseline : BaseEntity
     }
 
     /// <summary>Whether this baseline applies to <paramref name="hostId"/>, given whether that host is a
-    /// Windows one and whether its inventory holds <see cref="AssignedApplicationName"/> (see
+    /// Windows one, its role, and whether its inventory holds <see cref="AssignedApplicationName"/> (see
     /// <see cref="IsAssignedApplication"/>). Only Windows hosts match the application target: only the
-    /// Windows agent fetches baselines.</summary>
-    public bool AppliesTo(Guid hostId, bool hostIsWindows, bool hostHasAssignedApplication = false) =>
-        (AssignedToAllWindowsHosts && hostIsWindows)
-        || AssignedHostIds.Contains(hostId)
-        || (hostIsWindows && AssignedApplicationName is not null && hostHasAssignedApplication);
+    /// Windows agent fetches baselines. A host of the other role never matches, even when it is named in
+    /// <see cref="AssignedHostIds"/>.</summary>
+    public bool AppliesTo(Guid hostId, bool hostIsWindows, HostRole hostRole, bool hostHasAssignedApplication = false) =>
+        hostRole == Role
+        && ((AssignedToAllWindowsHosts && hostIsWindows)
+            || AssignedHostIds.Contains(hostId)
+            || (hostIsWindows && AssignedApplicationName is not null && hostHasAssignedApplication));
 
     /// <summary>Whether <paramref name="installedApplicationNames"/> holds <see cref="AssignedApplicationName"/>,
     /// compared exactly but for case.</summary>

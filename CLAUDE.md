@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Kintsugi is an enterprise patch-management system: an ASP.NET Core 8 backend (`Kintsugi.sln`, Clean
+Kintsugi is an enterprise patch-management system: an ASP.NET Core 10 backend (`Kintsugi.sln`, Clean
 Architecture), a Flutter web admin UI (`web/`, Clean Architecture + BLoC, served as static files by
 the nginx container), plus three Rust agents — `clients/macos-agent/`, `clients/windows-agent/` and
 `clients/linux-agent/` — that enroll themselves into the fleet, report their installed applications,
@@ -142,8 +142,15 @@ does not make it browser-only, it makes it certless.
 
 ## Commands
 
-Requires the .NET SDK 8 — every csproj targets `net8.0` and `dotnet-ef` is pinned to `8.0.10` with
-`rollForward: false`, so a newer SDK alone will not do.
+Requires the .NET SDK 10 — every csproj targets `net10.0` and `dotnet-ef` is pinned to `10.0.16` with
+`rollForward: false`, so a newer SDK alone will not do. On a Mac that means Homebrew's keg-only
+`dotnet@10` (`$(brew --prefix dotnet@10)/bin/dotnet`): plain `dotnet` there is .NET 11.
+
+**On an Apple Silicon Mac, `dotnet test` fails ~120 PowerShell-backed tests with exit code 150 ("You
+must install or update .NET") that pass everywhere else.** The test host exports `DOTNET_ROOT_ARM64`
+pointing at the .NET 10 it runs on, that variable outranks the `DOTNET_ROOT` Homebrew's `pwsh` wrapper
+sets, and Homebrew's PowerShell needs .NET 11. Nothing is wrong with the code: put a `pwsh` on `PATH`
+that runs `unset DOTNET_ROOT_ARM64` before `exec /opt/homebrew/bin/pwsh "$@"`, or trust CI.
 
 ```bash
 # Backend
@@ -236,3 +243,10 @@ what that browser has not seen. A file per PR, never one shared list, for the re
 PRs must not edit the same line. CI's `whats-new` job (`.github/scripts/check-whats-new.sh`) fails a
 PR without one; the format and the wording rules are in `web/CLAUDE.md`, "What's new". The repo is
 public, so an entry names no host, person or address.
+
+**On a server, an agent patches nothing by itself** (IP-1128). The Windows and Linux agents each answer "is this a
+server" in one place, `system_info::is_server` (`ProductType` on Windows; on Linux, `systemctl get-default` plus whether `display-manager.service` exists), and on a
+server only an administrator's forced run patches: the Windows tray's prompted cycle, both silent passes, both browser
+update passes and the Linux unattended cycle stand down. **A new path that patches or restarts unattended has to ask `is_server` too**; nothing
+else will stop it reaching the servers, which are patched from the admin console. The server records the answer as
+`Host.Role` (see "A host's role" in `src/CLAUDE.md`).

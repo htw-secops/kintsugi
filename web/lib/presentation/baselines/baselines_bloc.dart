@@ -3,6 +3,7 @@ import 'package:equatable/equatable.dart';
 
 import '../../core/bloc/polling.dart';
 import '../../core/network/api_exception.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/baseline.dart';
 import '../../domain/usecases/baseline_usecases.dart';
 
@@ -32,12 +33,15 @@ final class BaselinesLoadRequested extends BaselinesEvent {
 
 /// Pasted JSON: a new baseline on the list screen, a new version on a baseline's own screen.
 final class BaselineImportRequested extends BaselinesEvent {
-  const BaselineImportRequested(this.json);
+  const BaselineImportRequested(this.json, {this.role = HostRole.endUserDevice});
 
   final String json;
 
+  /// The side of the list screen's switch a new baseline is made on (IP-1141). Ignored for a new version.
+  final HostRole role;
+
   @override
-  List<Object?> get props => [json];
+  List<Object?> get props => [json, role];
 }
 
 final class BaselineSignRequested extends BaselinesEvent {
@@ -138,7 +142,11 @@ class BaselinesBloc extends BaselineDataBloc<List<BaselineSummary>> {
       : _getBaselines = getBaselines,
         _importBaseline = importBaseline {
     on<BaselineImportRequested>(
-      (event, emit) => write(emit, () => _importBaseline(event.json), 'Baseline created, unsigned. Open it to review and sign.'),
+      (event, emit) => write(
+        emit,
+        () => _importBaseline(event.json, role: event.role),
+        'Baseline created, unsigned. Open it to review and sign.',
+      ),
     );
   }
 
