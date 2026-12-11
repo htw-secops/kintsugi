@@ -101,9 +101,25 @@ pub(crate) struct StoreFailure {
 /// The first update in `failure` that failed with a damaged-store code, or `None` when none did (the ladder is not used).
 /// `failure` is the install script's output (`install result code 4, 0x800F081F: <title>`) inside the error text.
 pub(crate) fn store_failure(failure: &str) -> Option<StoreFailure> {
+    failure_with(failure, &os_update::DAMAGED_STORE_CODES)
+}
+
+/// The first update in `failure` whose download Windows Update refused because nobody was signed in
+/// ([`NO_USER_DOWNLOAD_CODE`]), or `None`. Read the same way as [`store_failure`].
+pub(crate) fn no_user_download(failure: &str) -> Option<StoreFailure> {
+    failure_with(failure, &[NO_USER_DOWNLOAD_CODE])
+}
+
+/// 0x80246016, which the Windows SDK's wuerror.h names WU_E_DM_UNAUTHORIZED_NO_USER: Windows Update's download manager
+/// refused the download because no user was signed in. Lower case, as the failure text is matched. See
+/// [`install_package_instead`].
+pub(crate) const NO_USER_DOWNLOAD_CODE: &str = "0x80246016";
+
+/// The first update in `failure` that failed with one of `codes` (lower case).
+fn failure_with(failure: &str, codes: &[&str]) -> Option<StoreFailure> {
     for line in failure.lines() {
         let lower = line.to_ascii_lowercase();
-        let Some((code, at)) = os_update::DAMAGED_STORE_CODES.iter().find_map(|code| lower.find(code).map(|at| (*code, at))) else {
+        let Some((code, at)) = codes.iter().find_map(|code| lower.find(code).map(|at| (*code, at))) else {
             continue;
         };
         let title = lower
@@ -392,6 +408,55 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
     logging::error(&message);
     steps.gave_up(store);
     Err(first.context(message))
+}
+
+/// What leads the failure when the standalone package was tried for a download Windows Update refused and did not work.
+/// `OperatingSystemUpdateFailure` matches on it.
+pub(crate) const PACKAGE_INSTEAD_FAILED: &str = "the update's standalone package from the Microsoft Update Catalog was tried instead";
+
+/// For a download Windows Update refused because nobody was signed in ([`NO_USER_DOWNLOAD_CODE`], IP-1182): the update's
+/// standalone package from the Microsoft Update Catalog instead, then one more install for anything else in the batch.
+///
+/// **Why the package.** The refusal is the download manager's: Windows Update would not fetch the content in a session with
+/// no user. The package step ([`Steps::msu`]) never goes through it: it downloads over HTTPS from the catalog itself,
+/// checks the hash and Microsoft's signature, and installs with `wusa` as SYSTEM, which needs nobody signed in. It is the
+/// ladder's own third step, unchanged; none of the ladder's other steps run here (the store is not damaged, so a second
+/// install, DISM or a repair install would fix nothing), and nothing is remembered: no give-up, no `NEEDS_REPAIR`.
+///
+/// `Err` is the first failure, with what was tried in front of it, so the server still sees the code. Waiting for a battery,
+/// a metered line or disk space, or a failure with no KB in it, leaves the first failure as it was: the next install tries again.
+pub(crate) fn install_package_instead(
+    first: anyhow::Error,
+    refused: &StoreFailure,
+    steps: &mut dyn Steps,
+) -> Result<(os_update::InstallOutcome, &'static str)> {
+    let Some(kb) = refused.kb.as_deref() else {
+        return Err(first);
+    };
+    if let Some(why) = steps.blocked() {
+        logging::warn(&format!("Windows Update refused to download {kb} with nobody signed in; its standalone package waits: {why}"));
+        return Err(first);
+    }
+    logging::warn(&format!(
+        "Windows Update refused to download {kb} with nobody signed in ({}); installing its standalone package from the Microsoft Update Catalog instead",
+        refused.hresult
+    ));
+    let wants_restart = match steps.msu(refused) {
+        Ok(wants_restart) => wants_restart,
+        Err(err) => return Err(first.context(format!("{PACKAGE_INSTEAD_FAILED} and failed ({})", short(&err)))),
+    };
+    match steps.install() {
+        Ok(mut outcome) => {
+            outcome.reboot_required |= wants_restart;
+            Ok((outcome, "the standalone package from the Microsoft Update Catalog"))
+        }
+        // wusa's restart must survive a failure of the rest of the batch (`os_update::failure_needs_restart`).
+        Err(err) if wants_restart => Err(err.context(format!(
+            "{PACKAGE_INSTEAD_FAILED} and installed {kb} ({}), and the install after it still failed",
+            os_update::REBOOT_REQUIRED_MARKER
+        ))),
+        Err(err) => Err(err.context(format!("{PACKAGE_INSTEAD_FAILED} and installed {kb}, and the install after it still failed"))),
+    }
 }
 
 /// Ends this run of the ladder because `step` was cut short: no further step (the killed one's DISM, wusa or Windows Update
@@ -1260,6 +1325,64 @@ mod tests {
         fn interrupted(&mut self, _: &StoreFailure, count: u32) {
             self.interrupted_now = Some(count);
         }
+    }
+
+    /// What the install script printed for KB5143579 on a PC nobody was signed in to, in December 2026 (IP-1182).
+    const NO_USER: &str = "the Windows Update install exited with exit code: 1: download result code 4, 0x80246016: 2026-12 Cumulative Update for Windows 11 (KB5143579)\nfailed 1 of 1 update(s)";
+
+    #[test]
+    fn a_download_refused_for_no_signed_in_user_is_recognised_with_its_kb() {
+        let refused = no_user_download(NO_USER).expect("recognised");
+        assert_eq!(refused.hresult, "0x80246016");
+        assert_eq!(refused.kb.as_deref(), Some("KB5143579"));
+        assert!(store_failure(NO_USER).is_none(), "not a damaged store: the ladder is not for it");
+        assert!(no_user_download(FAILURE).is_none());
+    }
+
+    /// The package goes round the download manager that refused, then one install takes the rest of the batch. None of the
+    /// ladder's other steps run and nothing is remembered.
+    #[test]
+    fn a_refused_download_installs_the_standalone_package_instead() {
+        let mut steps = Scripted::new(vec![true], true, Some(true));
+        let (outcome, fixed) = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut steps).unwrap();
+        assert!(fixed.contains("standalone package"));
+        assert!(outcome.reboot_required, "wusa asked for a restart");
+        assert_eq!(steps.calls, ["msu", "install"]);
+        assert!(!steps.remembered && !steps.forgot && steps.interrupted_now.is_none());
+    }
+
+    #[test]
+    fn a_package_that_fails_leaves_the_code_in_the_failure_and_says_what_was_tried() {
+        let mut steps = Scripted::new(vec![], true, None);
+        let err = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut steps).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.starts_with(PACKAGE_INSTEAD_FAILED), "{text}");
+        assert!(text.contains("0x80246016"), "the server still sees the code: {text}");
+        assert!(!text.contains(NEEDS_REPAIR), "{text}");
+        assert_eq!(steps.calls, ["msu"]);
+    }
+
+    #[test]
+    fn a_restart_wusa_asked_for_survives_the_install_after_it_failing() {
+        let mut steps = Scripted::new(vec![false], true, Some(true));
+        let err = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut steps).unwrap_err();
+        assert!(os_update::failure_needs_restart(&err), "{err:#}");
+    }
+
+    /// A battery, a metered line or a full disk waits, and with no KB there is no package to look for: the failure goes
+    /// to the server as it was, and nothing runs.
+    #[test]
+    fn a_blocked_host_or_a_failure_with_no_kb_tries_nothing() {
+        let mut blocked = Scripted::new(vec![], true, Some(false));
+        blocked.blocked = Some("it is on battery".into());
+        let err = install_package_instead(anyhow!("{NO_USER}"), &no_user_download(NO_USER).unwrap(), &mut blocked).unwrap_err();
+        assert_eq!(format!("{err:#}"), NO_USER);
+        assert!(blocked.calls.is_empty());
+
+        let mut no_kb = Scripted::new(vec![], true, Some(false));
+        let refused = StoreFailure { kb: None, ..no_user_download(NO_USER).unwrap() };
+        install_package_instead(anyhow!("x"), &refused, &mut no_kb).unwrap_err();
+        assert!(no_kb.calls.is_empty());
     }
 
     fn ladder(steps: &mut Scripted) -> Result<(os_update::InstallOutcome, &'static str)> {

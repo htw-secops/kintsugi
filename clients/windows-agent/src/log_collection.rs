@@ -1,7 +1,9 @@
-//! Sends an administrator the System and Application event logs of this PC, when one has asked.
+//! Sends an administrator the System and Application event logs of this PC, when one has asked, with
+//! the agent's own log beside them (`agent_log`, IP-1182: the service's and each tray's, as entries
+//! from "Kintsugi agent" and "Kintsugi tray", scrubbed of anything secret).
 //!
-//! **Read-only.** It reads the two event logs through PowerShell and nothing else: no files, no
-//! registry writes. **Best-effort.** Everything here is logged and swallowed; it never fails a check-in,
+//! **Read-only.** It reads the two event logs through PowerShell and the agent's own log files, and
+//! nothing else: no writes, no registry changes. **Best-effort.** Everything here is logged and swallowed; it never fails a check-in,
 //! and with no request pending it costs one GET.
 //!
 //! The GET claims the request on the server, so the log is read and sent at the check-in that claimed
@@ -247,7 +249,11 @@ fn read_log(since: i64, detail: Detail) -> std::result::Result<Vec<LogEntry>, St
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("Reading the event log failed: {}", stderr.trim()));
     }
-    parse_entries(&String::from_utf8_lossy(&output.stdout), detail)
+    let mut entries = parse_entries(&String::from_utf8_lossy(&output.stdout), detail)?;
+    // The agent's own log beside the event logs, in their shape (IP-1182). Newest first again, as `build_payload` expects.
+    entries.extend(crate::agent_log::read(since, detail));
+    entries.sort_by(|a, b| b.t.cmp(&a.t));
+    Ok(entries)
 }
 
 fn now_epoch() -> i64 {
