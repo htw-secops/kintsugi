@@ -6,7 +6,7 @@
     },
     {
       "kind": "improved",
-      "text": "Failed Updates now explains three more winget failures in plain words: an MSIX app such as Claude or the new Teams that Kintsugi cannot update (\"Kintsugi cannot update this MSIX app\"), a PC where winget itself would not start, and an update that ran without an error but left the version where it was."
+      "text": "Failed Updates now explains three more winget failures in plain words: an MSIX app such as Claude or the new Teams that Kintsugi cannot update (\"Kintsugi cannot update this MSIX app\"), a PC where winget itself would not start (which used to show a PowerShell stack trace), and an update that ran without an error but left the version where it was."
     },
     {
       "kind": "improved",
