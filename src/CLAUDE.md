@@ -53,6 +53,16 @@ Gemini `MAX_TOKENS`, Ollama `length`), and the Claude Agent SDK's `stop_reason` 
 read the same way. `ScriptSyntaxCheckTests` runs the check over every server-written script and everything under
 `approved-scripts/`, because a false positive here blocks signing.
 
+**An AI-written Windows draft is also checked for reads that throw under `Set-StrictMode`** (`StrictModePropertyCheck`,
+in `AiUpgradePathResearchClient.GenerateScriptAsync`). Two shapes failed approved scripts on every PC (IP-1169):
+`$x.PSObject.Properties[...]` on a `Get-ItemProperty` result that is `$null` for a key with no values (every Uninstall
+key has some), and a fallback to `HKCU:`, which as SYSTEM is SYSTEM's own hive; its empty result became `@($null)` and
+`$_.Key` threw. **The finding is advisory, like the download check's**: it goes into the one repair prompt and into the
+returned script's notes, and never makes a draft that passed every analyzer unusable. A repair that goes wrong keeps the
+original with the finding in its notes. It has to be that way: the check is text matching and flags about four in ten
+of the approved scripts, some of them real latent copies of the bug and some JSON objects that are never `$null`. Not
+used at signing. The Windows prompt carries the matching rule under its `Set-StrictMode` line.
+
 Every anonymous route is now closed. `AiSettingsController`, `DeploymentsController` and
 `PatchesController` carry the attribute **on the class**, because nothing on them is an agent route
 and the recurring failure is a route added later inheriting no gate; `HostsController` and
