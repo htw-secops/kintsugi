@@ -105,7 +105,7 @@ public class GetUpgradeStatusesQueryHandler : IRequestHandler<GetUpgradeStatuses
     {
         var now = DateTimeOffset.UtcNow;
         var waiting = (await _failures.GetOutstandingForHostAsync(hostId, cancellationToken))
-            .Where(f => f.FailureCount >= PatchRetryBackoff.FreeAttempts)
+            .Where(f => f.FailureCount >= PatchRetryBackoff.FreeAttemptsWhenItWillRepeat)
             .ToList();
         if (waiting.Count == 0)
         {
