@@ -21,6 +21,7 @@ import '../entities/baseline.dart';
 import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
+import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
 import '../entities/security_agent_install.dart';
@@ -95,6 +96,12 @@ abstract interface class HostRepository {
 
   /// Applies imported rows by serial number. Only the fields present in a row are sent and stored.
   Future<HostProfileImportResult> importProfiles(List<HostProfileImportRow> rows);
+}
+
+/// The host page's Hardware panel: what a Windows PC is made of (IP-1135). Its own interface rather than a method on
+/// [HostRepository], which the Hosts screen and its many test fakes implement and which has no use for it.
+abstract interface class HostHardwareRepository {
+  Future<HostHardware> forHost(String hostId);
 }
 
 /// A server's patch mode and Do now (IP-1130). Apart from [HostRepository] so that the Hosts screen's test doubles need
@@ -372,8 +379,6 @@ class WarrantySettingsUpdate {
     required this.surfaceClientId,
     required this.surfaceClientSecret,
     required this.surfaceSubscriptionKey,
-    this.snipeItUrl,
-    this.snipeItToken,
   });
 
   final bool enabled;
@@ -383,8 +388,6 @@ class WarrantySettingsUpdate {
   final String? surfaceClientId;
   final String? surfaceClientSecret;
   final String? surfaceSubscriptionKey;
-  final String? snipeItUrl;
-  final String? snipeItToken;
 }
 
 /// The Software screen — reads and writes `/api/admin/software`. Every write answers with the whole

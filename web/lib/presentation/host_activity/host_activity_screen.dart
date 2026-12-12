@@ -21,6 +21,7 @@ import '../../domain/entities/host_activity.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
+import '../hosts/host_hardware_panel.dart';
 import '../bitlocker/host_bitlocker_keys_panel.dart';
 import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
@@ -425,6 +426,11 @@ class _Overview extends StatelessWidget {
             ),
           ),
         ),
+        // Only the Windows agent reports a hardware inventory (IP-1135): Macs stay with jamf-snipe-sync.
+        if (data.isWindows && HostHardwarePanel.available) ...[
+          const SizedBox(height: 16),
+          HostHardwarePanel(key: ValueKey('hardware-${data.hostId}'), hostId: data.hostId),
+        ],
         // Printers go only to Windows PCs (IP-1089), so other hosts have no panel to show.
         if (data.isWindows && HostPrintersPanel.available) ...[
           const SizedBox(height: 16),

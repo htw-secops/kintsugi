@@ -20,10 +20,11 @@ namespace Kintsugi.Domain.Entities;
 /// stopped", and HP's public check is behind a CAPTCHA.
 /// </para>
 /// <para>
-/// <strong>Snipe-IT is the fallback, not a vendor.</strong> It is HTW's own asset register, and its
+/// <strong>Snipe-IT is the fallback, not a vendor.</strong> It is the fleet's own asset register, and its
 /// <c>warranty_expires</c> (purchase date plus warranty months) is used for any host no manufacturer dated: until
 /// Intune is ready the Surfaces' dates reach it from NinjaOne by gwtools' <c>backfill-snipe-warranty-from-ninja</c>,
-/// and it covers makes neither vendor lookup does. A manufacturer's answer always wins over it.
+/// and it covers makes neither vendor lookup does. A manufacturer's answer always wins over it. Its address and token
+/// are <see cref="SnipeItSettings"/>' since IP-1136: one Snipe connection for this server, read here and by the asset sync.
 /// </para>
 /// <para>
 /// Secrets are never returned to the settings page (<c>WarrantySettingsDto</c> says only whether each is stored), and
@@ -60,11 +61,12 @@ public class WarrantySettings : BaseEntity
     /// <summary>The <c>Ocp-Apim-Subscription-Key</c> from the Surface API Management Service developer portal.</summary>
     public string? SurfaceSubscriptionKey { get; private set; }
 
-    /// <summary>The Snipe-IT server's address, https only: the API token travels to it.</summary>
+    /// <summary>Superseded by <see cref="SnipeItSettings.Url"/> (IP-1136) and no longer read or written: migration
+    /// <c>AddSnipeItSettings</c> copied it there. Kept, rather than dropped in the same migration, so the copy can be
+    /// checked against it after deploy; a later migration drops both columns.</summary>
     public string? SnipeItUrl { get; private set; }
 
-    /// <summary>A Snipe-IT API token. Snipe tokens act as the user who made them, so it should belong to a user that
-    /// can only view assets.</summary>
+    /// <summary>Superseded by <see cref="SnipeItSettings.Token"/>, as <see cref="SnipeItUrl"/> is.</summary>
     public string? SnipeItToken { get; private set; }
 
     /// <summary>When this server enrolled the tenant for Microsoft's warranty scan. Enrolment is asked for once:
@@ -89,8 +91,6 @@ public class WarrantySettings : BaseEntity
     public bool IsSurfaceConfigured =>
         SurfaceTenantId is not null && SurfaceClientId is not null && SurfaceClientSecret is not null && SurfaceSubscriptionKey is not null;
 
-    public bool IsSnipeItConfigured => SnipeItUrl is not null && SnipeItToken is not null;
-
     /// <summary>Whether <paramref name="value"/> is an absolute https URL with no credentials in it.</summary>
     public static bool IsHttpsUrl(string? value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.UserInfo);
@@ -98,21 +98,21 @@ public class WarrantySettings : BaseEntity
     public static WarrantySettings Create(
         bool enabled, string? hpClientId, string? hpClientSecret,
         string? surfaceTenantId, string? surfaceClientId, string? surfaceClientSecret, string? surfaceSubscriptionKey,
-        string? snipeItUrl, string? snipeItToken)
+        bool snipeItConnected = false)
     {
         var settings = new WarrantySettings();
         settings.Apply(enabled, hpClientId, hpClientSecret, surfaceTenantId, surfaceClientId, surfaceClientSecret, surfaceSubscriptionKey,
-            snipeItUrl, snipeItToken);
+            snipeItConnected);
         return settings;
     }
 
     public void Update(
         bool enabled, string? hpClientId, string? hpClientSecret,
         string? surfaceTenantId, string? surfaceClientId, string? surfaceClientSecret, string? surfaceSubscriptionKey,
-        string? snipeItUrl, string? snipeItToken)
+        bool snipeItConnected = false)
     {
         Apply(enabled, hpClientId, hpClientSecret, surfaceTenantId, surfaceClientId, surfaceClientSecret, surfaceSubscriptionKey,
-            snipeItUrl, snipeItToken);
+            snipeItConnected);
         MarkUpdated();
     }
 
@@ -133,14 +133,8 @@ public class WarrantySettings : BaseEntity
     private void Apply(
         bool enabled, string? hpClientId, string? hpClientSecret,
         string? surfaceTenantId, string? surfaceClientId, string? surfaceClientSecret, string? surfaceSubscriptionKey,
-        string? snipeItUrl, string? snipeItToken)
+        bool snipeItConnected = false)
     {
-        var snipeUrl = Normalize(snipeItUrl);
-        if (snipeUrl is not null && (snipeUrl.Length > MaxUrlLength || !IsHttpsUrl(snipeUrl)))
-        {
-            throw new DomainException("The Snipe-IT address must be an absolute https:// URL: the API token is sent to it.");
-        }
-
         var tenant = Normalize(surfaceTenantId);
         if (tenant != SurfaceTenantId)
         {
@@ -154,15 +148,14 @@ public class WarrantySettings : BaseEntity
         SurfaceClientId = Normalize(surfaceClientId);
         SurfaceClientSecret = Normalize(surfaceClientSecret) ?? SurfaceClientSecret;
         SurfaceSubscriptionKey = Normalize(surfaceSubscriptionKey) ?? SurfaceSubscriptionKey;
-        SnipeItUrl = snipeUrl;
-        SnipeItToken = Normalize(snipeItToken) ?? SnipeItToken;
 
         // Enabling with neither vendor complete would leave a daily run that does nothing with nobody told, so the
         // invariant lives here as well as in the validator, as VantaSettings' does.
         Enabled = enabled;
-        if (Enabled && !IsHpConfigured && !IsSurfaceConfigured && !IsSnipeItConfigured)
+        if (Enabled && !IsHpConfigured && !IsSurfaceConfigured && !snipeItConnected)
         {
-            throw new DomainException("Fill in HP's, Microsoft's or Snipe-IT's details in full before switching the lookup on.");
+            throw new DomainException(
+                "Fill in HP's or Microsoft's details in full, or connect Snipe-IT at Settings > Snipe-IT, before switching the lookup on.");
         }
     }
 

@@ -2268,6 +2268,40 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
 
+### What the PC is made of: the hardware inventory (IP-1135)
+
+The fields above are typed in by a person or imported. `Host.HardwareInventoryJson` is the opposite: what the Windows agent
+itself reports the PC is made of (maker, model, RAM, CPU, system disk, battery, domain, disk serials; SIM facts on a PC with
+a modem; external monitors), for the Snipe-IT sync that replaces NinjaOne's "Snipe bitbucket" script (IP-1134: design A,
+agents report facts and only this server writes Snipe). This card stores and shows it; the sync is IP-1136 and IP-1137.
+`Model` above is the import's and stays separate: the inventory's model is the firmware's, which is what the sync will key a
+Snipe model on.
+
+- **Typed at the boundary, read leniently.** `CreateHostCommand.HardwareInventory` is the `HardwareInventory` record
+  (`Kintsugi.Application/Hosts/HardwareInventory.cs`), hand-mirrored from `clients/windows-agent/src/hardware_inventory.rs`
+  and pinned on both sides by one JSON vector (`HostHardwareInventoryTests.TheAgentsJsonIsRead`, the agent's
+  `the_json_is_the_shape_the_server_reads`, and the web's `hardware_inventory_mapper_test.dart`). It is bound through
+  `HardwareInventoryJsonConverter`, which calls `HardwareInventory.Read` rather than the default reader: a strictly typed
+  record would refuse the whole check-in over one number too big for a `long`, and this object must never cost a host its
+  check-in. `Read` drops a value of the wrong type, a negative or absurd number (RAM over 64 TiB, a disk over 1 PiB, a
+  monitor over 120 inches or 20000 pixels), a SIM word outside `SimStatuses` / `EsimProfileStates` and a monitor with no
+  serial; cuts every string to 255 (a Snipe text column) without splitting a surrogate pair; and caps the monitors and disk
+  serials at 16. The agent's own caps (200 characters, 16 and 16) sit at or below these, so a current agent is never cut:
+  raise the server's first. `TheWordsAreTheAgents` reads `hardware_inventory.rs` and fails if the word lists or the caps
+  part.
+- **Stored whole, as checked, with the time it arrived** (`Host.RecordHardwareInventory`, `HardwareInventoryReportedUtc`),
+  the way `WindowsUpdateStateJson` is kept. Null keeps what is held: an older agent, a Mac or Linux host, and the common
+  case, a Windows agent with nothing new (it sends only on a change or once a day, so the time is at most a day stale on a
+  PC that checks in). A new one replaces the held one **whole**, so a part the agent could not read this time (monitors,
+  say) is gone until it reads it again. `text`, not `varchar`: the checked record is bounded by those caps, and
+  `Host.MaxHardwareInventoryLength` is a guard. `HardwareInventory.FromStored` reads a stored row through `Read` again, so a
+  row written by an older build is held to today's rules.
+- **Only the single-host read carries it.** `HostDto.FromEntity(..., includeHardware: true)` is passed by `GetHostById`
+  (`GET /api/hosts/{id}`, which the host page's Hardware panel reads); the Hosts list, polled every 30 seconds by every open
+  tab, does not, and `ForAgent` blanks it on the check-in answer.
+- **Absent is "the agent could not tell", never "none".** An empty `monitors` or `diskSerials` list is a real answer
+  (read, nothing found); a missing one is not. A PC with no cellular hardware sends no `cellular` at all.
+
 ## The Horizon compliance feed
 
 `GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per **end-user device** for the
@@ -2396,6 +2430,138 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
   (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
   Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
   rewritten each run.
+- **The Snipe-IT connection is Settings > Snipe-IT's** (IP-1136): `LookUpWarrantiesCommandHandler` reads
+  `SnipeItSettings` through `SnipeItConnection.From`, whether or not the asset sync is on, and `SnipeItWarrantyClient`
+  reads through `SnipeItClient`, so it shares the sync's paging, short-read check and pace. Migration
+  `AddSnipeItSettings` copied the old `WarrantySettings.SnipeItUrl`/`SnipeItToken`; those two columns are no longer read
+  or written and are left for a later migration to drop once the copy is checked.
+
+## Snipe-IT: the asset sync
+
+`SyncSnipeItAssetsCommandHandler` keeps each Windows PC's Snipe-IT asset up to date from the hardware inventory its agent
+reports (IP-1136; the inventory is IP-1135 above), replacing NinjaOne's "Snipe bitbucket" script. Design A (IP-1134):
+agents only report facts and **this server alone writes Snipe**, so no PC holds a Snipe token. Windows only: gwtools'
+`jamf-snipe-sync` keeps the Macs, and each asset has one writer. Configured at Settings > Snipe-IT (`SnipeItSettings`,
+`AdminSnipeItSettingsController` under `/api/admin/snipe-it-settings`, every route `[RequireAdminSession]`, served by
+nginx's general `/api` location, `SnipeItSettingsRouteTests`); run hourly by `SnipeItSyncBackgroundService` and by
+"Sync now", one at a time through `SnipeItSyncCoordinator` (Vanta's shape, 409 for a second). Off until saved, and **in dry
+run until an administrator switches dry run off**.
+
+- **Read whole, then plan, then write.** Every asset (paged, checked against `total`: a short read throws, as
+  `SnipeItWarrantyClient` always did), model and manufacturer is read before anything is decided; a failed read records
+  the reason and writes nothing. The plan is built in memory (`Planner.Build`, pure), so a dry run and a real run plan
+  alike.
+- **Matched by serial, upper-cased and trimmed** (`SnipeItSync.Key`). A serial on two or more assets is **ambiguous** and
+  skipped with the asset ids listed; a placeholder serial (the script's `$invalidSerials`, or under five characters) is
+  skipped rather than matched or listed. Asset-tag matching (the script's second try, from `C:\BGInfo\Asset_tag.txt`)
+  is not ported: Snipe owns the tag.
+- **Only what differs is written, from three sources only**: `name` (the hostname), `model_id`, and the mapped custom
+  fields. Comparison is trimmed and case-insensitive, as PowerShell's `-ne` was, so the first real run does not rewrite
+  every field Ninja wrote in another case. **The tag, location, status and checkout of an existing asset are never
+  written**: they belong to people, gwtools and snipe-automations. The field map enforces it too: `SnipeItSettings`
+  refuses any column that is not `_snipeit_[a-z0-9_]+` (Snipe's `db_column_name`; `db_column` is a different field and
+  not what a write takes), so the map cannot name `asset_tag` or `status_id`.
+- **A blank token keeps the stored one only for the same server.** `SnipeItSettings` drops the stored token when the
+  address's scheme, host or port changes (as `AuditSettings` drops its secret on a new provider), so a token given for one
+  Snipe is never sent to an address typed later; the page says so beside the token box.
+- **Unknown never clears anything.** `SnipeItFacts.ValueOf` returns null for a fact the inventory lacks (the agent
+  replaces the inventory whole, so a flaky WMI read arrives blank), for `unknown` disk encryption, and for an empty
+  disk-serial list; null is not written. The model name likewise needs the model, CPU, RAM and disk all known
+  (`SnipeItModelName.Format`); the script wrote `N/A` for an unread disk, which on a flaky read would have moved the
+  asset to another model.
+- **The words are the script's**, so a field Ninja wrote reads the same: `16 GB`, `Yes`/`No`, the SIM sentence with its
+  `Yes - `/`No - ` prefixes, `Not Provisioned on SIM`. Three deliberate differences, in `SnipeItFacts`' remarks:
+  storage is the system disk, last synced is the inventory's report time in UTC written as gwtools writes the Macs'
+  (`2026-12-10 05:00 UTC`), and disk encryption is from the agent's four words (`Encrypted (On)`, `BitLocker Off`).
+- **The model is `<model> <cpu>/<ramGB>/<diskGB>`** (`SnipeItModelName`, the script's `Get-FormattedComputerModelName`
+  as pure functions with tests): its CPU identifiers (`i5`, `U165U` for Core Ultra, `SQ2`, `Ryzen5`, else `CPU`) and its
+  round-up to common RAM and disk sizes. When a matched PC's model changes (more RAM, a bigger disk) to one Snipe lacks,
+  the model is created, with the manufacturer (the script's short names) created when missing, the category from the
+  chassis (a tablet pattern from settings, else a battery is a laptop and none a desktop; an unread battery is no
+  category, not the script's guess of desktop) and the fieldset from settings. That is why the category map, tablet
+  patterns and fieldset outlived PC creates. A model that cannot be created leaves the asset's model alone with a warning.
+- **A PC Snipe does not have is listed "Not in Snipe", never created (IP-1138).** Snipe owns the asset tag: at HTW a
+  sticker is put on at provisioning and recorded then, and Snipe does not number tags itself. A sync-created asset would
+  carry a placeholder tag (the hostname), and once provisioning recorded the PC itself its serial would sit on two assets
+  and the sync would skip it as ambiguous for good. So `Planner.Build` puts each unmatched PC (hostname, serial,
+  `Host.LastSeenUtc`) in `SnipeItRunReport.NotInSnipeHosts`, capped at 500 with `NotInSnipe` the full count, in a dry run
+  and a real run alike. It is not a write, not an error, not a skip, and counts toward neither the breaker nor the
+  failed-write limit; the next run after a technician records the PC matches it by serial and fills in the rest. The
+  settings that served only the create (the tag-numbering switch and the new-asset status) were dropped by migration
+  `DropSnipeItPcCreateSettings`. Monitors still create: their tag is the sync's (`<prefix>-<serial>`), not a sticker.
+- **The change breaker** (`SnipeItSync.Trips`). A run stops before writing when it would change more than
+  `SnipeItSync.BreakerPercent` (10%) of the matched assets (anything but last synced counts), **or create assets for more
+  than 10% of the PCs and monitors in scope, or create any while matching none**. Only monitors are created now, but the
+  create rules stay, because the worst failure looks like nothing matching: a wrong address, a token that cannot see the
+  assets or a serial format change would otherwise create an asset for every monitor in every office, and do it again
+  the next hour. A PC not in Snipe is not a create, so a run that matches no PC and sees no monitor trips nothing and
+  simply lists every PC. Last synced moves on every report, so it never trips it.
+  "Allow this run once" (`AllowNextRun`) is spent by the next real run that reads Snipe whole and makes a plan, whatever
+  that plan needs; a failed read and a dry run leave it armed.
+- **Every write is read back.** After each PATCH or POST the asset is read and every written field compared; a field
+  Snipe did not keep is a failure naming it (some Snipe versions drop an unknown custom field with a success answer).
+  Ten failed writes in a row stop the run.
+- **Paced at about 85 requests a minute** (`SnipeItPacer`, a singleton shared with the warranty lookup): there is
+  a 200-a-minute-per-address ban in front of the Snipe it was built for, and the egress address may be shared. A 429 waits
+  its `Retry-After`, capped at 75 s, through `SnipeItPacer.DeferAsync`, which moves the shared next slot so every caller
+  in the process backs off, not only the one refused; writes are retried on a 429 only, reads also on a transport
+  failure. The token goes on each request, never on
+  `DefaultRequestHeaders`, and no error message carries it (`SnipeItConnection.ToString` and the update command's leave it
+  out too).
+- **Every Snipe string is html-unescaped** in `SnipeItClient` (`&#039;` and friends), or an apostrophe would read as a
+  change every run.
+- **The report** (`SnipeItRunReport`, stored as JSON on `SnipeItSettings.LastRunJson`, returned whole on the settings
+  read): counts, skips with reasons, failures, warnings, the breaker's verdict and the plan (per asset, field, old → new),
+  capped at 500 entries. A dry run stores the plan it would have carried out, which is what an administrator compares with
+  what Ninja wrote before switching writes on. Mirrored by hand in `web/lib/data/models/snipe_it_mapper.dart`.
+- **Not here yet**: TechSmith licence seats. A PC's first Snipe record is provisioning's, by hand or its own scripts,
+  with the technician's sticker tag; the "Not in Snipe" list is what tells them which PCs are waiting. Monitors and office
+  locations are below.
+
+### Snipe-IT: monitors, at the office the server placed the PC in (IP-1137)
+
+The script's monitor half: for each Windows PC **in an office**, every external monitor its inventory lists becomes (or
+updates) a Snipe asset checked out to that office's location. It is part of the same run (`Planner.Monitors` in
+`SyncSnipeItAssetsCommand.cs`), so the dry run, the pacer, the read-back and the breaker all cover it.
+
+- **Which office is decided on the server, never by the agent** (`SnipeItOffice.Place`). *In an office*:
+  `Host.PublicIpAddress` is admitted by the Printers page's office internet addresses (`PrinterSettings.Admits`: one list,
+  no second copy here). `HostsController.Create` writes that address from the connection (nginx's X-Forwarded-For) over
+  whatever the body carried, which is what makes it trustworthy (`SnipeItOfficeTests` pins it). **An empty list means no PC
+  is in an office**, the opposite of printers, where empty means no check: a monitor checked out to the wrong office is
+  wrong data, so this fails closed, and the settings page says so (`SnipeItSettingsDto.OfficeAddressesSaved`). *Which
+  office*: `Host.IpAddress` (the agent's LAN address) in `SnipeItSettings.OfficeNetworks`, longest prefix winning as a
+  printer's network match does. The LAN address only chooses among offices the public address already vouched for, so a
+  home router on an office's range cannot place a PC there.
+- **Office networks** are a JSON column of `{network, locationId, locationName}`, normalised as `Printer.NormaliseNetwork`
+  stores a printer's (through `SnipeItOfficeNetworkParser.Normalise`, which also refuses an address short of its dots:
+  `IPAddress.Parse` reads `10.1` as `10.0.0.1`). `locationName` is a label for the page only. The bulk paste
+  (`POST /api/admin/snipe-it-settings/office-networks/parse`, `SnipeItOfficeNetworkParser`) saves nothing: it answers what it
+  took and **every line it refused, with the reason**, and reads the NinjaOne script's own hashtable lines
+  (`"^192\.0\.2\." = 12  # label`) as they are, so the cutover is a paste.
+- **Matched by serial; a serial in another category is skipped and reported, never written.** That is what keeps a PC from
+  being overwritten with a monitor (the script's "recovery" branch for its own older runs is not ported). An ambiguous serial
+  is skipped as a PC's is; a monitor two PCs reported in one hour goes with the newer report.
+- **What is written**: name and tag `<MonitorTagPrefix>-<serial>` (no default prefix: it names an organisation's
+  convention), the model `<model> <size>inch <W>x<H>` (`SnipeItSync.MonitorModelName`; `Generic` when the EDID has no
+  friendly name) under the monitor's own EDID maker code, created with `model_number` set to the friendly name when missing,
+  `rtd_location_id` (the default location), and the last logged-in user into `MonitorUserColumn` when that is set. A new
+  monitor gets `MonitorStatusId`. Unlike a PC, a monitor's tag is the sync's to write, unless another asset holds it.
+- **The one checkout the sync makes**, and only when the monitor is checked out to nothing
+  (`ISnipeItClient.CheckoutToLocationAsync`). One checked out to a person or another location is left with a warning: moving
+  it needs a check-in, which the sync never does (Snipe refuses a second checkout, and the API user needs no check-in
+  right). The read-back checks the checkout too (`assigned_to` is that location).
+- **Unknown never moves anything.** A PC not in an office leaves its monitors alone (a monitor seen at home is not moved); an
+  inventory with no monitor list (the agent failed to read it) leaves them alone; nothing is ever checked in or cleared
+  because a report lacks it. A monitor whose size or resolution was not read keeps its model and is not created: the script
+  wrote `0inch 0x0` there.
+- **The breaker counts monitors with the PCs** (`SnipeItSync.Trips` over matched PCs and monitors, creates over PCs and
+  monitors in scope), so the first real run with monitors will trip and needs "Allow this run once". The user field counts as
+  a change, so an office that hot-desks moves the count every day.
+- **Monitors are off until the category, fieldset, status and prefix are set** (`SnipeItSettings.MonitorsConfigured`); the
+  report says why none were looked at (`SnipeItMonitorSummary.Note`).
+- **The host page** shows the placement: `HostDto.Office`, filled by `GetHostByIdQueryHandler` only (never the list) for a
+  Windows PC once Settings > Snipe-IT is saved, with the reason in words when it is not in an office.
 
 ## Windows disk clean-up: switched on, tuned and asked for from the admin UI (IP-1061)
 

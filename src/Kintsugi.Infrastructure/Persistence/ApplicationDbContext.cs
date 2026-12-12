@@ -72,6 +72,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<GitHubSettings> GitHubSettings => Set<GitHubSettings>();
     public DbSet<VantaSettings> VantaSettings => Set<VantaSettings>();
     public DbSet<WarrantySettings> WarrantySettings => Set<WarrantySettings>();
+    public DbSet<SnipeItSettings> SnipeItSettings => Set<SnipeItSettings>();
     public DbSet<RemoteControlSession> RemoteControlSessions => Set<RemoteControlSession>();
     public DbSet<VulnerabilitySettings> VulnerabilitySettings => Set<VulnerabilitySettings>();
 

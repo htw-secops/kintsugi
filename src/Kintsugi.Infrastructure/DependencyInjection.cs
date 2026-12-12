@@ -135,6 +135,13 @@ public static class DependencyInjection
         services.AddHttpClient<ISurfaceWarrantyClient, Kintsugi.Infrastructure.Warranties.SurfaceWarrantyClient>(
                 client => client.Timeout = TimeSpan.FromMinutes(2))
             .RedactLoggedHeaders(_ => true);
+        // Snipe-IT (IP-1136): one connection (SnipeItSettings) read by the asset sync and the warranty lookup, and one
+        // pacer shared by both, as a singleton, because Snipe's rate limit counts this server's address, not a client.
+        services.AddScoped<ISnipeItSettingsRepository, SnipeItSettingsRepository>();
+        services.AddSingleton<Kintsugi.Infrastructure.SnipeIt.SnipeItPacer>();
+        services.AddHttpClient<ISnipeItClient, Kintsugi.Infrastructure.SnipeIt.SnipeItClient>(client => client.Timeout = TimeSpan.FromMinutes(2))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
         services.AddHttpClient<ISnipeItWarrantyClient, Kintsugi.Infrastructure.Warranties.SnipeItWarrantyClient>(
                 client => client.Timeout = TimeSpan.FromMinutes(2))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })

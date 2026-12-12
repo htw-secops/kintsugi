@@ -92,6 +92,28 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   "Feature upgrade" row on a host's Pending updates in `GetHostActivityQueryHandler.FeatureUpgradeRow`, which the admin UI
   reads as `PendingUpdateDto`'s `kind` `FeatureUpgrade`, `note` and `installing` (`pendingUpdateFromJson`). Pinned on the
   agent by `the_pending_feature_upgrade_goes_under_the_name_the_server_reads` and on the server by `HostActivityTests`.
+- **`CreateHostCommand.HardwareInventory` is Windows-only too, and typed** (IP-1135). The `HardwareInventory` record
+  (`Kintsugi.Application/Hosts/HardwareInventory.cs`: `machine`, `cellular`, `monitors`, camelCase) mirrors
+  `clients/windows-agent/src/hardware_inventory.rs` field for field, and the admin UI reads it back from `HostDto` in
+  `web/lib/data/models/hardware_inventory_mapper.dart`. One JSON vector pins all three (`HostHardwareInventoryTests`,
+  `the_json_is_the_shape_the_server_reads`, `hardware_inventory_mapper_test.dart`). A field renamed on the agent is dropped
+  silently by `HardwareInventory.Read`, which keeps only the names it knows. `simStatus` and `esimProfileState` are closed
+  word lists on both ends (`SIM_STATUSES` / `SimStatuses`), so a new word needs the server first; the caps (255 characters,
+  16 monitors, 16 disk serials) must stay at or above the agent's (200, 16, 16), which `TheWordsAreTheAgents` checks.
+- **Settings > Snipe-IT's shapes** (IP-1136): `SnipeItSettingsDto` (with `SnipeItRunReport` inside it as `lastRun`),
+  `SnipeItOptionsDto`, `SnipeItSyncStatusDto` and `UpdateSnipeItSettingsCommand` (`Kintsugi.Application/SnipeIt/`) are read
+  and written by `web/lib/data/models/snipe_it_mapper.dart`, camelCase, pinned by `test/data/snipe_it_mapper_test.dart`. The
+  field map's keys are `SnipeItFacts`' and are sent to the page in `facts`, so the client holds no copy of them. Snipe-IT's own
+  JSON is read by hand in `SnipeItClient` (`custom_fields` keyed by label with `field` as the column, `rows`/`total`,
+  `status`/`payload` on a write); nothing checks it against a live Snipe. IP-1137 added the monitor settings, `officeNetworks`
+  (`SnipeItOfficeNetwork`) and `officeAddressesSaved` to the settings, `monitors` (`SnipeItMonitorSummary`) and a `kind`
+  (`pc`/`monitor`) on each skip and plan entry to the report, `locations` to the options, and the paste answer
+  (`SnipeItOfficeNetworkPaste`), all in the same mapper. `HostDto.office` (`SnipeItOfficePlacement`, its `status` a name) is
+  read by `hostHardwareFromJson`. From Snipe the client now also reads `category`, `rtd_location` and `assigned_to`
+  (`{id, name, type}`) on an asset. IP-1138 removed the tag-numbering switch and the new-asset status from the settings and the
+  update command, replaced the report's `created` with `notInSnipe` (a count) and added `notInSnipeHosts`
+  (`SnipeItNotInSnipe`: `hostname`, `serial`, `lastSeenUtc`), all in the same mapper; an older report without them reads as 0
+  and empty.
 - **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
   every field defaults to 0 or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size

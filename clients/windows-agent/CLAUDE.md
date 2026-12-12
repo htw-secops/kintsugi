@@ -1041,7 +1041,9 @@ these two files and not in Windows' event logs.
 `hardware_check.rs` and `cper.rs` (0.43.0). The server's automatic investigation of an Unstable Windows
 host adds `hardwareCheck: true` and `actions` (`memory-test`, `device-updates`) to the log-collection
 request it already makes. `log_collection` then runs one read-only PowerShell pass **beside** the log read, inside the same
-five-minute budget (38 seconds on the HP, most of it the Windows Update search), runs the actions after
+five-minute budget (38 seconds on the HP, most of it the Windows Update search), from a file rather than inline
+(`os_update::run_powershell_file_within`, IP-1163: Falcon blocks its `MACHINE_PROBE` on the command line; see "Run from a
+file, never inline" under the hardware inventory), runs the actions after
 both, and uploads a `hardware` object with the log, capped at 32 KB by dropping the oldest fatal errors
 and shutdowns. A log read that fails reports the failure and runs no action, so nothing changes without
 its outcome reaching the server. The actions are the only things in log collection that change the
@@ -1280,6 +1282,86 @@ patch every cycle. `winget_rows` now neither reports nor claims it, so `scan_ins
 subkey name and the server researches a `Windows`-bucket script for it like any unmanaged program. `MSIX\...` rows
 stay winget rows: an AppX package has no uninstall entry to fall back to. An `ARP\` row that is a per-user MSI keeps
 its id-less winget row, because the registry scan would report it machine-wide and patchable (IP-958).
+
+## The hardware inventory (`hardware_inventory.rs`, IP-1135)
+
+What the PC is made of, sent on the check-in as `hardwareInventory` for the server's Snipe-IT sync, which replaces
+NinjaOne's "Snipe bitbucket" script (`HTW-Infra/ninja-scripts`, `ninja-updated/Snipe bitbucket.ps1`). The behaviour is
+ported, not the code. The server's half is "What the PC is made of" in `src/CLAUDE.md`.
+
+- **Facts, never a decision.** No Snipe token, no model name ("i5/16/512"), no category and no SIM sentence: the agent
+  reports what Windows says, and the server formats and writes. `simStatus` and `esimProfileState` are closed word lists
+  (`SIM_STATUSES`, `ESIM_PROFILE_STATES`) the server checks.
+- **Every fact optional; absent is "could not tell".** `diskSerials` and `monitors` are present, maybe empty, only when
+  their read worked. A PC with no mobile broadband hardware sends no `cellular`; one with hardware but no working modem
+  sends `modemDisabled` and nothing else.
+- **One machine probe, shared.** `hardware_check::MACHINE_PROBE` and `parse_machine` are what both the investigation's pass
+  and this one read the maker and model through, plus `BIOS_DESCRIPTION`, which is the model on a Lenovo (its
+  `Win32_ComputerSystem.Model` is the machine type), as the script did.
+- **Cellular: the MDM bridge as SYSTEM first, netsh second** (memory `project_snipe_cellular_fields`): `MDM_eUICCs_01` for
+  the EID, `MDM_DeviceStatus_CellularIdentities01_01` for IMEI, IMSI, ICCID, phone and carrier, `netsh mbn` for the ready
+  state, the eSIM slot and the fallbacks. netsh's `readyinfo` alone read an active eSIM as no SIM. netsh goes through
+  `cmd /c` (a direct `& netsh mbn` answered "'mbn' is not recognized" as SYSTEM), so the interface name is matched
+  against `^[A-Za-z0-9 _.\-]{1,64}$` before it reaches that command line. Three deliberate differences from the script:
+  `5G` matches only as a word (the script's matched "5GHz" Wi-Fi adapters); the 30-second wait for the eUICC runs only
+  when the LPA had to be started; and the second IMEI is the bridge's second executor, never the script's WinRT slot swap
+  (a minute as the signed-in user, tearing down the cellular registration). Which executor holds the eSIM on a dual-IMEI
+  modem is **not verified on real hardware**.
+- **Monitors: the script's filters, in Rust** (`parse_monitors`, tested): internal panels (`VideoOutputTechnology` 6, 11,
+  0x80000000) out; a nameless panel of 17 inches or less out; a serial of zeros or under three characters out; at most 16.
+  The diagonal comes from the EDID's centimetres; the resolution is the largest listed mode. The script also raised each
+  monitor's resolution to the graphics card's current one, which is a setting, not a fact about the monitor, so that is
+  not ported. WmiMonitorID's texts are printed as their UTF-16 codes and decoded here, so no text can break a line.
+- **Run from a file, never inline** (IP-1156, IP-1163). `collect` writes the pass, with a BOM, to `hardware-inventory.ps1`
+  (`config::hardware_inventory_script_path`, beside `hardware-inventory.json`), runs it with `-File` and deletes it after
+  success, failure or the two-minute kill alike, through `os_update::run_powershell_file_within`: `printers.rs::execute`'s
+  pattern and launch flags, lifted into one helper. As `-Command <script>` CrowdStrike Falcon refused the process at creation on the HP
+  test laptop ("Access is denied", os error 5; a "ReconCommands" detection), on the command line's *content*: SYSTEM
+  PowerShell with WMI, MDM-bridge and `netsh mbn` reads inline is what a hijacked agent would run, and the block is right.
+  So there is **no Falcon exclusion, by decision** (IP-1134, 11 Dec 2026): one for `kintsugi-agent.exe` would blind Falcon
+  on every PC to exactly that. The `-File` run launched, as Ninja's file-based "Snipe bitbucket" launcher always has.
+  `collect_runs_the_pass_from_a_file_never_inline` pins that no `-Command`/`-EncodedCommand` and no script text reaches
+  the command line. `hardware_check::read`, whose pass carries the same `MACHINE_PROBE`, goes through the same helper
+  with a file of its own (`hardware-check.ps1`, `config::hardware_check_script_path`), so the two never share a path;
+  `read_runs_the_pass_from_its_own_file_never_inline` pins it. IP-1166 moved the other three SYSTEM passes with WMI/CIM
+  hardware reads the same way, each with its own file beside the others and a test pinning it through
+  `os_update::assert_runs_from_its_own_file`:
+
+  | Pass | When | File (`config::`) | Budget |
+  |---|---|---|---|
+  | `hardware_inventory::collect` | every check-in | `hardware-inventory.ps1` (`hardware_inventory_script_path`) | 2 min |
+  | `hardware_check::read` | an unstable-device investigation | `hardware-check.ps1` (`hardware_check_script_path`) | the collection's |
+  | `disk_encryption::state` (`Win32_EncryptableVolume`) | every check-in | `disk-encryption.ps1` (`disk_encryption_script_path`) | 60 s |
+  | `bitlocker_keys::read` (`Win32_EncryptableVolume`, the recovery passwords) | every check-in that reports `on` or `suspended` | `bitlocker-keys.ps1` (`bitlocker_keys_script_path`) | 60 s |
+  | `bitlocker::system::run` (every read and action of the `bitlocker` item: volume, TPM, add a password, TPM protector, encrypt, resume, delete a protector) | a check-in with a `bitlocker` item | `bitlocker.ps1` (`bitlocker_script_path`, one file: its calls run one after another) | 60 s read, the action budget otherwise |
+  | `system_info::read_firmware_identity` (`Win32_ComputerSystemProduct`, BIOS, BaseBoard, SystemEnclosure) | `Agent::new`, only when the registry serial is missing | `firmware-identity.ps1` (`firmware_identity_script_path`) | 2 min |
+  | `maker_bios::tick` (`Win32_BIOS`, BitLocker resume) | the first check-in after a staged HP BIOS's restart | `maker-bios-check.ps1` (`maker_bios_check_script_path`) | 60 s |
+
+  The firmware pass had no budget before (`run_powershell` waits for ever); it got the inventory's two minutes rather
+  than BitLocker's one because it runs at service start, when WMI may still be starting, and a pass killed there falls
+  to the lower rungs of the serial chain. IP-1186 moved the two BitLocker passes the same way: they reached `main` inline (IP-1157, IP-1159) after the rule above was
+  written, and no script text holds a secret (a protector ID is a GUID; the passwords are only in `bitlocker_keys::read`'s
+  stdout). Their tests are `read_runs_the_pass_from_its_own_file_never_inline` and `every_script_runs_from_the_one_file_never_inline`.
+  **Every one needs the state directory to exist, and the helper never makes
+  it**: `install.ps1` makes and locks it before its first `--check-in`, and the service's `logging::init` (its log is
+  there) runs before `Agent::new`, so even the firmware read at the first start has it. A write that fails is an error
+  like a PowerShell that would not start: BitLocker says `unknown`, the firmware read finds nothing (the chain goes on to
+  `MachineGuid`, as it always did when that pass failed), and the maker BIOS's read waits for the next check-in. The BIOS
+  flash itself (`maker_bios::stage`) still runs inline and was left out on purpose: its command line carries no
+  `Get-CimInstance`/WMI query, only the SoftPaq's signature check, BitLocker's cmdlets and HP's flasher.
+  **The rule for new code: a SYSTEM PowerShell pass that
+  inventories the machine (WMI/CIM hardware or system reads) goes through `run_powershell_file_within` with its own
+  path in `config`, never `run_powershell_within`.** Under `-File` a script's exit code is 0 unless it exits or throws,
+  where `-Command` also failed on a last command that set `$?` false; both passes run with `SilentlyContinue` and parse
+  their `KEY=value` lines either way. Of IP-1166's three, BitLocker's is the only one that reads the exit code, and its
+  only failures are `-ErrorAction Stop` throws, which end a `-File` run with 1 as before (and leave no numbers, which is
+  `unknown` anyway); the firmware pass ends in `ConvertTo-Json` with every query `SilentlyContinue`, so exits 0 in both
+  forms; `maker_bios::tick` ignores the code. So no script gained an explicit `exit`.
+- **Sent when changed or a day old** (`due`): collected every check-in (one PowerShell pass, killed at two minutes),
+  compared with `hardware-inventory.json`, which is written only after the server answered the check-in. An inventory with
+  no fact in it is never sent.
+- **Verified on one real PC only**: the HP test laptop, as SYSTEM with `-File` (10 Dec 2026, 4.3 s, correct machine
+  facts, no monitor attached, no modem). An external monitor, a modem and which IMEI is the eSIM's are still untested.
 
 ## Turning BitLocker on: the `bitlocker` baseline item (`bitlocker.rs`, IP-1159)
 

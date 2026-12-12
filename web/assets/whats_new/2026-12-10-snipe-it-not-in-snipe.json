@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "The Snipe-IT sync no longer creates an asset for a Windows PC that Snipe-IT does not have. Settings > Snipe-IT lists those PCs under \"Not in Snipe-IT\", with a count, the serial number and the last check-in, so a technician can record each one with its asset tag sticker. The next run matches it by serial number and fills in the rest."
+    },
+    {
+      "kind": "improved",
+      "text": "The \"Snipe-IT numbers new asset tags itself\" box and the \"Status for new assets\" picker are gone, since nothing uses them. The categories, fieldset and tablet models stay: they are used when a PC's model changes to one Snipe-IT does not have yet."
+    }
+  ]
+}

@@ -410,8 +410,6 @@ class WarrantySettingsRepositoryImpl implements WarrantySettingsRepository {
           'surfaceClientId': update.surfaceClientId,
           'surfaceClientSecret': update.surfaceClientSecret,
           'surfaceSubscriptionKey': update.surfaceSubscriptionKey,
-          'snipeItUrl': update.snipeItUrl,
-          'snipeItToken': update.snipeItToken,
         }) as Map<String, dynamic>,
       );
 }
