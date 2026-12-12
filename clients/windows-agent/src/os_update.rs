@@ -285,7 +285,8 @@ pub(crate) fn run_powershell_within(script: &str, budget: std::time::Duration) -
 /// process at creation ("Access is denied", a "ReconCommands" detection), which is right of it, since SYSTEM PowerShell
 /// with recon commands on its command line is what a hijacked agent would run, and there is no Falcon exclusion, by
 /// decision (IP-1134, 11 Dec 2026). Used by `hardware_inventory::collect`, `hardware_check::read` and, since IP-1166,
-/// `disk_encryption::state`, `system_info::read_firmware_identity` and `maker_bios::tick`; each caller has a path of its
+/// `disk_encryption::state`, `system_info::read_firmware_identity` and `maker_bios::tick`, and, since IP-1186,
+/// `bitlocker_keys::read` and every call of `bitlocker.rs` (through its one `run`); each caller has a path of its
 /// own in `config`, so two passes never share a file. It never creates the state directory: on an installed PC
 /// the service and `install.ps1` have made and locked it, and one made here would inherit `%ProgramData%`'s ACL. `printers.rs::execute` predates it and writes an input
 /// file beside its script, so it keeps its own copy of the pattern.
@@ -325,6 +326,8 @@ pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script
         crate::config::hardware_inventory_script_path(),
         crate::config::hardware_check_script_path(),
         crate::config::disk_encryption_script_path(),
+        crate::config::bitlocker_keys_script_path(),
+        crate::config::bitlocker_script_path(),
         crate::config::firmware_identity_script_path(),
         crate::config::maker_bios_check_script_path(),
         crate::config::printers_script_path(),

@@ -423,6 +423,23 @@ pub fn disk_encryption_script_path() -> PathBuf {
     program_data_root().join("disk-encryption.ps1")
 }
 
+/// The BitLocker recovery-password read (`bitlocker_keys::read`, every check-in that reports `on` or `suspended`),
+/// written for one run and deleted after it through `os_update::run_powershell_file_within`, for the reason
+/// [`hardware_inventory_script_path`] gives (`Win32_EncryptableVolume` and `GetKeyProtectorNumericalPassword` are WMI
+/// calls Falcon blocks inline; IP-1186). The file holds the script only: the passwords are in its output, never in it.
+/// A name of its own, so no two passes share a file.
+pub fn bitlocker_keys_script_path() -> PathBuf {
+    program_data_root().join("bitlocker-keys.ps1")
+}
+
+/// Every BitLocker read and action of the `bitlocker` baseline item (`bitlocker::system::run`: the volume read, the TPM
+/// read, add a password, add the TPM protector, encrypt, resume, delete a protector), written for one run and deleted
+/// after it through `os_update::run_powershell_file_within`, as [`bitlocker_keys_script_path`] (IP-1186). One path is
+/// enough for all of them: a check-in makes these calls one after another, never two at once.
+pub fn bitlocker_script_path() -> PathBuf {
+    program_data_root().join("bitlocker.ps1")
+}
+
 /// The SMBIOS identity fields (`system_info::read_firmware_identity`, only when the registry serial is missing), written
 /// for one run and deleted after it, for the reason [`hardware_inventory_script_path`] gives (IP-1166). A name of its own.
 pub fn firmware_identity_script_path() -> PathBuf {
