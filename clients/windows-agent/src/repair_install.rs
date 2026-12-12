@@ -530,6 +530,12 @@ pub fn awaiting_restart() -> bool {
     matches!(State::load().stage, Stage::Staged { started, .. } if boot_epoch() <= started)
 }
 
+/// Whether a repair install is wanted, running or staged: anything but idle. The `bitlocker` baseline item does not turn
+/// BitLocker on while one is, since setup moves the whole of Windows and its restart is not one to encrypt across.
+pub fn pending() -> bool {
+    !matches!(State::load().stage, Stage::Idle)
+}
+
 /// Whether a self-update must wait: restarting the service under setup would lose its result.
 pub fn busy() -> bool {
     WORKER.load(Ordering::SeqCst) || matches!(State::load().stage, Stage::Running { .. })

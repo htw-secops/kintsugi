@@ -25,6 +25,10 @@ internal static class BaselineTestData
         new("google.mdm", "google-mdm", "machine", "HKLM", @"SOFTWARE\Microsoft\Enrollments", "",
             Data: staleDays, Mode: mode, Reason: "test");
 
+    public static BaselineItem BitLocker(string data = "suspendedDays=3;encryptionMethod=xts-aes-128", string mode = "audit") =>
+        new("disk.bitlocker", "bitlocker", "machine", "HKLM", @"SOFTWARE\Policies\Microsoft\FVE", "",
+            Data: data, Mode: mode, Reason: "test");
+
     public static ApplicationDbContext Context() =>
         new(new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 

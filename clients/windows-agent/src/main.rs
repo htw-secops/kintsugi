@@ -6,8 +6,11 @@
 // whose harness reports through the console.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod agent_log;
 mod api_address;
 mod baseline;
+mod bitlocker;
+mod bitlocker_keys;
 mod branding;
 mod browser_probe;
 mod browser_prompt;
@@ -31,6 +34,7 @@ mod input_injection;
 mod log_collection;
 mod logging;
 mod maker_bios;
+mod msix_inventory;
 mod os_update;
 mod outlook_signature;
 mod patch_cycle;

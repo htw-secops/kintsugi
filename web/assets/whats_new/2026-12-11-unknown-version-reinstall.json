@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "An application whose installed version reads \"Unknown\" (its uninstaller records no version, as Google Cloud SDK's does) is no longer reinstalled at every check-in. Once Kintsugi has installed it, it is offered again only when a newer version than the one installed comes out. It still appears under the host's pending updates, since its version still cannot be read."
+    }
+  ]
+}

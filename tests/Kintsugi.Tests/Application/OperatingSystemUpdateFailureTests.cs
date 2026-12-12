@@ -4,6 +4,10 @@ namespace Kintsugi.Tests.Application;
 
 public class OperatingSystemUpdateFailureTests
 {
+    /// <summary>What the Windows agent printed for KB5143579 on a PC nobody was signed in to, December 2026.</summary>
+    private const string NoUserDownload =
+        "the Windows Update install exited with exit code: 1: download result code 4, 0x80246016: 2026-12 Cumulative Update for Windows 11 (KB5143579)\r\nfailed 1 of 1 update(s)";
+
     [Theory]
     [InlineData("Windows", "Windows Update")]
     [InlineData("macOS", "macOS update")]
@@ -42,6 +46,16 @@ public class OperatingSystemUpdateFailureTests
     [InlineData("Windows", "install result code 4, 0x800736B3: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged")]
     // ...and the ladder's last word wins over them, as over the older codes.
     [InlineData("Windows", "NEEDS_REPAIR: KB5135566, 0x80070306 still fails after a second install failed, then DISM ran: install result code 4, 0x80070306: 2026-12 Security Update (KB5135566)", "Kintsugi will reinstall Windows over itself")]
+    // IP-1153: the undocumented code six PCs failed the same update with in the days after, and the ladder stopping on a step
+    // that was cut short.
+    [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0x800F0991: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged")]
+    [InlineData("Windows", InterruptedByDeadline, "Kintsugi's repair of Windows Update was interrupted")]
+    // IP-1182: a download refused with nobody signed in (0x80246016, WU_E_DM_UNAUTHORIZED_NO_USER), as an older agent
+    // reports it and as the agent that installs the standalone package instead reports it when that failed too; and the
+    // update agent finding nothing to download (0xC1900401, MOSETUP_E_UA_NO_PACKAGES_TO_DOWNLOAD).
+    [InlineData("Windows", NoUserDownload, "The update would not download with nobody signed in")]
+    [InlineData("Windows", "the update's standalone package from the Microsoft Update Catalog was tried instead and failed (wusa exit code 0x80070005: Access is denied): " + NoUserDownload, "The update would not download, and its standalone package failed")]
+    [InlineData("Windows", "the Windows Update install exited with exit code: 1: install result code 4, 0xC1900401: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows Update found nothing to download for the update")]
     [InlineData("macOS", "softwareupdate: not authorized to install", "macOS would not authorise the install")]
     [InlineData("Linux", "E: Could not get lock /var/lib/dpkg/lock-frontend - open (11: Resource temporarily unavailable)", "Another package manager is running")]
     [InlineData("Linux", "E: dpkg was interrupted, you must manually run 'dpkg --configure -a'", "An earlier install was interrupted")]
@@ -128,6 +142,16 @@ public class OperatingSystemUpdateFailureTests
     [InlineData("the Windows Update install exited with exit code: 1: install result code 4, 0x800704C7: 2026-12 Security Update (KB5135566) (26200.10248)\r\ninstall result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137282)\r\nfailed 2 of 3 update(s)", "Windows was shutting down", true)]
     [InlineData("the Windows Update install exited with exit code: 1: install result code 4, 0x800F0820: 2026-12 .NET Framework Security Update (KB5137299)\r\ninstall result code 4, 0x80240035: 2026-12 Security Update (KB5135566) (26300.10248)\r\nfailed 2 of 4 update(s)", "Windows was shutting down", true)]
     [InlineData("the Windows Update install exited with exit code: 1: install result code 2, 0x00000000: A\r\ninstall result code 5, 0x8024000B: Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)\r\na reboot is required to finish\r\nfailed 1 of 2 update(s)", "Windows was shutting down", true)]
+    // IP-1153: update_repair.rs's REPAIR_INTERRUPTED, a step cut short by its deadline or the network: Kintsugi's still.
+    [InlineData(InterruptedByDeadline, "Kintsugi's repair of Windows Update was interrupted", true)]
+    [InlineData(InterruptedOffline, "Kintsugi's repair of Windows Update was interrupted", true)]
+    [InlineData(InterruptedWithRestart, "Kintsugi's repair of Windows Update was interrupted", true)]
+    [InlineData("install result code 4, 0x800F0991: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows' update files are damaged", true)]
+    // IP-1182: the agent still has the standalone package to try for a refused download; once that failed too, and for an
+    // update agent that found nothing to download, it is a person's.
+    [InlineData(NoUserDownload, "The update would not download with nobody signed in", true)]
+    [InlineData("the update's standalone package from the Microsoft Update Catalog was tried instead and failed (no standalone package): " + NoUserDownload, "The update would not download, and its standalone package failed", false)]
+    [InlineData("install result code 4, 0xC1900401: 2026-12 Security Update (KB5135566) (26300.10248)", "Windows Update found nothing to download for the update", false)]
     public void AWindowsFailureIsAPersonsOnlyOnceTheAgentHasNoRepairLeft(string details, string title, bool kintsugiRepairs)
     {
         var cause = OperatingSystemUpdateFailure.Explain("Windows", details);
@@ -135,6 +159,30 @@ public class OperatingSystemUpdateFailureTests
         Assert.Equal(title, cause!.Title);
         Assert.Equal(kintsugiRepairs, cause.KintsugiRepairs);
     }
+
+    // update_repair.rs's REPAIR_INTERRUPTED texts, as the agent words them.
+    private const string InterruptedByDeadline =
+        "REPAIR_INTERRUPTED: the component store repair of KB5135566 was interrupted: DISM did not finish (powershell did not finish in time). "
+        + "The PC may have slept, shut down or lost its network, and what it started may still be running. It carries on at the next install";
+    private const string InterruptedOffline =
+        "REPAIR_INTERRUPTED: the component store repair of KB5135566 was interrupted: the standalone package did not finish (error sending request "
+        + "for url (https://www.catalog.update.microsoft.com/Search.aspx?q=KB5135566): client error (Connect): dns error: No such host is known. "
+        + "(os error 11001)). The PC may have slept, shut down or lost its network, and what it started may still be running. It carries on at the next install";
+    private const string InterruptedWithRestart =
+        "REPAIR_INTERRUPTED: the component store repair of KB5135566 was interrupted: the install after the standalone package did not finish "
+        + "(powershell did not finish in time) (a reboot is required to finish). The PC may have slept, shut down or lost its network, and what it "
+        + "started may still be running. It carries on at the next install";
+
+    [Theory]
+    [InlineData("Windows", "the Windows Update install exited with exit code: 1: A system shutdown is in progress.", true)]
+    [InlineData("Windows", "install result code 4, 0x800F0820: A\r\ninstall result code 4, 0x80240035: B", true)]
+    // A shutdown beside a damaged store is the damaged store's row, and a restart does not fix that.
+    [InlineData("Windows", "install result code 4, 0x800F081F: A\r\ndownload result code 4, 0x8007045B: B", false)]
+    [InlineData("Windows", InterruptedByDeadline, false)]
+    [InlineData("macOS", "A system shutdown is in progress.", false)]
+    [InlineData("Slack", "A system shutdown is in progress.", false)]
+    public void OnlyTheShutdownRowIsOneARestartCloses(string name, string details, bool expected) =>
+        Assert.Equal(expected, OperatingSystemUpdateFailure.IsShutdown(name, details));
 
     [Fact]
     public void ARepairThatHasNotWorkedWithinAWeekGoesBackToAPerson()

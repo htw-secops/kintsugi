@@ -22,6 +22,7 @@ import '../../domain/usecases/host_activity_usecases.dart';
 import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
 import '../hosts/host_hardware_panel.dart';
+import '../bitlocker/host_bitlocker_keys_panel.dart';
 import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
 
@@ -100,12 +101,14 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
   }
 
   /// The row Patch now's dialog describes. Null when this host cannot take it: Windows only, and
-  /// only with an operating system update waiting or failed, because that is all the install does.
+  /// only with an operating system update waiting or failed, because that is all the install does,
+  /// or a feature upgrade waiting out the three days after a failed try, which Patch now lifts (IP-1177).
   HealthItem? _patchNowItem(HostActivity data) {
     if (!data.isWindows) return null;
     final osFailure = data.openFailures.where((f) => f.isOperatingSystemUpdate).firstOrNull;
     final osPending = data.pendingUpdates.any((p) => p.isOperatingSystem);
-    if (osFailure == null && !osPending) return null;
+    final upgradeWaiting = data.pendingUpdates.any((p) => p.isFeatureUpgrade && p.retryPausedSince != null);
+    if (osFailure == null && !osPending && !upgradeWaiting) return null;
 
     return HealthItem(
       key: data.hostId,
@@ -116,7 +119,7 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
       hostname: data.hostname,
       operatingSystem: data.operatingSystem,
       subject: windowsPatchNowName,
-      cause: osFailure?.causeTitle ?? 'Updates waiting',
+      cause: osFailure?.causeTitle ?? (osPending || !upgradeWaiting ? 'Updates waiting' : 'Feature upgrade retry wait'),
       explanation: osFailure?.causeExplanation ?? '',
       suggestedFix: osFailure?.suggestedFix ?? '',
       tries: osFailure?.failureCount ?? 0,
@@ -432,6 +435,15 @@ class _Overview extends StatelessWidget {
         if (data.isWindows && HostPrintersPanel.available) ...[
           const SizedBox(height: 16),
           HostPrintersPanel(key: ValueKey('printers-${data.hostId}'), hostId: data.hostId),
+        ],
+        // BitLocker recovery keys are escrowed by the Windows agent only (IP-1158); FileVault and LUKS are reported, never held.
+        if (data.isWindows && HostBitLockerKeysPanel.available) ...[
+          const SizedBox(height: 16),
+          HostBitLockerKeysPanel(
+            key: ValueKey('bitlocker-${data.hostId}'),
+            hostId: data.hostId,
+            notEscrowed: data.recoveryKeyNotEscrowed,
+          ),
         ],
       ],
     );

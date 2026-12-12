@@ -652,18 +652,21 @@ pub fn answer_with(
     }
 }
 
-/// What "Restart now" does in the service: the same safeguards as any restart (`queue::restart_decision`: everybody at
-/// their desk gets Windows' own five-minute countdown, nobody logged on a short one, and a locked or disconnected session
-/// on a shared machine defers it), after a person asked for it and a restart is pending. Not while Kintsugi is installing
+/// What "Restart now" does in the service, after a person asked for it and a restart is pending: the same safeguards as
+/// any restart, through `queue::restart_now_decision`. When theirs is the only signed-in session, Windows' own one-minute
+/// countdown (the 60-second floor, never `/t 0`); a second person at the desk still gets five minutes, nobody logged on
+/// one, and a locked, disconnected or unreadable session defers it. It was five minutes for everybody at the desk, the
+/// admin's "Patch now" rule, until IP-1180: the person asked, after a card telling them to save their work, so five more
+/// minutes was only waiting. Not while Kintsugi is installing
 /// Windows updates ([`servicing_under_way`]): the person is asked to restart once they finish, and the reminders go on.
 fn restart_now() -> String {
     if let Some(what) = servicing_under_way() {
         logging::info(&format!("restart policy: Restart now waits: {what}"));
         return "Windows updates are still installing, so your computer is not restarting yet. Please restart in a few minutes, once they have finished.".to_string();
     }
-    match queue::restart_decision(true, &presence::logged_on_sessions()) {
+    match queue::restart_now_decision(&presence::logged_on_sessions()) {
         RestartDecision::RestartIn(seconds) => match os_update::restart(seconds) {
-            Ok(()) => format!("Your computer will restart in {} minute(s). Save your work.", (seconds / 60).max(1)),
+            Ok(()) => format!("Your computer will restart in {}. Save your work.", restart_prompt::minutes_phrase((seconds as i64 / 60).max(1))),
             Err(err) => {
                 logging::warn(&format!("could not start the restart the person asked for: {err:#}"));
                 "Could not start the restart. Please restart from the Start menu when you are ready.".to_string()
@@ -1279,11 +1282,11 @@ mod tests {
 
         let reply = answer_with(&policy(), &mut saved, Command::RestartNow, START + 60, DAYTIME, &mut || {
             asked += 1;
-            "Your computer will restart in 5 minute(s). Save your work.".to_string()
+            "Your computer will restart in 1 minute. Save your work.".to_string()
         });
 
         assert_eq!(asked, 1);
-        assert_eq!(reply.message.as_deref(), Some("Your computer will restart in 5 minute(s). Save your work."));
+        assert_eq!(reply.message.as_deref(), Some("Your computer will restart in 1 minute. Save your work."));
         assert_eq!(saved.view, None);
         assert!(saved.state.as_ref().unwrap().outcome.is_none(), "it is done only once Windows says no restart is pending");
     }

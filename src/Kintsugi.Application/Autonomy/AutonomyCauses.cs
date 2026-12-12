@@ -1,3 +1,4 @@
+using Kintsugi.Application.HostActivity.Queries.GetHostActivity;
 using Kintsugi.Application.PatchFailures;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -9,7 +10,8 @@ public enum CauseCategory { Disconnected, Restart, Maintenance, Failure }
 /// <summary>A device that is held up by one cause.</summary>
 /// <param name="Days">How long it has been held up. The unit the cost of a cause is added up in.</param>
 /// <param name="PatchNowEligible">Patch now can act on it: a Windows host held up by a failed Windows
-/// update, or one with a Windows update waiting. Never a restart-pending host (Patch now restarts only
+/// update, one with a Windows update waiting, or one whose feature upgrade waits out the three days after a failed try
+/// (which Patch now lifts). Never a restart-pending host (Patch now restarts only
 /// when its own install says Windows needs one) and never an application failure.</param>
 public record CauseDevice(Guid HostId, string Hostname, bool Connected, bool PatchNowEligible, double Days, string Detail);
 
@@ -40,6 +42,7 @@ public static class AutonomyCauseAnalyzer
     public const string Disconnected = "disconnected";
     public const string Restart = "restart";
     public const string Maintenance = "maintenance";
+    public const string FeatureUpgradeRetry = "feature-upgrade-retry";
     public const string FailurePrefix = "failure:";
 
     public static IReadOnlyList<CauseEntry> Analyze(
@@ -92,6 +95,23 @@ public static class AutonomyCauseAnalyzer
             .OrderByDescending(d => d.Days)
             .ToList();
 
+        // The agent waits three days after a failed feature upgrade before it tries again, and Patch now lifts that wait
+        // (IP-1177): this is the cause's Patch now, for every such PC at once. Only a PC whose agent says so
+        // (GetHostActivityQueryHandler.FeatureUpgradeRow's RetryPausedSince), which only an agent that lifts it does.
+        var featureUpgradeRetry = hosts
+            .Where(Windows)
+            .Select(h => (Host: h, Row: GetHostActivityQueryHandler.FeatureUpgradeRow(h)))
+            .Where(x => x.Row?.RetryPausedSince is not null)
+            .Select(x => new CauseDevice(
+                x.Host.Id,
+                x.Host.Hostname,
+                Connected: x.Host.StatusAt(now) == HostStatus.Online,
+                PatchNowEligible: !x.Host.IsInMaintenance(now),
+                Days: DaysSince(x.Row!.RetryPausedSince, now),
+                Detail: $"{x.Row.AvailableVersion} · last try failed {Ago(x.Row.RetryPausedSince, now)} ago"))
+            .OrderByDescending(d => d.Days)
+            .ToList();
+
         var causes = new List<CauseEntry>
         {
             new(Disconnected, "Disconnected: has not checked in", CauseCategory.Disconnected, true,
@@ -107,6 +127,17 @@ public static class AutonomyCauseAnalyzer
                 "Finish the work, then end maintenance mode on the host. Set an end time next time so it is not forgotten.",
                 maintenance),
         };
+
+        // Listed only while a PC is in it, like a failure: the three above are the page's fixed rows.
+        if (featureUpgradeRetry.Count > 0)
+        {
+            causes.Add(new(FeatureUpgradeRetry, "Feature upgrade waiting three days after a failed try", CauseCategory.Failure, true,
+                "The last try at the Windows feature upgrade failed, so the agent waits three days before it tries again: an upgrade "
+                    + "usually fails for the PC's own reasons (a driver, an application, disk space), which an hour does not change.",
+                "Patch now lifts the wait: each device tries the upgrade again straight away, after its ordinary Windows updates, "
+                    + "on mains power and with no restart pending. If it fails again, read the Windows row on Failed Updates.",
+                featureUpgradeRetry));
+        }
 
         var failureCauses = openFailures
             .Where(f => byId.ContainsKey(f.HostId))
