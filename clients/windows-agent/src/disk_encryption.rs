@@ -59,7 +59,13 @@ pub fn state() -> &'static str {
 /// None of those protects the data, but none is a decrypted volume either, which is all `off` means.
 fn from_bitlocker_status(stdout: &str) -> &'static str {
     let number = |key: &str| stdout.lines().find_map(|line| line.trim().strip_prefix(key)?.trim().parse::<u32>().ok());
-    match (number("PROTECTION="), number("CONVERSION=")) {
+    word(number("PROTECTION="), number("CONVERSION="))
+}
+
+/// `GetProtectionStatus` and `GetConversionStatus` as one word, each `None` when its method did not answer. Shared with
+/// the `bitlocker` baseline item (`bitlocker::Volume::state`), so the item and the check-in never disagree about it.
+pub(crate) fn word(protection: Option<u32>, conversion: Option<u32>) -> &'static str {
+    match (protection, conversion) {
         (Some(1), _) => "on",
         (Some(0), Some(0)) => "off",
         (Some(0), Some(1..=5)) => "suspended",

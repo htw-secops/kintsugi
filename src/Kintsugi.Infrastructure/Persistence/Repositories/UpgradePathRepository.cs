@@ -83,6 +83,7 @@ public class UpgradePathRepository : IUpgradePathRepository
         var installed = await _context.InstalledApplications
             .Join(_context.Hosts, a => a.HostId, h => h.Id, (a, h) => new
             {
+                a.HostId,
                 a.Name,
                 a.Version,
                 a.UpdateAvailable,
@@ -95,6 +96,11 @@ public class UpgradePathRepository : IUpgradePathRepository
             })
             .Where(x => x.SerialNumber == serialNumber)
             .ToListAsync(cancellationToken);
+
+        // What Kintsugi last installed of each application whose version this host cannot read, so a successful
+        // install settles it rather than repeating every run (InstallationRules.UpdateAvailableSinceKintsugiInstall).
+        var lastInstalled = await LastInstalledVersionsAsync(
+            installed.Where(x => !VersionComparer.IsReadable(x.Version)).Select(x => (x.HostId, x.Name)).ToList(), cancellationToken);
 
         // Only the rows ResolvePath can pick for this host: it keys on the lower-cased name, so no other row is
         // ever used. Loading the whole table here read every row's Script on every work-list request, about one
@@ -127,7 +133,18 @@ public class UpgradePathRepository : IUpgradePathRepository
             }
 
             var row = new InstallationRules.Installation(app.Name, app.Version, app.ApplicationIdentifier, app.ParentApplicationId, app.UpdateAvailable, app.PerUserOnly);
-            var updateAvailable = ComputeUpdateAvailable(path, app.Version, app.UpdateAvailable)
+
+            // Installed for one person only: SYSTEM cannot update it, so no script is served for it at all, as for an
+            // application another tool patches (IP-1176). A software title's removal of it is an action row, added by
+            // GetUpgradeStatusesQueryHandler apart from this, and is still served.
+            if (!InstallationRules.IsServedAnUpgrade(row))
+            {
+                continue;
+            }
+
+            var updateAvailable = (InstallationRules.UpdateAvailableSinceKintsugiInstall(
+                        app.Version, path.LatestVersion, lastInstalled.GetValueOrDefault(app.Name))
+                    ?? ComputeUpdateAvailable(path, app.Version, app.UpdateAvailable))
                 && !InstallationRules.IsSuperseded(row, sameHost, path.LatestVersion);
 
             results.Add(new UpgradeStatusDto(
@@ -185,6 +202,44 @@ public class UpgradePathRepository : IUpgradePathRepository
             app.Name,
             app.OperatingSystem,
             PackageManagerOf(packageManagerNames, app.ParentApplicationId));
+    }
+
+    /// <summary>
+    /// For each of one host's applications in <paramref name="apps"/>, the version its newest ApplicationPatched event
+    /// says Kintsugi installed, keyed by name ignoring case. An application whose newest event carries no readable
+    /// version ("removed", "installed") is left out: that event, not an older install, is the latest word on it.
+    /// Read only for applications whose inventory version is unreadable, which on most hosts is none, so most work
+    /// lists make no extra query. Events are kept for the activity retention (6 months by default); past it the
+    /// application is installed once more, and remembered again.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, string>> LastInstalledVersionsAsync(
+        IReadOnlyList<(Guid HostId, string Name)> apps, CancellationToken cancellationToken)
+    {
+        var remembered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (apps.Count == 0)
+        {
+            return remembered;
+        }
+
+        // One host: GetStatusesAsync is scoped by serial number.
+        var hostId = apps[0].HostId;
+        var lowered = apps.Select(a => a.Name.ToLowerInvariant()).Distinct().ToList();
+        var events = await _context.HostEvents.AsNoTracking()
+            .Where(e => e.HostId == hostId && e.Kind == HostEventKind.ApplicationPatched && lowered.Contains(e.Subject.ToLower()))
+            .OrderByDescending(e => e.OccurredUtc)
+            .Select(e => new { e.Subject, e.ToVersion })
+            .ToListAsync(cancellationToken);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in events)
+        {
+            if (seen.Add(e.Subject) && VersionComparer.IsReadable(e.ToVersion))
+            {
+                remembered[e.Subject] = e.ToVersion!;
+            }
+        }
+
+        return remembered;
     }
 
     /// <summary>The upgrade paths whose name is one of <paramref name="names"/>, ignoring case: everything
@@ -409,7 +464,7 @@ public class UpgradePathRepository : IUpgradePathRepository
         // Fleet-wide, but bounded by total installed-application rows (like GetSummariesAsync's
         // join below), not by anything larger — safe to pull into memory for the per-host matching.
         var installed = await _context.InstalledApplications
-            .Join(_context.Hosts, a => a.HostId, h => h.Id, (a, h) => new { a.HostId, a.Name, a.Version, a.UpdateAvailable, a.ParentApplicationId, h.OperatingSystem })
+            .Join(_context.Hosts, a => a.HostId, h => h.Id, (a, h) => new { a.HostId, a.Name, a.Version, a.UpdateAvailable, a.ParentApplicationId, a.PerUserOnly, h.OperatingSystem })
             .ToListAsync(cancellationToken);
 
         // Only the columns the verdict needs, and whether a signed script exists. The entity's Script is the bulk of the table (the shared
@@ -437,7 +492,7 @@ public class UpgradePathRepository : IUpgradePathRepository
                 ? (bool?)null
                 : InstallationUpdateStatus(path.LatestVersion, app.Version, app.UpdateAvailable) == true;
 
-            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable, path?.Platform, path?.Signed == true));
+            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable, path?.Platform, path?.Signed == true, app.PerUserOnly));
         }
 
         return statuses;

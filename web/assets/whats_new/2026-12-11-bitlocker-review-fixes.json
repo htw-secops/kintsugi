@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "A BitLocker recovery key you revealed is replaced again if it ever comes back on the PC, for example after a disk is restored from an older image. The host's timeline now says the revealed key is no longer on the PC, rather than that it was replaced."
+    },
+    {
+      "kind": "improved",
+      "text": "With a BitLocker baseline item in enforce, the next Windows agent resumes a long suspension only when the PC's TPM is ready and the drive has a TPM protector, and only one BitLocker item acts on a PC per check-in."
+    },
+    {
+      "kind": "improved",
+      "text": "The BitLocker recovery key dialog now reminds you to clear your clipboard after using a key you copied. The import dialog's BitLocker example notes that enforce encrypts used space only, so free space on a long-used PC can still hold old deleted files unencrypted."
+    }
+  ]
+}

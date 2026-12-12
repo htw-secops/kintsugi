@@ -105,9 +105,11 @@ public class PatchFailureReconcilerTests
 
     /// A per-user-only Windows application reports the lowest version among the users signed in. User A
     /// failed to reach 1.91 and user B is on 1.91; once A signs out the inventory says 1.91, which is no proof
-    /// that A's update worked, so the failure stays open.
+    /// that A's update worked, so the failure is never closed as a false positive. Since IP-1176 the work list
+    /// serves such an application no upgrade at all, so it closes as no longer applicable instead: nothing
+    /// will run it again, and no success report will come.
     [Fact]
-    public async Task APerUserOnlyApplication_AtTheAttemptedVersion_StaysOutstanding()
+    public async Task APerUserOnlyApplication_AtTheAttemptedVersion_IsNotAFalsePositive_ButNoLongerApplicable()
     {
         var failure = PatchFailure.Open(_hostId, "Visual Studio Code", "Winget", "1.91.0", "1.90.0", "update failed", Now.AddDays(-2));
         Inventory(new InstalledApplication(_hostId, "Visual Studio Code", "1.91.0", perUserOnly: true));
@@ -115,9 +117,39 @@ public class PatchFailureReconcilerTests
 
         var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
 
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+        Assert.Equal(Now, failure.LastVerifiedUtc);
+    }
+
+    /// IP-1176: still behind, installed for one person only. The work list no longer serves it, so it will never
+    /// be retried and closes, rather than sitting on Failed Updates for good. Docker Desktop's per-user install.
+    [Fact]
+    public async Task APerUserOnlyApplication_StillBehind_ClosesAsNoLongerApplicable()
+    {
+        var failure = PatchFailure.Open(_hostId, "Docker Desktop", "Windows", "4.93.0", "4.99.0",
+            "Docker Desktop is installed per user only (found in a user hive)", Now.AddDays(-1));
+        Inventory(new InstalledApplication(_hostId, "Docker Desktop", "4.93.0", "Docker Desktop", perUserOnly: true));
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    /// The same application installed machine-wide is still served its upgrade, so its failure stays open.
+    [Fact]
+    public async Task AMachineWideApplication_StillBehind_StaysOutstanding()
+    {
+        var failure = PatchFailure.Open(_hostId, "Docker Desktop", "Windows", "4.93.0", "4.99.0", "exit 1", Now.AddDays(-1));
+        Inventory(new InstalledApplication(_hostId, "Docker Desktop", "4.93.0", "Docker Desktop"));
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
         Assert.Equal(new ReconcileResult(1, 0), result);
         Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
-        Assert.Equal(Now, failure.LastVerifiedUtc);
     }
 
     [Fact]
@@ -393,6 +425,78 @@ public class PatchFailureReconcilerTests
     public void IsActionFailure_RecognisesOnlyTheActionMarkers(string? attempted, bool expected)
     {
         Assert.Equal(expected, PatchFailureReconciler.IsActionFailure(attempted));
+    }
+
+    // IP-1153: "Windows was shutting down" says nothing about the update, so a boot since the failure closes it.
+    private const string ShutDown = "the Windows Update install exited with exit code: 1: A system shutdown is in progress.";
+
+    private PatchFailure WindowsFailure(string details) =>
+        PatchFailure.Open(_hostId, "Windows", "Windows", "26300.10200", null, details, Now.AddDays(-3));
+
+    private void Booted(DateTimeOffset? bootedUtc)
+    {
+        var host = new Host("pc-1", "SERIAL-1", "Windows 11");
+        host.RecordLastBoot(bootedUtc, Now);
+        _hosts.Setup(r => r.GetByIdAsync(_hostId, It.IsAny<CancellationToken>())).ReturnsAsync(host);
+    }
+
+    [Fact]
+    public async Task AShutdownFailure_ClosesOnceThePcHasBootedSince()
+    {
+        var failure = WindowsFailure(ShutDown);
+        Booted(Now.AddDays(-2));
+        Inventory();
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    [Theory]
+    [InlineData(-4)] // booted before it failed: the same boot the shutdown was part of, or older
+    [InlineData(null)] // an agent that does not report its boot, or a host the server no longer has
+    public async Task AShutdownFailure_StaysOpenWithNoBootSinceIt(int? bootedDaysAgo)
+    {
+        var failure = WindowsFailure(ShutDown);
+        Booted(bootedDaysAgo is { } days ? Now.AddDays(days) : null);
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    [Fact]
+    public async Task AShutdownFailure_OnAHostTheServerCannotFind_StaysOpen()
+    {
+        var failure = WindowsFailure(ShutDown);
+        _hosts.Setup(r => r.GetByIdAsync(_hostId, It.IsAny<CancellationToken>())).ReturnsAsync((Host?)null);
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// A boot says nothing about any other cause: a damaged store fails again after a restart, and the shutdown row is only
+    /// the one that matched first.
+    [Theory]
+    [InlineData("install result code 4, 0x800F0991: 2026-12 Security Update (KB5135566) (26300.10248)")]
+    [InlineData("install result code 4, 0x800F081F: A\r\ndownload result code 4, 0x8007045B: B")]
+    public async Task AnotherWindowsFailure_IsNotClosedByABoot(string details)
+    {
+        var failure = WindowsFailure(details);
+        Booted(Now.AddDays(-2));
+        Inventory();
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
     }
 }
 

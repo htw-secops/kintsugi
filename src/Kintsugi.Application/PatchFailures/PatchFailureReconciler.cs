@@ -85,6 +85,8 @@ public class PatchFailureReconciler
         // Read only when a failed removal is among the failures, which most check-ins have none of.
         IReadOnlyList<SoftwareTitle>? titles = null;
         var hostsById = new Dictionary<Guid, Host?>();
+        // Read only for a "Windows was shutting down" row, the one failure a boot closes.
+        var bootByHost = new Dictionary<Guid, DateTimeOffset?>();
 
         foreach (var failure in failures)
         {
@@ -171,6 +173,27 @@ public class PatchFailureReconciler
                 continue;
             }
 
+            // "Windows was shutting down" says nothing about the update (OperatingSystemUpdateFailure), so once the PC has booted
+            // since its last failure the shutdown is over: the row closes, and a next attempt that fails opens it again with the
+            // real cause. It used to wait for the next install that worked, which kept it on Patch Health for days, and for good
+            // on a PC that then went offline (IP-1153). Both times are the agent's clock. No reported boot leaves it alone.
+            if (OperatingSystemUpdateFailure.IsShutdown(failure.ApplicationName, failure.Details))
+            {
+                if (!bootByHost.TryGetValue(failure.HostId, out var booted))
+                {
+                    booted = (await _hosts.GetByIdAsync(failure.HostId, cancellationToken))?.LastBootUtc;
+                    bootByHost[failure.HostId] = booted;
+                }
+
+                if (booted > failure.LastFailedUtc)
+                {
+                    failure.Resolve(PatchFailureResolution.NoLongerApplicable);
+                    resolved++;
+                }
+
+                continue;
+            }
+
             // An operating-system failure ("macOS", "Windows", "Linux") is never in the application inventory,
             // so nothing below may read its absence as anything.
             if (IsActionFailure(failure.AttemptedVersion) || OperatingSystemUpdateFailure.IsOperatingSystem(failure.ApplicationName))
@@ -207,8 +230,8 @@ public class PatchFailureReconciler
     /// <summary>
     /// Whether the agent will never run this failure's patch again, so no success report will ever close it:
     /// the application is gone from an inventory that would have listed it, it is still there with no
-    /// identifier the agent will pass to a Script row's <c>--appId</c>, or its own package manager says it has
-    /// no update pending.
+    /// identifier the agent will pass to a Script row's <c>--appId</c>, its own package manager says it has
+    /// no update pending, or it is installed for one person only (<see cref="InstallationRules.IsServedAnUpgrade"/>).
     /// </summary>
     /// <remarks>
     /// "Would have listed it" is the guard against a scan that half-failed. A package-manager failure counts an
@@ -246,6 +269,13 @@ public class PatchFailureReconciler
             var managerRow = inventory.FirstOrDefault(a =>
                 a.ParentApplicationId is null && string.Equals(PackageManagerCatalog.Canonicalize(a.Name), manager, StringComparison.OrdinalIgnoreCase));
             return managerRow is not null && inventory.Any(a => a.ParentApplicationId == managerRow.Id);
+        }
+
+        // Installed for one person only: the work list serves it no upgrade (InstallationRules.IsServedAnUpgrade), so the
+        // agent will never run this patch again and no success report will come (IP-1176). Failed Updates says why.
+        if (!InstallationRules.IsServedAnUpgrade(AsRule(installed)))
+        {
+            return true;
         }
 
         // The host's own package manager says nothing is pending for this installation, so the work list

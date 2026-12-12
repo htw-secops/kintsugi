@@ -20,6 +20,27 @@ public static class InstallationRules
         && identifier is not "." and not ".."
         && !identifier.Any(c => c is '/' or '\\' || char.IsControl(c));
 
+    /// <summary>
+    /// Whether the agent may be served an upgrade for <paramref name="row"/> at all: false for an application the Windows
+    /// agent found only in per-user installs (<see cref="Installation.PerUserOnly"/>), never machine-wide (IP-1176).
+    /// </summary>
+    /// <remarks>
+    /// Every upgrade an agent runs runs as SYSTEM (or root), and SYSTEM cannot update a copy one person installed for
+    /// themselves: an AI-written script finds no machine-wide install and exits 1 ("installed per user only", IP-1169's
+    /// Docker Desktop, DBeaver and Firefox scripts), and winget as SYSTEM installs a Scope: user package for SYSTEM and
+    /// leaves the person's copy where it was (Logi Tune, IAP Desktop, IP-1170). So the row failed at every hourly check-in
+    /// for ever. The second kind reaches this rule only from the Windows agent that flags a winget row whose name is in a
+    /// user hive and in no HKLM view (<c>system_info::per_user_registry_names</c>); an older agent sends it as an ordinary
+    /// winget row, which this cannot tell apart. Running the update as the signed-in person was rejected in IP-941, and IP-1165 forbids SYSTEM acting on
+    /// anything taken from a user hive, so the work list leaves the upgrade out instead. An application installed both
+    /// machine-wide and per user is not per-user-only (the agent sends the flag only when no machine-wide copy exists), so
+    /// the machine copy is still served. Only the upgrade: a software title's removal of a per-user app is an action row,
+    /// built apart from this, and IP-1165's per-user removals (<c>msiexec /x {GUID}</c>, the exact AppData folder) depend
+    /// on it. Visibility is unchanged: the inventory, the counts, the Vulnerabilities screens and Vanta still read the
+    /// installation as behind, because it is.
+    /// </remarks>
+    public static bool IsServedAnUpgrade(Installation row) => !row.PerUserOnly;
+
     /// <summary>One installation as these rules need to see it.</summary>
     public readonly record struct Installation(
         string Name, string Version, string? Identifier, Guid? ParentApplicationId, bool? UpdateAvailable, bool PerUserOnly);
@@ -79,4 +100,40 @@ public static class InstallationRules
             && partsA.Concat(partsB).All(part => part.Length > 0 && part.All(char.IsAsciiDigit))
             && partsA[..^1].SequenceEqual(partsB[..^1]);
     }
+
+    /// <summary>
+    /// Whether an installation whose version cannot be read is behind, judged against the version Kintsugi itself last
+    /// installed on this host: true or false when that settles it, null when it does not apply and the usual verdict
+    /// (the package manager's, then the version comparison) stands.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An application whose uninstall entry has no DisplayVersion is reported as "Unknown" (winget) or "unknown" (the
+    /// agent's own fallback), and both usual verdicts call that behind whatever the latest is: winget orders Unknown
+    /// below every version and sets the Available column, and <see cref="VersionComparer.IsNewer"/> says yes to a version
+    /// it cannot read. Neither changes after an install, because the install does not add the DisplayVersion either. So
+    /// Google Cloud SDK on a Windows server was reinstalled at 595.0.0 at every hourly check-in, each one reported as a
+    /// success (the agent's read-back takes an unreadable version on the script's word), and the next inventory said
+    /// "Unknown" again (IP-1152).
+    /// </para>
+    /// <para>
+    /// The fix is to remember what was installed rather than to trust a reading that cannot change: once a Kintsugi
+    /// install of this application on this host succeeded and reported a readable version (the newest ApplicationPatched
+    /// event for it), only a latest version newer than that is offered. So it is installed once, not every run, and a
+    /// genuinely newer release (a security fix included) is still offered and installed, after which that one is
+    /// remembered. Before Kintsugi has ever installed it, nothing is known and the usual verdict stands, so it is
+    /// installed once as before. A readable installed version is never second-guessed: this applies only when the
+    /// inventory cannot say. Visibility is unchanged: the inventory row still reads "Unknown", and the host page's
+    /// pending list (the agent's own verdict, <see cref="Kintsugi.Domain.Entities.InstalledApplication.UpdateAvailable"/>)
+    /// still lists it.
+    /// </para>
+    /// </remarks>
+    /// <param name="installedVersion">The version the inventory reports.</param>
+    /// <param name="latestVersion">The upgrade path's latest version.</param>
+    /// <param name="lastInstalledByKintsugi">The version the newest successful Kintsugi install of it on this host
+    /// reported, or null when there is none (or it reported no readable version, such as "removed").</param>
+    public static bool? UpdateAvailableSinceKintsugiInstall(string installedVersion, string? latestVersion, string? lastInstalledByKintsugi) =>
+        VersionComparer.IsReadable(installedVersion) || !VersionComparer.IsReadable(lastInstalledByKintsugi)
+            ? null
+            : VersionComparer.IsNewer(latestVersion, lastInstalledByKintsugi!);
 }

@@ -43,6 +43,7 @@ class SoftwareTitle extends Equatable {
     this.secretNames = const [],
     this.assignedToAll = false,
     this.assignedHostNames = const [],
+    this.excludedHostNames = const [],
     this.compliantCount = 0,
     this.pendingCount = 0,
     this.failedCount = 0,
@@ -71,6 +72,10 @@ class SoftwareTitle extends Equatable {
   final List<String> secretNames;
   final bool assignedToAll;
   final List<String> assignedHostNames;
+
+  /// Hosts an "every host" assignment leaves out (IP-1179), sorted. Empty unless [assignedToAll]. They are in none of
+  /// the counts: the server treats an exempt host as not assigned.
+  final List<String> excludedHostNames;
   final int compliantCount;
   final int pendingCount;
   final int failedCount;
@@ -121,6 +126,7 @@ class SoftwareTitle extends Equatable {
         secretNames,
         assignedToAll,
         assignedHostNames,
+        excludedHostNames,
         compliantCount,
         pendingCount,
         failedCount,

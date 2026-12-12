@@ -1071,6 +1071,39 @@ fn reject_unsafe_script_argument(flag: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The root-owned system directories, searched before anything else a spawned script inherits.
+const SYSTEM_BIN_DIRS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+
+/// systemd's compiled-in default, used only if the inherited value is missing or empty.
+const SYSTEMD_DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// `PATH` for the scripts and commands this module runs as root: the system directories first, then
+/// everything else the service inherited, `/usr/local` included, in its original order.
+///
+/// systemd hands a service `/usr/local/sbin:/usr/local/bin` *ahead* of the system directories. Those
+/// are root-owned on a stock Ubuntu, Fedora or RHEL host, but not everywhere: Debian's policy has
+/// long made `/usr/local` group-writable by `staff`, and a host's own tooling can loosen it further. A root
+/// script calling `curl` or `sha256sum` by bare name would then run whatever a non-root writer put
+/// there. Searched after the system, `/usr/local` can still supply a name the system lacks, but not
+/// replace one it has. The macOS agent's `upgrade::spawn_path` does the same for Homebrew's
+/// prefixes (IP-1171), where the prefix belongs to an ordinary user outright, and the AI's script
+/// guidance asks root scripts to call system tools by absolute path as well (see the server's
+/// `AiUpgradePathResearchClient.BuildDefaultPrompt`).
+fn spawn_path() -> String {
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    spawn_path_from(&inherited)
+}
+
+fn spawn_path_from(inherited: &str) -> String {
+    let inherited = if inherited.is_empty() { SYSTEMD_DEFAULT_PATH } else { inherited };
+
+    SYSTEM_BIN_DIRS
+        .into_iter()
+        .chain(inherited.split(':').filter(|dir| !dir.is_empty() && !SYSTEM_BIN_DIRS.contains(dir)))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 fn run_shell_command(command: &str) -> Result<()> {
     logging::info(&format!("running command: sh -c {command:?}"));
 
@@ -1079,6 +1112,7 @@ fn run_shell_command(command: &str) -> Result<()> {
         .arg(command)
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("LC_ALL", "C")
+        .env("PATH", spawn_path())
         .output()
         .context("failed to run command")?;
 
@@ -1185,6 +1219,8 @@ fn run_script(application_name: &str, script: &str, args: &[&str], env: &[(Strin
         // one that stops at a debconf prompt nothing is there to answer would hang the patch cycle.
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("LC_ALL", "C")
+        // Root-owned system directories first — see spawn_path.
+        .env("PATH", spawn_path())
         .envs(env.iter().map(|(key, value)| (key, value)));
     let result = run_bounded(command, timeout);
 
@@ -1239,6 +1275,50 @@ fn finish_script(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_path_puts_the_system_directories_ahead_of_systemds_usr_local() {
+        // systemd's own default, which is what the service inherits.
+        let path = spawn_path_from("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+
+        assert_eq!(path, "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin");
+    }
+
+    #[test]
+    fn spawn_path_keeps_everything_else_the_service_inherited_in_order() {
+        let path = spawn_path_from("/snap/bin:/usr/bin:/somewhere/custom");
+
+        assert_eq!(path, "/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin:/somewhere/custom");
+    }
+
+    #[test]
+    fn spawn_path_falls_back_to_systemds_default_when_nothing_was_inherited() {
+        assert_eq!(spawn_path_from(""), "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin");
+    }
+
+    #[test]
+    fn a_tool_planted_in_usr_local_does_not_shadow_the_system_one() {
+        // IP-1171. Every directory is read beneath a temporary root, so nothing real is touched.
+        let root = std::env::temp_dir().join(format!("kintsugi-path-shadow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for file in ["usr/bin/curl", "usr/local/bin/curl", "usr/local/bin/only-here"] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "#!/bin/sh\n").unwrap();
+        }
+        let path = spawn_path_from(SYSTEMD_DEFAULT_PATH);
+        let resolve = |name: &str| {
+            path.split(':')
+                .find(|dir| root.join(dir.trim_start_matches('/')).join(name).is_file())
+                .map(str::to_string)
+        };
+
+        let (curl, only_here) = (resolve("curl"), resolve("only-here"));
+
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(curl.as_deref(), Some("/usr/bin"));
+        assert_eq!(only_here.as_deref(), Some("/usr/local/bin"));
+    }
 
     #[test]
     fn a_script_argument_that_could_be_a_path_is_refused() {

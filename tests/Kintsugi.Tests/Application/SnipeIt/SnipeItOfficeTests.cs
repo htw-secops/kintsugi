@@ -249,7 +249,7 @@ public class SnipeItOfficeTests
         mac.RecordPublicIpAddress(OfficeAddress);
         context.Hosts.AddRange(pc, mac);
         await context.SaveChangesAsync();
-        var handler = new GetHostByIdQueryHandler(new HostRepository(context), Mock.Of<IAssetRecordRepository>(), new PrinterRepository(context),
+        var handler = new GetHostByIdQueryHandler(new HostRepository(context), Mock.Of<IAssetRecordRepository>(), Mock.Of<IBitLockerKeyRepository>(), new PrinterRepository(context),
             new SnipeItSettingsRepository(context));
 
         Assert.Null((await handler.Handle(new GetHostByIdQuery(pc.Id), CancellationToken.None))!.Office);

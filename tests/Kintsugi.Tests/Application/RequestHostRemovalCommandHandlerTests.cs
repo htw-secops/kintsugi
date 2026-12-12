@@ -11,7 +11,7 @@ public class RequestHostRemovalCommandHandlerTests
     private readonly Mock<IHostRepository> _hostRepository = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
 
-    private RequestHostRemovalCommandHandler CreateHandler() => new(_hostRepository.Object, _unitOfWork.Object);
+    private RequestHostRemovalCommandHandler CreateHandler() => new(_hostRepository.Object, Mock.Of<IBitLockerKeyRepository>(), _unitOfWork.Object);
 
     [Fact]
     public async Task Handle_WhenNoHostWithThatIdExists_ThrowsNotFound()
