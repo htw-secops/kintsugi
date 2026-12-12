@@ -1332,12 +1332,17 @@ ported, not the code. The server's half is "What the PC is made of" in `src/CLAU
   | `hardware_inventory::collect` | every check-in | `hardware-inventory.ps1` (`hardware_inventory_script_path`) | 2 min |
   | `hardware_check::read` | an unstable-device investigation | `hardware-check.ps1` (`hardware_check_script_path`) | the collection's |
   | `disk_encryption::state` (`Win32_EncryptableVolume`) | every check-in | `disk-encryption.ps1` (`disk_encryption_script_path`) | 60 s |
+  | `bitlocker_keys::read` (`Win32_EncryptableVolume`, the recovery passwords) | every check-in that reports `on` or `suspended` | `bitlocker-keys.ps1` (`bitlocker_keys_script_path`) | 60 s |
+  | `bitlocker::system::run` (every read and action of the `bitlocker` item: volume, TPM, add a password, TPM protector, encrypt, resume, delete a protector) | a check-in with a `bitlocker` item | `bitlocker.ps1` (`bitlocker_script_path`, one file: its calls run one after another) | 60 s read, the action budget otherwise |
   | `system_info::read_firmware_identity` (`Win32_ComputerSystemProduct`, BIOS, BaseBoard, SystemEnclosure) | `Agent::new`, only when the registry serial is missing | `firmware-identity.ps1` (`firmware_identity_script_path`) | 2 min |
   | `maker_bios::tick` (`Win32_BIOS`, BitLocker resume) | the first check-in after a staged HP BIOS's restart | `maker-bios-check.ps1` (`maker_bios_check_script_path`) | 60 s |
 
   The firmware pass had no budget before (`run_powershell` waits for ever); it got the inventory's two minutes rather
   than BitLocker's one because it runs at service start, when WMI may still be starting, and a pass killed there falls
-  to the lower rungs of the serial chain. **Every one needs the state directory to exist, and the helper never makes
+  to the lower rungs of the serial chain. IP-1186 moved the two BitLocker passes the same way: they reached `main` inline (IP-1157, IP-1159) after the rule above was
+  written, and no script text holds a secret (a protector ID is a GUID; the passwords are only in `bitlocker_keys::read`'s
+  stdout). Their tests are `read_runs_the_pass_from_its_own_file_never_inline` and `every_script_runs_from_the_one_file_never_inline`.
+  **Every one needs the state directory to exist, and the helper never makes
   it**: `install.ps1` makes and locks it before its first `--check-in`, and the service's `logging::init` (its log is
   there) runs before `Agent::new`, so even the firmware read at the first start has it. A write that fails is an error
   like a PowerShell that would not start: BitLocker says `unknown`, the firmware read finds nothing (the chain goes on to
