@@ -19,9 +19,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::logging;
-use crate::os_update::run_powershell_within;
+use crate::os_update::run_powershell_file_within;
 
 /// Reads the recovery passwords of `%SystemDrive%` through WMI's `Win32_EncryptableVolume`, the same class and the same
 /// numbers `disk_encryption::BITLOCKER_SCRIPT` reads, never `manage-bde -protectors -get`, whose text is translated on
@@ -74,8 +74,12 @@ pub struct VolumeKeys {
 
 /// The system volume's recovery passwords, or an empty list. Never an error: a failed read means nothing is escrowed
 /// this time, and the check-in it runs beside is never failed or delayed by it.
+///
+/// **From a file, never inline** (IP-1186): `Win32_EncryptableVolume` on SYSTEM PowerShell's command line is the recon
+/// CrowdStrike Falcon blocks (see `os_update::run_powershell_file_within` and `disk_encryption::state`, IP-1166). The
+/// script text holds no secret: the passwords are only ever in its stdout.
 pub fn read() -> Option<VolumeKeys> {
-    match run_powershell_within(KEYS_SCRIPT, KEYS_BUDGET) {
+    match run_powershell_file_within(&config::bitlocker_keys_script_path(), KEYS_SCRIPT, KEYS_BUDGET) {
         Ok(output) if output.status.success() => parse(&String::from_utf8_lossy(&output.stdout)),
         // Only the exit status: stdout carries the passwords, and stderr is not needed to know the read failed.
         Ok(output) => {
@@ -375,6 +379,16 @@ fn only_listed(needed: Vec<String>, keys: &VolumeKeys) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IP-1186: the password read runs from `bitlocker-keys.ps1`, and the command carries only that path.
+    #[test]
+    fn read_runs_the_pass_from_its_own_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(&config::bitlocker_keys_script_path(), "bitlocker-keys.ps1", KEYS_SCRIPT);
+        let source = include_str!("bitlocker_keys.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\npub fn read() -> Option<VolumeKeys> {");
+        assert!(body.contains("run_powershell_file_within(&config::bitlocker_keys_script_path(), KEYS_SCRIPT, KEYS_BUDGET)"), "{body}");
+        assert!(!source.contains(concat!("run_powershell", "_within(")) && !source.contains(concat!("run_powershell", "(")), "inline runner");
+    }
 
     // Made up: real IDs and passwords never go in this public repository.
     const ID_A: &str = "{11111111-2222-3333-4444-555555555555}";

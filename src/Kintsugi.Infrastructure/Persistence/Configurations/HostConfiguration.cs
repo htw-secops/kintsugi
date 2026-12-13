@@ -35,6 +35,9 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Property(h => h.LastLoggedInUser).HasMaxLength(Host.MaxLastLoggedInUserLength);
         builder.Property(h => h.DiskEncryption).HasMaxLength(20);
         builder.Property(h => h.WindowsUpdateStateJson).HasMaxLength(Host.MaxWindowsUpdateStateLength);
+        // text, not varchar: the checked inventory is bounded by construction (HardwareInventory's caps), and the entity's
+        // own MaxHardwareInventoryLength is the guard.
+        builder.Property(h => h.HardwareInventoryJson).HasColumnType("text");
         // os-release ID, and os-release VERSION_ID / the Windows build-with-revision. Both are
         // short machine-readable tokens rather than the prose OperatingSystem carries.
         builder.Property(h => h.OperatingSystemId).HasMaxLength(64);

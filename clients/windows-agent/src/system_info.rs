@@ -198,8 +198,19 @@ $enclosure = Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue
 } | ConvertTo-Json -Compress
 "#;
 
+/// Four CIM queries are seconds, but this runs in `Agent::new` on a service start, when WMI may itself still be starting
+/// after a boot, and a pass killed here falls to the lower rungs of the serial chain (the UUID, `MachineGuid`). So it gets
+/// the most generous of the inventory budgets, the hardware inventory's two minutes, not BitLocker's one. It had none
+/// before IP-1166: `run_powershell` waited for ever, and a hung WMI provider held the service before its first check-in.
+const FIRMWARE_IDENTITY_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// **From a file, never inline** (IP-1166): the four `Get-CimInstance` reads on SYSTEM PowerShell's command line are the
+/// kind of recon CrowdStrike Falcon blocks (see `os_update::run_powershell_file_within`). The exit code means what it did:
+/// every query is `SilentlyContinue` and the last command is `ConvertTo-Json`, so both forms exit 0 whatever was read.
+/// The state directory exists by the time this runs: `install.ps1` makes it before its `--check-in`, and the service's
+/// `logging::init` (whose log lives there) runs before `Agent::new`.
 fn read_firmware_identity() -> FirmwareIdentity {
-    match crate::os_update::run_powershell(FIRMWARE_IDENTITY_SCRIPT) {
+    match crate::os_update::run_powershell_file_within(&crate::config::firmware_identity_script_path(), FIRMWARE_IDENTITY_SCRIPT, FIRMWARE_IDENTITY_BUDGET) {
         Ok(output) if output.status.success() => parse_firmware_identity(&String::from_utf8_lossy(&output.stdout)),
         Ok(output) => {
             crate::logging::warn(&format!(
@@ -2773,4 +2784,24 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert!(parsed.contains_key("firefox"));
     }
+
+    /// IP-1166: the four CIM reads are recon Falcon blocks on SYSTEM PowerShell's command line, so
+    /// `read_firmware_identity` runs the pass from `firmware-identity.ps1`, with a budget it never had before.
+    #[test]
+    fn the_firmware_identity_pass_runs_from_its_own_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(
+            &crate::config::firmware_identity_script_path(),
+            "firmware-identity.ps1",
+            FIRMWARE_IDENTITY_SCRIPT,
+        );
+        let source = include_str!("system_info.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\nfn read_firmware_identity() -> FirmwareIdentity {");
+        assert!(
+            body.contains("run_powershell_file_within(&crate::config::firmware_identity_script_path(), FIRMWARE_IDENTITY_SCRIPT, FIRMWARE_IDENTITY_BUDGET)"),
+            "{body}"
+        );
+        assert!(!body.contains("run_powershell_within(") && !body.contains("run_powershell("), "{body}");
+        assert_eq!(FIRMWARE_IDENTITY_BUDGET, std::time::Duration::from_secs(120));
+    }
+
 }

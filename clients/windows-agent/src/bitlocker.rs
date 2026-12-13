@@ -497,7 +497,7 @@ pub(crate) mod system {
     use super::{BitLockerSystem, SuspensionRecord, Tpm, Volume};
     use crate::bitlocker_keys::{self, EscrowStatus};
     use crate::config::{self, Config};
-    use crate::os_update::run_powershell_within;
+    use crate::os_update::run_powershell_file_within;
 
     /// Reads the system volume. `SUSPEND=` carries `GetSuspendCount`'s return value and count, so `ERROR_NOT_SUPPORTED`
     /// (not suspended) can be told from a real count. `-ErrorAction SilentlyContinue` on that one call only: a Windows
@@ -602,8 +602,12 @@ if ($answer.ReturnValue -eq 0 -and $answer.VolumeKeyProtectorID) {{ Write-Output
         pub enforced: std::cell::Cell<bool>,
     }
 
+    /// Every script of this module runs here, **from a file, never inline** (IP-1186): they read and drive
+    /// `Win32_EncryptableVolume` and `Win32_Tpm`, the recon CrowdStrike Falcon blocks on SYSTEM PowerShell's command line
+    /// (`os_update::run_powershell_file_within`, IP-1166). No script text carries a secret: a protector ID is a GUID, and
+    /// a generated password is read by `bitlocker_keys::read`, never here.
     fn run(script: &str, budget: Duration) -> Result<String, String> {
-        match run_powershell_within(script, budget) {
+        match run_powershell_file_within(&config::bitlocker_script_path(), script, budget) {
             Ok(output) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
             Ok(output) => Err(format!("PowerShell exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim())),
             Err(err) => Err(format!("could not run PowerShell: {err:#}")),
@@ -760,6 +764,21 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
+
+    /// IP-1186: every BitLocker script runs from `bitlocker.ps1` through `system::run`, and nothing in this file starts
+    /// PowerShell inline.
+    #[test]
+    fn every_script_runs_from_the_one_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(
+            &crate::config::bitlocker_script_path(),
+            "bitlocker.ps1",
+            "Get-CimInstance -ClassName Win32_Tpm | Out-Null",
+        );
+        let source = include_str!("bitlocker.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\n    fn run(script: &str, budget: Duration) -> Result<String, String> {");
+        assert!(body.contains("run_powershell_file_within(&config::bitlocker_script_path(), script, budget)"), "{body}");
+        assert!(!source.contains(concat!("run_powershell", "_within(")) && !source.contains(concat!("run_powershell", "(")), "inline runner");
+    }
 
     const DATA: &str = "suspendedDays=3;encryptionMethod=xts-aes-128";
     const NOW: u64 = 1_800_000_000;

@@ -8,6 +8,7 @@ import '../../data/repositories/kev_finding_repository_impl.dart';
 import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
+import '../../data/repositories/host_hardware_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
 import '../../data/repositories/autonomy_repository_impl.dart';
 import '../../data/repositories/device_report_repository_impl.dart';
@@ -67,6 +68,9 @@ import '../platform/time_zone.dart';
 import '../platform/file_saver.dart';
 import '../platform/full_screen.dart';
 import '../platform/page_navigator.dart';
+import '../../data/repositories/snipe_it_repository_impl.dart';
+import '../../domain/repositories/snipe_it_repository.dart';
+import '../../domain/usecases/snipe_it_usecases.dart';
 import 'locator.dart';
 
 /// The composition root: the only place a concrete implementation is named.
@@ -117,6 +121,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<ServerInfoRepository>(ServerInfoRepositoryImpl(api))
     ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
+    ..registerSingleton<HostHardwareRepository>(HostHardwareRepositoryImpl(api))
     ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
     ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
@@ -151,6 +156,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
     ..registerSingleton<AssetRegisterRepository>(AssetRegisterRepositoryImpl(api))
     ..registerSingleton<WarrantySettingsRepository>(WarrantySettingsRepositoryImpl(api))
+    ..registerSingleton<SnipeItSettingsRepository>(SnipeItSettingsRepositoryImpl(api))
     ..registerSingleton<VulnerabilityRepository>(VulnerabilityRepositoryImpl(api))
     ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api))
     ..registerSingleton<ServerPatchingRepository>(ServerPatchingRepositoryImpl(api));
@@ -189,6 +195,7 @@ void _registerUseCases() {
   final signatureSource = locator<OutlookSignatureSourceRepository>();
   final assetRegister = locator<AssetRegisterRepository>();
   final warranty = locator<WarrantySettingsRepository>();
+  final snipeIt = locator<SnipeItSettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
   final vulnerabilitySettings = locator<VulnerabilitySettingsRepository>();
@@ -211,6 +218,7 @@ void _registerUseCases() {
     ..registerSingleton(ServerPatching(locator<ServerPatchingRepository>()))
     ..registerSingleton(UpdateHostProfiles(hosts))
     ..registerSingleton(ImportHostProfiles(hosts))
+    ..registerSingleton(GetHostHardware(locator<HostHardwareRepository>()))
     ..registerSingleton(RequestRemoteControlSession(remoteControl))
     ..registerSingleton(GetRemoteControlSession(remoteControl))
     ..registerSingleton(EndRemoteControlSession(remoteControl))
@@ -331,6 +339,13 @@ void _registerUseCases() {
     ..registerSingleton(PullAssetRegister(assetRegister))
     ..registerSingleton(GetWarrantySettings(warranty))
     ..registerSingleton(UpdateWarrantySettings(warranty))
+    ..registerSingleton(GetSnipeItSettings(snipeIt))
+    ..registerSingleton(UpdateSnipeItSettings(snipeIt))
+    ..registerSingleton(GetSnipeItOptions(snipeIt))
+    ..registerSingleton(AllowNextSnipeItRun(snipeIt))
+    ..registerSingleton(StartSnipeItSync(snipeIt))
+    ..registerSingleton(GetSnipeItSyncStatus(snipeIt))
+    ..registerSingleton(ParseSnipeItOfficeNetworks(snipeIt))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
     ..registerSingleton(GetCpeMappings(vulnerabilities))

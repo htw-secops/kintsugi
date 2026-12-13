@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A Windows PC's host page has a Hardware panel: its maker, model, processor, memory, system disk, battery, domain and disk serials, its SIM details when it has a modem, and the external monitors plugged into it, with when the agent last reported them. The next Windows agent sends these facts, so a PC shows them after it updates and checks in."
+    }
+  ]
+}

@@ -396,6 +396,63 @@ pub fn baseline_cache_path() -> PathBuf {
     program_data_root().join("baseline.json")
 }
 
+/// The hardware inventory the server last accepted, and when (`hardware_inventory::Sent`), so an unchanged one is sent
+/// once a day rather than on every check-in. Holds only what the check-in already sent.
+pub fn hardware_inventory_state_path() -> PathBuf {
+    program_data_root().join("hardware-inventory.json")
+}
+
+/// The hardware inventory's PowerShell pass, written for one run and deleted after it (`hardware_inventory::collect`):
+/// it runs with `-File`, never inline, because CrowdStrike Falcon blocks SYSTEM PowerShell carrying those recon commands
+/// on its command line (IP-1134, 11 Dec 2026). The sibling of [`printers_script_path`], for the same reason of shape.
+pub fn hardware_inventory_script_path() -> PathBuf {
+    program_data_root().join("hardware-inventory.ps1")
+}
+
+/// The unstable-device investigation's hardware check pass, written for one run and deleted after it
+/// (`hardware_check::read`, through `os_update::run_powershell_file_within`), for the reason
+/// [`hardware_inventory_script_path`] gives. A name of its own, so the two passes never share a file.
+pub fn hardware_check_script_path() -> PathBuf {
+    program_data_root().join("hardware-check.ps1")
+}
+
+/// BitLocker's state on the system drive (`disk_encryption::state`, every check-in), written for one run and deleted after
+/// it through `os_update::run_powershell_file_within`, for the reason [`hardware_inventory_script_path`] gives
+/// (`Win32_EncryptableVolume` is a WMI read; IP-1166). A name of its own, so no two passes share a file.
+pub fn disk_encryption_script_path() -> PathBuf {
+    program_data_root().join("disk-encryption.ps1")
+}
+
+/// The BitLocker recovery-password read (`bitlocker_keys::read`, every check-in that reports `on` or `suspended`),
+/// written for one run and deleted after it through `os_update::run_powershell_file_within`, for the reason
+/// [`hardware_inventory_script_path`] gives (`Win32_EncryptableVolume` and `GetKeyProtectorNumericalPassword` are WMI
+/// calls Falcon blocks inline; IP-1186). The file holds the script only: the passwords are in its output, never in it.
+/// A name of its own, so no two passes share a file.
+pub fn bitlocker_keys_script_path() -> PathBuf {
+    program_data_root().join("bitlocker-keys.ps1")
+}
+
+/// Every BitLocker read and action of the `bitlocker` baseline item (`bitlocker::system::run`: the volume read, the TPM
+/// read, add a password, add the TPM protector, encrypt, resume, delete a protector), written for one run and deleted
+/// after it through `os_update::run_powershell_file_within`, as [`bitlocker_keys_script_path`] (IP-1186). One path is
+/// enough for all of them: a check-in makes these calls one after another, never two at once.
+pub fn bitlocker_script_path() -> PathBuf {
+    program_data_root().join("bitlocker.ps1")
+}
+
+/// The SMBIOS identity fields (`system_info::read_firmware_identity`, only when the registry serial is missing), written
+/// for one run and deleted after it, for the reason [`hardware_inventory_script_path`] gives (IP-1166). A name of its own.
+pub fn firmware_identity_script_path() -> PathBuf {
+    program_data_root().join("firmware-identity.ps1")
+}
+
+/// The maker BIOS's after-the-restart read (`maker_bios::tick`: `Win32_BIOS` and BitLocker), written for one run and
+/// deleted after it, for the reason [`hardware_inventory_script_path`] gives (IP-1166). A name of its own, and not in
+/// the maker BIOS's download folder, which the flash empties.
+pub fn maker_bios_check_script_path() -> PathBuf {
+    program_data_root().join("maker-bios-check.ps1")
+}
+
 /// Where the time of the last health report is kept, so the next one reads only what is new.
 pub fn health_state_path() -> PathBuf {
     program_data_root().join("health-reported")

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
@@ -251,9 +252,9 @@ pub(crate) fn is_update_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-/// `pub(crate)` because `system_info::read_firmware_identity` drives CIM through PowerShell too,
-/// for the same reason this module does — one place naming the interpreter and its flags means the
-/// 5.1-vs-`pwsh` decision above is made once rather than per caller.
+/// `pub(crate)` because other modules drive PowerShell too, for the same reason this one does — one place naming the
+/// interpreter and its flags means the 5.1-vs-`pwsh` decision above is made once rather than per caller. Never for a
+/// SYSTEM pass that inventories the machine: that goes through [`run_powershell_file_within`].
 pub(crate) fn run_powershell(script: &str) -> Result<std::process::Output> {
     Command::new(POWERSHELL)
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
@@ -275,6 +276,88 @@ pub(crate) fn run_powershell_within(script: &str, budget: std::time::Duration) -
     let mut command = Command::new(POWERSHELL);
     command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
     run_within(command, budget)
+}
+
+/// [`run_powershell_within`] with the script in a file rather than on the command line: `script` is written, with a BOM,
+/// to `path` in the agent's state directory, run with `-File` ([`powershell_file_command`]) and deleted afterwards,
+/// whether it succeeded, failed, timed out or could not be written. **A SYSTEM pass that inventories the machine (WMI/CIM
+/// hardware or system reads) goes through this, never inline**: as `-Command <script>` CrowdStrike Falcon refuses such a
+/// process at creation ("Access is denied", a "ReconCommands" detection), which is right of it, since SYSTEM PowerShell
+/// with recon commands on its command line is what a hijacked agent would run, and there is no Falcon exclusion, by
+/// decision (IP-1134, 11 Dec 2026). Used by `hardware_inventory::collect`, `hardware_check::read` and, since IP-1166,
+/// `disk_encryption::state`, `system_info::read_firmware_identity` and `maker_bios::tick`, and, since IP-1186,
+/// `bitlocker_keys::read` and every call of `bitlocker.rs` (through its one `run`); each caller has a path of its
+/// own in `config`, so two passes never share a file. It never creates the state directory: on an installed PC
+/// the service and `install.ps1` have made and locked it, and one made here would inherit `%ProgramData%`'s ACL. `printers.rs::execute` predates it and writes an input
+/// file beside its script, so it keeps its own copy of the pattern.
+pub(crate) fn run_powershell_file_within(path: &Path, script: &str, budget: std::time::Duration) -> Result<std::process::Output> {
+    if let Err(err) = write_powershell_file(path, script) {
+        let _ = std::fs::remove_file(path);
+        return Err(anyhow::Error::new(err).context(format!("could not write {}", path.display())));
+    }
+    let output = run_within(powershell_file_command(path), budget);
+    let _ = std::fs::remove_file(path);
+    output
+}
+
+/// The script as [`run_powershell_file_within`] writes it: with a BOM, so Windows PowerShell 5.1 reads the file as UTF-8
+/// (see `printers::with_bom`).
+pub(crate) fn write_powershell_file(path: &Path, script: &str) -> std::io::Result<()> {
+    std::fs::write(path, crate::printers::with_bom(script))
+}
+
+/// The launch [`run_powershell_file_within`] makes, with `printers.rs::execute`'s flags: the script is only ever the file
+/// at `path`, so no `-Command`, no `-EncodedCommand` and no script text reaches the command line.
+pub(crate) fn powershell_file_command(path: &Path) -> Command {
+    let mut command = Command::new(POWERSHELL);
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(path);
+    command
+}
+
+/// The shape every file-run pass's test pins (IP-1163, IP-1166): `path` is `file_name` in the agent's state directory and
+/// is no other pass's file; the launch is `-File` with that path and nothing inline (no `-Command`/`-EncodedCommand` in
+/// any spelling, no script text); and what is written is the BOM, then `script` unchanged.
+#[cfg(test)]
+pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script: &str) {
+    let state = crate::config::hardware_inventory_state_path().to_string_lossy().into_owned();
+    let in_state_dir = state.strip_suffix("hardware-inventory.json").unwrap().to_string() + file_name;
+    assert_eq!(path.to_string_lossy(), in_state_dir, "in the agent's state directory");
+    let others = [
+        crate::config::hardware_inventory_script_path(),
+        crate::config::hardware_check_script_path(),
+        crate::config::disk_encryption_script_path(),
+        crate::config::bitlocker_keys_script_path(),
+        crate::config::bitlocker_script_path(),
+        crate::config::firmware_identity_script_path(),
+        crate::config::maker_bios_check_script_path(),
+        crate::config::printers_script_path(),
+        crate::config::disk_cleanup_script_path(),
+    ];
+    assert_eq!(others.iter().filter(|other| other.as_path() == path).count(), 1, "no other pass's file");
+
+    let command = powershell_file_command(path);
+    assert_eq!(command.get_program(), POWERSHELL);
+    let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    assert_eq!(args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path.to_string_lossy()]);
+    for inline in ["-Command", "-EncodedCommand", "-c", "-ec", "-enc", "-e"] {
+        assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case(inline)), "{inline}");
+    }
+    assert!(!args.iter().any(|arg| arg.contains("Get-CimInstance") || arg.contains(script.trim())), "no script text on the command line");
+
+    let file = std::env::temp_dir().join(format!("kintsugi-{file_name}-test-{}.ps1", std::process::id()));
+    write_powershell_file(&file, script).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+    assert_eq!(&bytes[3..], script.as_bytes());
+}
+
+/// The body of `signature`'s function in `source`, for the tests that check a pass calls the file runner and never the
+/// inline one: those functions spawn PowerShell themselves, so the call is checked in the source.
+#[cfg(test)]
+pub(crate) fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source.find(signature).unwrap_or_else(|| panic!("{signature} is where it was"));
+    &source[start..start + source[start..].find("\n}\n").unwrap()]
 }
 
 /// Runs `command` with its output captured, polls for it to finish and kills it at the deadline. Both

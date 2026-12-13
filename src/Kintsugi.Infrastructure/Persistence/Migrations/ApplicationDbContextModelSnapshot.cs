@@ -1415,6 +1415,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("HardwareInventoryJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("HardwareInventoryReportedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Hostname")
                         .IsRequired()
                         .HasMaxLength(255)
@@ -3515,6 +3521,89 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("server_written_scripts", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.SnipeItSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AllowNextRun")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DesktopCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("DryRun")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("FieldMapJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int?>("FieldsetId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("LaptopCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastRunJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LastRunUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("MonitorCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("MonitorFieldsetId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("MonitorStatusId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MonitorTagPrefix")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("MonitorUserColumn")
+                        .HasMaxLength(191)
+                        .HasColumnType("character varying(191)");
+
+                    b.Property<string>("OfficeNetworksJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("[]");
+
+                    b.Property<int?>("TabletCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TabletPatternsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Token")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Url")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("snipe_it_settings", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.SoftwareTitle", b =>
