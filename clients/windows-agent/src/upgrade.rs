@@ -1428,13 +1428,25 @@ fn run_script(application_name: &str, script: &str, args: &[&str], env: &[(Strin
 }
 
 /// What a failed script or command said, for its error and so for Failed Updates: its stderr, or its stdout when
-/// stderr is empty. Every server-written script gives its reason on stderr, but one ended before it could (121 winget
+/// stderr says nothing. Every server-written script gives its reason on stderr, but one ended before it could (121 winget
 /// failures from 25 Nov to 8 Dec 2026, most of them DisplayLink) or a researched one that reports on stdout reached the
-/// server as "exited with exit code: 1:" and nothing more, which no person, rule or AI repair can act on. Kept
-/// identical in the other two agents.
+/// server as "exited with exit code: 1:" and nothing more, which no person, rule or AI repair can act on. "Says nothing"
+/// is blank, or only the progress a downloader draws on stderr (`is_progress_only`): Smart Switch and SeaTools failed on
+/// 13 Dec 2026 with a stderr that was nothing else once cleaned, and the stdout holding the reason was dropped. Kept
+/// to the stdout's last lines when it has to stand in, under `MAX_REPORTED_FAILURE_BYTES` like any report.
 fn failure_output(stdout: &str, stderr: &str) -> String {
-    let said = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
-    if said.is_empty() { NOTHING_PRINTED.to_string() } else { said.to_string() }
+    let said = if is_progress_only(stderr) { stdout.trim() } else { stderr.trim() };
+    if is_progress_only(said) { NOTHING_PRINTED.to_string() } else { truncate_for_report(said) }
+}
+
+/// Whether `text` is blank or only what a progress bar prints: block and bar characters, percentages, sizes ("1024 KB /
+/// 5.00 MB") and the spinner's `- \ | /`. A word anywhere else makes it a message.
+fn is_progress_only(text: &str) -> bool {
+    const BAR: &str = "\u{2588}\u{2592}\u{2593}\u{2591}\u{258F}\u{258E}\u{258D}\u{258C}\u{258B}\u{258A}\u{2589}\u{25A0}\u{25A1}-\\|/%.,";
+    text.split_whitespace().all(|token| {
+        token.chars().all(|c| c.is_ascii_digit() || BAR.contains(c))
+            || matches!(token.to_ascii_uppercase().as_str(), "B" | "KB" | "MB" | "GB")
+    })
 }
 
 /// What a failure says when the script printed nothing at all, so that it reads as a fact rather than a blank.
@@ -1540,6 +1552,26 @@ mod tests {
         assert_eq!(failure_output("progress\n", "  the real reason \n"), "the real reason");
         assert_eq!(failure_output("  step 1\nstep 2 failed  ", " \r\n"), "step 1\nstep 2 failed");
         assert_eq!(failure_output("", ""), NOTHING_PRINTED);
+    }
+
+    /// IP-1191: a stderr that is only a progress bar (Smart Switch, SeaTools) is as empty as a blank one.
+    #[test]
+    fn a_stderr_of_only_progress_gives_way_to_stdout() {
+        let bar = "  \u{2588}\u{2588}\u{2588}\u{2588}\u{2592}\u{2592}  1024 KB / 5.00 MB\r  - \\ | /\r 45%\r\n";
+        assert!(is_progress_only(bar));
+        assert_eq!(failure_output("installer said: could not write C:\\x", bar), "installer said: could not write C:\\x");
+        assert_eq!(failure_output("", bar), NOTHING_PRINTED);
+        assert!(!is_progress_only("  \u{2588}\u{2588}  Installer failed"));
+        assert_eq!(failure_output("noise", "  \u{2588}\u{2588}  Installer failed"), "\u{2588}\u{2588}  Installer failed");
+    }
+
+    /// The stdout that stands in is held to the reporting limit too, tail kept.
+    #[test]
+    fn a_stdout_that_stands_in_is_cut_to_the_reporting_limit() {
+        let stdout = format!("{}THE REASON", "step ".repeat(MAX_REPORTED_FAILURE_BYTES));
+        let reported = failure_output(&stdout, "");
+        assert!(reported.len() < MAX_REPORTED_FAILURE_BYTES + 100, "was {} bytes", reported.len());
+        assert!(reported.ends_with("THE REASON"));
     }
 
     #[test]
