@@ -56,7 +56,7 @@ pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
 /// `NEEDS_REPAIR`. `OperatingSystemUpdateFailure` matches on it.
 pub(crate) const REPAIR_INTERRUPTED: &str = "REPAIR_INTERRUPTED";
 
-/// How many runs in a row an interrupted step stops the ladder for the same update and code. The next one carries on through
+/// How many runs in a row an interrupted step stops the ladder for the same update (its KB, see `GaveUp::same_update`). The next one carries on through
 /// the steps as before and may end in `NEEDS_REPAIR`, so a PC that always sleeps mid-DISM still gets there. Four PCs did on
 /// KB5135566 in December 2026 with no step ever finishing, which sent them toward an in-place repair install that had rolled
 /// back on CrowdStrike Falcon's CSBoot.sys on every PC it ran on.
@@ -381,8 +381,11 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
     let (earlier, resume) = steps.interruptions(store);
     let stops = |err: &anyhow::Error| earlier < INTERRUPTED_RUNS_STOPPED && interrupted(err);
 
+    // At `Done` the earlier rungs say nothing of their own: the end's own note below says what was cut short.
     if resume > Rung::SecondInstall {
-        tried.push("the second install was not repeated: the last run was cut short there, and this run's first install took its place".to_string());
+        if resume < Rung::Done {
+            tried.push("the second install was not repeated: an earlier run got past it, and this run's first install took its place".to_string());
+        }
     } else {
         logging::warn(&format!("the Windows update install failed with a damaged component store ({label}); trying a second install"));
         match steps.install() {
@@ -396,7 +399,9 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
     }
 
     if resume > Rung::Dism {
-        tried.push("DISM was not run again: the last run's DISM was cut short and carries on by itself".to_string());
+        if resume < Rung::Done {
+            tried.push("DISM was not run again: an earlier run got past it, and a DISM that was cut short carries on by itself".to_string());
+        }
     } else {
         logging::warn("still failing; repairing the component store with DISM and installing again");
         match steps.dism() {
@@ -414,7 +419,13 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
     }
 
     if resume == Rung::Done {
-        tried.push("the install after the standalone package was cut short last run, and this run's first install took its place".to_string());
+        // With no KB the end comes from a cut-short DISM or the install after it (`stop_interrupted`): there is no package.
+        if store.kb.is_some() {
+            tried.push("the install after the standalone package was cut short last run, and this run's first install took its place".to_string());
+        } else {
+            tried.push("DISM, or the install after it, was cut short last run, and this run's first install took its place".to_string());
+            tried.push("no KB number in the failure, so no standalone package to look for".to_string());
+        }
     } else if store.kb.is_some() {
         logging::warn("still failing; trying the update's standalone package from the Microsoft Update Catalog");
         match steps.msu(store) {
@@ -1960,6 +1971,7 @@ mod tests {
         let text = format!("{:#}", ladder(&mut next).unwrap_err());
         assert!(next.calls.is_empty(), "{:?}", next.calls);
         assert!(text.starts_with(NEEDS_REPAIR) && text.contains("the install after the standalone package was cut short last run"), "{text}");
+        assert!(!text.contains("the second install was not repeated") && !text.contains("DISM was not run again"), "{text}");
         assert!(next.remembered);
     }
 
@@ -1974,7 +1986,10 @@ mod tests {
 
         let mut next = resumed(Rung::Done, 1, vec![], None);
         let err = run_ladder(anyhow!("x"), &no_kb, &mut next).unwrap_err();
-        assert!(format!("{err:#}").starts_with(NEEDS_REPAIR));
+        let text = format!("{err:#}");
+        assert!(text.starts_with(NEEDS_REPAIR), "{text}");
+        assert!(text.contains("DISM, or the install after it, was cut short last run") && text.contains("no KB number in the failure"), "{text}");
+        assert!(!text.contains("standalone package was cut short") && !text.contains("the second install was not repeated"), "{text}");
         assert!(next.calls.is_empty() && next.remembered);
     }
 
