@@ -402,7 +402,8 @@ public static class WingetUpgradeScript
             # at all: the next upgrade finds the package there. 'repair' puts it back in the cache with `msiexec /fv`, which
             # re-runs the old product's install sequence and failed LibreOffice 7.6.7.2 with 1603 (Error 1907, could not
             # register a font). Returns $true only when the route worked. The source route keeps its download folder until
-            # Clear-MsiSource. Never uninstalls anything and never touches the Installer or Uninstall registry keys.
+            # Clear-MsiSource. Never uninstalls anything and edits no Installer or Uninstall registry key by hand; the source route does change the product's
+            # source list through Windows Installer's own API (MsiSourceListAddSourceEx), and Clear-MsiSource takes it back out.
             function Repair-MissingMsiCache {
                 param([string] $Route = 'source')
                 $keepWork = $false
@@ -1437,7 +1438,8 @@ public static class WingetUpgradeScript
                 # A winget that will not start, or none, is App Installer part-way through an update, damaged or removed (a
                 # provisioning debloat script): the same repair winget's own row makes, from the Kintsugi copy whose signature and
                 # SHA-256 Install-AppInstallerFromKintsugi checks, is run once, then winget is looked for again. At most one
-                # repair per run, and none when the run could not have used winget anyway. $null for the version: there is no
+                # repair per run. A PC that has no winget on purpose (a server, an LTSC image) tries it on every run too: that costs one
+                # download and a failure whose reason is kept, and the server does not skip it. $null for the version: there is no
                 # working winget to be "no newer than".
                 $startFailure = $script:WingetStartFailure
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
