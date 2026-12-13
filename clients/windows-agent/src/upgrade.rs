@@ -1440,13 +1440,22 @@ fn failure_output(stdout: &str, stderr: &str) -> String {
 }
 
 /// Whether `text` is blank or only what a progress bar prints: block and bar characters, percentages, sizes ("1024 KB /
-/// 5.00 MB") and the spinner's `- \ | /`. A word anywhere else makes it a message.
+/// 5.00 MB") and the spinner's `- \ | /`. A word anywhere else makes it a message, and so does text with no bar, `%` or
+/// spinner token in it at all: a bare exit code ("1603", "-1978335189") is a reason, not progress.
 fn is_progress_only(text: &str) -> bool {
-    const BAR: &str = "\u{2588}\u{2592}\u{2593}\u{2591}\u{258F}\u{258E}\u{258D}\u{258C}\u{258B}\u{258A}\u{2589}\u{25A0}\u{25A1}-\\|/%.,";
-    text.split_whitespace().all(|token| {
-        token.chars().all(|c| c.is_ascii_digit() || BAR.contains(c))
+    const BLOCKS: &str = "\u{2588}\u{2592}\u{2593}\u{2591}\u{258F}\u{258E}\u{258D}\u{258C}\u{258B}\u{258A}\u{2589}\u{25A0}\u{25A1}";
+    const SPINNER: &str = "-\\|/";
+    if text.trim().is_empty() {
+        return true;
+    }
+
+    let only_progress = text.split_whitespace().all(|token| {
+        token.chars().all(|c| c.is_ascii_digit() || BLOCKS.contains(c) || SPINNER.contains(c) || matches!(c, '%' | '.' | ','))
             || matches!(token.to_ascii_uppercase().as_str(), "B" | "KB" | "MB" | "GB")
-    })
+    });
+    let draws_a_bar = text.chars().any(|c| BLOCKS.contains(c) || c == '%')
+        || text.split_whitespace().any(|token| token.chars().all(|c| SPINNER.contains(c)));
+    only_progress && draws_a_bar
 }
 
 /// What a failure says when the script printed nothing at all, so that it reads as a fact rather than a blank.
@@ -1562,6 +1571,10 @@ mod tests {
         assert_eq!(failure_output("installer said: could not write C:\\x", bar), "installer said: could not write C:\\x");
         assert_eq!(failure_output("", bar), NOTHING_PRINTED);
         assert!(!is_progress_only("  \u{2588}\u{2588}  Installer failed"));
+        // A bare exit code is a reason, whatever its sign.
+        assert!(!is_progress_only("1603"));
+        assert!(!is_progress_only("-1978335189\n"));
+        assert_eq!(failure_output("noise", "1603"), "1603");
         assert_eq!(failure_output("noise", "  \u{2588}\u{2588}  Installer failed"), "\u{2588}\u{2588}  Installer failed");
     }
 
