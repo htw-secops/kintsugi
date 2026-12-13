@@ -1627,6 +1627,18 @@ ordinary install that reboots the Mac from inside `softwareupdate`, the agent se
 (see `clients/macos-agent/CLAUDE.md`). Before it did, a macOS failure had no way off the screen but
 the dismiss button. `DismissPatchFailureCommand` is for the ones that cannot recur.
 
+**A daily Slack post says when an application failure needs a person** (IP-1192). Five AI repair drafts waited three
+days for a signature on 11-14 Dec because nothing told anyone. `PatchFailureDigest` (pure, in `PatchFailures/`) lists two
+things from outstanding application rows (operating-system rows have the repair ladder's own alert): **drafts waiting for a
+signature**, and **failures Kintsugi cannot fix by itself**, which is no draft, first failed at least 3 days ago, still
+failing within the last 2 days (so rows waiting to close and PCs that are offline stay out) and failed at least twice. Each
+is grouped by (application, platform) with a PC count; the message carries counts only, never a hostname, and every name and
+cause goes through `DeviceInvestigationWriter.Plain` and `Defang`. `PatchFailureDigestBackgroundService` asks hourly; it posts
+to the device-investigation webhook (`SlackWebhookUrl`, `ConsoleBaseUrl`, whether or not investigations are enabled) at most
+once per Sydney day, from 08:00, and only when a group became due since the last post (marked "(new)") or on a Monday as a
+reminder, so an unsigned draft is not mentioned once and forgotten. The last post is `FailureDigestPostedUtc` on that
+settings row, stamped only after the webhook accepted it, so a deploy cannot post twice. The link is hash-routed
+(`/hosts#/applications/failed`) because the web app uses Flutter's default URL strategy.
 
 ## Host activity: what happened on a host, and who did it
 
