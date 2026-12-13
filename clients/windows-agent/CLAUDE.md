@@ -640,6 +640,22 @@ decision (1 Dec 2026).
   settled the outcome, whichever it was, if this run suspended BitLocker and the system drive's protection is still off
   with the volume fully encrypted, it is resumed and the agent's log says so. A resume that fails is logged and not
   tried again.
+- **Boot-start drivers setup left out of the new Windows** (`BOOT_DRIVERS_PS`, IP-1154). In the same script, once setup
+  exits 0 or 3 and before the run is reported staged, every service under `HKLM\SYSTEM\CurrentControlSet\Services` with
+  `Start` 0 and `Type` 1 or 2 (kernel or file-system driver) is looked up in `$WINDOWS.~BT\NewOS\Windows`. Its `ImagePath`
+  is resolved to a path under `System32\drivers\` (`\SystemRoot\...`, `System32\...` or `\??\C:\Windows\...`, case-insensitive,
+  anything else skipped). A file whose live copy exists and is validly signed, and which is missing from NewOS, gets its
+  folder made and is copied in (`Copy-Item`, SHA-256 compared with the live file, the copy deleted on a mismatch). A file
+  already in NewOS is left alone, never overwritten, and drivers that start later are not touched, because setup may have
+  dropped those on purpose (incompatible-driver blocks). The results (`copied`, `present`, `skipped`, `failed`, each with a
+  reason) go to `setup-logs\boot-drivers.json`; `read_boot_drivers` keeps the `copied` and `failed` ones in
+  `Suspects::boot_drivers`, and the stage note says "copied <file> into the new Windows" or "<file> missing from the new
+  Windows". A `failed` one is also named in the rollback reason. A failed copy neither stops the restart nor cancels setup. It
+  does not depend on the SPValidateMigratedServices line, which the second run never wrote. **Evidence (one PC, one run each):**
+  with the ISO dismounted and no reseal failure, the run that left CSBoot.sys out of NewOS rolled back with
+  0xC1900101-0x20017, and the run in which CSBoot.sys was copied into NewOS by hand after staging completed (`InstallDate`
+  changed). Setup creates `drivers` but not the vendor sub-folder, so the copy failed with "path not found". The Falcon skip on
+  the ISO upgrade is unchanged: lifting it waits for the fleet results (IP-1133).
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
@@ -676,6 +692,8 @@ decision (1 Dec 2026).
   So setup now runs from a copy with nothing mounted, and every run records which of the two lines it hit and whether
   BitLocker was suspended. Falcon is not ruled out: the ISO upgrade's Falcon skip (`feature_repair.rs`) stays until a
   repair install completes on a Falcon PC with BitLocker on.
+  **Update (12 Dec 2026): the reseal failure was a side effect of the mounted ISO, and the CSBoot.sys copy was the cause** (see
+  "Boot-start drivers setup left out of the new Windows" above).
 
 ## Patch now with nobody logged on
 
