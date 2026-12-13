@@ -1145,6 +1145,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTimeOffset?>("FailureDigestPostedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<bool>("InstallDeviceUpdates")
                         .HasColumnType("boolean");
 

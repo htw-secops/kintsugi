@@ -448,7 +448,7 @@ public static class DeviceInvestigationWriter
         return text.ToString();
     }
 
-    private static string Plain(string? text) => (text ?? string.Empty).Replace('<', '‹').Replace('>', '›').Replace('&', '＆');
+    internal static string Plain(string? text) => (text ?? string.Empty).Replace('<', '‹').Replace('>', '›').Replace('&', '＆');
 
     /// <summary>Anything a chat client could turn into a link: a scheme, a <c>www.</c> name, a dotted name ending in
     /// letters (which covers bare domains and emails, and also file names like <c>nvlddmkm.sys</c>, defanged too
@@ -459,7 +459,7 @@ public static class DeviceInvestigationWriter
 
     /// <summary><c>https://evil.example/fix.exe</c> becomes <c>https[:]//evil[.]example/fix[.]exe</c>: still readable,
     /// never a link.</summary>
-    private static string Defang(string text) => Address.Replace(text, m => m.Value.Replace("://", "[:]//").Replace(".", "[.]"));
+    internal static string Defang(string text) => Address.Replace(text, m => m.Value.Replace("://", "[:]//").Replace(".", "[.]"));
 
     private static string Line(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
