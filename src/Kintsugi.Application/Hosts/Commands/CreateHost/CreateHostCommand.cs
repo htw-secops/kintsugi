@@ -45,7 +45,8 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 //
 // DiskEncryption: the system volume's encryption, "on", "off", "suspended" or "unknown" (IP-1011). All three agents
 // send it (BitLocker, FileVault, LUKS — each agent's disk_encryption.rs); null from an older agent keeps the last
-// answer, and any other word is ignored — see Host.RecordDiskEncryption. A string, not an enum, so a word a newer
+// answer, an unknown within 7 days of a definite answer keeps it, and any other word is ignored — see
+// Host.RecordDiskEncryption. A string, not an enum, so a word a newer
 // agent adds cannot fail an older server's check-in.
 //
 // HardwareInventory: what a Windows PC is made of (machine, cellular, external monitors), from the Windows agent only

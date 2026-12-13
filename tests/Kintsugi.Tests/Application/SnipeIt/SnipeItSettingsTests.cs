@@ -112,7 +112,8 @@ public class SnipeItSettingsTests
     public void TheFactWords_AreTheScripts_AndUnknownIsNull()
     {
         var host = new Host("PC-0001", "SERIAL0001", "Microsoft Windows 11 Pro", "192.0.2.10");
-        host.RecordDiskEncryption("on");
+        var read = DateTimeOffset.UtcNow;
+        host.RecordDiskEncryption("on", read);
         var inventory = HardwareInventory.FromStored("""
             {"machine":{"memoryBytes":17179869184,"systemDiskBytes":512110190592,"domainJoined":true,"diskSerials":["A1","B2"]},
              "cellular":{"simStatus":"notInserted","readyState":"SIM not inserted"}}
@@ -130,7 +131,8 @@ public class SnipeItSettingsTests
         Assert.Equal("2026-12-10 05:00 UTC", SnipeItFacts.ValueOf(SnipeItFacts.LastSynced, host, inventory, at));
         // Unknown is not a value: no CPU reported, nothing to write.
         Assert.Null(SnipeItFacts.ValueOf(SnipeItFacts.Cpu, host, inventory, at));
-        host.RecordDiskEncryption("unknown");
+        // Past the 7-day hold (IP-1189), unknown is recorded.
+        host.RecordDiskEncryption("unknown", read + Host.DiskEncryptionUnknownGrace + TimeSpan.FromMinutes(1));
         Assert.Null(SnipeItFacts.ValueOf(SnipeItFacts.DiskEncryption, host, inventory, at));
     }
 }

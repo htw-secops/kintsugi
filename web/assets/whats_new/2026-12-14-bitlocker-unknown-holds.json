@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "A PC whose BitLocker check is sometimes slow no longer flips to \"unknown\" between check-ins. Kintsugi keeps the last state it read for up to 7 days, and shows \"unknown\" only once it has not been able to read it for that long."
+    }
+  ]
+}

@@ -162,6 +162,15 @@ public class Host : BaseEntity
     /// that reports it has checked in. Kept when a check-in says nothing, as <see cref="TrayRunning"/> is.</summary>
     public string? DiskEncryption { get; private set; }
 
+    /// <summary>When a check-in last reported a <i>definite</i> <see cref="DiskEncryption"/> (<c>on</c>, <c>off</c> or
+    /// <c>suspended</c>), as opposed to <c>unknown</c> (IP-1189). It bounds how long <see cref="RecordDiskEncryption"/>
+    /// holds that answer through <c>unknown</c> reports. Null until the first definite report after the column was
+    /// added; there is no backfill.</summary>
+    public DateTimeOffset? DiskEncryptionReadUtc { get; private set; }
+
+    /// <summary>How long a definite <see cref="DiskEncryption"/> survives <c>unknown</c> reports (IP-1189).</summary>
+    public static readonly TimeSpan DiskEncryptionUnknownGrace = TimeSpan.FromDays(7);
+
     /// <summary>Whether this host is an end-user device or a server, as its agent last detected it (IP-1128). Every host
     /// starts as <see cref="HostRole.EndUserDevice"/>, and a check-in that says nothing (macOS, an older agent) keeps
     /// what is stored, as <see cref="TrayRunning"/> is kept. See <see cref="RecordRole"/>.</summary>
@@ -702,13 +711,35 @@ public class Host : BaseEntity
 
     /// <summary>Records the agent's disk-encryption report. Null (an older agent) keeps the last answer, and a word
     /// outside <see cref="DiskEncryptionStates"/> is ignored rather than refused: it rides on the check-in, which must
-    /// never fail over it, and a newer agent's fifth word should leave an older server as it was.</summary>
-    public void RecordDiskEncryption(string? state)
+    /// never fail over it, and a newer agent's fifth word should leave an older server as it was.
+    /// <para><c>on</c>, <c>off</c> and <c>suspended</c> are stored with <paramref name="now"/> as
+    /// <see cref="DiskEncryptionReadUtc"/>. <c>unknown</c> ("could not tell") does not erase a recent definite answer:
+    /// it is held for <see cref="DiskEncryptionUnknownGrace"/> (7 days) from the last definite report, then recorded
+    /// (IP-1189). Why: the Windows agent's BitLocker read overruns its 60 s budget now and then on slow PCs and says
+    /// <c>unknown</c> for it, which flipped encrypted PCs to unknown between check-ins. Why bounded: clients/CLAUDE.md
+    /// ("Disk encryption") forbids a machine nobody can read any more from going on showing its last <c>on</c>.
+    /// A definite state with no read time (every host from before the column existed) takes <c>unknown</c> at once.</para></summary>
+    public void RecordDiskEncryption(string? state, DateTimeOffset now)
     {
-        if (state is not null && DiskEncryptionStates.Contains(state))
+        if (state is null || !DiskEncryptionStates.Contains(state))
         {
-            DiskEncryption = state;
+            return;
         }
+
+        if (state == "unknown")
+        {
+            var definite = DiskEncryption is "on" or "off" or "suspended";
+            if (definite && DiskEncryptionReadUtc is { } read && now - read <= DiskEncryptionUnknownGrace)
+            {
+                return;
+            }
+
+            DiskEncryption = state;
+            return;
+        }
+
+        DiskEncryption = state;
+        DiskEncryptionReadUtc = now;
     }
 
     /// <summary>
