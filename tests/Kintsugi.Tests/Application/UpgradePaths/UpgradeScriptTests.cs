@@ -988,6 +988,12 @@ public class UpgradeScriptTests
         function Invoke-Msiexec { param([string[]] $Arguments) $script:msiexec += ($Arguments -join ' '); 0 }
         $script:registeredName = $script:downloadedName
         function Get-RegisteredMsiPackageName { param([string] $ProductCode) $script:registeredName }
+        # The installer source list (Add-MsiSource) is answered 5, access denied, unless a test says otherwise, so the
+        # tests of the msiexec /fv route below it run that route as they always did.
+        $script:MsiSourceProduct = $null; $script:MsiSourceFolder = $null; $script:MsiSourceWork = $null
+        $script:sourceResult = 5
+        $script:sourceAdds = @()
+        function Add-MsiSource { param([string] $ProductCode, [string] $Folder) $script:sourceAdds += "$ProductCode in a folder holding $((Test-Path -LiteralPath (Join-Path $Folder $script:registeredName)))"; $script:sourceResult }
         """;
 
     /// <summary>
@@ -1041,6 +1047,54 @@ public class UpgradeScriptTests
         {
             Assert.Contains("upgrades=0", output);
             Assert.Contains("msiexec= ", output);
+        }
+    }
+
+    /// <summary>
+    /// IP-1191: msiexec /fv re-runs the old product's install sequence, which failed LibreOffice 7.6.7.2 with 1603 (Error
+    /// 1907, could not register a font). So the verified MSI's folder is first registered as an install source and the
+    /// upgrade run again with no repair; /fv is only the fallback, when the upgrade still ends in 1612/1714 or the source
+    /// cannot be registered. The download folder the source points at is always deleted, and the source cleared.
+    /// </summary>
+    [Theory]
+    // The source is enough: one upgrade, no msiexec, nothing downloaded twice.
+    [InlineData("$script:sourceResult = 0", "code=0 upgrades=1 downloads=1 msiexec= sources=1")]
+    [InlineData("$script:sourceResult = 0", "route: installer source list")]
+    [InlineData("$script:sourceResult = 0", "no msiexec /fv repair was needed")]
+    // The upgrade still cannot remove the old version: the cache is repaired as before, then the upgrade is run again.
+    [InlineData("$script:sourceResult = 0; function Invoke-WingetUpgrade { param([string[]] $Extra) $script:upgrades++; if ($script:upgrades -eq 1) { $script:WingetOutput = @('Installer failed with exit code: 1603', 'Error 1714. The older version cannot be removed.  System Error 1612.'); 1603 } else { 0 } }", "code=0 upgrades=2 downloads=2 msiexec=/fv")]
+    [InlineData("$script:sourceResult = 0; function Invoke-WingetUpgrade { param([string[]] $Extra) $script:upgrades++; if ($script:upgrades -eq 1) { $script:WingetOutput = @('Installer failed with exit code: 1603', 'Error 1714. The older version cannot be removed.  System Error 1612.'); 1603 } else { 0 } }", "still cannot remove the old version after the source was added")]
+    // Some other failure after the source: it is reported as it is, with no repair.
+    [InlineData("$script:sourceResult = 0; function Invoke-WingetUpgrade { param([string[]] $Extra) $script:upgrades++; $script:WingetOutput = @('Installer failed with exit code: 1618'); 1618 }", "code=1618 upgrades=1 downloads=1 msiexec= sources=1")]
+    // The source cannot be registered: the same verified MSI is repaired with /fv, with no second download.
+    [InlineData("$script:sourceResult = 1316", "code=0 upgrades=1 downloads=1 msiexec=/fv")]
+    [InlineData("$script:sourceResult = 1316", "could not be registered as an install source (Windows Installer answered 1316)")]
+    public void WingetScript_RegistersTheOldMsiAsASourceBeforeRepairingItsCache(string mischief, string expected)
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            {{mischief}}
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            "code=$code upgrades=$($script:upgrades) downloads=$($script:downloads.Count) msiexec=$($script:msiexec -join '|') sources=$($script:sourceAdds.Count)"
+            "source=$($script:sourceAdds -join '|')"
+            "leftover=$(if ($script:downloadDir) { Test-Path -LiteralPath $script:downloadDir } else { 'none' })"
+            "cleared=$(if ($script:MsiSourceProduct) { 'no' } else { 'yes' })"
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        var output = result.Value.Output;
+        Assert.Contains(expected, output);
+        Assert.DoesNotContain("leftover=True", output);
+        Assert.Contains("cleared=yes", output);
+        if (output.Contains("sources=1", StringComparison.Ordinal))
+        {
+            // Registered under the product's code, from a folder holding the MSI by the name Windows Installer registered.
+            Assert.Contains("source={39F7F98F-3A8C-43B4-B6C3-778FB442B040} in a folder holding True", output);
         }
     }
 
@@ -1611,11 +1665,60 @@ public class UpgradeScriptTests
     {
         var script = WingetUpgradeScript.Build();
 
-        Assert.Contains("winget cannot be started on this PC: $($script:WingetStartFailure)", script);
+        Assert.Contains("winget cannot be started on this PC: $stillFailing", script);
         Assert.True(
-            script.IndexOf("winget cannot be started on this PC", StringComparison.Ordinal)
-                < script.IndexOf("'winget is not installed (it ships with App Installer", StringComparison.Ordinal));
+            script.IndexOf("winget cannot be started on this PC: $stillFailing", StringComparison.Ordinal)
+                < script.IndexOf("winget is not installed (it ships with App Installer", StringComparison.Ordinal));
     }
+    /// <summary>
+    /// IP-1191: a winget that will not start (or is missing) is repaired once from Kintsugi's verified App Installer, then
+    /// looked for again; the run carries on if it starts, and otherwise ends in today's line plus the repair's reason.
+    /// </summary>
+    [Fact]
+    public void WingetScript_RepairsAWingetThatWillNotStart_OnceBeforeGivingUp()
+    {
+        var script = WingetUpgradeScript.Build();
+        var start = script.IndexOf("$winget = Resolve-Winget", StringComparison.Ordinal);
+        var body = script[start..script.IndexOf("# --install / --uninstall: idempotent", start, StringComparison.Ordinal)];
+
+        Assert.Equal(1, CountOf(body, "= Install-AppInstallerFromKintsugi"));
+        Assert.Equal(2, CountOf(body, "Resolve-Winget"));
+        Assert.Contains("Install-AppInstallerFromKintsugi -CliVersion $null", body);
+        Assert.Contains("$repairNote", body);
+        Assert.Contains("$script:AppInstallerNote", body);
+        // Every way Kintsugi's copy can fail to install is kept as the reason, and the checks on that copy are untouched.
+        var install = script[script.IndexOf("function Install-AppInstallerFromKintsugi", StringComparison.Ordinal)..script.IndexOf("function Invoke-WingetSelfHeal", StringComparison.Ordinal)];
+        Assert.Equal(0, CountOf(install, "[Console]::Error.WriteLine("));
+        Assert.Contains("Assert-MicrosoftSigned $paths['bundle']", install);
+        Assert.Contains("does not match the SHA-256 Kintsugi lists for it", install);
+    }
+
+    private static int CountOf(string text, string part) => text.Split(part).Length - 1;
+
+    /// <summary>
+    /// IP-1191: DisplayLink Graphics' reinstall on an ARM64 PC asks winget for the ARM64 build by name (its manifest lists
+    /// an x64 and an arm64 installer that are one zip holding both MSIs), and a download without one says what it held.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ReinstallsTheArm64BuildByName_AndSaysWhatTheDownloadHeld()
+    {
+        var script = WingetUpgradeScript.Build();
+
+        Assert.Contains("$architectureArguments = @(if ($foreign) { '--architecture'; 'arm64' })", script);
+        Assert.Contains("--source winget @architectureArguments --download-directory $work", script);
+        Assert.Contains("holds no ARM64 MSI (it holds: $held)", script);
+    }
+
+    /// <summary>IP-1191: an error nothing catches ends the run with a line of its own on stderr, never exit 1 and no cause.</summary>
+    [Fact]
+    public void WingetScript_AnUnexpectedErrorEndsWithALineOnStderr()
+    {
+        var script = WingetUpgradeScript.Build();
+
+        Assert.Contains("trap {", script);
+        Assert.Contains("[Console]::Error.WriteLine(\"the winget script stopped on an unexpected error: $($_.Exception.Message)\")", script);
+    }
+
 
     /// <summary>
     /// Claude and the new Teams are MSIX packages, kept per user, and winget as SYSTEM fails them 0x80070057 every run.
@@ -1765,7 +1868,7 @@ public class UpgradeScriptTests
     // Only on 0x8A150049, the code an MSI's own failure reaches winget as.
     [InlineData("$code = 1603", "code=1603 calls= slept=0 downloads=0")]
     // Nothing is removed unless what replaces it is the ARM64 build, and the usual checks still apply.
-    [InlineData("$script:downloadedName = 'DisplayLink_Win10RS.msi'", "holds no ARM64 MSI, so the installed one was kept")]
+    [InlineData("$script:downloadedName = 'DisplayLink_Win10RS.msi'", "holds no ARM64 MSI (it holds: DisplayLink_Win10RS.msi (x64)), so the installed one was kept")]
     [InlineData("$script:downloadedName = 'DisplayLink_Win10RS.msi'", "code=-1978335159 calls= slept=0 downloads=1")]
     [InlineData("$script:signatureStatus = 'NotSigned'", "has no valid signature (status NotSigned), so the installed one was kept")]
     [InlineData("$AppId = 'Microsoft.Edge'", "code=-1978335159 calls= slept=0 downloads=0")]
