@@ -134,9 +134,44 @@ struct Suspects {
     /// What this agent did about BitLocker because the reseal failed, in words ([`after_setup`]).
     #[serde(default)]
     bitlocker: Option<String>,
+    /// What the script's boot-driver step did in the new Windows (`boot-drivers.json`, [`read_boot_drivers`]): only the
+    /// `copied` and `failed` entries are kept, since `present` and `skipped` need no words.
+    #[serde(default)]
+    boot_drivers: Vec<BootDriver>,
+}
+
+/// One entry of `setup-logs\boot-drivers.json`, written by [`setup_script`]'s boot-driver step (IP-1154).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BootDriver {
+    /// Relative to the Windows folder, e.g. `System32\drivers\CrowdStrike\CSBoot.sys`.
+    #[serde(default)]
+    file: String,
+    /// `copied`, `present`, `skipped` or `failed`.
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl BootDriver {
+    /// The path as the notes name it: without the leading `System32\drivers\`.
+    fn short_name(&self) -> &str {
+        let lower = self.file.to_ascii_lowercase();
+        if lower.starts_with(r"system32\drivers\") { &self.file[r"system32\drivers\".len()..] } else { &self.file }
+    }
 }
 
 impl Suspects {
+    /// "copied CrowdStrike\CSBoot.sys into the new Windows", one per driver the boot-driver step copied.
+    fn boot_copied_words(&self) -> Vec<String> {
+        self.boot_drivers.iter().filter(|d| d.result == "copied").map(|d| format!("copied {} into the new Windows", d.short_name())).collect()
+    }
+
+    /// "CrowdStrike\CSBoot.sys missing from the new Windows", one per driver the step could not put there.
+    fn boot_failed_words(&self) -> Vec<String> {
+        self.boot_drivers.iter().filter(|d| d.result == "failed").map(|d| format!("{} missing from the new Windows", d.short_name())).collect()
+    }
+
     /// "TPM reseal failed 0x80310030 (BitLocker suspended for two restarts)", when it did.
     fn reseal_words(&self) -> Option<String> {
         let code = self.reseal_failed.as_deref()?;
@@ -149,7 +184,13 @@ impl Suspects {
 
     /// Everything found, for the stage note and the log; None for a clean log.
     fn words(&self) -> Option<String> {
-        let parts: Vec<String> = self.reseal_words().into_iter().chain(self.uncopied.iter().map(|d| format!("{d} not copied"))).collect();
+        let parts: Vec<String> = self
+            .reseal_words()
+            .into_iter()
+            .chain(self.uncopied.iter().map(|d| format!("{d} not copied")))
+            .chain(self.boot_copied_words())
+            .chain(self.boot_failed_words())
+            .collect();
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 }
@@ -453,14 +494,34 @@ fn rollback_reason(logs: &Path, staged: &Suspects, since: Option<&str>) -> Optio
     if found.uncopied.is_empty() {
         found.uncopied = staged.uncopied.clone();
     }
+    // What the boot-driver step did: this run's own words from before the restart, else its file in the saved logs.
+    found.boot_drivers = if staged.boot_drivers.is_empty() { read_boot_drivers(&logs.join("boot-drivers.json")) } else { staged.boot_drivers.clone() };
     if let Some(reseal) = found.reseal_words() {
         reason.push_str(&format!(", {reseal}"));
     }
     if !found.uncopied.is_empty() {
         reason.push_str(&format!(", and setup could not copy {} into the new Windows", found.uncopied.join(", ")));
     }
+    for missing in found.boot_failed_words() {
+        reason.push_str(&format!(", and {missing}"));
+    }
     reason.push_str(&format!(" (setup's logs: {})", logs.display()));
     Some(reason)
+}
+
+/// The most entries of `boot-drivers.json` that are kept: a PC has a few dozen boot-start drivers at most.
+const MAX_BOOT_DRIVERS: usize = 200;
+
+/// Reads `boot-drivers.json`, written by the script's boot-driver step, keeping the `copied` and `failed` entries. A
+/// file that is not there or does not parse gives none: the step is an addition to setup, never a reason to stop. The
+/// script writes a JSON array (an empty one when there is no NewOS), and PowerShell 5.1 may add a byte order mark.
+fn read_boot_drivers(path: &Path) -> Vec<BootDriver> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let all: Vec<BootDriver> = serde_json::from_str(text).or_else(|_| serde_json::from_str::<BootDriver>(text).map(|one| vec![one])).unwrap_or_default();
+    all.into_iter().filter(|d| d.result == "copied" || d.result == "failed").take(MAX_BOOT_DRIVERS).collect()
 }
 
 /// The ends of setup's two Panther logs in `panther`, error log first. Empty for logs that are not there.
@@ -518,7 +579,7 @@ fn suspects_in(log: &str) -> Suspects {
             .unwrap_or_default()
             .to_string()
     });
-    Suspects { reseal_failed, uncopied: uncopied_drivers(log), bitlocker: None }
+    Suspects { reseal_failed, uncopied: uncopied_drivers(log), bitlocker: None, boot_drivers: Vec::new() }
 }
 
 /// After setup staged the repair (exit 0 or 3): what its logs say, and, only when they say the TPM reseal failed,
@@ -1124,8 +1185,9 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     crate::logging::info(&format!("Windows setup for the repair install finished (exit {}): {said}", output.status));
     match output.status.code() {
         Some(0) => {
-            let suspects = after_setup(&panther_logs(&live_panther_dir()), Some(&started_at), suspend_bitlocker);
-            let found = suspects.words().unwrap_or_else(|| "no TPM reseal failure and no driver left uncopied".into());
+            let mut suspects = after_setup(&panther_logs(&live_panther_dir()), Some(&started_at), suspend_bitlocker);
+            suspects.boot_drivers = read_boot_drivers(&logs.join("boot-drivers.json"));
+            let found = suspects.words().unwrap_or_else(|| "no TPM reseal failure and no driver left uncopied or missing".into());
             crate::logging::info(&format!("setup's log after staging the repair install: {found}"));
             Ok(Outcome::Staged { sha256: medium.sha256, started, install_date_before, suspects })
         }
@@ -1190,7 +1252,10 @@ try {{
     }}
     $process = Start-Process -FilePath $setup -ArgumentList @('/auto', 'upgrade', '/quiet', '/eula', 'accept', '/noreboot', '/dynamicupdate', 'disable', '/compat', 'ignorewarning', '/telemetry', 'disable', '/copylogs', "`"$logs`"") -Wait -PassThru -WindowStyle Hidden
     Write-Output ('setup exit code 0x{{0:X8}}' -f $process.ExitCode)
-    if ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3) {{ exit 0 }}
+    if ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3) {{
+{boot_drivers}
+        exit 0
+    }}
     exit 1
 }} catch {{
     Write-Output $_.Exception.Message
@@ -1202,8 +1267,75 @@ try {{
         iso = quote(iso)?,
         media = quote(media)?,
         logs = quote(logs)?,
+        boot_drivers = format!("{RESOLVE_DRIVER_PATH_PS}\n{BOOT_DRIVERS_PS}"),
     ))
 }
+
+/// PowerShell: the path of a boot-start driver's file relative to the Windows folder, or `$null` when its ImagePath is
+/// not under `System32\drivers\`. Accepts `\SystemRoot\System32\drivers\...`, `System32\drivers\...` and
+/// `\??\C:\Windows\System32\drivers\...` (the last only for the live Windows folder), in any case. Kept apart from the
+/// script so a test can run it.
+const RESOLVE_DRIVER_PATH_PS: &str = r#"function Get-DriverRelativePath([string]$imagePath, [string]$windir) {
+    if (-not $imagePath) { return $null }
+    $path = $imagePath.Trim().Trim('"')
+    $win = $windir.TrimEnd('\')
+    $ignore = [System.StringComparison]::OrdinalIgnoreCase
+    if ($path.StartsWith('\SystemRoot\', $ignore)) { $rel = $path.Substring(12) }
+    elseif ($path.StartsWith('\??\', $ignore)) {
+        $rest = $path.Substring(4)
+        if (-not $rest.StartsWith($win + '\', $ignore)) { return $null }
+        $rel = $rest.Substring($win.Length + 1)
+    }
+    elseif ($path.StartsWith('System32\', $ignore)) { $rel = $path }
+    else { return $null }
+    if ($rel.Length -le 'System32\drivers\'.Length -or -not $rel.StartsWith('System32\drivers\', $ignore) -or $rel.Contains('..')) { return $null }
+    return $rel
+}"#;
+
+/// PowerShell, run after setup exits 0 or 3 and before the repair is reported staged (IP-1154): every boot-start
+/// (`Start` 0) kernel or file-system driver of the live Windows that setup left out of `$WINDOWS.~BT\NewOS` is copied in.
+/// On the one PC tried, setup made `drivers` but not `drivers\CrowdStrike`, so Falcon's boot driver CSBoot.sys was
+/// missing and the first boot into the new Windows failed (0xC1900101-0x20017); with the file copied in it completed.
+/// Only Start 0: drivers that start later may have been dropped on purpose. A file is never overwritten, and only a
+/// validly signed live file is copied, then checked by SHA-256. The result goes to `boot-drivers.json` ([`read_boot_drivers`]).
+/// A failure inside the step is output and never ends the run: setup has already staged.
+const BOOT_DRIVERS_PS: &str = r#"        try {
+            $results = New-Object System.Collections.ArrayList
+            $newOs = Join-Path $env:SystemDrive '$WINDOWS.~BT\NewOS\Windows'
+            if (Test-Path -LiteralPath $newOs) {
+                foreach ($service in Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services') {
+                    $rel = $null
+                    try {
+                        $values = Get-ItemProperty -LiteralPath $service.PSPath
+                        if ($values.Start -ne 0 -or ($values.Type -ne 1 -and $values.Type -ne 2)) { continue }
+                        $rel = Get-DriverRelativePath $values.ImagePath $env:SystemRoot
+                        if (-not $rel) { continue }
+                        $live = Join-Path $env:SystemRoot $rel
+                        $target = Join-Path $newOs $rel
+                        if (-not (Test-Path -LiteralPath $live -PathType Leaf)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'the live file does not exist' }); continue }
+                        $driverSignature = Get-AuthenticodeSignature -LiteralPath $live
+                        if ($driverSignature.Status -ne 'Valid') { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = "the live file's signature is $($driverSignature.Status)" }); continue }
+                        if (Test-Path -LiteralPath $target) { [void]$results.Add([ordered]@{ file = $rel; result = 'present'; reason = '' }); continue }
+                        $folder = Split-Path -Parent $target
+                        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
+                        Copy-Item -LiteralPath $live -Destination $target
+                        if ((Get-FileHash -LiteralPath $live -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) {
+                            Remove-Item -LiteralPath $target
+                            [void]$results.Add([ordered]@{ file = $rel; result = 'failed'; reason = 'the copy did not match the live file' })
+                        } else {
+                            [void]$results.Add([ordered]@{ file = $rel; result = 'copied'; reason = '' })
+                        }
+                    } catch {
+                        $name = if ($rel) { $rel } else { $service.PSChildName }
+                        [void]$results.Add([ordered]@{ file = $name; result = 'failed'; reason = $_.Exception.Message })
+                    }
+                }
+            }
+            $json = ConvertTo-Json -InputObject @($results.ToArray()) -Depth 3
+            [System.IO.File]::WriteAllText((Join-Path $logs 'boot-drivers.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
+        } catch {
+            Write-Output "the boot-driver step failed: $($_.Exception.Message)"
+        }"#;
 
 /// Downloads `url` to `path`, carrying on from what is already there when the server answers a range request (the
 /// controller serves the ISO with range processing). A server that ignores the range sends the whole file, which
@@ -1686,7 +1818,7 @@ mod tests {
             purpose: Purpose::Upgrade,
             upgrade_note: Some("u".into()),
             upgrade_failure: Some("f".into()),
-            suspects: Suspects { reseal_failed: Some("0x80310030".into()), uncopied: vec![r"CrowdStrike\CSBoot.sys".into()], bitlocker: Some("b".into()) },
+            suspects: Suspects { reseal_failed: Some("0x80310030".into()), uncopied: vec![r"CrowdStrike\CSBoot.sys".into()], bitlocker: Some("b".into()), boot_drivers: vec![BootDriver { file: r"System32\drivers\CrowdStrike\CSBoot.sys".into(), result: "copied".into(), reason: Some("r".into()) }] },
             setup_started_at: Some("2026-12-11 09:30:00".into()),
             copy_failures: 2,
         };
@@ -1725,7 +1857,8 @@ mod tests {
         // The image checks are made on the mounted ISO, before the copy; the signature check again on the copy.
         assert!(at("Get-WindowsImage") < copy);
         assert_eq!(script.matches("Get-AuthenticodeSignature -LiteralPath $setup").count(), 2);
-        assert!(script.rfind("Get-AuthenticodeSignature").unwrap() > from_copy && script.rfind("Get-AuthenticodeSignature").unwrap() < start);
+        let setup_check = script.rfind("Get-AuthenticodeSignature -LiteralPath $setup").unwrap();
+        assert!(setup_check > from_copy && setup_check < start);
         // `$mounted` cleared, so `finally` has nothing left to dismount, and a failed copy or dismount is exit 3.
         assert!(at("$mounted = $null\n    $setup = Join-Path $media") > dismount);
         assert!(script.contains("(robocopy exit $LASTEXITCODE)\"; exit 3") && script.contains("could not dismount the ISO: $($_.Exception.Message)\"; exit 3"));
@@ -1733,6 +1866,106 @@ mod tests {
         assert!(script.contains("if ($LASTEXITCODE -ge 8) {"), "{script}");
         // BitLocker is never touched before or during setup: only `after_setup` suspends it.
         assert!(!script.contains("BitLocker"));
+    }
+
+    /// IP-1154 (K2): after setup's exit-code check and before the script ends (which is what reports the run staged), boot-start
+    /// drivers setup left out of NewOS are copied in. Nothing is overwritten, and only Start 0 is looked at.
+    #[test]
+    fn the_boot_driver_step_comes_after_setups_exit_check_and_never_overwrites() {
+        let script = setup_script(Path::new(r"C:\s\x.iso"), Path::new(r"C:\s\setup-media"), 26300, "en-GB", Path::new(r"C:\s\setup-logs")).unwrap();
+        let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text} is not in the script"));
+        let exit_check = at("if ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3) {");
+        let step = at("$newOs = Join-Path $env:SystemDrive");
+        let done = at("        exit 0\n    }\n    exit 1");
+        assert!(at("Start-Process -FilePath $setup") < exit_check && exit_check < step && step < done, "{script}");
+        assert!(script.contains("$values.Start -ne 0"), "Start 0 only");
+        assert!(script.contains("-Path $folder") && script.contains("Test-Path -LiteralPath $target) { [void]$results.Add([ordered]@{ file = $rel; result = 'present'"));
+        assert!(!script.contains("-Force"), "never -Force on an existing target");
+        assert!(script.contains("Get-FileHash") && script.contains("boot-drivers.json"));
+        // A failure inside the step is its own try/catch: setup has staged, so the script still ends 0.
+        assert!(script.contains("the boot-driver step failed"));
+    }
+
+    fn driver(file: &str, result: &str) -> BootDriver {
+        BootDriver { file: file.into(), result: result.into(), reason: None }
+    }
+
+    #[test]
+    fn boot_drivers_json_reaches_the_note_and_the_rollback_reason() {
+        let dir = std::env::temp_dir().join(format!("kintsugi-boot-drivers-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("boot-drivers.json");
+        // PowerShell's own shapes: a BOM, several entries, and a single one that is an object, not an array.
+        fs::write(
+            &file,
+            "\u{feff}[{\"file\":\"System32\\\\drivers\\\\CrowdStrike\\\\CSBoot.sys\",\"result\":\"copied\",\"reason\":\"\"},\
+             {\"file\":\"System32\\\\drivers\\\\a.sys\",\"result\":\"present\",\"reason\":\"\"},\
+             {\"file\":\"System32\\\\drivers\\\\b.sys\",\"result\":\"failed\",\"reason\":\"x\"},\
+             {\"file\":\"System32\\\\drivers\\\\c.sys\",\"result\":\"skipped\",\"reason\":null}]",
+        )
+        .unwrap();
+        let read = read_boot_drivers(&file);
+        assert_eq!(read.len(), 2, "present and skipped are not kept: {read:?}");
+        let suspects = Suspects { boot_drivers: read, ..Suspects::default() };
+        assert_eq!(suspects.words().as_deref(), Some(r"copied CrowdStrike\CSBoot.sys into the new Windows, b.sys missing from the new Windows"));
+        assert_eq!(
+            staged_note("an in-place repair install is staged", &suspects),
+            r"an in-place repair install is staged; setup's log: copied CrowdStrike\CSBoot.sys into the new Windows, b.sys missing from the new Windows"
+        );
+
+        // A single object, an empty array, a missing file and rubbish all read cleanly.
+        fs::write(&file, r#"{"file":"System32\\drivers\\z.sys","result":"copied","reason":""}"#).unwrap();
+        assert_eq!(read_boot_drivers(&file).len(), 1);
+        fs::write(&file, "[]").unwrap();
+        assert!(read_boot_drivers(&file).is_empty());
+        assert_eq!(Suspects::default().words(), None, "an empty array adds no text");
+        assert_eq!(Suspects { boot_drivers: vec![driver("System32\\drivers\\a.sys", "present")], ..Suspects::default() }.words(), None);
+        fs::write(&file, "not json").unwrap();
+        assert!(read_boot_drivers(&file).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+        assert!(read_boot_drivers(&file).is_empty());
+    }
+
+    #[test]
+    fn a_driver_the_step_could_not_copy_is_named_in_the_rollback_reason_but_a_copied_one_is_not() {
+        let logs = std::env::temp_dir().join(format!("kintsugi-setup-logs-bootdrv-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&logs);
+        fs::create_dir_all(logs.join("Rollback")).unwrap();
+        fs::write(logs.join(r"Rollback\setupact.log"), "x MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]\r\n").unwrap();
+        let failed = Suspects { boot_drivers: vec![driver(r"System32\drivers\CrowdStrike\CSBoot.sys", "failed")], ..Suspects::default() };
+        let reason = rollback_reason(&logs, &failed, None).unwrap();
+        let copied = Suspects { boot_drivers: vec![driver(r"System32\drivers\CrowdStrike\CSBoot.sys", "copied")], ..Suspects::default() };
+        let said_copied = rollback_reason(&logs, &copied, None).unwrap();
+        let _ = fs::remove_dir_all(&logs);
+        assert!(reason.contains(r", and CrowdStrike\CSBoot.sys missing from the new Windows (setup's logs: "), "{reason}");
+        assert!(!said_copied.contains("missing"), "{said_copied}");
+    }
+
+    /// Runs the real PowerShell function: `real_windows` so a run without PowerShell (Wine) skips it.
+    #[cfg(windows)]
+    mod real_windows {
+        use super::*;
+
+        fn resolve(image_path: &str) -> String {
+            let script = format!("{RESOLVE_DRIVER_PATH_PS}\n$r = Get-DriverRelativePath '{image_path}' 'C:\\Windows'\nif ($r) {{ $r }} else {{ 'NULL' }}");
+            let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+
+        #[test]
+        fn the_three_image_path_forms_resolve_and_anything_else_is_skipped() {
+            let want = r"System32\drivers\CrowdStrike\CSBoot.sys";
+            assert_eq!(resolve(r"\SystemRoot\System32\drivers\CrowdStrike\CSBoot.sys"), want);
+            assert_eq!(resolve(r"System32\drivers\CrowdStrike\CSBoot.sys"), want);
+            assert_eq!(resolve(r"\??\C:\Windows\System32\drivers\CrowdStrike\CSBoot.sys"), want);
+            assert_eq!(resolve(r"\??\c:\WINDOWS\system32\DRIVERS\CrowdStrike\CSBoot.sys"), r"system32\DRIVERS\CrowdStrike\CSBoot.sys");
+            assert_eq!(resolve(r"\SystemRoot\System32\notepad.exe"), "NULL");
+            assert_eq!(resolve(r"\??\D:\Windows\System32\drivers\a.sys"), "NULL");
+            assert_eq!(resolve(r"\SystemRoot\System32\drivers\..\evil.sys"), "NULL");
+            assert_eq!(resolve(r"\SystemRoot\System32\drivers\"), "NULL");
+            assert_eq!(resolve(""), "NULL");
+        }
     }
 
     #[test]
