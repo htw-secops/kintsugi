@@ -37,6 +37,22 @@
 //! start beside it, and what it empties is downloaded again afterwards rather than deleted after being fetched. It is
 //! killed at [`BUDGET`] (60 minutes), which holds the tray's queue for at most that long, like the silent pass.
 //!
+//! **The component store clean-up (DISM `/StartComponentCleanup`) runs last, and is left running when its time is up** (IP-1210).
+//! It can take an hour on a slow PC and used to come first, unbounded, so the agent's kill at [`BUDGET`] lost the whole run's
+//! result: one PC's clean-up on 14 Dec was "stopped after 60 minutes" having freed nothing it could report. Now every other
+//! phase runs first, and DISM is started without waiting and given what is left of 50 minutes since the script began; if
+//! it is still going then the script says so, reports, and ends before the kill. It is not killed: stopping a servicing
+//! operation half way is worse than letting it finish, the same reasoning `update_repair` gives for DISM and wusa. A DISM
+//! already running is not started beside.
+//!
+//! **A PC still short of space for a Windows update repair has hibernation turned off** (IP-1210, Shane: "Turn hibernation
+//! off"). `update_repair` leaves `repair-short-of-space` holding the bytes its package step needed (or empty, for the 10 GB
+//! pre-check and a failed install). If that marker existed when an automatic run started, and after the run free space is still
+//! below that figure (the policy's `freeSpaceGb` when the marker is empty) and `hiberfil.sys` exists, the run turns
+//! hibernation off with `powercfg /hibernate off` and says how much it freed ([`hibernation_to_turn_off`]). Kintsugi never
+//! turns it back on: a PC with no room for its own updates is worse off than one that cannot hibernate. Never on a
+//! requested run or a preview, and under the same [`held`] guards as the rest.
+//!
 //! **What happened is told to the server as a `DiskCleanup` event** on the host-health-events route (no new route), which
 //! the server keeps on the host's Activity timeline and leaves out of device health. Its detail names each profile and
 //! folder removed. It is saved before it is sent ([`State::unsent`]) and sent again each hour until the server takes it,
@@ -60,7 +76,8 @@ use crate::policy::{self, DiskCleanupPolicy};
 
 const SCRIPT: &str = include_str!("disk_cleanup.ps1");
 
-/// The longest a clean-up may run before it is killed. DISM's component cleanup is most of it.
+/// The longest a clean-up may run before it is killed. DISM's component cleanup is most of it, and it is last: the script
+/// gives it only what is left of 50 minutes, so the script ends before this kill.
 pub(crate) const BUDGET: Duration = Duration::from_secs(60 * 60);
 
 /// The automatic triggers run at most once in this long, measured from the start of the last run of either kind.
@@ -296,6 +313,65 @@ pub(crate) fn script_text(policy: &DiskCleanupPolicy, dry_run: bool, keep_setup_
         policy.downloads_days,
         ps_quote(empty_downloads_of.unwrap_or_default()),
     )
+}
+
+/// What turning hibernation off was for, when the run decided to ([`hibernation_to_turn_off`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HibernationOff {
+    /// What the Windows update repair needed free, in bytes.
+    pub needed: u64,
+    /// What the clean-up left free.
+    pub free: u64,
+    /// The size of `hiberfil.sys`, which turning hibernation off gives back.
+    pub freed: u64,
+}
+
+/// Whether this run turns hibernation off. `marker` is what `repair-short-of-space` held *before* the run deleted it
+/// (`update_repair::short_of_space_marker`: `None` no marker, `Some(None)` empty, `Some(Some(bytes))` a figure), `free_after`
+/// what the run left free, and `hiberfile` the size of `hiberfil.sys` read beforehand, `None` when there is none. Never on a
+/// requested run (an administrator asked to free space, not to change how the PC sleeps). The caller never asks on a preview.
+pub(crate) fn hibernation_to_turn_off(trigger: Trigger, marker: Option<Option<u64>>, free_space_gb: u32, free_after: Option<u64>, hiberfile: Option<u64>) -> Option<HibernationOff> {
+    if trigger == Trigger::Requested {
+        return None;
+    }
+    let needed = marker?.unwrap_or(u64::from(free_space_gb) * GIB);
+    let free = free_after?;
+    let freed = hiberfile?;
+    (free < needed).then_some(HibernationOff { needed, free, freed })
+}
+
+/// The sentence added to the run's detail when hibernation was turned off.
+fn hibernation_words(off: &HibernationOff) -> String {
+    format!(
+        "Hibernation was turned off to free {}, because a Windows update repair needed {} and the clean-up left {}.",
+        gb(off.freed),
+        gb(off.needed),
+        gb(off.free)
+    )
+}
+
+/// `hiberfil.sys`'s size, or `None` when there is no such file (hibernation already off) or it cannot be read.
+fn hiberfil_bytes() -> Option<u64> {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    std::fs::metadata(format!("{drive}\\hiberfil.sys")).ok().map(|meta| meta.len())
+}
+
+/// `powercfg /hibernate off`, from System32, within a minute. `true` when it said so.
+fn turn_hibernation_off() -> bool {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let mut command = Command::new(format!("{root}\\System32\\powercfg.exe"));
+    command.args(["/hibernate", "off"]);
+    match os_update::run_within(command, Duration::from_secs(60)) {
+        Ok(output) if output.status.success() => true,
+        Ok(output) => {
+            logging::warn(&format!("disk clean-up: powercfg /hibernate off failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+            false
+        }
+        Err(err) => {
+            logging::warn(&format!("disk clean-up: powercfg /hibernate off did not run: {err:#}"));
+            false
+        }
+    }
 }
 
 /// The script's `RESULT=` line.
@@ -627,6 +703,9 @@ pub(crate) fn run_requested(in_maintenance: bool) -> (&'static str, String) {
 /// 24 hours, then the event to send. `empty_downloads_of`: the warned profile, whose Downloads is emptied.
 fn run_live(policy: &DiskCleanupPolicy, trigger: Trigger, empty_downloads_of: Option<&str>) -> Result<CleanupResult> {
     update_state(|state| state.last_run = Some(now_epoch()));
+    // Read before it is deleted: whether the repair was short of space, and by how much, decides about hibernation below.
+    let short_of_space = crate::update_repair::short_of_space_marker();
+    let hiberfile = hiberfil_bytes();
     // The update's reason to clean is spent; the marker is left again if it is still short.
     let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
 
@@ -637,6 +716,13 @@ fn run_live(policy: &DiskCleanupPolicy, trigger: Trigger, empty_downloads_of: Op
     };
     if let (Some(profile), Ok(_)) = (empty_downloads_of, &outcome) {
         detail = format!("Emptied the Downloads folder in {profile}, except files in use, an hour after the person signed in answered the warning. {detail}");
+    }
+    if let Ok(result) = &outcome {
+        if let Some(off) = hibernation_to_turn_off(trigger, short_of_space, policy.free_space_gb, result.free_after, hiberfile) {
+            if turn_hibernation_off() {
+                detail = format!("{} {detail}", hibernation_words(&off));
+            }
+        }
     }
     let detail = cut(&detail, MAX_DETAIL_CHARS);
     logging::info(&format!("disk clean-up: {detail}"));
@@ -1042,5 +1128,56 @@ mod tests {
     #[test]
     fn the_event_time_is_rfc3339_utc() {
         assert_eq!(format_utc(1_800_000_000).as_deref(), Some("2027-01-15T08:00:00Z"));
+    }
+
+    /// IP-1210: DISM `/StartComponentCleanup` used to run first with `-Wait`, so the kill at the budget lost every other
+    /// phase's result. It is the last phase, started without waiting, and given what is left of 50 minutes.
+    #[test]
+    fn the_component_store_clean_up_is_last_and_is_left_running_when_its_time_is_up() {
+        let script = SCRIPT;
+        let dism = script.find("/StartComponentCleanup /Quiet").expect("DISM is run");
+        for phase in ["Phase 1:", "Phase 1b:", "Phase 1e:", "Phase 1f:", "Phase 2:", "Phase 3:"] {
+            assert!(script.find(phase).unwrap() < dism, "{phase} runs before DISM");
+        }
+        assert!(dism < script.find("RESULT=").unwrap(), "DISM is before the result is printed");
+        assert!(script.contains("$started = Get-Date"));
+        assert!(script.find("$started = Get-Date").unwrap() < script.find("Phase 1:").unwrap(), "the clock starts at the top");
+        let line = script.lines().find(|line| line.contains("/StartComponentCleanup /Quiet")).unwrap();
+        assert!(line.contains("-PassThru") && !line.contains("-Wait") && !line.contains("-NoNewWindow"), "{line}");
+        assert!(script.contains("$dism.WaitForExit($leftMs)") && script.contains("50 * 60"));
+        assert!(script.contains("Get-Process -Name Dism"), "not started beside a DISM already running");
+        assert!(script.contains("Component store clean-up is still running after $minutes minutes; it finishes by itself"));
+        assert!(!script.contains("$dism.Kill") && !script.contains("Stop-Process"), "a servicing operation is never killed");
+        assert!(BUDGET > Duration::from_secs(50 * 60), "the script ends before the agent's kill");
+    }
+
+    const BIG: u64 = 40 * GIB;
+
+    #[test]
+    fn hibernation_is_turned_off_when_the_repair_was_short_and_the_clean_up_left_it_short() {
+        // The marker's own figure.
+        let off = hibernation_to_turn_off(Trigger::UpdateShortOfSpace, Some(Some(16 * GIB)), 15, Some(10 * GIB), Some(BIG));
+        assert_eq!(off, Some(HibernationOff { needed: 16 * GIB, free: 10 * GIB, freed: BIG }));
+        // Whatever set the run off: the marker existing is what counts.
+        assert!(hibernation_to_turn_off(Trigger::LowSpace, Some(Some(16 * GIB)), 15, Some(10 * GIB), Some(BIG)).is_some());
+        // An empty marker aims for the policy's free space.
+        let empty = hibernation_to_turn_off(Trigger::UpdateShortOfSpace, Some(None), 15, Some(14 * GIB), Some(BIG)).unwrap();
+        assert_eq!(empty.needed, 15 * GIB);
+        assert!(hibernation_to_turn_off(Trigger::UpdateShortOfSpace, Some(None), 15, Some(15 * GIB), Some(BIG)).is_none(), "at the figure is enough");
+    }
+
+    #[test]
+    fn hibernation_is_left_alone_with_no_marker_no_hiberfile_enough_space_or_a_request() {
+        assert_eq!(hibernation_to_turn_off(Trigger::LowSpace, None, 15, Some(GIB), Some(BIG)), None, "no marker");
+        assert_eq!(hibernation_to_turn_off(Trigger::UpdateShortOfSpace, Some(Some(16 * GIB)), 15, Some(GIB), None), None, "hiberfil.sys absent");
+        assert_eq!(hibernation_to_turn_off(Trigger::UpdateShortOfSpace, Some(Some(16 * GIB)), 15, Some(20 * GIB), Some(BIG)), None, "enough space after");
+        assert_eq!(hibernation_to_turn_off(Trigger::UpdateShortOfSpace, Some(Some(16 * GIB)), 15, None, Some(BIG)), None, "free space unreadable");
+        assert_eq!(hibernation_to_turn_off(Trigger::Requested, Some(Some(16 * GIB)), 15, Some(GIB), Some(BIG)), None, "never on a requested run");
+    }
+
+    #[test]
+    fn the_detail_says_what_hibernation_freed_and_why() {
+        let words = hibernation_words(&HibernationOff { needed: 16 * GIB, free: 10 * GIB, freed: 32 * GIB });
+        assert_eq!(words, "Hibernation was turned off to free 32.0 GB, because a Windows update repair needed 16.0 GB and the clean-up left 10.0 GB.");
     }
 }
