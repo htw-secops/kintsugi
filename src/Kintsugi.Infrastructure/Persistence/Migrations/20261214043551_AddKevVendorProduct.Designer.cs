@@ -13,7 +13,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Kintsugi.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(ApplicationDbContext))]
-    [Migration("20261214073533_AddKevVendorProduct")]
+    [Migration("20261214043551_AddKevVendorProduct")]
     partial class AddKevVendorProduct
     {
         /// <inheritdoc />
@@ -3894,9 +3894,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("KevKnownRansomwareUse")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("KevName")
+                        .HasColumnType("text");
+
                     b.Property<string>("KevProduct")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)");
+                        .HasColumnType("text");
 
                     b.Property<string>("KevRequiredAction")
                         .HasColumnType("text");
@@ -3905,8 +3907,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("text");
 
                     b.Property<string>("KevVendorProject")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)");
+                        .HasColumnType("text");
 
                     b.Property<bool>("KnownExploited")
                         .HasColumnType("boolean");

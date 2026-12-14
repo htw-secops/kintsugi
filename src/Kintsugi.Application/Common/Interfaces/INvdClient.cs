@@ -31,6 +31,10 @@ public interface INvdClient
     /// </summary>
     Task<IReadOnlyList<NvdCveRecord>> GetCvesForCpeAsync(string cpeName, string? apiKey, CancellationToken cancellationToken);
 
+    /// <summary>One CVE by its id, or null when NVD does not hold it (yet). For a CISA-listed CVE that matched nothing
+    /// installed, which the CPE query above never returns, so it has no score until it is asked for by id.</summary>
+    Task<NvdCveRecord?> GetCveAsync(string cveId, string? apiKey, CancellationToken cancellationToken);
+
     /// <summary>
     /// Whether NVD's CPE dictionary contains any product matching <paramref name="cpeMatchString"/>
     /// — a vendor-and-product-only CPE name, as <c>CpeMapping.ToCpeMatchString</c> builds.

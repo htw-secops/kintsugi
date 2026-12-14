@@ -156,6 +156,7 @@ public class CveNotAffectedTests
         mapping.Confirm("adobe", "acrobat", CpeSuggestionSource.Manual);
         var assessment = CpeAssessment.Queue(mapping.Id, "26.003.22210");
         // The other stages answered with nothing, so this run is only the NVD stage.
+        repository.Setup(r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<Vulnerability>());
         repository.Setup(r => r.GetKnownExploitedAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<Vulnerability>());
         repository.Setup(r => r.GetInstalledApplicationSubjectsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<DiscoveredSubject>());
         repository.Setup(r => r.GetOperatingSystemFactsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<HostOperatingSystemFacts>());

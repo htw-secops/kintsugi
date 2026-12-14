@@ -3891,9 +3891,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("KevKnownRansomwareUse")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("KevName")
+                        .HasColumnType("text");
+
                     b.Property<string>("KevProduct")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)");
+                        .HasColumnType("text");
 
                     b.Property<string>("KevRequiredAction")
                         .HasColumnType("text");
@@ -3902,13 +3904,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("text");
 
                     b.Property<string>("KevVendorProject")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)");
+                        .HasColumnType("text");
 
                     b.Property<bool>("KnownExploited")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("LastModifiedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("NvdCheckedUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("PublishedUtc")
