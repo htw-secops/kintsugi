@@ -134,5 +134,18 @@ void main() {
       expect(find.text('NOT IMPACTED'), findsOneWidget);
       expect(find.text('CHECKED'), findsOneWidget);
     });
+
+    testWidgets('a bad id is explained without asking the server', (
+      tester,
+    ) async {
+      final repo = await pump(tester, _json());
+
+      await tester.enterText(find.byType(TextField), 'abc');
+      await tester.tap(find.text('Check'));
+      await tester.pumpAndSettle();
+
+      expect(repo.asked, isNull);
+      expect(find.textContaining('such as CVE-2026-12345'), findsOneWidget);
+    });
   });
 }

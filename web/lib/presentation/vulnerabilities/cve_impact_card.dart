@@ -16,6 +16,8 @@ import '../../domain/usecases/vulnerability_usecases.dart';
 /// The answer is deliberately lopsided. A "yes" is shown whenever Kintsugi cannot prove a "no", and the card says whether the
 /// yes is confirmed (a real match) or assumed (nothing could be ruled out). Clicking the verdict opens the explanation:
 /// why, the evidence per source, and what to fix.
+final _cveShape = RegExp(r'^CVE-\d{4}-\d{4,}$', caseSensitive: false);
+
 class CveImpactCard extends StatefulWidget {
   const CveImpactCard({super.key});
 
@@ -39,6 +41,14 @@ class _CveImpactCardState extends State<CveImpactCard> {
   Future<void> _check() async {
     final id = _id.text.trim();
     if (id.isEmpty || _busy) return;
+    // The server refuses anything else with a bare 400, which reads as a fault. Say what to type instead.
+    if (!_cveShape.hasMatch(id)) {
+      setState(() {
+        _error = 'Enter a CVE id, such as CVE-2026-12345.';
+        _impact = null;
+      });
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;

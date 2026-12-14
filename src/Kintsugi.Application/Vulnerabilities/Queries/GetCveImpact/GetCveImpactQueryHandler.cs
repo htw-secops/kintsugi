@@ -126,7 +126,14 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
             : new("Linux packages", ImpactEvidenceResult.Clear, "No installed package matches this CVE."));
         evidence.Add(falconDevices > 0
             ? new("CrowdStrike", ImpactEvidenceResult.Found, $"{falconDevices} device(s) with an open finding.")
-            : new("CrowdStrike", ImpactEvidenceResult.Clear, "No open finding."));
+            : new("CrowdStrike", ImpactEvidenceResult.Clear, "No open finding in the last sync. Nothing here if CrowdStrike is not connected."));
+
+        if (finding is not null || falconDevices > 0)
+        {
+            // A real match settles the verdict, so "we do not track this product" is no longer evidence worth showing.
+            evidence.RemoveAll(e => e.Source == "Product"
+                || (e.Source == "Applications and operating system" && e.Result != ImpactEvidenceResult.Found));
+        }
 
         var fixes = subjects.Select(s => new ImpactFixDto(
             s.DisplayName, s.Version, s.HostCount, s.SubjectKind == VulnerabilitySubjectKind.OperatingSystemPackage ? "package" : "application")).ToList();

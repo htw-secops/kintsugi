@@ -80,6 +80,7 @@ public class GetCveImpactQueryHandlerTests
         var fix = Assert.Single(result.Fixes);
         Assert.Equal(("Acme Web", "1.2", 3), (fix.Name, fix.Version, fix.HostCount));
         Assert.Equal("Patch it.", result.RequiredAction);
+        Assert.DoesNotContain(result.Evidence, e => e.Source == "Product");
     }
 
     [Fact]
