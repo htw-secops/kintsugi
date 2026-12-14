@@ -1453,7 +1453,7 @@ Flatpak rebuild under the same version string) or `PerUserOnly` (a Windows appli
 whose version is the lowest among whoever is signed in). Two more closures need no success report, because none
 will ever come (`InstallationRules`, which the agent's work list applies too, so the two never disagree): a stale
 registration beside a current one of the same package (same manager, same catalog id, another name: a Visual C++
-2015-2019 entry left behind by the v14 runtime that replaced it) closes as `FalsePositiveAutoResolved`, and a patch
+2015-2019 entry left behind by the v14 runtime that replaced it) closes as `FalsePositiveAutoResolved`, **as does a lower entry beside a higher one under the same name** (IP-1212: Visual C++ 2005 x64's SP1 install, 8.0.61000, leaves the RTM entry, 8.0.50727.42, beside it, so the lower one was "patched" every day for ever; `InstallationRules.IsLowerEntryOfSameName` makes only the highest readable version of a name on a host evaluated, in the work list and the reconciler alike, and a per-user-only higher row proves nothing), and a patch
 the agent will never run again closes as `NoLongerApplicable`: the application is gone from an inventory that would
 have listed it (for a package manager, only when that manager's row has packages under it, so one failed `winget list`
 cannot close every winget failure; and only once the failure is more than 7 days old, `AbsenceGracePeriod`, because an
@@ -3104,11 +3104,11 @@ it with the reason on stderr, and the download folder is always deleted. **The f
 re-runs the old product's install sequence, which failed LibreOffice 7.6.7.2 with 1603 (Error 1907, could not register a
 font). So the verified, renamed MSI's folder is first registered as an install source of the product
 (`MsiSourceListAddSourceEx`, per machine, `Add-MsiSource`) and the upgrade run again with nothing repaired; only if that
-upgrade still ends in 1612/1714, or the source cannot be registered, is `/fv` run as before. The output says which route
+upgrade still ends in 1612/1714, or the source cannot be registered, is `/fv` run as before. **Before `/fv`, the verified MSI is copied** (IP-1212): `/fv` failed two PCs' LibreOffice 7.6.7.2 with Error 1907 (RegisterFonts), so `Get-MsiLocalPackagePath` reads the product's `LocalPackage` from `Installer\UserData\S-1-5-18\Products\<packed>\InstallProperties` (read only; per-machine products only, and only a `.msi` directly under `%WINDIR%\Installer`) and, when that file is missing, `Copy-MsiToLocalPackage` copies the already-verified MSI there and keeps it only when its SHA-256 equals the source's. That writes one file and runs no install sequence. No value, another path, a file already there or a mismatch keep `/fv`, and stdout says which way it went. The output says which route
 was used, and the source and its folder are cleared afterwards. Not yet proven on a real PC: see the IP-1191 card. A network failure partway
 (`0x80072EFF`, `0x80072F19`, `0x80072F78`, `0x80072EE7`, `0x80072EFD`, `0x80072EE2`) is run once more after a minute.
 
-**Two codes are reinstalled, and that is the script's only uninstall outside a Prohibited title.** `0x8A150114` (the
+**Four triggers reinstall, and that is the script's only uninstall outside a Prohibited title.** The fourth (IP-1212, Shane's "Yes, reinstall" of 15 Dec 2026, **Adobe Acrobat only**): winget's `0x8A150006` with the installer's own exit **1646** (`ERROR_PATCH_REMOVAL_UNSUPPORTED`, an earlier Acrobat patch the update cannot remove; 2 PCs failed 30 times each) for an id `Adobe.Acrobat*`; another id with 1646 is a question for the owner, not a reinstall. Same safeguards as the others, `Test-NeverUninstalled` still wins and Acrobat is not on it. The first two are these two codes. `0x8A150114` (the
 installer refuses to upgrade an existing installation: PDF Architect 9 on 24 hosts) and `0x8A15008E` (the new version
 uses a different install technology: PDFCreator 5 to 6, HP Support Assistant 8 to 9) can never be upgraded in place, so
 `Invoke-ReinstallForUpgrade` does what an administrator would: remove the old version and install the new. The owner

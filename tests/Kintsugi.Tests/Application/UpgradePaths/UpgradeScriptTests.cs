@@ -612,7 +612,8 @@ public class UpgradeScriptTests
         Assert.Contains("CFBundleShortVersionString", script);
         Assert.Contains("/usr/libexec/PlistBuddy", script);
         // A brew success is never second-guessed: only a failure can be turned into a success.
-        Assert.Contains("if [ \"$status\" -eq 0 ]; then\n  exit 0\nfi", script);
+        // IP-1212 adds only a report before that exit (report_stale_install), never a different status.
+        Assert.Contains("report_stale_install || true\n  fi\n  exit 0\nfi", script);
     }
 
     [Fact]
@@ -1393,7 +1394,7 @@ public class UpgradeScriptTests
         Assert.Equal(-1978335090, unchecked((int)0x8A15008E));
         var function = script.IndexOf("function Invoke-ReinstallForUpgrade", StringComparison.Ordinal);
         var foreign = script.IndexOf("$foreign = Get-ForeignArchitectureBlock -Code $Code", function, StringComparison.Ordinal);
-        var gate = script.IndexOf("if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign) { return $Code }", function, StringComparison.Ordinal);
+        var gate = script.IndexOf("if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign -and -not $acrobatPatch) { return $Code }", function, StringComparison.Ordinal);
         Assert.True(foreign > function && gate > foreign, "the third trigger is decided before the gate, inside the reinstall");
         var download = script.IndexOf("& $winget download --exact --id $AppId --source winget", function, StringComparison.Ordinal);
         var signature = script.IndexOf("Get-AuthenticodeSignature -FilePath $file.FullName", function, StringComparison.Ordinal);
@@ -1749,6 +1750,200 @@ public class UpgradeScriptTests
         // Only in the uninstall branch of the action modes: the delete sits between that branch's winget call and its end.
         Assert.True(delete > wingetUninstall && delete < script.IndexOf("winget $Mode exited with", StringComparison.Ordinal));
         Assert.Equal(1, CountOf(script, "Remove-Item -LiteralPath \"Registry::"));
+    }
+
+    /// <summary>
+    /// IP-1212, deliverable D (Shane's "Yes, reinstall", 15 Dec 2026): Adobe Acrobat's update failed 0x8A150006 with the
+    /// installer's own exit 1646 (ERROR_PATCH_REMOVAL_UNSUPPORTED) on every cycle. That, for an Adobe.Acrobat* id only,
+    /// takes the same download-check-uninstall-install path as 0x8A150114 and 0x8A15008E.
+    /// </summary>
+    [Theory]
+    // winget's code, the id, what winget printed of the installer's exit, expected in the output
+    [InlineData(-1978335226, "Adobe.Acrobat.Pro", "Installer failed with exit code: 1646", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData(-1978335226, "Adobe.Acrobat.Reader.64-bit", "Installer failed with exit code: 1646", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData(-1978335226, "Adobe.Acrobat.Pro", "Installer failed with exit code: 1646", "Acrobat's update cannot remove an earlier Acrobat patch (installer exit 1646)")]
+    // another id with 1646 is a question for the owner, not a reinstall
+    [InlineData(-1978335226, "Some.OtherApp", "Installer failed with exit code: 1646", "code=-1978335226 calls= slept=0 downloads=0")]
+    // Acrobat with any other installer exit, or none, is not this case
+    [InlineData(-1978335226, "Adobe.Acrobat.Pro", "Installer failed with exit code: 1603", "code=-1978335226 calls= slept=0 downloads=0")]
+    [InlineData(-1978335226, "Adobe.Acrobat.Pro", "", "code=-1978335226 calls= slept=0 downloads=0")]
+    // 1646 under a different winget code is not it either
+    [InlineData(1603, "Adobe.Acrobat.Pro", "Installer failed with exit code: 1646", "code=1603 calls= slept=0 downloads=0")]
+    // the checks before the uninstall are unchanged
+    [InlineData(-1978335226, "Adobe.Acrobat.Pro", "Installer failed with exit code: 1646", "has no valid signature (status NotSigned), so the installed one was kept")]
+    public void WingetScript_ReinstallsAcrobatOnly_WhenItsUpdateCannotRemoveAnEarlierPatch(int code, string id, string printed, string expected)
+    {
+        var mischief = expected.Contains("NotSigned", StringComparison.Ordinal) ? "$script:signatureStatus = 'NotSigned'" : "";
+        var result = WingetFunctions($$"""
+            {{ReinstallHarness}}
+            function Get-InstallerExitCode {
+                $found = $null
+                foreach ($line in @($script:WingetOutput)) { if ("$line" -match '(?i)installer failed with exit code:?\s*(-?\d+)') { $found = [int64] $Matches[1] } }
+                return $found
+            }
+            $AppId = '{{id}}'
+            $AppName = 'Adobe Acrobat (64-bit)'
+            $script:WingetOutput = @('{{printed}}')
+            {{mischief}}
+            $code = Invoke-ReinstallForUpgrade -Code {{code}}
+            "code=$code calls=$($script:calls -join '|') slept=$($script:slept) downloads=$($script:downloads.Count)"
+            "summary=$($script:FailureSummary)"
+            "leftover=$(if ($script:downloadDir) { Test-Path -LiteralPath $script:downloadDir } else { 'none' })"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Contains(expected, result.Value.Output);
+        Assert.DoesNotContain("leftover=True", result.Value.Output);
+    }
+
+    /// <summary>The third and fourth triggers sit in one gate: the Acrobat case is decided before it, inside the reinstall.</summary>
+    [Fact]
+    public void WingetScript_TheAcrobatTrigger_IsDecidedBeforeTheGate_AndNeverBypassesTheNeverUninstalledList()
+    {
+        var script = WingetUpgradeScript.Build();
+        Assert.Equal(-1978335226, unchecked((int)0x8A150006));
+        var function = script.IndexOf("function Invoke-ReinstallForUpgrade", StringComparison.Ordinal);
+        var trigger = script.IndexOf("$acrobatPatch = ($Code -eq -1978335226 -and $AppId -like 'Adobe.Acrobat*' -and (Get-InstallerExitCode) -eq 1646)", function, StringComparison.Ordinal);
+        var gate = script.IndexOf("-not $foreign -and -not $acrobatPatch) { return $Code }", function, StringComparison.Ordinal);
+        var never = script.IndexOf("if (Test-NeverUninstalled) {", function, StringComparison.Ordinal);
+        Assert.True(function >= 0 && trigger > function && gate > trigger && never > gate);
+        Assert.DoesNotContain("'Adobe.Acrobat", script[script.IndexOf("function Test-NeverUninstalled", StringComparison.Ordinal)..][..600]);
+    }
+
+    /// <summary>
+    /// IP-1212, deliverable A: LibreOffice 7.6.7.2's `msiexec /fv` re-cache failed with Error 1907 (RegisterFonts). The
+    /// verified MSI is copied to the exact LocalPackage file instead, SHA-256 compared; anything short of that is the
+    /// old /fv path.
+    /// </summary>
+    [Theory]
+    // what goes wrong, expected in the output
+    [InlineData("", "code=0 upgrades=1 msiexec= copy=same")]
+    [InlineData("$script:localPackage = $null", "msiexec=/fv")]
+    [InlineData("Set-Content -LiteralPath $script:localPackage -Value 'already here'", "msiexec=/fv")]
+    [InlineData("function Copy-MsiToLocalPackage { param([string] $From, [string] $To) $false }", "msiexec=/fv")]
+    public void WingetScript_CopiesTheVerifiedMsiToItsLocalPackage_BeforeFallingBackToFv(string mischief, string expected)
+    {
+        var result = WingetFunctions($$"""
+            {{MissingMsiCacheHarness}}
+            $script:localPackage = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-localpackage-' + [guid]::NewGuid().ToString('N') + '.msi')
+            function Get-MsiLocalPackagePath { param([string] $ProductCode) $script:localPackage }
+            {{mischief}}
+            $code = Invoke-UpgradeAfterMsiRecache -Code 1603
+            $copy = if ($script:localPackage -and (Test-Path -LiteralPath $script:localPackage) -and ((Get-Content -LiteralPath $script:localPackage -Raw).Trim() -eq 'msi')) { 'same' } else { 'none' }
+            "code=$code upgrades=$($script:upgrades) msiexec=$($script:msiexec -join '|') copy=$copy"
+            if ($script:localPackage) { Remove-Item -LiteralPath $script:localPackage -Force -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Contains(expected, result.Value.Output);
+    }
+
+    /// <summary>The LocalPackage read: only a .msi directly under Windows\Installer of a per-machine product counts.</summary>
+    [Theory]
+    [InlineData("Installer/abc.msi", true)]
+    [InlineData("Other/abc.msi", false)]
+    [InlineData("Installer/abc.exe", false)]
+    [InlineData("Installer/sub/abc.msi", false)]
+    [InlineData("Installer/../Other/abc.msi", false)]
+    public void WingetScript_ReadsOnlyAMsiDirectlyUnderWindowsInstaller(string relative, bool accepted)
+    {
+        var result = WingetFunctions($$"""
+            $env:WINDIR = Join-Path ([IO.Path]::GetTempPath()) 'kintsugi-windir'
+            $AppName = 'LibreOffice 7.6.7.2'
+            function Test-PerMachineMsi { param([string] $Name) $true }
+            function Get-ItemProperty { [CmdletBinding()] param([string] $LiteralPath) [pscustomobject]@{ LocalPackage = (Join-Path $env:WINDIR '{{relative}}') } }
+            $path = Get-MsiLocalPackagePath -ProductCode '{39F7F98F-3A8C-43B4-B6C3-778FB442B040}'
+            "accepted=$([bool] $path)"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Contains($"accepted={accepted}", result.Value.Output);
+    }
+
+    /// <summary>
+    /// IP-1212, deliverable C: evidence only. 1603 adds the newest dd_vcredist_/dd_wcf_ log's errors from the last two
+    /// hours; 1646 adds the installer log's patch and removal lines. No exit code changes.
+    /// </summary>
+    [Fact]
+    public void WingetScript_AddsTheBundleLogOn1603_AndThePatchLinesOn1646()
+    {
+        var result = WingetFunctions("""
+            $windir = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-windir-' + [guid]::NewGuid().ToString('N'))
+            $env:WINDIR = $windir
+            New-Item -ItemType Directory -Path (Join-Path $windir 'Temp') -Force | Out-Null
+            $fresh = Join-Path $windir 'Temp\dd_vcredist_amd64_20261215.log'
+            $stale = Join-Path $windir 'Temp\dd_wcf_old.log'
+            Set-Content -LiteralPath $fresh -Value @('MSI (s) (A4:2C): Product: Microsoft Visual C++ v14 -- Error 1714. The older version cannot be removed.')
+            Set-Content -LiteralPath $stale -Value @('Error 9999. an old run')
+            (Get-Item -LiteralPath $stale).LastWriteTime = (Get-Date).AddHours(-5)
+            $installerLog = Join-Path $windir 'none.log'
+            $script:WingetOutput = @('Installer failed with exit code: 1603')
+            "A=" + ((Get-InstallerEvidence) -join ' | ')
+            $installerLog = Join-Path $windir 'upgrade.log'
+            Set-Content -LiteralPath $installerLog -Value @('Applying patch {11111111-2222-3333-4444-555555555555} to the product', 'noise line', 'Removal of the patch is not supported')
+            $script:WingetOutput = @('Installer failed with exit code: 1646')
+            "B=" + ((Get-InstallerEvidence) -join ' | ')
+            $installerLog = Join-Path $windir 'upgrade.log'
+            $script:WingetOutput = @('Installer failed with exit code: 1618')
+            "C=" + ((Get-InstallerEvidence) -join ' | ')
+            Remove-Item -LiteralPath $windir -Recurse -Force
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        var output = result.Value.Output;
+        var a = output.Split('\n').First(l => l.StartsWith("A=", StringComparison.Ordinal));
+        var b = output.Split('\n').First(l => l.StartsWith("B=", StringComparison.Ordinal));
+        var c = output.Split('\n').First(l => l.StartsWith("C=", StringComparison.Ordinal));
+        Assert.Contains("Error 1714. The older version cannot be removed.", a);
+        Assert.DoesNotContain("Error 9999", a);
+        Assert.Contains("Applying patch {11111111-2222-3333-4444-555555555555}", b);
+        Assert.Contains("Removal of the patch is not supported", b);
+        Assert.DoesNotContain("noise line", b);
+        Assert.DoesNotContain("noise line", c);
+        Assert.DoesNotContain("Error 1714", c);
+    }
+
+    /// <summary>IP-1212, deliverable C for Homebrew: a stale bundle after a clean brew exit is described, never failed or fixed.</summary>
+    [Fact]
+    public void HomebrewScript_SaysWhereTheStaleBundleIs_WhenBrewExitedCleanlyButTheAppIsBehind()
+    {
+        var script = HomebrewUpgradeScript.Build();
+        var call = script.IndexOf("if [ -n \"$TARGET\" ] && ! installed_is_current; then", StringComparison.Ordinal);
+        var exit = script.IndexOf("exit 0", call, StringComparison.Ordinal);
+        var report = script.IndexOf("report_stale_install || true", call, StringComparison.Ordinal);
+        Assert.True(call >= 0 && report > call && report < exit, "the report runs before the success exit and cannot fail it");
+        Assert.Contains("brew list --cask --versions \"$APP_NAME\"", script);
+        Assert.Contains("Caskroom versions:", script);
+        Assert.Contains("bundle: $found", script);
+    }
+
+    /// <summary>IP-1212: HP Support Assistant's own silent uninstall form is in the table, with its two sources.</summary>
+    [Fact]
+    public void WingetScript_HasHpSupportAssistantsSilentUninstallRow()
+    {
+        var script = WingetUpgradeScript.Build();
+        Assert.Contains("'UninstallHPSA.exe' = '/s /v/qn UninstallKeepPreferences=FALSE'", script);
+        Assert.Contains("https://h30434.www3.hp.com/t5/Desktop-Software-and-How-To-Questions/HP-Support-Assistant-Silent-Uninstall/m-p/7832091", script);
+        Assert.Contains("https://silentinstallhq.com/hp-support-assistant-silent-uninstall-powershell/", script);
+        Assert.Contains("suppresses the \"save personal settings\" prompt", script);
+        Assert.True(script.IndexOf("'UninstallHPSA.exe' = ", StringComparison.Ordinal) > script.IndexOf("$SilentUninstallers = @{", StringComparison.Ordinal));
     }
 
     /// <summary>IP-1191: an error nothing catches ends the run with a line of its own on stderr, never exit 1 and no cause.</summary>
