@@ -15,6 +15,7 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
+import 'cve_impact_card.dart';
 import 'vulnerabilities_bloc.dart';
 
 /// Which published CVEs affect the versions this fleet has installed.
@@ -63,6 +64,8 @@ class _VulnerabilitiesView extends StatelessWidget {
                 'exploited in the wild.',
             children: [
               if (state.error != null) AlertBox.error(state.error!),
+              const CveImpactCard(),
+              const SizedBox(height: 20),
               if (overview != null) ...[
                 _SummaryPanel(summary: overview.summary),
                 const SizedBox(height: 20),

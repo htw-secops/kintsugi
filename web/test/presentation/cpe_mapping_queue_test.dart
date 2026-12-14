@@ -5,6 +5,7 @@ import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/core/widgets/buttons.dart';
 import 'package:kintsugi_web/core/widgets/form_bits.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
+import 'package:kintsugi_web/domain/entities/cve_impact.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
@@ -352,6 +353,9 @@ CpeMapping _mapping({
 /// that re-sort is what the keyed rows are for. Its bulk confirm skips a subject with nothing
 /// proposed, exactly as `ConfirmCpeMappingsCommandHandler` does.
 class _FakeVulnerabilityRepository implements VulnerabilityRepository {
+  @override
+  Future<CveImpact> readImpact(String cveId) => throw UnimplementedError();
+
   _FakeVulnerabilityRepository(this._mappings);
 
   List<CpeMapping> _mappings;
