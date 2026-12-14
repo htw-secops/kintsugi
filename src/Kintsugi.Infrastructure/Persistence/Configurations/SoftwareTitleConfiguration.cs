@@ -24,6 +24,9 @@ public class SoftwareTitleConfiguration : IEntityTypeConfiguration<SoftwareTitle
         // AssignedHostIds: nothing queries from the host side, and a removed host's id just stops matching.
         builder.Property(t => t.SecretNames);
         builder.Property(t => t.AssignedHostIds);
+        // IP-1179. uuid[], like AssignedHostIds; the AddSoftwareTitleExclusions migration gives every existing title an
+        // empty array, so nothing changes until an administrator exempts a host.
+        builder.Property(t => t.ExcludedHostIds).HasDefaultValueSql("'{}'::uuid[]");
         builder.Property(t => t.AssignedBy).HasMaxLength(255);
         builder.Property(t => t.CreatedBy).HasMaxLength(255);
         builder.Property(t => t.ActionSignature).HasMaxLength(256);

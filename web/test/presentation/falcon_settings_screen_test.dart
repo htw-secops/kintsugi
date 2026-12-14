@@ -148,6 +148,31 @@ void main() {
     expect(find.text('new-secret'), findsNothing);
   });
 
+  testWidgets('the secret field is hidden, takes paste only, and its text is not exposed to assistive tools', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await _open(tester, _fresh);
+    await tester.enterText(find.widgetWithText(TextField, 'Required'), 'top-secret-value');
+    await tester.pump();
+
+    final field = tester.widget<TextField>(find.widgetWithText(TextField, 'Required'));
+    expect(field.obscureText, isTrue);
+    expect(field.enableSuggestions, isFalse);
+    expect(field.autocorrect, isFalse);
+    expect(field.enableIMEPersonalizedLearning, isFalse);
+    expect(field.autofillHints, isEmpty);
+    expect(field.contextMenuBuilder, isNotNull);
+
+    // What a screen reader or a browser agent reads: dots, never the secret.
+    final node = tester.getSemantics(find.descendant(of: find.widgetWithText(TextField, 'Required'), matching: find.byType(EditableText)));
+    expect(node.value, isNot(contains('top-secret-value')));
+    expect(node.flagsCollection.isObscured, isTrue);
+    // The client ID is not a secret and stays an ordinary field.
+    final id = tester.widgetList<TextField>(find.byType(TextField)).first;
+    expect(id.obscureText, isFalse);
+    expect(id.contextMenuBuilder, isNull);
+    semantics.dispose();
+  });
+
   testWidgets('a grace period that is not a number is refused here, not sent as keep-the-old-value', (tester) async {
     final repo = await _open(tester, _fresh);
 

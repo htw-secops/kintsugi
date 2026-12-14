@@ -368,7 +368,7 @@ provider, which is also where the `hobleyd/kintsugi` default is resolved — at 
 default lives in one place rather than being written into every row.
 
 **The settings subnav is alphabetical by label.** AI Agent, Asset Register, Auditing, Authentication, CrowdStrike, Device Investigation,
-GitHub, Outlook Signatures, Patching Policy, Vanta. It is a lookup rather than a workflow, so there is no other order a reader
+GitHub, Outlook Signatures, Patching Policy, Restart Policy, Snipe-IT, Vanta, Vulnerabilities, Warranty. It is a lookup rather than a workflow, so there is no other order a reader
 could predict; keep it that way when adding one.
 
 **Fresh deploys lock everything to the Authentication screen, and nothing redirects any more.**
@@ -379,6 +379,27 @@ router gates on it — see "The admin UI" above and the long comment in `Program
 middleware used to be. The OIDC provider is still configured at runtime from the database
 (`DynamicOpenIdConnectOptionsConfigurator`), not at startup.
 
+
+**Settings > Snipe-IT (`snipe_it_screen.dart`, `/api/admin/snipe-it-settings`, IP-1136) is Vanta's shape with a report
+under it.** The server's half is "Snipe-IT: the asset sync" in `src/CLAUDE.md`; the shapes are in `snipe_it_mapper.dart`,
+pinned by `test/data/snipe_it_mapper_test.dart`. The token is write-only, as on Vanta, and blank keeps it, unless the address now names another server: then the server drops it and the hint beside the box says so. Its pickers (the
+categories and fieldset for a new PC model, the monitor status, and each fact's custom field) are filled by "Load from Snipe-IT", which spends the token through the server,
+so it is pressed, never run on load; before that each picker offers only the stored id, so saving without loading loses nothing.
+The fact list is the server's (`facts` on the DTO), not a copy here. The field map stores Snipe's `db_column_name`. Sync Now polls
+every 5 seconds (a run is paced to about 85 Snipe requests a minute, so it takes minutes) and re-reads the settings when the run
+ends, because the report lives there. The form hydrates on the first read and after a save only, so Refresh Status and a finished
+run keep an edit in progress. Settings > Warranty no longer edits a Snipe-IT address or token: it says whether the one connection
+is set and links here. The monitor half (IP-1137) adds the monitor pickers, the tag prefix, the user field and the office
+networks table; a bulk paste is sent to the server to be read (`…/office-networks/parse`), and what it took is added to the
+table, which is saved with the rest. Nothing is saved by a paste, and every refused line is listed with its reason. The
+table's location is a dropdown once "Load from Snipe-IT" has read `/locations`, and shows the stored label or id before.
+**There is no "Snipe-IT numbers new asset tags itself" box and no "Status for new assets" picker any more (IP-1138)**: the
+sync never creates a PC, so the report's "Not in Snipe-IT" table (`notInSnipeHosts`, with `notInSnipe` as the count, which can
+exceed the 500 listed) names each PC for a technician to record with its sticker tag. It is shown after every run, with a count
+of 0 too, so an empty list reads as "all matched" rather than as missing. The PC section's heading says "New PC models": those
+pickers serve only a matched PC whose model changed.
+The host page's Hardware panel shows `HostDto.office` (`HostOffice`), the placement the server made, read by
+`hostHardwareFromJson`.
 
 **Settings > CrowdStrike (`falcon_screen.dart`, `/api/admin/falcon-settings`) is Vanta's shape without the sync.** The server syncs on its own
 timer and has no Sync now route, so the screen shows the last sync's result and nothing starts one. The secret is write-only, as on Vanta. The
@@ -668,6 +689,12 @@ failed), as "Patch now" is. A refusal from stale state is shown as "Run now was 
 "Add a secret" refuses a name already in the table and points at that row's Replace, because the
 same PUT would otherwise replace the value with nobody having said so. A title's `platform` is
 always its OS (`Windows`, `macOS` or `Linux`); `packageManager` is what says which kind it is.
+
+**"Except these hosts" appears only while "Every … host" is ticked** (IP-1179), and it is the form's last box, so showing or
+hiding it never moves the boxes above (an element that moves loses what was typed into it). Unticking sends no exemptions.
+`SoftwareTitle.excludedHostNames` reads absent as none, the row then says "All hosts except N", and
+`SoftwareRepositoryImpl.assign` always sends `excludedHostNames`, because the server reads a missing list as "none" and
+would clear them.
 
 **The assignment form is the Software screen's own, not Baselines'.** `_AssignmentForm` in
 `baseline_screen.dart` is private, and IP-875 was changing it while this was built. When a shared
@@ -1113,7 +1140,7 @@ silently re-maps every value.
 
 `presentation/hosts/`. The page is a summary (tiles), a "Where it fails" stacked bar per group, a filter bar with chips, and the table. The rules that are easy to break:
 
-- **Sort is natural order, not alphabetical-by-default.** `ascending: true` means the column's natural order (names A-Z, counts highest first, health worst first, connected first). Descending reverses only the primary comparison; the tie-break is always hostname A-Z, then id, so the order never jumps between polls. The page opens on `hostDefaultSort` (connected first, then most recent check-in). A header's ▾ and its text both sort (Hostname, Serial, Model, Department, Location, Health, Updates, CVEs, Status, Last uptime); there are **no header filter menus**. The two-option fields (connection, updates, CVEs, department set, location set) are ordinary fields in "+ Add filter", with exactly their two values and counts. All in `hosts_filters.dart`, tested in `hosts_filters_test.dart`.
+- **Sort is natural order, not alphabetical-by-default.** `ascending: true` means the column's natural order (names A-Z, counts highest first, health worst first, connected first). Descending reverses only the primary comparison; the tie-break is always hostname A-Z, then id, so the order never jumps between polls. The page opens on `hostDefaultSort` (connected first, then most recent check-in). A header's ▾ and its text both sort (Hostname, Serial, Model, Department, Location, Health, Updates, CVEs, Status, Last uptime); there are **no header filter menus**. Updates, Security agents, Connection and CVEs sit at the top of "+ Add filter" as **Quick filters**: a tick box per value that applies at once (no Apply), several ticks at once (`_quickFields` in `hosts_filter_bar.dart`). The other fields (department set, location set, and so on) are under "More filters" and keep the value list with Apply. The quick tick box is display only (`ExcludeFocus` and `IgnorePointer`): the row is the one control and the one Tab stop. All in `hosts_filters.dart`, tested in `hosts_filters_test.dart`.
 - **Filters: OR inside a field, AND across fields.** Free-text search stays in the Hostname header and is separate from the chips.
 - **A click on a bar segment applies two chips at once** (the group, and the health state) and scrolls the table into view with the title "HR · Pending". A second click on the same segment removes both. Clicking the group's *name* applies the group chip only. The bars are counted without the group's own filter, so a group keeps all its colours while one is chosen.
 - **The label for "no value" is `Not set`, with no parentheses.** `hosts_screen_test` counts text matching `^\(.*\)$` to find the agent version, so a parenthesised label breaks it.
@@ -1125,6 +1152,14 @@ silently re-maps every value.
 - **Software and Baselines have the same switch** (IP-1141): `HostRoleSwitch` (`presentation/hosts/host_role_switch.dart`), the one widget all three pages use, with the same keys and the same `?role=servers` (`hostRoleFromQuery`, `Routes.softwareFor`, `Routes.baselinesFor`). There it counts rules, not hosts. Each title and baseline carries `role` (by name, `hostRoleFromJson`; anything unknown is an end-user one), and the screen lists only the chosen side's; the server already counts only hosts of a rule's role, so nothing is filtered by host here. Add Software and Import Baseline send the side as `role` (a pasted baseline's own `role` is overridden: the switch is what the administrator was looking at). The Servers side opens empty with an empty state saying its rules act on servers only. Unlike `/hosts`, those two routes are **unkeyed**: there is no other query to key on, so go_router reuses the screen when only `role` changes, and `didUpdateWidget` follows it, keeping the loaded list. The switch flips the side in the screen's own state and then writes the address through `GoRouter.maybeOf`, so the screen tests can pump it without a router. Secrets on the Software screen are shared by both sides and sit above the switch.
 - **Fleet figures count end-user devices only** (IP-1129). The server's `Hosts/FleetFigures` covers the Autonomy page, its daily KPI snapshots and the Horizon feed. In the browser, the Hosts tiles (by the switch) and Patch Health (`endUserDevices` in `patch_health_model.dart`) do the same. Vanta still gets every host, as `SERVER` or `WORKSTATION`.
 - **The table has twelve columns, sized to fit a 1,600px page with no sideways scroll** (the approved mockup's, fewer than the old table): Select, Hostname, Serial, Model (OS beneath), Department, Location, Health, Updates, CVEs, Status, Last uptime, Actions. Each flexible column is a `_ColumnWidth(min, flex)`: never below what its cell needs on one line, and sharing the rest. Hostname and Serial never wrap (ellipsis). **Do not add a column back without taking a width from another**: the minimums add up to about 1,470 and `minWidth` is 1,500. OS update, IP address, agent version and failed-patch count are not columns; they are rows of the details panel (`HostOsUpdate` is the old OS Update cell, moved to its own file), and the IP address is also on the hover card. CVEs is one column: the badge is the count *not confirmed fixed* (`unpatchedCveCount`, the one that alerts) and the count confirmed already up to date is in its tooltip and the panel.
+- **BitLocker recovery keys** (IP-1158, `presentation/bitlocker/`). A Windows host's page has `HostBitLockerKeysPanel` (loads
+  itself, shown only when `GetHostBitLockerKeys` is registered, like the Printers panel) with "Key not escrowed" from
+  `HostActivity.recoveryKeyNotEscrowed`; the details panel shows the same chip from `HostSummary.recoveryKeyEscrow`, and the
+  Hosts page's "Recovery key" filter lists Not escrowed, Escrowed and Not applicable. "Find a BitLocker key" sits beside
+  Export data on the Hosts page because a removed host has no host page. **The password lives only in the reveal dialog**:
+  `BitLockerRevealCubit` is created by the dialog and closed with it, and drops the password as it closes;
+  `RevealedBitLockerKey.toString` is redacted (the app's `Equatable` states print their props). Reveal stays disabled until
+  the reason has 5 characters, the server's floor, and a dialog reveals once.
 - The activity timeline has two more event kinds, `HostProfileChanged` and `AssignedPersonRevealed`. New kinds are appended to the enum so the existing ordinals do not move.
 
 ## Restart Policy (Settings)

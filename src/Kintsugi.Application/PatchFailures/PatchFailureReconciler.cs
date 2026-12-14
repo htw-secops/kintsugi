@@ -39,17 +39,20 @@ public class PatchFailureReconciler
     private readonly IInstalledApplicationRepository _installed;
     private readonly IUpgradePathRepository _paths;
     private readonly ISoftwareTitleRepository _titles;
+    private readonly IHostRepository _hosts;
 
     public PatchFailureReconciler(
         IPatchFailureRepository failures,
         IInstalledApplicationRepository installed,
         IUpgradePathRepository paths,
-        ISoftwareTitleRepository titles)
+        ISoftwareTitleRepository titles,
+        IHostRepository hosts)
     {
         _failures = failures;
         _installed = installed;
         _paths = paths;
         _titles = titles;
+        _hosts = hosts;
     }
 
     /// <summary>Reconciles every outstanding failure, optionally narrowed to one host and/or one
@@ -81,6 +84,9 @@ public class PatchFailureReconciler
         var pathsByName = new Dictionary<string, IReadOnlyList<UpgradePath>>(StringComparer.OrdinalIgnoreCase);
         // Read only when a failed removal is among the failures, which most check-ins have none of.
         IReadOnlyList<SoftwareTitle>? titles = null;
+        var hostsById = new Dictionary<Guid, Host?>();
+        // Read only for a "Windows was shutting down" row, the one failure a boot closes.
+        var bootByHost = new Dictionary<Guid, DateTimeOffset?>();
 
         foreach (var failure in failures)
         {
@@ -144,15 +150,42 @@ public class PatchFailureReconciler
             // failed uninstall leaves the app installed, often at the path's latest version, which
             // IsProvablyUpToDate would read as "done", so the row would close and reopen on every hourly retry.
             //
-            // A failed uninstall is closed by the app's absence, though, because absence is what it was for and
-            // the agent's success report will never come: the work list serves a Prohibited title's removal only
-            // while the title still detects the app (GetUpgradeStatusesQueryHandler), so once it is gone nothing
-            // runs the removal again. An Office 2010 whose files had gone, removed by hand, sat on Failed Updates
-            // for good with 92 tries. A failed install is still closed only by the agent's success report.
+            // A failed uninstall is closed once the work list would never serve it again, though, because the agent's
+            // success report will then never come (IsRemovalNoLongerServed). An Office 2010 whose files had gone,
+            // removed by hand, sat on Failed Updates for good with 92 tries; so did a Splashtop removal on a server
+            // after its title became an end-user devices' one (IP-1141), the app still listed but never served. A
+            // failed install is still closed only by the agent's success report.
             if (IsRemovalFailure(failure.AttemptedVersion))
             {
                 titles ??= await _titles.GetAllAsync(cancellationToken);
-                if (IsGone(failure.ApplicationName, inventory, titles))
+                if (!hostsById.TryGetValue(failure.HostId, out var host))
+                {
+                    host = await _hosts.GetByIdAsync(failure.HostId, cancellationToken);
+                    hostsById[failure.HostId] = host;
+                }
+
+                if (host is not null && IsRemovalNoLongerServed(failure.ApplicationName, host, inventory, titles))
+                {
+                    failure.Resolve(PatchFailureResolution.NoLongerApplicable);
+                    resolved++;
+                }
+
+                continue;
+            }
+
+            // "Windows was shutting down" says nothing about the update (OperatingSystemUpdateFailure), so once the PC has booted
+            // since its last failure the shutdown is over: the row closes, and a next attempt that fails opens it again with the
+            // real cause. It used to wait for the next install that worked, which kept it on Patch Health for days, and for good
+            // on a PC that then went offline (IP-1153). Both times are the agent's clock. No reported boot leaves it alone.
+            if (OperatingSystemUpdateFailure.IsShutdown(failure.ApplicationName, failure.Details))
+            {
+                if (!bootByHost.TryGetValue(failure.HostId, out var booted))
+                {
+                    booted = (await _hosts.GetByIdAsync(failure.HostId, cancellationToken))?.LastBootUtc;
+                    bootByHost[failure.HostId] = booted;
+                }
+
+                if (booted > failure.LastFailedUtc)
                 {
                     failure.Resolve(PatchFailureResolution.NoLongerApplicable);
                     resolved++;
@@ -197,8 +230,8 @@ public class PatchFailureReconciler
     /// <summary>
     /// Whether the agent will never run this failure's patch again, so no success report will ever close it:
     /// the application is gone from an inventory that would have listed it, it is still there with no
-    /// identifier the agent will pass to a Script row's <c>--appId</c>, or its own package manager says it has
-    /// no update pending.
+    /// identifier the agent will pass to a Script row's <c>--appId</c>, its own package manager says it has
+    /// no update pending, or it is installed for one person only (<see cref="InstallationRules.IsServedAnUpgrade"/>).
     /// </summary>
     /// <remarks>
     /// "Would have listed it" is the guard against a scan that half-failed. A package-manager failure counts an
@@ -238,6 +271,13 @@ public class PatchFailureReconciler
             return managerRow is not null && inventory.Any(a => a.ParentApplicationId == managerRow.Id);
         }
 
+        // Installed for one person only: the work list serves it no upgrade (InstallationRules.IsServedAnUpgrade), so the
+        // agent will never run this patch again and no success report will come (IP-1176). Failed Updates says why.
+        if (!InstallationRules.IsServedAnUpgrade(AsRule(installed)))
+        {
+            return true;
+        }
+
         // The host's own package manager says nothing is pending for this installation, so the work list
         // serves it no patch (UpgradePathRepository.InstallationUpdateStatus). Several winget packages share
         // the name "Node.js": PCs on the newest Node 24 failed every cycle against Node 26's 26.12.1.
@@ -266,21 +306,26 @@ public class PatchFailureReconciler
         string.Equals(attemptedVersion?.Trim(), "removed", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether a failed removal's software has left the host: no inventory row has its name, and no Prohibited title
-    /// of that name detects anything (<see cref="SoftwareTitle.IsInstalledOn"/>, the rule the Software screen counts
-    /// compliance by and the work list serves the removal by). An empty inventory proves nothing.
+    /// Whether the work list would no longer serve a failed removal to its host, so no success report will ever close
+    /// it: no Prohibited title of its name both applies to the host (<see cref="SoftwareTitle.AppliesTo"/>: assigned
+    /// to it, for its role and operating system, its package manager present) and detects something in its inventory
+    /// (<see cref="SoftwareTitle.IsInstalledOn"/>). That is the rule <c>GetUpgradeStatusesQueryHandler</c> serves a
+    /// removal by; a push never serves one (<see cref="SoftwareTitle.WhyNotInstallableOn"/> refuses a Prohibited
+    /// title). So the software having gone closes the row, and so does the title no longer applying to this host while
+    /// the software stays. An empty inventory proves nothing.
     /// </summary>
     /// <remarks>
     /// No grace period, unlike an upgrade's absence (<see cref="AbsenceGracePeriod"/>): there, absence can mean the
-    /// upgrade broke the app; here it is the outcome the removal wanted. A scan that missed the app closes the row
-    /// for one check-in at most: the next inventory that lists it serves the removal again, and a new failure
-    /// reopens the row with its count and first-failed date.
+    /// upgrade broke the app; here it is the outcome the removal wanted. A scan that missed the app, or a title
+    /// unassigned for a moment, closes the row for one check-in at most: the next work list that serves the removal
+    /// again leads to a new failure, which reopens the row with its count and first-failed date.
     /// </remarks>
-    public static bool IsGone(string applicationName, IReadOnlyList<InstalledApplication> inventory, IEnumerable<SoftwareTitle> titles) =>
+    public static bool IsRemovalNoLongerServed(
+        string applicationName, Host host, IReadOnlyList<InstalledApplication> inventory, IEnumerable<SoftwareTitle> titles) =>
         inventory.Count > 0
-        && !inventory.Any(a => string.Equals(a.Name, applicationName, StringComparison.OrdinalIgnoreCase))
         && !titles.Any(t => t.Mode == SoftwareMode.Prohibited
             && string.Equals(t.Name, applicationName, StringComparison.OrdinalIgnoreCase)
+            && t.AppliesTo(host.Id, PlatformBucket.From(host.OperatingSystem), host.Role, inventory)
             && t.IsInstalledOn(inventory));
 
     /// <summary>Installed is at least the version the failed attempt was reaching for, or at least

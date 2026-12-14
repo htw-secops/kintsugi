@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "An application whose old version must be removed before the new one installs, and whose uninstaller has no silent mode (PDF Architect 9), no longer holds the PC for 20 minutes on every attempt. Kintsugi stops at once, removes nothing, and Failed Updates reads \"Its uninstaller needs somebody to click\"."
+    },
+    {
+      "kind": "improved",
+      "text": "Failed Updates now explains three more winget failures in plain words: an MSIX app such as Claude or the new Teams that Kintsugi cannot update (\"Kintsugi cannot update this MSIX app\"), a PC where winget itself would not start (which used to show a PowerShell stack trace), and an update that ran without an error but left the version where it was."
+    },
+    {
+      "kind": "improved",
+      "text": "A failure that can only repeat the same way on that PC (an uninstaller that needs a click, an MSIX app) is now tried once a day after its second failure, instead of after its fifth."
+    }
+  ]
+}

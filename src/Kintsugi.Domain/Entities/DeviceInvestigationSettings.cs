@@ -48,6 +48,16 @@ public class DeviceInvestigationSettings : BaseEntity
     /// apps and files, finished at a restart. On by default for the same reason; off, the ladder passes over it.</summary>
     public bool ReinstallWindows { get; private set; } = true;
 
+    /// <summary>When the daily Failed Updates digest last reached the webhook (IP-1192). Stamped only after the webhook
+    /// accepted it, and kept here so a deploy cannot make it post twice in a day.</summary>
+    public DateTimeOffset? FailureDigestPostedUtc { get; private set; }
+
+    public void MarkFailureDigestPosted(DateTimeOffset postedUtc)
+    {
+        FailureDigestPostedUtc = postedUtc;
+        MarkUpdated();
+    }
+
     private DeviceInvestigationSettings()
     {
     }

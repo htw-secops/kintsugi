@@ -8,6 +8,7 @@ import '../../data/repositories/kev_finding_repository_impl.dart';
 import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
+import '../../data/repositories/host_hardware_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
 import '../../data/repositories/autonomy_repository_impl.dart';
 import '../../data/repositories/device_report_repository_impl.dart';
@@ -15,6 +16,7 @@ import '../../data/repositories/baseline_repository_impl.dart';
 import '../../data/repositories/host_activity_repository_impl.dart';
 import '../../data/repositories/patch_failure_repository_impl.dart';
 import '../../data/repositories/printer_repository_impl.dart';
+import '../../data/repositories/bitlocker_key_repository_impl.dart';
 import '../../data/repositories/remote_control_repository_impl.dart';
 import '../../data/repositories/server_info_repository_impl.dart';
 import '../../data/repositories/server_patching_repository_impl.dart';
@@ -39,6 +41,7 @@ import '../../domain/usecases/baseline_usecases.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../../domain/usecases/patch_failure_usecases.dart';
 import '../../domain/usecases/printer_usecases.dart';
+import '../../domain/usecases/bitlocker_key_usecases.dart';
 import '../../domain/usecases/remote_control_usecases.dart';
 import '../../domain/usecases/server_info_usecases.dart';
 import '../../domain/usecases/whats_new_usecases.dart';
@@ -65,6 +68,9 @@ import '../platform/time_zone.dart';
 import '../platform/file_saver.dart';
 import '../platform/full_screen.dart';
 import '../platform/page_navigator.dart';
+import '../../data/repositories/snipe_it_repository_impl.dart';
+import '../../domain/repositories/snipe_it_repository.dart';
+import '../../domain/usecases/snipe_it_usecases.dart';
 import 'locator.dart';
 
 /// The composition root: the only place a concrete implementation is named.
@@ -115,6 +121,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<ServerInfoRepository>(ServerInfoRepositoryImpl(api))
     ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
+    ..registerSingleton<HostHardwareRepository>(HostHardwareRepositoryImpl(api))
     ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
     ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
@@ -126,6 +133,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<BaselineRepository>(BaselineRepositoryImpl(api))
     ..registerSingleton<SoftwareRepository>(SoftwareRepositoryImpl(api))
     ..registerSingleton<PrinterRepository>(PrinterRepositoryImpl(api))
+    ..registerSingleton<BitLockerKeyRepository>(BitLockerKeyRepositoryImpl(api))
     ..registerSingleton<UpgradePathRepository>(UpgradePathRepositoryImpl(api))
     ..registerSingleton<AgentPackageRepository>(AgentPackageRepositoryImpl(api))
     ..registerSingleton<WindowsRepairMediaRepository>(WindowsRepairMediaRepositoryImpl(api))
@@ -148,6 +156,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<OutlookSignatureSourceRepository>(OutlookSignatureSourceRepositoryImpl(api))
     ..registerSingleton<AssetRegisterRepository>(AssetRegisterRepositoryImpl(api))
     ..registerSingleton<WarrantySettingsRepository>(WarrantySettingsRepositoryImpl(api))
+    ..registerSingleton<SnipeItSettingsRepository>(SnipeItSettingsRepositoryImpl(api))
     ..registerSingleton<VulnerabilityRepository>(VulnerabilityRepositoryImpl(api))
     ..registerSingleton<VulnerabilitySettingsRepository>(VulnerabilitySettingsRepositoryImpl(api))
     ..registerSingleton<ServerPatchingRepository>(ServerPatchingRepositoryImpl(api));
@@ -168,6 +177,7 @@ void _registerUseCases() {
   final baselines = locator<BaselineRepository>();
   final software = locator<SoftwareRepository>();
   final printers = locator<PrinterRepository>();
+  final bitLockerKeys = locator<BitLockerKeyRepository>();
   final packages = locator<AgentPackageRepository>();
   final repairMedia = locator<WindowsRepairMediaRepository>();
   final scripts = locator<UpgradeScriptRepository>();
@@ -185,6 +195,7 @@ void _registerUseCases() {
   final signatureSource = locator<OutlookSignatureSourceRepository>();
   final assetRegister = locator<AssetRegisterRepository>();
   final warranty = locator<WarrantySettingsRepository>();
+  final snipeIt = locator<SnipeItSettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
   final vulnerabilitySettings = locator<VulnerabilitySettingsRepository>();
@@ -207,6 +218,7 @@ void _registerUseCases() {
     ..registerSingleton(ServerPatching(locator<ServerPatchingRepository>()))
     ..registerSingleton(UpdateHostProfiles(hosts))
     ..registerSingleton(ImportHostProfiles(hosts))
+    ..registerSingleton(GetHostHardware(locator<HostHardwareRepository>()))
     ..registerSingleton(RequestRemoteControlSession(remoteControl))
     ..registerSingleton(GetRemoteControlSession(remoteControl))
     ..registerSingleton(EndRemoteControlSession(remoteControl))
@@ -253,6 +265,9 @@ void _registerUseCases() {
     ..registerSingleton(DeletePrinter(printers))
     ..registerSingleton(GetPrinterHosts(printers))
     ..registerSingleton(GetHostPrinters(printers))
+    ..registerSingleton(GetHostBitLockerKeys(bitLockerKeys))
+    ..registerSingleton(FindBitLockerKeys(bitLockerKeys))
+    ..registerSingleton(RevealBitLockerKey(bitLockerKeys))
     ..registerSingleton(UploadPrinterDriverPackage(printers))
     ..registerSingleton(DeletePrinterDriverPackage(printers))
     ..registerSingleton(SaveOfficeAddresses(printers))
@@ -324,6 +339,13 @@ void _registerUseCases() {
     ..registerSingleton(PullAssetRegister(assetRegister))
     ..registerSingleton(GetWarrantySettings(warranty))
     ..registerSingleton(UpdateWarrantySettings(warranty))
+    ..registerSingleton(GetSnipeItSettings(snipeIt))
+    ..registerSingleton(UpdateSnipeItSettings(snipeIt))
+    ..registerSingleton(GetSnipeItOptions(snipeIt))
+    ..registerSingleton(AllowNextSnipeItRun(snipeIt))
+    ..registerSingleton(StartSnipeItSync(snipeIt))
+    ..registerSingleton(GetSnipeItSyncStatus(snipeIt))
+    ..registerSingleton(ParseSnipeItOfficeNetworks(snipeIt))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
     ..registerSingleton(GetCpeMappings(vulnerabilities))

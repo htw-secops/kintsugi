@@ -506,8 +506,13 @@ back, and it does not tick live). The service leaves the screen in `restart-poli
 collected once, the final warning at most every five minutes, the countdown every time. A choice is another
 `RestartPrompt` request (`restart-now`, `snooze-1h`, `snooze-4h`, `snooze-tonight`, `busy`) and **is a prompt, never an
 instruction**: it is honoured only while a cycle is open, a snooze never reaches past the final warning, the extension
-is once per cycle and logged, and **Restart now goes through `queue::restart_decision`** (Windows' own countdown, and a
-locked or disconnected session on a shared machine defers it). `agent.exe --preview-popups` shows the three cards on
+is once per cycle and logged, and **Restart now goes through `queue::restart_now_decision`** (Windows' own countdown, and a
+locked, disconnected or unreadable session on a shared machine defers it). **When theirs is the only signed-in session,
+that countdown is Windows' one minute** (`MIN_RESTART_DELAY_SECONDS`, never `/t 0`), not the five minutes the admin's
+"Patch now" restart gives everybody at the desk (`queue::restart_decision`, `RESTART_DELAY_ATTENDED`, unchanged). Until
+IP-1180 (11 Dec 2026) Restart now shared that rule, and a person setting up new PCs, which restart several times, saved
+and closed everything, clicked it, and waited five minutes each time: they asked, after a card telling them to save their
+work, so five more minutes was only waiting. A second person at the desk did not click anything, so they still get five. `agent.exe --preview-popups` shows the three cards on
 any Windows PC.
 
 **The policy restarts the host itself only when enforcement is switched on** (the rollout `enforce`, or
@@ -765,6 +770,25 @@ the Upgrades category, because in one batch a feature upgrade took a security up
 - **Finished by a restart it does not order.** Staged and reported as patched with a restart required
   (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
   A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+- **Patch now lifts the three-day wait, and nothing else** (IP-1177). The service's `forced_patch_runs`, which both the
+  tray's poll and the unattended one go through, sees the run named `Windows` (Patch now for the host), clears
+  `last_failed` (`feature_update::lift_retry_pause`) and sets `feature_update_now`; `run_loop` then runs the ordinary
+  `tick_feature_update` once (`tick_feature_update_if_lifted`), so every hold in `decide` and `host_blocks` still applies,
+  and whatever still holds it is tried at the next hourly tick. The check-in reports `retryPausedSince` (epoch seconds)
+  while the wait runs; the server offers Patch now on the host for it and lists the PC under the Autonomy cause
+  `feature-upgrade-retry`, whose Patch now reaches them all. An older agent sends no `retryPausedSince`, so it is never
+  offered a Patch now that would not lift its wait.
+- **Only a try that ran and failed starts the wait** (`record_failure`). A refusal because another install of Windows was
+  running (`os_update::NotStarted`, from `feature_upgrade_refusal`, which also gives `decide` its `other_install` reason,
+  wusa included) and a try cut short by a restart or shutdown (`upgrade::shutting_down`) are neither reported nor waited
+  for. Before IP-1177 both waited, and the shutdown case was never on Failed Updates because `report_failure` drops it,
+  which is why most of the 25H2 PCs held in December 2026 had a wait and no failure row.
+  `shutting_down` answers yes for 15 minutes after a restart request, so a real failure in that time is dropped too: the
+  drops are counted in `feature-update.json` (`shutdown_drops`), and the third in a row (`SHUTDOWN_DROPS_BEFORE_REPORT`)
+  starts the wait and is filed. Every failure that starts the wait is filed through `os_update::report_failed_unchecked`,
+  which skips `report_failure`'s own shutdown check: `record_failure` has already asked once, and a second ask would drop
+  the third, or any failure whose restart request lands between the two. A success or a failure that starts the wait
+  resets the count; a refusal leaves it.
 - **Reported at every check-in, so the admin UI can show it.** The search's upgrades never reach the server otherwise, and on
   10 Dec 2026 a 25H2 PC whose Windows Update listed "Windows 11, version 26H2" showed only a Defender update on Pending
   updates, so it read as if Kintsugi had missed the upgrade (it was held behind the ordinary updates, as designed).
@@ -1051,12 +1075,33 @@ redirected output in the OEM code page and the agent decodes it as UTF-8. The re
 GET, so it reaches the admin at the next hourly check-in, not instantly. Uses `flate2` with the pure-Rust
 backend only.
 
+**The agent's own log goes with it (IP-1182, `agent_log.rs`).** The service's `service.log` and each person's tray
+`agent.log` (`%LOCALAPPDATA%\Kintsugi\kintsugi-agent`, under every profile in the Users folder) are read in the same
+thread and budget, for the request's days and its detail (INFO is "Information"), and added as entries in the event
+log's shape with the source **"Kintsugi agent"** or **"Kintsugi tray"**, so the server and the admin UI needed no
+change. A line with no timestamp is the rest of the line before it. Only the last 16 MiB of each file is read
+(`service.log` is never rotated) and at most 5,000 entries from each, so the upload's shared 20,000 is not taken from the
+event logs. **Every line is scrubbed** (`agent_log::scrub`, tested by planting each kind): the enrollment token's value,
+a Falcon CID shape, PEM blocks, bearer tokens and JWTs, and the value after names such as `token=` or `"password":`. What
+is written to the log was already scrubbed where it is written (`upgrade::redact`, `security_agents::redact`); this is
+the second pass. **A tray log is the person's file**, so it is read only when its path still resolves to that place under
+that profile (no junction) and it has one link (no hard link): either would let a standard user point this SYSTEM read
+at a file they cannot read. Those are checked **on the open handle** and the file is read through it (`open_tray_log`,
+opened with `FILE_FLAG_OPEN_REPARSE_POINT`), never checked by path and opened again, which left a moment to swap one in.
+The agent's log is read first, and **it is sent even when the event-log read fails**, with one "Kintsugi agent" Error
+entry saying why the event logs are missing (`log_collection::combine`); only when both give nothing does the collection
+fail as before. Why it exists: two PCs stopped installing Windows for three days with nothing on Failed
+Updates, and every line that would say why (a held cycle, a forced run with nothing to do, an install refused) is in
+these two files and not in Windows' event logs.
+
 ## Hardware checks and fixes for an unstable-device investigation
 
 `hardware_check.rs` and `cper.rs` (0.43.0). The server's automatic investigation of an Unstable Windows
 host adds `hardwareCheck: true` and `actions` (`memory-test`, `device-updates`) to the log-collection
 request it already makes. `log_collection` then runs one read-only PowerShell pass **beside** the log read, inside the same
-five-minute budget (38 seconds on the HP, most of it the Windows Update search), runs the actions after
+five-minute budget (38 seconds on the HP, most of it the Windows Update search), from a file rather than inline
+(`os_update::run_powershell_file_within`, IP-1163: Falcon blocks its `MACHINE_PROBE` on the command line; see "Run from a
+file, never inline" under the hardware inventory), runs the actions after
 both, and uploads a `hardware` object with the log, capped at 32 KB by dropping the oldest fatal errors
 and shutdowns. A log read that fails reports the failure and runs no action, so nothing changes without
 its outcome reaching the server. The actions are the only things in log collection that change the
@@ -1277,6 +1322,17 @@ those entries and `scan_winget` reports them with `perUserOnly: true` and no id,
 patch cycle while the server still shows them as behind. A name a machine-wide entry also carries is never
 treated this way.
 
+**A winget package installed for one person is flagged the same way** (IP-1176). A manifest with `Scope: user`
+(Logi Tune, IAP Desktop) installs into the person's profile and registers under their HKCU, yet `winget list` as
+SYSTEM names it with its catalog id, and claiming that name in `ManagedKeys` made the registry scan skip the person's
+own entry before it could be flagged. Every hour `winget upgrade` as SYSTEM installed the package for SYSTEM and left
+the person's copy where it was. `per_user_registry_names` collects the `DisplayName`s in every real user's hive
+(`is_user_hive_sid`) and in SYSTEM's own HKCU, under both spellings `ManagedKeys::claims` matches (raw and
+version-stripped), and drops any entry either spelling of which an HKLM view also carries; `scan_winget` adds them to
+the per-user set, so such a row goes out with `perUserOnly: true` and no id, as a per-user MSI does, and the server
+serves it nothing (`InstallationRules.IsServedAnUpgrade`). It only reads (`KEY_READ`): nothing from a user's hive or
+SYSTEM's profile is run, passed or deleted (IP-1165), and SYSTEM's leftover copies stay where they are.
+
 **A `winget list` row with an `ARP\...` id is not a winget package, and is left to the registry scan.** winget
 gives that id to an uninstall entry no source matches (PDFCreator: `ARP\Machine\X64\{8960FCDD-...}`). It cannot
 upgrade by it, and `upgrade::reject_unsafe_script_argument` refuses its backslashes, so as a winget row it failed a
@@ -1284,6 +1340,133 @@ patch every cycle. `winget_rows` now neither reports nor claims it, so `scan_ins
 subkey name and the server researches a `Windows`-bucket script for it like any unmanaged program. `MSIX\...` rows
 stay winget rows: an AppX package has no uninstall entry to fall back to. An `ARP\` row that is a per-user MSI keeps
 its id-less winget row, because the registry scan would report it machine-wide and patchable (IP-958).
+
+## The hardware inventory (`hardware_inventory.rs`, IP-1135)
+
+What the PC is made of, sent on the check-in as `hardwareInventory` for the server's Snipe-IT sync, which replaces
+NinjaOne's "Snipe bitbucket" script (`HTW-Infra/ninja-scripts`, `ninja-updated/Snipe bitbucket.ps1`). The behaviour is
+ported, not the code. The server's half is "What the PC is made of" in `src/CLAUDE.md`.
+
+- **Facts, never a decision.** No Snipe token, no model name ("i5/16/512"), no category and no SIM sentence: the agent
+  reports what Windows says, and the server formats and writes. `simStatus` and `esimProfileState` are closed word lists
+  (`SIM_STATUSES`, `ESIM_PROFILE_STATES`) the server checks.
+- **Every fact optional; absent is "could not tell".** `diskSerials` and `monitors` are present, maybe empty, only when
+  their read worked. A PC with no mobile broadband hardware sends no `cellular`; one with hardware but no working modem
+  sends `modemDisabled` and nothing else.
+- **One machine probe, shared.** `hardware_check::MACHINE_PROBE` and `parse_machine` are what both the investigation's pass
+  and this one read the maker and model through, plus `BIOS_DESCRIPTION`, which is the model on a Lenovo (its
+  `Win32_ComputerSystem.Model` is the machine type), as the script did.
+- **Cellular: the MDM bridge as SYSTEM first, netsh second** (memory `project_snipe_cellular_fields`): `MDM_eUICCs_01` for
+  the EID, `MDM_DeviceStatus_CellularIdentities01_01` for IMEI, IMSI, ICCID, phone and carrier, `netsh mbn` for the ready
+  state, the eSIM slot and the fallbacks. netsh's `readyinfo` alone read an active eSIM as no SIM. netsh goes through
+  `cmd /c` (a direct `& netsh mbn` answered "'mbn' is not recognized" as SYSTEM), so the interface name is matched
+  against `^[A-Za-z0-9 _.\-]{1,64}$` before it reaches that command line. Three deliberate differences from the script:
+  `5G` matches only as a word (the script's matched "5GHz" Wi-Fi adapters); the 30-second wait for the eUICC runs only
+  when the LPA had to be started; and the second IMEI is the bridge's second executor, never the script's WinRT slot swap
+  (a minute as the signed-in user, tearing down the cellular registration). Which executor holds the eSIM on a dual-IMEI
+  modem is **not verified on real hardware**.
+- **Monitors: the script's filters, in Rust** (`parse_monitors`, tested): internal panels (`VideoOutputTechnology` 6, 11,
+  0x80000000) out; a nameless panel of 17 inches or less out; a serial of zeros or under three characters out; at most 16.
+  The diagonal comes from the EDID's centimetres; the resolution is the largest listed mode. The script also raised each
+  monitor's resolution to the graphics card's current one, which is a setting, not a fact about the monitor, so that is
+  not ported. WmiMonitorID's texts are printed as their UTF-16 codes and decoded here, so no text can break a line.
+- **Run from a file, never inline** (IP-1156, IP-1163). `collect` writes the pass, with a BOM, to `hardware-inventory.ps1`
+  (`config::hardware_inventory_script_path`, beside `hardware-inventory.json`), runs it with `-File` and deletes it after
+  success, failure or the two-minute kill alike, through `os_update::run_powershell_file_within`: `printers.rs::execute`'s
+  pattern and launch flags, lifted into one helper. As `-Command <script>` CrowdStrike Falcon refused the process at creation on the HP
+  test laptop ("Access is denied", os error 5; a "ReconCommands" detection), on the command line's *content*: SYSTEM
+  PowerShell with WMI, MDM-bridge and `netsh mbn` reads inline is what a hijacked agent would run, and the block is right.
+  So there is **no Falcon exclusion, by decision** (IP-1134, 11 Dec 2026): one for `kintsugi-agent.exe` would blind Falcon
+  on every PC to exactly that. The `-File` run launched, as Ninja's file-based "Snipe bitbucket" launcher always has.
+  `collect_runs_the_pass_from_a_file_never_inline` pins that no `-Command`/`-EncodedCommand` and no script text reaches
+  the command line. `hardware_check::read`, whose pass carries the same `MACHINE_PROBE`, goes through the same helper
+  with a file of its own (`hardware-check.ps1`, `config::hardware_check_script_path`), so the two never share a path;
+  `read_runs_the_pass_from_its_own_file_never_inline` pins it. IP-1166 moved the other three SYSTEM passes with WMI/CIM
+  hardware reads the same way, each with its own file beside the others and a test pinning it through
+  `os_update::assert_runs_from_its_own_file`:
+
+  | Pass | When | File (`config::`) | Budget |
+  |---|---|---|---|
+  | `hardware_inventory::collect` | every check-in | `hardware-inventory.ps1` (`hardware_inventory_script_path`) | 2 min |
+  | `hardware_check::read` | an unstable-device investigation | `hardware-check.ps1` (`hardware_check_script_path`) | the collection's |
+  | `disk_encryption::state` (`Win32_EncryptableVolume`) | every check-in | `disk-encryption.ps1` (`disk_encryption_script_path`) | 60 s |
+  | `bitlocker_keys::read` (`Win32_EncryptableVolume`, the recovery passwords) | every check-in that reports `on` or `suspended` | `bitlocker-keys.ps1` (`bitlocker_keys_script_path`) | 60 s |
+  | `bitlocker::system::run` (every read and action of the `bitlocker` item: volume, TPM, add a password, TPM protector, encrypt, resume, delete a protector) | a check-in with a `bitlocker` item | `bitlocker.ps1` (`bitlocker_script_path`, one file: its calls run one after another) | 60 s read, the action budget otherwise |
+  | `system_info::read_firmware_identity` (`Win32_ComputerSystemProduct`, BIOS, BaseBoard, SystemEnclosure) | `Agent::new`, only when the registry serial is missing | `firmware-identity.ps1` (`firmware_identity_script_path`) | 2 min |
+  | `maker_bios::tick` (`Win32_BIOS`, BitLocker resume) | the first check-in after a staged HP BIOS's restart | `maker-bios-check.ps1` (`maker_bios_check_script_path`) | 60 s |
+
+  The firmware pass had no budget before (`run_powershell` waits for ever); it got the inventory's two minutes rather
+  than BitLocker's one because it runs at service start, when WMI may still be starting, and a pass killed there falls
+  to the lower rungs of the serial chain. IP-1186 moved the two BitLocker passes the same way: they reached `main` inline (IP-1157, IP-1159) after the rule above was
+  written, and no script text holds a secret (a protector ID is a GUID; the passwords are only in `bitlocker_keys::read`'s
+  stdout). Their tests are `read_runs_the_pass_from_its_own_file_never_inline` and `every_script_runs_from_the_one_file_never_inline`.
+  **Every one needs the state directory to exist, and the helper never makes
+  it**: `install.ps1` makes and locks it before its first `--check-in`, and the service's `logging::init` (its log is
+  there) runs before `Agent::new`, so even the firmware read at the first start has it. A write that fails is an error
+  like a PowerShell that would not start: BitLocker says `unknown`, the firmware read finds nothing (the chain goes on to
+  `MachineGuid`, as it always did when that pass failed), and the maker BIOS's read waits for the next check-in. The BIOS
+  flash itself (`maker_bios::stage`) still runs inline and was left out on purpose: its command line carries no
+  `Get-CimInstance`/WMI query, only the SoftPaq's signature check, BitLocker's cmdlets and HP's flasher.
+  **The rule for new code: a SYSTEM PowerShell pass that
+  inventories the machine (WMI/CIM hardware or system reads) goes through `run_powershell_file_within` with its own
+  path in `config`, never `run_powershell_within`.** Under `-File` a script's exit code is 0 unless it exits or throws,
+  where `-Command` also failed on a last command that set `$?` false; both passes run with `SilentlyContinue` and parse
+  their `KEY=value` lines either way. Of IP-1166's three, BitLocker's is the only one that reads the exit code, and its
+  only failures are `-ErrorAction Stop` throws, which end a `-File` run with 1 as before (and leave no numbers, which is
+  `unknown` anyway); the firmware pass ends in `ConvertTo-Json` with every query `SilentlyContinue`, so exits 0 in both
+  forms; `maker_bios::tick` ignores the code. So no script gained an explicit `exit`.
+- **Sent when changed or a day old** (`due`): collected every check-in (one PowerShell pass, killed at two minutes),
+  compared with `hardware-inventory.json`, which is written only after the server answered the check-in. An inventory with
+  no fact in it is never sent.
+- **Verified on one real PC only**: the HP test laptop, as SYSTEM with `-File` (10 Dec 2026, 4.3 s, correct machine
+  facts, no monitor attached, no modem). An external monitor, a modem and which IMEI is the eSIM's are still untested.
+
+## Turning BitLocker on: the `bitlocker` baseline item (`bitlocker.rs`, IP-1159)
+
+Judged in `baseline::evaluate_with` like `google-mdm`, against `bitlocker::system::System`, which holds the check-in's
+client so the item can use IP-1158's escrow exchange. Audit reads and reports; enforce does one of two things, and the
+module docs list every guard. What is easy to break:
+
+- **The order is the safety property.** Recovery password, escrow **confirmed** by a fresh IDs-only question
+  (`bitlocker_keys::escrow_and_confirm`; the answer to the request that carried the password is not taken as proof),
+  TPM protector, `Encrypt`. `nothing_is_encrypted_when_the_server_refuses_the_escrow` proves it with a fake server that
+  does not keep the key. A protector added by a failed attempt is reused next time, never added to, and never deleted.
+- **Only WMI, only fixed calls.** `ProtectKeyWithNumericalPassword`, `ProtectKeyWithTPM` (`FVE_E_PROTECTOR_EXISTS` is
+  success), `Encrypt` with `EncryptionFlags` 1 and a method number from the compiled-in `METHODS` (6 or 7), and
+  `EnableKeyProtectors`. Nothing from the document but that number reaches a script, and never `manage-bde`, whose text is
+  translated.
+- **Nothing while Windows is serviced** (`System::servicing`): `repair_install::pending` (wanted, running or staged),
+  `feature_update::running`, `os_update::install_running`, `maker_bios::awaiting_restart`, and any `reboot_pending`, which
+  is the only sign a feature upgrade is staged. A PC waiting for a restart is turned on after it.
+- **The server guard is the baseline fetch.** `System::server_answered` is whether `baseline::refresh` got this
+  check-in's copy from the server rather than the cache. The escrow status cannot be the guard: on a PC with no recovery
+  password it asks the server nothing.
+- **One item acts per check-in** (`claim_enforce`, a `Cell` on the one `System` built per check-in), the rest audit.
+- **A resume needs a usable TPM and a TPM protector** (`TPMPROTECTORS=`, the count of key protector types 1, 4, 5 and 6,
+  absent when any read failed). `EnableKeyProtectors` needs only some protector, so without these it could bring
+  protection back on the recovery password alone. The HP answered `TPMPROTECTORS=1`.
+- **A resume needs a plain 0 from `GetSuspendCount`.** On the HP (build 26300, 11 Dec 2026, protection on) the method
+  answered `ERROR_NOT_SUPPORTED` (0x80070032) *and* printed a count of 0, so `Suspend::from_answer` reads the return value
+  first. Microsoft documents the count as restarts left (0 to 15) and does not say what 0 means; it is read as
+  `-RebootCount 0`, "until resumed". A suspended volume's answer has not been watched on a real PC: the card forbids
+  suspending one.
+- **Tests.** The decisions and their order run against `Fake` anywhere the agent builds; the scripts' output formats were
+  read on the HP (`the_scripts_output_is_read` holds its real answer). No real protector was added, no volume encrypted and
+  no suspension resumed by this agent yet: that is the reviewer's real-world acceptance, on the HP, with Shane's go-ahead.
+
+**A third-party Store or MSIX app is reported by `msix_inventory.rs`, because nothing else sees it** (IP-1179). It has
+no uninstall entry, and `winget list` as SYSTEM lists only SYSTEM's own packages: on the HP test laptop (Windows 11
+26H2) the ChatGPT desktop app installed for one user never appeared in it, so a Prohibited title for it read compliant
+on a PC that had it. One PowerShell pass after the Store row reads `Get-AppxPackage -AllUsers` (installed for some user)
+and the provisioned list from `AppxAllUserStore\Applications` (not `Get-AppxProvisionedPackage`, which costs a DISM
+start each hour), and reports one row per **package name** (`OpenAI.Codex`), the lowest version, with no identifier (so
+never patched) and `perUserOnly` unless provisioned. Package names, not display names: a display name is often an
+`ms-resource:` reference, and "ChatGPT" would collide with a browser web app's uninstall entry. Microsoft's own packages
+(`8wekyb3d8bbwe`, `cw5n1h2txyewy`), frameworks, resource and `System` packages are left out; on the HP that left 11
+rows. A name another source already reported keeps that source's row (`service::msix_rows_not_already_reported`), which
+happens when SYSTEM has a staged copy and winget lists it. A query that fails or is cut short (no `DONE` line) reports no
+MSIX rows that hour and logs why. A software title detects these rows by name or "detect as" prefix like any other.
+`service::tests::real_inventory_as_the_check_in_sends_it` (ignored) prints the whole inventory; run it as SYSTEM.
 
 ## Why a PC is behind: the Windows Update policy and last scan
 
@@ -1383,13 +1566,36 @@ impersonates the test process's own user and round-trips the person's folder, hi
 ## The repair ladder for a damaged component store
 
 `update_repair.rs`. When `os_update::install` fails with one of `DAMAGED_STORE_CODES` (0x800F081F, 0x800F0831, 0x80073712,
-0x800F0922, and since December 2026 0x800F0993, 0x80070306, 0x800F0989, 0x800736B3) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
+0x800F0922, and since December 2026 0x800F0993, 0x80070306, 0x800F0989, 0x800736B3 and the undocumented 0x800F0991) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
 through: **1** a second install, **2** `DISM /RestoreHealth` and install again, **3** the update's standalone `.msu` from the
 Microsoft Update Catalog, installed with `wusa`, and install again (what is left pending), **4** fail with
 `NEEDS_REPAIR: <KB>, <code> still fails after ...`, the original failure inside it. Step 4 goes to the server as the failed
 Windows update, where `OperatingSystemUpdateFailure` has a row for the marker ("Needs an in-place repair install"). The step
 that fixed an install is logged ("was fixed by ..."); a fix is reported to the server as the ordinary success, with no field
 for the step. Any other failure keeps its old path (`repair_for`: the Windows Update services restart, or none).
+
+**A download refused because nobody was signed in gets step 3 alone (IP-1182).** 0x80246016 (WU_E_DM_UNAUTHORIZED_NO_USER
+in the SDK's wuerror.h; Microsoft's published lists have only its neighbour 0x80246017) is Windows Update's download
+manager refusing to fetch with no user signed in, so a PC patched by the unattended paths could fail it for ever.
+`update_repair::install_package_instead` installs the update's standalone package (the same `Steps::msu`, which downloads
+from the catalog itself and installs with `wusa` as SYSTEM), then installs once more for the rest of the batch. No second
+install, no DISM, nothing remembered and no `NEEDS_REPAIR`: the store is not damaged. Blocked (battery, metered, disk) or
+no KB leaves the failure as it was; a package that fails puts `the update's standalone package from the Microsoft Update
+Catalog was tried instead` in front of it, which `OperatingSystemUpdateFailure` matches.
+
+**A checked package is kept for the next attempt (IP-1182, Roman's review).** Step 3 used to empty
+`config::update_repair_dir()` before and after every attempt, so each install that failed again downloaded the package
+again (up to 8 GiB; at most once a day here, since the tray's cycle and the unattended install are daily, and the hourly
+silent pass never installs a cumulative update). Now each file is named for the catalog's SHA-256
+(`package_file_name`), downloaded to a `.part` file that becomes the package only once its hash matches, and kept when
+wusa did not take it. The next attempt asks the catalog again, hashes the kept file again (`cached_or_fetched`) and checks
+its signature again, so nothing is trusted that this run did not check. Files for another update, or more than a week old,
+are deleted, and the folder goes once the package installed, the disk is short, or any install of Windows updates works
+(`update_repair::discard_packages`, from `os_update::install`). **Keeping them must not cost the space checks** (IP-1182
+review): a reused package is checked for room to unpack (twice its size plus 2 GiB, `check_unpack_space`) before wusa
+gets it, so too little room is `NotEnoughSpace` and `REPAIR_BLOCKED`, never a failed repair. A low-disk block deletes them
+(`on_block`), and `tidy_kept_packages` runs after every hourly check-in to delete them all under the 10 GiB floor and the
+week-old ones otherwise: the step that used to delete them never runs on a disk that low.
 
 **The catalog has no API; its two pages are read as text, and the formats were taken from the live pages** (30 Nov 2026).
 `Search.aspx?q=<KB>` lists a row per product, architecture and Windows release, and **the row is picked by KB, product and
@@ -1407,14 +1613,16 @@ installed in that order. If Microsoft changes either page, step 3 fails and the 
 **Nothing from the catalog is trusted on its word.** A file is used only if its address is https on `*.delivery.mp.microsoft.com`
 or `*.windowsupdate.com` with a plain `.msu` path (`trusted_url`), its SHA-256 equals the catalog's, and
 `Get-AuthenticodeSignature` says Valid with `O=Microsoft Corporation`; every file is checked before the first is installed.
-It is kept in `config::update_repair_dir()` inside the locked state directory, removed first and after. Only a validated KB, an
+It is kept in `config::update_repair_dir()` inside the locked state directory, and kept for the next attempt only when wusa did not take it (see "A checked package is kept" above). Only a validated KB, an
 update id and our own file paths reach a PowerShell script. The `.msu` Authenticode check was run on a real Windows 11 PC (1 Dec 2026) against the 533 MB checkpoint package for KB5132061 x64 from the live catalog: its SHA-256 matched the catalog's, and `Get-AuthenticodeSignature` said `Valid` with the signer `CN=Microsoft Corporation, O=Microsoft Corporation`, which is what `signature_is_microsofts` accepts. The package is a WIM (it starts `MSWIM`), not a CAB. Step 3 was run on a real PC (2 Dec 2026, an HP on Windows 11 26H2): the catalog search, both downloads, both hashes and both signatures were right, and it found the two faults fixed below.
 
 **It waits when the host should not be worked on.** Before the ladder does anything, `Steps::blocked` asks the same questions `update_download` asks before it downloads: less than 10 GB free on the system drive, a battery at 30% or lower (and not on AC), a metered connection (`Fixed` or `Variable` cost). If any holds, the install fails with `REPAIR_BLOCKED: the component store repair of <KB> was not started: <why>. ... It is tried again at the next install`. The text carries no HRESULT (the original failure goes to the log only), because `repair_install::is_servicing_broken` matches the code and two blocked boots would otherwise make a repair install wanted. No `NEEDS_REPAIR`, nothing remembered, no second install, no DISM, no download. Step 3's own space check (three times the package plus 2 GB, read when the download starts) is the same kind of answer: a host with 10 to 16 GB free passes the check above and then fails it, and that is `REPAIR_BLOCKED` too (`NotEnoughSpace`), not `NEEDS_REPAIR`, so it earns no three-day give-up and no in-place repair install. A reading that fails counts as nothing in the way. **Windows Server is refused by the catalog step** (`Target::this_pc`, through `system_info::is_server`): Server 2025 shares build 26100 with Windows 11 24H2, so `pick_update` would take the client package. And **a `wusa` left running after a timeout blocks the next install**: the timeout kills the PowerShell that started it, not wusa itself (started with `Start-Process`, like DISM, so it finishes what it began), so `os_update::install`, `install_without_restart` and `repair_install` (in `tick`, and again right before setup starts) refuse while `update_repair::package_install_running` sees one.
 
 **Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 8 GiB (`Content-Length` refused above it, and the copy stopped at it; it was 4 GiB until a live answer for KB5132061 x64 listed a 4.73 GB file) and each download has a total deadline of 90 minutes, checked after every chunk in `copy_capped` (reqwest's blocking `.timeout()` restarts on every read, so it cannot bound a transfer; the client's own timeout is a 5-minute stall limit instead), and a catalog answer with more than two files is refused. A download also needs free space: its length times three (download plus wusa's unpacking) plus 2 GB, read when the file starts, so the second file counts what the first took. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (294 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 594 minutes, so a test pins that it stays above. **Each of the ladder's own installs is killed after `os_update::LADDER_INSTALL_BUDGET` (60 minutes)**, the figure that worst case counts; the first install, the one that failed, is `os_update::install`'s ordinary one and has no deadline of its own.
 
-**It does not repeat itself every cycle.** When the ladder ends in `NEEDS_REPAIR` it writes `update-repair.json` (the KB, the code, the time). For the next three days (`GIVE_UP_FOR_SECS`) the same KB with the same code skips the second install, DISM and the download, and fails at once with the same `NEEDS_REPAIR` text ("... ended the same way 5 hours ago ..."), so the server's explanation and the in-place repair install's cue (`repair_install::is_servicing_broken` looks for `NEEDS_REPAIR`) are unchanged. A different KB, a different code, or three days start it afresh; skipping never moves the clock forward; a stamp from a clock that was ahead counts as expired. Any install that goes through (the ladder's or `os_update::install`'s own) deletes the file.
+**An interrupted step is not a failed repair (IP-1153).** A step that hit its deadline (`os_update::timed_out`, a stalled read, the download's 90 minutes, `TookTooLong`) or lost the network (a connect or DNS error, a reset connection) says nothing about the store: the PC slept, shut down or went offline part-way. `interrupted` tells it from a step that finished and failed, and the ladder stops there for this run: no further step (DISM, wusa and the install's own Windows Update work are started to outlive the kill, so the killed one may still be running), no `NEEDS_REPAIR`, no give-up, and a failure that leads with `REPAIR_INTERRUPTED` and carries no HRESULT (`tried` goes to the log only), for the reason `REPAIR_BLOCKED` has none. It carries on at the next install. Before this, four PCs on KB5135566 (December 2026) ended in `NEEDS_REPAIR` with every step "did not finish in time" or offline, and went on toward an in-place repair install that had rolled back on Falcon's CSBoot.sys every time it ran. **It is bounded**: `update-repair.json` counts interrupted runs for the same update (the KB; see `GaveUp::same_update`), and the third in a row (`INTERRUPTED_RUNS_STOPPED`, 2, have stopped) goes on through the steps exactly as before and may end in `NEEDS_REPAIR`, so a PC that always sleeps mid-DISM still gets there. A run that ends in `NEEDS_REPAIR` resets the count, an install that goes through deletes it, and one blocked at the top (battery, metered, disk) leaves it as it was. A wusa restart (3010) before the interrupted install still travels in the text as `REBOOT_REQUIRED_MARKER`. **A cut-short run resumes after the rung it was cut short at (IP-1188).** The budgets are fixed (second install 60 minutes, DISM and wusa 45) and a slow PC is cut off by the same one on every run: one PC's first install alone took 4h35m, and its ladder looped on the second install. The work a cut-short step started keeps going without us (DISM and wusa outlive the kill, and the next run's own first install is the retry a cut-short install was), so repeating the rung only repeats the loop. `update-repair.json` therefore also keeps `resume`, a `Rung` (`secondinstall`, `dism`, `package`, `done`; absent in an older agent's file means the top), and `run_ladder` skips every rung before it, noting each in the `tried` text. The step that was cut short gives the rung: the second install resumes at DISM; DISM and the install after it at the package; the package step itself at the package again (a downloaded package is kept and hashed again, and wusa answers an installed one 2359302, which `msu_result` takes as success); the install after the package at `Done`, which goes straight to `NEEDS_REPAIR`. With no KB the package rung is `Done`. The third, carry-on run resumes from the same point. **The count and the resume point belong to the KB, not the code** (`GaveUp::same_update`): a first install failed 0x800F081F and its second 0x800F0993 in one run, and a changed code must not send the ladder back to the top. The give-up keeps KB and code (`GaveUp::matches`). **The catalog not listing the update yet is a cut-short package step** (`NotListedYet`, from `matching_updates` finding no row): Windows Update offers a KB before the catalog lists it (KB5143579 on 11 Dec 2026, the 26H2 row three days later), and that answer used to cost a PC its rung, the three-day give-up and a repair install. More than one matching row is still a plain failure. The budgets, `INTERRUPTED_RUNS_STOPPED` and `GIVE_UP_FOR_SECS` are unchanged. The server reads the marker as "Kintsugi's repair of Windows Update was interrupted", Kintsugi's to finish.
+
+**It does not repeat itself every cycle.** When the ladder ends in `NEEDS_REPAIR` it writes `update-repair.json` (the KB, the code, the time; the same one record holds the interrupted-run count above, with no time). For the next three days (`GIVE_UP_FOR_SECS`) the same KB with the same code skips the second install, DISM and the download, and fails at once with the same `NEEDS_REPAIR` text ("... ended the same way 5 hours ago ..."), so the server's explanation and the in-place repair install's cue (`repair_install::is_servicing_broken` looks for `NEEDS_REPAIR`) are unchanged. A different KB, a different code, or three days start it afresh; skipping never moves the clock forward; a stamp from a clock that was ahead counts as expired. Any install that goes through (the ladder's or `os_update::install`'s own) deletes the file.
 
 **The two files go in checkpoint first, and "not applicable" is success.** The catalog returns a 24H2-and-later update's two files in no stable order, so `in_install_order` sorts them by the KB number in the file name (the checkpoint is the lower one, Microsoft's own order). `wusa` answers a checkpoint that the installed cumulative update has superseded with 0x80240017 ("not applicable", exit 2149842967), on almost every PC this ladder runs on; `msu_result` counts it as done for that file, like 2359302 ("already installed"), and the main package goes on. Only the first install after it, which runs the real check, can fail the step.
 

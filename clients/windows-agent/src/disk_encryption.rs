@@ -5,8 +5,9 @@
 
 use std::time::Duration;
 
+use crate::config;
 use crate::logging;
-use crate::os_update::run_powershell_within;
+use crate::os_update::run_powershell_file_within;
 
 /// Reads BitLocker through WMI's `Win32_EncryptableVolume` rather than `manage-bde -status`, whose
 /// text is translated on a non-English Windows. Prints two numbers, each only when its method
@@ -29,8 +30,13 @@ const BITLOCKER_BUDGET: Duration = Duration::from_secs(60);
 
 /// `"on"`, `"off"`, `"suspended"` or `"unknown"`. Never an error, since the answer rides on the
 /// check-in and must not hold it up — a check that could not tell says `"unknown"`.
+///
+/// **From a file, never inline** (IP-1166): `Win32_EncryptableVolume` on SYSTEM PowerShell's command line is the kind of
+/// recon CrowdStrike Falcon blocks (see `os_update::run_powershell_file_within`). The exit code still means what it did:
+/// the script's only failures are the `-ErrorAction Stop` throws, and an unhandled throw ends a `-File` run with 1, as
+/// it ended a `-Command` one; either way the output then holds no numbers, which reads as `"unknown"`.
 pub fn state() -> &'static str {
-    match run_powershell_within(BITLOCKER_SCRIPT, BITLOCKER_BUDGET) {
+    match run_powershell_file_within(&config::disk_encryption_script_path(), BITLOCKER_SCRIPT, BITLOCKER_BUDGET) {
         Ok(output) if output.status.success() => from_bitlocker_status(&String::from_utf8_lossy(&output.stdout)),
         Ok(output) => {
             logging::warn(&format!(
@@ -53,7 +59,13 @@ pub fn state() -> &'static str {
 /// None of those protects the data, but none is a decrypted volume either, which is all `off` means.
 fn from_bitlocker_status(stdout: &str) -> &'static str {
     let number = |key: &str| stdout.lines().find_map(|line| line.trim().strip_prefix(key)?.trim().parse::<u32>().ok());
-    match (number("PROTECTION="), number("CONVERSION=")) {
+    word(number("PROTECTION="), number("CONVERSION="))
+}
+
+/// `GetProtectionStatus` and `GetConversionStatus` as one word, each `None` when its method did not answer. Shared with
+/// the `bitlocker` baseline item (`bitlocker::Volume::state`), so the item and the check-in never disagree about it.
+pub(crate) fn word(protection: Option<u32>, conversion: Option<u32>) -> &'static str {
+    match (protection, conversion) {
         (Some(1), _) => "on",
         (Some(0), Some(0)) => "off",
         (Some(0), Some(1..=5)) => "suspended",
@@ -95,4 +107,16 @@ mod tests {
         assert_eq!(from_bitlocker_status("PROTECTION=on\r\nCONVERSION=\r\n"), "unknown");
         assert_eq!(from_bitlocker_status("Volume C: [OS]\r\n    Protection Status:    Protection On\r\n"), "unknown");
     }
+
+    /// IP-1166: `Win32_EncryptableVolume` is recon Falcon blocks on SYSTEM PowerShell's command line, so `state` runs the
+    /// pass from `disk-encryption.ps1` and the command carries only that path.
+    #[test]
+    fn state_runs_the_pass_from_its_own_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(&config::disk_encryption_script_path(), "disk-encryption.ps1", BITLOCKER_SCRIPT);
+        let source = include_str!("disk_encryption.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\npub fn state() -> &'static str {");
+        assert!(body.contains("run_powershell_file_within(&config::disk_encryption_script_path(), BITLOCKER_SCRIPT, BITLOCKER_BUDGET)"), "{body}");
+        assert!(!body.contains("run_powershell_within(") && !body.contains("run_powershell("), "{body}");
+    }
+
 }

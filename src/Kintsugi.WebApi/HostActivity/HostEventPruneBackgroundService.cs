@@ -2,7 +2,8 @@ using Kintsugi.Application.HostActivity;
 
 namespace Kintsugi.WebApi.HostActivity;
 
-/// <summary>Once a day, deletes host activity older than the configured retention.</summary>
+/// <summary>Once a day, deletes host activity older than the configured retention, collected logs past 30 days, and
+/// BitLocker recovery keys past <c>BitLockerKeyPruner.RetentionMonths</c>.</summary>
 public class HostEventPruneBackgroundService : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
@@ -54,6 +55,27 @@ public class HostEventPruneBackgroundService : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Host activity cleanup failed");
+            }
+
+            // Superseded BitLocker keys and removed hosts' keys, 12 months on (IP-1158). Their reveals are kept. A try of its
+            // own, in its own scope, so a failed event or log prune does not skip the key prune that day, nor the other way.
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var keys = scope.ServiceProvider.GetRequiredService<Kintsugi.Application.BitLockerKeys.BitLockerKeyPruner>();
+                var removedKeys = await keys.PruneAsync(DateTimeOffset.UtcNow, stoppingToken);
+                if (removedKeys > 0)
+                {
+                    _logger.LogInformation("Removed {Count} BitLocker recovery keys past their 12 months", removedKeys);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "BitLocker recovery key cleanup failed");
             }
 
             try

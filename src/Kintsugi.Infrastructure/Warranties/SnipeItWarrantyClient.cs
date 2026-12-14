@@ -1,9 +1,7 @@
 using System.Globalization;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
-using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Infrastructure.SnipeIt;
 
 namespace Kintsugi.Infrastructure.Warranties;
 
@@ -19,70 +17,29 @@ namespace Kintsugi.Infrastructure.Warranties;
 /// </remarks>
 public class SnipeItWarrantyClient : ISnipeItWarrantyClient
 {
-    private const int PageSize = 500;
+    private readonly SnipeItClient _snipe;
 
-    private readonly HttpClient _http;
-
-    public SnipeItWarrantyClient(HttpClient http)
+    /// <summary>Reads through <see cref="SnipeItClient"/>, so the warranty lookup shares the asset sync's paging, its
+    /// short-read check and its request pace (IP-1136). An unpaced client is for tests only.</summary>
+    public SnipeItWarrantyClient(HttpClient http, SnipeItPacer? pacer = null)
     {
-        _http = http;
+        _snipe = new SnipeItClient(http, pacer ?? new SnipeItPacer(TimeProvider.System, (_, _) => Task.CompletedTask));
     }
 
     public async Task<IReadOnlyDictionary<string, DateTimeOffset>> ListWarrantiesAsync(string baseUrl, string token, CancellationToken cancellationToken)
     {
-        var api = baseUrl.TrimEnd('/');
-        api = api.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase) ? api : api + "/api/v1";
-
         var warranties = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        int seen = 0, total;
-        do
+        foreach (var asset in await _snipe.ListRowsAsync(new SnipeItConnection(baseUrl, token), "hardware", cancellationToken))
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"{api}/hardware?limit={PageSize}&offset={seen}");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-
-            JsonElement page;
-            try
+            if (SnipeItClient.Text(asset, "serial") is { Length: > 0 } serial && ExpiryOf(asset) is { } expires)
             {
-                using var response = await _http.SendAsync(request, cancellationToken);
-                if (!response.IsSuccessStatusCode)
+                var key = serial.Trim().ToUpperInvariant();
+                if (!warranties.TryGetValue(key, out var known) || expires > known)
                 {
-                    throw new ExternalServiceException($"Snipe-IT refused the asset list ({(int)response.StatusCode}).");
-                }
-
-                page = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
-            }
-            catch (Exception ex) when (ex is HttpRequestException or JsonException)
-            {
-                throw new ExternalServiceException($"Snipe-IT could not be read: {ex.Message}", ex);
-            }
-
-            if (!page.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Array
-                || !page.TryGetProperty("total", out var totalElement) || !totalElement.TryGetInt32(out total))
-            {
-                var message = page.TryGetProperty("messages", out var m) ? m.ToString() : "no rows";
-                throw new ExternalServiceException($"Snipe-IT did not return an asset list ({message}).");
-            }
-
-            if (rows.GetArrayLength() == 0 && seen < total)
-            {
-                throw new ExternalServiceException($"Snipe-IT's asset list stopped at {seen} of {total}.");
-            }
-
-            foreach (var asset in rows.EnumerateArray())
-            {
-                seen++;
-                if (Text(asset, "serial") is { Length: > 0 } serial && ExpiryOf(asset) is { } expires)
-                {
-                    var key = serial.Trim().ToUpperInvariant();
-                    if (!warranties.TryGetValue(key, out var known) || expires > known)
-                    {
-                        warranties[key] = expires;
-                    }
+                    warranties[key] = expires;
                 }
             }
         }
-        while (seen < total);
 
         return warranties;
     }
@@ -108,7 +65,4 @@ public class SnipeItWarrantyClient : ISnipeItWarrantyClient
                 ? date
                 : null;
     }
-
-    private static string? Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

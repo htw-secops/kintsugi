@@ -76,8 +76,13 @@ class _FakeRepository implements SoftwareRepository {
   }
 
   @override
-  Future<SoftwareOverview> assign(String id, {required bool allHosts, required List<String> hostNames}) async {
-    calls.add('assign $id $allHosts ${hostNames.join(',')}');
+  Future<SoftwareOverview> assign(
+    String id, {
+    required bool allHosts,
+    required List<String> hostNames,
+    required List<String> excludedHostNames,
+  }) async {
+    calls.add('assign $id $allHosts ${hostNames.join(',')}${excludedHostNames.isEmpty ? '' : ' except ${excludedHostNames.join(',')}'}');
     if (unreadableAssign) throw TypeError();
     return state;
   }
@@ -294,6 +299,58 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(repository.calls, ['assign t1 false host-a,host-b']);
+  });
+
+  // ---- IP-1179: all hosts except these ----
+
+  testWidgets('an all-hosts assignment can leave hosts out, typed one per line', (tester) async {
+    final repository = await _pump(tester);
+    await _expand(tester, _winget);
+
+    await tester.enterText(find.byKey(const ValueKey('assignment-exempt-t1')), 'dev-1\n\n dev-2 \n');
+    await tester.tap(find.text('Save Assignment'));
+    await tester.pumpAndSettle();
+
+    expect(repository.calls, ['assign t1 true  except dev-1,dev-2']);
+  });
+
+  testWidgets('the exempt box is offered only with every host, and named hosts send no exemptions', (tester) async {
+    final repository = await _pump(tester);
+    await _expand(tester, _winget);
+    await tester.enterText(find.byKey(const ValueKey('assignment-exempt-t1')), 'dev-1');
+
+    await tester.tap(find.text('Every Windows host'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('assignment-exempt-t1')), findsNothing);
+
+    await tester.enterText(find.byKey(const ValueKey('assignment-hosts-t1')), 'host-a');
+    await tester.tap(find.text('Save Assignment'));
+    await tester.pumpAndSettle();
+
+    expect(repository.calls, ['assign t1 false host-a']);
+  });
+
+  testWidgets('a title with exempt hosts reads "All hosts except N", and its form shows them', (tester) async {
+    const exempted = SoftwareTitle(
+      id: 't9',
+      name: 'Example Chat',
+      platform: 'Windows',
+      packageManager: 'winget',
+      packageId: 'Example.Chat',
+      mode: SoftwareMode.prohibited,
+      assignedToAll: true,
+      excludedHostNames: ['dev-1', 'dev-2'],
+      scriptState: SoftwareScriptState.ready,
+    );
+    await _pump(tester, overview: const SoftwareOverview(titles: [exempted], secrets: []));
+
+    expect(find.text('All hosts except 2'), findsOneWidget);
+
+    await _expand(tester, exempted);
+    final box = tester.widget<TextField>(
+      find.descendant(of: find.byKey(const ValueKey('assignment-exempt-t9')), matching: find.byType(TextField)),
+    );
+    expect(box.controller!.text, 'dev-1\ndev-2');
   });
 
   testWidgets('an answer the mapper cannot read does not leave the screen locked', (tester) async {

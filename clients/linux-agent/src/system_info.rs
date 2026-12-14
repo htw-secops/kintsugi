@@ -813,8 +813,11 @@ fn parse_snap_table(stdout: &str) -> HashMap<String, String> {
 /// — the same reason the macOS agent hardcodes Homebrew's two possible prefixes rather than
 /// looking `brew` up on `PATH`. `/snap/bin` in particular is where Ubuntu puts the `snap` client
 /// and is absent from that default on several distributions.
+///
+/// `/usr/local/bin` comes after every root-owned system directory, for the reason the agent's
+/// `upgrade::spawn_path` gives: it is not root's alone to write on every distribution.
 fn find_binary(name: &str) -> Option<PathBuf> {
-    ["/usr/bin", "/bin", "/usr/local/bin", "/snap/bin", "/usr/sbin", "/sbin"]
+    ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/snap/bin"]
         .into_iter()
         .map(|dir| Path::new(dir).join(name))
         .find(|path| path.is_file())

@@ -172,13 +172,77 @@ public class AssetRegisterRulesTests
     public void DiskEncryption_KeepsTheLastAnswerOnNull_AndIgnoresAWordItDoesNotKnow()
     {
         var host = new Host("PC-1", "S1");
-        host.RecordDiskEncryption("suspended");
-        host.RecordDiskEncryption(null);
-        host.RecordDiskEncryption("partly");
-        host.RecordDiskEncryption("ON");
+        host.RecordDiskEncryption("suspended", DateTimeOffset.UtcNow);
+        host.RecordDiskEncryption(null, DateTimeOffset.UtcNow);
+        host.RecordDiskEncryption("partly", DateTimeOffset.UtcNow);
+        host.RecordDiskEncryption("ON", DateTimeOffset.UtcNow);
 
         Assert.Equal("suspended", host.DiskEncryption);
         Assert.Equal("suspended", HostDto.FromEntity(host).DiskEncryption);
+    }
+
+    // ---- IP-1189: unknown holds the last definite state for 7 days ----
+
+    private static readonly DateTimeOffset T0 = new(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData("on")]
+    [InlineData("off")]
+    [InlineData("suspended")]
+    public void DiskEncryption_UnknownWithinGrace_KeepsDefiniteStateAndReadTime(string state)
+    {
+        var host = new Host("PC-1", "S1");
+        host.RecordDiskEncryption(state, T0);
+        host.RecordDiskEncryption("unknown", T0.AddDays(1));
+
+        Assert.Equal(state, host.DiskEncryption);
+        Assert.Equal(T0, host.DiskEncryptionReadUtc);
+    }
+
+    [Fact]
+    public void DiskEncryption_UnknownAtExactlySevenDays_StillHolds()
+    {
+        var host = new Host("PC-1", "S1");
+        host.RecordDiskEncryption("on", T0);
+        host.RecordDiskEncryption("unknown", T0 + Host.DiskEncryptionUnknownGrace);
+
+        Assert.Equal("on", host.DiskEncryption);
+    }
+
+    [Fact]
+    public void DiskEncryption_UnknownAfterGrace_IsRecorded_AndReadTimeStays()
+    {
+        var host = new Host("PC-1", "S1");
+        host.RecordDiskEncryption("on", T0);
+        host.RecordDiskEncryption("unknown", T0.AddDays(8));
+
+        Assert.Equal("unknown", host.DiskEncryption);
+        Assert.Equal(T0, host.DiskEncryptionReadUtc);
+    }
+
+    [Fact]
+    public void DiskEncryption_UnknownWithNoEarlierState_IsUnknown()
+    {
+        var host = new Host("PC-1", "S1");
+        host.RecordDiskEncryption("unknown", T0);
+
+        Assert.Equal("unknown", host.DiskEncryption);
+        Assert.Null(host.DiskEncryptionReadUtc);
+    }
+
+    [Fact]
+    public void DiskEncryption_DefiniteReplacesDefinite_AndMovesReadTime_NullAndUnknownWordsKeepBoth()
+    {
+        var host = new Host("PC-1", "S1");
+        host.RecordDiskEncryption("on", T0);
+        host.RecordDiskEncryption("off", T0.AddDays(2));
+        Assert.Equal("off", host.DiskEncryption);
+        Assert.Equal(T0.AddDays(2), host.DiskEncryptionReadUtc);
+
+        host.RecordDiskEncryption(null, T0.AddDays(3));
+        host.RecordDiskEncryption("partly", T0.AddDays(3));
+        Assert.Equal("off", host.DiskEncryption);
+        Assert.Equal(T0.AddDays(2), host.DiskEncryptionReadUtc);
     }
 
     // ---- the feed's wire shape ----

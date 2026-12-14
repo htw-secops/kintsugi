@@ -63,10 +63,25 @@ class KintsugiTextField extends StatelessWidget {
   final VoidCallback? onEditingComplete;
   final bool enabled;
 
+  static Widget _pasteOnlyMenu(BuildContext context, EditableTextState state) => AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: state.contextMenuAnchors,
+        buttonItems: [
+          for (final item in state.contextMenuButtonItems)
+            if (item.type == ContextMenuButtonType.paste) item,
+        ],
+      );
+
   @override
   Widget build(BuildContext context) => TextField(
         controller: controller,
         obscureText: obscureText,
+        // A secret is typed or pasted in, never read back: no suggestions, no keyboard learning, no autofill
+        // or password-manager offer, and a menu with Paste only (an obscured field already blocks Copy and Cut).
+        enableSuggestions: !obscureText,
+        autocorrect: !obscureText,
+        enableIMEPersonalizedLearning: !obscureText,
+        autofillHints: obscureText ? const <String>[] : null,
+        contextMenuBuilder: obscureText ? _pasteOnlyMenu : null,
         keyboardType: keyboardType,
         minLines: minLines,
         maxLines: maxLines,

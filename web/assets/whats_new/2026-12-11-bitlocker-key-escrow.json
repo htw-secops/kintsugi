@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Kintsugi now keeps each Windows PC's BitLocker recovery keys, encrypted. The next Windows agent sends them at check-in. A Windows host's page lists its keys, and Reveal shows a key once you say why you need it. Every reveal is recorded with your name and your reason."
+    },
+    {
+      "kind": "new",
+      "text": "Find a BitLocker key, on the Hosts page, finds a key by the key ID a recovery screen shows, or by serial number or hostname. It finds keys of removed hosts too: those keys are kept for 12 months after the host is removed."
+    },
+    {
+      "kind": "new",
+      "text": "A Windows PC with BitLocker on and no recovery key held by Kintsugi shows Key not escrowed on its host page. To list them, add the Recovery key filter on the Hosts page and choose Not escrowed."
+    }
+  ]
+}

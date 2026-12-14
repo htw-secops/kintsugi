@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Patch now retries a Windows feature upgrade that is waiting three days after a failed try. A host whose Pending updates says \"the last try failed less than three days ago\" now offers Patch now, and the Autonomy page lists every such PC under \"Feature upgrade waiting three days after a failed try\", with one Patch now for all of them. It needs the next Windows agent."
+    },
+    {
+      "kind": "fixed",
+      "text": "With the next Windows agent, a feature upgrade that could not start because another install was running, or that a restart or shutdown cut short, no longer waits three days: it is tried again at the next hourly check-in. Only a real failure, which is on Failed Updates, starts the wait."
+    }
+  ]
+}

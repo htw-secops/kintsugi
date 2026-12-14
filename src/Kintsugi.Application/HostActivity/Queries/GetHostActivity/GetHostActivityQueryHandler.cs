@@ -18,14 +18,19 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
     private readonly IHostActivitySettingsRepository _settings;
     private readonly IInstalledApplicationRepository _applications;
     private readonly IPatchFailureRepository _failures;
+    private readonly IBitLockerKeyRepository? _bitLockerKeys;
 
+    /// <param name="bitLockerKeys">For the "Key not escrowed" signal (IP-1158). Optional so a test that does not ask about
+    /// keys need not supply one; the container always does.</param>
     public GetHostActivityQueryHandler(
         IHostRepository hosts,
         IHostEventRepository events,
         IHostActivitySettingsRepository settings,
         IInstalledApplicationRepository applications,
-        IPatchFailureRepository failures)
+        IPatchFailureRepository failures,
+        IBitLockerKeyRepository? bitLockerKeys = null)
     {
+        _bitLockerKeys = bitLockerKeys;
         _hosts = hosts;
         _events = events;
         _settings = settings;
@@ -45,8 +50,11 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
         var events = await _events.GetForHostAsync(host.Id, MaxEvents, cancellationToken);
         var retention = (await _settings.GetAsync(cancellationToken))?.RetentionMonths ?? HostActivitySettings.DefaultRetentionMonths;
 
-        var openFailures = (await _failures.GetAllAsync(cancellationToken))
-            .Where(f => f.HostId == host.Id && f.Resolution == PatchFailureResolution.Outstanding)
+        var hostFailures = (await _failures.GetAllAsync(cancellationToken))
+            .Where(f => f.HostId == host.Id)
+            .ToList();
+        var openFailures = hostFailures
+            .Where(f => f.Resolution == PatchFailureResolution.Outstanding)
             .OrderByDescending(f => f.LastFailedUtc)
             .ToList();
         var failingNames = openFailures.Select(f => f.ApplicationName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -64,15 +72,20 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
         }
 
         var apps = await _applications.GetByHostIdAsync(host.Id, cancellationToken);
+        // An application installed for one person only is served no update (IP-1176), and its agent never says one is
+        // pending, so it is listed here only once Kintsugi has tried and failed on it, with the note saying why it stopped.
+        var everFailed = hostFailures.Select(f => f.ApplicationName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         pending.AddRange(apps
-            .Where(a => a.UpdateAvailable == true)
+            .Where(a => a.UpdateAvailable == true || (a.PerUserOnly && everFailed.Contains(a.Name)))
             .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(a => new PendingUpdateDto(a.Name, "Application", a.Version, null, failingNames.Contains(a.Name))));
+            .Select(a => new PendingUpdateDto(
+                a.Name, "Application", a.Version, null, failingNames.Contains(a.Name), a.PerUserOnly ? PerUserOnlyNote : null)));
 
         var patched = events
             .Where(e => e.Kind is HostEventKind.ApplicationPatched or HostEventKind.OperatingSystemPatched)
             .ToList();
 
+        var keys = _bitLockerKeys is null ? [] : await _bitLockerKeys.GetForHostAsync(host.Id, cancellationToken) ?? [];
         return new HostActivityDto(
             host.Id,
             host.Hostname,
@@ -88,8 +101,13 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             patched.Count(e => e.OccurredUtc >= now.AddDays(-30)),
             host.RestartRequiredSinceUtc,
             host.RestartRequiredBecause,
-            host.LastLoggedInUser);
+            host.LastLoggedInUser,
+            Hosts.HostDto.RecoveryKeyEscrowOf(host.OperatingSystem, host.DiskEncryption, keys.Any(k => k.IsCurrent)));
     }
+
+    /// <summary>What a pending application installed for one person only says (IP-1176): Kintsugi serves it no update.</summary>
+    public const string PerUserOnlyNote =
+        "Installed for one person only, so Kintsugi does not update it: it updates itself, the person updates it in the app, or reinstall it for the whole PC.";
 
     /// <summary>
     /// The Windows feature upgrade the agent says it is moving this host to, and where it stands: the
@@ -123,13 +141,19 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
             var installing = upgrade.TryGetProperty("installing", out var flag) && flag.ValueKind == JsonValueKind.True;
             var title = Text(upgrade, "title");
             var why = title is null ? FeatureUpgradeStatus.Describe(json, host.OperatingSystem) : null;
+            var pausedSince = installing ? null : RetryPausedSince(upgrade);
             var note = installing
                 ? "Installing now. A restart finishes it."
                 : (why ?? Text(upgrade, "waiting")) is { } waiting
                     ? Sentence(waiting)
                     : "Due: Kintsugi starts it straight after the check-in.";
+            if (pausedSince is not null)
+            {
+                note += " Patch now lifts the three-day wait and tries it again straight away.";
+            }
+
             return new PendingUpdateDto(
-                "Windows", "FeatureUpgrade", host.OperatingSystem, title ?? $"Release {target}", false, note, installing);
+                "Windows", "FeatureUpgrade", host.OperatingSystem, title ?? $"Release {target}", false, note, installing, pausedSince);
         }
         catch (JsonException)
         {
@@ -139,6 +163,16 @@ public class GetHostActivityQueryHandler : IRequestHandler<GetHostActivityQuery,
         static string? Text(JsonElement element, string name) =>
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
                 ? value.GetString()!.Trim()
+                : null;
+
+        // Epoch seconds from the agent's feature_update::Report::retry_paused_since; anything else is read as no wait.
+        static DateTimeOffset? RetryPausedSince(JsonElement element) =>
+            element.TryGetProperty("retryPausedSince", out var value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt64(out var seconds)
+            && seconds > 0
+            && seconds < 253402300800 // DateTimeOffset's own limit, year 9999
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds)
                 : null;
 
         // The agent's reasons are clauses written for its log ("the ordinary Windows updates waiting go in first").

@@ -28,6 +28,19 @@ enum HostHealthState {
 /// The person a host is assigned to, as the administrator sees them **after pressing Reveal**.
 /// Mirrors the answer of `GET /api/hosts/{id}/assigned-person`. Either part can be null: the person
 /// may have been imported without an email, or the name not at all.
+/// `HostDto.RecoveryKeyEscrow` (IP-1158), on the wire as `escrowed` or `missing`.
+enum RecoveryKeyEscrow {
+  escrowed('escrowed', 'Escrowed'),
+
+  /// BitLocker is on or suspended and Kintsugi holds no current recovery key: "Key not escrowed".
+  missing('missing', 'Not escrowed');
+
+  const RecoveryKeyEscrow(this.wireName, this.label);
+
+  final String wireName;
+  final String label;
+}
+
 class AssignedPerson extends Equatable {
   const AssignedPerson({this.name, this.email});
 
@@ -230,6 +243,7 @@ class HostSummary extends Equatable {
     this.securityAgentDeviceIdChanged = false,
     this.securityTools = const [],
     this.diskEncryption,
+    this.recoveryKeyEscrow,
     this.asset,
     this.warrantyEndsUtc,
     this.warrantySource,
@@ -357,6 +371,10 @@ class HostSummary extends Equatable {
   /// Null is an agent too old to report it; the server keeps the last answer through a null.
   final String? diskEncryption;
 
+  /// Whether Kintsugi holds a current BitLocker recovery key for this host (IP-1158), mirroring
+  /// `HostDto.RecoveryKeyEscrow`. Null where the question does not arise: not Windows, or BitLocker not on or suspended.
+  final RecoveryKeyEscrow? recoveryKeyEscrow;
+
   /// What the asset register says about this host, or null when it does not list it.
   final HostAsset? asset;
 
@@ -441,6 +459,7 @@ class HostSummary extends Equatable {
         securityAgentsReason,
         securityAgentDeviceIdChanged,
         diskEncryption,
+        recoveryKeyEscrow,
         asset,
         warrantyEndsUtc,
         warrantySource,

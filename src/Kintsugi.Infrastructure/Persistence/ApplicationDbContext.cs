@@ -19,6 +19,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<BaselineVersion> BaselineVersions => Set<BaselineVersion>();
     public DbSet<HostBaselineItemState> HostBaselineItemStates => Set<HostBaselineItemState>();
     public DbSet<HostUpdateDownload> HostUpdateDownloads => Set<HostUpdateDownload>();
+    public DbSet<BitLockerRecoveryKey> BitLockerRecoveryKeys => Set<BitLockerRecoveryKey>();
+    public DbSet<BitLockerKeyReveal> BitLockerKeyReveals => Set<BitLockerKeyReveal>();
     public DbSet<HostSecurityAgent> HostSecurityAgents => Set<HostSecurityAgent>();
     public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
     public DbSet<HostKevFinding> HostKevFindings => Set<HostKevFinding>();
@@ -70,6 +72,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<GitHubSettings> GitHubSettings => Set<GitHubSettings>();
     public DbSet<VantaSettings> VantaSettings => Set<VantaSettings>();
     public DbSet<WarrantySettings> WarrantySettings => Set<WarrantySettings>();
+    public DbSet<SnipeItSettings> SnipeItSettings => Set<SnipeItSettings>();
     public DbSet<RemoteControlSession> RemoteControlSessions => Set<RemoteControlSession>();
     public DbSet<VulnerabilitySettings> VulnerabilitySettings => Set<VulnerabilitySettings>();
 

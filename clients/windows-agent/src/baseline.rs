@@ -35,6 +35,11 @@
 //! a dead enrolment so GCPW enrols the PC again. It writes no registry value, so `ENFORCEABLE` is not
 //! involved; what it can do is fixed in that module.
 //!
+//! **The system volume's encryption.** A `bitlocker` item is judged by `bitlocker::judge`: is BitLocker on, and does the
+//! server hold the recovery key? In `enforce` mode it turns BitLocker on (only after the key is escrowed and confirmed)
+//! or resumes a suspension with no restart count that has lasted longer than the item allows. It writes no registry
+//! value either; its actions and their guards are fixed in that module (IP-1159).
+//!
 //! **Windows only.** The DTOs here are hand-mirrored from the server's
 //! (`Kintsugi.Application/Baselines/BaselineDtos.cs`, `BaselineDocument.cs` and
 //! `ReportBaselineResultsCommand.cs`; see `.claude/rules/hand-mirrored-dtos.md`), and in this step
@@ -320,13 +325,21 @@ fn try_check_and_report(
     serial_number: &str,
 ) -> Result<()> {
     let identity = identity.context("this agent has not enrolled an identity yet")?;
-    let Some(response) = refresh(client, config, serial_number, &config::baseline_cache_path()) else {
+    let Some((response, server_answered)) = refresh(client, config, serial_number, &config::baseline_cache_path()) else {
         return Ok(());
     };
 
+    // One for every baseline, so only one bitlocker item in enforce acts per check-in (`claim_enforce`).
+    let bitlocker = crate::bitlocker::system::System {
+        client,
+        config,
+        serial_number,
+        server_answered,
+        enforced: std::cell::Cell::new(false),
+    };
     let mut results = Vec::new();
     for served in &response.baselines {
-        match evaluate(identity, served, &read_machine_value, &write_machine_value) {
+        match evaluate_with(identity, served, &read_machine_value, &write_machine_value, &crate::google_mdm::system::System, &bitlocker) {
             Ok(result) => results.push(result),
             // One refused baseline must not cost the others their report.
             Err(err) => logging::warn(&format!("refusing baseline version {}: {err:#}", served.version_id)),
@@ -355,12 +368,12 @@ fn try_check_and_report(
 
 /// Fetches the baselines and caches them, falling back to the cache when the fetch fails — the same
 /// arrangement as `policy::refresh`. None when there is neither.
-fn refresh(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, cache_path: &Path) -> Option<BaselineResponse> {
+fn refresh(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, cache_path: &Path) -> Option<(BaselineResponse, bool)> {
     match fetch(client, config, serial_number, cache_path) {
-        Ok(response) => Some(response),
+        Ok(response) => Some((response, true)),
         Err(err) => {
             logging::warn(&format!("could not fetch device baselines, using cached copy if any: {err:#}"));
-            load_cached(cache_path)
+            load_cached(cache_path).map(|cached| (cached, false))
         }
     }
 }
@@ -392,19 +405,23 @@ pub fn load_cached(cache_path: &Path) -> Option<BaselineResponse> {
     serde_json::from_str(&fs::read_to_string(cache_path).ok()?).ok()
 }
 
-/// Verifies one served baseline, reads every item, sets back each drifted enforceable one, and
-/// returns only what differs from what the server already holds, plus every correction.
+/// The tests' way in, with the real PC for a `google-mdm` item and no BitLocker at all: every test document that holds a
+/// `bitlocker` item goes through `evaluate_with` and a fake.
+#[cfg(test)]
 pub(crate) fn evaluate(identity: &AgentIdentity, served: &ServedBaseline, read: ReadValue<'_>, write: WriteValue<'_>) -> Result<BaselineResult> {
-    evaluate_with(identity, served, read, write, &crate::google_mdm::system::System)
+    evaluate_with(identity, served, read, write, &crate::google_mdm::system::System, &tests::NoBitLocker)
 }
 
-/// `evaluate`, with the PC a `google-mdm` item is judged against passed in: the real one, or a fake in tests.
+/// Verifies one served baseline, reads every item, acts on each drifted enforceable one, and returns only what differs
+/// from what the server already holds, plus every correction. The PC a `google-mdm` item and a `bitlocker` item are
+/// judged against is passed in: the real one, or a fake in tests.
 pub(crate) fn evaluate_with(
     identity: &AgentIdentity,
     served: &ServedBaseline,
     read: ReadValue<'_>,
     write: WriteValue<'_>,
     mdm: &dyn crate::google_mdm::MdmSystem,
+    bitlocker: &dyn crate::bitlocker::BitLockerSystem,
 ) -> Result<BaselineResult> {
     // Before anything is parsed, read or written.
     identity::verify_artifact_signature(identity, &served.document, &served.signature)?;
@@ -448,6 +465,15 @@ pub(crate) fn evaluate_with(
             crate::google_mdm::KIND => {
                 let enforce = item.scope == "machine" && item.mode.as_deref() == Some(ENFORCE);
                 let result = crate::google_mdm::judge(&item.key, item.data.as_deref(), enforce, mdm);
+                let known = served.states.iter().find(|s| s.key == item.key);
+                if result.corrected || known.is_none_or(|k| k.state != result.state || k.observed != result.observed) {
+                    items.push(result);
+                }
+            }
+            crate::bitlocker::KIND => {
+                // Only the first bitlocker item in enforce across the host's baselines acts (`claim_enforce`).
+                let enforce = item.scope == "machine" && item.mode.as_deref() == Some(ENFORCE) && bitlocker.claim_enforce();
+                let result = crate::bitlocker::judge(&item.key, item.data.as_deref(), enforce, bitlocker);
                 let known = served.states.iter().find(|s| s.key == item.key);
                 if result.corrected || known.is_none_or(|k| k.state != result.state || k.observed != result.observed) {
                     items.push(result);
@@ -1083,7 +1109,7 @@ mod tests {
     fn a_google_mdm_item_is_judged_as_the_host_and_reported_only_when_it_changes() {
         let item = r#"{"key":"google.mdm","kind":"google-mdm","scope":"machine","hive":"HKLM","path":"SOFTWARE\\Microsoft\\Enrollments","valueName":"","data":"14","mode":"enforce"}"#;
         let read_nothing = |_: &str, _: &str| -> std::io::Result<Option<Observed>> { panic!("a google-mdm item reads no registry value through here") };
-        let check = |known| evaluate_with(&identity(), &served(document(item), known), &read_nothing, &never_write, &HealthyMdm).unwrap();
+        let check = |known| evaluate_with(&identity(), &served(document(item), known), &read_nothing, &never_write, &HealthyMdm, &NoBitLocker).unwrap();
 
         let first = check(Vec::new());
         let result = first.items.first().unwrap();
@@ -1091,6 +1117,176 @@ mod tests {
 
         let known = vec![KnownState { key: "google.mdm".into(), state: COMPLIANT.into(), observed: result.observed.clone() }];
         assert!(check(known).items.is_empty());
+    }
+
+    /// A PC that must not be asked about BitLocker: every test document without a `bitlocker` item goes through it.
+    pub(crate) struct NoBitLocker;
+
+    impl crate::bitlocker::BitLockerSystem for NoBitLocker {
+        fn volume(&self) -> Result<crate::bitlocker::Volume, String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn tpm(&self) -> Result<crate::bitlocker::Tpm, String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn servicing(&self) -> Option<String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn escrow_status(&self) -> Result<crate::bitlocker_keys::EscrowStatus, String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn escrow_and_confirm(&self) -> Result<crate::bitlocker_keys::EscrowStatus, String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn add_numerical_password(&self) -> Result<(), String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn add_tpm_protector(&self) -> Result<(), String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn encrypt(&self, _: u32) -> Result<(), String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn resume(&self) -> Result<(), String> {
+            panic!("no bitlocker item in this document")
+        }
+        fn now(&self) -> u64 {
+            panic!("no bitlocker item in this document")
+        }
+        fn suspension_first_seen(&self) -> Option<u64> {
+            panic!("no bitlocker item in this document")
+        }
+        fn record_suspension(&self, _: Option<u64>) {
+            panic!("no bitlocker item in this document")
+        }
+        fn server_answered(&self) -> Result<(), String> {
+            panic!("no bitlocker item in this document")
+        }
+    }
+
+    /// BitLocker on, the key held: an audit that touches nothing.
+    struct EscrowedBitLocker;
+
+    impl crate::bitlocker::BitLockerSystem for EscrowedBitLocker {
+        fn volume(&self) -> Result<crate::bitlocker::Volume, String> {
+            Ok(crate::bitlocker::parse_volume("VOLUMETYPE=0\r\nPROTECTION=1\r\nCONVERSION=1\r\n"))
+        }
+        fn tpm(&self) -> Result<crate::bitlocker::Tpm, String> {
+            unreachable!()
+        }
+        fn servicing(&self) -> Option<String> {
+            unreachable!()
+        }
+        fn escrow_status(&self) -> Result<crate::bitlocker_keys::EscrowStatus, String> {
+            Ok(crate::bitlocker_keys::EscrowStatus { protectors: vec!["{A}".into()], needed: Vec::new() })
+        }
+        fn escrow_and_confirm(&self) -> Result<crate::bitlocker_keys::EscrowStatus, String> {
+            unreachable!()
+        }
+        fn add_numerical_password(&self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn add_tpm_protector(&self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn encrypt(&self, _: u32) -> Result<(), String> {
+            unreachable!()
+        }
+        fn resume(&self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn now(&self) -> u64 {
+            0
+        }
+        fn suspension_first_seen(&self) -> Option<u64> {
+            None
+        }
+        fn record_suspension(&self, _: Option<u64>) {}
+        fn server_answered(&self) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_bitlocker_item_is_judged_as_the_host_and_reported_only_when_it_changes() {
+        let item = r#"{"key":"disk.bitlocker","kind":"bitlocker","scope":"machine","hive":"HKLM","path":"SOFTWARE\\Policies\\Microsoft\\FVE","valueName":"","data":"suspendedDays=3;encryptionMethod=xts-aes-128","mode":"audit"}"#;
+        let read_nothing = |_: &str, _: &str| -> std::io::Result<Option<Observed>> { panic!("a bitlocker item reads no registry value through here") };
+        let check = |known| {
+            evaluate_with(&identity(), &served(document(item), known), &read_nothing, &never_write, &HealthyMdm, &EscrowedBitLocker).unwrap()
+        };
+
+        let first = check(Vec::new());
+        assert_eq!(state_of(&first, "disk.bitlocker"), COMPLIANT);
+        assert_eq!(item_of(&first, "disk.bitlocker").observed.as_deref(), Some("on; key escrowed"));
+
+        let known = vec![KnownState { key: "disk.bitlocker".into(), state: COMPLIANT.into(), observed: Some("on; key escrowed".into()) }];
+        assert!(check(known).items.is_empty());
+    }
+
+    /// BitLocker off and the server not answering, so an enforced item is held back with a reason and an audited one is
+    /// plain "off": which tells the two apart. Claims like the real `System`.
+    struct OffBitLocker {
+        enforced: std::cell::Cell<bool>,
+    }
+
+    impl crate::bitlocker::BitLockerSystem for OffBitLocker {
+        fn volume(&self) -> Result<crate::bitlocker::Volume, String> {
+            Ok(crate::bitlocker::parse_volume("VOLUMETYPE=0\r\nPROTECTION=0\r\nCONVERSION=0\r\n"))
+        }
+        fn tpm(&self) -> Result<crate::bitlocker::Tpm, String> {
+            Ok(crate::bitlocker::Tpm { present: true, enabled: true, activated: true, ready: true })
+        }
+        fn servicing(&self) -> Option<String> {
+            None
+        }
+        fn escrow_status(&self) -> Result<crate::bitlocker_keys::EscrowStatus, String> {
+            unreachable!("held before the escrow is asked")
+        }
+        fn escrow_and_confirm(&self) -> Result<crate::bitlocker_keys::EscrowStatus, String> {
+            unreachable!()
+        }
+        fn add_numerical_password(&self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn add_tpm_protector(&self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn encrypt(&self, _: u32) -> Result<(), String> {
+            unreachable!()
+        }
+        fn resume(&self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn now(&self) -> u64 {
+            0
+        }
+        fn suspension_first_seen(&self) -> Option<u64> {
+            None
+        }
+        fn record_suspension(&self, _: Option<u64>) {}
+        fn server_answered(&self) -> Result<(), String> {
+            Err("offline".into())
+        }
+        fn claim_enforce(&self) -> bool {
+            !self.enforced.replace(true)
+        }
+    }
+
+    #[test]
+    fn only_the_first_enforced_bitlocker_item_across_a_hosts_baselines_acts() {
+        let item = |method: &str| {
+            format!(
+                r#"{{"key":"disk.bitlocker","kind":"bitlocker","scope":"machine","hive":"HKLM","path":"SOFTWARE\\Policies\\Microsoft\\FVE","valueName":"","data":"suspendedDays=3;encryptionMethod={method}","mode":"enforce"}}"#
+            )
+        };
+        let read_nothing = |_: &str, _: &str| -> std::io::Result<Option<Observed>> { panic!("no registry read") };
+        let system = OffBitLocker { enforced: std::cell::Cell::new(false) };
+
+        let first = evaluate_with(&identity(), &served(document(&item("xts-aes-128")), Vec::new()), &read_nothing, &never_write, &HealthyMdm, &system).unwrap();
+        let second = evaluate_with(&identity(), &served(document(&item("xts-aes-256")), Vec::new()), &read_nothing, &never_write, &HealthyMdm, &system).unwrap();
+
+        assert_eq!(item_of(&first, "disk.bitlocker").observed.as_deref(), Some("off; not turned on: server unreachable"));
+        assert_eq!(item_of(&second, "disk.bitlocker").observed.as_deref(), Some("off"), "judged as audit");
     }
 
     /// The real write path against the real registry: what it writes is what `read_machine_value` reads.

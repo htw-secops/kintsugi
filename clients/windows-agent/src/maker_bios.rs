@@ -339,17 +339,10 @@ pub fn awaiting_restart() -> bool {
     State::load().staged.is_some_and(|s| boot_epoch() <= s.staged_at)
 }
 
-/// After a restart: whether the staged BIOS took, and BitLocker back on if this agent suspended it. Run after each
-/// check-in; cheap when nothing is staged.
-pub fn tick() {
-    let mut state = State::load();
-    let Some(staged) = state.staged.clone() else {
-        return;
-    };
-    if boot_epoch() <= staged.staged_at {
-        return;
-    }
-    let script = format!(
+/// [`tick`]'s read after the restart: the BIOS version, and BitLocker resumed if this agent suspended it and it is still
+/// off. Only a bool reaches it.
+fn tick_script(suspended_bitlocker: bool) -> String {
+    format!(
         r#"{utf8}$ErrorActionPreference = 'SilentlyContinue'
 Write-Output ('BIOS=' + (Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion)
 if (${resume} -and (Get-Command Get-BitLockerVolume)) {{
@@ -361,9 +354,24 @@ if (${resume} -and (Get-Command Get-BitLockerVolume)) {{
 }}
 "#,
         utf8 = crate::os_update::UTF8_OUTPUT,
-        resume = staged.suspended_bitlocker,
-    );
-    let said = match crate::os_update::run_powershell_within(&script, Duration::from_secs(60)) {
+        resume = suspended_bitlocker,
+    )
+}
+
+/// After a restart: whether the staged BIOS took, and BitLocker back on if this agent suspended it. Run after each
+/// check-in; cheap when nothing is staged.
+pub fn tick() {
+    let mut state = State::load();
+    let Some(staged) = state.staged.clone() else {
+        return;
+    };
+    if boot_epoch() <= staged.staged_at {
+        return;
+    }
+    // From a file, never inline (IP-1166): `Win32_BIOS` on SYSTEM PowerShell's command line is the kind of recon
+    // CrowdStrike Falcon blocks (see `os_update::run_powershell_file_within`). The exit code is not read here, so `-File`'s
+    // more lenient one changes nothing; a file that cannot be written is an `Err`, and the next check-in tries again.
+    let said = match crate::os_update::run_powershell_file_within(&crate::config::maker_bios_check_script_path(), &tick_script(staged.suspended_bitlocker), Duration::from_secs(60)) {
         Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
         Err(err) => {
             crate::logging::warn(&format!("maker BIOS: could not read the BIOS after the restart; the next check-in tries again: {err:#}"));
@@ -471,4 +479,24 @@ mod tests {
         assert_eq!(serde_json::from_str::<State>(&serde_json::to_string(&state).unwrap()).unwrap(), state);
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
     }
+
+    /// IP-1166: `Win32_BIOS` is recon Falcon blocks on SYSTEM PowerShell's command line, so `tick` runs its read from
+    /// `maker-bios-check.ps1`, the script unchanged (the UTF-8 line first, only the bool interpolated).
+    #[test]
+    fn the_read_after_the_restart_runs_from_its_own_file_never_inline() {
+        for resume in [true, false] {
+            let script = tick_script(resume);
+            assert!(script.starts_with(crate::os_update::UTF8_OUTPUT));
+            assert!(script.contains(&format!("if (${resume} -and")), "{script}");
+            crate::os_update::assert_runs_from_its_own_file(&crate::config::maker_bios_check_script_path(), "maker-bios-check.ps1", &script);
+        }
+        let source = include_str!("maker_bios.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\npub fn tick() {");
+        assert!(
+            body.contains("run_powershell_file_within(&crate::config::maker_bios_check_script_path(), &tick_script(staged.suspended_bitlocker), Duration::from_secs(60))"),
+            "{body}"
+        );
+        assert!(!body.contains("run_powershell_within(") && !body.contains("run_powershell("), "{body}");
+    }
+
 }

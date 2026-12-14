@@ -117,30 +117,38 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // finding is kept apart from the analyzers' because of what happens if the repair does not fix
         // it — see below.
         var download = ScriptDownloadCheck.Analyze(script, language, request.Platform);
-        if (isValid && download.Verification != DownloadVerification.Unverified)
+
+        // A read that throws under Set-StrictMode (IP-1169) is the same kind of finding: the repair pass is
+        // told, but it never makes the original unusable. The check is text matching and flags reads of objects
+        // that are never $null too, so it must not cost a draft that passed every analyzer.
+        var strictMode = StrictModeFinding(script, language);
+        if (isValid && download.Verification != DownloadVerification.Unverified && strictMode is null)
         {
             _logger.LogInformation("Script generated for {ApplicationName} ({Platform}) passed validation on the first attempt", request.ApplicationName, request.Platform);
             return new UpgradePathScriptResult(UpgradePathStatus.Found, script, null);
         }
 
-        var findings = download.Verification == DownloadVerification.Unverified
-            ? string.Join("\n\n", new[] { errors, "Download check: " + download.Reason }.Where(part => !string.IsNullOrEmpty(part)))
-            : errors;
+        var downloadFinding = download.Verification == DownloadVerification.Unverified ? download.Reason : null;
+        var findings = JoinFindings(
+            errors,
+            downloadFinding is null ? null : "Download check: " + downloadFinding,
+            strictMode);
 
         _logger.LogWarning("Script generated for {ApplicationName} ({Platform}) failed validation, retrying once: {Errors}", request.ApplicationName, request.Platform, findings);
 
-        // The original is usable when only the download check failed: it passed every analyzer. In that case a
-        // repair that goes wrong (no script in the answer, prose, a script that fails validation) must not cost
-        // the original: it is kept, unsigned as every generated script starts, with the download finding in its
-        // notes, exactly as when the repair runs and the script is still unchecked. Before the download check
-        // existed that original was returned; losing it would be a regression this check introduced.
+        // The original is usable when it passed every analyzer, whatever the download and strict-mode checks
+        // said. In that case a repair that goes wrong (no script in the answer, prose, a script that fails
+        // validation) must not cost the original: it is kept, unsigned as every generated script starts, with
+        // those findings in its notes, exactly as when the repair runs and the script is still unchecked.
+        // Before either check existed that original was returned; losing it would be a regression they introduced.
         var originalIsUsable = isValid;
+        var originalNotes = JoinFindings(downloadFinding, strictMode);
         UpgradePathScriptResult KeepOriginal(string why)
         {
             _logger.LogWarning(
-                "The repair of the script for {ApplicationName} ({Platform}) did not produce a usable script ({Why}); keeping the original with the download finding",
+                "The repair of the script for {ApplicationName} ({Platform}) did not produce a usable script ({Why}); keeping the original with its findings",
                 request.ApplicationName, request.Platform, why);
-            return new UpgradePathScriptResult(UpgradePathStatus.Found, script, download.Reason);
+            return new UpgradePathScriptResult(UpgradePathStatus.Found, script, originalNotes);
         }
 
         var fixedScript = CleanScriptText(await AskProviderRawAsync(settings, AiFeature.ScriptRepair, BuildScriptFixPrompt(request, script, findings!), request.ApplicationName, cancellationToken));
@@ -169,21 +177,46 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 : throw new ExternalServiceException($"The generated script still failed validation after one self-correction attempt: {fixedErrors}");
         }
 
-        // Still downloading and running something unchecked after the repair: the script is kept, unsigned
-        // as every generated script starts, with the reason in its notes so the reviewer sees why it
-        // cannot be signed until the check is added. Not thrown: the script is otherwise valid, and the
-        // person can add the check by hand.
+        // Still downloading and running something unchecked, or still reading something that throws under
+        // Set-StrictMode, after the repair: the script is kept, unsigned as every generated script starts, with
+        // the reason in its notes so the reviewer sees what to look at before signing. Not thrown: the script
+        // is otherwise valid, and the person can fix it by hand.
         var fixedDownload = ScriptDownloadCheck.Analyze(fixedScript, language, request.Platform);
-        if (fixedDownload.Verification == DownloadVerification.Unverified)
+        var fixedNotes = JoinFindings(
+            fixedDownload.Verification == DownloadVerification.Unverified ? fixedDownload.Reason : null,
+            StrictModeFinding(fixedScript, language));
+        if (fixedNotes is not null)
         {
             _logger.LogWarning(
-                "Script for {ApplicationName} ({Platform}) still downloads an installer without checking it after one self-correction pass",
-                request.ApplicationName, request.Platform);
-            return new UpgradePathScriptResult(UpgradePathStatus.Found, fixedScript, fixedDownload.Reason);
+                "Script for {ApplicationName} ({Platform}) still has findings after one self-correction pass: {Notes}",
+                request.ApplicationName, request.Platform, fixedNotes);
+            return new UpgradePathScriptResult(UpgradePathStatus.Found, fixedScript, fixedNotes);
         }
 
         _logger.LogInformation("Script for {ApplicationName} ({Platform}) passed validation after one self-correction pass", request.ApplicationName, request.Platform);
         return new UpgradePathScriptResult(UpgradePathStatus.Found, fixedScript, null);
+    }
+
+    /// <summary>
+    /// <see cref="StrictModePropertyCheck"/>'s findings for a PowerShell draft as one block of text, or null when
+    /// there are none. Advisory, like the download check: it goes into the repair prompt and the script's notes,
+    /// and never makes a script that passed every analyzer unusable (IP-1169).
+    /// </summary>
+    private static string? StrictModeFinding(string script, ScriptLanguage language)
+    {
+        if (language != ScriptLanguage.PowerShell)
+        {
+            return null;
+        }
+
+        var problems = StrictModePropertyCheck.FindProblems(script);
+        return problems.Count == 0 ? null : "Set-StrictMode check:\n" + string.Join("\n", problems);
+    }
+
+    private static string? JoinFindings(params string?[] parts)
+    {
+        var present = parts.Where(part => !string.IsNullOrEmpty(part)).ToList();
+        return present.Count == 0 ? null : string.Join("\n\n", present);
     }
 
     /// <summary>
@@ -738,13 +771,17 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               any Windows-only capability (no registry access, no `Get-CimInstance`/WMI, no COM, no
               `winget`, no `Get-Package`, no `[System.Windows.*]`) or touch anything on the filesystem:
               - Determine the current latest stable released version using only `Invoke-RestMethod` /
-                `Invoke-WebRequest` and plain text processing. For a GitHub-hosted project, the simplest
-                reliable approach is `Invoke-WebRequest -Uri
-                'https://github.com/<owner>/<repo>/releases/latest' -MaximumRedirection 0
-                -SkipHttpErrorCheck` and reading the last segment of the `Location` response header,
-                which names the latest tag with no JSON parsing and no API rate limit at all — prefer
-                this kind of redirect trick over parsing a JSON API response. Use your own judgement
-                based on where this application is actually distributed.
+                `Invoke-WebRequest -UseBasicParsing` and plain text processing. `--update` re-runs this
+                same check on the PC under Windows PowerShell 5.1, so write it for 5.1 too (see the
+                general requirements). For a GitHub-hosted project, the simplest reliable approach is to
+                request `https://github.com/<owner>/<repo>/releases/latest` without following the
+                redirect and read the last segment of the `Location` response header, which names the
+                latest tag with no JSON parsing and no API rate limit at all. Do it with
+                `[System.Net.HttpWebRequest]::Create($url)` with `AllowAutoRedirect = $false` and
+                `Method = 'HEAD'`, then `$response.Headers['Location']` (dispose the response), which
+                works in both 5.1 and `pwsh`. Never use `-SkipHttpErrorCheck`, which 5.1 does not have.
+                Prefer this kind of redirect trick over parsing a JSON API response. Use your own
+                judgement based on where this application is actually distributed.
               - On success, print ONLY the bare version string to stdout (nothing else — no labels, no
                 extra lines) and exit 0. Use `[Console]::Out.WriteLine($version)` rather than
                 `Write-Host`, so nothing but the version can reach stdout.
@@ -855,8 +892,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - Verify what was downloaded before installing it. Use the vendor's published checksum
                 when there is one (`Get-FileHash -Algorithm SHA256` against it). Whether or not there
                 is, check the installer's Authenticode signature with `Get-AuthenticodeSignature`: its
-                `Status` must be `Valid`, and the signer's subject should match the `Publisher` the
-                uninstall registry key records for the installed application. A missing or invalid
+                `Status` must be `Valid`, and the signer's CN or O must equal the vendor's publisher
+                name exactly, written into the script as a constant (the `Publisher` the HKLM uninstall
+                entry records is where to find that name while researching). Never a substring or prefix
+                test: "Micro" is a substring of "Microsoft Corporation". A missing or invalid
                 signature, or a different publisher, is a fatal error — never something to install
                 anyway. The Kintsugi signature on this script covers the script's text, not what the
                 script downloads; this step is the only thing that does.
@@ -995,6 +1034,21 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         var generalRequirements = isWindows
             ? """
               - Start with `Set-StrictMode -Version Latest` and `$ErrorActionPreference = 'Stop'`.
+                Under strict mode, reading a property that is not there, or any property of `$null`, is
+                a terminating error, and it is the commonest way these scripts fail on every PC:
+                - Read an optional property (from JSON, a web response, `Get-ItemProperty`) through
+                  `$obj.PSObject.Properties['Name']`, never `$obj.Name`, and only after checking
+                  `$obj` is not `$null`. `Get-ItemProperty` returns nothing for a registry key with no
+                  values, and every PC's Uninstall key has several (`AddressBook`, `IE40`). Reading
+                  uninstall values with the key's own `$key.GetValue('DisplayName')`, which returns
+                  `$null` for a missing value, avoids the problem.
+                - A function that outputs nothing, passed as an argument (`-Entries (Get-Entry)`),
+                  arrives as `$null`, and `@($null)` has one element, not none. Drop `$null` before
+                  reading properties: `@(@($Entries) | Where-Object { $null -ne $_ })`. Use `.Key` and
+                  `.Value` only on a hashtable's own `.GetEnumerator()` entries.
+                - As SYSTEM, `HKCU:` is SYSTEM's own hive and holds no signed-in user's installs, so
+                  never fall back to it. When `--update` finds no machine-wide (HKLM) entry, fail with
+                  a message saying it is not installed machine-wide.
               - Parse `--appName`, `--appId`, `--update-version`, and `--update` out of `$args`
                 yourself — PowerShell's own `param()` binding cannot express double-dashed names, and
                 this exact CLI shape is fixed by what invokes the script. `--appName` and `--appId` are
@@ -1007,6 +1061,13 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - It must pass PSScriptAnalyzer at Warning severity — in particular, use approved
                 verb-noun names for any function you define, and don't leave a variable assigned but
                 never used.
+              - Every mode except `--update-version` runs on the PC under Windows PowerShell 5.1
+                (`powershell.exe`), never PowerShell 7, so the whole script must run there. That rules
+                out PowerShell 7's additions: `-SkipHttpErrorCheck`, `-SkipCertificateCheck`,
+                `-ResponseHeadersVariable`, `-StatusCodeVariable`, `ConvertFrom-Json -AsHashtable`,
+                `ForEach-Object -Parallel`, the `? :` ternary, `??`, `?.`, and `&&` / `||` between
+                commands. Pass `-UseBasicParsing` to every `Invoke-WebRequest`: without it, 5.1 running as
+                SYSTEM fails because Internet Explorer's engine is not set up for SYSTEM.
               """
             : """
               - Start with `#!/bin/bash` and `set -euo pipefail`.
@@ -1015,6 +1076,11 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
               - No interactive prompts of any kind anywhere in the script — it always runs unattended,
                 as root from a LaunchDaemon (for `--update`) or on a plain Linux server (for
                 `--update-version`).
+              - Call every system tool by its absolute path (`/usr/bin/curl`, `/usr/bin/shasum`,
+                `/usr/sbin/installer`, `/usr/bin/hdiutil`), never by bare name. The script runs as root,
+                and Homebrew's prefixes on its `PATH` are writable by an ordinary user, so a bare name
+                could run whatever that user put there. Only `brew` is looked up by name, and it never
+                runs as root.
               """;
 
         if (target == TargetPlatform.Linux)
@@ -1026,6 +1092,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 - No interactive prompts of any kind anywhere in the script — it always runs unattended,
                   as root from a systemd service (for `--update`) or on the API server (for
                   `--update-version`).
+                - Call every system tool by its absolute path (`/usr/bin/curl`, `/usr/bin/sha256sum`,
+                  `/usr/bin/apt-get`), never by bare name. The script runs as root, and `/usr/local/bin`
+                  on its `PATH` is not always writable by root alone, so a bare name could run whatever
+                  someone else put there.
                 - It must pass shellcheck cleanly — in particular, quote every expansion, and don't
                   leave a variable assigned but never used.
                 """;
@@ -1070,6 +1140,8 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             {{updateSection}}
 
             {{ActionModesSection(target, request.SecretNames)}}
+
+            {{UntrustedInputRules(target)}}
 
             {{UpdateOutputAndVerificationRules(target)}}
 
@@ -1141,6 +1213,101 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             {{secretSection}}
             """;
     }
+
+    /// <summary>
+    /// What a script running as SYSTEM or root may take from places an ordinary user can write. Every mode but
+    /// <c>--update-version</c> runs with the highest privilege on the PC, so a value a user wrote that decides
+    /// what the script runs or deletes is a privilege escalation, not a bug.
+    /// </summary>
+    /// <remarks>
+    /// Written after three approved Windows removal scripts (IP-1165, 2026-12-11) read uninstall entries
+    /// from every user's own registry hive. One ran the entry's UninstallString as SYSTEM. Two deleted
+    /// whatever folder the entry named, checked only by its shape. A standard user on a test PC got SYSTEM
+    /// to run their program and to delete another user's folder, using only a fake HKCU entry. The Windows
+    /// agent's own inventory reads those per-user entries too (<c>system_info.rs</c>), so the user's fake
+    /// entry is also what got the removal served to their PC. There is no lint for this in
+    /// <c>WindowsPowerShellCompatibilityCheck</c>: whether a value reaches a delete is data flow, which text
+    /// matching cannot see, and refusing every script that reads a user hive would refuse the legitimate
+    /// per-user clean-ups these rules allow.
+    /// </remarks>
+    private static string UntrustedInputRules(TargetPlatform target) => target switch
+    {
+        TargetPlatform.Windows => """
+            Trust boundary: every mode but `--update-version` runs as SYSTEM, and any standard user can write
+            their own registry hive (`HKCU:`, which is `HKEY_USERS\<their SID>`, uninstall entries and
+            `Shell Folders` included) and anything in their own profile, and can turn a folder there into a
+            junction. So nothing read from those places may decide what this script runs, passes as
+            arguments, or deletes:
+            - Run an uninstaller (`UninstallString`, `QuietUninstallString`, any `.exe`) only from an HKLM
+              uninstall entry (either registry view), and only from a path under Program Files or
+              Program Files (x86). Never run anything named by a user's hive or found in a user's profile.
+            - "Under" a folder means: take the full path (`[IO.Path]::GetFullPath`) and test it with
+              `StartsWith(<root> + '\', [StringComparison]::OrdinalIgnoreCase)`, the root with its trailing
+              backslash (`C:\Program Files\`). A bare prefix test also matches `C:\Program Files Evil\`,
+              which any user can create.
+            - Give `msiexec` a product code and nothing else: `/x {GUID}`, with the GUID checked against
+              `^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$`. Never pass argument text taken from
+              the registry. A product code read from a user's hive is fine only for an application that
+              really installs per user, because that user could name any product on the PC.
+            - Delete a folder only if it is under Program Files, Program Files (x86) or ProgramData, and
+              both the first folder below that root and the folder itself are named for this application,
+              or if it is exactly `<that user's profile>\AppData\Local\<expected name>` (or `Roaming`).
+              Take that profile from `ProfileImagePath` under
+              `HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>`, never by listing
+              `C:\Users` (which includes `All Users`, a link to ProgramData) or from the user's hive. An
+              `InstallLocation`, `UninstallString` folder or `Shell Folders` value from a user's hive is
+              never trusted to name a folder outside that user's own profile.
+            - Never check a path and then delete it by name: in the gap between the two, a user who owns
+              the folder can swap a subfolder for a junction (holding the gap open with an oplock), and the
+              delete goes through it. Delete through handles instead, with a small C# helper compiled by
+              `Add-Type`, which Windows PowerShell 5.1 supports:
+              - Open each folder on the path with `NtCreateFile`, relative to the handle of the folder
+                before it (`OBJECT_ATTRIBUTES.RootDirectory`), with `FILE_OPEN_REPARSE_POINT`. Read
+                `FileAttributeTagInfo` from that handle, and refuse a reparse point whose tag is a name
+                surrogate (a junction, symbolic link or mount point).
+              - Inside the folder, list the children from its handle, then open each one relative to it
+                in the same way. Recurse only into a child whose own handle says it is a real folder, not
+                a link. Delete each entry through its handle with `SetFileInformationByHandle`
+                (`FileDispositionInfoEx`, flags DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE), so
+                a link is removed as itself and no attribute is ever changed.
+              - If the helper cannot be compiled, delete nothing and fail.
+              Never use `Remove-Item -Recurse` on a folder outside the script's own temporary directory. If
+              this is more than the job needs, leave per-user and ProgramData leftovers in place instead.
+            - A shortcut sweep over a user's Desktop or Start Menu also stays inside that user's profile,
+              does not descend into a junction or symbolic link, and leaves a `.lnk` alone if it is a link
+              itself.
+            - The script's own working files go in a new directory with a random name under `$env:TEMP`,
+              never at a fixed or predictable path: SYSTEM's `TEMP` is a folder where any user can create
+              files.
+            """,
+        TargetPlatform.Linux => """
+            Trust boundary: every mode but `--update-version` runs as root, and any user can write their own
+            home directory and create symbolic links in it (and in `/tmp`). So nothing in a user's home may
+            decide what this script runs or deletes:
+            - Never execute anything from a user's home directory, or from a directory a user can write.
+              Call system tools by absolute path (`/usr/bin/curl`), or set
+              `PATH=/usr/sbin:/usr/bin:/sbin:/bin` first.
+            - To remove per-user files, take home directories from `getent passwd` (UID 1000 or above,
+              home under `/home`), and run the `rm` as that user (`runuser -u <user> -- rm -rf ...`), so a
+              symlink they planted can only reach what they could delete themselves. Never `rm -rf`,
+              `chown -R` or `chmod -R` as root on a path under a user's home.
+            - Working files go in a directory made with `mktemp -d`, never at a fixed path in `/tmp`.
+            """,
+        _ => """
+            Trust boundary: every mode but `--update-version` runs as root, and any user can write their own
+            home folder and `/Users/Shared`, and create symbolic links there. So nothing in those places may
+            decide what this script runs or deletes:
+            - Never execute anything from a user's home folder, `/Users/Shared` or another directory a user
+              can write. Call system tools by absolute path (`/usr/bin/curl`, `/usr/bin/codesign`), or set
+              `PATH=/usr/bin:/bin:/usr/sbin:/sbin` first: the agent searches the system directories first, but a
+              tool they lack is still found in a Homebrew prefix, which a user can write.
+            - To remove per-user files, list real accounts with `dscl . -list /Users UniqueID` (500 or
+              above), take each home from `dscl . -read /Users/<name> NFSHomeDirectory`, skip
+              `/Users/Shared` and any home that is a symlink or not owned by that account, and run the `rm`
+              as that account (`sudo -u <name> rm -rf ...`). Never loop over `/Users/*` and `rm -rf` as root.
+            - Working files go in a directory made with `mktemp -d`, never at a fixed path in `/tmp`.
+            """
+    };
 
     /// <summary>
     /// What `--update` must print and when it must stop, so a failed patch can be diagnosed from its
@@ -1293,7 +1460,12 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // applies, so a draft that passes here is never refused there for being cut off.
         var incomplete = await ScriptSyntaxCheck.FindProblemAsync(script, language, cancellationToken);
 
-        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk && incomplete is null)
+        // PSScriptAnalyzer runs under pwsh 7 here, so it accepts what the agent's Windows PowerShell 5.1 cannot run.
+        var windows51 = language == ScriptLanguage.PowerShell
+            ? WindowsPowerShellCompatibilityCheck.FindProblems(script)
+            : Array.Empty<string>();
+
+        if (missingCliTokens.Count == 0 && unassignedNames.Count == 0 && analyzerOk && incomplete is null && windows51.Count == 0)
         {
             return (true, null);
         }
@@ -1303,6 +1475,11 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         if (incomplete is not null)
         {
             errorParts.Add("Completeness check: " + incomplete);
+        }
+
+        if (windows51.Count > 0)
+        {
+            errorParts.Add("Windows PowerShell 5.1 check:\n" + string.Join("\n", windows51));
         }
 
         if (missingCliTokens.Count > 0)

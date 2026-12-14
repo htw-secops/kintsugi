@@ -56,12 +56,13 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
-            existing.RecordDiskEncryption(request.DiskEncryption);
+            existing.RecordDiskEncryption(request.DiskEncryption, DateTimeOffset.UtcNow);
             existing.RecordRole(request.IsServer);
             // Before the answer is decided below, so a run that finished after a Do now clears it on this same check-in.
             existing.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
             existing.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
             existing.RecordWindowsUpdate(request.WindowsUpdate);
+            existing.RecordHardwareInventory(request.HardwareInventory?.ToJson(), DateTimeOffset.UtcNow);
             existing.RecordPublicIpAddress(request.PublicIpAddress);
             if (request.OperatingSystemUpdateAvailable == false)
             {
@@ -91,11 +92,12 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordLoggedInUser(request.LoggedInUser);
         host.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
         host.RecordTrayRunning(request.TrayRunning);
-        host.RecordDiskEncryption(request.DiskEncryption);
+        host.RecordDiskEncryption(request.DiskEncryption, DateTimeOffset.UtcNow);
         host.RecordRole(request.IsServer);
         host.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
         host.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);
         host.RecordWindowsUpdate(request.WindowsUpdate);
+        host.RecordHardwareInventory(request.HardwareInventory?.ToJson(), DateTimeOffset.UtcNow);
         host.RecordPublicIpAddress(request.PublicIpAddress);
         host.RecordHeartbeat(HostStatus.Online);
 
@@ -181,6 +183,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         HasAssignedPerson = false,
         WindowsUpdateState = null,
         WindowsUpgrade = null,
+        HardwareInventory = null,
+        HardwareInventoryReportedUtc = null,
         Asset = null,
         // IP-1130: the agent hears about patching from the top-level ServerPatching alone. Null leaves these out of the JSON
         // (HostDto's JsonIgnore), so an end-user device's answer carries nothing it did not before.

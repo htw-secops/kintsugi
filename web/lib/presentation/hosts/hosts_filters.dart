@@ -15,6 +15,10 @@ String securityAgentsLabel(HostSummary host) => switch (host.securityAgents) {
       final state => state[0] + state.substring(1).toLowerCase(),
     };
 
+/// The Recovery key filter's value (IP-1158): "Not escrowed", "Escrowed", or "Not applicable" for a host the question
+/// does not arise for (not Windows, or BitLocker not on), so those are not mistaken for covered ones.
+String recoveryKeyLabel(HostSummary host) => host.recoveryKeyEscrow?.label ?? 'Not applicable';
+
 /// "Windows", "macOS" or "Linux", worked out from the operating-system text the same way the server's
 /// `DevicePlatform.Of` does, so the System filter and the report page agree on what a platform is.
 String hostSystem(HostSummary host) {
@@ -45,6 +49,8 @@ enum HostFilterField {
   health('Health'),
   securityAgents('Security agents'),
   deviceIdChanged('Device ID changed', ['Changed', 'No']),
+  // IP-1158: "Not escrowed" is a Windows PC with BitLocker on or suspended whose recovery key Kintsugi does not hold.
+  recoveryKey('Recovery key'),
   // From the asset register (`HostSummary.asset`). Offered only once some host has an asset.
   site('Site'),
   deviceType('Device type'),
@@ -104,6 +110,7 @@ enum HostFilterField {
         HostFilterField.health => host.health.label,
         HostFilterField.securityAgents => securityAgentsLabel(host),
         HostFilterField.deviceIdChanged => host.securityAgentDeviceIdChanged ? 'Changed' : 'No',
+        HostFilterField.recoveryKey => recoveryKeyLabel(host),
         HostFilterField.site => host.asset?.site ?? hostNotSet,
         HostFilterField.deviceType => host.asset?.deviceType ?? hostNotSet,
         HostFilterField.assetStatus => host.asset?.status ?? hostNotSet,

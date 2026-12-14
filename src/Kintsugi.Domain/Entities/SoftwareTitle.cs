@@ -31,6 +31,14 @@ namespace Kintsugi.Domain.Entities;
 /// <see cref="Baseline"/>: host ids rather than names, so a rename does not drop a host.
 /// </para>
 /// <para>
+/// <strong>"Every host" can leave some out</strong> (<see cref="ExcludedHostIds"/>, IP-1179): a rule for the whole fleet
+/// with a few exempt devices, such as a Prohibited app that developers keep. A named list of every other host was the
+/// alternative and was rejected: it misses each host that enrols later, where "every host but these" covers it at its
+/// first check-in. Exclusions exist only beside <see cref="AssignedToAllHosts"/>; <see cref="Assign"/> refuses them with a
+/// named list rather than keeping a set that would mean nothing. Not in <see cref="CanonicalActionText"/>: like the
+/// assignment, they decide which hosts are served a signed action, never what it does, so changing them re-signs nothing.
+/// </para>
+/// <para>
 /// <strong>Every title is for one <see cref="HostRole"/>, and acts only on hosts of that role</strong> (IP-1141,
 /// "servers should have their own rules"). A Required driver or a Prohibited remote-access tool written for laptops
 /// must not reach a server, so "every host" means every host <em>of this title's role</em>, and a host of the other role
@@ -96,6 +104,11 @@ public class SoftwareTitle : BaseEntity
     public bool AssignedToAllHosts { get; private set; }
 
     public List<Guid> AssignedHostIds { get; private set; } = new();
+
+    /// <summary>Hosts left out of an "every host" assignment (IP-1179). Empty unless <see cref="AssignedToAllHosts"/>
+    /// is set, and empty for every title made before it (the AddSoftwareTitleExclusions migration). Host ids, like
+    /// <see cref="AssignedHostIds"/>, so a rename keeps a host exempt; a removed host's id just stops matching.</summary>
+    public List<Guid> ExcludedHostIds { get; private set; } = new();
 
     public string? AssignedBy { get; private set; }
 
@@ -176,15 +189,35 @@ public class SoftwareTitle : BaseEntity
         MarkUpdated();
     }
 
-    /// <summary>Replaces who this title applies to. An empty assignment is allowed: it stops the title
-    /// acting anywhere without deleting it.</summary>
-    public void Assign(bool allHosts, IEnumerable<Guid> hostIds, string? assignedBy)
+    /// <summary>Replaces who this title applies to, exclusions included. An empty assignment is allowed: it stops the
+    /// title acting anywhere without deleting it.</summary>
+    /// <param name="excludedHostIds">Hosts an "every host" assignment leaves out. Refused with
+    /// <paramref name="allHosts"/> false, since there is then no "every host" to leave them out of, and refused for a host
+    /// that is also named, which would say both yes and no.</param>
+    public void Assign(bool allHosts, IEnumerable<Guid> hostIds, string? assignedBy, IEnumerable<Guid>? excludedHostIds = null)
     {
+        var named = hostIds.Distinct().ToList();
+        var excluded = (excludedHostIds ?? Array.Empty<Guid>()).Distinct().ToList();
+        if (excluded.Count > 0 && !allHosts)
+        {
+            throw new DomainException(ExclusionsNeedAllHosts);
+        }
+
+        if (excluded.Intersect(named).Any())
+        {
+            throw new DomainException("A host cannot be both named and exempt. Nothing was assigned.");
+        }
+
         AssignedToAllHosts = allHosts;
-        AssignedHostIds = hostIds.Distinct().ToList();
+        AssignedHostIds = named;
+        ExcludedHostIds = excluded;
         AssignedBy = assignedBy;
         MarkUpdated();
     }
+
+    /// <summary>Why exclusions were refused: what the entity and the assign handler both say.</summary>
+    public const string ExclusionsNeedAllHosts =
+        "Exempt hosts apply only to an assignment to all hosts: with named hosts, leave the host off the list instead. Nothing was assigned.";
 
     public void SetActionSignature(string? signature)
     {
@@ -215,10 +248,14 @@ public class SoftwareTitle : BaseEntity
 
     /// <summary>Whether the assignment names this host, the host runs this title's OS, and the host is of this title's
     /// <see cref="Role"/>. A host of the other role is never assigned, even when its id is in <see cref="AssignedHostIds"/>:
-    /// a host named while it was an end-user device and later detected as a server leaves this title's set at once.</summary>
+    /// a host named while it was an end-user device and later detected as a server leaves this title's set at once.
+    /// An excluded host is never assigned (IP-1179). Every reader asks this: the work list (through
+    /// <see cref="AppliesTo"/>), the failure reconciler, the Software screen's counts and the host page, so an exempt host
+    /// is neither served the action nor counted pending.</summary>
     public bool IsAssignedTo(Guid hostId, string hostOsBucket, HostRole hostRole) =>
         hostRole == Role
         && string.Equals(hostOsBucket, OperatingSystem, StringComparison.OrdinalIgnoreCase)
+        && !ExcludedHostIds.Contains(hostId)
         && (AssignedToAllHosts || AssignedHostIds.Contains(hostId));
 
     /// <summary>Why a host of <paramref name="hostRole"/> cannot be one of this title's, or null when it can. What the

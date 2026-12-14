@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
+using Kintsugi.Application.UpgradePaths;
 
 namespace Kintsugi.Application.Hosts;
 
@@ -59,6 +60,9 @@ public record HostDto(
     IReadOnlyList<SecurityToolDto>? SecurityTools = null,
     string? WindowsUpgrade = null,
     bool WindowsNoLongerServiced = false,
+    HardwareInventory? HardwareInventory = null,
+    DateTimeOffset? HardwareInventoryReportedUtc = null,
+    SnipeIt.SnipeItOfficePlacement? Office = null,
     HostRole Role = HostRole.EndUserDevice)
 {
     // IP-1130. The five patching fields below are nullable and left out of the JSON when null, so the check-in answer can
@@ -93,6 +97,31 @@ public record HostDto(
     public DateTimeOffset? LastBootUtc { get; init; }
 
     /// <summary>
+    /// Whether Kintsugi holds a current BitLocker recovery key for this host (IP-1158): <c>escrowed</c> or <c>missing</c>,
+    /// and null (left out) where the question does not arise, a host that is not Windows or whose BitLocker is not on or
+    /// suspended. <c>missing</c> is the "Key not escrowed" signal, the number to watch while escrow moves off NinjaOne. Set
+    /// by the Hosts list and the single-host read through <see cref="WithRecoveryKey"/>; read by <c>host_mapper.dart</c>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryKeyEscrow { get; init; }
+
+    public const string RecoveryKeyEscrowed = "escrowed";
+    public const string RecoveryKeyMissing = "missing";
+
+    /// <summary>This DTO with <see cref="RecoveryKeyEscrow"/> worked out from whether the host holds a current key. Only a
+    /// Windows host with BitLocker on or suspended is asked: FileVault and LUKS are reported, never escrowed (IP-1157).</summary>
+    public HostDto WithRecoveryKey(bool hasCurrentKey) => this with
+    {
+        RecoveryKeyEscrow = RecoveryKeyEscrowOf(OperatingSystem, DiskEncryption, hasCurrentKey),
+    };
+
+    /// <summary>The one rule behind <see cref="RecoveryKeyEscrow"/>, shared with the host page's <c>HostActivityDto</c>.</summary>
+    public static string? RecoveryKeyEscrowOf(string? operatingSystem, string? diskEncryption, bool hasCurrentKey) =>
+        diskEncryption is "on" or "suspended" && PlatformBucket.From(operatingSystem) == PlatformBucket.Windows
+            ? (hasCurrentKey ? RecoveryKeyEscrowed : RecoveryKeyMissing)
+            : null;
+
+    /// <summary>
     /// <c>Status</c> is <see cref="Host.StatusAt"/> as of now, not the stored column: the column
     /// only ever records that the host was online at its last check-in, and the Hosts screen
     /// needs to know whether it still is.
@@ -101,7 +130,11 @@ public record HostDto(
     /// <c>Health</c>, <c>FailedPatchCount</c> and <c>Unstable</c> are only complete when the caller passes the open
     /// patch failures and the device-health verdict, as the Hosts list does. <c>Asset</c> is filled only when the caller
     /// passes the host's asset register record, as both the list and the single-host read do. A caller that cannot (a single host by
-    /// id) gets the part that comes from the host itself: its agent and when it was last seen.
+    /// id) gets the part that comes from the host itself: its agent and when it was last seen. <c>HardwareInventory</c> is
+    /// filled only with <paramref name="includeHardware"/>, which the single-host read passes and the list does not: up to
+    /// sixteen monitors and a cellular block per PC is the host page's detail, not something every poll of the Hosts list
+    /// should carry for the whole fleet. <c>Office</c> (where the server placed the PC for its monitors' Snipe-IT location,
+    /// IP-1137) is set by the single-host read only, with <c>with</c>, for the same reason.
     /// </remarks>
     public static HostDto FromEntity(
         Host host,
@@ -113,7 +146,8 @@ public record HostDto(
         int failedPatchCount = 0,
         bool unstable = false,
         IReadOnlyList<WindowsPatchBaseline>? windowsBaselines = null,
-        AssetRecord? asset = null)
+        AssetRecord? asset = null,
+        bool includeHardware = false)
     {
         var now = DateTimeOffset.UtcNow;
         // Null baselines means the caller did not load them (a single host by id): no verdict, not "compliant".
@@ -172,7 +206,9 @@ public record HostDto(
             host.WarrantyEndsUtc,
             host.WarrantySource,
             host.WarrantyCheckedUtc,
-            WindowsUpgrade: upgrade)
+            WindowsUpgrade: upgrade,
+            HardwareInventory: includeHardware ? HardwareInventory.FromStored(host.HardwareInventoryJson) : null,
+            HardwareInventoryReportedUtc: includeHardware ? host.HardwareInventoryReportedUtc : null)
         {
             // Last in the record and set by name, so the positional list above needs no placeholder for the
             // fields between them. On the wire by name (HostRole's converter), read by host_mapper.dart.

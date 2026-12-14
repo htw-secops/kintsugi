@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Settings > Snipe-IT keeps each Windows PC's Snipe-IT asset up to date from what its agent reports: name, model and the custom fields you map (RAM, CPU, storage, SIM details and more). It starts in dry run, which writes nothing and lists every change it would make, so you can compare it with Snipe-IT before switching writes on. It never changes an asset's tag, location, status or checkout."
+    },
+    {
+      "kind": "improved",
+      "text": "The warranty lookup's Snipe-IT address and token have moved to Settings > Snipe-IT, so there is one Snipe-IT connection. Anything already saved was carried across."
+    }
+  ]
+}

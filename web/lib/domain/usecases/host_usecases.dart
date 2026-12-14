@@ -1,4 +1,5 @@
 import '../entities/enums.dart';
+import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
 import '../entities/security_agent_install.dart';
@@ -121,4 +122,13 @@ class GetHostSecurityAgentInstalls {
   final SecurityAgentInstallRepository _repository;
 
   Future<List<SecurityAgentInstall>> call(String hostId) => _repository.forHost(hostId);
+}
+
+/// What a Windows PC is made of, for the host page's Hardware panel.
+class GetHostHardware {
+  const GetHostHardware(this._repository);
+
+  final HostHardwareRepository _repository;
+
+  Future<HostHardware> call(String hostId) => _repository.forHost(hostId);
 }

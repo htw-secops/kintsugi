@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/di/locator.dart';
+import '../../core/router/app_router.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
 import '../../core/widgets/form_bits.dart';
@@ -43,8 +45,6 @@ class _WarrantyFormState extends State<_WarrantyForm> {
   final _surfaceClientId = TextEditingController();
   final _surfaceClientSecret = TextEditingController();
   final _surfaceSubscriptionKey = TextEditingController();
-  final _snipeItUrl = TextEditingController();
-  final _snipeItToken = TextEditingController();
   bool _enabled = false;
 
   @override
@@ -56,8 +56,6 @@ class _WarrantyFormState extends State<_WarrantyForm> {
       _surfaceClientId,
       _surfaceClientSecret,
       _surfaceSubscriptionKey,
-      _snipeItUrl,
-      _snipeItToken,
     ]) {
       controller.dispose();
     }
@@ -68,13 +66,11 @@ class _WarrantyFormState extends State<_WarrantyForm> {
     _hpClientId.text = settings.hpClientId ?? '';
     _surfaceTenantId.text = settings.surfaceTenantId ?? '';
     _surfaceClientId.text = settings.surfaceClientId ?? '';
-    _snipeItUrl.text = settings.snipeItUrl ?? '';
     // Never repopulate a secret, even after a save: the server never sends one, and echoing a submitted
     // one back would leave it sitting in the form.
     _hpClientSecret.clear();
     _surfaceClientSecret.clear();
     _surfaceSubscriptionKey.clear();
-    _snipeItToken.clear();
     setState(() => _enabled = settings.enabled);
   }
 
@@ -91,8 +87,6 @@ class _WarrantyFormState extends State<_WarrantyForm> {
         surfaceClientId: _surfaceClientId.text.trim(),
         surfaceClientSecret: _secret(_surfaceClientSecret),
         surfaceSubscriptionKey: _secret(_surfaceSubscriptionKey),
-        snipeItUrl: _snipeItUrl.text.trim(),
-        snipeItToken: _secret(_snipeItToken),
       )));
 
   Widget _field(
@@ -174,15 +168,21 @@ class _WarrantyFormState extends State<_WarrantyForm> {
                     const SubHeadingTight('Snipe-IT'),
                     const HintText(
                       'The fallback for any host neither manufacturer dated: Snipe-IT\'s warranty expiry, its '
-                      'purchase date plus warranty months. A manufacturer\'s date always wins over it. Use a token '
-                      'from a Snipe-IT user that can only view assets.',
+                      'purchase date plus warranty months. A manufacturer\'s date always wins over it. It uses the '
+                      'Snipe-IT connection saved at Settings > Snipe-IT.',
                     ),
-                    if (settings != null && !settings.isSnipeItConfigured)
-                      const HintText('Not configured, so Snipe-IT is skipped.'),
-                    const SizedBox(height: 8),
-                    _field('Address (https://…)', _snipeItUrl, state, 'SnipeItUrl'),
-                    _field('API token', _snipeItToken, state, 'SnipeItToken',
-                        secret: true, stored: settings?.hasSnipeItToken ?? false),
+                    if (settings != null)
+                      HintText(settings.isSnipeItConfigured
+                          ? 'Connected to ${settings.snipeItUrl ?? 'Snipe-IT'}.'
+                          : 'Not connected, so Snipe-IT is skipped.'),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SecondaryButton(
+                        label: 'Open Snipe-IT Settings',
+                        onPressed: () => context.go(Routes.settingsSnipeIt),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
                     Align(
                       alignment: Alignment.centerLeft,
                       child: PrimaryButton(
@@ -205,8 +205,7 @@ class _WarrantyFormState extends State<_WarrantyForm> {
       a.enabled == b.enabled &&
       a.hpClientId == b.hpClientId &&
       a.surfaceTenantId == b.surfaceTenantId &&
-      a.surfaceClientId == b.surfaceClientId &&
-      a.snipeItUrl == b.snipeItUrl;
+      a.surfaceClientId == b.surfaceClientId;
 }
 
 /// The last lookup, read-only.
