@@ -10,6 +10,7 @@ import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/application_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/host_activity_usecases.dart';
 import 'package:kintsugi_web/presentation/host_activity/host_activity_screen.dart';
+import 'package:kintsugi_web/presentation/host_activity/os_failure_card.dart';
 
 /// As `GetHostActivityQueryHandler.FeatureUpgradeRow` sends it.
 const _featureUpgrade = <String, dynamic>{
@@ -173,6 +174,15 @@ void main() {
       expect(data.events[2].summary, 'Patched Firefox 131.0 → 132.0');
     });
 
+    test('reads the error codes and updates out of the agent output, each once', () {
+      const text = 'install result code 4, 0x800F081F: 2026-12 Security Update (KB5143579)\n'
+          'install result code 4, 0x80240035: .NET (kb5137282); KB5143579 again 0x800f081f';
+
+      expect(osFailureCodes(text), ['0x800F081F', '0x80240035']);
+      expect(osFailureKbs(text), ['KB5143579', 'KB5137282']);
+      expect(osFailureCodes('no codes here'), isEmpty);
+    });
+
     test('an unknown kind degrades rather than throwing', () {
       expect(hostEventKindFromJson('SomethingNew'), HostEventKind.patchFailed);
     });
@@ -247,7 +257,49 @@ void main() {
       await tester.tap(find.text('Failed to install Windows (2 tries)'));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('KB5044321'), findsOneWidget);
+      // The raw output, and the same update named in the card's own row.
+      expect(find.text('ERROR 0x80070643 installing KB5044321'), findsOneWidget);
+      expect(find.byKey(const Key('os-failure-card')), findsOneWidget);
+    });
+
+    testWidgets('a failed Windows update opens a card: cause, what to do, codes, updates and where Windows keeps its own list',
+        (tester) async {
+      await pump(tester);
+      await tester.tap(find.text('ACTIVITY'));
+      await tester.pumpAndSettle();
+      expect(find.text('Click for details'), findsOneWidget);
+
+      await tester.tap(find.text('Failed to install Windows (2 tries)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Click for details'), findsNothing);
+      expect(find.text('Windows Update error 0x80070643'), findsOneWidget);
+      expect(find.text('What to do: Restart the Windows Update service.'), findsOneWidget);
+      expect(find.text('KB5044321'), findsOneWidget);
+      expect(find.text('0x80070643'), findsOneWidget);
+      expect(find.text('Windows 11 Pro 26H2 (26300)'), findsWidgets);
+      expect(find.textContaining(windowsHistoryPath), findsOneWidget);
+    });
+
+    testWidgets('an application that failed gets the plain output and no card', (tester) async {
+      activity.json = _json(events: [
+        {
+          'id': 'a1',
+          'occurredUtc': '2026-11-05T02:00:00Z',
+          'kind': 'PatchFailed',
+          'subject': 'Firefox',
+          'detail': 'exit 1',
+          'count': 1,
+        },
+      ], failures: []);
+      await pump(tester);
+      await tester.tap(find.text('ACTIVITY'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Failed to install Firefox'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('exit 1'), findsOneWidget);
+      expect(find.byKey(const Key('os-failure-card')), findsNothing);
     });
 
     testWidgets('Pending updates marks the failed one', (tester) async {

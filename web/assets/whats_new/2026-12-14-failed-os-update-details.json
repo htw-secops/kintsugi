@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "On a host's Activity tab, a failed Windows, macOS or Linux update now says \"Click for details\" and opens a card with why it failed, what to do, the error codes and updates it names, the tries and the raw output, plus where Windows keeps its own update history."}]}
