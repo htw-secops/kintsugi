@@ -2411,7 +2411,7 @@ mod tests {
         assert!(state.retried.is_empty());
         assert!(!state.give_back_unexplained(START + WEEK - 1));
         assert!(state.give_back_unexplained(START + WEEK));
-        let old: State = serde_json::from_str(r#"{"tried":["x"],"stage":"idle"}"#).unwrap();
+        let old: State = serde_json::from_str(r#"{"tried":["x"]}"#).unwrap();
         assert_eq!((old.tried_at, old.retried.len()), (None, 0));
         // Nothing tried, nothing to stamp or give back.
         assert!(!State::default().give_back_unexplained(START));

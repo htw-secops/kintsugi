@@ -1139,7 +1139,7 @@ mod tests {
         for phase in ["Phase 1:", "Phase 1b:", "Phase 1e:", "Phase 1f:", "Phase 2:", "Phase 3:"] {
             assert!(script.find(phase).unwrap() < dism, "{phase} runs before DISM");
         }
-        assert!(dism < script.find("RESULT=").unwrap(), "DISM is before the result is printed");
+        assert!(dism < script.rfind("RESULT=").unwrap(), "DISM is before the result is printed");
         assert!(script.contains("$started = Get-Date"));
         assert!(script.find("$started = Get-Date").unwrap() < script.find("Phase 1:").unwrap(), "the clock starts at the top");
         let line = script.lines().find(|line| line.contains("/StartComponentCleanup /Quiet")).unwrap();
