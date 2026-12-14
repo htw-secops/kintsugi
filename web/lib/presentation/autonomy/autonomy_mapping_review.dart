@@ -29,12 +29,23 @@ class MappingReview {
   });
 
   factory MappingReview.from(List<CpeMapping> mappings) {
-    final awaiting = mappings.where((m) => m.status == CpeMappingStatus.suggested).toList();
-    final exploited =
-        mappings.where((m) => m.status == CpeMappingStatus.confirmed && m.knownExploitedCount > 0).toList();
+    final awaiting = mappings
+        .where((m) => m.status == CpeMappingStatus.suggested)
+        .toList();
+    final exploited = mappings
+        .where(
+          (m) =>
+              m.status == CpeMappingStatus.confirmed &&
+              m.knownExploitedCount > 0,
+        )
+        .toList();
     // The longest first: the rows that touch the most devices are the ones a mistake costs most on.
-    int byDevices(CpeMapping a, CpeMapping b) => b.hostCount.compareTo(a.hostCount);
-    final top = [...exploited..sort(byDevices), ...awaiting..sort(byDevices)].take(5).toList();
+    int byDevices(CpeMapping a, CpeMapping b) =>
+        b.hostCount.compareTo(a.hostCount);
+    final top = [
+      ...exploited..sort(byDevices),
+      ...awaiting..sort(byDevices),
+    ].take(5).toList();
     return MappingReview(
       awaiting: awaiting.length,
       awaitingDevices: awaiting.fold(0, (sum, m) => sum + m.hostCount),
@@ -67,54 +78,82 @@ class MappingReviewCard extends StatelessWidget {
     final r = review;
     return KintsugiPanel(
       key: const Key('mapping-review'),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('CVE MAPPINGS TO CHECK', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 4),
-          const HintText(
-            'A mapping says which NVD product an application is. A wrong one puts devices on the wrong CVEs, '
-            'and an exploited one shows up in the KEV backlog.',
-          ),
-          const SizedBox(height: 10),
-          if (r.isEmpty)
-            const Text('Nothing to check: every mapping has been decided and none of them has an exploited CVE open.')
-          else ...[
-            Text('${r.awaiting} awaiting review, on ${r.awaitingDevices} devices (device counts overlap)',
-                key: const Key('mapping-review-awaiting')),
-            Text('${r.exploited} confirmed with an exploited CVE, on ${r.exploitedDevices} devices',
-                key: const Key('mapping-review-exploited')),
-            const SizedBox(height: 4),
-            const HintText(
-              'What an awaiting mapping would add to the exploited count is not known until it is confirmed, '
-              'so it is ranked by how many devices it covers.',
-            ),
-            const SizedBox(height: 8),
-            for (final m in r.top)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '•  ${m.displayName}  →  ${m.vendor ?? '?'}:${m.product ?? '?'}  ·  ${m.hostCount} devices'
-                  '${m.knownExploitedCount > 0 ? '  ·  ${m.knownExploitedCount} exploited' : ''}'
-                  '  ·  ${m.status.label}',
-                ),
+      // Full width, like the panels around it: a panel in this page's Column takes its content's width otherwise.
+      child: SizedBox(
+        width: double.infinity,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'CVE MAPPINGS TO CHECK',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-            const SizedBox(height: 12),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              if (r.awaiting > 0)
-                PrimaryButton(
-                  label: 'Review ${r.awaiting} awaiting',
-                  onPressed: () => context.go(Routes.vulnerabilitiesMappingFor(status: CpeMappingStatus.suggested.name)),
+              const SizedBox(height: 4),
+              const HintText(
+                'A mapping says which NVD product an application is. A wrong one puts devices on the wrong CVEs, '
+                'and an exploited one shows up in the KEV backlog.',
+              ),
+              const SizedBox(height: 10),
+              if (r.isEmpty)
+                const Text(
+                  'Nothing to check: every mapping has been decided and none of them has an exploited CVE open.',
+                )
+              else ...[
+                Text(
+                  '${r.awaiting} awaiting review, on ${r.awaitingDevices} devices (device counts overlap)',
+                  key: const Key('mapping-review-awaiting'),
                 ),
-              if (r.exploited > 0)
-                SecondaryButton(
-                  label: 'Check ${r.exploited} with exploited CVEs',
-                  onPressed: () => context.go(Routes.vulnerabilitiesMappingFor(
-                      status: CpeMappingStatus.confirmed.name, cves: 'exploited')),
+                Text(
+                  '${r.exploited} confirmed with an exploited CVE, on ${r.exploitedDevices} devices',
+                  key: const Key('mapping-review-exploited'),
                 ),
-            ]),
-          ],
-        ]),
+                const SizedBox(height: 4),
+                const HintText(
+                  'What an awaiting mapping would add to the exploited count is not known until it is confirmed, '
+                  'so it is ranked by how many devices it covers.',
+                ),
+                const SizedBox(height: 8),
+                for (final m in r.top)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '•  ${m.displayName}  →  ${m.vendor ?? '?'}:${m.product ?? '?'}  ·  ${m.hostCount} devices'
+                      '${m.knownExploitedCount > 0 ? '  ·  ${m.knownExploitedCount} exploited' : ''}'
+                      '  ·  ${m.status.label}',
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (r.awaiting > 0)
+                      PrimaryButton(
+                        label: 'Review ${r.awaiting} awaiting',
+                        onPressed: () => context.go(
+                          Routes.vulnerabilitiesMappingFor(
+                            status: CpeMappingStatus.suggested.name,
+                          ),
+                        ),
+                      ),
+                    if (r.exploited > 0)
+                      SecondaryButton(
+                        label: 'Check ${r.exploited} with exploited CVEs',
+                        onPressed: () => context.go(
+                          Routes.vulnerabilitiesMappingFor(
+                            status: CpeMappingStatus.confirmed.name,
+                            cves: 'exploited',
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
