@@ -19,7 +19,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("patching")
-                .HasAnnotation("ProductVersion", "8.0.10")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -633,7 +633,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("jsonb")
                         .HasDefaultValueSql("'[]'::jsonb");
 
-                    b.Property<List<string>>("AdminEmails")
+                    b.PrimitiveCollection<List<string>>("AdminEmails")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("text[]")
@@ -692,7 +692,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
-                    b.Property<List<Guid>>("AssignedHostIds")
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
                         .IsRequired()
                         .HasColumnType("uuid[]");
 
@@ -1414,6 +1414,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("DiskEncryption")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset?>("DiskEncryptionReadUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("HardwareInventoryJson")
                         .HasColumnType("text");
@@ -2924,7 +2927,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
 
-                    b.Property<List<Guid>>("AssignedHostIds")
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
                         .IsRequired()
                         .HasColumnType("uuid[]");
 
@@ -2956,7 +2959,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
-                    b.Property<List<string>>("Networks")
+                    b.PrimitiveCollection<List<string>>("Networks")
                         .IsRequired()
                         .HasColumnType("text[]");
 
@@ -2980,7 +2983,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
-                    b.Property<List<string>>("Replaces")
+                    b.PrimitiveCollection<List<string>>("Replaces")
                         .IsRequired()
                         .HasColumnType("text[]");
 
@@ -3056,7 +3059,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<List<string>>("OfficePublicAddresses")
+                    b.PrimitiveCollection<List<string>>("OfficePublicAddresses")
                         .IsRequired()
                         .HasColumnType("text[]");
 
@@ -3620,7 +3623,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
-                    b.Property<List<Guid>>("AssignedHostIds")
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
                         .IsRequired()
                         .HasColumnType("uuid[]");
 
@@ -3638,7 +3641,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
-                    b.Property<List<Guid>>("ExcludedHostIds")
+                    b.PrimitiveCollection<List<Guid>>("ExcludedHostIds")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid[]")
@@ -3677,7 +3680,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.Property<List<string>>("SecretNames")
+                    b.PrimitiveCollection<List<string>>("SecretNames")
                         .IsRequired()
                         .HasColumnType("text[]");
 

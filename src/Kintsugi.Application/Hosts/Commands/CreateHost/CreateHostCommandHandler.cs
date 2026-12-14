@@ -56,7 +56,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
-            existing.RecordDiskEncryption(request.DiskEncryption);
+            existing.RecordDiskEncryption(request.DiskEncryption, DateTimeOffset.UtcNow);
             existing.RecordRole(request.IsServer);
             // Before the answer is decided below, so a run that finished after a Do now clears it on this same check-in.
             existing.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
@@ -92,7 +92,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordLoggedInUser(request.LoggedInUser);
         host.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
         host.RecordTrayRunning(request.TrayRunning);
-        host.RecordDiskEncryption(request.DiskEncryption);
+        host.RecordDiskEncryption(request.DiskEncryption, DateTimeOffset.UtcNow);
         host.RecordRole(request.IsServer);
         host.RecordServerRunFinished(request.ServerRunFinishedUtc, DateTimeOffset.UtcNow);
         host.RecordLastBoot(request.LastBootUtc, DateTimeOffset.UtcNow);

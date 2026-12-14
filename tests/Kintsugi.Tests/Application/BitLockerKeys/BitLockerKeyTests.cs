@@ -39,7 +39,7 @@ public class BitLockerKeyTests
     public BitLockerKeyTests()
     {
         _host = new Host("pc-1", "SERIAL-1", "Windows 11 Pro");
-        _host.RecordDiskEncryption("on");
+        _host.RecordDiskEncryption("on", DateTimeOffset.UtcNow);
         _db.Hosts.Add(_host);
         _db.SaveChanges();
     }
@@ -387,10 +387,10 @@ public class BitLockerKeyTests
         Assert.Equal(HostDto.RecoveryKeyEscrowed, dto.WithRecoveryKey(true).RecoveryKeyEscrow);
 
         var mac = new Host("mac-1", "SERIAL-2", "macOS 15.0");
-        mac.RecordDiskEncryption("on");
+        mac.RecordDiskEncryption("on", DateTimeOffset.UtcNow);
         Assert.Null(HostDto.FromEntity(mac).WithRecoveryKey(false).RecoveryKeyEscrow);
         var off = new Host("pc-2", "SERIAL-3", "Windows 11 Pro");
-        off.RecordDiskEncryption("off");
+        off.RecordDiskEncryption("off", DateTimeOffset.UtcNow);
         Assert.Null(HostDto.FromEntity(off).WithRecoveryKey(false).RecoveryKeyEscrow);
 
         await EscrowBoth();

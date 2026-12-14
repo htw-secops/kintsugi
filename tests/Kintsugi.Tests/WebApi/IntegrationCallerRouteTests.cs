@@ -327,7 +327,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [HorizonCaller], [KevCaller]));
                 var pc = new Kintsugi.Domain.Entities.Host("PC-1", " 5cg4123abc ", "Windows 11 Pro", agentVersion: "0.44.0");
                 pc.RecordHeartbeat(HostStatus.Online);
-                pc.RecordDiskEncryption("on");
+                pc.RecordDiskEncryption("on", DateTimeOffset.UtcNow);
                 db.Hosts.Add(pc);
                 var finding = HostKevFinding.Create("test_source", "f-1", DateTimeOffset.UtcNow);
                 finding.Refresh(pc.Id, KevFindingState.Open, "CVE-2099-0001", null, null, null, "PC-1", DateTimeOffset.UtcNow,

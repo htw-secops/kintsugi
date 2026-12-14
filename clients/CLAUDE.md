@@ -1035,6 +1035,11 @@ into `off` (an unreadable machine would be counted unencrypted) or into absent (
 can read any more would go on showing its last `on`). For the same reason `state` returns a word,
 never an error: the answer rides on the check-in and must not fail or delay it.
 
+**The server holds the last definite state through `unknown` for 7 days** from the last definite
+report (`Host.RecordDiskEncryption`, IP-1189), because the Windows read overruns its 60 s budget now
+and then on slow PCs and says `unknown` for it. Past 7 days it records `unknown`, which keeps the
+rule above: a machine nobody can read any more stops showing its last `on`.
+
 **Windows reads WMI's numbers, not `manage-bde -status`**, whose text is translated on a non-English
 Windows. `suspended` is Windows-only and means the volume holds encrypted data with protection off:
 protectors suspended (BIOS updates do this), part-way through encrypting or decrypting, or a clear
