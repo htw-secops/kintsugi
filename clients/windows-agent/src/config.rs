@@ -440,6 +440,19 @@ pub fn bitlocker_script_path() -> PathBuf {
     program_data_root().join("bitlocker.ps1")
 }
 
+/// The BitLocker suspend after a failed TPM reseal (`repair_install::suspend_bitlocker`), written for one run and deleted
+/// after it through `os_update::run_powershell_file_within`, because Falcon blocks BitLocker cmdlets given inline. Its own
+/// path, not [`bitlocker_script_path`]'s: it runs after setup's log read, never beside the baseline item's calls.
+pub fn repair_bitlocker_suspend_script_path() -> PathBuf {
+    program_data_root().join("repair-bitlocker-suspend.ps1")
+}
+
+/// The BitLocker resume on the first tick after the restart (`repair_install::resume_bitlocker`), only when this run
+/// suspended it; its own file for the same reason as [`repair_bitlocker_suspend_script_path`].
+pub fn repair_bitlocker_resume_script_path() -> PathBuf {
+    program_data_root().join("repair-bitlocker-resume.ps1")
+}
+
 /// The SMBIOS identity fields (`system_info::read_firmware_identity`, only when the registry serial is missing), written
 /// for one run and deleted after it, for the reason [`hardware_inventory_script_path`] gives (IP-1166). A name of its own.
 pub fn firmware_identity_script_path() -> PathBuf {

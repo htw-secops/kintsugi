@@ -635,6 +635,10 @@ decision (1 Dec 2026).
   clean log (`bitlocker_is_suspended_only_after_setups_log_shows_the_reseal_failed`), so a PC whose reseal worked keeps
   BitLocker on throughout. A suspend that fails is said in the note, and the repair goes on as before. A run that
   outlived `SETUP_BUDGET` and was settled by a later tick is not read.
+  Both the suspend and the resume go through the file runner (`os_update::run_powershell_file_within`, each with its own
+  file, see the IP-1166 table) and decide from a marker line the script prints on its success paths (`SUSPENDED`/`NOT-ON`,
+  `RESUMED`/`NOTHING`), after re-reading the protection they changed, not from the exit code, which is 0 under `-File`
+  unless the script throws (Roman's review of #374).
   **Only this run's lines count** (`lines_since`, the review of 11 Dec 2026). The Panther logs outlive a run: the first
   rollback's reseal line was still in the live folder five days later, and Windows Update's own upgrade attempts write
   there too. So the run's start is kept in local time, as setup stamps its lines (`State::setup_started_at`,
@@ -1393,6 +1397,8 @@ ported, not the code. The server's half is "What the PC is made of" in `src/CLAU
   | `bitlocker_keys::read` (`Win32_EncryptableVolume`, the recovery passwords) | every check-in that reports `on` or `suspended` | `bitlocker-keys.ps1` (`bitlocker_keys_script_path`) | 60 s |
   | `bitlocker::system::run` (every read and action of the `bitlocker` item: volume, TPM, add a password, TPM protector, encrypt, resume, delete a protector) | a check-in with a `bitlocker` item | `bitlocker.ps1` (`bitlocker_script_path`, one file: its calls run one after another) | 60 s read, the action budget otherwise |
   | `system_info::read_firmware_identity` (`Win32_ComputerSystemProduct`, BIOS, BaseBoard, SystemEnclosure) | `Agent::new`, only when the registry serial is missing | `firmware-identity.ps1` (`firmware_identity_script_path`) | 2 min |
+  | `repair_install::suspend_bitlocker` | after setup's log shows a TPM reseal failure | `repair-bitlocker-suspend.ps1` (`repair_bitlocker_suspend_script_path`) | 120 s |
+  | `repair_install::resume_bitlocker` | first tick after the restart, only when this run suspended | `repair-bitlocker-resume.ps1` (`repair_bitlocker_resume_script_path`) | 120 s |
   | `maker_bios::tick` (`Win32_BIOS`, BitLocker resume) | the first check-in after a staged HP BIOS's restart | `maker-bios-check.ps1` (`maker_bios_check_script_path`) | 60 s |
 
   The firmware pass had no budget before (`run_powershell` waits for ever); it got the inventory's two minutes rather
