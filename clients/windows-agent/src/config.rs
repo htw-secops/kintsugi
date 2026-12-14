@@ -243,6 +243,12 @@ impl Config {
         format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Sends Windows' own update history — see `update_history::run` and
+    /// Kintsugi.WebApi/Controllers/HostUpdateHistoryController.cs.
+    pub fn update_history_url(&self) -> String {
+        format!("{}/api/update-history", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Escrows the system volume's BitLocker recovery passwords — see `bitlocker_keys::escrow` and
     /// Kintsugi.WebApi/Controllers/BitLockerKeysController.cs.
     pub fn bitlocker_keys_url(&self) -> String {
@@ -631,6 +637,11 @@ pub fn restart_after_install_marker_path() -> PathBuf {
 /// written by the service only.
 pub fn update_repair_state_path() -> PathBuf {
     program_data_root().join("update-repair.json")
+}
+
+/// What `update_unknown_repair` remembers about an update that keeps failing with a code nothing else handles. Service only.
+pub fn update_unknown_repair_state_path() -> PathBuf {
+    program_data_root().join("update-unknown-repair.json")
 }
 
 /// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
