@@ -94,44 +94,47 @@ class _Row extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final what = [item.vendor, item.product].whereType<String>().join(' ');
-    return KintsugiPanel(
-      child: InkWell(
-        onTap: () => onOpen(item.cveId),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: 10,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    item.cveId,
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  StatusChip(
-                    item.impacted ? 'IMPACTED' : 'NOT IMPACTED',
-                    statusKey: item.impacted ? 'check-failed' : 'up-to-date',
-                  ),
-                  StatusChip.neutral(switch (item.basis) {
-                    ImpactBasis.confirmed => 'Confirmed',
-                    ImpactBasis.assumed => 'Assumed',
-                    ImpactBasis.checked => 'Checked',
-                  }),
-                  if (item.cvssScore != null)
-                    HintText('CVSS ${item.cvssScore!.toStringAsFixed(1)}'),
-                  if (item.listed != null) LocalTimestamp(item.listed),
+    return SizedBox(
+      width: double.infinity,
+      child: KintsugiPanel(
+        child: InkWell(
+          onTap: () => onOpen(item.cveId),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      item.cveId,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    StatusChip(
+                      item.impacted ? 'IMPACTED' : 'NOT IMPACTED',
+                      statusKey: item.impacted ? 'check-failed' : 'up-to-date',
+                    ),
+                    StatusChip.neutral(switch (item.basis) {
+                      ImpactBasis.confirmed => 'Confirmed',
+                      ImpactBasis.assumed => 'Assumed',
+                      ImpactBasis.checked => 'Checked',
+                    }),
+                    if (item.cvssScore != null)
+                      HintText('CVSS ${item.cvssScore!.toStringAsFixed(1)}'),
+                    if (item.listed != null) LocalTimestamp(item.listed),
+                  ],
+                ),
+                if (what.isNotEmpty || item.name != null) ...[
+                  const SizedBox(height: 4),
+                  Text(item.name ?? what),
                 ],
-              ),
-              if (what.isNotEmpty || item.name != null) ...[
-                const SizedBox(height: 4),
-                Text(item.name ?? what),
+                const SizedBox(height: 2),
+                HintText(item.reason),
               ],
-              const SizedBox(height: 2),
-              HintText(item.reason),
-            ],
+            ),
           ),
         ),
       ),
