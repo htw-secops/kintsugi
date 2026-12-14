@@ -625,6 +625,8 @@ try {
     } else {
         Write-Output "Running DISM Component Cleanup (it gets what is left of 50 minutes)..."
         $dism = Start-Process -FilePath "$env:WINDIR\System32\DISM.exe" -ArgumentList "/Online /Cleanup-Image /StartComponentCleanup /Quiet" -WindowStyle Hidden -PassThru
+        # Keeps the process handle, so ExitCode can be read after WaitForExit(ms) without -Wait.
+        $null = $dism.Handle
         $leftMs = [int][Math]::Max(0, (50 * 60 - ((Get-Date) - $started).TotalSeconds) * 1000)
         if ($dism.WaitForExit($leftMs)) {
             if ($dism.ExitCode -ne 0 -and $dism.ExitCode -ne 3010) { Add-Failure 'Component store clean-up' "DISM exit code $($dism.ExitCode)" }
