@@ -662,6 +662,25 @@ class _FindingDetail extends StatelessWidget {
               const SizedBox(height: 12),
             ],
             if (finding.description != null) Text(finding.description!),
+            if (finding.kevDateAddedUtc != null || finding.firstSeenUtc != null) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 24,
+                runSpacing: 4,
+                children: [
+                  if (finding.kevDateAddedUtc != null)
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      const HintText('CISA listed it '),
+                      LocalTimestamp(finding.kevDateAddedUtc),
+                    ]),
+                  if (finding.firstSeenUtc != null)
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      const HintText('Kintsugi first saw it '),
+                      LocalTimestamp(finding.firstSeenUtc),
+                    ]),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 24,
