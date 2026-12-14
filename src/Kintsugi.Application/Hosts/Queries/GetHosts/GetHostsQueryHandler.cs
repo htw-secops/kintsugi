@@ -22,6 +22,7 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
     private readonly ISecurityAgentRepository _securityAgentRepository;
     private readonly ISecurityAgentExpectations _securityAgentExpectations;
     private readonly IAssetRecordRepository _assetRecords;
+    private readonly IBitLockerKeyRepository _bitLockerKeys;
 
     /// <param name="patchFailureRepository">With <paramref name="hostEventRepository"/>, what the Health column is
     /// worked out from: the patch failures still outstanding and the device-health verdict. Required, not optional:
@@ -30,6 +31,7 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
     /// patch-compliance verdict on each Windows host.</param>
     /// <param name="assetRecords">The asset register's records, for each host's <c>Asset</c> (the list's site, device
     /// type and status filters).</param>
+    /// <param name="bitLockerKeys">Which hosts hold a current BitLocker recovery key, for the "Key not escrowed" signal.</param>
     public GetHostsQueryHandler(
         IHostRepository hostRepository,
         IUpgradePathRepository upgradePathRepository,
@@ -41,8 +43,10 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         IWindowsPatchBaselineRepository windowsPatchBaselineRepository,
         ISecurityAgentRepository securityAgentRepository,
         ISecurityAgentExpectations securityAgentExpectations,
-        IAssetRecordRepository assetRecords)
+        IAssetRecordRepository assetRecords,
+        IBitLockerKeyRepository bitLockerKeys)
     {
+        _bitLockerKeys = bitLockerKeys;
         _securityAgentRepository = securityAgentRepository;
         _securityAgentExpectations = securityAgentExpectations;
         _assetRecords = assetRecords;
@@ -106,13 +110,16 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         var assets = (await _assetRecords.GetAllAsync(cancellationToken) ?? [])
             .ToDictionary(r => r.SerialNumber, StringComparer.Ordinal);
 
+        // One read of the host ids holding a current key, not one per host: this list is polled.
+        var escrowed = await _bitLockerKeys.GetHostIdsWithCurrentKeyAsync(cancellationToken) ?? new HashSet<Guid>();
+
         return hosts
             .Select(host =>
             {
                 var coverage = SecurityAgentCoverage.Of(
                     _securityAgentExpectations.ExpectedFor(PlatformBucket.From(host.OperatingSystem)), securityRows[host.Id].ToList());
                 var (agentState, latestAgent) = AgentVersionDrift.Evaluate(host, latestByPlatform, now);
-                return HostDto.FromEntity(
+                var dto = HostDto.FromEntity(
                     host,
                     appUpdateCounts.GetValueOrDefault(host.Id),
                     unpatched.GetValueOrDefault(host.Id)?.Count ?? 0,
@@ -132,6 +139,7 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                         .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc))
                         .ToList(),
                 };
+                return dto.WithRecoveryKey(escrowed.Contains(host.Id));
             })
             .ToList();
     }

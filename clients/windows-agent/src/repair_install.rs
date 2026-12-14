@@ -604,20 +604,61 @@ fn after_setup(log: &str, since: Option<&str>, suspend: impl FnOnce() -> Result<
     suspects
 }
 
-/// Suspends BitLocker on the system drive for two restarts ([`after_setup`]). False when there is nothing to suspend: no
-/// BitLocker cmdlets (some Home editions) or protection not on. The same checks as `maker_bios`'s suspend.
-fn suspend_bitlocker() -> Result<bool> {
-    let output = crate::os_update::run_powershell_within(
-        r#"$ErrorActionPreference = 'Stop'
+/// The suspend pass, run as a file ([`suspend_bitlocker`]). Prints `SUSPENDED` or `NOT-ON` only on its success paths and
+/// re-reads the protection it changed, since under `-File` the exit code is 0 unless the script throws or exits.
+const SUSPEND_BITLOCKER_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 if (-not (Get-Command Suspend-BitLocker -ErrorAction SilentlyContinue)) { 'NOT-ON'; exit 0 }
 if ((Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus -ne 'On') { 'NOT-ON'; exit 0 }
 Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount 2 | Out-Null
-'SUSPENDED'"#,
+if ((Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus -ne 'Off') { throw 'protection is still on after Suspend-BitLocker' }
+'SUSPENDED'"#;
+
+/// The resume pass, run as a file ([`resume_bitlocker`]); the same marker-line rule as [`SUSPEND_BITLOCKER_SCRIPT`].
+const RESUME_BITLOCKER_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+if (-not (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) { 'NOTHING'; exit 0 }
+$volume = Get-BitLockerVolume -MountPoint $env:SystemDrive
+if ($volume.ProtectionStatus -ne 'Off' -or $volume.VolumeStatus -ne 'FullyEncrypted') { 'NOTHING'; exit 0 }
+Resume-BitLocker -MountPoint $env:SystemDrive | Out-Null
+if ((Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus -ne 'On') { throw 'protection is still off after Resume-BitLocker' }
+'RESUMED'"#;
+
+/// Reads a marker-line pass's result: a non-zero exit is an error carrying its output; on exit 0 a whole trimmed line
+/// `yes` is `Ok(true)`, `no` is `Ok(false)`, and anything else is an error (a pass that printed nothing proves nothing).
+fn marker_result(success: bool, stdout: &str, stderr: &str, yes: &str, no: &str) -> Result<bool> {
+    let said = stdout.trim_start_matches('\u{feff}');
+    if !success {
+        anyhow::bail!("{} {}", said.trim(), stderr.trim());
+    }
+    let mut lines = said.lines().map(str::trim);
+    if lines.clone().any(|line| line == yes) {
+        Ok(true)
+    } else if lines.any(|line| line == no) {
+        Ok(false)
+    } else {
+        anyhow::bail!("no result line: {} {}", said.trim(), stderr.trim())
+    }
+}
+
+/// What [`SUSPEND_BITLOCKER_SCRIPT`] said: true when it suspended protection, false when there was nothing to suspend.
+fn suspend_result(success: bool, stdout: &str, stderr: &str) -> Result<bool> {
+    marker_result(success, stdout, stderr, "SUSPENDED", "NOT-ON")
+}
+
+/// What [`RESUME_BITLOCKER_SCRIPT`] said: true when it turned protection back on, false when there was nothing to do.
+fn resume_result(success: bool, stdout: &str, stderr: &str) -> Result<bool> {
+    marker_result(success, stdout, stderr, "RESUMED", "NOTHING")
+}
+
+/// Suspends BitLocker on the system drive for two restarts ([`after_setup`]). False when there is nothing to suspend: no
+/// BitLocker cmdlets (some Home editions) or protection not on. The same checks as `maker_bios`'s suspend. Runs from its
+/// own file, never inline: Falcon blocks BitLocker cmdlets on the command line (Roman's review of #374).
+fn suspend_bitlocker() -> Result<bool> {
+    let output = crate::os_update::run_powershell_file_within(
+        &config::repair_bitlocker_suspend_script_path(),
+        SUSPEND_BITLOCKER_SCRIPT,
         std::time::Duration::from_secs(120),
     )?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    anyhow::ensure!(output.status.success(), "{} {}", said.trim(), String::from_utf8_lossy(&output.stderr).trim());
-    Ok(said.contains("SUSPENDED"))
+    suspend_result(output.status.success(), &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
 }
 
 /// What [`after_setup`] keeps in `Suspects::bitlocker` when it suspended BitLocker, which is how [`bitlocker_after_restart`]
@@ -647,20 +688,14 @@ fn bitlocker_after_restart(suspects: &Suspects, resume: impl FnOnce() -> Result<
 }
 
 /// Turns BitLocker on the system drive back on if its protection is off: `maker_bios::tick`'s check. True when it did.
+/// Runs from its own file, never inline, as [`suspend_bitlocker`].
 fn resume_bitlocker() -> Result<bool> {
-    let output = crate::os_update::run_powershell_within(
-        r#"$ErrorActionPreference = 'Stop'
-if (-not (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) { exit 0 }
-$volume = Get-BitLockerVolume -MountPoint $env:SystemDrive
-if ($volume.ProtectionStatus -eq 'Off' -and $volume.VolumeStatus -eq 'FullyEncrypted') {
-    Resume-BitLocker -MountPoint $env:SystemDrive | Out-Null
-    'RESUMED'
-}"#,
+    let output = crate::os_update::run_powershell_file_within(
+        &config::repair_bitlocker_resume_script_path(),
+        RESUME_BITLOCKER_SCRIPT,
         std::time::Duration::from_secs(120),
     )?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    anyhow::ensure!(output.status.success(), "{} {}", said.trim(), String::from_utf8_lossy(&output.stderr).trim());
-    Ok(said.contains("RESUMED"))
+    resume_result(output.status.success(), &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
 }
 
 fn log_tail(path: &Path) -> Option<String> {
@@ -818,6 +853,12 @@ pub fn blocks_updates() -> Option<&'static str> {
 /// restart prompts and the tray's dialogs go by.
 pub fn awaiting_restart() -> bool {
     matches!(State::load().stage, Stage::Staged { started, .. } if boot_epoch() <= started)
+}
+
+/// Whether a repair install is wanted, running or staged: anything but idle. The `bitlocker` baseline item does not turn
+/// BitLocker on while one is, since setup moves the whole of Windows and its restart is not one to encrypt across.
+pub fn pending() -> bool {
+    !matches!(State::load().stage, Stage::Idle)
 }
 
 /// Whether a self-update must wait: restarting the service under setup would lose its result.
@@ -1953,6 +1994,22 @@ mod tests {
             String::from_utf8_lossy(&output.stdout).trim().to_string()
         }
 
+        /// Both BitLocker passes parse with PowerShell's own parser (no run).
+        #[test]
+        fn the_bitlocker_scripts_parse() {
+            for (name, script) in [("suspend", SUSPEND_BITLOCKER_SCRIPT), ("resume", RESUME_BITLOCKER_SCRIPT)] {
+                let file = std::env::temp_dir().join(format!("kintsugi-repair-bitlocker-{name}-parse-{}.ps1", std::process::id()));
+                std::fs::write(&file, script).unwrap();
+                let check = format!(
+                    "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); if ($e.Count -eq 0) {{ 'OK' }} else {{ $e | Out-String }}",
+                    file.display()
+                );
+                let output = crate::os_update::run_powershell_within(&check, std::time::Duration::from_secs(60)).unwrap();
+                let _ = std::fs::remove_file(&file);
+                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK", "{name}");
+            }
+        }
+
         #[test]
         fn the_three_image_path_forms_resolve_and_anything_else_is_skipped() {
             let want = r"System32\drivers\CrowdStrike\CSBoot.sys";
@@ -2140,6 +2197,67 @@ mod tests {
             copy_failed_words(said),
             r"copying Kintsugi's Windows ISO for setup failed 3 times in a row (could not copy the ISO to C:\state\repair-media\setup-media (robocopy exit 8)), so it is not retried hourly"
         );
+    }
+
+    /// Roman's review of #374: the BitLocker cmdlets go through the file runner, as `bitlocker.rs` does, never inline.
+    #[test]
+    fn suspend_runs_from_its_own_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(
+            &config::repair_bitlocker_suspend_script_path(),
+            "repair-bitlocker-suspend.ps1",
+            SUSPEND_BITLOCKER_SCRIPT,
+        );
+        let source = include_str!("repair_install.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\nfn suspend_bitlocker() -> Result<bool> {");
+        assert!(body.contains("run_powershell_file_within("), "{body}");
+        assert!(body.contains("&config::repair_bitlocker_suspend_script_path(),\n        SUSPEND_BITLOCKER_SCRIPT,"), "{body}");
+        assert!(!body.contains(concat!("run_powershell", "_within(")), "inline runner");
+    }
+
+    #[test]
+    fn resume_runs_from_its_own_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(
+            &config::repair_bitlocker_resume_script_path(),
+            "repair-bitlocker-resume.ps1",
+            RESUME_BITLOCKER_SCRIPT,
+        );
+        let source = include_str!("repair_install.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\nfn resume_bitlocker() -> Result<bool> {");
+        assert!(body.contains("run_powershell_file_within("), "{body}");
+        assert!(body.contains("&config::repair_bitlocker_resume_script_path(),\n        RESUME_BITLOCKER_SCRIPT,"), "{body}");
+        assert!(!body.contains(concat!("run_powershell", "_within(")), "inline runner");
+    }
+
+    /// The result is the marker line, not the exit code: under `-File` exit 0 proves nothing.
+    #[test]
+    fn the_suspend_result_comes_from_its_marker_line() {
+        assert!(suspend_result(true, "SUSPENDED\r\n", "").unwrap());
+        assert!(!suspend_result(true, "NOT-ON\r\n", "").unwrap());
+        assert!(suspend_result(true, "\u{feff}SUSPENDED\r\n", "").unwrap());
+        assert!(!suspend_result(true, "\u{feff}NOT-ON\r\n", "").unwrap());
+        assert!(suspend_result(true, "", "").unwrap_err().to_string().contains("no result line"));
+        assert!(suspend_result(true, "something else\r\n", "warning").is_err());
+        assert!(suspend_result(true, "NOT-SUSPENDED", "").is_err(), "only a whole line counts");
+        let failed = suspend_result(false, " access denied \r\n", " boom ").unwrap_err().to_string();
+        assert_eq!(failed, "access denied boom");
+        assert!(suspend_result(false, "SUSPENDED", "").is_err(), "a failed exit is an error whatever it printed");
+        for line in ["throw 'protection is still on after Suspend-BitLocker'", "'SUSPENDED'"] {
+            assert!(SUSPEND_BITLOCKER_SCRIPT.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_resume_result_comes_from_its_marker_line() {
+        assert!(resume_result(true, "RESUMED\r\n", "").unwrap());
+        assert!(!resume_result(true, "NOTHING\r\n", "").unwrap());
+        assert!(resume_result(true, "\u{feff}RESUMED\r\n", "").unwrap());
+        assert!(!resume_result(true, "\u{feff}NOTHING\r\n", "").unwrap());
+        assert!(resume_result(true, "", "").unwrap_err().to_string().contains("no result line"));
+        assert!(resume_result(true, "something else\r\n", "").is_err());
+        assert_eq!(resume_result(false, "x", "y").unwrap_err().to_string(), "x y");
+        for line in ["throw 'protection is still off after Resume-BitLocker'", "'RESUMED'"] {
+            assert!(RESUME_BITLOCKER_SCRIPT.contains(line), "{line}");
+        }
     }
 
     /// The 10:46 decision on IP-1154: after the restart, BitLocker goes back on if this run suspended it and it is still off,

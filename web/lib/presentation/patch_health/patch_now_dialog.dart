@@ -87,7 +87,8 @@ class _PatchNowDialogState extends State<_PatchNowDialog> {
                 'A restart gets Windows\' own 5-minute countdown, and is skipped while anybody signed in '
                 'is locked or disconnected: the update then finishes at the next restart. A host nobody '
                 'is signed in to starts within a minute with no warning, and restarts a minute after '
-                'the install if Windows needs it.',
+                'the install if Windows needs it. A feature upgrade waiting three days after a failed try '
+                'is tried again once the Windows updates are in, on mains power.',
               ),
               if (anyOffline) ...[
                 const SizedBox(height: 10),

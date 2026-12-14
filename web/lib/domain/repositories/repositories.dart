@@ -18,8 +18,10 @@ import '../entities/application.dart';
 import '../entities/autonomy.dart';
 import '../entities/device_report.dart';
 import '../entities/baseline.dart';
+import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
+import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
 import '../entities/security_agent_install.dart';
@@ -94,6 +96,12 @@ abstract interface class HostRepository {
 
   /// Applies imported rows by serial number. Only the fields present in a row are sent and stored.
   Future<HostProfileImportResult> importProfiles(List<HostProfileImportRow> rows);
+}
+
+/// The host page's Hardware panel: what a Windows PC is made of (IP-1135). Its own interface rather than a method on
+/// [HostRepository], which the Hosts screen and its many test fakes implement and which has no use for it.
+abstract interface class HostHardwareRepository {
+  Future<HostHardware> forHost(String hostId);
 }
 
 /// A server's patch mode and Do now (IP-1130). Apart from [HostRepository] so that the Hosts screen's test doubles need
@@ -371,8 +379,6 @@ class WarrantySettingsUpdate {
     required this.surfaceClientId,
     required this.surfaceClientSecret,
     required this.surfaceSubscriptionKey,
-    this.snipeItUrl,
-    this.snipeItToken,
   });
 
   final bool enabled;
@@ -382,8 +388,6 @@ class WarrantySettingsUpdate {
   final String? surfaceClientId;
   final String? surfaceClientSecret;
   final String? surfaceSubscriptionKey;
-  final String? snipeItUrl;
-  final String? snipeItToken;
 }
 
 /// The Software screen — reads and writes `/api/admin/software`. Every write answers with the whole
@@ -403,7 +407,14 @@ abstract interface class SoftwareRepository {
     bool waitForPrinters = false,
   });
 
-  Future<SoftwareOverview> assign(String id, {required bool allHosts, required List<String> hostNames});
+  /// [excludedHostNames] are hosts an all-hosts assignment leaves out (IP-1179); the server refuses them without
+  /// [allHosts].
+  Future<SoftwareOverview> assign(
+    String id, {
+    required bool allHosts,
+    required List<String> hostNames,
+    required List<String> excludedHostNames,
+  });
 
   Future<SoftwareRunNowResult> runNow(String id);
 
@@ -810,4 +821,13 @@ abstract interface class PrinterRepository {
 
   /// Imports NinjaOne's `printer-config.json`, or says what it would do when [dryRun].
   Future<PrinterImportResult> import({required String json, required List<String> hostNames, required bool dryRun});
+}
+
+/// Escrowed BitLocker recovery keys (IP-1158). The lists never carry a password; [reveal] is the only call that does.
+abstract interface class BitLockerKeyRepository {
+  Future<List<BitLockerKey>> forHost(String hostId);
+
+  Future<List<BitLockerKey>> find(String search);
+
+  Future<RevealedBitLockerKey> reveal(String id, String reason);
 }

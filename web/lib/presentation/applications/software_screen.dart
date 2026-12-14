@@ -544,6 +544,9 @@ class _TitlesTable extends StatelessWidget {
   static String _assignedLabel(SoftwareTitle title) {
     final hosts = title.assignedHostNames.length;
     final named = switch (hosts) { 0 => '', 1 => '1 host', _ => '$hosts hosts' };
+    final exempt = title.excludedHostNames.length;
+    // IP-1179: exemptions exist only beside "all", so they are said there and nowhere else.
+    if (title.assignedToAll && exempt > 0) return 'All hosts except $exempt';
     if (title.assignedToAll) return hosts == 0 ? 'All ${title.operatingSystem} ${title.hostNoun}s' : 'All, plus $named';
     return hosts == 0 ? 'Nobody' : named;
   }
@@ -782,7 +785,8 @@ class _SecretPicker extends StatelessWidget {
       );
 }
 
-/// Every host of the title's operating system, a list of host names, or both.
+/// Every host of the title's operating system, a list of host names, or both; and with every host, the hosts it
+/// leaves out (IP-1179).
 ///
 /// The Software screen's own form rather than Baselines' `_AssignmentForm`, which is private to
 /// `baseline_screen.dart` and is being changed under IP-875 — when that work leaves a shared
@@ -800,22 +804,31 @@ class _AssignmentForm extends StatefulWidget {
 class _AssignmentFormState extends State<_AssignmentForm> {
   late bool _allHosts = widget.title.assignedToAll;
   late final _hostNames = TextEditingController(text: widget.title.assignedHostNames.join('\n'));
+  late final _exemptNames = TextEditingController(text: widget.title.excludedHostNames.join('\n'));
 
   @override
   void didUpdateWidget(_AssignmentForm oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.title.assignedToAll != widget.title.assignedToAll ||
-        oldWidget.title.assignedHostNames.join('\n') != widget.title.assignedHostNames.join('\n')) {
+        oldWidget.title.assignedHostNames.join('\n') != widget.title.assignedHostNames.join('\n') ||
+        oldWidget.title.excludedHostNames.join('\n') != widget.title.excludedHostNames.join('\n')) {
       _allHosts = widget.title.assignedToAll;
       _hostNames.text = widget.title.assignedHostNames.join('\n');
+      _exemptNames.text = widget.title.excludedHostNames.join('\n');
     }
   }
 
   @override
   void dispose() {
     _hostNames.dispose();
+    _exemptNames.dispose();
     super.dispose();
   }
+
+  static List<String> _lines(TextEditingController controller) => [
+        for (final line in controller.text.split('\n'))
+          if (line.trim().isNotEmpty) line.trim(),
+      ];
 
   @override
   Widget build(BuildContext context) => KintsugiPanel(
@@ -851,6 +864,28 @@ class _AssignmentFormState extends State<_AssignmentForm> {
                 enabled: !widget.busy,
               ),
             ),
+            // IP-1179: only beside "every host", because that is the only assignment a host can be left out of. A host
+            // that enrols later is covered; one listed here is not served the title and not counted. Last, so showing
+            // or hiding it never moves the boxes above, whose typed text would go with their elements.
+            if (_allHosts) ...[
+              const SizedBox(height: 12),
+              LabelledField(
+                label: 'Except these hosts',
+                hints: const [
+                  HintText(
+                    'One host name per line. These hosts are left out: the title is not served to them and they are '
+                    'not counted. Every other host, including one that enrols later, is covered.',
+                  ),
+                ],
+                child: KintsugiTextField(
+                  key: ValueKey('assignment-exempt-${widget.title.id}'),
+                  controller: _exemptNames,
+                  minLines: 2,
+                  maxLines: 8,
+                  enabled: !widget.busy,
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             PrimaryButton(
               label: 'Save Assignment',
@@ -858,10 +893,10 @@ class _AssignmentFormState extends State<_AssignmentForm> {
               onPressed: () => context.read<SoftwareBloc>().add(SoftwareAssignmentSaved(
                     widget.title.id,
                     allHosts: _allHosts,
-                    hostNames: [
-                      for (final line in _hostNames.text.split('\n'))
-                        if (line.trim().isNotEmpty) line.trim(),
-                    ],
+                    hostNames: _lines(_hostNames),
+                    // Without "every host" there is nothing to leave a host out of, so none are sent (the server would
+                    // refuse them).
+                    excludedHostNames: _allHosts ? _lines(_exemptNames) : const [],
                   )),
             ),
           ],

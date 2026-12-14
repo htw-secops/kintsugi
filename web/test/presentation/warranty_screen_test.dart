@@ -36,8 +36,9 @@ class _FakeSettings implements WarrantySettingsRepository {
       hasSurfaceSubscriptionKey: stored.hasSurfaceSubscriptionKey || update.surfaceSubscriptionKey != null,
       isHpConfigured: true,
       isSurfaceConfigured: stored.isSurfaceConfigured,
-      snipeItUrl: update.snipeItUrl,
-      hasSnipeItToken: stored.hasSnipeItToken || update.snipeItToken != null,
+      snipeItUrl: stored.snipeItUrl,
+      hasSnipeItToken: stored.hasSnipeItToken,
+      isSnipeItConfigured: stored.isSnipeItConfigured,
       hostsWithWarrantyDate: stored.hostsWithWarrantyDate,
     );
     return stored;
@@ -98,18 +99,17 @@ void main() {
       ),
     );
 
-    // HP: client ID, secret. Surface: tenant, client, secret, subscription key. Snipe-IT: address, token.
+    // HP: client ID, secret. Surface: tenant, client, secret, subscription key. Snipe-IT's connection is
+    // Settings > Snipe-IT's since IP-1136, so it has no boxes here.
     final all = fields(tester);
-    expect(all.map((f) => f.controller!.text), ['hp-client', '', 'tenant-1', 'client-1', '', '', '', '']);
-    expect(all.map((f) => f.obscureText), [false, true, false, false, true, true, false, true]);
+    expect(all.map((f) => f.controller!.text), ['hp-client', '', 'tenant-1', 'client-1', '', '']);
+    expect(all.map((f) => f.obscureText), [false, true, false, false, true, true]);
     expect(all.map((f) => f.decoration?.hintText), [
       null,
       'Stored — leave blank to keep it',
       null,
       null,
       'Stored — leave blank to keep it',
-      null,
-      null,
       null,
     ]);
 
@@ -131,7 +131,8 @@ void main() {
 
     expect(find.text('Not configured, so HP is skipped.'), findsOneWidget);
     expect(find.text('Not configured, so Microsoft Surface is skipped.'), findsOneWidget);
-    expect(find.text('Not configured, so Snipe-IT is skipped.'), findsOneWidget);
+    expect(find.text('Not connected, so Snipe-IT is skipped.'), findsOneWidget);
+    expect(find.text('Open Snipe-IT Settings'), findsOneWidget);
     expect(find.text('Never'), findsOneWidget);
     expect(find.text('0 hosts have a warranty date'), findsOneWidget);
     expect(fields(tester).every((f) => f.decoration?.hintText == null), isTrue, reason: 'nothing is stored');
@@ -146,8 +147,6 @@ void main() {
     await tester.enterText(boxes.at(1), 'hp-secret');
     await tester.enterText(boxes.at(2), 'tenant-1');
     await tester.enterText(boxes.at(3), 'client-1');
-    await tester.enterText(boxes.at(6), ' https://snipe.example.com ');
-    await tester.enterText(boxes.at(7), 'snipe-token');
     await tester.ensureVisible(find.text('Look up warranty end dates'));
     await tester.tap(find.text('Look up warranty end dates'));
     await tester.ensureVisible(find.text('Save Settings'));
@@ -162,10 +161,7 @@ void main() {
     expect(saved.surfaceClientId, 'client-1');
     expect(saved.surfaceClientSecret, isNull);
     expect(saved.surfaceSubscriptionKey, isNull);
-    expect(saved.snipeItUrl, 'https://snipe.example.com');
-    expect(saved.snipeItToken, 'snipe-token');
     expect(find.text('Settings saved.'), findsOneWidget);
-    expect(fields(tester)[7].controller!.text, isEmpty, reason: 'the token leaves the form once saved');
 
     // The secret left the form, and the box now says one is stored.
     final hpSecret = fields(tester)[1];

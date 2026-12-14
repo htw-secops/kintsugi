@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
@@ -77,10 +78,16 @@ foreach ($update in $result.Updates) {
 }
 Write-Output ("COUNT=" + $updates.Count)
 Write-Output ("RESULT=" + [int]$result.ResultCode)
+# The titles of the updates that may restart first (the cumulative update), then the rest, each in Windows' own order: the first
+# title is what the server shows as the update waiting, and Windows lists the Malicious Software Removal Tool ahead of the
+# cumulative update it ships beside. Two passes rather than Sort-Object, which is not stable in Windows PowerShell 5.1.
+# RebootBehavior 0 is "never reboots"; 1 always does and 2 may.
 foreach ($update in $updates) {
-    Write-Output ("TITLE=" + $update.Title)
-    # RebootBehavior 0 is "never reboots"; 1 always does and 2 may.
+    if ($update.InstallationBehavior.RebootBehavior -ne 0) { Write-Output ("TITLE=" + $update.Title) }
+}
+foreach ($update in $updates) {
     if ($update.InstallationBehavior.RebootBehavior -eq 0) {
+        Write-Output ("TITLE=" + $update.Title)
         Write-Output ("NORESTART=" + $update.Identity.UpdateID + " " + $update.Identity.RevisionNumber)
     }
 }
@@ -245,9 +252,9 @@ pub(crate) fn is_update_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-/// `pub(crate)` because `system_info::read_firmware_identity` drives CIM through PowerShell too,
-/// for the same reason this module does — one place naming the interpreter and its flags means the
-/// 5.1-vs-`pwsh` decision above is made once rather than per caller.
+/// `pub(crate)` because other modules drive PowerShell too, for the same reason this one does — one place naming the
+/// interpreter and its flags means the 5.1-vs-`pwsh` decision above is made once rather than per caller. Never for a
+/// SYSTEM pass that inventories the machine: that goes through [`run_powershell_file_within`].
 pub(crate) fn run_powershell(script: &str) -> Result<std::process::Output> {
     Command::new(POWERSHELL)
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
@@ -269,6 +276,90 @@ pub(crate) fn run_powershell_within(script: &str, budget: std::time::Duration) -
     let mut command = Command::new(POWERSHELL);
     command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
     run_within(command, budget)
+}
+
+/// [`run_powershell_within`] with the script in a file rather than on the command line: `script` is written, with a BOM,
+/// to `path` in the agent's state directory, run with `-File` ([`powershell_file_command`]) and deleted afterwards,
+/// whether it succeeded, failed, timed out or could not be written. **A SYSTEM pass that inventories the machine (WMI/CIM
+/// hardware or system reads) goes through this, never inline**: as `-Command <script>` CrowdStrike Falcon refuses such a
+/// process at creation ("Access is denied", a "ReconCommands" detection), which is right of it, since SYSTEM PowerShell
+/// with recon commands on its command line is what a hijacked agent would run, and there is no Falcon exclusion, by
+/// decision (IP-1134, 11 Dec 2026). Used by `hardware_inventory::collect`, `hardware_check::read` and, since IP-1166,
+/// `disk_encryption::state`, `system_info::read_firmware_identity` and `maker_bios::tick`, and, since IP-1186,
+/// `bitlocker_keys::read` and every call of `bitlocker.rs` (through its one `run`); each caller has a path of its
+/// own in `config`, so two passes never share a file. It never creates the state directory: on an installed PC
+/// the service and `install.ps1` have made and locked it, and one made here would inherit `%ProgramData%`'s ACL. `printers.rs::execute` predates it and writes an input
+/// file beside its script, so it keeps its own copy of the pattern.
+pub(crate) fn run_powershell_file_within(path: &Path, script: &str, budget: std::time::Duration) -> Result<std::process::Output> {
+    if let Err(err) = write_powershell_file(path, script) {
+        let _ = std::fs::remove_file(path);
+        return Err(anyhow::Error::new(err).context(format!("could not write {}", path.display())));
+    }
+    let output = run_within(powershell_file_command(path), budget);
+    let _ = std::fs::remove_file(path);
+    output
+}
+
+/// The script as [`run_powershell_file_within`] writes it: with a BOM, so Windows PowerShell 5.1 reads the file as UTF-8
+/// (see `printers::with_bom`).
+pub(crate) fn write_powershell_file(path: &Path, script: &str) -> std::io::Result<()> {
+    std::fs::write(path, crate::printers::with_bom(script))
+}
+
+/// The launch [`run_powershell_file_within`] makes, with `printers.rs::execute`'s flags: the script is only ever the file
+/// at `path`, so no `-Command`, no `-EncodedCommand` and no script text reaches the command line.
+pub(crate) fn powershell_file_command(path: &Path) -> Command {
+    let mut command = Command::new(POWERSHELL);
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(path);
+    command
+}
+
+/// The shape every file-run pass's test pins (IP-1163, IP-1166): `path` is `file_name` in the agent's state directory and
+/// is no other pass's file; the launch is `-File` with that path and nothing inline (no `-Command`/`-EncodedCommand` in
+/// any spelling, no script text); and what is written is the BOM, then `script` unchanged.
+#[cfg(test)]
+pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script: &str) {
+    let state = crate::config::hardware_inventory_state_path().to_string_lossy().into_owned();
+    let in_state_dir = state.strip_suffix("hardware-inventory.json").unwrap().to_string() + file_name;
+    assert_eq!(path.to_string_lossy(), in_state_dir, "in the agent's state directory");
+    let others = [
+        crate::config::hardware_inventory_script_path(),
+        crate::config::hardware_check_script_path(),
+        crate::config::disk_encryption_script_path(),
+        crate::config::bitlocker_keys_script_path(),
+        crate::config::bitlocker_script_path(),
+        crate::config::repair_bitlocker_suspend_script_path(),
+        crate::config::repair_bitlocker_resume_script_path(),
+        crate::config::firmware_identity_script_path(),
+        crate::config::maker_bios_check_script_path(),
+        crate::config::printers_script_path(),
+        crate::config::disk_cleanup_script_path(),
+    ];
+    assert_eq!(others.iter().filter(|other| other.as_path() == path).count(), 1, "no other pass's file");
+
+    let command = powershell_file_command(path);
+    assert_eq!(command.get_program(), POWERSHELL);
+    let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    assert_eq!(args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path.to_string_lossy()]);
+    for inline in ["-Command", "-EncodedCommand", "-c", "-ec", "-enc", "-e"] {
+        assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case(inline)), "{inline}");
+    }
+    assert!(!args.iter().any(|arg| arg.contains("Get-CimInstance") || arg.contains(script.trim())), "no script text on the command line");
+
+    let file = std::env::temp_dir().join(format!("kintsugi-{file_name}-test-{}.ps1", std::process::id()));
+    write_powershell_file(&file, script).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+    assert_eq!(&bytes[3..], script.as_bytes());
+}
+
+/// The body of `signature`'s function in `source`, for the tests that check a pass calls the file runner and never the
+/// inline one: those functions spawn PowerShell themselves, so the call is checked in the source.
+#[cfg(test)]
+pub(crate) fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source.find(signature).unwrap_or_else(|| panic!("{signature} is where it was"));
+    &source[start..start + source[start..].find("\n}\n").unwrap()]
 }
 
 /// Runs `command` with its output captured, polls for it to finish and kills it at the deadline. Both
@@ -381,10 +472,7 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(str::trim)
         .filter(|title| !title.is_empty());
 
-    let latest_version = first_title.map(|title| {
-        let description = if count > 1 { format!("{title} (+{} more)", count - 1) } else { title.to_string() };
-        truncate_to_char_boundary(&description, MAX_LATEST_VERSION_LENGTH)
-    });
+    let latest_version = first_title.map(|title| latest_version_text(title, count));
 
     let no_restart = stdout
         .lines()
@@ -394,6 +482,20 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .collect();
 
     OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported, upgrades }
+}
+
+/// What the server shows as the update waiting: the first title, and how many more are queued behind it. The title is
+/// what is cut to fit the column, never the count: a title such as "Windows Malicious Software Removal Tool x64 - v5.148
+/// (KB890830)" is 63 characters by itself, so cutting the whole text dropped "(+2 more)" and the cumulative update waiting
+/// behind it was nowhere on the screen (IP-1182).
+fn latest_version_text(title: &str, count: usize) -> String {
+    if count <= 1 {
+        return truncate_to_char_boundary(title, MAX_LATEST_VERSION_LENGTH);
+    }
+    let more = format!(" (+{} more)", count - 1);
+    let room = MAX_LATEST_VERSION_LENGTH.saturating_sub(more.len());
+    let title = truncate_to_char_boundary(title, room);
+    format!("{title}{more}")
 }
 
 /// Trims `value` to at most `max_bytes`, never mid-character. A Windows update title routinely runs
@@ -536,24 +638,48 @@ const FEATURE_UPGRADE_RUNNING: &str = "a Windows feature upgrade is installing; 
 /// Windows Update keeps what it downloaded, so a later go resumes rather than starting over.
 pub const FEATURE_UPGRADE_BUDGET: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
 
+/// Why [`install_feature_upgrade`] did not start: another install of Windows was running when it came to start. Nothing ran,
+/// so `feature_update::tick` neither files it on Failed Updates nor starts the three-day retry pause for it; the next hourly
+/// tick tries again. Before IP-1177 these were reported as failed upgrades and paused like one.
+#[derive(Debug)]
+pub struct NotStarted(pub String);
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the feature upgrade did not start: {}", self.0)
+    }
+}
+
+impl std::error::Error for NotStarted {}
+
 /// Downloads and installs the one feature upgrade `id` names (see `feature_update`), alone: never in a batch with the
 /// security updates it once took down with it. Never restarts: Windows finishes it at the next restart, which the restart
-/// policy orders. Refused while anything else is installing Windows, as the ordinary install is.
+/// policy orders. Refused while anything else is installing Windows, as the ordinary install is, with a [`NotStarted`].
 pub fn install_feature_upgrade(id: &str) -> Result<InstallOutcome> {
     if !is_update_id(id) {
         anyhow::bail!("refusing to install '{id}': not a Windows Update id");
     }
-    if let Some(reason) = crate::repair_install::blocks_updates() {
-        anyhow::bail!("{reason}");
-    }
-    if install_running() {
-        anyhow::bail!("a Windows update install is running; the feature upgrade waits for it");
-    }
-    if crate::update_repair::package_install_running() {
-        anyhow::bail!("{WUSA_RUNNING}");
+    if let Some(reason) = feature_upgrade_refusal() {
+        return Err(NotStarted(reason.to_string()).into());
     }
     crate::logging::info(&format!("installing the Windows feature upgrade {id}"));
     install_marked(&feature_upgrade_script(id), FEATURE_UPGRADE_BUDGET, run_install)
+}
+
+/// Another install of Windows running now, which a feature upgrade waits for: the repair install, an update install, or a
+/// `wusa` the repair ladder started. `feature_update::decide` asks it first (`other_install`), so the hourly report gives
+/// the reason; [`install_feature_upgrade`] asks again as it starts, since one may have begun in between.
+pub(crate) fn feature_upgrade_refusal() -> Option<&'static str> {
+    if let Some(reason) = crate::repair_install::blocks_updates() {
+        return Some(reason);
+    }
+    if install_running() {
+        return Some("a Windows update install is running");
+    }
+    if crate::update_repair::package_install_running() {
+        return Some(WUSA_RUNNING);
+    }
+    None
 }
 
 const WUSA_RUNNING: &str = "a standalone update package (wusa) started by an earlier repair is still installing; Windows updates wait for it";
@@ -648,6 +774,8 @@ pub fn install() -> Result<InstallOutcome> {
     match install_and_repair() {
         Ok(outcome) => {
             crate::repair_install::note_success();
+            // A standalone package kept for another attempt is not needed any more (`update_repair::cached_or_fetched`).
+            crate::update_repair::discard_packages();
             Ok(outcome)
         }
         Err(failure) => {
@@ -686,6 +814,14 @@ fn install_and_repair() -> Result<InstallOutcome> {
     // a clear NEEDS_REPAIR. See `update_repair`.
     if let Some(store) = crate::update_repair::store_failure(&text) {
         let (outcome, fixed_by) = crate::update_repair::run_ladder(failure, &store, &mut crate::update_repair::RealSteps)?;
+        crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
+        return Ok(outcome);
+    }
+    // A download refused because nobody was signed in (0x80246016) gets the update's standalone package instead, which does
+    // not go through Windows Update's download manager. See `update_repair::install_package_instead`.
+    if let Some(refused) = crate::update_repair::no_user_download(&text) {
+        let (outcome, fixed_by) = crate::update_repair::install_package_instead(failure, &refused, &mut crate::update_repair::RealSteps)?;
+        crate::update_repair::clear_gave_up();
         crate::logging::info(&format!("the Windows update install was fixed by {fixed_by}"));
         return Ok(outcome);
     }
@@ -819,8 +955,12 @@ exit 0
 /// 0x800736b3 (ERROR_SXS_ASSEMBLY_NOT_FOUND). On Patch Tuesday, 9 Dec 2026, 13 PCs failed KB5135566 with one of them. The
 /// ladder's standalone package (checkpoint included) is the fix the server already suggested by hand, and its last rung, the
 /// repair install, is Microsoft's.
-pub(crate) const DAMAGED_STORE_CODES: [&str; 8] =
-    ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3"];
+///
+/// 0x800f0991 is not a documented code. Six PCs failed KB5135566 with it on 10 and 11 Dec 2026, one of them a day after it
+/// failed with 0x80070306, and the fixes reported for it on Microsoft Q&A are this family's: the update's standalone package
+/// from the catalog, or an in-place repair install.
+pub(crate) const DAMAGED_STORE_CODES: [&str; 9] =
+    ["0x80073712", "0x800f0831", "0x800f081f", "0x800f0922", "0x800f0993", "0x80070306", "0x800f0989", "0x800736b3", "0x800f0991"];
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
@@ -1013,7 +1153,8 @@ pub const OS_FAILURE_APPLICATION_NAME: &str = "Windows";
 /// update is the common case, and restarting a computer for a signature file buys nothing. The delay is
 /// chosen by the service, never by the request (`queue::restart_decision`): five minutes when everybody
 /// logged on is at their desk, one when nobody is logged on at all — and no restart at all while anybody
-/// is logged on but locked or disconnected.
+/// is logged on but locked or disconnected. The restart cards' "Restart now" (`restart_watch::restart_now`) comes here too,
+/// through `queue::restart_now_decision`: one minute when the person who clicked it is the only one signed in (IP-1180).
 ///
 /// `shutdown.exe /r /t` rather than a restart API, so Windows itself shows the countdown and the
 /// message to whoever is signed in, with nothing for this agent to draw. The command line is fixed
@@ -1092,6 +1233,16 @@ pub fn report_failed(
     let installed_version = crate::system_info::operating_system().unwrap_or_else(|_| "unknown".to_string());
 
     crate::upgrade::report_failure(client, config, serial_number, OS_FAILURE_APPLICATION_NAME, &installed_version, None, error);
+}
+
+/// [`report_failed`] without its shutdown check, for a failure the caller has already judged real: `feature_update`'s
+/// `record_failure` asks `shutting_down` once and decides, so asking again here would only open a window in which a
+/// restart request landing between the two calls starts the wait but drops the report. It is also how the
+/// [`crate::feature_update::SHUTDOWN_DROPS_BEFORE_REPORT`]th failure in a row under a restart request is filed at all.
+pub fn report_failed_unchecked(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, error: &anyhow::Error) {
+    let installed_version = crate::system_info::operating_system().unwrap_or_else(|_| "unknown".to_string());
+
+    crate::upgrade::send_failure_report(client, config, serial_number, OS_FAILURE_APPLICATION_NAME, &installed_version, None, error);
 }
 
 #[cfg(test)]
@@ -1547,6 +1698,31 @@ mod tests {
         let status = parse_search_output(stdout);
 
         assert_eq!(status.latest_version.as_deref(), Some("Cumulative Update (+2 more)"));
+    }
+
+    /// The two PCs that stopped installing Windows in December 2026 showed only the Malicious Software Removal Tool as their
+    /// waiting update: its title filled the column and the count of the others was cut off with it (IP-1182).
+    #[test]
+    fn a_long_first_title_is_shortened_and_the_count_of_the_rest_is_kept() {
+        let msrt = "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)";
+        let stdout = format!("COUNT=3\nTITLE={msrt}\nTITLE=Cumulative Update\nTITLE=Defender definitions\n");
+
+        let reported = parse_search_output(&stdout).latest_version.expect("a title");
+
+        assert!(reported.len() <= MAX_LATEST_VERSION_LENGTH, "{reported}");
+        assert!(reported.ends_with(" (+2 more)"), "{reported}");
+        assert!(msrt.starts_with(reported.trim_end_matches(" (+2 more)")), "{reported}");
+    }
+
+    /// The search names an update that may restart (the cumulative update) ahead of one that never does, so the first title,
+    /// the one the server shows, is the cumulative update and not the Malicious Software Removal Tool Windows lists first.
+    #[test]
+    fn the_search_lists_the_titles_of_updates_that_may_restart_first() {
+        let script = search_script();
+        let restarting = script.find("RebootBehavior -ne 0) { Write-Output (\"TITLE=\"").expect("a pass for updates that may restart");
+        let never = script.find("RebootBehavior -eq 0) {\n        Write-Output (\"TITLE=\"").expect("a pass for those that never restart");
+        assert!(restarting < never);
+        assert_eq!(script.matches("Write-Output (\"TITLE=\"").count(), 2, "each update's title is printed once");
     }
 
     #[test]

@@ -19,7 +19,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("patching")
-                .HasAnnotation("ProductVersion", "8.0.10")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -633,7 +633,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("jsonb")
                         .HasDefaultValueSql("'[]'::jsonb");
 
-                    b.Property<List<string>>("AdminEmails")
+                    b.PrimitiveCollection<List<string>>("AdminEmails")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("text[]")
@@ -692,7 +692,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
-                    b.Property<List<Guid>>("AssignedHostIds")
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
                         .IsRequired()
                         .HasColumnType("uuid[]");
 
@@ -775,6 +775,132 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("baseline_versions", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.BitLockerKeyReveal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Hostname")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid>("KeyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ProtectorId")
+                        .IsRequired()
+                        .HasMaxLength(38)
+                        .HasColumnType("character varying(38)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("RevealedBy")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<DateTimeOffset>("RevealedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SerialNumber")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("KeyId");
+
+                    b.HasIndex("RevealedUtc");
+
+                    b.ToTable("bitlocker_key_reveals", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.BitLockerRecoveryKey", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("FirstEscrowedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("HostRemovedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Hostname")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("LastRevealedBy")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<DateTimeOffset?>("LastRevealedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastSeenUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MountPoint")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<string>("ProtectedPassword")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProtectorId")
+                        .IsRequired()
+                        .HasMaxLength(38)
+                        .HasColumnType("character varying(38)");
+
+                    b.Property<DateTimeOffset?>("RotationRequestedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SerialNumber")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("SupersededUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HostId");
+
+                    b.HasIndex("SerialNumber", "ProtectorId")
+                        .IsUnique();
+
+                    b.ToTable("bitlocker_recovery_keys", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.CpeAssessment", b =>
@@ -1018,6 +1144,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("FailureDigestPostedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("InstallDeviceUpdates")
                         .HasColumnType("boolean");
@@ -1288,6 +1417,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("DiskEncryption")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset?>("DiskEncryptionReadUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("HardwareInventoryJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("HardwareInventoryReportedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Hostname")
                         .IsRequired()
@@ -2792,7 +2930,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
 
-                    b.Property<List<Guid>>("AssignedHostIds")
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
                         .IsRequired()
                         .HasColumnType("uuid[]");
 
@@ -2824,7 +2962,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
-                    b.Property<List<string>>("Networks")
+                    b.PrimitiveCollection<List<string>>("Networks")
                         .IsRequired()
                         .HasColumnType("text[]");
 
@@ -2848,7 +2986,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
-                    b.Property<List<string>>("Replaces")
+                    b.PrimitiveCollection<List<string>>("Replaces")
                         .IsRequired()
                         .HasColumnType("text[]");
 
@@ -2924,7 +3062,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<List<string>>("OfficePublicAddresses")
+                    b.PrimitiveCollection<List<string>>("OfficePublicAddresses")
                         .IsRequired()
                         .HasColumnType("text[]");
 
@@ -3391,6 +3529,89 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("server_written_scripts", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.SnipeItSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AllowNextRun")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DesktopCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("DryRun")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("FieldMapJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int?>("FieldsetId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("LaptopCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastRunJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LastRunUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("MonitorCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("MonitorFieldsetId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("MonitorStatusId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MonitorTagPrefix")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("MonitorUserColumn")
+                        .HasMaxLength(191)
+                        .HasColumnType("character varying(191)");
+
+                    b.Property<string>("OfficeNetworksJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("[]");
+
+                    b.Property<int?>("TabletCategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TabletPatternsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Token")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Url")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("snipe_it_settings", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.SoftwareTitle", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3405,7 +3626,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
-                    b.Property<List<Guid>>("AssignedHostIds")
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
                         .IsRequired()
                         .HasColumnType("uuid[]");
 
@@ -3422,6 +3643,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("DetectAs")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
+
+                    b.PrimitiveCollection<List<Guid>>("ExcludedHostIds")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid[]")
+                        .HasDefaultValueSql("'{}'::uuid[]");
 
                     b.Property<string>("Mode")
                         .IsRequired()
@@ -3456,7 +3683,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.Property<List<string>>("SecretNames")
+                    b.PrimitiveCollection<List<string>>("SecretNames")
                         .IsRequired()
                         .HasColumnType("text[]");
 
@@ -3896,6 +4123,14 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasForeignKey("BaselineId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.BitLockerRecoveryKey", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.Host", null)
+                        .WithMany()
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.CpeAssessment", b =>

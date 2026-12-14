@@ -257,7 +257,8 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 // Only while Windows Update offers this PC no upgrade up to the target release (IP-1125).
                 if (host.windowsUpgrade != null) _Fact(label: 'Windows upgrade', value: host.windowsUpgrade),
                 // Only when the agent said, as with the tray app: null is an agent too old to report it.
-                if (host.diskEncryption != null) _Fact(label: 'Disk encryption', child: _DiskEncryption(host.diskEncryption!)),
+                if (host.diskEncryption != null)
+                  _Fact(label: 'Disk encryption', child: _DiskEncryption(host.diskEncryption!, notEscrowed: host.recoveryKeyEscrow == RecoveryKeyEscrow.missing)),
                 _Fact(label: 'IP address', value: host.ipAddress, mono: true),
                 _Fact(label: 'Agent version', value: host.agentVersion),
                 // One row per security tool the agent checked, whatever the brand: status, sensor version, last check.
@@ -472,9 +473,12 @@ class _ActionsMenu extends StatelessWidget {
 /// The system volume's encryption. Off is red and Suspended amber, the panel's problem and warning colours,
 /// because either means a lost device's disk can be read; a value a newer agent sends is shown as it came.
 class _DiskEncryption extends StatelessWidget {
-  const _DiskEncryption(this.state);
+  const _DiskEncryption(this.state, {this.notEscrowed = false});
 
   final String state;
+
+  /// BitLocker is on or suspended and Kintsugi holds no current recovery key for this PC (IP-1158).
+  final bool notEscrowed;
 
   @override
   Widget build(BuildContext context) {
@@ -489,6 +493,10 @@ class _DiskEncryption extends StatelessWidget {
       key: const Key('details-disk-encryption'),
       children: [
         chip,
+        if (notEscrowed) ...[
+          const SizedBox(width: 8),
+          const StatusChip('Key not escrowed', key: Key('details-key-not-escrowed'), statusKey: 'patch-failed'),
+        ],
         if (hint != null) ...[const SizedBox(width: 8), Flexible(child: HintText(hint))],
       ],
     );

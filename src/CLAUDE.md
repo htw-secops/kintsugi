@@ -53,6 +53,16 @@ Gemini `MAX_TOKENS`, Ollama `length`), and the Claude Agent SDK's `stop_reason` 
 read the same way. `ScriptSyntaxCheckTests` runs the check over every server-written script and everything under
 `approved-scripts/`, because a false positive here blocks signing.
 
+**An AI-written Windows draft is also checked for reads that throw under `Set-StrictMode`** (`StrictModePropertyCheck`,
+in `AiUpgradePathResearchClient.GenerateScriptAsync`). Two shapes failed approved scripts on every PC (IP-1169):
+`$x.PSObject.Properties[...]` on a `Get-ItemProperty` result that is `$null` for a key with no values (every Uninstall
+key has some), and a fallback to `HKCU:`, which as SYSTEM is SYSTEM's own hive; its empty result became `@($null)` and
+`$_.Key` threw. **The finding is advisory, like the download check's**: it goes into the one repair prompt and into the
+returned script's notes, and never makes a draft that passed every analyzer unusable. A repair that goes wrong keeps the
+original with the finding in its notes. It has to be that way: the check is text matching and flags about four in ten
+of the approved scripts, some of them real latent copies of the bug and some JSON objects that are never `$null`. Not
+used at signing. The Windows prompt carries the matching rule under its `Set-StrictMode` line.
+
 Every anonymous route is now closed. `AiSettingsController`, `DeploymentsController` and
 `PatchesController` carry the attribute **on the class**, because nothing on them is an agent route
 and the recurring failure is a route added later inheriting no gate; `HostsController` and
@@ -105,7 +115,8 @@ is reached from the import as well as the publish.
 **Removing a host is two-phase, and the soft-deleted row still owns its name.** The Hosts screen's
 delete is a *request*: `RequestHostRemoval` sets `DeletedAtUtc` (so the host vanishes from the list
 at once) and `RemovalRequested` (so the next check-in response tells the agent to uninstall itself).
-The row is hard-deleted only when the agent confirms via `POST /api/host-removed`.
+The row is hard-deleted only when the agent confirms via `POST /api/host-removed`. The host's BitLocker recovery keys are the exception to everything going with it: they are kept, unlinked, for 12
+months (see "BitLocker recovery keys").
 
 **The flag the agent acts on is `CreateHostResult.RemovalRequested`, at the top level of the check-in answer**, because
 that is where every agent's `RegisterHostResponse` reads it (`#[serde(default)]`, so a missing field reads false). For
@@ -986,6 +997,12 @@ label values named there (`/api/v2/logs` with `DD-API-KEY`, `/loki/api/v1/push` 
 operator granting a credential from those steps is entitled to have arrive. Change one and change
 the instructions with it.
 
+**What a shipper must send includes BitLocker reveals, from their own table** (IP-1158). A reveal of a recovery password
+is the event an auditor most wants and the one whose host may already be gone, so it is not left to the host timeline
+(which cascades with the host and is pruned): `bitlocker_key_reveals` holds who, when, why and which key of which serial,
+with no foreign keys and nothing deleting from it. Until a shipper exists, the controller also writes each reveal to the
+server log. See "BitLocker recovery keys".
+
 **Changing the provider drops the stored secret, unlike every other settings screen.** A blank secret
 on the way in means "keep the stored one" — the page never received the real value, so it cannot send
 it back unchanged — but that only holds for the *same* provider. A Datadog API key is not an AWS
@@ -1445,13 +1462,66 @@ an `ARP\...` id winget could not match), or its own package manager reports `Upd
 package that shares its name with another, like Node.js 24 against Node.js Current: see
 `.claude/rules/package-manager-names.md`). The work list stops serving such an id at all, so the agent skips the row
 quietly instead of refusing it and reporting a failure each cycle. Install and operating-system failures are never
-closed by an absence. A failed *removal* is, with no grace period: once no Prohibited title of its name detects
-anything on the host (`SoftwareTitle.IsInstalledOn`, the Software screen's own rule), the work list never serves the
-removal again, so no success report can come, and it closes as `NoLongerApplicable` (without that, an Office 2010
-removed by hand stayed on Failed Updates for good). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
+closed by an absence. One operating-system failure is closed by a boot (IP-1153): a `Windows` row whose cause is "Windows
+was shutting down" (`OperatingSystemUpdateFailure.IsShutdown`) closes as `NoLongerApplicable` once the host's reported
+`LastBootUtc` is after its `LastFailedUtc` (both the agent's clock), since a shutdown says nothing about the update and
+the next attempt that fails reopens it with the real cause. It used to wait for the next install that worked, for days,
+and for good on a PC that then went offline. A host that has reported no boot time is left alone. A failed *removal* is,
+with no grace period: once no Prohibited title of its name both applies
+to the host (`SoftwareTitle.AppliesTo`: assigned to it, for its role and OS) and detects anything on it
+(`SoftwareTitle.IsInstalledOn`), the work list never serves the removal again, so no success report can come, and it
+closes as `NoLongerApplicable` (without that, an Office 2010 removed by hand stayed on Failed Updates for good, and so
+did a server's Splashtop removal once IP-1141 made its title an end-user devices' one, the app still listed). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.
+
+**An installed version the agent cannot read is judged against what Kintsugi last installed there** (IP-1152).
+An application whose uninstall entry has no DisplayVersion is inventoried as "Unknown" (winget) or "unknown" (the
+Windows and macOS agents' own fallback). Both usual verdicts call that behind whatever the latest is, before an install
+and after it: winget orders Unknown below every version and fills its Available column, and `VersionComparer.IsNewer`
+says yes to a version it cannot read. The agent's read-back takes an unreadable version on the script's word, so each
+install was reported as a success and the next inventory said "Unknown" again: Google Cloud SDK was reinstalled at
+595.0.0 on every hourly server run, and any Windows PC or Mac with such an app looped the same way through its own patch
+cycles, which read the same work list. So `UpgradePathRepository.GetStatusesAsync` looks up the newest
+`ApplicationPatched` event for that host and application, only for apps whose version is unreadable (most hosts have
+none, so no query), and `InstallationRules.UpdateAvailableSinceKintsugiInstall` offers only a latest version newer than
+the one that event recorded. Before Kintsugi has ever installed it, the usual verdict stands and it is installed once; a
+genuinely newer release, a security fix included, is still offered and installed, and then remembered; a newest event
+with no readable version ("removed") settles nothing; a readable installed version is never second-guessed. The events
+live for the activity retention (6 months by default), after which the app is installed once more. Only the agent's
+work list changes: the inventory row still reads "Unknown", and the host page's pending list, the Hosts and Patch Health
+counts and Vanta still read the agent's own verdict, because Kintsugi still cannot *prove* the installed copy is
+current; they show it, they no longer cause a reinstall.
+
+**An application installed for one person only is served no upgrade at all** (IP-1176). The Windows agent reads every
+signed-in user's uninstall hive and flags an application it found only there, never machine-wide, `perUserOnly`
+(`InstalledApplication.PerUserOnly`; a per-user MSI or MSIX package that winget lists gets it too, and, from the Windows
+agent released with IP-1176, a winget row whose name is in a user hive or SYSTEM's own HKCU and in neither HKLM view:
+`system_info::per_user_registry_names`). Every upgrade runs as
+SYSTEM, which cannot update one person's copy: an AI-written script finds no machine-wide install and exits 1
+("installed per user only": Docker Desktop, DBeaver, Firefox), and the server-written winget script installs a
+`Scope: user` package for SYSTEM and leaves the person's copy where it was (Logi Tune, IAP Desktop). So each failed at
+every hourly check-in for ever. The winget kind is covered only once a PC runs that agent: an older one claims the name for
+the winget row and never flags it, and the server cannot tell such a row apart. Running the update as the signed-in person was rejected in IP-941, and IP-1165 forbids
+SYSTEM acting on anything read from a user hive, so the decision is the work list's: `InstallationRules.IsServedAnUpgrade`
+is false for such a row and `UpgradePathRepository.GetStatusesAsync` leaves it out, as it leaves out an application
+another tool patches. Four things follow, each pinned by `PerUserOnlyInstallTests`:
+
+- **Machine-wide still wins.** The agent sends the flag only when no machine-wide copy exists (`keep_one_per_name`), so an
+  application installed both ways is served the script for the machine copy.
+- **Only the upgrade.** A software title's removal is an action row (`GetUpgradeStatusesQueryHandler`), not touched by this,
+  so a Prohibited per-user application is still removed the ways IP-1165 allows (`msiexec /x {GUID}`, the exact AppData folder).
+- **Still visible.** `GetInstallationPatchStatusesAsync`, `GetSummariesAsync` and `GetOutdatedStatusesAsync` judge it as
+  before, so the Hosts, Patch Health and Autonomy counts, the Applications screen, the Vulnerabilities screens, the KEV
+  backlog and Vanta still show a vulnerable per-user copy as behind. `InstallationPatchStatus.PerUserOnly` carries the flag
+  so `PatchKnownExploitedCommand` forces no run that the work list would not serve.
+- **Its failures close and say why.** `PatchFailureReconciler.WillNeverBeRetried` closes an outstanding failure on such a row
+  as `NoLongerApplicable` (never as a false positive: its version is no proof), and `ApplicationUpdateFailure.PerUserOnly`
+  ("Installed for one person only", read from the inventory through `PatchFailureDto.InstalledPerUserOnly`, or from a
+  script's own "installed per user only" line) says what to do: it updates itself, the person updates it in the app, or
+  reinstall it for the whole PC. The host page's Pending updates lists a per-user application Kintsugi has failed on with
+  the same advice (`GetHostActivityQueryHandler.PerUserOnlyNote`).
 
 **`Platform` is resolved by the server, never sent by the agent.** It is an `UpgradePath` platform
 *bucket* (see "Platform buckets" above), not an operating system, and it is half the key the failing
@@ -1540,7 +1610,9 @@ stops without marking anything, so drafting resumes where it left off when the l
 **A row that keeps failing is offered once a day, not every cycle.** `PatchRetryBackoff` leaves an upgrade row off a host's
 work list once its outstanding failure has `FreeAttempts` (5) failures and the last one is under 24 hours old. It is a backoff,
 not a park, because the cause is often outside Kintsugi and clears on its own (a stale winget hash). A different latest
-version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back.
+version, a settled failure, or a live forced run (Patch now) bring the row back at once; action rows are never held back. A
+failure whose output names a cause no retry can clear (`PatchRetryBackoff.WillRepeat`: an uninstaller that needs a click,
+an MSIX app winget cannot upgrade as SYSTEM) backs off after its second failure instead of its fifth.
 
 **Nothing but a real execution failure belongs here.** An application with no signed patchable path,
 the macOS daemon's `runs_as_root` refusal, an unreachable server — those are configuration problems
@@ -1555,6 +1627,18 @@ ordinary install that reboots the Mac from inside `softwareupdate`, the agent se
 (see `clients/macos-agent/CLAUDE.md`). Before it did, a macOS failure had no way off the screen but
 the dismiss button. `DismissPatchFailureCommand` is for the ones that cannot recur.
 
+**A daily Slack post says when an application failure needs a person** (IP-1192). Five AI repair drafts waited three
+days for a signature on 11-14 Dec because nothing told anyone. `PatchFailureDigest` (pure, in `PatchFailures/`) lists two
+things from outstanding application rows (operating-system rows have the repair ladder's own alert): **drafts waiting for a
+signature**, and **failures Kintsugi cannot fix by itself**, which is no draft, first failed at least 3 days ago, still
+failing within the last 2 days (so rows waiting to close and PCs that are offline stay out) and failed at least twice. Each
+is grouped by (application, platform) with a PC count; the message carries counts only, never a hostname, and every name and
+cause goes through `DeviceInvestigationWriter.Plain` and `Defang`. `PatchFailureDigestBackgroundService` asks hourly; it posts
+to the device-investigation webhook (`SlackWebhookUrl`, `ConsoleBaseUrl`, whether or not investigations are enabled) at most
+once per Sydney day, from 08:00, and only when a group became due since the last post (marked "(new)") or on a Monday as a
+reminder, so an unsigned draft is not mentioned once and forgotten. The last post is `FailureDigestPostedUtc` on that
+settings row, stamped only after the webhook accepted it, so a deploy cannot post twice. The link is hash-routed
+(`/hosts#/applications/failed`) because the web app uses Flutter's default URL strategy.
 
 ## Host activity: what happened on a host, and who did it
 
@@ -1589,6 +1673,124 @@ start.
 **What it does not hold.** Only what the server saw. What the person at the host did (the warning
 appearing, a Delay click, a held cycle) is not here because no agent reports it. That would be new
 `HostEventKind` values and agent changes, in all three agents, with a privacy check first.
+
+### The BitLocker item (IP-1159)
+
+`bitlocker` asks whether the system volume is BitLocker-encrypted and whether the server holds its recovery key. It is
+judged once per host, like `google-mdm` (`BaselineItem.IsMachineJudged`), and a baseline holds at most one.
+
+**Why it exists.** NinjaOne turned BitLocker on through a provisioning package and escrowed the key itself. With Ninja
+going (IP-1157), a PC that is off would stay off, and one a technician suspended by hand would stay suspended, its key in
+the clear on the disk, until somebody noticed.
+
+**What the document says.** The mode, and as `data` exactly `suspendedDays=<1 to 30>;encryptionMethod=<xts-aes-128 or
+xts-aes-256>` (`BaselineItemRules.BitLockerData` writes it, `ParseBitLockerData` reads it; the defaults are 3 and
+`xts-aes-128`, Windows' own). One fixed spelling, so the signed document and its hash say the same thing whoever wrote it.
+The path is fixed at `BitLockerPath`, BitLocker's policy key, though nothing reads or writes it; there is no value name,
+type or secret. The agent repeats both ranges and the method list in `bitlocker.rs` and refuses again before acting;
+`BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules` reads that file and fails if they differ.
+
+**What enforce does**, fixed in `clients/windows-agent/src/bitlocker.rs`, each only when every guard there holds:
+
+- **BitLocker off:** a numerical-password protector (one left by an earlier attempt is reused), escrowed through
+  `/api/bitlocker-keys` and **confirmed by a fresh IDs-only question that lists nothing as `needed`**, then the TPM
+  protector, then `Encrypt` (used space only, the item's method). A disk whose key the server has not confirmed it holds
+  is never encrypted. Guards first: a TPM present, enabled, activated and ready; the OS volume, fully decrypted; no repair
+  install, feature upgrade, Windows update or HP BIOS flash running, staged or waiting for its restart; the server having
+  answered this check-in's baseline fetch (not the cached copy), since a PC with no recovery password yet asks the escrow
+  route nothing until the password exists.
+  A failed step stops there and leaves what it added: a spare protector on a decrypted volume is harmless.
+- **Protection suspended with no restart count** (`GetSuspendCount` answers 0) on a fully encrypted volume, for longer
+  than `suspendedDays` since the agent first saw it, with nothing being serviced, a usable TPM, at least one TPM-based
+  protector on the volume, and the key confirmed escrowed: `EnableKeyProtectors`. Without the TPM checks, protection would
+  come back on the recovery password alone, which is the recovery screen at every boot. **A suspension with a restart count is never resumed**: that is Windows Update, a repair install
+  or HP's BIOS flasher, and Windows resumes it at the count's end. An answer Windows does not give plainly is left alone.
+
+**One acts per check-in.** A host can be served several baselines, each with a `bitlocker` item; only the first in
+enforce acts (`claim_enforce`), and the rest are judged as audit, so a failed turn-on is not retried within the
+check-in and two encryption methods never race. Which is first follows the order the server serves the baselines in.
+
+Audit reports `on; key escrowed` (Compliant), `on; key not escrowed` or `on; no recovery password`, `off`, encrypting or
+suspended (Drifted), and changes nothing. Every attempt is reported (`corrected`), and a guard that held enforce back is
+in the observed text (`off; not turned on: no usable TPM`), so a guard that changes is reported too.
+
+**Enforce does not widen `EnforceableValues`.** The item writes no registry value, so `IsEnforceable` is false for it and
+the list keeps its 11 entries; `BitLockerItemTests` holds both.
+
+## BitLocker recovery keys: escrow and an audited reveal (IP-1158)
+
+The Windows agent escrows the system volume's BitLocker recovery passwords, and an administrator can reveal one with a
+reason. It replaces NinjaOne's provisioning-package escrow, which goes with Ninja (IP-1157), and it covers the PCs Ninja
+never escrowed, including those Windows 11's automatic device encryption turned on by itself. IP-1159 (turn BitLocker on,
+resume a suspension: "The BitLocker item" under Device baselines) and IP-1160 (rotate after a reveal) build on this route
+and this storage. The agent's half is
+"Disk encryption" in `clients/CLAUDE.md`.
+
+**`POST /api/bitlocker-keys` is a two-step exchange, so a key crosses the wire once.** The agent sends the protector IDs
+(`ReportBitLockerKeysCommand`); `needed` in the answer lists the IDs the server does not hold **or holds but cannot
+decrypt**; the agent sends again with `recoveryPassword` for exactly those. The second half of `needed` is what makes a
+lost Data Protection key ring heal itself on every host that still checks in. A copy that decrypts is never overwritten by
+what an agent sends. Rows are matched by **serial number**, the certificate CN `[RequireAgentIdentity]` has already
+checked, not by host id, so a machine removed and enrolled again picks its keys back up (`BitLockerRecoveryKey.Seen`
+relinks them). A stored key of that volume that the report no longer lists is marked superseded, kept, and current again
+if it is listed later (a restored image). The route is in nginx's agent regex and the shapes are checked at the boundary
+(`BitLockerKeyRules`: a GUID in braces, exactly 8 groups of 6 `[0-9]` digits, `C:`), which the agent repeats before
+sending. No validator message repeats a value.
+
+**The password is encrypted with the Data Protection key ring, behind `IBitLockerKeyProtector`.**
+`DataProtectionBitLockerKeyProtector` (Infrastructure, which takes the ASP.NET shared framework for it) uses the fixed
+purpose `Kintsugi.BitLockerRecoveryKeys.v1`. Changing that string makes every stored password undecryptable, so a new
+scheme is a `v2` beside it. The ring is the `dataprotection-keys` volume, backed up apart from the database by IP-1161; a
+dedicated key in a secret store was rejected because every operator would need a new secret. `TryUnprotect` answers false
+rather than throwing, which is how the route knows to ask again.
+
+**The ring and the database must never be backed up, copied or shared together.** The ring is plain XML on disk
+(`PersistKeysToFileSystem("/data/dataprotection-keys")` in `Program.cs`, with no `ProtectKeysWith...`), so anyone holding
+the ring and a database dump can decrypt every escrowed recovery key. Their separation is the only thing protecting the
+keys at rest: keep the ring's backup apart from the database's, never attach both to one support case or copy, and never
+put the ring in the database or the database on the ring's volume. Protecting the ring itself, with a certificate
+(`ProtectKeysWithCertificate`) or a cloud KMS key, is the later step that would lift this rule.
+
+**A password never reaches a log or a list.** `BitLockerProtectorInput`, `ReportBitLockerKeysCommand` and
+`RevealedBitLockerKeyDto` write their own `ToString` (a record's generated one prints every property). `BitLockerKeyDto`,
+the only list shape, has no password field, and `BitLockerKeyTests.NoListDto_CarriesAPassword` serialises it. The reveal
+(`POST /api/admin/bitlocker-keys/{id}/reveal`) is the only route that returns one, with `Cache-Control: no-store`. The
+admin UI drops it when its dialog closes.
+
+**A reveal needs a reason and leaves three records, one of which outlives the host.** The name comes from the session
+(`DescribeRequester`), never the body (`RevealBitLockerKeyRequest` has only `Reason`, 5 to 500 characters). The handler
+sets the key's `LastRevealedUtc`/`LastRevealedBy`, which IP-1160 rotates on; writes a `BitLockerKeyRevealed` host event when
+the host still exists (detail: the key ID and the reason); and appends a `BitLockerKeyReveal` row. That last table has no
+foreign keys and copies the serial, hostname and key ID, because host events cascade with the host and are pruned by the
+activity retention, and the key row itself is pruned. Nothing deletes from it. The controller also logs the reveal, without
+the password or the reason. A key that cannot be decrypted is a 409 and records nothing, since nothing was read.
+
+**A revealed key is rotated, always** (IP-1160). A revealed password has been read by a person, usually aloud or typed
+at a recovery screen, so it should stop working once the PC is back; Intune does the same. There is no setting to turn
+this off, because a revealed key is a used key. `BitLockerRecoveryKey.Revealed` marks the key `RotationRequestedUtc`,
+superseded or not, and nothing clears it: `RotationPending` (requested and current) is what goes quiet once the PC stops
+listing it, so a revealed key that comes back (a restored image, or a report that left it out because one read failed)
+is asked for again. The escrow answer then carries `rotate`: the requested keys this very report lists for this volume,
+never one the PC no longer has. The agent adds a new password, escrows it, waits for a fresh
+question to confirm the server holds it, and only then deletes the old protector (`bitlocker_keys::rotate_one`). When a
+later report leaves the old ID out, the ordinary supersede retires it and the host gets a `BitLockerKeyRotated` event,
+worded as what the server saw ("no longer on the PC after its reveal"), since a failed read looks the same. A rotation that fails leaves both passwords and the server simply asks again at every
+check-in. The admin UI shows "Rotation pending" (`BitLockerKeyDto.RotationPending`) until then. **NinjaOne's escrowed
+copy goes stale after a rotation**: that is accepted while Ninja is being retired (IP-1157), and Kintsugi's copy is the one
+to reveal.
+
+**Removing a host keeps its keys** (the owner's decision, IP-1157: a laptop that comes back may need unlocking). `bitlocker_recovery_keys.HostId`
+is `ON DELETE SET NULL`, the one per-host table that does not cascade, and the row keeps its own serial and hostname.
+`RequestHostRemovalCommandHandler` stamps `HostRemovedUtc`, because the later hard delete leaves no date behind.
+`BitLockerKeyPruner.RetentionMonths` (12) then deletes a superseded key, or a removed host's key, 12 months on, daily from
+`HostEventPruneBackgroundService`. 12 is a pick, not the owner's decision; change the constant.
+
+**The lookup and the fleet signal.** `GET /api/admin/bitlocker-keys?search=` finds by key ID prefix (the recovery screen
+shows 8 characters; the brace is optional), serial or hostname, removed hosts included, at most 50. `HostDto.RecoveryKeyEscrow`
+and `HostActivityDto.RecoveryKeyEscrow` are `missing` for a Windows host whose `DiskEncryption` is `on` or `suspended` with
+no current key (`HostDto.RecoveryKeyEscrowOf`, the one rule), `escrowed` when it has one, and absent otherwise: macOS and
+Linux are never asked, since FileVault and LUKS are reported, not escrowed. The Hosts list reads the current-key host ids in
+one query per poll.
 
 ## Device health: a device that is failing, noticed early
 
@@ -1741,7 +1943,9 @@ shutdown. Kintsugi does not record its own restarts, so a system update (`OsUpda
 **Log collection** (`LogCollection`, migration `AddLogCollections`). An administrator asks, from the report, for one
 device's agent to read the operating system's own log (7 or 30 days, warnings and errors or everything). Like a
 forced patch run, **the server never pushes**: the agent finds the request at its next check-in, so the page says
-"waiting for the device to check in" (about an hour) rather than implying it is instant.
+"waiting for the device to check in" (about an hour) rather than implying it is instant. The Windows agent adds its own
+log to the same upload (IP-1182, `clients/windows-agent/CLAUDE.md`, "Log collection"), as ordinary entries from the
+sources "Kintsugi agent" and "Kintsugi tray", so nothing here changed for it.
 - Agent routes, **all three in nginx's exact-match regex**: `GET /api/log-collection-requests` (claims: moves the row to
   Collecting, so the log is not read twice), `POST /api/log-collection-results?serialNumber&collectionId` (raw gzip of
   JSON, not a JSON body), `POST /api/log-collection-failures`. `[RequireAgentIdentity]` ties each to the certificate's
@@ -2076,6 +2280,40 @@ clears). Both are admin-only and each change is a `HostProfileChanged` event wit
   web client has to know the two names (`HostEventKind` in `web/lib/domain/entities/host_activity.dart` and its
   mapper) or the timeline cannot draw them.
 
+### What the PC is made of: the hardware inventory (IP-1135)
+
+The fields above are typed in by a person or imported. `Host.HardwareInventoryJson` is the opposite: what the Windows agent
+itself reports the PC is made of (maker, model, RAM, CPU, system disk, battery, domain, disk serials; SIM facts on a PC with
+a modem; external monitors), for the Snipe-IT sync that replaces NinjaOne's "Snipe bitbucket" script (IP-1134: design A,
+agents report facts and only this server writes Snipe). This card stores and shows it; the sync is IP-1136 and IP-1137.
+`Model` above is the import's and stays separate: the inventory's model is the firmware's, which is what the sync will key a
+Snipe model on.
+
+- **Typed at the boundary, read leniently.** `CreateHostCommand.HardwareInventory` is the `HardwareInventory` record
+  (`Kintsugi.Application/Hosts/HardwareInventory.cs`), hand-mirrored from `clients/windows-agent/src/hardware_inventory.rs`
+  and pinned on both sides by one JSON vector (`HostHardwareInventoryTests.TheAgentsJsonIsRead`, the agent's
+  `the_json_is_the_shape_the_server_reads`, and the web's `hardware_inventory_mapper_test.dart`). It is bound through
+  `HardwareInventoryJsonConverter`, which calls `HardwareInventory.Read` rather than the default reader: a strictly typed
+  record would refuse the whole check-in over one number too big for a `long`, and this object must never cost a host its
+  check-in. `Read` drops a value of the wrong type, a negative or absurd number (RAM over 64 TiB, a disk over 1 PiB, a
+  monitor over 120 inches or 20000 pixels), a SIM word outside `SimStatuses` / `EsimProfileStates` and a monitor with no
+  serial; cuts every string to 255 (a Snipe text column) without splitting a surrogate pair; and caps the monitors and disk
+  serials at 16. The agent's own caps (200 characters, 16 and 16) sit at or below these, so a current agent is never cut:
+  raise the server's first. `TheWordsAreTheAgents` reads `hardware_inventory.rs` and fails if the word lists or the caps
+  part.
+- **Stored whole, as checked, with the time it arrived** (`Host.RecordHardwareInventory`, `HardwareInventoryReportedUtc`),
+  the way `WindowsUpdateStateJson` is kept. Null keeps what is held: an older agent, a Mac or Linux host, and the common
+  case, a Windows agent with nothing new (it sends only on a change or once a day, so the time is at most a day stale on a
+  PC that checks in). A new one replaces the held one **whole**, so a part the agent could not read this time (monitors,
+  say) is gone until it reads it again. `text`, not `varchar`: the checked record is bounded by those caps, and
+  `Host.MaxHardwareInventoryLength` is a guard. `HardwareInventory.FromStored` reads a stored row through `Read` again, so a
+  row written by an older build is held to today's rules.
+- **Only the single-host read carries it.** `HostDto.FromEntity(..., includeHardware: true)` is passed by `GetHostById`
+  (`GET /api/hosts/{id}`, which the host page's Hardware panel reads); the Hosts list, polled every 30 seconds by every open
+  tab, does not, and `ForAgent` blanks it on the check-in answer.
+- **Absent is "the agent could not tell", never "none".** An empty `monitors` or `diskSerials` list is a real answer
+  (read, nothing found); a missing one is not. A PC with no cellular hardware sends no `cellular` at all.
+
 ## The Horizon compliance feed
 
 `GET /api/admin/horizon/compliance` (`AdminHorizonController`, admin session) returns one row per **end-user device** for the
@@ -2204,6 +2442,138 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
   (HTW-Infra/gwtools#112): Kintsugi itself still never reads Ninja. It is also the only source for Apple, Dell and
   Lenovo, whose vendor routes (Apple Business Manager, TechDirect) are not built. An unchanged Snipe date is not
   rewritten each run.
+- **The Snipe-IT connection is Settings > Snipe-IT's** (IP-1136): `LookUpWarrantiesCommandHandler` reads
+  `SnipeItSettings` through `SnipeItConnection.From`, whether or not the asset sync is on, and `SnipeItWarrantyClient`
+  reads through `SnipeItClient`, so it shares the sync's paging, short-read check and pace. Migration
+  `AddSnipeItSettings` copied the old `WarrantySettings.SnipeItUrl`/`SnipeItToken`; those two columns are no longer read
+  or written and are left for a later migration to drop once the copy is checked.
+
+## Snipe-IT: the asset sync
+
+`SyncSnipeItAssetsCommandHandler` keeps each Windows PC's Snipe-IT asset up to date from the hardware inventory its agent
+reports (IP-1136; the inventory is IP-1135 above), replacing NinjaOne's "Snipe bitbucket" script. Design A (IP-1134):
+agents only report facts and **this server alone writes Snipe**, so no PC holds a Snipe token. Windows only: gwtools'
+`jamf-snipe-sync` keeps the Macs, and each asset has one writer. Configured at Settings > Snipe-IT (`SnipeItSettings`,
+`AdminSnipeItSettingsController` under `/api/admin/snipe-it-settings`, every route `[RequireAdminSession]`, served by
+nginx's general `/api` location, `SnipeItSettingsRouteTests`); run hourly by `SnipeItSyncBackgroundService` and by
+"Sync now", one at a time through `SnipeItSyncCoordinator` (Vanta's shape, 409 for a second). Off until saved, and **in dry
+run until an administrator switches dry run off**.
+
+- **Read whole, then plan, then write.** Every asset (paged, checked against `total`: a short read throws, as
+  `SnipeItWarrantyClient` always did), model and manufacturer is read before anything is decided; a failed read records
+  the reason and writes nothing. The plan is built in memory (`Planner.Build`, pure), so a dry run and a real run plan
+  alike.
+- **Matched by serial, upper-cased and trimmed** (`SnipeItSync.Key`). A serial on two or more assets is **ambiguous** and
+  skipped with the asset ids listed; a placeholder serial (the script's `$invalidSerials`, or under five characters) is
+  skipped rather than matched or listed. Asset-tag matching (the script's second try, from `C:\BGInfo\Asset_tag.txt`)
+  is not ported: Snipe owns the tag.
+- **Only what differs is written, from three sources only**: `name` (the hostname), `model_id`, and the mapped custom
+  fields. Comparison is trimmed and case-insensitive, as PowerShell's `-ne` was, so the first real run does not rewrite
+  every field Ninja wrote in another case. **The tag, location, status and checkout of an existing asset are never
+  written**: they belong to people, gwtools and snipe-automations. The field map enforces it too: `SnipeItSettings`
+  refuses any column that is not `_snipeit_[a-z0-9_]+` (Snipe's `db_column_name`; `db_column` is a different field and
+  not what a write takes), so the map cannot name `asset_tag` or `status_id`.
+- **A blank token keeps the stored one only for the same server.** `SnipeItSettings` drops the stored token when the
+  address's scheme, host or port changes (as `AuditSettings` drops its secret on a new provider), so a token given for one
+  Snipe is never sent to an address typed later; the page says so beside the token box.
+- **Unknown never clears anything.** `SnipeItFacts.ValueOf` returns null for a fact the inventory lacks (the agent
+  replaces the inventory whole, so a flaky WMI read arrives blank), for `unknown` disk encryption, and for an empty
+  disk-serial list; null is not written. The model name likewise needs the model, CPU, RAM and disk all known
+  (`SnipeItModelName.Format`); the script wrote `N/A` for an unread disk, which on a flaky read would have moved the
+  asset to another model.
+- **The words are the script's**, so a field Ninja wrote reads the same: `16 GB`, `Yes`/`No`, the SIM sentence with its
+  `Yes - `/`No - ` prefixes, `Not Provisioned on SIM`. Three deliberate differences, in `SnipeItFacts`' remarks:
+  storage is the system disk, last synced is the inventory's report time in UTC written as gwtools writes the Macs'
+  (`2026-12-10 05:00 UTC`), and disk encryption is from the agent's four words (`Encrypted (On)`, `BitLocker Off`).
+- **The model is `<model> <cpu>/<ramGB>/<diskGB>`** (`SnipeItModelName`, the script's `Get-FormattedComputerModelName`
+  as pure functions with tests): its CPU identifiers (`i5`, `U165U` for Core Ultra, `SQ2`, `Ryzen5`, else `CPU`) and its
+  round-up to common RAM and disk sizes. When a matched PC's model changes (more RAM, a bigger disk) to one Snipe lacks,
+  the model is created, with the manufacturer (the script's short names) created when missing, the category from the
+  chassis (a tablet pattern from settings, else a battery is a laptop and none a desktop; an unread battery is no
+  category, not the script's guess of desktop) and the fieldset from settings. That is why the category map, tablet
+  patterns and fieldset outlived PC creates. A model that cannot be created leaves the asset's model alone with a warning.
+- **A PC Snipe does not have is listed "Not in Snipe", never created (IP-1138).** Snipe owns the asset tag: at HTW a
+  sticker is put on at provisioning and recorded then, and Snipe does not number tags itself. A sync-created asset would
+  carry a placeholder tag (the hostname), and once provisioning recorded the PC itself its serial would sit on two assets
+  and the sync would skip it as ambiguous for good. So `Planner.Build` puts each unmatched PC (hostname, serial,
+  `Host.LastSeenUtc`) in `SnipeItRunReport.NotInSnipeHosts`, capped at 500 with `NotInSnipe` the full count, in a dry run
+  and a real run alike. It is not a write, not an error, not a skip, and counts toward neither the breaker nor the
+  failed-write limit; the next run after a technician records the PC matches it by serial and fills in the rest. The
+  settings that served only the create (the tag-numbering switch and the new-asset status) were dropped by migration
+  `DropSnipeItPcCreateSettings`. Monitors still create: their tag is the sync's (`<prefix>-<serial>`), not a sticker.
+- **The change breaker** (`SnipeItSync.Trips`). A run stops before writing when it would change more than
+  `SnipeItSync.BreakerPercent` (10%) of the matched assets (anything but last synced counts), **or create assets for more
+  than 10% of the PCs and monitors in scope, or create any while matching none**. Only monitors are created now, but the
+  create rules stay, because the worst failure looks like nothing matching: a wrong address, a token that cannot see the
+  assets or a serial format change would otherwise create an asset for every monitor in every office, and do it again
+  the next hour. A PC not in Snipe is not a create, so a run that matches no PC and sees no monitor trips nothing and
+  simply lists every PC. Last synced moves on every report, so it never trips it.
+  "Allow this run once" (`AllowNextRun`) is spent by the next real run that reads Snipe whole and makes a plan, whatever
+  that plan needs; a failed read and a dry run leave it armed.
+- **Every write is read back.** After each PATCH or POST the asset is read and every written field compared; a field
+  Snipe did not keep is a failure naming it (some Snipe versions drop an unknown custom field with a success answer).
+  Ten failed writes in a row stop the run.
+- **Paced at about 85 requests a minute** (`SnipeItPacer`, a singleton shared with the warranty lookup): there is
+  a 200-a-minute-per-address ban in front of the Snipe it was built for, and the egress address may be shared. A 429 waits
+  its `Retry-After`, capped at 75 s, through `SnipeItPacer.DeferAsync`, which moves the shared next slot so every caller
+  in the process backs off, not only the one refused; writes are retried on a 429 only, reads also on a transport
+  failure. The token goes on each request, never on
+  `DefaultRequestHeaders`, and no error message carries it (`SnipeItConnection.ToString` and the update command's leave it
+  out too).
+- **Every Snipe string is html-unescaped** in `SnipeItClient` (`&#039;` and friends), or an apostrophe would read as a
+  change every run.
+- **The report** (`SnipeItRunReport`, stored as JSON on `SnipeItSettings.LastRunJson`, returned whole on the settings
+  read): counts, skips with reasons, failures, warnings, the breaker's verdict and the plan (per asset, field, old → new),
+  capped at 500 entries. A dry run stores the plan it would have carried out, which is what an administrator compares with
+  what Ninja wrote before switching writes on. Mirrored by hand in `web/lib/data/models/snipe_it_mapper.dart`.
+- **Not here yet**: TechSmith licence seats. A PC's first Snipe record is provisioning's, by hand or its own scripts,
+  with the technician's sticker tag; the "Not in Snipe" list is what tells them which PCs are waiting. Monitors and office
+  locations are below.
+
+### Snipe-IT: monitors, at the office the server placed the PC in (IP-1137)
+
+The script's monitor half: for each Windows PC **in an office**, every external monitor its inventory lists becomes (or
+updates) a Snipe asset checked out to that office's location. It is part of the same run (`Planner.Monitors` in
+`SyncSnipeItAssetsCommand.cs`), so the dry run, the pacer, the read-back and the breaker all cover it.
+
+- **Which office is decided on the server, never by the agent** (`SnipeItOffice.Place`). *In an office*:
+  `Host.PublicIpAddress` is admitted by the Printers page's office internet addresses (`PrinterSettings.Admits`: one list,
+  no second copy here). `HostsController.Create` writes that address from the connection (nginx's X-Forwarded-For) over
+  whatever the body carried, which is what makes it trustworthy (`SnipeItOfficeTests` pins it). **An empty list means no PC
+  is in an office**, the opposite of printers, where empty means no check: a monitor checked out to the wrong office is
+  wrong data, so this fails closed, and the settings page says so (`SnipeItSettingsDto.OfficeAddressesSaved`). *Which
+  office*: `Host.IpAddress` (the agent's LAN address) in `SnipeItSettings.OfficeNetworks`, longest prefix winning as a
+  printer's network match does. The LAN address only chooses among offices the public address already vouched for, so a
+  home router on an office's range cannot place a PC there.
+- **Office networks** are a JSON column of `{network, locationId, locationName}`, normalised as `Printer.NormaliseNetwork`
+  stores a printer's (through `SnipeItOfficeNetworkParser.Normalise`, which also refuses an address short of its dots:
+  `IPAddress.Parse` reads `10.1` as `10.0.0.1`). `locationName` is a label for the page only. The bulk paste
+  (`POST /api/admin/snipe-it-settings/office-networks/parse`, `SnipeItOfficeNetworkParser`) saves nothing: it answers what it
+  took and **every line it refused, with the reason**, and reads the NinjaOne script's own hashtable lines
+  (`"^192\.0\.2\." = 12  # label`) as they are, so the cutover is a paste.
+- **Matched by serial; a serial in another category is skipped and reported, never written.** That is what keeps a PC from
+  being overwritten with a monitor (the script's "recovery" branch for its own older runs is not ported). An ambiguous serial
+  is skipped as a PC's is; a monitor two PCs reported in one hour goes with the newer report.
+- **What is written**: name and tag `<MonitorTagPrefix>-<serial>` (no default prefix: it names an organisation's
+  convention), the model `<model> <size>inch <W>x<H>` (`SnipeItSync.MonitorModelName`; `Generic` when the EDID has no
+  friendly name) under the monitor's own EDID maker code, created with `model_number` set to the friendly name when missing,
+  `rtd_location_id` (the default location), and the last logged-in user into `MonitorUserColumn` when that is set. A new
+  monitor gets `MonitorStatusId`. Unlike a PC, a monitor's tag is the sync's to write, unless another asset holds it.
+- **The one checkout the sync makes**, and only when the monitor is checked out to nothing
+  (`ISnipeItClient.CheckoutToLocationAsync`). One checked out to a person or another location is left with a warning: moving
+  it needs a check-in, which the sync never does (Snipe refuses a second checkout, and the API user needs no check-in
+  right). The read-back checks the checkout too (`assigned_to` is that location).
+- **Unknown never moves anything.** A PC not in an office leaves its monitors alone (a monitor seen at home is not moved); an
+  inventory with no monitor list (the agent failed to read it) leaves them alone; nothing is ever checked in or cleared
+  because a report lacks it. A monitor whose size or resolution was not read keeps its model and is not created: the script
+  wrote `0inch 0x0` there.
+- **The breaker counts monitors with the PCs** (`SnipeItSync.Trips` over matched PCs and monitors, creates over PCs and
+  monitors in scope), so the first real run with monitors will trip and needs "Allow this run once". The user field counts as
+  a change, so an office that hot-desks moves the count every day.
+- **Monitors are off until the category, fieldset, status and prefix are set** (`SnipeItSettings.MonitorsConfigured`); the
+  report says why none were looked at (`SnipeItMonitorSummary.Note`).
+- **The host page** shows the placement: `HostDto.Office`, filled by `GetHostByIdQueryHandler` only (never the list) for a
+  Windows PC once Settings > Snipe-IT is saved, with the reason in words when it is not in an office.
 
 ## Windows disk clean-up: switched on, tuned and asked for from the admin UI (IP-1061)
 
@@ -2433,6 +2803,18 @@ so upgrade research cannot regress; serving is what checks for the action modes,
 an older signed script as `NoActionMode`, to be Taken and Signed on Upgrade Scripts. Homebrew's action
 modes run brew as the user who owns the prefix, because every action row runs from the root daemon
 and Homebrew refuses root.
+
+**"Every host" can leave hosts out (IP-1179).** `SoftwareTitle.ExcludedHostIds` beside `AssignedToAllHosts`, set by
+`AssignSoftwareTitleCommand.ExcludedHostNames` (by name, checked like the named hosts: registered, the title's OS and role,
+all or nothing). `IsAssignedTo` is false for an excluded host, and every reader asks it (the work list through `AppliesTo`,
+the failure reconciler, `SoftwareCompliance` and the host page), so an exempt host is neither served the action nor
+counted, and a host that enrols later is covered. It was built so developers can keep the ChatGPT/Codex app a Prohibited
+title removes everywhere else; a named list of every other host was rejected because it misses each new PC. **Exclusions
+only exist beside all-hosts**: the entity, the validator and the handler refuse them with a named list, and a host both
+named and excluded, rather than keep a set that means nothing. The assignment replaces what was stored, so a writer that
+omits `excludedHostNames` clears them; the admin UI always sends it. **Not in `CanonicalActionText`**, like the rest of the
+assignment, so changing exclusions re-signs nothing (`TitleExclusionTests` pins the text). The `AddSoftwareTitleExclusions`
+migration gives every existing title `'{}'::uuid[]`.
 
 **Why the id and the secret values are signed.** The winget script is one signed text for every
 package; it reads the id from `--appId`. If the id came only from the database, that one signature
@@ -2736,6 +3118,24 @@ and reported as reinstalled. A failed install is run once more after a minute; i
 line says the host no longer has the application, and `ApplicationUpdateFailure` titles it "Removed to reinstall, and
 the new version did not install". Every other retry is the agent's own schedule (`retry_state.rs`).
 
+**An uninstaller that can only wait for a click is never started (IP-1170).** winget's silent uninstall of an EXE runs
+the entry's `QuietUninstallString`, and when there is none the plain `UninstallString` (winget-cli `UninstallFlow.cpp`),
+which as SYSTEM waits in session 0 until it is killed: PDF Architect 9 held 28 PCs for 20 minutes an attempt, 374
+times, and HP Support Assistant 3. Reproduced on a test PC with the package's current build: its entry is
+`PDF_Architect_10_Installer.exe /uninstall` with no quiet string; the vendor's own `/quiet` exits 9 having removed
+nothing, and `/silent` and `/S` wait like the plain one, so no silent form exists to run instead.
+`Test-UninstallNeedsAClick` reads the HKLM entries of exactly that name, and when every one is an EXE uninstaller (not
+Windows Installer) with no quiet string, the reinstall stops before downloading anything, removes nothing, and says
+"uninstaller has no silent mode". `ApplicationUpdateFailure` titles that, and the older "still running after 20
+minutes", "Its uninstaller needs somebody to click"; the fix is a person at the PC.
+
+**Two more winget outcomes say why instead of a code (IP-1170).** `Resolve-Winget` uses only a `winget.exe` that
+starts (`Test-WingetStarts`): one PC failed three upgrades in a run with PowerShell's "not a valid application for this
+OS platform" and a stack trace, so now the next candidate is tried and, when none starts, the script's last line is
+"winget cannot be started on this PC". And `0x80070057` on an application installed as an MSIX package (an AppX
+package of that name for any user, or winget's manifest naming an msix installer: Claude, the new Teams) ends with
+"is installed as an MSIX package": an MSIX is registered per person, and winget as SYSTEM cannot upgrade it.
+
 **A third case reinstalls too (owner, 9 Dec 2026): an x64 or x86 MSI on an ARM64 PC that the ARM64 upgrade cannot
 remove.** winget takes an ARM64 PC to the ARM64 build, whose RemoveExistingProducts runs the old package's uninstall,
 and a DLL custom action there cannot run (Error 1723, `0x8A150049`: DisplayLink 10.1's x64 package on a Surface Pro 9,
@@ -2744,6 +3144,17 @@ installer log has Error 1723 *and* RemoveExistingProducts failing, WMI says Wind
 under x64 emulation, where `PROCESSOR_ARCHITECTURE` is AMD64), exactly one product has the name, and its cached MSI's
 Template is another platform. The reinstall then also requires an ARM64 MSI in winget's download before it removes
 anything. Same safeguards as the two codes; it is a third trigger, not a second path.
+
+**What `Test-NeverUninstalled` names is never reinstalled, and gets the newest version of its own technology
+instead.** Browsers and WebView2, the Google Credential Provider, Office and (since 11 Dec 2026) PowerShell 7, whose
+MSI is the `pwsh.exe` scheduled tasks and scripts run by its path. For `0x8A15008E`, `Invoke-UpgradeWithinTechnology`
+tries `winget upgrade --version` for the newest versions `winget show --versions` lists, six at most, and stops at the
+first that installs: PowerShell 7.7 ships only as an MSIX, and a server's 7.4.7 MSI failed every run; this takes it to
+7.6.9, the long-term release and the newest version with an MSI. Once nothing newer suits the installed technology the failure says so and
+stays: Kintsugi has no way yet to treat that version as current for the host, so the row is retried on the usual
+backoff (`PatchRetryBackoff`) and left to a person. That is the owner's choice for PowerShell (11 Dec 2026): a server
+stays on the 7.6 long-term release and its "7.6.9 → 7.7.x" row is accepted, rather than building a per-host version
+hold or swapping it to the MSIX by hand. Do not "fix" the row by letting the reinstall swap PowerShell.
 
 **When winget no longer lists the installed version**, its `winget download` fails (`0x8A150017`: winget-pkgs prunes
 old versions, and LibreOffice 7.6.7.2 had been gone since July 2024), so `Save-RetiredMsiFromKintsugi` asks

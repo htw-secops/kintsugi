@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A software title assigned to every host can now leave some hosts out. On Applications > Software, open a title, keep \"Every Windows host\" ticked and list the hosts to leave out under \"Except these hosts\". Those hosts are not given the title and are not counted, and a host that enrols later is covered. The row then reads \"All hosts except 2\"."
+    }
+  ]
+}

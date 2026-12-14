@@ -77,6 +77,17 @@ public static class VersionComparer
         return true;
     }
 
+    /// <summary>
+    /// Whether <paramref name="version"/> holds a version number at all. False for what an agent reports
+    /// when it could not read one: winget's "Unknown" for a package whose uninstall entry has no
+    /// DisplayVersion, the Windows and macOS agents' own "unknown" fallback, an empty string. Against such
+    /// a version <see cref="IsNewer"/> answers yes to anything, which is right before Kintsugi has touched
+    /// the application and wrong after it has installed it (see
+    /// <see cref="InstallationRules.UpdateAvailableSinceKintsugiInstall"/>).
+    /// </summary>
+    public static bool IsReadable(string? version) =>
+        !string.IsNullOrWhiteSpace(version) && ExtractNumbers(version).Count > 0;
+
     // Matches only the first contiguous dotted/hyphenated numeric run (e.g. the "2026.1.3" in
     // "2026.1.3 Patch 1" or "2026.1.3,1"), not every digit in the string. Trailing qualifiers
     // like "Patch 1", "Beta 2", or a Homebrew cask's ",<revision>" suffix are free text appended

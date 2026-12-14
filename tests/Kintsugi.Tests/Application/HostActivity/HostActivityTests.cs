@@ -290,6 +290,41 @@ public class GetHostActivityQueryHandlerTests
         Assert.Equal(installing, row.Installing);
     }
 
+    /// <summary>IP-1177: the wait after a failed try says Patch now lifts it, and carries when it began, so the page offers
+    /// Patch now. An agent that does not send <c>retryPausedSince</c> (too old to lift it) gets neither.</summary>
+    [Fact]
+    public void FeatureUpgradeRow_WaitingAfterAFailure_SaysPatchNowLiftsIt()
+    {
+        var failed = new DateTimeOffset(2026, 12, 10, 1, 0, 0, TimeSpan.Zero);
+        _host.RecordWindowsUpdateState(
+            $$$"""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","waiting":"the last try failed less than three days ago, and the failure is on Failed Updates","retryPausedSince":{{{failed.ToUnixTimeSeconds()}}}}}""");
+
+        var row = GetHostActivityQueryHandler.FeatureUpgradeRow(_host);
+
+        Assert.NotNull(row);
+        Assert.Equal(failed, row.RetryPausedSince);
+        Assert.Equal(
+            "The last try failed less than three days ago, and the failure is on Failed Updates. Patch now lifts the three-day wait and tries it again straight away.",
+            row.Note);
+    }
+
+    [Theory]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","waiting":"the last try failed less than three days ago, and the failure is on Failed Updates"}}""")]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","retryPausedSince":"yesterday"}}""")]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","retryPausedSince":-5}}""")]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","retryPausedSince":99999999999999}}""")]
+    [InlineData("""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","installing":true,"retryPausedSince":1765328400}}""")]
+    public void FeatureUpgradeRow_OffersNoPatchNowWithoutAReadableWait(string json)
+    {
+        _host.RecordWindowsUpdateState(json);
+
+        var row = GetHostActivityQueryHandler.FeatureUpgradeRow(_host);
+
+        Assert.NotNull(row);
+        Assert.Null(row.RetryPausedSince);
+        Assert.DoesNotContain("Patch now", row.Note);
+    }
+
     /// <summary>Nothing offered: the agent's separate <c>featureUpgrade</c> report of why (IP-1125) is the better reason.</summary>
     [Fact]
     public void FeatureUpgradeRow_WithNothingOffered_GivesFeatureRepairsReason()

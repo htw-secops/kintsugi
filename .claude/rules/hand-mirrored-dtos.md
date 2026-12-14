@@ -92,6 +92,28 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   "Feature upgrade" row on a host's Pending updates in `GetHostActivityQueryHandler.FeatureUpgradeRow`, which the admin UI
   reads as `PendingUpdateDto`'s `kind` `FeatureUpgrade`, `note` and `installing` (`pendingUpdateFromJson`). Pinned on the
   agent by `the_pending_feature_upgrade_goes_under_the_name_the_server_reads` and on the server by `HostActivityTests`.
+- **`CreateHostCommand.HardwareInventory` is Windows-only too, and typed** (IP-1135). The `HardwareInventory` record
+  (`Kintsugi.Application/Hosts/HardwareInventory.cs`: `machine`, `cellular`, `monitors`, camelCase) mirrors
+  `clients/windows-agent/src/hardware_inventory.rs` field for field, and the admin UI reads it back from `HostDto` in
+  `web/lib/data/models/hardware_inventory_mapper.dart`. One JSON vector pins all three (`HostHardwareInventoryTests`,
+  `the_json_is_the_shape_the_server_reads`, `hardware_inventory_mapper_test.dart`). A field renamed on the agent is dropped
+  silently by `HardwareInventory.Read`, which keeps only the names it knows. `simStatus` and `esimProfileState` are closed
+  word lists on both ends (`SIM_STATUSES` / `SimStatuses`), so a new word needs the server first; the caps (255 characters,
+  16 monitors, 16 disk serials) must stay at or above the agent's (200, 16, 16), which `TheWordsAreTheAgents` checks.
+- **Settings > Snipe-IT's shapes** (IP-1136): `SnipeItSettingsDto` (with `SnipeItRunReport` inside it as `lastRun`),
+  `SnipeItOptionsDto`, `SnipeItSyncStatusDto` and `UpdateSnipeItSettingsCommand` (`Kintsugi.Application/SnipeIt/`) are read
+  and written by `web/lib/data/models/snipe_it_mapper.dart`, camelCase, pinned by `test/data/snipe_it_mapper_test.dart`. The
+  field map's keys are `SnipeItFacts`' and are sent to the page in `facts`, so the client holds no copy of them. Snipe-IT's own
+  JSON is read by hand in `SnipeItClient` (`custom_fields` keyed by label with `field` as the column, `rows`/`total`,
+  `status`/`payload` on a write); nothing checks it against a live Snipe. IP-1137 added the monitor settings, `officeNetworks`
+  (`SnipeItOfficeNetwork`) and `officeAddressesSaved` to the settings, `monitors` (`SnipeItMonitorSummary`) and a `kind`
+  (`pc`/`monitor`) on each skip and plan entry to the report, `locations` to the options, and the paste answer
+  (`SnipeItOfficeNetworkPaste`), all in the same mapper. `HostDto.office` (`SnipeItOfficePlacement`, its `status` a name) is
+  read by `hostHardwareFromJson`. From Snipe the client now also reads `category`, `rtd_location` and `assigned_to`
+  (`{id, name, type}`) on an asset. IP-1138 removed the tag-numbering switch and the new-asset status from the settings and the
+  update command, replaced the report's `created` with `notInSnipe` (a count) and added `notInSnipeHosts`
+  (`SnipeItNotInSnipe`: `hostname`, `serial`, `lastSeenUtc`), all in the same mapper; an older report without them reads as 0
+  and empty.
 - **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
   every field defaults to 0 or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
@@ -198,7 +220,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
   the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
   the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it
-  decides whether the server serves the uninstall row, not what the row says.
+  decides whether the server serves the uninstall row, not what the row says. `SoftwareTitleDto.excludedHostNames`
+  (IP-1179) is read the same way, as empty when absent, and `assign` always sends `excludedHostNames` for the same reason:
+  the assignment replaces what is stored. No agent sees exclusions either.
 - **The package entries are source-package names, and that is a contract not a convention.** The
   server hands them straight to OSV, which keys on source packages: `libssl3` answers 0
   vulnerabilities on Ubuntu 22.04 where `openssl` answers 48. An agent "helpfully" switched to
@@ -287,3 +311,19 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `web/lib/data/models/printer_mapper.dart`, pinned by `web/test/data/printer_mapper_test.dart`, and writes
   `SavePrinterRequest` from `PrinterDraft.toJson` (`web/lib/domain/entities/printer.dart`) and
   `SaveOfficeAddressesRequest` (`{addresses}`) in `PrinterRepositoryImpl.saveOfficeAddresses`.
+- **The BitLocker escrow exchange is mirrored by hand with the Windows agent** (IP-1158). `ReportBitLockerKeysCommand`
+  (`serialNumber`, `mountPoint`, `protectors[]` of `id` and optional `recoveryPassword`) and `BitLockerKeysAnswer` (`needed`)
+  in `Kintsugi.Application/BitLockerKeys/` against `EscrowRequest`, `WireProtector` and `EscrowAnswer` in
+  `clients/windows-agent/src/bitlocker_keys.rs`, camelCase. `BitLockerKeyRules`' three patterns are repeated there as
+  `is_protector_id`, `is_recovery_password` and `is_mount_point`, and `MaxProtectors` (32) stays above the agent's
+  `MAX_PROTECTORS` (16): raise the server's first. `BitLockerKeysAnswer.rotate` (IP-1160) is `EscrowAnswer.rotate`,
+  `#[serde(default)]`, so an older server rotates nothing; an older agent ignores it and the server keeps asking.
+  `EscrowAnswer.needed` is an `Option`: the plain escrow reads absent as nothing needed, but a confirmation
+  (`status_with`) refuses an answer without it. The admin UI mirrors `BitLockerKeyDto` and `RevealedBitLockerKeyDto` in
+  `bitlocker_key_mapper.dart` (pinned by `test/data/bitlocker_key_mapper_test.dart`; `rotationPending` absent is false), and `HostDto.recoveryKeyEscrow`
+  (`escrowed`, `missing`, or absent) in `host_mapper.dart`; an unknown word there is no signal, never a missing key.
+- **The `bitlocker` baseline item's data is mirrored by hand three times** (IP-1159). `BaselineItemRules.BitLockerData` /
+  `ParseBitLockerData` (`suspendedDays=<1-30>;encryptionMethod=<xts-aes-128|xts-aes-256>`, one spelling, both fields)
+  against `bitlocker::parse_data` and `METHODS` in the Windows agent, held by `BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules`,
+  and against `BitLockerItemData` in `web/lib/domain/entities/baseline.dart`, which nothing cross-checks. A method the
+  server adds is refused by an older agent, which reports the item as an error rather than guessing.

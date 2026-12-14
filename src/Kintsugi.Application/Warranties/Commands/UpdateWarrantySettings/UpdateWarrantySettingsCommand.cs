@@ -9,6 +9,8 @@ namespace Kintsugi.Application.Warranties.Commands.UpdateWarrantySettings;
 /// <summary>
 /// Saves the warranty lookup settings (<c>PUT /api/admin/warranty-settings</c>). A blank secret keeps the stored one.
 /// Saving with the lookup on starts a run within a minute, so whoever pasted the credentials sees whether they work.
+/// The Snipe-IT fallback's address and token are saved at Settings > Snipe-IT since IP-1136 (<c>SnipeItSettings</c>); an
+/// older page that still sends <c>snipeItUrl</c> has it ignored.
 /// </summary>
 public record UpdateWarrantySettingsCommand(
     bool Enabled,
@@ -17,9 +19,7 @@ public record UpdateWarrantySettingsCommand(
     string? SurfaceTenantId,
     string? SurfaceClientId,
     string? SurfaceClientSecret,
-    string? SurfaceSubscriptionKey,
-    string? SnipeItUrl = null,
-    string? SnipeItToken = null) : IRequest<WarrantySettingsDto>;
+    string? SurfaceSubscriptionKey) : IRequest<WarrantySettingsDto>;
 
 public class UpdateWarrantySettingsCommandValidator : AbstractValidator<UpdateWarrantySettingsCommand>
 {
@@ -31,12 +31,6 @@ public class UpdateWarrantySettingsCommandValidator : AbstractValidator<UpdateWa
         RuleFor(c => c.HpClientSecret).MaximumLength(WarrantySettings.MaxSecretLength);
         RuleFor(c => c.SurfaceClientSecret).MaximumLength(WarrantySettings.MaxSecretLength);
         RuleFor(c => c.SurfaceSubscriptionKey).MaximumLength(WarrantySettings.MaxSecretLength);
-        RuleFor(c => c.SnipeItToken).MaximumLength(4000);
-        RuleFor(c => c.SnipeItUrl)
-            .MaximumLength(WarrantySettings.MaxUrlLength)
-            .Must(u => WarrantySettings.IsHttpsUrl(u!.Trim()))
-            .WithMessage("Enter the Snipe-IT address as an absolute https:// URL: the API token is sent to it.")
-            .When(c => !string.IsNullOrWhiteSpace(c.SnipeItUrl));
 
         // The tenant id goes into the token URL's path, so anything but a GUID or a domain name is refused here.
         RuleFor(c => c.SurfaceTenantId)
@@ -52,11 +46,14 @@ public class UpdateWarrantySettingsCommandHandler : IRequestHandler<UpdateWarran
     private readonly IUnitOfWork _unitOfWork;
     private readonly IWarrantyLookupTrigger _trigger;
     private readonly ISender _sender;
+    private readonly ISnipeItSettingsRepository _snipeIt;
 
     public UpdateWarrantySettingsCommandHandler(
-        IWarrantySettingsRepository repository, IUnitOfWork unitOfWork, IWarrantyLookupTrigger trigger, ISender sender)
+        IWarrantySettingsRepository repository, IUnitOfWork unitOfWork, IWarrantyLookupTrigger trigger, ISender sender,
+        ISnipeItSettingsRepository snipeIt)
     {
         _repository = repository;
+        _snipeIt = snipeIt;
         _unitOfWork = unitOfWork;
         _trigger = trigger;
         _sender = sender;
@@ -64,19 +61,20 @@ public class UpdateWarrantySettingsCommandHandler : IRequestHandler<UpdateWarran
 
     public async Task<WarrantySettingsDto> Handle(UpdateWarrantySettingsCommand r, CancellationToken cancellationToken)
     {
+        var snipeItConnected = (await _snipeIt.GetAsync(cancellationToken))?.IsConnected == true;
         var settings = await _repository.GetAsync(cancellationToken);
         if (settings is null)
         {
             settings = WarrantySettings.Create(
                 r.Enabled, r.HpClientId, r.HpClientSecret, r.SurfaceTenantId, r.SurfaceClientId, r.SurfaceClientSecret, r.SurfaceSubscriptionKey,
-                r.SnipeItUrl, r.SnipeItToken);
+                snipeItConnected);
             await _repository.AddAsync(settings, cancellationToken);
         }
         else
         {
             settings.Update(
                 r.Enabled, r.HpClientId, r.HpClientSecret, r.SurfaceTenantId, r.SurfaceClientId, r.SurfaceClientSecret, r.SurfaceSubscriptionKey,
-                r.SnipeItUrl, r.SnipeItToken);
+                snipeItConnected);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);

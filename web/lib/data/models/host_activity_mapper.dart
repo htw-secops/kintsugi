@@ -22,6 +22,8 @@ const _kindNames = [
   'AssignedPersonRevealed',
   'DiskCleanup',
   'ServerPatchRunRequested',
+  'BitLockerKeyRevealed',
+  'BitLockerKeyRotated',
 ];
 
 HostEventKind hostEventKindFromJson(Object? raw) =>
@@ -49,6 +51,7 @@ PendingUpdate pendingUpdateFromJson(Map<String, dynamic> json) => PendingUpdate(
       isFeatureUpgrade: json['kind'] == 'FeatureUpgrade',
       note: json['note'] as String?,
       installing: json['installing'] as bool? ?? false,
+      retryPausedSince: dateTimeFromJson(json['retryPausedSince']),
     );
 
 HostStatus _statusFromJson(Object? raw) => enumFromJson(
@@ -75,4 +78,5 @@ HostActivity hostActivityFromJson(Map<String, dynamic> json) => HostActivity(
       restartRequiredSinceUtc: dateTimeFromJson(json['restartRequiredSinceUtc']),
       restartRequiredBecause: json['restartRequiredBecause'] as String?,
       lastLoggedInUser: json['lastLoggedInUser'] as String?,
+      recoveryKeyNotEscrowed: json['recoveryKeyEscrow'] == 'missing',
     );

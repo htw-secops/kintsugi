@@ -553,6 +553,33 @@ public class AutonomyCauseDevicesAndPatchNowTests : AutonomyFleetFixture
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    /// <summary>IP-1177: PCs whose feature upgrade waits out the three days after a failed try are one cause, and its
+    /// Patch now (which lifts the wait) reaches all of them at once. A PC whose agent does not say so is not in it.</summary>
+    [Fact]
+    public async Task PatchNow_ReachesEveryPcWaitingOutAFailedFeatureUpgrade()
+    {
+        var failed = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
+        OnlineWindows.RecordWindowsUpdateState(
+            $$$"""{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","waiting":"the last try failed less than three days ago, and the failure is on Failed Updates","retryPausedSince":{{{failed}}}}}""");
+        OfflineWindows.RecordWindowsUpdateState(
+            """{"pendingFeatureUpgrade":{"target":"26H2","title":"Windows 11, version 26H2","waiting":"this PC is on battery"}}""");
+        _sender.Setup(s => s.Send(It.IsAny<RequestForcedPatchRunsCommand>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RequestForcedPatchRunsResult(1, []));
+
+        var page = await Devices().Handle(new GetAutonomyCauseDevicesQuery(AutonomyCauseAnalyzer.FeatureUpgradeRetry), CancellationToken.None);
+        var device = Assert.Single(page.Items);
+        Assert.Equal("online-pc", device.Hostname);
+        Assert.Contains("Windows 11, version 26H2", device.Detail);
+
+        var result = await PatchNow().Handle(
+            new RequestAutonomyPatchNowCommand(AutonomyCauseAnalyzer.FeatureUpgradeRetry, 1, true, "sara@example.com"), CancellationToken.None);
+
+        Assert.Equal((1, 0), (result.Started, result.QueuedOffline));
+        _sender.Verify(s => s.Send(
+            It.Is<RequestForcedPatchRunsCommand>(c => c.ApplicationName == "Windows" && c.HostNames.SequenceEqual(new[] { "online-pc" })),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     public async Task PatchNow_QueuesTheOfflineOnesOnlyWhenAsked()
     {

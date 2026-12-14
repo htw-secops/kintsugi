@@ -22,7 +22,7 @@ public class PatchFailureSelfHealTests
     public PatchFailureSelfHealTests() =>
         _paths.Setup(r => r.GetAllForApplicationAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
 
-    private PatchFailureReconciler Create() => new(_failures.Object, _installed.Object, _paths.Object, Mock.Of<ISoftwareTitleRepository>());
+    private PatchFailureReconciler Create() => new(_failures.Object, _installed.Object, _paths.Object, Mock.Of<ISoftwareTitleRepository>(), Mock.Of<IHostRepository>());
 
     private PatchFailure WingetFailure(string app, string? attempted, int failedDaysAgo = 2) =>
         PatchFailure.Open(_hostId, app, "pm:winget", "1.0", attempted, "exit 1", Now.AddDays(-failedDaysAgo));

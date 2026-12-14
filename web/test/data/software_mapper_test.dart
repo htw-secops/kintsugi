@@ -49,6 +49,21 @@ void main() {
     expect(secret.updatedUtc, isNotNull);
   });
 
+  test('reads the hosts an all-hosts assignment leaves out, and none when an older server sends nothing', () {
+    final exempt = softwareTitleFromJson({
+      'id': 't',
+      'name': 'x',
+      'platform': 'Windows',
+      'mode': 'Prohibited',
+      'assignedToAll': true,
+      'excludedHostNames': ['dev-1', 'dev-2'],
+    });
+    expect(exempt.excludedHostNames, ['dev-1', 'dev-2']);
+
+    final older = softwareTitleFromJson({'id': 't', 'name': 'x', 'platform': 'Windows', 'mode': 'Prohibited'});
+    expect(older.excludedHostNames, isEmpty);
+  });
+
   test('a mode or script state this client does not know is null, never a guess', () {
     final title = softwareTitleFromJson({'id': 'x', 'name': 'x', 'platform': 'Linux', 'mode': 'Quarantined', 'scriptState': 2});
 

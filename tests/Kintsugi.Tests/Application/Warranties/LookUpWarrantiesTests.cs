@@ -21,6 +21,7 @@ public class LookUpWarrantiesTests : IAsyncLifetime
     private readonly FakeSurface _surface = new();
     private readonly FakeSnipe _snipe = new();
     private WarrantySettingsRepository _settings = default!;
+    private SnipeItSettingsRepository _snipeSettings = default!;
 
     private Host _surfaceHost = default!;
     private Host _hpHost = default!;
@@ -32,8 +33,11 @@ public class LookUpWarrantiesTests : IAsyncLifetime
     {
         _settings = new WarrantySettingsRepository(_context);
         await _settings.AddAsync(
-            WarrantySettings.Create(true, "hp-id", "hp-secret", "contoso.onmicrosoft.com", "app-id", "app-secret", "sub-key", "https://snipe.example.com", "snipe-token"),
+            WarrantySettings.Create(true, "hp-id", "hp-secret", "contoso.onmicrosoft.com", "app-id", "app-secret", "sub-key"),
             CancellationToken.None);
+        // The Snipe-IT fallback reads the one Snipe-IT connection (IP-1136), not the warranty row.
+        _snipeSettings = new SnipeItSettingsRepository(_context);
+        await _snipeSettings.AddAsync(SnipeItSettings.ConnectionOnly("https://snipe.example.com", "snipe-token"), CancellationToken.None);
 
         _surfaceHost = new Host("SURFACE-1", "012345678901", "Windows 11 Pro");
         _hpHost = new Host("HP-1", "5CD5428414", "Windows 11 Pro");
@@ -50,7 +54,7 @@ public class LookUpWarrantiesTests : IAsyncLifetime
     public Task DisposeAsync() => _context.DisposeAsync().AsTask();
 
     private Task<WarrantyRunResult?> Run() =>
-        new LookUpWarrantiesCommandHandler(_settings, new HostRepository(_context), _hp, _surface, _snipe, _context)
+        new LookUpWarrantiesCommandHandler(_settings, new HostRepository(_context), _hp, _surface, _snipe, _context, _snipeSettings)
             .Handle(new LookUpWarrantiesCommand(), CancellationToken.None);
 
     private Host Reload(Host host)
@@ -147,7 +151,7 @@ public class LookUpWarrantiesTests : IAsyncLifetime
     public async Task SwitchedOff_DoesNothing()
     {
         var settings = (await _settings.GetAsync(CancellationToken.None))!;
-        settings.Update(false, null, null, null, null, null, null, null, null);
+        settings.Update(false, null, null, null, null, null, null);
         await _context.SaveChangesAsync();
 
         Assert.Null(await Run());
@@ -157,24 +161,23 @@ public class LookUpWarrantiesTests : IAsyncLifetime
     [Fact]
     public void Settings_ABlankSecretKeepsTheStoredOne_AndANewTenantMustBeEnrolledAgain()
     {
-        var settings = WarrantySettings.Create(true, "hp-id", "hp-secret", "tenant-a", "app", "secret", "key", null, null);
+        var settings = WarrantySettings.Create(true, "hp-id", "hp-secret", "tenant-a", "app", "secret", "key");
         settings.MarkSurfaceEnrolled(DateTimeOffset.UtcNow);
 
-        settings.Update(true, "hp-id", "", "tenant-a", "app", null, " ", null, null);
+        settings.Update(true, "hp-id", "", "tenant-a", "app", null, " ");
         Assert.Equal(("hp-secret", "secret", "key"), (settings.HpClientSecret, settings.SurfaceClientSecret, settings.SurfaceSubscriptionKey));
         Assert.NotNull(settings.SurfaceEnrolledUtc);
 
-        settings.Update(true, "hp-id", null, "tenant-b", "app", null, null, null, null);
+        settings.Update(true, "hp-id", null, "tenant-b", "app", null, null);
         Assert.Null(settings.SurfaceEnrolledUtc);
     }
 
     [Fact]
-    public void Settings_CannotBeSwitchedOnWithNeitherVendorComplete()
+    public void Settings_CannotBeSwitchedOnWithNeitherVendorComplete_UnlessSnipeItIsConnected()
     {
-        Assert.Throws<DomainException>(() => WarrantySettings.Create(true, "hp-id", null, "tenant", "app", "secret", null, "https://snipe.example.com", null));
-        Assert.Throws<DomainException>(() => WarrantySettings.Create(false, null, null, null, null, null, null, "http://snipe.example.com", "t"));
-        Assert.True(WarrantySettings.Create(true, null, null, "tenant", "app", "secret", "key", null, null).IsSurfaceConfigured);
-        Assert.True(WarrantySettings.Create(true, null, null, null, null, null, null, "https://snipe.example.com", "t").IsSnipeItConfigured);
+        Assert.Throws<DomainException>(() => WarrantySettings.Create(true, "hp-id", null, "tenant", "app", "secret", null));
+        Assert.True(WarrantySettings.Create(true, null, null, "tenant", "app", "secret", "key").IsSurfaceConfigured);
+        Assert.True(WarrantySettings.Create(true, null, null, null, null, null, null, snipeItConnected: true).Enabled);
     }
 
     [Fact]
@@ -218,12 +221,36 @@ public class LookUpWarrantiesTests : IAsyncLifetime
         Assert.Equal(firstCheck, Reload(_mac).WarrantyCheckedUtc);
     }
 
+    [Fact]
+    public async Task SnipeIt_ReadsTheOneSnipeItConnection_EvenWithItsSyncSwitchedOff_AndNotTheWarrantyRow()
+    {
+        await Run();
+
+        // ConnectionOnly is off and in dry run: the warranty lookup needs only the connection.
+        Assert.Equal([("https://snipe.example.com", "snipe-token")], _snipe.Asked);
+
+        var snipe = (await _snipeSettings.GetAsync(CancellationToken.None))!;
+        _context.SnipeItSettings.Remove(snipe);
+        await _context.SaveChangesAsync();
+        _snipe.Asked.Clear();
+
+        var result = await Run();
+
+        Assert.Empty(_snipe.Asked);
+        Assert.DoesNotContain("Snipe-IT", result!.Summary);
+    }
+
     private sealed class FakeSnipe : ISnipeItWarrantyClient
     {
         public Dictionary<string, DateTimeOffset> Register { get; set; } = new();
 
-        public Task<IReadOnlyDictionary<string, DateTimeOffset>> ListWarrantiesAsync(string baseUrl, string token, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>>(Register);
+        public List<(string Url, string Token)> Asked { get; } = new();
+
+        public Task<IReadOnlyDictionary<string, DateTimeOffset>> ListWarrantiesAsync(string baseUrl, string token, CancellationToken cancellationToken)
+        {
+            Asked.Add((baseUrl, token));
+            return Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>>(Register);
+        }
     }
 
     private sealed class FakeHp : IHpWarrantyClient
@@ -264,3 +291,4 @@ public class LookUpWarrantiesTests : IAsyncLifetime
             Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>?>(Export);
     }
 }
+

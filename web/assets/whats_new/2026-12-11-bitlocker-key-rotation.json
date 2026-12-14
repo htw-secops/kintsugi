@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A BitLocker recovery key you reveal is now replaced on the PC. At its next check-in, the next Windows agent adds a new recovery key, waits until Kintsugi holds it, and only then removes the revealed one. Until then the key reads Rotation pending on the host's BitLocker recovery keys list."
+    },
+    {
+      "kind": "new",
+      "text": "When the revealed key is gone from the PC, the host's activity timeline shows Revealed BitLocker recovery key replaced."
+    }
+  ]
+}

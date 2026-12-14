@@ -92,8 +92,37 @@ public static class WingetUpgradeScript
         // to PATH, and the host's own architecture wins a tie between x64 and arm64 packages.
         // The bare name remains the last resort, for an interactive or otherwise PATH-equipped
         // caller.
+        //
+        // A candidate also has to start. One PC failed three upgrades in one run (Dec 2026) with
+        // PowerShell's own "winget.exe is not a valid application for this OS platform" and a stack
+        // trace: the newest folder held a winget.exe Windows would not load (App Installer part-way
+        // through an update, or a damaged package). So each candidate is asked for its version, newest
+        // first, and the first that answers is used; when none does, the failure says so in a line of
+        // its own (Get-WingetStartFailure) instead of a stack trace.
         const string wingetResolution = """
+            # Why the last Resolve-Winget found a winget.exe it could not start, or $null.
+            $script:WingetStartFailure = $null
+
+            # Whether winget.exe at $Path starts and answers --version. 'Continue' here because under the script's 'Stop',
+            # Windows PowerShell 5.1 turns any line a native command writes to stderr into a terminating error, which would
+            # read as "cannot start"; a program Windows will not load still throws (ApplicationFailedException), which is the
+            # one failure this is for. Both checked on Windows PowerShell 5.1.
+            function Test-WingetStarts {
+                param([string] $Path)
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $null = @(& $Path --version 2>$null)
+                    return $true
+                } catch {
+                    # The message's first line, without the "At line:" PowerShell appends to it.
+                    $message = (("$($_.Exception.Message)" -split '\r?\n')[0] -replace '\s*At line:\d+ char:\d+\s*$', '').Trim()
+                    if (-not $script:WingetStartFailure) { $script:WingetStartFailure = "$Path could not be started ($message)" }
+                    return $false
+                }
+            }
+
             function Resolve-Winget {
+                $script:WingetStartFailure = $null
                 $nativeArch = if ($env:PROCESSOR_ARCHITECTURE -ieq 'ARM64') { 'arm64' } else { 'x64' }
                 $windowsApps = Join-Path $env:ProgramFiles 'WindowsApps'
                 $packaged = @(Get-ChildItem -LiteralPath $windowsApps -Directory -ErrorAction SilentlyContinue | ForEach-Object {
@@ -104,11 +133,11 @@ public static class WingetUpgradeScript
                         }
                     }
                 })
-                if ($packaged.Count -gt 0) {
-                    return ($packaged | Sort-Object -Property @{ Expression = 'Native'; Descending = $true }, @{ Expression = 'Version'; Descending = $true } | Select-Object -First 1).Path
+                foreach ($candidate in @($packaged | Sort-Object -Property @{ Expression = 'Native'; Descending = $true }, @{ Expression = 'Version'; Descending = $true })) {
+                    if (Test-WingetStarts -Path $candidate.Path) { return $candidate.Path }
                 }
                 $onPath = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-                if ($onPath) { return $onPath.Path }
+                if ($onPath -and (Test-WingetStarts -Path $onPath.Path)) { return $onPath.Path }
                 return $null
             }
             """;
@@ -458,6 +487,12 @@ public static class WingetUpgradeScript
         // 0x8A15008E, and only their own uninstallers refusing kept them. Every other path in this script
         // still never uninstalls.
         //
+        // What a package on that list gets instead, for 0x8A15008E: the newest version its installed technology
+        // can still take (Invoke-UpgradeWithinTechnology). PowerShell 7.7 ships only as an MSIX, so a server's
+        // PowerShell 7.4 MSI failed 0x8A15008E on every run (Dec 2026), while 7.6.9, the long-term release, still
+        // has an MSI that upgrades 7.4 in place. PowerShell is on the list because its MSI is the pwsh.exe at a
+        // fixed path that scheduled tasks and scripts run, and the MSIX build would put it somewhere else.
+        //
         // A third case, added by the owner on 9 Dec 2026: an ARM64 PC holding the x64 (or x86) build of an
         // MSI, whose upgrade winget rightly takes to the ARM64 build. The ARM64 package's
         // RemoveExistingProducts runs the old package's own uninstall, and a DLL custom action in it cannot
@@ -470,6 +505,16 @@ public static class WingetUpgradeScript
         // among what winget downloads for the new version. Removed in a session of its own, the old
         // package runs its uninstall the way it ran its install. The x64 build's drivers never loaded on
         // ARM64 anyway, so removing it costs the PC nothing that worked.
+        //
+        // An uninstaller that can only wait for a click is not started at all (Test-UninstallNeedsAClick). PDF Architect 9
+        // stopped at "the uninstall was still running after 20 minutes" on 28 PCs, 374 runs, in Dec 2026, and HP Support
+        // Assistant on 3. winget's silent uninstall of an EXE runs the uninstall entry's QuietUninstallString, and when
+        // there is none, the plain UninstallString (winget-cli UninstallFlow.cpp), which as SYSTEM waits in session 0 for
+        // ever. Reproduced on a test PC with the package's current build: the entry is "PDF_Architect_10_Installer.exe
+        // /uninstall", with no quiet string, and it was still waiting after five minutes; its own /quiet exits 9 having
+        // removed nothing, and /silent and /S wait like the plain one. So no silent form exists to run instead, and the
+        // script now says so at once, before downloading anything, and removes nothing. An MSI is never held back here:
+        // winget removes one with msiexec /x, which is silent.
         //
         // A .zip carries no signature of its own, and winget delivers dependency packages as one (HP
         // Support Assistant 9's VC++ UWP runtime, which stopped its reinstall on 3 hosts), so for a .zip
@@ -493,6 +538,31 @@ public static class WingetUpgradeScript
                 return $process.ExitCode
             }
 
+            # Whether winget's silent uninstall of $Name could only wait for a click nobody can give: every HKLM uninstall
+            # entry of exactly that name is an EXE uninstaller (not Windows Installer) with no QuietUninstallString. winget
+            # then runs the plain UninstallString (UninstallFlow.cpp: SilentUninstallCommand is QuietUninstallString), and as
+            # SYSTEM that waits in session 0 until it is killed. False when there is no such entry, so an application this
+            # cannot see keeps winget's own uninstall and its time limit.
+            function Test-UninstallNeedsAClick {
+                param([string] $Name)
+                $entries = @(foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+                    foreach ($entry in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+                        $values = Get-ItemProperty -LiteralPath $entry.PSPath -ErrorAction SilentlyContinue
+                        if (-not $values) { continue }
+                        $displayName = $values.PSObject.Properties['DisplayName']
+                        if (-not $displayName -or ([string] $displayName.Value).Trim() -ine $Name.Trim()) { continue }
+                        $quiet = $values.PSObject.Properties['QuietUninstallString']
+                        $msi = $values.PSObject.Properties['WindowsInstaller']
+                        [pscustomobject]@{
+                            Quiet = [bool] ($quiet -and ([string] $quiet.Value).Trim())
+                            Msi = [bool] (($msi -and "$($msi.Value)" -eq '1') -or (ConvertTo-PackedProductCode $entry.PSChildName))
+                        }
+                    }
+                })
+                if ($entries.Count -eq 0) { return $false }
+                return (@($entries | Where-Object { $_.Quiet -or $_.Msi }).Count -eq 0)
+            }
+
             # Whether winget lists $AppId as installed now (exit 0; 0x8A150014 when it finds nothing).
             function Test-WingetListed {
                 $null = @(& $winget list --exact --id $AppId --accept-source-agreements --disable-interactivity)
@@ -500,13 +570,36 @@ public static class WingetUpgradeScript
             }
 
             # Packages this script never removes, even to reinstall them: browsers and WebView2 update themselves and other
-            # software depends on them, the Google Credential Provider is how people sign in to Windows, and Office is
-            # everybody's work.
+            # software depends on them, the Google Credential Provider is how people sign in to Windows, Office is
+            # everybody's work, and PowerShell 7's MSI is the pwsh.exe scheduled tasks and scripts run by its path.
             function Test-NeverUninstalled {
-                foreach ($pattern in @('Microsoft.Edge', 'Microsoft.Edge.*', 'Microsoft.EdgeWebView2Runtime', 'Google.Chrome', 'Google.Chrome.*', 'Google.CredentialProviderForWindows', 'Microsoft.Office')) {
+                foreach ($pattern in @('Microsoft.Edge', 'Microsoft.Edge.*', 'Microsoft.EdgeWebView2Runtime', 'Google.Chrome', 'Google.Chrome.*', 'Google.CredentialProviderForWindows', 'Microsoft.Office', 'Microsoft.PowerShell', 'Microsoft.PowerShell.*')) {
                     if ($AppId -like $pattern) { return $true }
                 }
                 return $false
+            }
+
+            # For a package Kintsugi will not swap out (Test-NeverUninstalled) whose newest version needs another install
+            # technology (0x8A15008E): the newest version the installed technology can still take, tried newest first, six at
+            # most. winget refuses a version of another technology before it downloads anything. Returns 0 once one installs,
+            # the code of a version whose upgrade ran and failed, or $null when no newer version suits the installed one.
+            function Invoke-UpgradeWithinTechnology {
+                $listed = @(& $winget show --exact --id $AppId --source winget --versions --accept-source-agreements --disable-interactivity)
+                if ($LASTEXITCODE -ne 0) { return $null }
+                $versions = @($listed | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^\d+(\.\d+){1,3}$' } | Select-Object -First 6)
+                foreach ($version in $versions) {
+                    $code = Invoke-WingetUpgrade -Extra @('--version', $version)
+                    if ($code -eq 0) {
+                        [Console]::Out.WriteLine("upgraded $AppName to $version, the newest version its installed technology can take")
+                        return 0
+                    }
+                    # Another technology again (0x8A15008E), or no installer for this host (0x8A150010): the next one down.
+                    if ($code -eq -1978335090 -or $code -eq -1978335216) { continue }
+                    # 0x8A15002B: not newer than the installed version, and nor is anything below it.
+                    if ($code -eq -1978335189) { return $null }
+                    return $code
+                }
+                return $null
             }
 
             # Whether Windows itself runs on ARM64. WMI answers for the machine, where $env:PROCESSOR_ARCHITECTURE answers for
@@ -578,7 +671,17 @@ public static class WingetUpgradeScript
                     return $Code
                 }
                 if (Test-NeverUninstalled) {
-                    [Console]::Error.WriteLine("not reinstalled: $why, and Kintsugi never uninstalls $AppName, which updates itself")
+                    if ($Code -eq -1978335090) {
+                        $within = Invoke-UpgradeWithinTechnology
+                        if ($null -ne $within) { return $within }
+                        [Console]::Error.WriteLine("not reinstalled: $why, no newer version of $AppName comes in the installed one's technology, and Kintsugi never uninstalls $AppName")
+                        return $Code
+                    }
+                    [Console]::Error.WriteLine("not reinstalled: $why, and Kintsugi never uninstalls $AppName")
+                    return $Code
+                }
+                if (Test-UninstallNeedsAClick -Name $AppName) {
+                    $script:FailureSummary = "not reinstalled: $why, and $AppName's uninstaller has no silent mode (its uninstall entry has no QuietUninstallString), so it would wait for a click nobody can give; nothing was removed"
                     return $Code
                 }
                 $work = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-reinstall-' + [guid]::NewGuid().ToString('N'))
@@ -705,6 +808,24 @@ public static class WingetUpgradeScript
                 }
             }
 
+            # Whether $AppName is installed as an MSIX package: an AppX package of that name for any user, or winget's
+            # manifest naming an msix installer. Claude and the new Teams (MSTeams) failed 0x80070057 ("the parameter is
+            # incorrect") on every run in Dec 2026: an MSIX is registered per user, and winget as SYSTEM, the only way
+            # this script runs, has no user to upgrade it for. Asked only after that code, so a working upgrade costs nothing.
+            function Test-InstalledAsMsix {
+                try {
+                    if (@(Get-AppxPackage -AllUsers -Name $AppName -ErrorAction Stop).Count -gt 0) { return $true }
+                } catch { }
+                # 'Continue' and a try for the reason Test-WingetStarts gives: a stderr line must not end the run in a stack trace.
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $shown = @(& $winget show --exact --id $AppId --source $source --accept-source-agreements --disable-interactivity 2>$null)
+                } catch {
+                    return $false
+                }
+                return [bool] (@($shown | Where-Object { "$_" -match '^\s*Installer Type:\s*msix\s*$' }).Count -gt 0)
+            }
+
             # The installer's own exit code as winget last printed it, or $null.
             function Get-InstallerExitCode {
                 $found = $null
@@ -747,6 +868,10 @@ public static class WingetUpgradeScript
                 [Console]::Out.WriteLine("the network failed partway ($(Get-ExitCodeText $code)); the upgrade is run once more in a minute")
                 Start-Sleep -Seconds 60
                 $code = Invoke-WingetUpgrade -Extra $script:WingetLastExtra
+            }
+            # 0x80070057 on an MSIX package: see Test-InstalledAsMsix. Nothing is retried; the failure says why.
+            if ($code -eq -2147024809 -and (Test-InstalledAsMsix)) {
+                $script:FailureSummary = "not upgraded: $AppName is installed as an MSIX package, which Windows keeps for each user, and winget running as SYSTEM cannot upgrade it (0x80070057); it updates itself, or through the Microsoft Store"
             }
             # Error 1714 / System Error 1612, the old version's cached MSI is gone: see Repair-MissingMsiCache.
             $code = Invoke-UpgradeAfterMsiRecache -Code $code
@@ -1211,6 +1336,11 @@ public static class WingetUpgradeScript
 
             $winget = Resolve-Winget
             if (-not $winget) {
+                if ($script:WingetStartFailure) {
+                    # Kept on one line, last, where the agent keeps it: the server reads "winget cannot be started" (ApplicationUpdateFailure).
+                    [Console]::Error.WriteLine("winget cannot be started on this PC: $($script:WingetStartFailure). App Installer was part-way through an update, or is damaged; the update is tried again at a later cycle")
+                    exit 1
+                }
                 [Console]::Error.WriteLine('winget is not installed (it ships with App Installer, from the Microsoft Store)')
                 exit 1
             }

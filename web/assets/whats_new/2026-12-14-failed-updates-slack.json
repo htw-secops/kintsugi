@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Kintsugi now posts to the Slack channel set up for device alerts when an application update needs a person: a repair it has drafted and is waiting for you to sign, or an update that has kept failing for three days and that it cannot fix by itself. It posts at most once a day, after 8am Sydney time, only when something new needs you, plus a Monday reminder while anything is still waiting. The post shows counts, not computer names, and links to Failed Updates."
+    }
+  ]
+}

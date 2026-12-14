@@ -55,10 +55,16 @@ class SoftwareRepositoryImpl implements SoftwareRepository {
       ));
 
   @override
-  Future<SoftwareOverview> assign(String id, {required bool allHosts, required List<String> hostNames}) async =>
+  Future<SoftwareOverview> assign(
+    String id, {
+    required bool allHosts,
+    required List<String> hostNames,
+    required List<String> excludedHostNames,
+  }) async =>
       _overviewOr(await _api.putJson(
         '${_title(id)}/assignment',
-        body: {'allHosts': allHosts, 'hostNames': hostNames},
+        // excludedHostNames is always sent: the assignment replaces what is stored, so leaving it out would clear it.
+        body: {'allHosts': allHosts, 'hostNames': hostNames, 'excludedHostNames': excludedHostNames},
       ));
 
   @override

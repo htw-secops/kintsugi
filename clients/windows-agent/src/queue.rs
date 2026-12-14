@@ -197,6 +197,21 @@ pub fn restart_decision(authorised: bool, sessions: &anyhow::Result<Vec<crate::p
     }
 }
 
+/// The rule for "Restart now" on a restart card (`restart_watch::restart_now`): [`restart_decision`]'s, except that when
+/// exactly one person is signed in and at their desk, Windows' minimum [`MIN_RESTART_DELAY_SECONDS`] rather than
+/// [`RESTART_DELAY_ATTENDED`]. That person asked for it, after a card telling them to save their work, so five more
+/// minutes was only waiting: on 11 Dec 2026 (IP-1180) a person setting up new PCs, which restart several times, saved and
+/// closed everything, clicked Restart now and then watched Windows count down five minutes each time. Everything else is
+/// [`restart_decision`]'s: anybody locked, disconnected or unreadable still defers, and a second person at the desk, who
+/// did not click anything, still gets the full five minutes. The admin's "Patch now" restart ([`RequestKind::Restart`])
+/// does not come here: nobody at the desk asked for that one.
+pub fn restart_now_decision(sessions: &anyhow::Result<Vec<crate::presence::LogonState>>) -> RestartDecision {
+    match (restart_decision(true, sessions), sessions) {
+        (RestartDecision::RestartIn(_), Ok(sessions)) if sessions.len() == 1 => RestartDecision::RestartIn(MIN_RESTART_DELAY_SECONDS),
+        (decision, _) => decision,
+    }
+}
+
 impl RequestKind {
     /// The file extension a request of this kind is written with. Part of the on-disk protocol
     /// between the two halves: the service dispatches on it (see `process_queue`), so these strings
@@ -972,6 +987,32 @@ mod tests {
         assert!(handler.restarts.is_empty());
         let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&request)).unwrap()).unwrap();
         assert!(restart_deferred(&result));
+    }
+
+    /// IP-1180: the person who clicked Restart now, alone at the PC, gets Windows' one minute; anybody else keeps
+    /// `restart_decision`'s rule.
+    #[test]
+    fn restart_now_gives_the_one_person_at_the_desk_one_minute_and_keeps_every_other_rule() {
+        use crate::presence::LogonState::{AtTheDesk, Away};
+        assert_eq!(MIN_RESTART_DELAY_SECONDS, 60);
+        assert_eq!(restart_now_decision(&Ok(vec![AtTheDesk])), RestartDecision::RestartIn(60), "one session at the desk");
+        assert_eq!(
+            restart_now_decision(&Ok(vec![AtTheDesk, AtTheDesk])),
+            RestartDecision::RestartIn(RESTART_DELAY_ATTENDED),
+            "a second person at the desk did not ask for it"
+        );
+        assert!(matches!(restart_now_decision(&Ok(vec![Away])), RestartDecision::Defer(_)), "one session away defers");
+        assert!(matches!(restart_now_decision(&Ok(vec![AtTheDesk, Away])), RestartDecision::Defer(_)));
+        assert!(
+            matches!(restart_now_decision(&Err(anyhow::anyhow!("WTS failed"))), RestartDecision::Defer(_)),
+            "unreadable sessions defer"
+        );
+        assert_eq!(restart_now_decision(&Ok(vec![])), RestartDecision::RestartIn(60), "nobody signed in");
+        assert_eq!(
+            restart_decision(true, &Ok(vec![AtTheDesk])),
+            RestartDecision::RestartIn(RESTART_DELAY_ATTENDED),
+            "the admin's Patch now restart keeps its five minutes"
+        );
     }
 
     #[test]

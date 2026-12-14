@@ -55,7 +55,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::cper;
-use crate::os_update::{run_powershell_within, timed_out, UTF8_OUTPUT};
+use crate::os_update::{run_powershell_file_within, run_powershell_within, timed_out, UTF8_OUTPUT};
 use crate::{config, logging};
 
 pub const MEMORY_TEST: &str = "memory-test";
@@ -338,8 +338,11 @@ pub fn finish(
     fit(&mut hardware, MAX_HARDWARE_BYTES).then_some(hardware)
 }
 
+/// Runs the pass from a file, never inline (IP-1163): it carries [`MACHINE_PROBE`]'s WMI/CIM reads, which CrowdStrike
+/// Falcon refuses as SYSTEM PowerShell's `-Command` (see `os_update::run_powershell_file_within`). Its own path,
+/// [`config::hardware_check_script_path`], so it never meets the hardware inventory's file.
 fn read(since: i64, budget: Duration) -> Result<Pass, String> {
-    let output = run_powershell_within(&script(since), budget).map_err(|e| {
+    let output = run_powershell_file_within(&config::hardware_check_script_path(), &script(since), budget).map_err(|e| {
         if timed_out(&e) {
             "the checks took longer than the time budget".to_string()
         } else {
@@ -351,6 +354,31 @@ fn read(since: i64, budget: Duration) -> Result<Pass, String> {
     }
     Ok(parse(&String::from_utf8_lossy(&output.stdout)))
 }
+
+/// What this PC is, read the same way by the investigation's pass here and by the hardware inventory
+/// (`hardware_inventory.rs`, IP-1135), so there is one set of machine probes rather than two. It leaves `$cs` and
+/// `$bios` set for whatever follows, and needs the `Show` function both scripts define first. Plain text, not a
+/// `format!` template: it is put into each script as a value, so its braces are single. Read back by
+/// [`parse_machine`].
+///
+/// `BIOS_DESCRIPTION` is what Lenovo puts its marketing model in (`ThinkPad T14 Gen 3`), where `Win32_ComputerSystem.Model`
+/// holds the machine type (`21AHS0AB00`); the inventory reports it as the model on a Lenovo, as the NinjaOne Snipe script
+/// did. The investigation ignores it.
+pub(crate) const MACHINE_PROBE: &str = r#"$cs = Get-CimInstance Win32_ComputerSystem
+Show 'MANUFACTURER' $cs.Manufacturer
+Show 'MODEL' $cs.Model
+Show 'SKU' $cs.SystemSKUNumber
+Show 'BASEBOARD' (Get-CimInstance Win32_BaseBoard).Product
+$bios = Get-CimInstance Win32_BIOS
+Show 'BIOS_VERSION' $bios.SMBIOSBIOSVersion
+Show 'BIOS_DESCRIPTION' $bios.Description
+if ($bios.ReleaseDate) { Show 'BIOS_DATE' $bios.ReleaseDate.ToString('yyyy-MM-dd') }
+"#;
+
+/// The `Show` helper every `KEY=value` pass here defines: prints a line only for a value that is there, with line
+/// breaks flattened so one value is one line.
+pub(crate) const SHOW_FUNCTION: &str = r#"function Show($name, $value) { if ($null -ne $value -and "$value" -ne '') { Write-Output ("$name=" + ("$value" -replace '[\r\n]+', ' ')) } }
+"#;
 
 /// The read-only PowerShell pass, from `since` (epoch seconds, the only interpolation besides fixed
 /// numbers). Each line is `KEY=value`; a list is one line per item, `|`-separated with any free text
@@ -369,19 +397,10 @@ pub(crate) fn script(since: i64) -> String {
     format!(
         r#"{UTF8_OUTPUT}$ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-function Show($name, $value) {{ if ($null -ne $value -and "$value" -ne '') {{ Write-Output ("$name=" + ("$value" -replace '[\r\n]+', ' ')) }} }}
-function Utc($t) {{ $t.ToUniversalTime().ToString('o') }}
+{SHOW_FUNCTION}function Utc($t) {{ $t.ToUniversalTime().ToString('o') }}
 $start = [DateTimeOffset]::FromUnixTimeSeconds({since}).UtcDateTime
 
-$cs = Get-CimInstance Win32_ComputerSystem
-Show 'MANUFACTURER' $cs.Manufacturer
-Show 'MODEL' $cs.Model
-Show 'SKU' $cs.SystemSKUNumber
-Show 'BASEBOARD' (Get-CimInstance Win32_BaseBoard).Product
-$bios = Get-CimInstance Win32_BIOS
-Show 'BIOS_VERSION' $bios.SMBIOSBIOSVersion
-if ($bios.ReleaseDate) {{ Show 'BIOS_DATE' $bios.ReleaseDate.ToString('yyyy-MM-dd') }}
-$os = Get-CimInstance Win32_OperatingSystem
+{MACHINE_PROBE}$os = Get-CimInstance Win32_OperatingSystem
 Show 'PRODUCT_TYPE' $os.ProductType
 if ($os.LastBootUpTime) {{ Show 'BOOT' (Utc $os.LastBootUpTime) }}
 
@@ -443,18 +462,7 @@ pub(crate) fn parse(stdout: &str) -> Pass {
     let one = |key: &'static str| all(key).next().map(|v| cut(v, MAX_TEXT));
     let number = |key: &'static str| one(key).and_then(|v| v.parse::<u64>().ok());
 
-    let manufacturer = one("MANUFACTURER");
-    let model = one("MODEL");
-    let sku = one("SKU");
-    let baseboard = one("BASEBOARD");
-    let machine = Machine {
-        board: board_for(manufacturer.as_deref(), model.as_deref(), sku.as_deref(), baseboard.as_deref()),
-        manufacturer,
-        model,
-        sku,
-        bios_version: one("BIOS_VERSION"),
-        bios_date: one("BIOS_DATE"),
-    };
+    let machine = parse_machine(stdout);
 
     let mut fatal_errors: Vec<FatalError> = all("WHEA")
         .filter_map(|line| {
@@ -574,6 +582,28 @@ pub(crate) fn parse(stdout: &str) -> Pass {
         device_updates_searched: searched,
         device_updates_error: one("DEVICE_UPDATES_ERROR"),
     }
+}
+
+/// The [`MACHINE_PROBE`] half of a pass's output. Shared with `hardware_inventory`, which reads the same lines.
+pub(crate) fn parse_machine(stdout: &str) -> Machine {
+    let one = |key: &str| line_value(stdout, key).map(|v| cut(v, MAX_TEXT));
+    let manufacturer = one("MANUFACTURER");
+    let model = one("MODEL");
+    let sku = one("SKU");
+    let baseboard = one("BASEBOARD");
+    Machine {
+        board: board_for(manufacturer.as_deref(), model.as_deref(), sku.as_deref(), baseboard.as_deref()),
+        manufacturer,
+        model,
+        sku,
+        bios_version: one("BIOS_VERSION"),
+        bios_date: one("BIOS_DATE"),
+    }
+}
+
+/// The first non-empty value of `KEY=value` in a pass's output, trimmed.
+pub(crate) fn line_value<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
+    stdout.lines().filter_map(|line| line.trim().strip_prefix(key)?.strip_prefix('=')).map(str::trim).find(|v| !v.is_empty())
 }
 
 /// What a maker's BIOS catalog is keyed on: HP's baseboard product (`8DEA`), Lenovo's four-character
@@ -1172,6 +1202,44 @@ mod tests {
              DEVICE_INSTALLED=2026-09-16T07:47:38.0000000Z|HP Firmware Driver Update (1.5.4.0)\n\
              DEVICE_INSTALLED=2026-09-16T07:47:36.0000000Z|HP Development Company, L.P. Keyboard Driver Update (8.10.52.511)\n"
         )
+    }
+
+    /// IP-1163: the pass carries `MACHINE_PROBE`, which Falcon blocks on SYSTEM PowerShell's command line, so `read` runs
+    /// it from a file of its own in the state directory and the command carries only that file's path.
+    #[test]
+    fn read_runs_the_pass_from_its_own_file_never_inline() {
+        use crate::os_update::{powershell_file_command, write_powershell_file, POWERSHELL};
+        let path = config::hardware_check_script_path();
+        let state = config::hardware_inventory_state_path().to_string_lossy().into_owned();
+        let in_state_dir = state.strip_suffix("hardware-inventory.json").unwrap().to_string() + "hardware-check.ps1";
+        assert_eq!(path.to_string_lossy(), in_state_dir, "in the agent's state directory");
+        assert_ne!(path, config::hardware_inventory_script_path(), "never the hardware inventory's file");
+
+        let command = powershell_file_command(&path);
+        assert_eq!(command.get_program(), POWERSHELL);
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path.to_string_lossy()]);
+        for inline in ["-Command", "-EncodedCommand", "-c", "-ec", "-enc", "-e"] {
+            assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case(inline)), "{inline}");
+        }
+        assert!(!args.iter().any(|arg| arg.contains("Get-CimInstance")), "no script text on the command line");
+
+        // And `read` is the one that launches it: its body calls the file runner with this path and never the inline one.
+        // A source check, because `read` itself spawns PowerShell and cannot run under Wine or on a CI runner's terms.
+        let source = include_str!("hardware_check.rs").replace("\r\n", "\n");
+        let start = source.find("\nfn read(since: i64, budget: Duration)").expect("read is where it was");
+        let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("run_powershell_file_within(&config::hardware_check_script_path(), &script(since), budget)"), "{body}");
+        assert!(!body.contains("run_powershell_within("), "{body}");
+
+        // What it writes: the BOM, then the pass unchanged, which still starts with the UTF-8 output line.
+        let file = std::env::temp_dir().join(format!("kintsugi-hardware-check-test-{}.ps1", std::process::id()));
+        write_powershell_file(&file, &script(1_700_000_000)).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+        assert!(bytes[3..].starts_with(UTF8_OUTPUT.as_bytes()));
+        assert_eq!(&bytes[3..], script(1_700_000_000).as_bytes());
     }
 
     #[test]
@@ -1780,8 +1848,16 @@ mod tests {
 mod real_windows {
     use super::*;
 
+    /// `read` writes its pass into the agent's state directory (IP-1163), which the service and `install.ps1` create and
+    /// lock on an installed PC; a CI runner has none. The helper deliberately does not create it, since one made there
+    /// would inherit `%ProgramData%`'s ACL, so a real-machine test makes it first.
+    fn state_directory_exists() {
+        std::fs::create_dir_all(config::hardware_check_script_path().parent().unwrap()).expect("the state directory");
+    }
+
     #[test]
     fn the_real_pass_runs_and_is_understood() {
+        state_directory_exists();
         // The health report's first look-back, so a test machine's last crash is likely in it.
         let since = now_epoch() - 30 * DAY;
 
@@ -1802,6 +1878,7 @@ mod real_windows {
     #[test]
     #[ignore = "changes the machine when KINTSUGI_HARDWARE_ACTIONS is set"]
     fn the_requested_actions_run_as_log_collection_runs_them() {
+        state_directory_exists();
         let actions: Vec<String> = std::env::var("KINTSUGI_HARDWARE_ACTIONS").unwrap_or_default().split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect();
 
         let config = crate::config::Config::load();

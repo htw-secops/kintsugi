@@ -69,6 +69,11 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
           ),
       ],
       diskEncryption: _text(json['diskEncryption'])?.toLowerCase(),
+      // A word this client does not know reads as null (no signal), never as a missing key.
+      recoveryKeyEscrow: switch (json['recoveryKeyEscrow']) {
+        final String word => RecoveryKeyEscrow.values.where((v) => v.wireName == word.toLowerCase()).firstOrNull,
+        _ => null,
+      },
       asset: switch (json['asset']) {
         final Map<String, dynamic> asset => hostAssetFromJson(asset),
         _ => null,

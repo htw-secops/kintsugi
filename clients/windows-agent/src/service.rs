@@ -13,6 +13,7 @@ use crate::health;
 use crate::identity::{self, AgentIdentity};
 use crate::log_collection;
 use crate::logging;
+use crate::msix_inventory;
 use crate::os_update;
 use crate::policy;
 use crate::queue::{self, Plan, PlannedApp, RequestHandler};
@@ -113,6 +114,13 @@ fn unattended_run(requested: &[ForcedPatchRun], patchable: &[String]) -> Unatten
         }
     }
     run
+}
+
+/// Whether the forced runs collected include Patch now for the host, the run named `Windows`
+/// (`os_update::OS_FAILURE_APPLICATION_NAME`): the one that also lifts the feature upgrade's retry pause. An
+/// application's forced run does not: it names one title, and a Windows upgrade is not what was asked for.
+fn feature_update_requested(runs: &[ForcedPatchRun]) -> bool {
+    runs.iter().any(|run| run.application_name.eq_ignore_ascii_case(os_update::OS_FAILURE_APPLICATION_NAME))
 }
 
 /// Writes the last known tray state to `config::tray_status_path` for NinjaOne's daily script, which
@@ -351,6 +359,12 @@ struct RegisterHostRequest {
     /// `disk_encryption::state`.
     #[serde(rename = "diskEncryption", skip_serializing_if = "Option::is_none")]
     disk_encryption: Option<String>,
+    /// What this PC is made of (machine, cellular, external monitors), for the server's asset sync — mirrors
+    /// `CreateHostCommand.HardwareInventory` (IP-1135). Sent only when it changed since the last one the server accepted,
+    /// or that one is a day old; omitted otherwise and when the read failed, which the server reads as "keep what is
+    /// held". See `hardware_inventory`.
+    #[serde(rename = "hardwareInventory", skip_serializing_if = "Option::is_none")]
+    hardware_inventory: Option<crate::hardware_inventory::HardwareInventory>,
     /// Whether this is Windows Server (`system_info::server_answer`) — mirrors `CreateHostCommand.IsServer`, kept as
     /// `Host.Role` (IP-1128). `true` or `false` when `ProductType` was read; **omitted when it could not be**, as an older
     /// agent's request omits it, which the server reads as "keep the stored role". Sending `false` for a failed read
@@ -470,6 +484,9 @@ pub struct Agent {
     /// Whether the last hourly check-in's answer said this Windows Server may patch now (`server_patch::should_run`), for
     /// `run_server_patch` after it. Taken by that run, so one answer starts at most one run. Never set on a PC.
     server_patch_now: bool,
+    /// Set when an administrator's Patch now lifted the feature upgrade's retry pause (`feature_update::lift_retry_pause`),
+    /// so `run_loop` tries the upgrade straight away rather than at the next hourly check-in. Taken by that try.
+    feature_update_now: bool,
 }
 
 impl Agent {
@@ -500,6 +517,7 @@ impl Agent {
             offered_upgrades: Vec::new(),
             windows_no_longer_serviced: false,
             server_patch_now: false,
+            feature_update_now: false,
         })
     }
 
@@ -589,6 +607,8 @@ impl Agent {
         ));
 
         let restart = os_update::restart_state(false);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let hardware_inventory = crate::hardware_inventory::to_send(crate::hardware_inventory::collect(), now);
         let host_request = RegisterHostRequest {
             hostname,
             serial_number: self.serial_number.clone(),
@@ -606,6 +626,7 @@ impl Agent {
             restart_required: restart.required,
             restart_because: restart.because,
             disk_encryption: Some(disk_encryption.to_string()),
+            hardware_inventory,
             is_server: system_info::server_answer(),
             server_run_finished_utc: crate::server_patch::load_finished(&config::server_run_finished_path()),
             last_boot_utc: system_info::last_boot_utc(),
@@ -619,6 +640,10 @@ impl Agent {
         };
         let (host_response, failed_over) =
             crate::api_address::register(&self.config, &config_path, send).context("failed to register host")?;
+        // Accepted: not sent again until it changes or a day has passed.
+        if let Some(inventory) = &host_request.hardware_inventory {
+            crate::hardware_inventory::accepted(inventory, now);
+        }
         let current = failed_over.clone().unwrap_or_else(|| self.config.clone());
         let followed = crate::api_address::follow(&current, &config_path, host_response.agent_api_base_url.as_deref(), |base| {
             send(base, false).map(|_| ())
@@ -660,6 +685,10 @@ impl Agent {
         // What this PC's own event log says about it shutting down by itself or logging hardware errors.
         // Best-effort and read-only: it never fails the check-in.
         health::report_new_events(&self.client, &self.config, &self.serial_number);
+
+        // The system volume's BitLocker recovery passwords, escrowed with the server when BitLocker is on or suspended
+        // and the server does not already hold them (IP-1158). Best-effort like the line above: it never fails the check-in.
+        crate::bitlocker_keys::escrow(&self.client, &self.config, &self.serial_number, disk_encryption);
 
         // How the last restart cycle ended, if the server has not been told. Best-effort, like the line above.
         restart_watch::report_to_server(&self.client, &self.config, &self.serial_number);
@@ -747,6 +776,17 @@ impl Agent {
     pub fn tick_feature_update(&self) {
         let target = cached_target_release();
         crate::feature_update::tick(self.feature_update_context(target.as_deref()));
+    }
+
+    /// The feature upgrade's try after a Patch now lifted its retry pause, once: `run_loop` calls this every pass, and it
+    /// does something only on the pass after `RequestHandler::forced_patch_runs` set `feature_update_now`. The same
+    /// [`Agent::tick_feature_update`] as the hourly one, so every other rule still holds; when one does (the Windows
+    /// updates Patch now is installing go first, a restart, battery), the next hourly tick tries again, the pause gone.
+    pub fn tick_feature_update_if_lifted(&mut self) {
+        if std::mem::take(&mut self.feature_update_now) {
+            logging::info("an administrator's Patch now lifted the feature upgrade's retry pause; trying it now");
+            self.tick_feature_update();
+        }
     }
 
     /// What `feature_update` decides on, for the check-in's report of it and for the tick after.
@@ -1369,7 +1409,15 @@ impl RequestHandler for Agent {
             return Ok(Vec::new());
         }
 
-        forced_patch_run::collect(&self.client, &self.config, &self.serial_number)
+        let runs = forced_patch_run::collect(&self.client, &self.config, &self.serial_number)?;
+        // Patch now for the host (the run named "Windows") also lifts the feature upgrade's three-day retry pause: an
+        // administrator asking for the PC's Windows updates now asks for its upgrade too. Here, where both the tray's poll
+        // and the unattended one collect it, and in the service, which owns the state file. Only the pause: the upgrade
+        // still waits for everything else `feature_update::decide` and its host checks wait for.
+        if feature_update_requested(&runs) && crate::feature_update::lift_retry_pause() {
+            self.feature_update_now = true;
+        }
+        Ok(runs)
     }
 
     /// Runs one application's upgrade.
@@ -1480,12 +1528,22 @@ pub fn collect_installed_applications() -> Vec<InstalledApp> {
     let managers = system_info::scan_package_managers();
 
     let mut seen = HashSet::new();
-    system_info::scan_installed_programs(&managers.managed_keys)
+    let mut apps: Vec<InstalledApp> = system_info::scan_installed_programs(&managers.managed_keys)
         .into_iter()
         .chain(managers.apps)
         .chain(system_info::scan_microsoft_store())
         .filter(|app| seen.insert(app.clone()))
-        .collect()
+        .collect();
+    apps.extend(msix_rows_not_already_reported(&apps, msix_inventory::scan()));
+    apps
+}
+
+/// The MSIX rows (`msix_inventory`, IP-1179) whose name no other source has already reported, ignoring case. The
+/// registry, winget and the Store row each know their own applications better, and the server refuses a report that
+/// carries one name twice at one version, so a name already present stays with the row that has it.
+fn msix_rows_not_already_reported(reported: &[InstalledApp], msix: Vec<InstalledApp>) -> Vec<InstalledApp> {
+    let names: std::collections::HashSet<String> = reported.iter().map(|app| app.name.trim().to_lowercase()).collect();
+    msix.into_iter().filter(|app| !names.contains(&app.name.trim().to_lowercase())).collect()
 }
 
 /// A GET that survives the moment of packet loss a POST already survives.
@@ -1673,6 +1731,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     // First: it empties Windows Update's download folder and must not run beside an install of Windows,
                     // which the two ticks after it may start on threads of their own. See `disk_cleanup`.
                     agent.clean_up_disk_if_due();
+                    // Kept standalone packages: a week old, or the drive low (IP-1182 review). See `update_repair`.
+                    crate::update_repair::tidy_kept_packages();
                     agent.tick_repair_install();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();
@@ -1717,6 +1777,12 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
 
         queue::process_queue(&config::queue_dir(), &mut agent, &mut restart_authorisation);
 
+        // After both places a Patch now is collected (the unattended poll above, the tray's through the queue), and under
+        // the hourly tick's own conditions: not while a self-update waits for this service to restart, nor when stopping.
+        if !agent.was_removed() && !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
+            agent.tick_feature_update_if_lifted();
+        }
+
         // After the queue rather than only after the hourly check-in: a queue-triggered check-in
         // (see `RequestHandler::check_in`) can learn of a removal too. A drain against the directory
         // `self_removal` has just deleted is a no-op, so nothing is lost by checking once, here.
@@ -1754,6 +1820,37 @@ mod tests {
         assert_eq!(retry_delay(400), None);
     }
 
+    /// IP-1179: an MSIX row whose name another source already reported is dropped, ignoring case, so one name
+    /// never reaches the server twice; every other MSIX row is added.
+    #[test]
+    fn an_msix_row_is_added_only_when_no_other_source_has_its_name() {
+        let app = |name: &str, version: &str| InstalledApp {
+            name: name.to_string(),
+            version: version.to_string(),
+            package_manager: None,
+            application_identifier: None,
+            available_version: None,
+            update_available: None,
+            per_user_only: None,
+        };
+        let reported = [app("Claude", "1.0.0"), app("Mozilla Firefox", "153.0")];
+        let msix = vec![app("claude", "1.0.0.0"), app("OpenAI.Codex", "26.1201.5006.0")];
+        let added = msix_rows_not_already_reported(&reported, msix);
+        let names: Vec<&str> = added.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["OpenAI.Codex"]);
+    }
+
+    /// The whole inventory as the check-in uploads it, printed as JSON. Ignored: it runs winget and PowerShell. Run it
+    /// as SYSTEM (a one-off scheduled task) to see what the service would send:
+    /// `<test exe> --ignored --exact service::tests::real_inventory_as_the_check_in_sends_it --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_inventory_as_the_check_in_sends_it() {
+        let apps = collect_installed_applications();
+        println!("{}", serde_json::to_string_pretty(&apps).expect("the inventory serialises"));
+    }
+
     /// IP-994: `trayRunning` is left off when there is nothing to say, so the server keeps its last
     /// answer, and the NinjaOne file holds the two words its script compares.
     #[test]
@@ -1775,6 +1872,7 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: None,
+            hardware_inventory: None,
             is_server: None,
             server_run_finished_utc: None,
             last_boot_utc: None,
@@ -1808,6 +1906,7 @@ mod tests {
             restart_required,
             restart_because: restart_because.map(str::to_string),
             disk_encryption: None,
+            hardware_inventory: None,
             is_server: None,
             server_run_finished_utc: None,
             last_boot_utc: None,
@@ -1846,6 +1945,7 @@ mod tests {
             restart_required: None,
             restart_because: None,
             disk_encryption: disk_encryption.map(str::to_string),
+            hardware_inventory: None,
             is_server: None,
             server_run_finished_utc: None,
             last_boot_utc: None,
@@ -1855,6 +1955,38 @@ mod tests {
         assert_eq!(json(Some("suspended"))["diskEncryption"], serde_json::json!("suspended"));
         assert_eq!(json(Some("unknown"))["diskEncryption"], serde_json::json!("unknown"));
         assert!(json(None).get("diskEncryption").is_none());
+    }
+
+    /// `hardwareInventory` goes out under the server's name (`CreateHostCommand.HardwareInventory`), and a check-in that is
+    /// not sending one leaves the key off, which the server reads as "keep what is held".
+    #[test]
+    fn the_hardware_inventory_is_sent_under_the_servers_field_name() {
+        let request = |inventory: Option<crate::hardware_inventory::HardwareInventory>| RegisterHostRequest {
+            hostname: "h".to_string(),
+            serial_number: "S1".to_string(),
+            check_in_minute: 7,
+            operating_system: None,
+            ip_address: None,
+            operating_system_update_available: None,
+            operating_system_latest_version: None,
+            agent_version: "0.0.0",
+            operating_system_version_id: None,
+            logged_in_user: None,
+            windows_update_state: None,
+            tray_running: None,
+            windows_update: Default::default(),
+            restart_required: None,
+            restart_because: None,
+            disk_encryption: None,
+            hardware_inventory: inventory,
+            is_server: None,
+            server_run_finished_utc: None,
+            last_boot_utc: None,
+        };
+        let inventory = crate::hardware_inventory::HardwareInventory { monitors: Some(Vec::new()), ..Default::default() };
+        let json = serde_json::to_value(request(Some(inventory))).unwrap();
+        assert_eq!(json["hardwareInventory"], serde_json::json!({ "monitors": [] }));
+        assert!(serde_json::to_value(request(None)).unwrap().get("hardwareInventory").is_none());
     }
 
     /// IP-1128: the server's own field name, sent both ways, and left off when the read failed.
@@ -1880,6 +2012,7 @@ mod tests {
             is_server,
             server_run_finished_utc: None,
             last_boot_utc: None,
+            hardware_inventory: None,
         };
         assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
         assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
@@ -1911,6 +2044,7 @@ mod tests {
             is_server: Some(true),
             server_run_finished_utc: finished.map(str::to_string),
             last_boot_utc: booted.map(str::to_string),
+            hardware_inventory: None,
         };
         let sent = serde_json::to_value(request(Some("2026-12-10T06:00:00Z"), Some("2026-12-10T06:02:00Z"))).unwrap();
         assert_eq!(sent["serverRunFinishedUtc"], serde_json::json!("2026-12-10T06:00:00Z"));
@@ -2067,5 +2201,13 @@ mod tests {
             }
         );
         assert_eq!(unattended_run(&[], &patchable), UnattendedRun::default());
+    }
+
+    #[test]
+    fn only_patch_now_for_the_host_lifts_the_feature_upgrades_retry_pause() {
+        let forced = |name: &str| ForcedPatchRun { id: name.to_string(), application_name: name.to_string(), platform: "Windows".to_string() };
+        assert!(feature_update_requested(&[forced("Zoom"), forced("windows")]));
+        assert!(!feature_update_requested(&[forced("Zoom"), forced("Windows App")]), "an application's run is not Patch now for the host");
+        assert!(!feature_update_requested(&[]));
     }
 }

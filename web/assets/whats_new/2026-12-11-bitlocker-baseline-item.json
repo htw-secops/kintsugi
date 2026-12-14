@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A baseline can hold a BitLocker item, which checks that a Windows PC's system drive is encrypted and that Kintsugi holds its recovery key. Its data sets the encryption method (XTS-AES-128 or XTS-AES-256) and how many days protection may stay suspended with no restart count. The import dialog shows an example."
+    },
+    {
+      "kind": "new",
+      "text": "With the BitLocker item in enforce, the next Windows agent turns BitLocker on for a PC that is off, but only once Kintsugi has confirmed it holds the new recovery key. It also resumes protection that has stayed suspended with no restart count for longer than the item allows. Each step, and anything that held it back, shows in the item's detail for that PC."
+    }
+  ]
+}

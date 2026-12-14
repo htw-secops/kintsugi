@@ -45,6 +45,8 @@ public static class DependencyInjection
         services.AddScoped<IBaselineRepository, BaselineRepository>();
         services.AddScoped<IHostEventRepository, HostEventRepository>();
         services.AddScoped<IHostUpdateDownloadRepository, HostUpdateDownloadRepository>();
+        services.AddScoped<IBitLockerKeyRepository, BitLockerKeyRepository>();
+        services.AddSingleton<IBitLockerKeyProtector, Kintsugi.Infrastructure.Security.DataProtectionBitLockerKeyProtector>();
         services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();
         services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
         // Known-exploited findings from vulnerability sources (CrowdStrike Falcon first). A second source is one more
@@ -132,6 +134,13 @@ public static class DependencyInjection
         services.AddHttpClient<IHpWarrantyClient, Kintsugi.Infrastructure.Warranties.HpWarrantyClient>().RedactLoggedHeaders(_ => true);
         services.AddHttpClient<ISurfaceWarrantyClient, Kintsugi.Infrastructure.Warranties.SurfaceWarrantyClient>(
                 client => client.Timeout = TimeSpan.FromMinutes(2))
+            .RedactLoggedHeaders(_ => true);
+        // Snipe-IT (IP-1136): one connection (SnipeItSettings) read by the asset sync and the warranty lookup, and one
+        // pacer shared by both, as a singleton, because Snipe's rate limit counts this server's address, not a client.
+        services.AddScoped<ISnipeItSettingsRepository, SnipeItSettingsRepository>();
+        services.AddSingleton<Kintsugi.Infrastructure.SnipeIt.SnipeItPacer>();
+        services.AddHttpClient<ISnipeItClient, Kintsugi.Infrastructure.SnipeIt.SnipeItClient>(client => client.Timeout = TimeSpan.FromMinutes(2))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
         services.AddHttpClient<ISnipeItWarrantyClient, Kintsugi.Infrastructure.Warranties.SnipeItWarrantyClient>(
                 client => client.Timeout = TimeSpan.FromMinutes(2))

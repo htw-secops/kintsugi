@@ -121,6 +121,43 @@ void main() {
       expect(item.expected, 'enforce · synced in the last 14 days');
     });
 
+    test('a bitlocker item is judged once per host and reads as its two fields', () {
+      final item = baselineItemFromJson({
+        'key': 'disk.bitlocker',
+        'kind': 'bitlocker',
+        'scope': 'machine',
+        'hive': 'HKLM',
+        'path': r'SOFTWARE\Policies\Microsoft\FVE',
+        'valueName': '',
+        'data': 'suspendedDays=7;encryptionMethod=xts-aes-256',
+        'mode': 'enforce',
+      });
+
+      expect(item.isBitLocker, isTrue);
+      expect(item.isJudged, isTrue);
+      expect(item.isPerPerson, isFalse);
+      expect(item.isGoogleMdm, isFalse);
+      expect(item.location, 'BitLocker on the system drive');
+      expect(item.expected, 'enforce · on, key escrowed · XTS-AES-256 · resume after 7 days suspended');
+    });
+
+    test('bitlocker data is read exactly as the server writes it', () {
+      expect(BitLockerItemData.defaults.wire, 'suspendedDays=3;encryptionMethod=xts-aes-128');
+      expect(BitLockerItemData.tryParse('suspendedDays=1;encryptionMethod=xts-aes-128'),
+          const BitLockerItemData(suspendedDays: 1, encryptionMethod: 'xts-aes-128'));
+      for (final bad in [
+        null,
+        '',
+        'suspendedDays=0;encryptionMethod=xts-aes-128',
+        'suspendedDays=31;encryptionMethod=xts-aes-128',
+        'suspendedDays=03;encryptionMethod=xts-aes-128',
+        'suspendedDays=3;encryptionMethod=aes-128',
+        'encryptionMethod=xts-aes-128;suspendedDays=3',
+      ]) {
+        expect(BitLockerItemData.tryParse(bad), isNull, reason: '$bad');
+      }
+    });
+
     test('summary and detail carry the application target and its host count', () {
       final summary = baselineSummaryFromJson({'id': 'b', 'name': 'n', 'assignedApplicationName': 'Example Mail Sync'});
       expect(summary.assignedApplicationName, 'Example Mail Sync');

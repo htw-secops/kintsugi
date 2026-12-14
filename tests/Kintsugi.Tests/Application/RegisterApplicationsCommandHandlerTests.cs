@@ -41,7 +41,7 @@ public class RegisterApplicationsCommandHandlerTests
             _upgradePathRepository.Object, _unitOfWork.Object,
             new Kintsugi.Application.PatchFailures.PatchFailureReconciler(
                 _patchFailureRepository.Object, _installedApplicationRepository.Object, _upgradePathRepository.Object,
-                Mock.Of<ISoftwareTitleRepository>()),
+                Mock.Of<ISoftwareTitleRepository>(), _hostRepository.Object),
             _patchFailureRepository.Object);
 
     private void SetUpHost(Host? host)

@@ -1,7 +1,9 @@
-//! Sends an administrator the System and Application event logs of this PC, when one has asked.
+//! Sends an administrator the System and Application event logs of this PC, when one has asked, with
+//! the agent's own log beside them (`agent_log`, IP-1182: the service's and each tray's, as entries
+//! from "Kintsugi agent" and "Kintsugi tray", scrubbed of anything secret).
 //!
-//! **Read-only.** It reads the two event logs through PowerShell and nothing else: no files, no
-//! registry writes. **Best-effort.** Everything here is logged and swallowed; it never fails a check-in,
+//! **Read-only.** It reads the two event logs through PowerShell and the agent's own log files, and
+//! nothing else: no writes, no registry changes. **Best-effort.** Everything here is logged and swallowed; it never fails a check-in,
 //! and with no request pending it costs one GET.
 //!
 //! The GET claims the request on the server, so the log is read and sent at the check-in that claimed
@@ -236,7 +238,20 @@ where
 }
 
 fn read_log(since: i64, detail: Detail) -> std::result::Result<Vec<LogEntry>, String> {
-    let output = run_powershell_within(&script(since, detail), TIME_BUDGET).map_err(|e| {
+    // The agent's own log first: it is a few local files, and it is the evidence that matters most when Windows' own log
+    // read fails (IP-1182 review). PowerShell gets what is left of the budget, so the two together still fit the wait.
+    let started = std::time::Instant::now();
+    let agent = crate::agent_log::read(since, detail);
+    let events = read_event_log(since, detail, TIME_BUDGET.saturating_sub(started.elapsed()));
+    if let Err(reason) = &events {
+        logging::warn(&format!("log collection: the event logs could not be read ({reason}); {} of the agent's own entries go anyway", agent.len()));
+    }
+    combine(events, agent, now_epoch())
+}
+
+/// The System and Application logs through PowerShell, within `budget`.
+fn read_event_log(since: i64, detail: Detail, budget: Duration) -> std::result::Result<Vec<LogEntry>, String> {
+    let output = run_powershell_within(&script(since, detail), budget).map_err(|e| {
         if timed_out(&e) {
             TIMED_OUT_REASON.to_string()
         } else {
@@ -248,6 +263,26 @@ fn read_log(since: i64, detail: Detail) -> std::result::Result<Vec<LogEntry>, St
         return Err(format!("Reading the event log failed: {}", stderr.trim()));
     }
     parse_entries(&String::from_utf8_lossy(&output.stdout), detail)
+}
+
+/// The event logs and the agent's own log as one upload, newest first, as `build_payload` expects. When the event logs
+/// could not be read, the agent's log still goes, with one entry of its own saying why the event logs are missing: the
+/// upload's existing shape, so no new field. With nothing from either, the collection fails with the event logs' reason,
+/// as it did before the agent's log was added.
+pub(crate) fn combine(events: std::result::Result<Vec<LogEntry>, String>, agent: Vec<LogEntry>, now: i64) -> std::result::Result<Vec<LogEntry>, String> {
+    let mut entries = match events {
+        Ok(entries) => entries,
+        Err(reason) if agent.is_empty() => return Err(reason),
+        Err(reason) => {
+            let t = OffsetDateTime::from_unix_timestamp(now).ok().and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default();
+            let msg = truncate(&format!("The System and Application event logs could not be read, so only Kintsugi's own log is here: {reason}"), MAX_MSG);
+            vec![LogEntry { t, sev: "Error", src: crate::agent_log::SERVICE_SOURCE.to_string(), msg }]
+        }
+    };
+    entries.extend(agent);
+    // RFC 3339 UTC at one precision sorts as text; stable, so same-second entries keep their order.
+    entries.sort_by(|a, b| b.t.cmp(&a.t));
+    Ok(entries)
 }
 
 fn now_epoch() -> i64 {
@@ -409,6 +444,32 @@ mod tests {
         let mut text = String::new();
         flate2::read::GzDecoder::new(body).read_to_string(&mut text).unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+
+    /// The evidence the agent's own log is for must not be lost with Windows' own log (IP-1182 review): a failed event-log
+    /// read still sends the agent's entries, with the failure said in the upload.
+    #[test]
+    fn a_failed_event_log_read_still_sends_the_agents_own_log() {
+        let agent = vec![LogEntry { t: "2026-12-10T01:00:00Z".into(), sev: "Info", src: crate::agent_log::TRAY_SOURCE.into(), msg: "patch cycle starting".into() }];
+        let now = 1_765_400_000;
+
+        let sent = combine(Err(TIMED_OUT_REASON.to_string()), agent.clone(), now).expect("the agent's log still goes");
+        assert_eq!(sent.len(), 2);
+        assert!(sent.contains(&agent[0]));
+        let said = sent.iter().find(|e| e.sev == "Error").expect("the failure is in the upload");
+        assert!(said.msg.contains(TIMED_OUT_REASON), "{}", said.msg);
+        assert_eq!(said.src, crate::agent_log::SERVICE_SOURCE);
+        assert!(sent.windows(2).all(|pair| pair[0].t >= pair[1].t), "newest first");
+
+        assert_eq!(combine(Err("broken".into()), vec![], now), Err("broken".to_string()), "nothing at all is still a failure");
+    }
+
+    #[test]
+    fn the_agents_log_and_the_event_logs_are_sent_together_newest_first() {
+        let event = entry(0, "Error");
+        let agent = vec![LogEntry { t: entry(60, "Info").t, sev: "Info", src: crate::agent_log::SERVICE_SOURCE.into(), msg: "x".into() }];
+        let sent = combine(Ok(vec![event.clone()]), agent.clone(), 0).unwrap();
+        assert_eq!(sent, vec![agent[0].clone(), event]);
     }
 
     #[test]

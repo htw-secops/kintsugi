@@ -41,6 +41,8 @@ SoftwareTitle softwareTitleFromJson(Map<String, dynamic> json) => SoftwareTitle(
       secretNames: stringListFromJson(json['secretNames']),
       assignedToAll: json['assignedToAll'] as bool? ?? false,
       assignedHostNames: stringListFromJson(json['assignedHostNames']),
+      // IP-1179. Absent (an older server) is none.
+      excludedHostNames: stringListFromJson(json['excludedHostNames']),
       compliantCount: _int(json['compliantCount']),
       pendingCount: _int(json['pendingCount']),
       failedCount: _int(json['failedCount']),

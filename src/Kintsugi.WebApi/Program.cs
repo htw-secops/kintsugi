@@ -106,6 +106,7 @@ builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.HostEventPruneBac
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureReconcileBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureClassifyBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureRepairBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureDigestBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KnownExploitedPatchBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.DeviceInvestigationBackgroundService>();
@@ -130,6 +131,11 @@ builder.Services.AddSingleton<IWarrantyLookupTrigger>(sp => sp.GetRequiredServic
 builder.Services.AddSingleton<VantaSyncCoordinator>();
 builder.Services.AddSingleton<IVantaSyncCoordinator>(sp => sp.GetRequiredService<VantaSyncCoordinator>());
 builder.Services.AddHostedService<VantaSyncBackgroundService>();
+// The Snipe-IT PC asset sync (IP-1136), Vanta's three lines again: hourly plus "Sync now", one run at a time. Inert
+// until Settings > Snipe-IT is saved and switched on, and in dry run until dry run is switched off.
+builder.Services.AddSingleton<Kintsugi.WebApi.SnipeIt.SnipeItSyncCoordinator>();
+builder.Services.AddSingleton<ISnipeItSyncCoordinator>(sp => sp.GetRequiredService<Kintsugi.WebApi.SnipeIt.SnipeItSyncCoordinator>());
+builder.Services.AddHostedService<Kintsugi.WebApi.SnipeIt.SnipeItSyncBackgroundService>();
 // Same three-line shape as Vanta's, and for a related-but-distinct reason: the coordinator is a
 // singleton because NVD's rate limit belongs to the server rather than to a request scope. See
 // VulnerabilityRunCoordinator.

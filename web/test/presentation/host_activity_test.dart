@@ -158,6 +158,11 @@ void main() {
       expect(update.note, 'The ordinary Windows updates waiting go in first.');
       expect(update.installing, isFalse);
       expect(pendingUpdateFromJson({'name': 'Firefox', 'kind': 'Application'}).isFeatureUpgrade, isFalse);
+      expect(update.retryPausedSince, isNull);
+      expect(
+        pendingUpdateFromJson({..._featureUpgrade, 'retryPausedSince': '2026-12-10T01:00:00+00:00'}).retryPausedSince?.toUtc(),
+        DateTime.utc(2026, 12, 10, 1),
+      );
     });
 
     test('says what happened in words, with the count and the versions', () {
@@ -333,6 +338,29 @@ void main() {
       await pump(tester);
 
       expect(find.text('Patch now'), findsNothing);
+    });
+
+    /// IP-1177: the agent waits three days after a failed feature upgrade, and Patch now lifts the wait.
+    testWidgets('a feature upgrade waiting after a failed try offers Patch now, which lifts the wait', (tester) async {
+      activity = _Activity(_json(pending: [
+        {
+          ..._featureUpgrade,
+          'note': 'The last try failed less than three days ago, and the failure is on Failed Updates. '
+              'Patch now lifts the three-day wait and tries it again straight away.',
+          'retryPausedSince': '2026-12-10T01:00:00+00:00',
+        },
+      ], failures: []));
+      await pump(tester);
+
+      await tester.tap(find.text('Patch now'));
+      await tester.pumpAndSettle();
+      expect(find.text('Feature upgrade retry wait'), findsOneWidget);
+      await tester.tap(find.text('Patch now').last);
+      await tester.pumpAndSettle();
+
+      expect(applications.sent, [
+        ['BNN-ZO2'],
+      ]);
     });
 
     testWidgets('a Windows host with nothing waiting or failed has no Patch now', (tester) async {
