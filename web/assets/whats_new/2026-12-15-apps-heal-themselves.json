@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "With the next Windows agent, DisplayLink Graphics now updates on ARM PCs: the ARM driver package was being passed over because it is labelled as a 32-bit installer. And removing an application that must go (a Prohibited title) now finishes by itself when its own uninstaller needs somebody to click, or when its uninstall entry is a leftover that Windows no longer knows, instead of failing on every try."
+    }
+  ]
+}

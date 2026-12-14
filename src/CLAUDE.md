@@ -3134,6 +3134,25 @@ Windows Installer) with no quiet string, the reinstall stops before downloading 
 "uninstaller has no silent mode". `ApplicationUpdateFailure` titles that, and the older "still running after 20
 minutes", "Its uninstaller needs somebody to click"; the fix is a person at the PC.
 
+**`--uninstall` finishes a removal winget cannot (IP-1211).** A Prohibited title on a winget id runs the script's
+`--uninstall` mode, and two kinds of application defeated plain `winget uninstall`. First, one whose uninstaller waits
+for a click (HP Support Assistant, 20 minutes an attempt, up to 19 attempts): before winget, the script reads the HKLM
+uninstall entries of exactly that name (both views, never `HKEY_USERS`, per IP-1165), takes the executable's file name
+from `UninstallString`, and when `$SilentUninstallers` (file name to the maker's silent arguments, one row each with
+the maker's source) has it, runs that file from the entry's path for at most 20 minutes (then kills it, on stderr). If
+winget no longer lists the package it exits 0; otherwise winget runs as before. The table is empty until HP's own
+published guidance for `UninstallHPSA.exe` has been checked. Second, one whose entry is a leftover (Windows PC Health
+Check: winget exits 1605, ERROR_UNKNOWN_PRODUCT): when winget's uninstall fails, each HKLM entry of that name whose key
+is a product code is asked `WindowsInstaller.Installer.ProductState`; below 0 means Windows Installer has forgotten the
+product, so nothing can ever uninstall it. **This deletes a registry key**, only such a key and only in `--uninstall`
+mode, never one Windows Installer reports installed, after `reg.exe export` to
+`C:\ProgramData\Kintsugi\removed-uninstall-entries\<code>-<yyyyMMddHHmmss>.reg` (a failed backup keeps the key). With no
+entry left and the package unlisted, the run exits 0; otherwise winget's failure stands.
+
+**An ARM64 PC accepts an Intel-templated MSI named for ARM64 (IP-1211).** DisplayLink ships its ARM64 drivers in a
+32-bit installer package, `DisplayLink_arm64.msi`, whose summary Template says `Intel`; `Test-Arm64Msi` accepts that
+name as well as a Template of `Arm64`, so the IP-1191 reinstall is not refused for "no ARM64 MSI".
+
 **Two more winget outcomes say why instead of a code (IP-1170).** `Resolve-Winget` uses only a `winget.exe` that
 starts (`Test-WingetStarts`): one PC failed three upgrades in a run with PowerShell's "not a valid application for this
 OS platform" and a stack trace, so now the next candidate is tried and, when none starts, the script's last line is

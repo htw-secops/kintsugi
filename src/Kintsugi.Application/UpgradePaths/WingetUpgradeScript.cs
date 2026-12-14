@@ -704,6 +704,16 @@ public static class WingetUpgradeScript
                 }
             }
 
+            # Whether a downloaded file is an MSI built for ARM64. Its summary Template says Arm64, or, for DisplayLink Graphics,
+            # Intel: DisplayLink ships its ARM64 drivers in a 32-bit (Intel-templated) installer package, named
+            # DisplayLink_arm64.msi, so an Intel MSI whose file name says arm64 counts too.
+            function Test-Arm64Msi {
+                param([System.IO.FileInfo] $File)
+                if ($File.Extension -ine '.msi') { return $false }
+                $platform = Get-MsiPlatform -Path $File.FullName
+                return [bool] ($platform -match '(?i)^arm64$' -or ($platform -match '(?i)^intel$' -and $File.Name -match '(?i)arm64'))
+            }
+
             # The platform of an installed product's cached MSI (Windows Installer's copy, per machine), or $null.
             function Get-InstalledMsiPlatform {
                 param([string] $ProductCode)
@@ -797,7 +807,7 @@ public static class WingetUpgradeScript
                         }
                     }
                     # Only worth removing the old build for if what replaces it is the ARM64 one.
-                    if ($foreign -and -not @($files | Where-Object { $_.Extension -ieq '.msi' -and (Get-MsiPlatform -Path $_.FullName) -match '(?i)^arm64$' })) {
+                    if ($foreign -and -not @($files | Where-Object { Test-Arm64Msi -File $_ })) {
                         # What it did hold, so the next reader does not have to guess (this once said only "no ARM64 MSI").
                         $held = @($files | ForEach-Object { if ($_.Extension -ieq '.msi') { "$($_.Name) ($(Get-MsiPlatform -Path $_.FullName))" } else { $_.Name } }) -join ', '
                         [Console]::Error.WriteLine("not reinstalled: $why, and winget's download of the new version holds no ARM64 MSI (it holds: $held), so the installed one was kept")
@@ -1351,8 +1361,69 @@ public static class WingetUpgradeScript
                     & $winget install --exact --id $AppId --source (Get-PackageSource -Id $AppId) --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
                     $okCodes = @(0, -1978335189, -1978335135, -1978334967)
                 } else {
+                    # An uninstaller that waits for a click is run by its maker's own silent form first (IP-1211), when the
+                    # table below has one, and when that removes the application there is nothing for winget to do.
+                    # Maker's executable file name -> its silent arguments, one row each with the maker's source.
+                    # Empty until HP's published guidance for UninstallHPSA.exe has been checked (IP-1211).
+                    $SilentUninstallers = @{
+                    }
+                    $uninstallRoots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+                    # The HKLM uninstall entries (both views, never a user hive: IP-1165) whose DisplayName is exactly $AppName.
+                    function Get-NamedUninstallEntries {
+                        foreach ($root in $uninstallRoots) {
+                            foreach ($entry in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+                                $values = Get-ItemProperty -LiteralPath $entry.PSPath -ErrorAction SilentlyContinue
+                                if (-not $values) { continue }
+                                $displayName = $values.PSObject.Properties['DisplayName']
+                                if (-not $displayName -or ([string] $displayName.Value).Trim() -ine $AppName.Trim()) { continue }
+                                $uninstallString = $values.PSObject.Properties['UninstallString']
+                                [pscustomobject]@{ Key = $entry.Name; KeyName = $entry.PSChildName; UninstallString = $(if ($uninstallString) { ([string] $uninstallString.Value).Trim() } else { '' }) }
+                            }
+                        }
+                    }
+                    $ranSilent = $false
+                    foreach ($entry in @(Get-NamedUninstallEntries)) {
+                        $exe = if ($entry.UninstallString -match '^"([^"]+)"') { $Matches[1] } elseif ($entry.UninstallString -match '^(\S+)') { $Matches[1] } else { '' }
+                        if (-not $exe -or -not $SilentUninstallers.ContainsKey((Split-Path -Leaf $exe))) { continue }
+                        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+                        $ranSilent = $true
+                        $silent = Start-Process -FilePath $exe -ArgumentList $SilentUninstallers[(Split-Path -Leaf $exe)] -PassThru
+                        $null = $silent.Handle
+                        if ($silent.WaitForExit(20 * 60 * 1000)) {
+                            [Console]::Out.WriteLine("ran $(Split-Path -Leaf $exe) with its silent arguments for $AppName, exit code $($silent.ExitCode)")
+                        } else {
+                            & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $silent.Id /T /F 2>&1 | Out-Null
+                            [Console]::Error.WriteLine("$(Split-Path -Leaf $exe) was still running after 20 minutes and was stopped")
+                        }
+                    }
+                    if ($ranSilent -and -not (Test-WingetListed)) { exit 0 }
                     & $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity
                     $okCodes = @(0, -1978335212, -1978334967)
+                    # A leftover Windows Installer entry (IP-1211): winget's 1605 (ERROR_UNKNOWN_PRODUCT) is Windows Installer
+                    # saying it never heard of the product, which can only be cleared, never uninstalled. Backed up, then deleted.
+                    if ($okCodes -notcontains $LASTEXITCODE) {
+                        $wingetCode = $LASTEXITCODE
+                        foreach ($entry in @(Get-NamedUninstallEntries)) {
+                            if (-not (ConvertTo-PackedProductCode $entry.KeyName)) { continue }
+                            $installer = New-Object -ComObject WindowsInstaller.Installer
+                            try { $state = [int] $installer.GetType().InvokeMember('ProductState', 'GetProperty', $null, $installer, @($entry.KeyName)) }
+                            catch { $state = 0 }
+                            finally { [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($installer) }
+                            if ($state -ge 0) { continue }
+                            $backups = 'C:\ProgramData\Kintsugi\removed-uninstall-entries'
+                            New-Item -ItemType Directory -Path $backups -Force | Out-Null
+                            $backup = Join-Path $backups ("$($entry.KeyName)-$(Get-Date -Format 'yyyyMMddHHmmss').reg")
+                            & (Join-Path $env:SystemRoot 'System32\reg.exe') export $entry.Key $backup /y | Out-Null
+                            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $backup)) {
+                                [Console]::Error.WriteLine("could not back up the uninstall entry for $($entry.KeyName), so it was kept")
+                                continue
+                            }
+                            Remove-Item -LiteralPath "Registry::$($entry.Key)" -Recurse -Force
+                            [Console]::Out.WriteLine("removed a leftover uninstall entry for $($entry.KeyName): Windows Installer does not know the product")
+                        }
+                        if (@(Get-NamedUninstallEntries).Count -eq 0 -and -not (Test-WingetListed)) { exit 0 }
+                        $LASTEXITCODE = $wingetCode
+                    }
                 }
                 $code = $LASTEXITCODE
                 if ($okCodes -contains $code) {
