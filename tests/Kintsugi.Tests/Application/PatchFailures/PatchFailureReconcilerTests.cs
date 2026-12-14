@@ -402,6 +402,108 @@ public class PatchFailureReconcilerTests
         Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
     }
 
+    private PatchFailure UpgradeFailure(string app, int daysAgo = 2) =>
+        PatchFailure.Open(_hostId, app, "pm:winget", "9.5", "9.6", "uninstaller waits for a click", Now.AddDays(-daysAgo));
+
+    /// IP-1191: PDF Architect 9 failed on 28 PCs while a Prohibited "PDF Architect" removed it from all of them.
+    [Fact]
+    public async Task AnUpgrade_OfAnApplicationAProhibitedTitleRemoves_ClosesAsNoLongerApplicable()
+    {
+        var failure = UpgradeFailure("PDF Architect 9");
+        Inventory(new InstalledApplication(_hostId, "PDF Architect 9", "9.5"));
+        Titles(Prohibited("PDF Architect", detectAs: "PDF Architect"));
+        NoPaths();
+
+        var result = await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(new ReconcileResult(1, 1), result);
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    /// The work list drops the upgrade for the same pair, so no success report will come, however recent the failure.
+    [Fact]
+    public async Task AnUpgrade_OfAnApplicationAProhibitedTitleRemoves_ClosesWithoutTheAbsenceGraceWhenTheAppIsGone()
+    {
+        var failure = UpgradeFailure("PDF Architect 9", daysAgo: 0);
+        Inventory(new InstalledApplication(_hostId, "Google Chrome", "143.0"));
+        Titles(Prohibited("PDF Architect", detectAs: "PDF Architect"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    [Fact]
+    public async Task AnUpgrade_TheProhibitedTitleIsAssignedToAnotherHostOnly_StaysOutstanding()
+    {
+        var failure = UpgradeFailure("PDF Architect 9");
+        Inventory(new InstalledApplication(_hostId, "PDF Architect 9", "9.5"));
+        Titles(Prohibited("PDF Architect", detectAs: "PDF Architect", assigned: false));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    [Fact]
+    public async Task AnUpgrade_TheTitleIsRequiredNotProhibited_StaysOutstanding()
+    {
+        var failure = UpgradeFailure("PDF Architect 9");
+        Inventory(new InstalledApplication(_hostId, "PDF Architect 9", "9.5"));
+        var required = SoftwareTitle.Create("PDF Architect", "Windows", null, "Windows", null, "PDF Architect", SoftwareMode.Required, [], "admin@example.com");
+        required.Assign(true, [], "admin@example.com");
+        Titles(required);
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// The Java 8 case: the title's detection prefix covers the whole versioned name.
+    [Fact]
+    public async Task AnUpgrade_TheNameIsCoveredByTheDetectionPrefix_Closes()
+    {
+        var failure = UpgradeFailure("Java 8 Update 491 (64-bit)");
+        Inventory(new InstalledApplication(_hostId, "Java 8 Update 491 (64-bit)", "8.0.4910"));
+        Titles(Prohibited("Java 8", detectAs: "Java 8 Update"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.NoLongerApplicable, failure.Resolution);
+    }
+
+    /// A title that detects something else says nothing about this application.
+    [Fact]
+    public async Task AnUpgrade_NoTitleDetectsThatName_StaysOutstanding()
+    {
+        var failure = UpgradeFailure("Zoom");
+        Inventory(new InstalledApplication(_hostId, "Zoom", "6.1.0"));
+        Titles(Prohibited("PDF Architect", detectAs: "PDF Architect"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
+    /// A removal (action) failure keeps its own rule: IsRemovalNoLongerServed, not this one.
+    [Fact]
+    public async Task AFailedRemoval_IsNotClosedByTheUpgradeRule()
+    {
+        var failure = PatchFailure.Open(_hostId, "PDF Architect", "Windows", null, "removed", "uninstaller exited 1603", Now.AddHours(-1));
+        Inventory(new InstalledApplication(_hostId, "PDF Architect 9", "9.5"));
+        Titles(Prohibited("PDF Architect", detectAs: "PDF Architect"));
+        NoPaths();
+
+        await Create().ReconcileAsync([failure], null, Now, CancellationToken.None);
+
+        Assert.Equal(PatchFailureResolution.Outstanding, failure.Resolution);
+    }
+
     /// A failed install's app is absent by definition, so absence proves nothing about it.
     [Fact]
     public async Task AFailedInstall_TheAppIsAbsent_StaysOutstanding()

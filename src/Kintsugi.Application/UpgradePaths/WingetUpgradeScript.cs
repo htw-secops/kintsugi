@@ -361,10 +361,52 @@ public static class WingetUpgradeScript
                 return $true
             }
 
-            # Puts the installed version's MSI back in Windows Installer's cache (msiexec /fv), from winget's own
-            # download of that version, or Kintsugi's address for it once winget no longer lists it. Returns $true only
-            # when it was re-cached. Never uninstalls anything and never touches the Installer or Uninstall registry keys.
+            # Windows Installer's own list of places to look for a product's MSI (MsiSourceListAddSourceEx), the C API; the
+            # automation object has no call for it. Per machine (context 4, no user), a network source (option 1), which a
+            # folder on this PC is. Returns the Win32 error: 0 is success.
+            function Add-MsiSource {
+                param([string] $ProductCode, [string] $Folder)
+                try {
+                    if (-not ('Kintsugi.MsiSource' -as [type])) {
+                        Add-Type -Namespace Kintsugi -Name MsiSource -MemberDefinition '
+                            [System.Runtime.InteropServices.DllImport("msi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+                            public static extern uint MsiSourceListAddSourceExW(string product, string userSid, uint context, uint options, string source, uint index);
+                            [System.Runtime.InteropServices.DllImport("msi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+                            public static extern uint MsiSourceListClearSourceW(string product, string userSid, uint context, uint options, string source);'
+                    }
+                    return [int] [Kintsugi.MsiSource]::MsiSourceListAddSourceExW($ProductCode, $null, 4, 1, $Folder, 1)
+                } catch {
+                    [Console]::Error.WriteLine("the old MSI was not registered as a source: $($_.Exception.Message)")
+                    return -1
+                }
+            }
+
+            # Takes back what the source route added, and the folder it pointed at. Safe to call when nothing was added.
+            function Clear-MsiSource {
+                if ($script:MsiSourceProduct) {
+                    try { [void] [Kintsugi.MsiSource]::MsiSourceListClearSourceW($script:MsiSourceProduct, $null, 4, 1, $script:MsiSourceFolder) } catch { }
+                    $script:MsiSourceProduct = $null
+                }
+                if ($script:MsiSourceWork) {
+                    Remove-Item -LiteralPath $script:MsiSourceWork -Recurse -Force -ErrorAction SilentlyContinue
+                    $script:MsiSourceWork = $null
+                }
+            }
+            $script:MsiSourceProduct = $null
+            $script:MsiSourceFolder = $null
+            $script:MsiSourceWork = $null
+
+            # Makes the installed version's MSI available to Windows Installer again, from winget's own download of that
+            # version, or Kintsugi's address for it once winget no longer lists it. Two routes. 'source' (tried first) registers
+            # the folder holding the verified MSI as a place Windows Installer may look for that product, and runs no installer
+            # at all: the next upgrade finds the package there. 'repair' puts it back in the cache with `msiexec /fv`, which
+            # re-runs the old product's install sequence and failed LibreOffice 7.6.7.2 with 1603 (Error 1907, could not
+            # register a font). Returns $true only when the route worked. The source route keeps its download folder until
+            # Clear-MsiSource. Never uninstalls anything and edits no Installer or Uninstall registry key by hand; the source route does change the product's
+            # source list through Windows Installer's own API (MsiSourceListAddSourceEx), and Clear-MsiSource takes it back out.
             function Repair-MissingMsiCache {
+                param([string] $Route = 'source')
+                $keepWork = $false
                 if (-not (Test-MissingMsiCache)) { return $false }
                 [Console]::Out.WriteLine("Windows Installer could not remove the installed $AppName (System Error 1612): its cached copy of the old MSI is gone, so it is re-cached from winget")
                 if ($source -ne 'winget') {
@@ -430,7 +472,20 @@ public static class WingetUpgradeScript
                             [Console]::Out.WriteLine("renamed $($msi.Name) to $packageName, the name Windows Installer registered for it")
                             $msi = Get-Item -LiteralPath (Join-Path $named $packageName)
                         }
-                        [Console]::Out.WriteLine("re-caching $($msi.Name) ($productCode) with msiexec /fv")
+                        if ($Route -eq 'source') {
+                            $added = Add-MsiSource -ProductCode $installed.ProductCode -Folder $msi.DirectoryName
+                            if ($added -eq 0) {
+                                $script:MsiSourceProduct = $installed.ProductCode
+                                $script:MsiSourceFolder = $msi.DirectoryName
+                                $script:MsiSourceWork = $work
+                                $keepWork = $true
+                                [Console]::Out.WriteLine("registered the verified $($msi.Name) as an install source of $productCode (route: installer source list, no repair run)")
+                                return $true
+                            }
+                            # The same verified MSI goes on to the repair below, so it is not downloaded twice.
+                            [Console]::Out.WriteLine("the verified $($msi.Name) could not be registered as an install source (Windows Installer answered $added), so the cache is repaired with msiexec /fv")
+                        }
+                        [Console]::Out.WriteLine("re-caching $($msi.Name) ($productCode) with msiexec /fv (route: msiexec /fv)")
                         $recacheLog = Join-Path $work 'recache.log'
                         $exitCode = Invoke-Msiexec -Arguments @('/fv', ('"' + $msi.FullName + '"'), '/qn', '/norestart', '/l*v', ('"' + $recacheLog + '"'))
                         if ($exitCode -eq 0 -or $exitCode -eq 3010) {
@@ -447,17 +502,38 @@ public static class WingetUpgradeScript
                     [Console]::Error.WriteLine("the old MSI was not re-cached: $($_.Exception.Message)")
                     return $false
                 } finally {
-                    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+                    if (-not $keepWork) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
                 }
             }
 
             # A failed upgrade whose old MSI was re-cached is run once more, with the same extra arguments as the attempt
             # that just failed (ALLUSERS=1 after the per-machine retry), or a dual-scope MSI would refuse it again;
             # anything else keeps its code.
+            # The first route registers the old MSI as an install source and changes nothing else (Repair-MissingMsiCache); only
+            # if that upgrade still ends in 1612/1714, or the source cannot be registered, is the cache repaired with
+            # msiexec /fv as before. winget's output is cleared before the retry, so Test-MissingMsiCache reads that attempt only.
             function Invoke-UpgradeAfterMsiRecache {
                 param([int] $Code)
                 if ($Code -eq 0 -or $Code -eq -1978335189) { return $Code }
-                if (-not (Repair-MissingMsiCache)) { return $Code }
+                $last = $Code
+                if (-not (Repair-MissingMsiCache -Route 'source')) { return $Code }
+                if ($script:MsiSourceProduct) {
+                    try {
+                        [Console]::Out.WriteLine('the upgrade is run once more now that Windows Installer can find the old version''s MSI')
+                        $script:WingetOutput = @()
+                        Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
+                        $last = Invoke-WingetUpgrade -Extra $script:WingetLastExtra
+                    } finally {
+                        Clear-MsiSource
+                    }
+                    if ($last -eq 0 -or $last -eq -1978335189) {
+                        [Console]::Out.WriteLine('the old version was removed through the installer source list; no msiexec /fv repair was needed')
+                        return $last
+                    }
+                    if (-not (Test-MissingMsiCache)) { return $last }
+                    [Console]::Out.WriteLine('Windows Installer still cannot remove the old version after the source was added, so the cache is repaired with msiexec /fv')
+                    if (-not (Repair-MissingMsiCache -Route 'repair')) { return $last }
+                }
                 [Console]::Out.WriteLine('the upgrade is run once more now that the old version can be removed')
                 return (Invoke-WingetUpgrade -Extra $script:WingetLastExtra)
             }
@@ -688,7 +764,12 @@ public static class WingetUpgradeScript
                 try {
                     New-Item -ItemType Directory -Path $work -Force | Out-Null
                     [Console]::Out.WriteLine("$why, so the new version is downloaded and checked before the installed one is removed")
-                    $lines = @(& $winget download --exact --id $AppId --source winget --download-directory $work --accept-package-agreements --accept-source-agreements --disable-interactivity)
+                    # winget download takes the installer for the architecture it is run as, which is not necessarily the one
+                    # `winget upgrade` picked (the script may run under x64 emulation), so the ARM64 build is asked for by name when
+                    # that is the build being reinstalled. DisplayLink Graphics' manifest lists x64 and arm64 installers
+                    # that are one .zip holding both MSIs (winget-pkgs 12.3.5011.0).
+                    $architectureArguments = @(if ($foreign) { '--architecture'; 'arm64' })
+                    $lines = @(& $winget download --exact --id $AppId --source winget @architectureArguments --download-directory $work --accept-package-agreements --accept-source-agreements --disable-interactivity)
                     $downloadCode = $LASTEXITCODE
                     foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
                     if ($downloadCode -ne 0) {
@@ -717,7 +798,9 @@ public static class WingetUpgradeScript
                     }
                     # Only worth removing the old build for if what replaces it is the ARM64 one.
                     if ($foreign -and -not @($files | Where-Object { $_.Extension -ieq '.msi' -and (Get-MsiPlatform -Path $_.FullName) -match '(?i)^arm64$' })) {
-                        [Console]::Error.WriteLine("not reinstalled: $why, and winget's download of the new version holds no ARM64 MSI, so the installed one was kept")
+                        # What it did hold, so the next reader does not have to guess (this once said only "no ARM64 MSI").
+                        $held = @($files | ForEach-Object { if ($_.Extension -ieq '.msi') { "$($_.Name) ($(Get-MsiPlatform -Path $_.FullName))" } else { $_.Name } }) -join ', '
+                        [Console]::Error.WriteLine("not reinstalled: $why, and winget's download of the new version holds no ARM64 MSI (it holds: $held), so the installed one was kept")
                         return $Code
                     }
 
@@ -1094,30 +1177,39 @@ public static class WingetUpgradeScript
                 if ($subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') { throw "$name is signed, but not by Microsoft Corporation ($subject)" }
             }
 
+            # Why the last Install-AppInstallerFromKintsugi did not install, kept so a run that could not start winget can
+            # name it in its last line (see the repair before `Resolve-Winget`'s failure below).
+            $script:AppInstallerNote = $null
+            function Write-AppInstallerNote {
+                param([string] $Text)
+                $script:AppInstallerNote = $Text
+                [Console]::Error.WriteLine($Text)
+            }
+
             # Installs App Installer from the copy Kintsugi serves (GET /api/agent-packages/app-installer). Returns the
             # winget version it provisioned, or $null after saying on stderr why it did not.
             function Install-AppInstallerFromKintsugi {
                 param($CliVersion)
                 $server = Get-KintsugiServer
                 if (-not $server) {
-                    [Console]::Error.WriteLine("Kintsugi's copy of App Installer was not used: this host's Kintsugi server address could not be read.")
+                    Write-AppInstallerNote("Kintsugi's copy of App Installer was not used: this host's Kintsugi server address could not be read.")
                     return $null
                 }
                 try {
                     $offer = Invoke-RestMethod -UseBasicParsing -ErrorAction Stop -Uri "$server/api/agent-packages/app-installer"
                 } catch {
-                    [Console]::Error.WriteLine("Kintsugi has no copy of App Installer to offer yet: $($_.Exception.Message)")
+                    Write-AppInstallerNote("Kintsugi has no copy of App Installer to offer yet: $($_.Exception.Message)")
                     return $null
                 }
                 $offered = $null
                 $versionProperty = $offer.PSObject.Properties['version']
                 $offeredText = if ($versionProperty) { [string] $versionProperty.Value } else { '' }
                 if (-not [version]::TryParse($offeredText.TrimStart('v'), [ref] $offered)) {
-                    [Console]::Error.WriteLine("Kintsugi's copy of App Installer has an unreadable version '$offeredText'.")
+                    Write-AppInstallerNote("Kintsugi's copy of App Installer has an unreadable version '$offeredText'.")
                     return $null
                 }
                 if ($CliVersion -and $offered -le $CliVersion) {
-                    [Console]::Error.WriteLine("Kintsugi's copy of App Installer is winget $offered, no newer than this host's $CliVersion.")
+                    Write-AppInstallerNote("Kintsugi's copy of App Installer is winget $offered, no newer than this host's $CliVersion.")
                     return $null
                 }
 
@@ -1181,7 +1273,7 @@ public static class WingetUpgradeScript
                     [Console]::Out.WriteLine("installed Kintsugi's copy of App Installer (winget $offered)")
                     return $offered
                 } catch {
-                    [Console]::Error.WriteLine("Kintsugi's copy of App Installer (winget $offered) was not installed: $($_.Exception.Message)")
+                    Write-AppInstallerNote("Kintsugi's copy of App Installer (winget $offered) was not installed: $($_.Exception.Message)")
                     return $null
                 } finally {
                     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -1276,6 +1368,13 @@ public static class WingetUpgradeScript
             Set-StrictMode -Version Latest
             $ErrorActionPreference = 'Stop'
 
+            # An error nothing below catches ends the run with its own line on stderr, never with exit 1 and no cause (Smart
+            # Switch and SeaTools failed that way on 13 Dec 2026: "exited with exit code: 1:" and nothing after it).
+            trap {
+                [Console]::Error.WriteLine("the winget script stopped on an unexpected error: $($_.Exception.Message)")
+                exit 1
+            }
+
             {{PowerShellUpgradeScript.VersionSortHelper}}
 
             {{PowerShellUpgradeScript.RedirectLocationHelper}}
@@ -1336,13 +1435,31 @@ public static class WingetUpgradeScript
 
             $winget = Resolve-Winget
             if (-not $winget) {
-                if ($script:WingetStartFailure) {
-                    # Kept on one line, last, where the agent keeps it: the server reads "winget cannot be started" (ApplicationUpdateFailure).
-                    [Console]::Error.WriteLine("winget cannot be started on this PC: $($script:WingetStartFailure). App Installer was part-way through an update, or is damaged; the update is tried again at a later cycle")
+                # A winget that will not start, or none, is App Installer part-way through an update, damaged or removed (a
+                # provisioning debloat script): the same repair winget's own row makes, from the Kintsugi copy whose signature and
+                # SHA-256 Install-AppInstallerFromKintsugi checks, is run once, then winget is looked for again. At most one
+                # repair per run. A PC that has no winget on purpose (a server, an LTSC image) tries it on every run too: that costs one
+                # download and a failure whose reason is kept, and the server does not skip it. $null for the version: there is no
+                # working winget to be "no newer than".
+                $startFailure = $script:WingetStartFailure
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                $reason = if ($startFailure) { "winget cannot be started on this PC: $startFailure" } else { 'winget is not installed' }
+                [Console]::Out.WriteLine("$reason, so App Installer is repaired from Kintsugi's copy once")
+                $repaired = Install-AppInstallerFromKintsugi -CliVersion $null
+                if ($repaired) { $winget = Resolve-Winget }
+                if ($winget) {
+                    [Console]::Out.WriteLine("winget starts again after the repair ($winget)")
+                } else {
+                    $repairNote = if ($repaired) { "App Installer was repaired from Kintsugi's copy (winget $repaired) but winget still does not start" } elseif ($script:AppInstallerNote) { "the repair from Kintsugi's copy failed: $($script:AppInstallerNote)" } else { "the repair from Kintsugi's copy did not run" }
+                    $stillFailing = if ($script:WingetStartFailure) { $script:WingetStartFailure } else { $startFailure }
+                    if ($stillFailing) {
+                        # Kept on one line, last, where the agent keeps it: the server reads "winget cannot be started" (ApplicationUpdateFailure).
+                        [Console]::Error.WriteLine("winget cannot be started on this PC: $stillFailing. App Installer was part-way through an update, or is damaged; $repairNote; the update is tried again at a later cycle")
+                    } else {
+                        [Console]::Error.WriteLine("winget is not installed (it ships with App Installer, from the Microsoft Store); $repairNote")
+                    }
                     exit 1
                 }
-                [Console]::Error.WriteLine('winget is not installed (it ships with App Installer, from the Microsoft Store)')
-                exit 1
             }
 
             {{actionModes}}

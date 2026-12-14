@@ -319,10 +319,17 @@ public class SoftwareTitle : BaseEntity
     public IEnumerable<InstalledApplication> DetectedIn(IEnumerable<InstalledApplication> inventory) =>
         inventory.Where(Matches);
 
-    private bool Matches(InstalledApplication app) =>
-        (PackageId is not null && string.Equals(app.ApplicationIdentifier, PackageId, StringComparison.OrdinalIgnoreCase))
-        || string.Equals(app.Name, Name, StringComparison.OrdinalIgnoreCase)
-        || (DetectAs is not null && app.Name.StartsWith(DetectAs, StringComparison.OrdinalIgnoreCase));
+    private bool Matches(InstalledApplication app) => Detects(app.Name, app.ApplicationIdentifier);
+
+    /// <summary>
+    /// Whether an application of this name (and package identifier, when known) is one this title detects: the matcher
+    /// <see cref="IsInstalledOn"/> applies to each inventory row, usable without a row. The failure reconciler asks it
+    /// about a failed upgrade's application, which may no longer be in the inventory at all (IP-1191).
+    /// </summary>
+    public bool Detects(string applicationName, string? applicationIdentifier = null) =>
+        (PackageId is not null && string.Equals(applicationIdentifier, PackageId, StringComparison.OrdinalIgnoreCase))
+        || string.Equals(applicationName, Name, StringComparison.OrdinalIgnoreCase)
+        || (DetectAs is not null && applicationName.StartsWith(DetectAs, StringComparison.OrdinalIgnoreCase));
 
     private void Apply(SoftwareMode mode, string? detectAs, IEnumerable<string> secretNames, bool waitForPrinters)
     {

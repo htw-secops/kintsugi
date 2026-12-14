@@ -1471,7 +1471,7 @@ with no grace period: once no Prohibited title of its name both applies
 to the host (`SoftwareTitle.AppliesTo`: assigned to it, for its role and OS) and detects anything on it
 (`SoftwareTitle.IsInstalledOn`), the work list never serves the removal again, so no success report can come, and it
 closes as `NoLongerApplicable` (without that, an Office 2010 removed by hand stayed on Failed Updates for good, and so
-did a server's Splashtop removal once IP-1141 made its title an end-user devices' one, the app still listed). The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
+did a server's Splashtop removal once IP-1141 made its title an end-user devices' one, the app still listed). An *upgrade* failure of an application a Prohibited title is removing from that host closes the same way, with no grace period and whether or not the app is still in the inventory (IP-1191: `PatchFailureReconciler.IsUpgradeOfProhibitedApplication`, a Prohibited title that `AppliesTo` the host and `Detects` the failure's application name, the matcher `IsInstalledOn` applies to each inventory row): PDF Architect 9's uninstaller waits for a click, 28 PCs failed it, and a Prohibited "PDF Architect" was removing it from every one. The work list already agrees: `GetUpgradeStatusesQueryHandler` drops the upgrade row of anything such a title detects, through the same `Detects`, so nothing is served for the closed row and no success report will come. The failure signature keeps HRESULT-shaped codes (`0x` + 8 hex digits, or the negative
 decimal an exit status prints) and flattens every other number, so two winget errors are not one problem. The daily
 prune removes only rows settled by a success report or by the inventory, after 90 days; dismissed and repaired rows
 stay, since a problem that returns reopens them with its count and first-failed date, and so do `NoLongerApplicable` ones.
@@ -3100,7 +3100,12 @@ attempt's extra arguments (so `ALLUSERS=1` survives the per-machine retry). A ma
 version first meets the same missing copy in winget's own uninstall ("Uninstall failed with exit code: 1612",
 `0x8A150030`: Java 8), and that line triggers the re-cache too. The re-cache never uninstalls and never edits an
 Installer or Uninstall key; a Store id, no unique entry, no .msi, a bad signature or a different ProductCode each skip
-it with the reason on stderr, and the download folder is always deleted. A network failure partway
+it with the reason on stderr, and the download folder is always deleted. **The first route is not `/fv`** (IP-1191): `/fv`
+re-runs the old product's install sequence, which failed LibreOffice 7.6.7.2 with 1603 (Error 1907, could not register a
+font). So the verified, renamed MSI's folder is first registered as an install source of the product
+(`MsiSourceListAddSourceEx`, per machine, `Add-MsiSource`) and the upgrade run again with nothing repaired; only if that
+upgrade still ends in 1612/1714, or the source cannot be registered, is `/fv` run as before. The output says which route
+was used, and the source and its folder are cleared afterwards. Not yet proven on a real PC: see the IP-1191 card. A network failure partway
 (`0x80072EFF`, `0x80072F19`, `0x80072F78`, `0x80072EE7`, `0x80072EFD`, `0x80072EE2`) is run once more after a minute.
 
 **Two codes are reinstalled, and that is the script's only uninstall outside a Prohibited title.** `0x8A150114` (the
