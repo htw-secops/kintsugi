@@ -1709,6 +1709,48 @@ public class UpgradeScriptTests
         Assert.Contains("holds no ARM64 MSI (it holds: $held)", script);
     }
 
+    /// <summary>
+    /// IP-1211: DisplayLink ships its ARM64 drivers in an Intel-templated MSI named DisplayLink_arm64.msi, so an ARM64 PC
+    /// accepts an Intel MSI whose name says arm64, as well as one whose Template says Arm64.
+    /// </summary>
+    [Fact]
+    public void WingetScript_AnArm64PcAcceptsAnIntelMsiNamedForArm64()
+    {
+        var script = WingetUpgradeScript.Build();
+
+        Assert.Contains("$platform -match '(?i)^arm64$' -or ($platform -match '(?i)^intel$' -and $File.Name -match '(?i)arm64')", script);
+        Assert.Contains("Where-Object { Test-Arm64Msi -File $_ }", script);
+        Assert.Contains("holds no ARM64 MSI (it holds: $held)", script);
+    }
+
+    /// <summary>
+    /// IP-1211: --uninstall runs a maker's silent uninstaller from a table before winget uninstall, waits at most 20
+    /// minutes, and only reads HKLM; an entry Windows Installer has forgotten is exported, then deleted, in uninstall mode.
+    /// </summary>
+    [Fact]
+    public void WingetScript_UninstallModeRunsTheMakersSilentUninstallerAndClearsLeftoverEntries()
+    {
+        var script = WingetUpgradeScript.Build();
+
+        var table = script.IndexOf("$SilentUninstallers = @{", StringComparison.Ordinal);
+        var lookup = script.IndexOf("$SilentUninstallers.ContainsKey(", StringComparison.Ordinal);
+        var wingetUninstall = script.IndexOf("& $winget uninstall --exact --id $AppId --silent", StringComparison.Ordinal);
+        Assert.True(table >= 0 && table < lookup && lookup < wingetUninstall);
+        Assert.Contains("$silent.WaitForExit(20 * 60 * 1000)", script);
+        Assert.DoesNotContain("HKEY_USERS", script);
+        Assert.DoesNotContain("HKU:", script);
+
+        var productState = script.IndexOf("'ProductState', 'GetProperty'", StringComparison.Ordinal);
+        var export = script.IndexOf("reg.exe') export $entry.Key $backup /y", StringComparison.Ordinal);
+        var delete = script.IndexOf("Remove-Item -LiteralPath \"Registry::$($entry.Key)\"", StringComparison.Ordinal);
+        Assert.True(productState >= 0 && productState < export && export < delete);
+        Assert.Contains("ReleaseComObject($installer)", script);
+        Assert.Contains("removed a leftover uninstall entry for $($entry.KeyName): Windows Installer does not know the product", script);
+        // Only in the uninstall branch of the action modes: the delete sits between that branch's winget call and its end.
+        Assert.True(delete > wingetUninstall && delete < script.IndexOf("winget $Mode exited with", StringComparison.Ordinal));
+        Assert.Equal(1, CountOf(script, "Remove-Item -LiteralPath \"Registry::"));
+    }
+
     /// <summary>IP-1191: an error nothing catches ends the run with a line of its own on stderr, never exit 1 and no cause.</summary>
     [Fact]
     public void WingetScript_AnUnexpectedErrorEndsWithALineOnStderr()
@@ -1856,6 +1898,8 @@ public class UpgradeScriptTests
     [InlineData("", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
     [InlineData("", "the installed DisplayLink Graphics is its x64 build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723)")]
     [InlineData("$script:installedPlatform = 'Intel'", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData("function Get-MsiPlatform { param([string] $Path) if ($Path -like '*arm64*') { 'Intel' } else { 'x64' } }", "code=0 calls=uninstall/20|install/25 slept=0 downloads=1")]
+    [InlineData("$script:downloadedName = 'DisplayLink_Win10RS.msi'; function Get-MsiPlatform { param([string] $Path) 'Intel' }", "holds no ARM64 MSI (it holds: DisplayLink_Win10RS.msi (Intel))")]
     [InlineData("$script:arm64 = $false", "code=-1978335159 calls= slept=0 downloads=0")]
     [InlineData("$script:installedPlatform = 'Arm64'", "code=-1978335159 calls= slept=0 downloads=0")]
     [InlineData("$script:installedPlatform = $null", "code=-1978335159 calls= slept=0 downloads=0")]
