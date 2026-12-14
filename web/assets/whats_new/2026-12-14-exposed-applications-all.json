@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "Vulnerabilities > Exposed Applications now lists every application with an open CVE, not only the ones Kintsugi cannot patch. Each row says who fixes it: Kintsugi, another tool, or nobody, and applications nobody owns still come first."}]}
