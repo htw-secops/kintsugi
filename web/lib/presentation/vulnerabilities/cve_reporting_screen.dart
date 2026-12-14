@@ -16,6 +16,7 @@ import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import 'cve_impact_card.dart';
+import 'recent_cves_panel.dart';
 import 'vulnerabilities_bloc.dart';
 
 /// Which published CVEs affect the versions this fleet has installed.
@@ -49,8 +50,18 @@ class CveReportingScreen extends StatelessWidget {
       );
 }
 
-class _VulnerabilitiesView extends StatelessWidget {
+class _VulnerabilitiesView extends StatefulWidget {
   const _VulnerabilitiesView();
+
+  @override
+  State<_VulnerabilitiesView> createState() => _VulnerabilitiesViewState();
+}
+
+class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
+  /// The third tab, "Recently listed". Kept here rather than in the bloc: it is a view over a different list, and the
+  /// bloc's query (filters, sort, page) means nothing to it.
+  bool _recent = false;
+  final _card = GlobalKey<CveImpactCardState>();
 
   @override
   Widget build(BuildContext context) => BlocBuilder<VulnerabilitiesBloc, VulnerabilitiesState>(
@@ -64,7 +75,7 @@ class _VulnerabilitiesView extends StatelessWidget {
                 'exploited in the wild.',
             children: [
               if (state.error != null) AlertBox.error(state.error!),
-              const CveImpactCard(),
+              CveImpactCard(key: _card),
               const SizedBox(height: 20),
               if (overview != null) ...[
                 _SummaryPanel(summary: overview.summary),
@@ -72,11 +83,15 @@ class _VulnerabilitiesView extends StatelessWidget {
                 _CoverageNotice(summary: overview.summary),
                 _FilterBar(
                   knownExploitedOnly: state.knownExploitedOnly,
+                  recent: _recent,
+                  onRecent: (value) => setState(() => _recent = value),
                   totalCveCount: overview.summary.totalCveCount,
                   knownExploitedCount: overview.summary.knownExploitedCount,
                 ),
                 const SizedBox(height: 12),
-                if (state.loading)
+                if (_recent)
+                  RecentCvesPanel(onOpen: (id) => _card.currentState?.openFor(id))
+                else if (state.loading)
                   const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator())
                 // A fleet with nothing assessed has no table to show. Anything else keeps one,
                 // empty or not: the filters and the Clear Filters button live in its toolbar, and
@@ -89,7 +104,7 @@ class _VulnerabilitiesView extends StatelessWidget {
                   _FindingsTable(findings: overview.findings, state: state),
                   _Paginator(overview: overview),
                 ],
-                if (overview.notAffected.isNotEmpty) _NotAffectedList(decisions: overview.notAffected),
+                if (!_recent && overview.notAffected.isNotEmpty) _NotAffectedList(decisions: overview.notAffected),
               ] else if (state.loading)
                 const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator()),
             ],
@@ -265,11 +280,15 @@ class _CoverageNotice extends StatelessWidget {
 class _FilterBar extends StatelessWidget {
   const _FilterBar({
     required this.knownExploitedOnly,
+    required this.recent,
+    required this.onRecent,
     required this.totalCveCount,
     required this.knownExploitedCount,
   });
 
   final bool knownExploitedOnly;
+  final bool recent;
+  final ValueChanged<bool> onRecent;
   final int totalCveCount;
   final int knownExploitedCount;
 
@@ -282,16 +301,21 @@ class _FilterBar extends StatelessWidget {
           // These two numbers count every match in the fleet and know nothing about the header
           // filters, which is why the paginator below says "matching" and this does not: with a
           // Platform filter on, this can honestly read 847 above a page of 31.
-          SegmentedButton<bool>(
+          SegmentedButton<String>(
             segments: [
-              ButtonSegment(value: true, label: Text('Known exploited ($knownExploitedCount)')),
-              ButtonSegment(value: false, label: Text('All matched CVEs ($totalCveCount)')),
+              ButtonSegment(value: 'known', label: Text('Known exploited ($knownExploitedCount)')),
+              ButtonSegment(value: 'all', label: Text('All matched CVEs ($totalCveCount)')),
+              const ButtonSegment(value: 'recent', label: Text('Recently listed')),
             ],
-            selected: {knownExploitedOnly},
+            selected: {recent ? 'recent' : (knownExploitedOnly ? 'known' : 'all')},
             showSelectedIcon: false,
-            onSelectionChanged: (selection) => context
-                .read<VulnerabilitiesBloc>()
-                .add(VulnerabilitiesFilterChanged(selection.first)),
+            onSelectionChanged: (selection) {
+              final value = selection.first;
+              onRecent(value == 'recent');
+              if (value != 'recent') {
+                context.read<VulnerabilitiesBloc>().add(VulnerabilitiesFilterChanged(value == 'known'));
+              }
+            },
           ),
         ],
       );

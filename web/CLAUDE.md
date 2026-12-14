@@ -953,6 +953,7 @@ what it changes on the server is in `src/CLAUDE.md`, "Vulnerability assessment".
 verdict out itself, and `cveImpactFromJson` believes a no only with basis `checked`. The verdict is a toggle; the explanation
 (why, evidence per source, what to fix, the facts) opens under it. The card's text box is the first `TextField` on the screen,
 so a test that wants the table's search boxes starts at index 1.
+The third tab, **Recently listed** (`recent_cves_panel.dart`, `GET /api/admin/vulnerabilities/impact`), lists CISA's last 14 days with the same verdict per row, worst first. It is local state in the view, not the bloc's query, and a click on a row calls `CveImpactCardState.openFor` so the card above shows the full explanation.
 
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an

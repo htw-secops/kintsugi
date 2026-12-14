@@ -59,57 +59,47 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
             .Count();
 
         var evidence = new List<ImpactEvidenceDto>();
-        var reasons = new List<string>();
         var facts = new CveImpactFactsDto(
             vuln?.CvssBaseScore, vuln?.CvssSeverity, vuln?.KnownExploited ?? false, vuln?.KevDateAddedUtc,
             vuln?.CreatedAtUtc, vuln?.KevVendorProject, vuln?.KevProduct, vuln?.KevName,
             vuln?.KevShortDescription ?? vuln?.Description);
 
-        // Condition 1: Kintsugi knows the CVE, and NVD has published its products.
         var scored = vuln?.CvssBaseScore is not null;
+        var matchedLocal = finding is not null;
+        var matched = matchedLocal || falconDevices > 0;
+        var outcome = ImpactRule.Assess(
+            new ImpactRule.Input(vuln is not null, scored, vuln?.KevVendorProject, vuln?.KevProduct, vuln?.CreatedAtUtc, matched),
+            await _vulnerabilities.GetMappingsAsync(cancellationToken),
+            await _vulnerabilities.GetAssessmentSummariesAsync(cancellationToken));
+        var reasons = outcome.Reasons.ToList();
+        var tracked = outcome.Tracked;
+        var name = $"{vuln?.KevVendorProject} {vuln?.KevProduct}".Trim();
+
         if (vuln is null)
         {
-            reasons.Add("Kintsugi has not seen this CVE yet, so it knows nothing about the products it affects.");
             evidence.Add(new(
                 "CVE record", ImpactEvidenceResult.NotVisible, "Kintsugi only reads CVEs that CISA lists or that matched something installed."));
         }
         else if (!scored)
         {
-            reasons.Add("NVD has not scored this CVE yet, so its list of affected products is not published.");
             evidence.Add(new("CVE record", ImpactEvidenceResult.NotVisible, "NVD has not analysed it. This often takes days for a new CVE."));
         }
         else
         {
-            evidence.Add(new("CVE record", ImpactEvidenceResult.Clear, $"NVD scored it {vuln!.CvssBaseScore:0.0} ({vuln.CvssSeverity ?? "unrated"})."));
+            evidence.Add(new("CVE record", ImpactEvidenceResult.Clear, $"NVD scored it {vuln.CvssBaseScore:0.0} ({vuln.CvssSeverity ?? "unrated"})."));
         }
 
-        // Conditions 2 to 4: the product is one Kintsugi tracks, and it was assessed after the CVE was seen.
-        var tracked = false;
-        var vendorKey = Key(vuln?.KevVendorProject);
-        var productKey = Key(vuln?.KevProduct);
-        if (vendorKey.Length == 0 || productKey.Length == 0)
+        if (!outcome.ProductNamed)
         {
-            reasons.Add("Kintsugi does not know which vendor and product this CVE is about (CISA does not list it).");
             evidence.Add(new("Product", ImpactEvidenceResult.NotVisible, "No vendor and product name is known for this CVE."));
+        }
+        else if (tracked)
+        {
+            evidence.Add(new("Product", ImpactEvidenceResult.Clear, $"{name} is tracked. Its installed versions were assessed after Kintsugi saw this CVE."));
         }
         else
         {
-            var summaries = await _vulnerabilities.GetAssessmentSummariesAsync(cancellationToken);
-            var mapping = (await _vulnerabilities.GetMappingsAsync(cancellationToken))
-                .Where(m => m.Status == CpeMappingStatus.Confirmed && SameProduct(m.Vendor, m.Product, vendorKey, productKey))
-                .FirstOrDefault(m => summaries.TryGetValue(m.Id, out var s)
-                    && s.LastError is null && s.LastAssessedUtc is { } at && vuln is not null && at >= vuln.CreatedAtUtc);
-            tracked = mapping is not null;
-            var name = $"{vuln!.KevVendorProject} {vuln.KevProduct}";
-            if (tracked)
-            {
-                evidence.Add(new("Product", ImpactEvidenceResult.Clear, $"{name} is tracked. Its installed versions were assessed after Kintsugi saw this CVE."));
-            }
-            else
-            {
-                reasons.Add($"Kintsugi does not track {name} (no confirmed match, or it was not assessed since this CVE appeared), so it cannot say whether any host has it.");
-                evidence.Add(new("Product", ImpactEvidenceResult.NotVisible, $"{name} is not in the confirmed product list, so installed copies would not be found."));
-            }
+            evidence.Add(new("Product", ImpactEvidenceResult.NotVisible, $"{name} is not in the confirmed product list, so installed copies would not be found."));
         }
 
         // Real matches.
@@ -139,7 +129,7 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
             s.DisplayName, s.Version, s.HostCount, s.SubjectKind == VulnerabilitySubjectKind.OperatingSystemPackage ? "package" : "application")).ToList();
         var action = vuln?.KevRequiredAction;
 
-        if (finding is not null || falconDevices > 0)
+        if (outcome.Basis == CveImpactBasis.Confirmed)
         {
             var hosts = finding?.HostCount ?? 0;
             var headline = hosts > 0
@@ -148,32 +138,14 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
             return new(cveId, true, CveImpactBasis.Confirmed, headline, Array.Empty<string>(), evidence, fixes, action, facts);
         }
 
-        if (reasons.Count > 0)
+        if (outcome.Impacted)
         {
             return new(cveId, true, CveImpactBasis.Assumed,
                 "Impacted (assumed). Kintsugi cannot prove that no host is affected.", reasons, evidence, fixes, action, facts);
         }
 
         return new(cveId, false, CveImpactBasis.Checked,
-            $"Not impacted. {vuln!.KevVendorProject} {vuln.KevProduct} is tracked, NVD has scored the CVE, the product was assessed after it appeared, and no host runs an affected version.",
+            $"Not impacted. {name} is tracked, NVD has scored the CVE, the product was assessed after it appeared, and no host runs an affected version.",
             Array.Empty<string>(), evidence, fixes, action, facts);
-    }
-
-    /// <summary>Letters and digits only, lower-cased.</summary>
-    internal static string Key(string? value) =>
-        new string((value ?? string.Empty).Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
-
-    /// <summary>Same vendor, and the same product or one that begins with the other (CISA's "Acrobat" and the CPE's
-    /// "acrobat_dc"). A short name must match exactly, so "IIS" never matches a longer word that starts with it.</summary>
-    internal static bool SameProduct(string? vendor, string? product, string vendorKey, string productKey)
-    {
-        if (Key(vendor) != vendorKey)
-        {
-            return false;
-        }
-
-        var p = Key(product);
-        return p.Length > 0 && (p == productKey
-            || (productKey.Length >= 4 && p.Length >= 4 && (p.StartsWith(productKey, StringComparison.Ordinal) || productKey.StartsWith(p, StringComparison.Ordinal))));
     }
 }

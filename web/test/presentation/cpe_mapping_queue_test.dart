@@ -356,6 +356,9 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
   @override
   Future<CveImpact> readImpact(String cveId) => throw UnimplementedError();
 
+  @override
+  Future<List<CveImpactListItem>> readImpactList() async => const [];
+
   _FakeVulnerabilityRepository(this._mappings);
 
   List<CpeMapping> _mappings;

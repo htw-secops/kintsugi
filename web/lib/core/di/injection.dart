@@ -349,6 +349,7 @@ void _registerUseCases() {
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
     ..registerSingleton(GetCveImpact(vulnerabilities))
+    ..registerSingleton(GetCveImpactList(vulnerabilities))
     ..registerSingleton(GetCpeMappings(vulnerabilities))
     ..registerSingleton(SearchCpeDictionary(vulnerabilities))
     ..registerSingleton(ConfirmCpeMapping(vulnerabilities))

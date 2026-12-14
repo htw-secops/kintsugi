@@ -186,3 +186,66 @@ public class GetCveImpactQueryHandlerTests
         await Assert.ThrowsAsync<ArgumentException>(() => Run("not-a-cve"));
     }
 }
+
+public class GetCveImpactListQueryHandlerTests
+{
+    private sealed class FixedTime(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
+    private readonly Mock<IVulnerabilityRepository> _vulnerabilities = new() { DefaultValue = DefaultValue.Empty };
+    private readonly Mock<IKevFindingRepository> _falcon = new() { DefaultValue = DefaultValue.Empty };
+
+    public GetCveImpactListQueryHandlerTests()
+    {
+        _vulnerabilities.Setup(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<ApplicationCveMatch>());
+        _vulnerabilities.Setup(r => r.GetKnownExploitedOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<OperatingSystemCveMatch>());
+        _vulnerabilities.Setup(r => r.GetKnownExploitedPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<PackageCveMatch>());
+        _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<CpeMapping>());
+        _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new Dictionary<Guid, AssessmentSummary>());
+        _falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<HostKevFinding>());
+    }
+
+    private static KevAlertRow Row(string cve, double? score, string vendor = "Acme", string product = "Widget", int daysAgo = 1) =>
+        new(cve, vendor, product, "Name", Now.AddDays(-daysAgo), Now.AddDays(10), false, "Short.", "Patch.", score, null, Now.AddDays(-daysAgo));
+
+    private Task<CveImpactListDto> Run(params KevAlertRow[] rows)
+    {
+        _vulnerabilities.Setup(r => r.GetKevAlertsAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(rows);
+        return new GetCveImpactListQueryHandler(_vulnerabilities.Object, _falcon.Object, new FixedTime(Now))
+            .Handle(new GetCveImpactListQuery(), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task OrdersConfirmedThenAssumedThenChecked_AndAgreesWithTheSingleRule()
+    {
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, "widget", "Widget");
+        mapping.Confirm("acme", "widget", CpeSuggestionSource.Manual);
+        _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { mapping });
+        _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, AssessmentSummary> { [mapping.Id] = new(0, 0, Now.AddHours(1), null) });
+        _vulnerabilities.Setup(r => r.GetKnownExploitedPackageCveMatchesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new PackageCveMatch("Debian:12", "nltk", "1", "CVE-2026-3") });
+
+        var result = await Run(
+            Row("CVE-2026-1", 9.8),                     // tracked, scored, no match: a proved no
+            Row("CVE-2026-2", 9.8, "Other", "Thing"),   // not tracked: assumed yes
+            Row("CVE-2026-3", 9.8, "Other", "Thing"));  // a real match: confirmed
+
+        Assert.Equal(new[] { "CVE-2026-3", "CVE-2026-2", "CVE-2026-1" }, result.Items.Select(i => i.CveId));
+        Assert.Equal(new[] { CveImpactBasis.Confirmed, CveImpactBasis.Assumed, CveImpactBasis.Checked }, result.Items.Select(i => i.Basis));
+        Assert.Equal(new[] { true, true, false }, result.Items.Select(i => i.Impacted));
+        Assert.Contains("package", result.Items[0].FoundOn);
+    }
+
+    [Fact]
+    public async Task AnUnscoredCve_IsNeverANo()
+    {
+        var result = await Run(Row("CVE-2026-1", null));
+
+        Assert.True(Assert.Single(result.Items).Impacted);
+    }
+}

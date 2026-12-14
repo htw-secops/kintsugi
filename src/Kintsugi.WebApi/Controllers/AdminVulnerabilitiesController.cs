@@ -116,6 +116,14 @@ public class AdminVulnerabilitiesController : ControllerBase
                 cveExact),
             cancellationToken));
 
+    /// <summary>Every CVE CISA listed lately, each with the same yes or no as the single check. Worst first.</summary>
+    /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>
+    [HttpGet("impact")]
+    [ProducesResponseType(typeof(CveImpactListDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<CveImpactListDto>> GetImpactList(
+        [FromQuery] int days = GetCveImpactListQuery.DefaultDays, CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetCveImpactListQuery(days), cancellationToken));
+
     /// <summary>"Are we impacted by this CVE?" A yes or no with the evidence behind it. Any doubt is a yes.</summary>
     /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>
     [HttpGet("impact/{cveId}")]

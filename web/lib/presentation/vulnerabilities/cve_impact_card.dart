@@ -22,10 +22,11 @@ class CveImpactCard extends StatefulWidget {
   const CveImpactCard({super.key});
 
   @override
-  State<CveImpactCard> createState() => _CveImpactCardState();
+  State<CveImpactCard> createState() => CveImpactCardState();
 }
 
-class _CveImpactCardState extends State<CveImpactCard> {
+/// Public so the recently-listed tab can ask the card to check a row's CVE and show the full explanation.
+class CveImpactCardState extends State<CveImpactCard> {
   final _id = TextEditingController();
   CveImpact? _impact;
   String? _error;
@@ -38,7 +39,17 @@ class _CveImpactCardState extends State<CveImpactCard> {
     super.dispose();
   }
 
-  Future<void> _check() async {
+  /// Fills in [id], checks it and opens the explanation, and brings the card into view.
+  void openFor(String id) {
+    _id.text = id;
+    _check(expand: true);
+    Scrollable.ensureVisible(
+      context,
+      duration: const Duration(milliseconds: 250),
+    );
+  }
+
+  Future<void> _check({bool expand = false}) async {
     final id = _id.text.trim();
     if (id.isEmpty || _busy) return;
     // The server refuses anything else with a bare 400, which reads as a fault. Say what to type instead.
@@ -58,7 +69,7 @@ class _CveImpactCardState extends State<CveImpactCard> {
       if (mounted) {
         setState(() {
           _impact = impact;
-          _open = false;
+          _open = expand;
         });
       }
     } on ApiException catch (error) {

@@ -6,6 +6,7 @@ import 'package:kintsugi_web/domain/entities/cve_impact.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/cve_impact_card.dart';
+import 'package:kintsugi_web/presentation/vulnerabilities/recent_cves_panel.dart';
 
 Map<String, dynamic> _json({
   String basis = 'assumed',
@@ -38,6 +39,15 @@ class _Repo extends Fake implements VulnerabilityRepository {
 
   final Map<String, dynamic> json;
   String? asked;
+
+  @override
+  Future<List<CveImpactListItem>> readImpactList() async => cveImpactListFromJson({
+        'items': [
+          {'cveId': 'CVE-2026-1', 'impacted': true, 'basis': 'confirmed', 'reason': 'Found on this fleet (package).', 'vendor': 'Acme', 'product': 'Widget'},
+          {'cveId': 'CVE-2026-2', 'impacted': false, 'basis': 'checked', 'reason': 'Every affected product was checked.'},
+          {'cveId': 'CVE-2026-3', 'impacted': false, 'basis': 'surprise', 'reason': 'x'},
+        ],
+      });
 
   @override
   Future<CveImpact> readImpact(String cveId) async {
@@ -146,6 +156,39 @@ void main() {
 
       expect(repo.asked, isNull);
       expect(find.textContaining('such as CVE-2026-12345'), findsOneWidget);
+    });
+  });
+
+  group('RecentCvesPanel', () {
+    setUp(() async {
+      await locator.reset();
+    });
+
+    testWidgets('lists each CVE with its verdict, and a click hands the id on', (tester) async {
+      locator.registerSingleton(GetCveImpactList(_Repo(_json())));
+      String? opened;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: RecentCvesPanel(onOpen: (id) => opened = id))),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('CVE-2026-1'), findsOneWidget);
+      expect(find.text('IMPACTED'), findsNWidgets(2));
+      expect(find.text('NOT IMPACTED'), findsOneWidget);
+
+      await tester.tap(find.text('CVE-2026-1'));
+      expect(opened, 'CVE-2026-1');
+    });
+
+    test('a row with an unknown basis is a yes', () {
+      final items = cveImpactListFromJson({
+        'items': [
+          {'cveId': 'CVE-2026-3', 'impacted': false, 'basis': 'surprise', 'reason': 'x'},
+        ],
+      });
+
+      expect(items.single.impacted, isTrue);
+      expect(items.single.basis, ImpactBasis.assumed);
     });
   });
 }

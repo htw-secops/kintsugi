@@ -673,6 +673,9 @@ abstract interface class VulnerabilityRepository {
   /// Whether the fleet is impacted by one CVE: a yes or no with the evidence. Throws with the server's reason for a bad id.
   Future<CveImpact> readImpact(String cveId);
 
+  /// Every CVE CISA listed lately, each with its yes or no, worst first.
+  Future<List<CveImpactListItem>> readImpactList();
+
   /// One page of the fleet's exposure, filtered and sorted as [query] asks.
   ///
   /// Everything in [VulnerabilityQuery] is applied on the server, including the sort: the page is

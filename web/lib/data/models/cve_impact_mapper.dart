@@ -3,6 +3,31 @@ import '../../domain/entities/cve_impact.dart';
 
 /// Reads a `CveImpactDto`. Anything the server says that this does not know reads as the louder value: an unknown basis is
 /// "assumed" and a missing verdict is a yes, so a newer server can never show a calmer answer than it gave.
+ImpactBasis _basisFrom(Object? value) => switch (value) {
+  'confirmed' => ImpactBasis.confirmed,
+  'checked' => ImpactBasis.checked,
+  _ => ImpactBasis.assumed,
+};
+
+/// Reads a `CveImpactListDto`, with the same rule: a no is believed only with basis `checked`.
+List<CveImpactListItem> cveImpactListFromJson(Map<String, dynamic> json) =>
+    listFromJson(json['items'], (e) {
+      final basis = _basisFrom(e['basis']);
+      return CveImpactListItem(
+        cveId: e['cveId'] as String? ?? '',
+        impacted: basis == ImpactBasis.checked
+            ? (e['impacted'] as bool? ?? true)
+            : true,
+        basis: basis,
+        reason: e['reason'] as String? ?? '',
+        vendor: e['vendor'] as String?,
+        product: e['product'] as String?,
+        name: e['name'] as String?,
+        listed: DateTime.tryParse(e['listedUtc'] as String? ?? ''),
+        cvssScore: (e['cvssBaseScore'] as num?)?.toDouble(),
+      );
+    });
+
 CveImpact cveImpactFromJson(Map<String, dynamic> json) {
   final facts = (json['facts'] as Map<String, dynamic>?) ?? const {};
   final basis = switch (json['basis']) {

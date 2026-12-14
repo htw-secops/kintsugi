@@ -831,6 +831,7 @@ without error after Kintsugi first saw the CVE (`CreatedAtUtc`). There is delibe
 nobody tracks fails the third condition by itself, so IIS, a .NET runtime or a firmware flaw is a yes until the agent reports
 it. The cost is false alarms for a brand-new CVE until NVD scores it; the panel says "assumed" so they can be told apart. A CVE
 Kintsugi has never seen is a yes too. The web mapper reads any unknown basis as assumed and believes a no only with basis `checked`.
+`ImpactRule` is that rule in one place, used by the single check and by `GET /api/admin/vulnerabilities/impact` (the Recently listed tab: CISA's last 14 days, one read of the matches and mappings for every row, confirmed first), so the two cannot disagree.
 
 **A KEV entry cannot tell you whether you are affected.** CISA's catalogue is a CVE id, a vendor, a
 product and a due date, with **no version ranges at all**. So `KnownExploited` is only ever an

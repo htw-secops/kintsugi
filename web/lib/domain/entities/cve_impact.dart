@@ -100,3 +100,31 @@ class CveImpact extends Equatable {
     summary,
   ];
 }
+
+/// One row of the recently-listed tab. Mirrors `CveImpactListItemDto`.
+class CveImpactListItem extends Equatable {
+  const CveImpactListItem({
+    required this.cveId,
+    required this.impacted,
+    required this.basis,
+    required this.reason,
+    required this.vendor,
+    required this.product,
+    required this.name,
+    required this.listed,
+    required this.cvssScore,
+  });
+
+  final String cveId;
+  final bool impacted;
+  final ImpactBasis basis;
+  final String reason;
+  final String? vendor;
+  final String? product;
+  final String? name;
+  final DateTime? listed;
+  final double? cvssScore;
+
+  @override
+  List<Object?> get props => [cveId, impacted, basis, reason, vendor, product, name, listed, cvssScore];
+}
