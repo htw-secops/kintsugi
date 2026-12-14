@@ -1,0 +1,4 @@
+{"changes": [
+  {"kind": "new", "text": "The Autonomy page now has a \"CVE mappings to check\" card. It shows how many mappings wait for review and how many confirmed ones have an exploited CVE open, lists the ones that cover the most devices, and has buttons that open CVE Mapping already filtered, where you approve."},
+  {"kind": "improved", "text": "On CVE Mapping, mappings that already put devices on an exploited CVE now come right after the ones awaiting review, so the riskiest rows are checked first."}
+]}

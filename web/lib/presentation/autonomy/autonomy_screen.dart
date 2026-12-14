@@ -23,6 +23,7 @@ import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
+import 'autonomy_mapping_review.dart';
 import 'autonomy_model.dart';
 import 'autonomy_pdf.dart';
 import 'autonomy_rings.dart';
@@ -75,6 +76,9 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   KevBacklog? _kev;
   int? _assessed;
   int? _notAssessed;
+
+  /// The CVE mapping queue, for the "mappings to check" card. Null until read, and left null if it cannot be: no card.
+  MappingReview? _mappingReview;
   ReportOptions _options = const ReportOptions();
   final _commentary = TextEditingController();
 
@@ -84,6 +88,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     // Once: the CVEs do not depend on the period, and this read carries every match row.
     _loadCves();
     _loadKev();
+    _loadMappingReview();
     _load();
   }
 
@@ -99,6 +104,17 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       if (mounted) setState(() => _kev = kev);
     } on ApiException {
       if (mounted) setState(() => _kev = null);
+    }
+  }
+
+  Future<void> _loadMappingReview() async {
+    // Registered or not, as the host page's printer panel does it: a test that pumps this page alone gets no card.
+    if (!locator.isRegistered<GetCpeMappings>()) return;
+    try {
+      final review = MappingReview.from(await locator<GetCpeMappings>()());
+      if (mounted) setState(() => _mappingReview = review);
+    } on ApiException {
+      if (mounted) setState(() => _mappingReview = null);
     }
   }
 
@@ -254,6 +270,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         const SizedBox(height: 16),
         AutonomyRings(data: data, findings: _cves, total: _cveTotal, onAnchor: _goTo, kev: _kev, assessed: _assessed, notAssessed: _notAssessed),
         const SizedBox(height: 16),
+        if (_mappingReview != null) ...[
+          MappingReviewCard(review: _mappingReview!),
+          const SizedBox(height: 16),
+        ],
         KeyedSubtree(
           key: _causesKey,
           child: _Causes(

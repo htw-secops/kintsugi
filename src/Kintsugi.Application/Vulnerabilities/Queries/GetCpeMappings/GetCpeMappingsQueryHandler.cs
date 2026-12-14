@@ -106,10 +106,12 @@ public class GetCpeMappingsQueryHandler : IRequestHandler<GetCpeMappingsQuery, I
                 confidence.Reason));
         }
 
-        // Most widely installed first, so the confirmations that buy the most coverage are the
-        // ones at the top of the queue.
+        // Suggested first, then a mapping that already puts devices on an exploited CVE (a wrong one shows up as
+        // a jump in the KEV backlog, so those are the ones worth a second look), then most widely installed, so
+        // the confirmations that buy the most coverage are the ones at the top of the queue.
         return result
             .OrderByDescending(m => m.Status == CpeMappingStatus.Suggested)
+            .ThenByDescending(m => m.KnownExploitedCount > 0)
             .ThenByDescending(m => m.HostCount)
             .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
