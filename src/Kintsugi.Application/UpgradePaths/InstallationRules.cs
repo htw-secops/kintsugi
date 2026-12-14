@@ -65,7 +65,8 @@ public static class InstallationRules
     /// </remarks>
     public static bool IsSuperseded(
         Installation row, IEnumerable<Installation> sameHost, string? target, string? alternativeTarget = null) =>
-        sameHost.Any(other =>
+        IsLowerEntryOfSameName(row, sameHost)
+        || sameHost.Any(other =>
             other.ParentApplicationId == row.ParentApplicationId
             && !string.Equals(other.Name, row.Name, StringComparison.OrdinalIgnoreCase)
             && ((row.ParentApplicationId is not null
@@ -75,6 +76,27 @@ public static class InstallationRules
             && other.UpdateAvailable != true
             && !other.PerUserOnly
             && (VersionComparer.IsAtLeast(other.Version, target) || VersionComparer.IsAtLeast(other.Version, alternativeTarget)));
+
+    /// <summary>
+    /// Whether another installation on the same host has exactly <paramref name="row"/>'s name (trimmed, any case) and
+    /// a higher version, so that only the highest one is judged (IP-1212).
+    /// </summary>
+    /// <remarks>
+    /// The Visual C++ 2005 x64 SP1 install (8.0.61000) leaves the RTM entry (8.0.50727.42) beside it, under one name. Only
+    /// the lower one is ever "behind", so it was offered, "patched" and offered again every day on several PCs for ever.
+    /// Only the highest version of a name is evaluated; the others are never served and never counted as pending, and a
+    /// failure on one is closed by the reconciler like any other superseded registration. Two different names are two
+    /// applications and are both judged. Both versions must be readable, and the higher one must not be a per-user-only
+    /// row, whose version is the lowest among whoever is signed in and so proves nothing.
+    /// </remarks>
+    public static bool IsLowerEntryOfSameName(Installation row, IEnumerable<Installation> sameHost) =>
+        VersionComparer.IsReadable(row.Version)
+        && sameHost.Any(other =>
+            other.ParentApplicationId == row.ParentApplicationId
+            && string.Equals(other.Name.Trim(), row.Name.Trim(), StringComparison.OrdinalIgnoreCase)
+            && !other.PerUserOnly
+            && VersionComparer.IsReadable(other.Version)
+            && VersionComparer.IsNewer(other.Version, row.Version));
 
     /// <summary>
     /// Whether two names are the same up to a trailing dotted version, and those versions differ only in their

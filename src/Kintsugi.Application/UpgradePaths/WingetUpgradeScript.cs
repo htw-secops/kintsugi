@@ -289,6 +289,47 @@ public static class WingetUpgradeScript
                 return $name
             }
 
+            # Where Windows Installer expects the cached copy of a per-machine product's MSI: the LocalPackage value of its
+            # InstallProperties key (read only), when it names a .msi directly under $env:WINDIR\Installer. $null for a
+            # per-user product, no value, or any other path (IP-1212).
+            function Get-MsiLocalPackagePath {
+                param([string] $ProductCode)
+                try {
+                    if (-not (Test-PerMachineMsi -Name $AppName)) { return $null }
+                    $packed = ConvertTo-PackedProductCode $ProductCode
+                    if (-not $packed) { return $null }
+                    $properties = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\$packed\InstallProperties" -ErrorAction Stop
+                    $property = $properties.PSObject.Properties['LocalPackage']
+                    $path = if ($property) { ([string] $property.Value).Trim() } else { '' }
+                    if (-not $path) { return $null }
+                    $folder = [IO.Path]::GetFullPath((Join-Path $env:WINDIR 'Installer')).TrimEnd('\')
+                    $full = [IO.Path]::GetFullPath($path)
+                    if ($full -notmatch '\.msi$' -or (Split-Path -Parent $full).TrimEnd('\') -ine $folder) { return $null }
+                    return $full
+                } catch {
+                    return $null
+                }
+            }
+
+            # Puts the verified MSI at $To, the cached copy Windows Installer wants, and runs no installer sequence: it writes one
+            # file and edits no registry key. Only into a place where nothing is, and kept only when the copy's SHA-256 is the
+            # source's; a copy that differs is deleted again. Returns $true when the file is there and identical.
+            function Copy-MsiToLocalPackage {
+                param([string] $From, [string] $To)
+                try {
+                    if (Test-Path -LiteralPath $To) { return $false }
+                    Copy-Item -LiteralPath $From -Destination $To -ErrorAction Stop
+                    if ((Get-FileHash -LiteralPath $To -Algorithm SHA256).Hash -ine (Get-FileHash -LiteralPath $From -Algorithm SHA256).Hash) {
+                        Remove-Item -LiteralPath $To -Force -ErrorAction SilentlyContinue
+                        return $false
+                    }
+                    return $true
+                } catch {
+                    Remove-Item -LiteralPath $To -Force -ErrorAction SilentlyContinue
+                    return $false
+                }
+            }
+
             # Runs msiexec and waits for it. The caller quotes any path in $Arguments.
             function Invoke-Msiexec {
                 param([string[]] $Arguments)
@@ -484,6 +525,20 @@ public static class WingetUpgradeScript
                             }
                             # The same verified MSI goes on to the repair below, so it is not downloaded twice.
                             [Console]::Out.WriteLine("the verified $($msi.Name) could not be registered as an install source (Windows Installer answered $added), so the cache is repaired with msiexec /fv")
+                        }
+                        # The last route but one (IP-1212): the verified MSI is copied to the exact file Windows Installer looks for,
+                        # because /fv re-runs the old product's install sequence and its RegisterFonts failed two PCs' LibreOffice
+                        # 7.6.7.2 with Error 1907. A missing LocalPackage value, a path outside Windows\Installer, a file that is
+                        # already there or a copy that differs from the source keeps the /fv route below.
+                        $localPackage = Get-MsiLocalPackagePath -ProductCode $installed.ProductCode
+                        if ($localPackage -and -not (Test-Path -LiteralPath $localPackage)) {
+                            if (Copy-MsiToLocalPackage -From $msi.FullName -To $localPackage) {
+                                [Console]::Out.WriteLine("copied the verified $($msi.Name) to $localPackage, the cached copy Windows Installer registered for $productCode (route: file copy, no installer run)")
+                                return $true
+                            }
+                            [Console]::Out.WriteLine("the verified $($msi.Name) could not be copied to $localPackage (or the copy differed), so the cache is repaired with msiexec /fv")
+                        } else {
+                            [Console]::Out.WriteLine('no missing LocalPackage file under Windows\Installer was found for this product, so the cache is repaired with msiexec /fv')
                         }
                         [Console]::Out.WriteLine("re-caching $($msi.Name) ($productCode) with msiexec /fv (route: msiexec /fv)")
                         $recacheLog = Join-Path $work 'recache.log'
@@ -750,8 +805,12 @@ public static class WingetUpgradeScript
             function Invoke-ReinstallForUpgrade {
                 param([int] $Code)
                 $foreign = Get-ForeignArchitectureBlock -Code $Code
-                if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign) { return $Code }
-                $why = if ($foreign) { "the installed $AppName is its $foreign build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723)" } elseif ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
+                # The fourth trigger (IP-1212, the owner's yes of 15 Dec 2026, Adobe Acrobat only): winget's 0x8A150006 with the
+                # installer's own exit 1646, ERROR_PATCH_REMOVAL_UNSUPPORTED. Acrobat's update cannot remove an earlier patch of
+                # the installed one and fails the same way every cycle. Any other id with 1646 is left alone.
+                $acrobatPatch = ($Code -eq -1978335226 -and $AppId -like 'Adobe.Acrobat*' -and (Get-InstallerExitCode) -eq 1646)
+                if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign -and -not $acrobatPatch) { return $Code }
+                $why = if ($acrobatPatch) { "Acrobat's update cannot remove an earlier Acrobat patch (installer exit 1646)" } elseif ($foreign) { "the installed $AppName is its $foreign build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723)" } elseif ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
                 if ($source -ne 'winget') {
                     [Console]::Error.WriteLine("not reinstalled: $why, and $AppId is not a winget-source package")
                     return $Code
@@ -933,6 +992,15 @@ public static class WingetUpgradeScript
             function Get-InstallerEvidence {
                 $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
                 $evidence += @(Select-InstallerLogErrors -Path $installerLog)
+                # Evidence only (IP-1212). 1603 from a Visual C++ bundle writes its MSI errors to its own dd_ log, not to --log.
+                if ((Get-InstallerExitCode) -eq 1603 -and $env:WINDIR) {
+                    $bundleLog = @(Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Temp') -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^dd_(vcredist|wcf)_.*\.log$' -and $_.LastWriteTime -gt (Get-Date).AddHours(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+                    if ($bundleLog.Count -gt 0) { $evidence += @(Select-InstallerLogErrors -Path $bundleLog[0].FullName -Count 10) }
+                }
+                # 1646 is a patch that cannot be removed: the lines of the log that name a patch or its removal.
+                if ((Get-InstallerExitCode) -eq 1646 -and (Test-Path -LiteralPath $installerLog -PathType Leaf)) {
+                    $evidence += @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '(?i)\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}.*patch|patch.*\{[0-9A-F]{8}-|removal|remov\w* patch' } | Select-Object -Last 10)
+                }
                 return @($evidence | ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
             }
 
@@ -1364,8 +1432,11 @@ public static class WingetUpgradeScript
                     # An uninstaller that waits for a click is run by its maker's own silent form first (IP-1211), when the
                     # table below has one, and when that removes the application there is nothing for winget to do.
                     # Maker's executable file name -> its silent arguments, one row each with the maker's source.
-                    # Empty until HP's published guidance for UninstallHPSA.exe has been checked (IP-1211).
+                    # UninstallHPSA.exe: HP's own silent form, from https://h30434.www3.hp.com/t5/Desktop-Software-and-How-To-Questions/HP-Support-Assistant-Silent-Uninstall/m-p/7832091
+                    # and https://silentinstallhq.com/hp-support-assistant-silent-uninstall-powershell/ . UninstallKeepPreferences=FALSE
+                    # suppresses the "save personal settings" prompt, which would otherwise wait for a click.
                     $SilentUninstallers = @{
+                        'UninstallHPSA.exe' = '/s /v/qn UninstallKeepPreferences=FALSE'
                     }
                     $uninstallRoots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
                     # The HKLM uninstall entries (both views, never a user hive: IP-1165) whose DisplayName is exactly $AppName.
