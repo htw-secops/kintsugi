@@ -14,9 +14,9 @@ import '../../core/widgets/panel.dart';
 import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
+import 'cve_statement.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
-import 'cve_statement.dart';
 import 'vulnerabilities_bloc.dart';
 
 /// Which published CVEs affect the versions this fleet has installed.

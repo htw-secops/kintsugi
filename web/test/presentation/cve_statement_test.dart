@@ -41,6 +41,7 @@ void main() {
     expect(text, contains('CVSS 9.8 (CRITICAL)'));
     expect(text, contains('actively exploited (added 2026-10-18)'));
     expect(text, contains('https://nvd.nist.gov/vuln/detail/CVE-2026-1111'));
+    expect(text, contains('by product name and version range'));
   });
 
   test('an unscored, unlisted CVE says so and does not claim exploitation', () {

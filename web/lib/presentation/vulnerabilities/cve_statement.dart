@@ -28,6 +28,7 @@ String cveStatement(VulnerabilityFinding finding, {DateTime? now}) {
     '',
     for (final kind in finding.affectedSubjects.map((s) => s.subjectKind).toSet()) '${kind.label}: ${kind.sourceLabel}',
     '',
+    'How we matched it: by product name and version range. We did not test the computers themselves.',
     'This is a scan result, not a confirmed compromise. Details: ${finding.nvdUrl}',
   ];
   return lines.join('\n');
