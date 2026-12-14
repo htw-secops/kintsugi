@@ -1946,6 +1946,32 @@ public class UpgradeScriptTests
         Assert.True(script.IndexOf("'UninstallHPSA.exe' = ", StringComparison.Ordinal) > script.IndexOf("$SilentUninstallers = @{", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// IP-1211: an unquoted UninstallString is read up to its .exe, not up to the first space, so an unquoted path under
+    /// Program Files (x86) still yields its file name for the silent-uninstaller table.
+    /// </summary>
+    [Theory]
+    [InlineData("C:\\Program Files (x86)\\HP\\HP Support Framework\\UninstallHPSA.exe /x", "UninstallHPSA.exe")]
+    [InlineData("C:\\Program Files (x86)\\HP\\HP Support Framework\\UNINSTALLHPSA.EXE", "UNINSTALLHPSA.EXE")]
+    [InlineData("\"C:\\Program Files\\HP\\UninstallHPSA.exe\" /x", "UninstallHPSA.exe")]
+    public void WingetScript_ReadsAnUnquotedUninstallStringUpToItsExe(string uninstallString, string expectedFile)
+    {
+        var script = WingetUpgradeScript.Build();
+        Assert.Contains("elseif ($entry.UninstallString -match '(?i)^(.+?\\.exe)(?=\\s|$)') { $Matches[1] }", script);
+
+        var result = WingetFunctions($$"""
+            $u = '{{uninstallString.Replace("'", "''")}}'
+            $exe = if ($u -match '^"([^"]+)"') { $Matches[1] } elseif ($u -match '(?i)^(.+?\.exe)(?=\s|$)') { $Matches[1] } else { '' }
+            Split-Path -Leaf $exe
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(expectedFile, result.Value.Output.Trim());
+    }
+
     /// <summary>IP-1191: an error nothing catches ends the run with a line of its own on stderr, never exit 1 and no cause.</summary>
     [Fact]
     public void WingetScript_AnUnexpectedErrorEndsWithALineOnStderr()
