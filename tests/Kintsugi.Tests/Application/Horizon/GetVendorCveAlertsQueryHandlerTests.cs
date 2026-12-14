@@ -19,15 +19,16 @@ public class GetVendorCveAlertsQueryHandlerTests
     private readonly Mock<IKevFindingRepository> _falcon = new() { DefaultValue = DefaultValue.Empty };
     private readonly List<KevAlertRow> _rows = new();
     private readonly List<HostKevFinding> _findings = new();
+    private readonly List<FleetCveSource> _fleet = new();
 
     public GetVendorCveAlertsQueryHandlerTests()
     {
         _vulnerabilities
             .Setup(r => r.GetKevAlertsAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => _rows);
-        _vulnerabilities.Setup(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<ApplicationCveMatch>());
-        _vulnerabilities.Setup(r => r.GetKnownExploitedOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<OperatingSystemCveMatch>());
-        _vulnerabilities.Setup(r => r.GetKnownExploitedPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<PackageCveMatch>());
+        _vulnerabilities
+            .Setup(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => _fleet);
         _falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _findings);
     }
 
@@ -36,7 +37,7 @@ public class GetVendorCveAlertsQueryHandlerTests
             .Handle(new GetVendorCveAlertsQuery(since), CancellationToken.None);
 
     private static KevAlertRow Row(string cve, string? vendor = "Microsoft", double? score = null) =>
-        new(cve, vendor, "IIS", "IIS Remote Code Execution", Now.AddDays(-1), Now.AddDays(20), false, "Short.", "Patch it.",
+        new(cve, vendor, "IIS", "IIS Remote Code Execution", Now.AddDays(-1), null, null, Now.AddDays(20), false, "Short.", "Patch it.",
             score, score is null ? null : "CRITICAL", Now.AddHours(-3));
 
     private static HostKevFinding Finding(string cve, KevFindingState state, string? exprt = null)
@@ -64,9 +65,7 @@ public class GetVendorCveAlertsQueryHandlerTests
     public async Task AFindingOnTheFleet_NamesWhereItWasFound_AndAStaleDuplicateDoesNot()
     {
         _rows.AddRange(new[] { Row("CVE-2026-1", score: 9.8), Row("CVE-2026-2"), Row("CVE-2026-3") });
-        _vulnerabilities
-            .Setup(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { new ApplicationCveMatch("iis", "10", "cve-2026-1") });
+        _fleet.Add(new FleetCveSource("cve-2026-1", "application"));
         _findings.Add(Finding("CVE-2026-2", KevFindingState.Unmatched));
         _findings.Add(Finding("CVE-2026-3", KevFindingState.StaleDuplicate));
 
@@ -121,6 +120,41 @@ public class GetVendorCveAlertsQueryHandlerTests
         var asked = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
         Assert.Equal(asked, (await Run(asked)).Since);
         _vulnerabilities.Verify(r => r.GetKevAlertsAsync(asked, GetVendorCveAlertsQuery.MaxAlerts, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ACveOnlyVulnCheckLists_SaysSo_AndAFleetMatchStillMakesItCritical()
+    {
+        var vulnCheckOnly = Row("CVE-2026-1") with
+        {
+            CisaAddedUtc = null, VulnCheckAddedUtc = Now.AddDays(-2), VulnCheckEvidence = "canary", DueDateUtc = null,
+        };
+        _rows.AddRange(new[] { vulnCheckOnly, vulnCheckOnly with { CveId = "CVE-2026-2", VulnCheckEvidence = "reported" } });
+        _fleet.Add(new FleetCveSource("CVE-2026-2", "application"));
+
+        var alerts = (await Run()).Alerts.ToDictionary(a => a.Cve);
+
+        Assert.Equal(new[] { "vulncheck" }, alerts["CVE-2026-1"].Sources);
+        Assert.Null(alerts["CVE-2026-1"].CisaDateAdded);
+        Assert.Equal(Now.AddDays(-2), alerts["CVE-2026-1"].DateAdded);
+        Assert.Equal("canary", alerts["CVE-2026-1"].VulnCheckEvidence);
+        Assert.Equal("normal", alerts["CVE-2026-1"].Priority);
+        Assert.Contains("honeypots", alerts["CVE-2026-1"].PriorityReason);
+        Assert.Equal("critical", alerts["CVE-2026-2"].Priority);
+        Assert.Contains("reported", alerts["CVE-2026-2"].PriorityReason);
+    }
+
+    [Fact]
+    public async Task ACveBothListAndTheEarlierDateIsTheOneShown()
+    {
+        _rows.Add(Row("CVE-2026-1") with { CisaAddedUtc = Now.AddDays(-1), VulnCheckAddedUtc = Now.AddDays(-19) });
+
+        var alert = Assert.Single((await Run()).Alerts);
+
+        Assert.Equal(new[] { "cisa", "vulncheck" }, alert.Sources);
+        Assert.Equal(Now.AddDays(-19), alert.DateAdded);
+        Assert.Equal(Now.AddDays(-1), alert.CisaDateAdded);
+        Assert.Contains("CISA's and VulnCheck's", alert.PriorityReason);
     }
 
     [Theory]

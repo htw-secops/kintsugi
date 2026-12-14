@@ -10,6 +10,7 @@ namespace Kintsugi.Tests.Application.Vulnerabilities;
 public class KevCheckOnlyTests
 {
     private readonly Mock<IVulnerabilitySettingsProvider> _settingsProvider = new();
+    private readonly Mock<IVulnCheckKevClient> _vulnCheck = new();
     private readonly Mock<IVulnerabilitySettingsRepository> _settingsRepository = new();
     private readonly Mock<IVulnerabilityRepository> _repository = new() { DefaultValue = DefaultValue.Empty };
     private readonly Mock<IKevCatalogClient> _kevCatalogClient = new();
@@ -95,6 +96,7 @@ public class KevCheckOnlyTests
         _settingsRepository.Object,
         _repository.Object,
         _kevCatalogClient.Object,
+        _vulnCheck.Object,
         _nvdClient.Object,
         _osvClient.Object,
         _packageRepository.Object,
@@ -248,5 +250,55 @@ public class KevCheckOnlyTests
         Assert.Null(first.NvdCheckedUtc);
         Assert.Null(second.NvdCheckedUtc);
         _nvdClient.Verify(c => c.GetCveAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private static VulnCheckEntry Listed(string cve, bool canary = false) =>
+        new(cve, "Rejetto", "hfs2", "Rejetto hfs2 Template Injection", DateTimeOffset.UtcNow.AddDays(-1), "Remote code execution.", canary);
+
+    [Fact]
+    public async Task WithoutAToken_VulnCheckIsNeverAsked()
+    {
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(false);
+        CatalogLists();
+
+        await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        _vulnCheck.Verify(c => c.GetRecentAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AVulnCheckEntry_IsStoredBesideCisas_AndNeverMakesTheCveKnownExploited()
+    {
+        var created = new List<Vulnerability>();
+        _repository.Setup(r => r.AddVulnerabilityAsync(It.IsAny<Vulnerability>(), It.IsAny<CancellationToken>()))
+            .Callback<Vulnerability, CancellationToken>((v, _) => created.Add(v)).Returns(Task.CompletedTask);
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(true);
+        _vulnCheck.Setup(c => c.GetRecentAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Listed("CVE-2026-9", canary: true) });
+        CatalogLists();
+
+        var result = await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        var stored = created.Single(v => v.CveId == "CVE-2026-9");
+        Assert.NotNull(stored.VulnCheckAddedUtc);
+        Assert.Equal("Rejetto", stored.VulnCheckVendorProject);
+        Assert.Equal("canary", stored.VulnCheckEvidence);
+        Assert.False(stored.KnownExploited);
+        Assert.True(result.Succeeded);
+    }
+
+    [Fact]
+    public async Task VulnCheckFailing_IsReported_AndDoesNotStopTheRun()
+    {
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(true);
+        _vulnCheck.Setup(c => c.GetRecentAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Kintsugi.Application.Common.Exceptions.ExternalServiceException("VulnCheck answered 401 Unauthorized."));
+        CatalogLists();
+
+        var result = await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("VulnCheck", result.Message);
+        Assert.True(result.Attempted);
     }
 }

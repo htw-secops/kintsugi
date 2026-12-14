@@ -3921,6 +3921,24 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("VulnCheckAddedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("VulnCheckEvidence")
+                        .HasColumnType("text");
+
+                    b.Property<string>("VulnCheckName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("VulnCheckProduct")
+                        .HasColumnType("text");
+
+                    b.Property<string>("VulnCheckShortDescription")
+                        .HasColumnType("text");
+
+                    b.Property<string>("VulnCheckVendorProject")
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CveId")
