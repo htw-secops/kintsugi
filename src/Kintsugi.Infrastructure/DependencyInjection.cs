@@ -45,6 +45,7 @@ public static class DependencyInjection
         services.AddScoped<IBaselineRepository, BaselineRepository>();
         services.AddScoped<IHostEventRepository, HostEventRepository>();
         services.AddScoped<IHostUpdateDownloadRepository, HostUpdateDownloadRepository>();
+        services.AddScoped<IHostUpdateHistoryRepository, HostUpdateHistoryRepository>();
         services.AddScoped<IBitLockerKeyRepository, BitLockerKeyRepository>();
         services.AddSingleton<IBitLockerKeyProtector, Kintsugi.Infrastructure.Security.DataProtectionBitLockerKeyProtector>();
         services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();

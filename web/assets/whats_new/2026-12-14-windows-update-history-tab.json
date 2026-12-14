@@ -1,0 +1,1 @@
+{"changes": [{"kind": "new", "text": "A Windows host's page has a new Update history tab that lists Windows' own record of what it installed or removed, with the error code for each failure. It fills in once the Windows agent sends it; a PC that has not sent it yet says so."}]}

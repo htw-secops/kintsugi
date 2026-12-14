@@ -27,6 +27,7 @@ import '../bitlocker/host_bitlocker_keys_panel.dart';
 import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
 import 'os_failure_card.dart';
+import 'update_history_tab.dart';
 
 /// Everything about one host in one place: what is wrong with it, what happened to it and when, what
 /// is waiting to be installed, and what the installs said when they failed.
@@ -49,6 +50,9 @@ enum _Tab {
   activity('Activity'),
   pending('Pending updates'),
   logs('Logs'),
+
+  /// Windows' own list of what it installed; only offered for a Windows host.
+  updateHistory('Update history'),
 
   /// A way into the host's terminal from its own page, so there is no need to go back to Hosts to open one.
   terminal('Terminal');
@@ -228,7 +232,7 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final tab in _Tab.values)
+              for (final tab in _Tab.values.where((t) => t != _Tab.updateHistory || data.isWindows))
                 _TabButton(label: tab.label, selected: _tab == tab, onTap: () => setState(() => _tab = tab)),
             ],
           ),
@@ -245,6 +249,7 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
               ),
             _Tab.pending => _Pending(data: data),
             _Tab.logs => _Logs(data: data),
+            _Tab.updateHistory => UpdateHistoryTab(hostId: data.hostId),
             _Tab.terminal => _TerminalTab(
                 hostname: data.hostname,
                 onTerminal: () => _goToHost(Routes.remoteShell(data.hostId), data.hostname),
