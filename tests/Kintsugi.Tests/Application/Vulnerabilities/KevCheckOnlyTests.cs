@@ -128,8 +128,9 @@ public class KevCheckOnlyTests
 
         await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
 
-        Assert.Null(chrome.Assessment.LastAssessedUtc);
-        Assert.NotNull(slack.Assessment.LastAssessedUtc);
+        // Chrome was named, so NVD is asked about it and nothing else.
+        _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.Is<string>(n => n.Contains(":chrome:")), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -161,5 +162,24 @@ public class KevCheckOnlyTests
         await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
 
         Assert.NotNull(office.Assessment.LastAssessedUtc);
+    }
+
+    [Fact]
+    public async Task TheHourlyPass_AsksNvdOnlyAboutTheNamedPair_NotTheHeadOfTheQueue()
+    {
+        var chrome = Confirmed("google", "chrome");
+        var slack = Confirmed("slack", "slack");
+        _repository.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Mapping, slack.Mapping });
+        _repository.Setup(r => r.GetAssessmentsForMappingAsync(chrome.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Assessment });
+        _repository.Setup(r => r.GetAssessmentsForMappingAsync(slack.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { slack.Assessment });
+        // The daily queue's head is a pair the new CVE does not name. The hourly pass must not touch it.
+        _repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { slack.Assessment });
+        CatalogLists(Entry("CVE-2026-1", "Google", "Chrome"));
+
+        await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.Is<string>(n => n.Contains(":chrome:")), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        _repository.Verify(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }
