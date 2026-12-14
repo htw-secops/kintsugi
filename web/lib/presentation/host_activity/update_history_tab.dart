@@ -79,9 +79,7 @@ class _UpdateHistoryTabState extends State<UpdateHistoryTab> {
         ),
         if (history.retrying) ...[
           const SizedBox(height: 12),
-          const AlertBox.info(
-            'Kintsugi is retrying this PC’s Windows update until it installs. It is also in Autonomy and on the Activity tab.',
-          ),
+          _retryBanner(history, stamp),
         ],
         const SizedBox(height: 12),
         if (entries.isEmpty)
@@ -108,6 +106,29 @@ class _UpdateHistoryTabState extends State<UpdateHistoryTab> {
             ],
           ),
       ],
+    );
+  }
+
+  /// What Kintsugi is doing about the open failure, in numbers a person can check on the timeline.
+  Widget _retryBanner(UpdateHistory history, DateFormat stamp) {
+    if (history.retryStopped) {
+      return AlertBox.error(
+        'Kintsugi tried ${history.retriesUsed} times and has stopped, so this PC needs a person. '
+        'The failure stays open in Autonomy and on the Activity tab.',
+      );
+    }
+    if (!history.autoRetry) {
+      return const AlertBox.info(
+        'Kintsugi does not retry this one: trying again cannot fix this cause (see What to do). '
+        'It is open in Autonomy and on the Activity tab.',
+      );
+    }
+    final next = history.nextRetryUtc;
+
+    return AlertBox.info(
+      'Kintsugi has tried ${history.retriesUsed} of ${history.maxRetries} times. '
+      '${next != null && next.isAfter(DateTime.now()) ? 'The next try is after ${stamp.format(next.toLocal())}, when the PC next sends this list. ' : 'It tries again when the PC next sends this list (about once a day). '}'
+      'It stops after ${history.maxRetries} tries and leaves the failure for a person.',
     );
   }
 

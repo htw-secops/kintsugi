@@ -17,8 +17,9 @@ class _Fake implements UpdateHistoryRepository {
   Future<UpdateHistory> get(String hostId) async => history;
 }
 
-UpdateHistory _history(List<Map<String, Object?>> entries, {String? last = '2026-12-14T06:10:00+00:00', bool retrying = false}) =>
-    updateHistoryFromJson({'hostId': 'h', 'hostname': 'LAPTOP-0042', 'lastReportedUtc': last, 'retrying': retrying, 'entries': entries});
+UpdateHistory _history(List<Map<String, Object?>> entries, {String? last = '2026-12-14T06:10:00+00:00', bool retrying = false, Map<String, Object?> retry = const {}}) =>
+    updateHistoryFromJson(
+        {'hostId': 'h', 'hostname': 'LAPTOP-0042', 'lastReportedUtc': last, 'retrying': retrying, ...retry, 'entries': entries});
 
 Map<String, Object?> _entry(String title, String result,
         {String operation = 'Install', String? code, String? cause, String? explanation, String? fix}) =>
@@ -74,7 +75,7 @@ void main() {
       _history([
         _entry('KB1', 'SucceededWithErrors',
             code: '0x80070070', cause: 'Not enough disk space', explanation: 'The drive is full.', fix: 'Free some space.'),
-      ], retrying: true),
+      ], retrying: true, retry: {'retriesUsed': 1, 'maxRetries': 3}),
     );
 
     expect(find.text('FAILED'), findsOneWidget);
@@ -82,7 +83,17 @@ void main() {
     expect(find.textContaining('treats it as failed and retries it'), findsOneWidget);
     expect(find.text('Not enough disk space'), findsOneWidget);
     expect(find.text('What to do: Free some space.'), findsOneWidget);
-    expect(find.textContaining('retrying this PC'), findsOneWidget);
+    expect(find.textContaining('tried 1 of 3 times'), findsOneWidget);
+  });
+
+  testWidgets('the banner says when the tries are used up and when a retry cannot help', (tester) async {
+    await pump(tester, _history([_entry('KB1', 'Failed')], retrying: true, retry: {'retriesUsed': 3, 'maxRetries': 3, 'retryStopped': true}));
+    expect(find.textContaining('tried 3 times and has stopped'), findsOneWidget);
+  });
+
+  testWidgets('a cause a retry cannot fix says Kintsugi does not retry it', (tester) async {
+    await pump(tester, _history([_entry('KB1', 'Failed')], retrying: true, retry: {'autoRetry': false}));
+    expect(find.textContaining('does not retry this one'), findsOneWidget);
   });
 
   testWidgets('Failed only hides the rest', (tester) async {

@@ -11,12 +11,15 @@ public class GetUpdateHistoryQueryHandler : IRequestHandler<GetUpdateHistoryQuer
     private readonly IHostRepository _hosts;
     private readonly IHostUpdateHistoryRepository _history;
     private readonly IPatchFailureRepository _failures;
+    private readonly IHostEventRepository _events;
 
-    public GetUpdateHistoryQueryHandler(IHostRepository hosts, IHostUpdateHistoryRepository history, IPatchFailureRepository failures)
+    public GetUpdateHistoryQueryHandler(
+        IHostRepository hosts, IHostUpdateHistoryRepository history, IPatchFailureRepository failures, IHostEventRepository events)
     {
         _hosts = hosts;
         _history = history;
         _failures = failures;
+        _events = events;
     }
 
     public async Task<UpdateHistoryDto> Handle(GetUpdateHistoryQuery request, CancellationToken cancellationToken)
@@ -28,13 +31,23 @@ public class GetUpdateHistoryQueryHandler : IRequestHandler<GetUpdateHistoryQuer
         }
 
         var rows = await _history.GetForHostAsync(host.Id, cancellationToken);
-        var retrying = (await _failures.GetOutstandingForApplicationAsync(host.Id, OperatingSystemUpdateFailure.Windows, cancellationToken)).Count > 0;
+        var failure = (await _failures.GetOutstandingForApplicationAsync(host.Id, OperatingSystemUpdateFailure.Windows, cancellationToken)).FirstOrDefault();
+        var entries = rows.OrderByDescending(r => r.OccurredUtc).Select(Row).ToList();
+        var lastReported = rows.Count == 0 ? (DateTimeOffset?)null : rows.Max(r => r.CreatedAtUtc);
+        if (failure is null)
+        {
+            return new UpdateHistoryDto(host.Id, host.Hostname, entries, lastReported);
+        }
+
+        var plan = UpdateHistoryFailureSync.Plan(await _events.GetForHostAsync(host.Id, 500, cancellationToken), failure, DateTimeOffset.UtcNow);
         return new UpdateHistoryDto(
-            host.Id,
-            host.Hostname,
-            rows.OrderByDescending(r => r.OccurredUtc).Select(Row).ToList(),
-            rows.Count == 0 ? null : rows.Max(r => r.CreatedAtUtc),
-            retrying);
+            host.Id, host.Hostname, entries, lastReported,
+            Retrying: true,
+            AutoRetry: UpdateHistoryFailureSync.RetryCanHelp(failure.Details),
+            RetriesUsed: plan.Used,
+            MaxRetries: UpdateHistoryFailureSync.MaxRetries,
+            NextRetryUtc: plan.Next,
+            RetryStopped: plan.Stopped);
     }
 
     private static UpdateHistoryEntryDto Row(HostUpdateHistoryEntry r)

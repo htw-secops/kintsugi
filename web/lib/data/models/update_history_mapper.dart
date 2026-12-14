@@ -5,6 +5,11 @@ UpdateHistory updateHistoryFromJson(Map<String, dynamic> json) => UpdateHistory(
       hostname: json['hostname'] as String? ?? '',
       lastReportedUtc: dateTimeFromJson(json['lastReportedUtc']),
       retrying: json['retrying'] as bool? ?? false,
+      autoRetry: json['autoRetry'] as bool? ?? true,
+      retriesUsed: (json['retriesUsed'] as num?)?.toInt() ?? 0,
+      maxRetries: (json['maxRetries'] as num?)?.toInt() ?? 0,
+      nextRetryUtc: dateTimeFromJson(json['nextRetryUtc']),
+      retryStopped: json['retryStopped'] as bool? ?? false,
       entries: [
         for (final entry in (json['entries'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>())
           UpdateHistoryEntry(

@@ -49,7 +49,13 @@ class UpdateHistoryEntry extends Equatable {
 
 /// One Windows host's own Windows Update history, as its agent last sent it.
 class UpdateHistory extends Equatable {
-  const UpdateHistory({required this.hostname, required this.entries, this.lastReportedUtc, this.retrying = false});
+  const UpdateHistory({required this.hostname, required this.entries, this.lastReportedUtc, this.retrying = false,
+    this.autoRetry = true,
+    this.retriesUsed = 0,
+    this.maxRetries = 0,
+    this.nextRetryUtc,
+    this.retryStopped = false,
+  });
 
   final String hostname;
 
@@ -59,9 +65,20 @@ class UpdateHistory extends Equatable {
   /// Null when the host has never sent it.
   final DateTime? lastReportedUtc;
 
-  /// Kintsugi has an open Windows update failure for this PC and retries it until it installs.
+  /// Kintsugi has an open Windows update failure for this PC.
   final bool retrying;
 
+  /// False when a retry could not help (a full disk, or a cause the agent repairs): Kintsugi does not retry it.
+  final bool autoRetry;
+  final int retriesUsed;
+  final int maxRetries;
+
+  /// Earliest the next automatic try can happen; it goes out with the PC's next report. Null once stopped.
+  final DateTime? nextRetryUtc;
+
+  /// The tries are used up: the failure stays open for a person.
+  final bool retryStopped;
+
   @override
-  List<Object?> get props => [hostname, entries, lastReportedUtc, retrying];
+  List<Object?> get props => [hostname, entries, lastReportedUtc, retrying, autoRetry, retriesUsed, maxRetries, nextRetryUtc, retryStopped];
 }
