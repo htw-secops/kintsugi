@@ -682,11 +682,13 @@ decision (1 Dec 2026).
   power, nothing in the logs: `tried_because` is none, the bare "Windows rolled it back", or only the logs' folder) is often not
   there next time, and without this the PC waited for a person to upload a newer ISO. `State::tried_at` (set by
   `mark_tried`, wherever a medium goes onto `tried`) says when; on `State::load` the last medium tried is taken off `tried`
-  (so `choose` offers it again), put on `retried` and `tried_because` cleared, and the state saved. Once only: a second
-  unexplained failure of the same ISO is a pattern. **A named cause is never retried**: a reason with "setup result 0x",
-  "could not copy", "missing from the new Windows" or "cannot repair this PC" (the Falcon CSBoot rollbacks) is IP-1154's. A state
-  saved before `tried_at` existed is stamped on its first load, so its 7 days start then. An upgrade that did not take is put
-  on `retried` at once: its reason is in `upgrade_failure`, not `tried_because`, so it could not be judged unexplained.
+  (so `choose` offers it again), put on `retried`, `tried_because` and the now-stale `note` cleared, and the state saved. Once
+  only: a second unexplained failure of the same ISO is a pattern. **A named cause is never retried**: a rollback reason with
+  "setup result 0x", "could not copy" or "missing from the new Windows" (the Falcon CSBoot rollbacks) is IP-1154's. A state
+  saved before `tried_at` existed is stamped on its first load, so its 7 days start then. **A setup refusal and an upgrade that
+  did not take go on `retried` at once** (`State::refuse`, `finish_upgrade`): a refusal's reason is setup's own words ("setup
+  exit code 0xC1900208", a wrong build or language) with a cause but none of those phrases, and an upgrade's is in
+  `upgrade_failure`, so neither could be judged by `tried_because`.
   A repair install that takes, or an update that installs, clears it. When the logs gave nothing at the restart (setup
   may not have copied them yet), only the bare "Windows rolled it back" is saved, and the logs are read again while only
   tried media are left (`reason_to_give`). `setup-logs` is emptied before each setup run, so an earlier run's logs are

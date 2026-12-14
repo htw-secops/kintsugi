@@ -380,6 +380,18 @@ impl State {
         self.tried_at = Some(now_epoch());
     }
 
+    /// Setup refused this medium (`Outcome::Refused`): it is not tried again, and **never given back after a week**
+    /// (IP-1210 review). A refusal's reason is setup's own ("setup exit code 0xC1900208", an ISO of the wrong build or
+    /// language, a setup.exe not signed by Microsoft): it has a cause, but none of the phrases [`has_named_cause`] looks for,
+    /// so without `retried` it would be judged unexplained and run again.
+    fn refuse(&mut self, sha256: String, reason: String) {
+        self.stage = Stage::Idle;
+        self.mark_tried(sha256.clone());
+        self.retried.push(sha256);
+        self.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
+        self.tried_because = Some(reason);
+    }
+
     /// A repair install that did not take, with no cause found, is tried once more with the same ISO after
     /// [`UNEXPLAINED_RETRY_SECS`] (IP-1210). A cause Kintsugi could not name (setup interrupted, the PC lost power, nothing
     /// in the logs) is often not there next time, and without this the PC waits for a person to upload a newer ISO. Once
@@ -407,6 +419,8 @@ impl State {
         self.tried.pop();
         self.retried.push(last);
         self.tried_because = None;
+        // The note says it "is not tried again with the same ISO", which is no longer true until the retry has run.
+        self.note = None;
         true
     }
 
@@ -519,9 +533,10 @@ const ROLLED_BACK: &str = "Windows rolled it back";
 /// arrive first, short enough that a PC does not wait on a person for ever.
 const UNEXPLAINED_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// Whether a saved reason names a cause: a setup result code, a file setup could not copy, a driver left out of the new
-/// Windows, or an ISO that cannot repair this PC. The words are the ones [`rollback_reason`], `boot_failed_words` and
-/// `Outcome::Refused` write. Anything else (the bare `ROLLED_BACK`, a reason that is only the logs' folder) is unexplained.
+/// Whether a saved rollback reason names a cause: a setup result code, a file setup could not copy, or a driver left out of
+/// the new Windows. The words are the ones [`rollback_reason`] and `boot_failed_words` write. A refusal by setup
+/// (`Outcome::Refused`) is not judged here: [`State::refuse`] puts it on `retried`. Anything else (the bare `ROLLED_BACK`, a
+/// reason that is only the logs' folder) is unexplained.
 fn has_named_cause(because: &str) -> bool {
     ["setup result 0x", "could not copy", "missing from the new Windows", "cannot repair this PC"].iter().any(|cause| because.contains(cause))
 }
@@ -1081,10 +1096,7 @@ fn finish(result: Result<Outcome>) {
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
-            state.stage = Stage::Idle;
-            state.mark_tried(sha256);
-            state.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
-            state.tried_because = Some(reason);
+            state.refuse(sha256, reason);
             remove_media();
         }
         Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
@@ -2429,6 +2441,27 @@ mod tests {
         let mut upgraded = State { tried: vec!["iso-u".into()], tried_at: Some(START), retried: vec!["iso-u".into()], ..State::default() };
         assert!(!upgraded.give_back_unexplained(START + 10 * WEEK));
         assert_eq!(upgraded.tried, vec!["iso-u".to_string()]);
+    }
+
+    /// Review of IP-1210: setup's own refusals have a cause the four phrases do not name, so they must not be retried.
+    #[test]
+    fn a_refusal_by_setup_is_never_given_back() {
+        for reason in ["setup exit code 0xC1900208 (setup's logs: C:\\x)", "the ISO installs build 26100, older than this PC's 26300"] {
+            let mut state = State::default();
+            state.refuse("iso-a".into(), reason.into());
+            assert_eq!(state.tried, vec!["iso-a".to_string()]);
+            assert_eq!(state.tried_because.as_deref(), Some(reason));
+            assert!(!state.give_back_unexplained(state.tried_at.unwrap() + 10 * WEEK), "{reason}");
+            assert_eq!(state.tried.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_given_back_medium_no_longer_leaves_a_note_saying_it_is_not_tried_again() {
+        let mut state = tried_once(None, Some(START));
+        state.note = Some("an in-place repair install was tried and did not take (x); it is not tried again with the same ISO".into());
+        assert!(state.give_back_unexplained(START + WEEK));
+        assert_eq!(state.note, None);
     }
 
     #[test]
