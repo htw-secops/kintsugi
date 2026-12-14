@@ -1454,7 +1454,7 @@ public static class WingetUpgradeScript
                     }
                     $ranSilent = $false
                     foreach ($entry in @(Get-NamedUninstallEntries)) {
-                        $exe = if ($entry.UninstallString -match '^"([^"]+)"') { $Matches[1] } elseif ($entry.UninstallString -match '^(\S+)') { $Matches[1] } else { '' }
+                        $exe = if ($entry.UninstallString -match '^"([^"]+)"') { $Matches[1] } elseif ($entry.UninstallString -match '(?i)^(.+?\.exe)(?=\s|$)') { $Matches[1] } else { '' }
                         if (-not $exe -or -not $SilentUninstallers.ContainsKey((Split-Path -Leaf $exe))) { continue }
                         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
                         $ranSilent = $true
