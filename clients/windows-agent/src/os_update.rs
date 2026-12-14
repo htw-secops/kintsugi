@@ -328,6 +328,8 @@ pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script
         crate::config::disk_encryption_script_path(),
         crate::config::bitlocker_keys_script_path(),
         crate::config::bitlocker_script_path(),
+        crate::config::repair_bitlocker_suspend_script_path(),
+        crate::config::repair_bitlocker_resume_script_path(),
         crate::config::firmware_identity_script_path(),
         crate::config::maker_bios_check_script_path(),
         crate::config::printers_script_path(),
