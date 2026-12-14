@@ -66,6 +66,8 @@ class MappingReview {
   bool get isEmpty => awaiting == 0 && exploited == 0;
 }
 
+String _devices(int n) => n == 1 ? '1 device' : '$n devices';
+
 /// The Autonomy page's "CVE mappings to check" card: the counts, the few rows that matter most, and buttons that
 /// open the CVE Mapping screen already filtered, where the approving is done.
 class MappingReviewCard extends StatelessWidget {
@@ -102,11 +104,11 @@ class MappingReviewCard extends StatelessWidget {
                 )
               else ...[
                 Text(
-                  '${r.awaiting} awaiting review, on ${r.awaitingDevices} devices (device counts overlap)',
+                  '${r.awaiting} awaiting review, on ${_devices(r.awaitingDevices)} (device counts overlap)',
                   key: const Key('mapping-review-awaiting'),
                 ),
                 Text(
-                  '${r.exploited} confirmed with an exploited CVE, on ${r.exploitedDevices} devices',
+                  '${r.exploited} confirmed with an exploited CVE, on ${_devices(r.exploitedDevices)}',
                   key: const Key('mapping-review-exploited'),
                 ),
                 const SizedBox(height: 4),
@@ -119,7 +121,7 @@ class MappingReviewCard extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      '•  ${m.displayName}  →  ${m.vendor ?? '?'}:${m.product ?? '?'}  ·  ${m.hostCount} devices'
+                      '•  ${m.displayName}  →  ${m.vendor ?? '?'}:${m.product ?? '?'}  ·  ${_devices(m.hostCount)}'
                       '${m.knownExploitedCount > 0 ? '  ·  ${m.knownExploitedCount} exploited' : ''}'
                       '  ·  ${m.status.label}',
                     ),
