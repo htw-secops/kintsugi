@@ -227,14 +227,17 @@ public static class OperatingSystemUpdateFailure
                 KintsugiRepairs: true)),
         // The ladder stopped because a step was cut short (update_repair.rs's REPAIR_INTERRUPTED, IP-1153): it ran out of time or
         // lost the network, which says nothing about the store. Four PCs ended in NEEDS_REPAIR in December 2026 with no step
-        // ever finishing. The agent tries again at the next install, and the third interrupted run in a row carries on to
-        // NEEDS_REPAIR as before, so the week's grace is plenty. The text carries no error code, so no row below can match it.
+        // ever finishing. The agent carries on at the next install from the step after the one that was cut short (IP-1188: a
+        // cut-short download of the standalone package is tried again, since a slow PC was cut off by the same fixed budget on
+        // every run and looped on the second install), and the third interrupted run in a row goes through the remaining steps
+        // regardless, so the week's grace is plenty. The text carries no error code, so no row below can match it.
         new(Windows, ["REPAIR_INTERRUPTED"],
             new Cause("Kintsugi's repair of Windows Update was interrupted",
                 "Windows' update store is damaged, and Kintsugi was repairing it when a step did not finish: the PC slept, shut "
                 + "down or lost its network part-way, or the step ran out of time. That is not counted as a repair that failed.",
-                "Nothing, while Kintsugi repairs it: it carries on at the next install. After three interrupted tries in a row it "
-                + "goes through every step regardless. It is listed as outstanding only if that has not worked within a week.",
+                "Nothing, while Kintsugi repairs it: at the next install it carries on from the step after the one that was cut short "
+                + "(a cut-short download of the standalone package is tried again). After three interrupted tries in a row it goes "
+                + "through the remaining steps regardless. It is listed as outstanding only if that has not worked within a week.",
                 KintsugiRepairs: true)),
         // 0x800f0922 (CBS_E_INSTALLERS_FAILED) is in the agent's DAMAGED_STORE_CODES too, so it gets the same repairs.
         // 0x80070bc9 is not: it is in the restart row above.
