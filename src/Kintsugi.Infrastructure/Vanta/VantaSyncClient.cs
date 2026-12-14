@@ -22,8 +22,8 @@ public class VantaSyncClient : IVantaSyncClient
 
     /// <summary>camelCase to match the schema's property names, and nulls dropped so an absent
     /// optional field is genuinely absent rather than an explicit <c>null</c> — which matters for
-    /// the fields this integration deliberately never populates (<c>cveId</c>, <c>cvss3Score</c>,
-    /// <c>cvss3Vector</c>).</summary>
+    /// the CVE fields (<c>cveId</c>, <c>cvss3Score</c>,
+    /// <c>cvss3Vector</c>), which only a known-exploited record carries.</summary>
     /// <remarks>
     /// Public so a test can assert the emitted property names against the spec's required lists.
     /// Nothing else checks them: a renamed record property or a stray <c>[JsonIgnore]</c> would pass
