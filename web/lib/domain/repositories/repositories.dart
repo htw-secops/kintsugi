@@ -734,6 +734,7 @@ abstract interface class VulnerabilitySettingsRepository {
     required int? assessmentsPerRun,
     required int? packagesPerRun,
     required bool? autoSuggestCpes,
+    bool? autoConfirmExactCpes,
   });
 }
 
