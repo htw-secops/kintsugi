@@ -31,6 +31,9 @@ public class VulnCheckKevClient : IVulnCheckKevClient
     {
         _httpClient = httpClient;
         _httpClient.Timeout = TimeSpan.FromSeconds(60);
+        // A bare .NET client sends no User-Agent, which API gateways commonly refuse with a 403. A generic product name,
+        // never a person's, an address or a version that would tell VulnCheck more than it needs.
+        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Kintsugi");
         var token = configuration["VULNCHECK_API_TOKEN"];
         _token = string.IsNullOrWhiteSpace(token) ? null : token.Trim();
     }

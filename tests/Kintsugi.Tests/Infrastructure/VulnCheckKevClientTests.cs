@@ -45,6 +45,7 @@ public class VulnCheckKevClientTests
         Assert.StartsWith(VulnCheckKevClient.IndexUrl, url);
         Assert.Contains("updatedAtStartDate=2026-12-11", url);
         Assert.DoesNotContain("test-token-value", url);
+        Assert.Equal("Kintsugi", stub.Seen.Headers.UserAgent.ToString());
         Assert.Equal("Bearer", stub.Seen.Headers.Authorization!.Scheme);
         Assert.Equal("test-token-value", stub.Seen.Headers.Authorization.Parameter);
     }
