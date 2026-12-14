@@ -41,6 +41,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     private const string Path = "/api/integration/v1/host-health";
     private const string HorizonPath = "/api/integration/v1/horizon-compliance";
     private const string KevPath = "/api/integration/v1/kev-findings";
+    private const string VendorAlertsPath = "/api/integration/v1/vendor-cve-alerts";
     public const string KevCaller = "kev-reader@project.iam.gserviceaccount.com";
 
     private readonly Factory _factory;
@@ -199,6 +200,28 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.NotEqual(JsonValueKind.Null, row.GetProperty("last_seen").ValueKind);
     }
 
+    [Fact]
+    public async Task TheVendorAlerts_AnswerHorizonsCaller_WithTheDocumentedFields_AndNoOtherCaller()
+    {
+        var response = await Get(VendorAlertsPath + "?since=2000-01-01T00:00:00Z", Factory.Token(email: HorizonCaller));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var alert = body.RootElement.GetProperty("alerts").EnumerateArray().Single();
+        Assert.Equal("CVE-2099-0001", alert.GetProperty("cve").GetString());
+        Assert.Equal("Example Vendor Inc.", alert.GetProperty("vendor").GetString());
+        Assert.Equal("examplevendorinc", alert.GetProperty("vendor_key").GetString());
+        Assert.Equal("Example App", alert.GetProperty("product").GetString());
+        Assert.True(alert.GetProperty("affects_fleet").GetBoolean());
+        Assert.Contains("test_source", alert.GetProperty("fleet_sources").EnumerateArray().Select(e => e.GetString()));
+        Assert.True(body.RootElement.TryGetProperty("generated_at", out _));
+
+        // Its own list is Horizon's, and nobody else's: not the host-health reader, not the KEV findings reader.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(VendorAlertsPath, Factory.Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(VendorAlertsPath, Factory.Token(email: KevCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Get(VendorAlertsPath + "?since=not-a-date", Factory.Token(email: HorizonCaller))).StatusCode);
+    }
+
     [Theory]
     [MemberData(nameof(Refused))]
     public async Task TheHorizonFeed_RefusesEverythingElse_WithABare401(string why, string? token)
@@ -231,7 +254,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             .ToList();
 
         Assert.Equal(
-            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/kev-findings"],
+            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/kev-findings", "api/integration/v1/vendor-cve-alerts"],
             endpoints.Select(e => e.RoutePattern.RawText!).Order().ToArray());
         foreach (var only in endpoints)
         {
@@ -245,6 +268,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     [InlineData("host-health")]
     [InlineData("horizon-compliance")]
     [InlineData("kev-findings")]
+    [InlineData("vendor-cve-alerts")]
     public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest(string route)
     {
         var config = NginxConfig.Read();
@@ -333,7 +357,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 finding.Refresh(pc.Id, KevFindingState.Open, "CVE-2099-0001", null, null, null, "PC-1", DateTimeOffset.UtcNow,
                     "Example App", "1.0", "1.1", null, new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), " critical ");
                 var cve = Vulnerability.Create("CVE-2099-0001");
-                cve.ApplyKevEntry(null, new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), false, null, null);
+                cve.ApplyKevEntry(
+                    new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), false, null, null,
+                    "Example Vendor Inc.", "Example App", "Example App Remote Code Execution");
                 db.Vulnerabilities.Add(cve);
                 db.HostKevFindings.Add(finding);
                 db.SaveChanges();

@@ -1,0 +1,47 @@
+using System.Text.Json.Serialization;
+using MediatR;
+
+namespace Kintsugi.Application.Horizon.Queries.GetVendorCveAlerts;
+
+/// <summary>The CVEs CISA has listed as exploited since a date, each with the vendor and product CISA names and whether
+/// anything on this fleet is affected. Horizon matches the vendor to its own vendor list and tells that vendor.</summary>
+/// <param name="SinceUtc">Only entries CISA added on or after this. Null means the last <see cref="DefaultDays"/> days.</param>
+public record GetVendorCveAlertsQuery(DateTimeOffset? SinceUtc = null) : IRequest<VendorCveAlertsResponse>
+{
+    public const int DefaultDays = 14;
+
+    /// <summary>One call holds at most this many alerts, newest first. CISA adds a few a day, so a caller that polls at
+    /// least weekly never reaches it.</summary>
+    public const int MaxAlerts = 500;
+}
+
+/// <summary>The names are snake_case on the wire and are a contract with Horizon: rename one and the reader gets nothing.</summary>
+public record VendorCveAlertsResponse(
+    [property: JsonPropertyName("generated_at")] DateTimeOffset GeneratedAt,
+    [property: JsonPropertyName("since")] DateTimeOffset Since,
+    [property: JsonPropertyName("alerts")] IReadOnlyList<VendorCveAlert> Alerts);
+
+/// <summary>
+/// One CISA-listed CVE. <see cref="Vendor"/> and <see cref="Product"/> are CISA's words, unchanged; <see cref="VendorKey"/>
+/// is the vendor with everything but letters and digits dropped and lower-cased ("Microsoft Corp." becomes
+/// "microsoftcorp"), only to make matching against another list easier: it is never a decision that two names are the
+/// same vendor. <see cref="CvssScore"/> is null for a CVE NVD has not been asked about, which is every CVE that matched
+/// nothing installed here. <see cref="AffectsFleet"/> says Kintsugi found the CVE on something it manages or that CrowdStrike
+/// reports; false means "not found", never "not affected". <see cref="FleetSources"/> names where.
+/// </summary>
+public record VendorCveAlert(
+    [property: JsonPropertyName("cve")] string Cve,
+    [property: JsonPropertyName("vendor")] string? Vendor,
+    [property: JsonPropertyName("vendor_key")] string? VendorKey,
+    [property: JsonPropertyName("product")] string? Product,
+    [property: JsonPropertyName("name")] string? Name,
+    [property: JsonPropertyName("date_added")] DateTimeOffset? DateAdded,
+    [property: JsonPropertyName("due_date")] DateTimeOffset? DueDate,
+    [property: JsonPropertyName("known_ransomware_use")] bool KnownRansomwareUse,
+    [property: JsonPropertyName("short_description")] string? ShortDescription,
+    [property: JsonPropertyName("required_action")] string? RequiredAction,
+    [property: JsonPropertyName("cvss_score")] double? CvssScore,
+    [property: JsonPropertyName("cvss_severity")] string? CvssSeverity,
+    [property: JsonPropertyName("first_seen_at")] DateTimeOffset FirstSeenAt,
+    [property: JsonPropertyName("affects_fleet")] bool AffectsFleet,
+    [property: JsonPropertyName("fleet_sources")] IReadOnlyList<string> FleetSources);

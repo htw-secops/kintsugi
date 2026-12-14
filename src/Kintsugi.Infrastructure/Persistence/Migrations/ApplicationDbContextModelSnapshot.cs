@@ -3891,10 +3891,19 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("KevKnownRansomwareUse")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("KevName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("KevProduct")
+                        .HasColumnType("text");
+
                     b.Property<string>("KevRequiredAction")
                         .HasColumnType("text");
 
                     b.Property<string>("KevShortDescription")
+                        .HasColumnType("text");
+
+                    b.Property<string>("KevVendorProject")
                         .HasColumnType("text");
 
                     b.Property<bool>("KnownExploited")
