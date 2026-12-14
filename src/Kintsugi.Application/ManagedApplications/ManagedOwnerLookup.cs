@@ -1,6 +1,5 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
-using System.Text.RegularExpressions;
 
 namespace Kintsugi.Application.ManagedApplications;
 
@@ -19,7 +18,7 @@ namespace Kintsugi.Application.ManagedApplications;
 public sealed class ManagedOwnerLookup : IReadOnlyDictionary<string, string>
 {
     private readonly Dictionary<string, string> _exact = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<(string Name, Regex Pattern, string Owner)> _patterns = new();
+    private readonly List<(string Name, WildcardPattern Pattern, string Owner)> _patterns = new();
 
     public ManagedOwnerLookup(IEnumerable<KeyValuePair<string, string>> entries)
     {
@@ -27,7 +26,7 @@ public sealed class ManagedOwnerLookup : IReadOnlyDictionary<string, string>
         {
             if (name.Contains('*'))
             {
-                _patterns.Add((name, ToRegex(name), owner));
+                _patterns.Add((name, new WildcardPattern(name), owner));
             }
             else
             {
@@ -53,10 +52,7 @@ public sealed class ManagedOwnerLookup : IReadOnlyDictionary<string, string>
 
     /// <summary>Whether <paramref name="name"/> matches <paramref name="pattern"/>, where <c>*</c> stands for any run of
     /// characters and the rest is literal. Case is ignored.</summary>
-    public static bool Matches(string pattern, string name) => ToRegex(pattern).IsMatch(name);
-
-    public static Regex ToRegex(string pattern) =>
-        new("^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    public static bool Matches(string pattern, string name) => new WildcardPattern(pattern).IsMatch(name);
 
     public string this[string key] => TryGetValue(key, out var owner) ? owner : throw new KeyNotFoundException(key);
 

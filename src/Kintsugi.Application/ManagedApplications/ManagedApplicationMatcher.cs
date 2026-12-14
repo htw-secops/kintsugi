@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.ManagedApplications;
@@ -9,12 +8,12 @@ namespace Kintsugi.Application.ManagedApplications;
 /// it is (an application covered by <c>CrowdStrike*</c> is stopped being managed by editing that pattern, not by
 /// removing a row named after the application).
 /// </summary>
-/// <remarks>Build one per request and call <see cref="Find(string)"/> for every name: each pattern is compiled once
+/// <remarks>Build one per request and call <see cref="Find(string)"/> for every name: each pattern is built once
 /// here, not once per name, which is what a screen that polls and asks for thousands of names needs.</remarks>
 public sealed class ManagedApplicationMatcher
 {
     private readonly Dictionary<string, ManagedApplication> _exact = new();
-    private readonly List<(ManagedApplication Row, Regex Pattern)> _patterns = new();
+    private readonly List<(ManagedApplication Row, WildcardPattern Pattern)> _patterns = new();
 
     public ManagedApplicationMatcher(IEnumerable<ManagedApplication> rows)
     {
@@ -23,7 +22,7 @@ public sealed class ManagedApplicationMatcher
             _exact.TryAdd(row.NormalizedName, row);
             if (row.ApplicationName.Contains('*'))
             {
-                _patterns.Add((row, ManagedOwnerLookup.ToRegex(row.ApplicationName)));
+                _patterns.Add((row, new WildcardPattern(row.ApplicationName)));
             }
         }
     }
