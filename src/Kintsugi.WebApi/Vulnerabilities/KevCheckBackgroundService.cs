@@ -10,20 +10,22 @@ namespace Kintsugi.WebApi.Vulnerabilities;
 /// interval, so a CVE CISA lists at 9am reached Kintsugi up to a day later; now it is about an hour.
 /// </summary>
 /// <remarks>
-/// It skips a pass while the full run is going, because that run refreshes the same catalogue and two writers
-/// adding the same CVE would trip the unique index on its id. It never touches the coordinator's clock, so it
-/// cannot postpone the daily run.
+/// It holds the coordinator's KEV slot while it works, so a full run (daily or "Assess now") cannot start in the
+/// middle of it and a pass skips while a full run is going: both refresh the same catalogue, and two writers adding
+/// the same CVE would trip the unique index on its id. It does not complete a run on the coordinator, so it never
+/// moves the daily run's clock or the settings screen's status. An administrator's Cancel does not reach it; it is
+/// bounded to the pairs a new listing named.
 /// </remarks>
 public class KevCheckBackgroundService : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromHours(1);
 
-    private readonly IVulnerabilityRunCoordinator _coordinator;
+    private readonly VulnerabilityRunCoordinator _coordinator;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<KevCheckBackgroundService> _logger;
 
     public KevCheckBackgroundService(
-        IVulnerabilityRunCoordinator coordinator, IServiceScopeFactory scopeFactory, ILogger<KevCheckBackgroundService> logger)
+        VulnerabilityRunCoordinator coordinator, IServiceScopeFactory scopeFactory, ILogger<KevCheckBackgroundService> logger)
     {
         _coordinator = coordinator;
         _scopeFactory = scopeFactory;
@@ -39,18 +41,25 @@ public class KevCheckBackgroundService : BackgroundService
                 // After the wait, not before it: a restart loop must not raise a pass per restart.
                 await Task.Delay(Interval, stoppingToken);
 
-                if (_coordinator.GetStatus().Running)
+                if (!_coordinator.TryStartKevCheck())
                 {
                     continue;
                 }
 
-                using var scope = _scopeFactory.CreateScope();
-                var result = await scope.ServiceProvider.GetRequiredService<ISender>()
-                    .Send(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), stoppingToken);
-
-                if (result.Attempted && result.AssessmentsCompleted > 0)
+                try
                 {
-                    _logger.LogInformation("The hourly KEV check assessed {Count} products named by newly listed CVEs", result.AssessmentsCompleted);
+                    using var scope = _scopeFactory.CreateScope();
+                    var result = await scope.ServiceProvider.GetRequiredService<ISender>()
+                        .Send(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), stoppingToken);
+
+                    if (result.Attempted && result.AssessmentsCompleted > 0)
+                    {
+                        _logger.LogInformation("The hourly KEV check assessed {Count} products named by newly listed CVEs", result.AssessmentsCompleted);
+                    }
+                }
+                finally
+                {
+                    _coordinator.EndKevCheck();
                 }
             }
             catch (OperationCanceledException)
