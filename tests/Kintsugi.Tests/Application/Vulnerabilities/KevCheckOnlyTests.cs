@@ -301,4 +301,17 @@ public class KevCheckOnlyTests
         Assert.Contains("VulnCheck", result.Message);
         Assert.True(result.Attempted);
     }
+
+    [Fact]
+    public async Task ScoringStillRuns_WhenCisasListCannotBeFetched()
+    {
+        _kevCatalogClient
+            .Setup(c => c.GetCatalogAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Kintsugi.Application.Common.Exceptions.ExternalServiceException("CISA is down"));
+
+        await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        _repository.Verify(
+            r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), 10, It.IsAny<CancellationToken>()), Times.Once);
+    }
 }
