@@ -28,6 +28,11 @@ public record VendorCveAlertsResponse(
 /// same vendor. <see cref="CvssScore"/> is null for a CVE NVD has not been asked about, which is every CVE that matched
 /// nothing installed here. <see cref="AffectsFleet"/> says Kintsugi found the CVE on something it manages or that CrowdStrike
 /// reports; false means "not found", never "not affected". <see cref="FleetSources"/> names where.
+/// <see cref="Priority"/> is <c>critical</c>, <c>high</c> or <c>normal</c> and <see cref="PriorityReason"/> says why in a
+/// sentence: every listing is already exploited in the wild, so what raises it is exposure, not a score. Critical: found on
+/// this fleet. High: not found here, but used in ransomware or scored CVSS 9.0 or more. Normal: the rest. CVSS only ever
+/// separates a listing that is not on the fleet, because it is often missing for days. <see cref="ExprtRating"/> is
+/// CrowdStrike's own risk word for the CVE (the highest on any device), null when CrowdStrike holds none.
 /// </summary>
 public record VendorCveAlert(
     [property: JsonPropertyName("cve")] string Cve,
@@ -44,4 +49,7 @@ public record VendorCveAlert(
     [property: JsonPropertyName("cvss_severity")] string? CvssSeverity,
     [property: JsonPropertyName("first_seen_at")] DateTimeOffset FirstSeenAt,
     [property: JsonPropertyName("affects_fleet")] bool AffectsFleet,
-    [property: JsonPropertyName("fleet_sources")] IReadOnlyList<string> FleetSources);
+    [property: JsonPropertyName("fleet_sources")] IReadOnlyList<string> FleetSources,
+    [property: JsonPropertyName("priority")] string Priority,
+    [property: JsonPropertyName("priority_reason")] string PriorityReason,
+    [property: JsonPropertyName("exprt_rating")] string? ExprtRating);

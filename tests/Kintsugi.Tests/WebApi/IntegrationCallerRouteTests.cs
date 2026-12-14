@@ -213,6 +213,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.Equal("examplevendorinc", alert.GetProperty("vendor_key").GetString());
         Assert.Equal("Example App", alert.GetProperty("product").GetString());
         Assert.True(alert.GetProperty("affects_fleet").GetBoolean());
+        Assert.Equal("critical", alert.GetProperty("priority").GetString());
+        Assert.Equal("CRITICAL", alert.GetProperty("exprt_rating").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(alert.GetProperty("priority_reason").GetString()));
         Assert.Contains("test_source", alert.GetProperty("fleet_sources").EnumerateArray().Select(e => e.GetString()));
         Assert.True(body.RootElement.TryGetProperty("generated_at", out _));
 

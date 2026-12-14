@@ -2431,6 +2431,10 @@ predates them has them null until the next refresh, and a CVE with no `date_adde
 caller list (`CallerList.HorizonCompliance`), not a new one, because the answer is the public catalogue plus one yes or no per CVE and names
 no device; the freshness is the catalogue's, refreshed every hour by `KevCheckBackgroundService` and by the daily assessment.
 
+Each alert also carries `priority` (`critical`: found on this fleet; `high`: not found, but ransomware use or CVSS 9.0+; `normal`: the rest),
+a one-sentence `priority_reason`, and `exprt_rating` (CrowdStrike's highest rating for the CVE, null without one). The rule is
+`GetVendorCveAlertsQueryHandler.Prioritise`: every listing is already exploited, so exposure decides, and a missing CVSS never lowers it.
+
 **The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
 caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
 fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never

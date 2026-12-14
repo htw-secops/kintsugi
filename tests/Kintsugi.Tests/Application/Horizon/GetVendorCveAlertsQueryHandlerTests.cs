@@ -39,10 +39,10 @@ public class GetVendorCveAlertsQueryHandlerTests
         new(cve, vendor, "IIS", "IIS Remote Code Execution", Now.AddDays(-1), Now.AddDays(20), false, "Short.", "Patch it.",
             score, score is null ? null : "CRITICAL", Now.AddHours(-3));
 
-    private static HostKevFinding Finding(string cve, KevFindingState state)
+    private static HostKevFinding Finding(string cve, KevFindingState state, string? exprt = null)
     {
         var finding = HostKevFinding.Create("crowdstrike_falcon", "f-" + Guid.NewGuid(), Now);
-        finding.Refresh(null, state, cve, null, null, null, "PC", Now, "IIS", "1", "2", null, Now.AddDays(-2), null);
+        finding.Refresh(null, state, cve, null, null, null, "PC", Now, "IIS", "1", "2", null, Now.AddDays(-2), exprt);
         return finding;
     }
 
@@ -76,6 +76,40 @@ public class GetVendorCveAlertsQueryHandlerTests
         Assert.Equal(9.8, alerts["CVE-2026-1"].CvssScore);
         Assert.Equal(new[] { "crowdstrike_falcon" }, alerts["CVE-2026-2"].FleetSources);
         Assert.False(alerts["CVE-2026-3"].AffectsFleet);
+    }
+
+    [Fact]
+    public async Task TheFleetRaisesAnAlertToCritical_AndRansomwareOrAHighScoreRaisesAnotherToHigh_AndTheRestIsNormal()
+    {
+        _rows.Add(Row("CVE-2026-1"));
+        _rows.Add(Row("CVE-2026-2") with { KnownRansomwareUse = true });
+        _rows.Add(Row("CVE-2026-3", score: 9.8));
+        _rows.Add(Row("CVE-2026-4", score: 5.0));
+        _rows.Add(Row("CVE-2026-5"));
+        _findings.Add(Finding("CVE-2026-1", KevFindingState.Open));
+
+        var alerts = (await Run()).Alerts.ToDictionary(a => a.Cve);
+
+        Assert.Equal("critical", alerts["CVE-2026-1"].Priority);
+        Assert.Contains("crowdstrike_falcon", alerts["CVE-2026-1"].PriorityReason);
+        Assert.Equal("high", alerts["CVE-2026-2"].Priority);
+        Assert.Equal("high", alerts["CVE-2026-3"].Priority);
+        Assert.Contains("9.8", alerts["CVE-2026-3"].PriorityReason);
+        Assert.Equal("normal", alerts["CVE-2026-4"].Priority);
+        Assert.Equal("normal", alerts["CVE-2026-5"].Priority);
+    }
+
+    [Fact]
+    public async Task TheExprtRating_IsTheHighestOnAnyDevice_AndNullWithoutOne()
+    {
+        _rows.AddRange(new[] { Row("CVE-2026-1"), Row("CVE-2026-2") });
+        _findings.Add(Finding("CVE-2026-1", KevFindingState.Open, "medium"));
+        _findings.Add(Finding("CVE-2026-1", KevFindingState.Open, "critical"));
+
+        var alerts = (await Run()).Alerts.ToDictionary(a => a.Cve);
+
+        Assert.Equal("CRITICAL", alerts["CVE-2026-1"].ExprtRating);
+        Assert.Null(alerts["CVE-2026-2"].ExprtRating);
     }
 
     [Fact]
