@@ -2,9 +2,11 @@ import 'package:equatable/equatable.dart';
 
 /// How one entry of Windows Update's own history ended. Names match the server's `UpdateHistoryResult`.
 enum UpdateHistoryResult {
-  inProgress('In progress'),
+  inProgress('Running'),
   succeeded('Succeeded'),
-  succeededWithErrors('Succeeded with errors'),
+  /// Windows' own word for an install that finished with errors. Kintsugi treats it as failed and retries it, so the page
+  /// shows it as Failed; the half-way label never reaches a person.
+  succeededWithErrors('Failed'),
   failed('Failed'),
   aborted('Cancelled');
 
@@ -20,6 +22,9 @@ class UpdateHistoryEntry extends Equatable {
     required this.isUninstall,
     required this.result,
     this.errorCode,
+    this.causeTitle,
+    this.explanation,
+    this.suggestedFix,
   });
 
   final DateTime occurredUtc;
@@ -28,13 +33,23 @@ class UpdateHistoryEntry extends Equatable {
   final UpdateHistoryResult result;
   final String? errorCode;
 
+  /// For a failed install: why, in plain words, and what to do. Null for every other row.
+  final String? causeTitle;
+  final String? explanation;
+  final String? suggestedFix;
+
+  /// Whether Windows said it finished with errors rather than failing outright.
+  bool get finishedWithErrors => result == UpdateHistoryResult.succeededWithErrors;
+
+  bool get isFailure => result == UpdateHistoryResult.failed || finishedWithErrors;
+
   @override
-  List<Object?> get props => [occurredUtc, title, isUninstall, result, errorCode];
+  List<Object?> get props => [occurredUtc, title, isUninstall, result, errorCode, causeTitle, explanation, suggestedFix];
 }
 
 /// One Windows host's own Windows Update history, as its agent last sent it.
 class UpdateHistory extends Equatable {
-  const UpdateHistory({required this.hostname, required this.entries, this.lastReportedUtc});
+  const UpdateHistory({required this.hostname, required this.entries, this.lastReportedUtc, this.retrying = false});
 
   final String hostname;
 
@@ -44,6 +59,9 @@ class UpdateHistory extends Equatable {
   /// Null when the host has never sent it.
   final DateTime? lastReportedUtc;
 
+  /// Kintsugi has an open Windows update failure for this PC and retries it until it installs.
+  final bool retrying;
+
   @override
-  List<Object?> get props => [hostname, entries, lastReportedUtc];
+  List<Object?> get props => [hostname, entries, lastReportedUtc, retrying];
 }

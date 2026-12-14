@@ -55,7 +55,7 @@ class _UpdateHistoryTabState extends State<UpdateHistoryTab> {
 
     final stamp = DateFormat('yyyy-MM-dd HH:mm');
     final entries = _failedOnly
-        ? history.entries.where((e) => e.result == UpdateHistoryResult.failed).toList()
+        ? history.entries.where((e) => e.isFailure).toList()
         : history.entries;
 
     return Column(
@@ -77,17 +77,23 @@ class _UpdateHistoryTabState extends State<UpdateHistoryTab> {
             ),
           ],
         ),
+        if (history.retrying) ...[
+          const SizedBox(height: 12),
+          const AlertBox.info(
+            'Kintsugi is retrying this PC’s Windows update until it installs. It is also in Autonomy and on the Activity tab.',
+          ),
+        ],
         const SizedBox(height: 12),
         if (entries.isEmpty)
           const EmptyPanel('No failed entries in this list.')
         else
           KintsugiTable(
-            minWidth: 760,
+            minWidth: 960,
             columns: const [
               TableColumnSpec(label: 'When', width: FixedColumnWidth(150)),
               TableColumnSpec(label: 'Update'),
               TableColumnSpec(label: 'Action', width: FixedColumnWidth(110)),
-              TableColumnSpec(label: 'Result', width: FixedColumnWidth(220)),
+              TableColumnSpec(label: 'Result', width: FixedColumnWidth(420)),
             ],
             rows: [
               for (final entry in entries)
@@ -107,13 +113,22 @@ class _UpdateHistoryTabState extends State<UpdateHistoryTab> {
 
   Widget _result(UpdateHistoryEntry entry) {
     final chip = switch (entry.result) {
-      UpdateHistoryResult.failed => StatusChip(entry.result.label, statusKey: 'patch-failed'),
+      UpdateHistoryResult.failed || UpdateHistoryResult.succeededWithErrors => StatusChip(entry.result.label, statusKey: 'patch-failed'),
       UpdateHistoryResult.succeeded => StatusChip(entry.result.label, statusKey: 'up-to-date'),
-      UpdateHistoryResult.succeededWithErrors => StatusChip(entry.result.label, statusKey: 'update-available'),
       _ => StatusChip.neutral(entry.result.label),
     };
-    if (entry.errorCode == null) return chip;
 
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [chip, HintText(entry.errorCode!)]);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        chip,
+        if (entry.errorCode != null) HintText(entry.errorCode!),
+        if (entry.finishedWithErrors)
+          const HintText('Windows finished it with errors, so Kintsugi treats it as failed and retries it.'),
+        if (entry.causeTitle != null) Text(entry.causeTitle!, style: const TextStyle(fontWeight: FontWeight.w600)),
+        if (entry.explanation != null) HintText(entry.explanation!),
+        if (entry.suggestedFix != null) HintText('What to do: ${entry.suggestedFix!}'),
+      ],
+    );
   }
 }

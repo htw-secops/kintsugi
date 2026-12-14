@@ -17,15 +17,20 @@ class _Fake implements UpdateHistoryRepository {
   Future<UpdateHistory> get(String hostId) async => history;
 }
 
-UpdateHistory _history(List<Map<String, Object?>> entries, {String? last = '2026-12-14T06:10:00+00:00'}) =>
-    updateHistoryFromJson({'hostId': 'h', 'hostname': 'LAPTOP-0042', 'lastReportedUtc': last, 'entries': entries});
+UpdateHistory _history(List<Map<String, Object?>> entries, {String? last = '2026-12-14T06:10:00+00:00', bool retrying = false}) =>
+    updateHistoryFromJson({'hostId': 'h', 'hostname': 'LAPTOP-0042', 'lastReportedUtc': last, 'retrying': retrying, 'entries': entries});
 
-Map<String, Object?> _entry(String title, String result, {String operation = 'Install', String? code}) => {
+Map<String, Object?> _entry(String title, String result,
+        {String operation = 'Install', String? code, String? cause, String? explanation, String? fix}) =>
+    {
       'occurredUtc': '2026-12-13T03:12:00+00:00',
       'title': title,
       'operation': operation,
       'result': result,
       'errorCode': code,
+      'causeTitle': cause,
+      'explanation': explanation,
+      'suggestedFix': fix,
     };
 
 void main() {
@@ -63,13 +68,31 @@ void main() {
     expect(find.textContaining('LAPTOP-0042'), findsOneWidget);
   });
 
+  testWidgets('finished with errors reads as Failed, never as a half success, and a cause and the retry are shown', (tester) async {
+    await pump(
+      tester,
+      _history([
+        _entry('KB1', 'SucceededWithErrors',
+            code: '0x80070070', cause: 'Not enough disk space', explanation: 'The drive is full.', fix: 'Free some space.'),
+      ], retrying: true),
+    );
+
+    expect(find.text('FAILED'), findsOneWidget);
+    expect(find.textContaining('SUCCEEDED WITH ERRORS'), findsNothing);
+    expect(find.textContaining('treats it as failed and retries it'), findsOneWidget);
+    expect(find.text('Not enough disk space'), findsOneWidget);
+    expect(find.text('What to do: Free some space.'), findsOneWidget);
+    expect(find.textContaining('retrying this PC'), findsOneWidget);
+  });
+
   testWidgets('Failed only hides the rest', (tester) async {
-    await pump(tester, _history([_entry('KB1', 'Succeeded'), _entry('KB2', 'Failed', code: '0x80070070')]));
+    await pump(tester, _history([_entry('KB1', 'Succeeded'), _entry('KB2', 'Failed', code: '0x80070070'), _entry('KB3', 'SucceededWithErrors')]));
 
     await tester.tap(find.byKey(const Key('update-history-filter')));
     await tester.pump();
     expect(find.text('KB1'), findsNothing);
     expect(find.text('KB2'), findsOneWidget);
+    expect(find.text('KB3'), findsOneWidget);
   });
 
   test('a result the app does not know reads as failed, and the mapper keeps the order the server sent', () {

@@ -1628,6 +1628,19 @@ ordinary install that reboots the Mac from inside `softwareupdate`, the agent se
 the dismiss button. `DismissPatchFailureCommand` is for the ones that cannot recur.
 
 
+
+## Windows' own update history files failures and retries them (host_update_history)
+
+The Windows agent sends the newest 100 entries of the PC's own Windows Update history once a day (`POST /api/update-history`,
+agent-only, in nginx's agent regex); the server replaces the host's rows each time. `UpdateHistoryFailureSync` then reads the
+newest *install*: **Failed and "succeeded with errors" are both a failure** (a half state nobody retries is worse than either
+answer), shown as Failed on the Update history tab. A failure not older than 14 days and with an update still waiting is filed
+through `ReportPatchFailureCommand` as a `Windows` row whose details start with `Windows Update history:`, so it gets the
+usual cause, repair, timeline line and Autonomy place, and one Patch now is raised per report (about daily, none for a host in
+maintenance or while one is live) until a later successful install or "nothing waiting" closes it. Rows the agent filed itself
+are left alone: it already retries them and one row is kept per (host, application). Only the newest install counts, because a
+cumulative update replaces the one before it. The Windows agent does not send the history yet (separate change).
+
 ## Host activity: what happened on a host, and who did it
 
 `HostEvent` (`host_events`) is an append-only timeline per host, shown by the Hosts screen's host

@@ -1,6 +1,9 @@
 using Moq;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.HostActivity;
+using Kintsugi.Application.UpdateHistory;
+using Kintsugi.Application.PatchFailures.Commands.ReportPatchFailure;
 using Kintsugi.Application.UpdateHistory.Commands.ReportUpdateHistory;
 using Kintsugi.Application.UpdateHistory.Queries.GetUpdateHistory;
 using Kintsugi.Domain.Entities;
@@ -15,9 +18,16 @@ public class UpdateHistoryTests
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IHostUpdateHistoryRepository> _history = new();
     private readonly Mock<IUnitOfWork> _unit = new();
+    private readonly Mock<MediatR.ISender> _sender = new();
+    private readonly Mock<IPatchFailureRepository> _failures = new();
+    private readonly Mock<IForcedPatchRunRepository> _forcedRuns = new();
+    private readonly Mock<IHostEventRecorder> _events = new();
+    private readonly List<PatchFailure> _outstanding = [];
+    private readonly List<ForcedPatchRun> _raised = [];
+    private readonly List<ForcedPatchRun> _live = [];
     private readonly List<HostUpdateHistoryEntry> _stored = [];
     private readonly List<HostUpdateHistoryEntry> _removed = [];
-    private readonly Host _host = new("pc", "S1", "Windows 11");
+    private readonly Host _host = new("pc", "S1", "Windows 11", operatingSystemUpdateAvailable: true);
 
     public UpdateHistoryTests()
     {
@@ -26,10 +36,15 @@ public class UpdateHistoryTests
         _history.Setup(r => r.GetForHostAsync(_host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(() => _stored.ToList());
         _history.Setup(r => r.AddAsync(It.IsAny<HostUpdateHistoryEntry>(), It.IsAny<CancellationToken>()))
             .Callback<HostUpdateHistoryEntry, CancellationToken>((e, _) => _stored.Add(e)).Returns(Task.CompletedTask);
+        _failures.Setup(r => r.GetOutstandingForApplicationAsync(_host.Id, "Windows", It.IsAny<CancellationToken>())).ReturnsAsync(() => _outstanding.ToList());
+        _forcedRuns.Setup(r => r.GetUnexpiredForHostAsync(_host.Id, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => _live.ToList());
+        _forcedRuns.Setup(r => r.AddAsync(It.IsAny<ForcedPatchRun>(), It.IsAny<CancellationToken>()))
+            .Callback<ForcedPatchRun, CancellationToken>((r, _) => _raised.Add(r)).Returns(Task.CompletedTask);
         _history.Setup(r => r.Remove(It.IsAny<HostUpdateHistoryEntry>())).Callback<HostUpdateHistoryEntry>(e => { _removed.Add(e); _stored.Remove(e); });
     }
 
-    private ReportUpdateHistoryCommandHandler Report() => new(_hosts.Object, _history.Object, _unit.Object);
+    private ReportUpdateHistoryCommandHandler Report() =>
+        new(_hosts.Object, _history.Object, _unit.Object, new UpdateHistoryFailureSync(_sender.Object, _failures.Object, _forcedRuns.Object, _events.Object));
 
     private static UpdateHistoryInput Entry(string title, string result = "SUCCEEDED", string? code = null, string? id = Id) =>
         new(new DateTimeOffset(2026, 12, 13, 3, 12, 0, TimeSpan.Zero), id, title, "INSTALL", result, code);
@@ -57,7 +72,7 @@ public class UpdateHistoryTests
     [Fact]
     public async Task TheQuery_ListsNewestFirstAndSaysWhenItWasLastSent()
     {
-        var query = new GetUpdateHistoryQueryHandler(_hosts.Object, _history.Object);
+        var query = new GetUpdateHistoryQueryHandler(_hosts.Object, _history.Object, _failures.Object);
         Assert.Null((await query.Handle(new GetUpdateHistoryQuery(_host.Id), CancellationToken.None)).LastReportedUtc);
 
         await Report().Handle(new ReportUpdateHistoryCommand("S1", [
@@ -89,5 +104,125 @@ public class UpdateHistoryTests
         var command = new ReportUpdateHistoryCommand("S1", [Entry("KB1", "FAILED", "0x80070070"), Entry("KB2", id: null)]);
 
         Assert.True(new ReportUpdateHistoryCommandValidator().Validate(command).IsValid);
+    }
+
+    private static UpdateHistoryInput Ago(int days, string title, string result, string? code = null, string operation = "INSTALL") =>
+        new(DateTimeOffset.UtcNow.AddDays(-days), null, title, operation, result, code);
+
+    private ReportPatchFailureCommand? _filed;
+
+    private async Task ReportAsync(params UpdateHistoryInput[] entries)
+    {
+        _sender.Setup(s => s.Send(It.IsAny<ReportPatchFailureCommand>(), It.IsAny<CancellationToken>()))
+            .Callback<MediatR.IRequest<MediatR.Unit>, CancellationToken>((c, _) => _filed = (ReportPatchFailureCommand)c)
+            .ReturnsAsync(MediatR.Unit.Value);
+        await Report().Handle(new ReportUpdateHistoryCommand("S1", entries), CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData("FAILED", "failed to install")]
+    [InlineData("SUCCEEDED_WITH_ERRORS", "installed with errors")]
+    public async Task ANewestInstallThatFailedOrFinishedWithErrors_IsFiledAsAWindowsFailureAndRetriedOnce(string result, string words)
+    {
+        await ReportAsync(Ago(1, "KB5132061", result, "0x80070070"));
+
+        Assert.NotNull(_filed);
+        Assert.Equal("Windows", _filed!.ApplicationName);
+        Assert.StartsWith(UpdateHistoryFailureSync.Marker, _filed.Details);
+        Assert.Contains(words, _filed.Details);
+        Assert.Contains("0x80070070", _filed.Details);
+        Assert.Single(_raised);
+        _events.Verify(e => e.PatchNowRequestedAsync(_host.Id, "Windows", UpdateHistoryFailureSync.Requester, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ALaterSuccessfulInstall_ClosesTheFailureItFiled_AndRetriesNothing()
+    {
+        _outstanding.Add(PatchFailure.Open(_host.Id, "Windows", null, null, null, "Windows Update history: KB1 failed to install.", DateTimeOffset.UtcNow.AddDays(-3)));
+
+        await ReportAsync(Ago(1, "KB2", "SUCCEEDED"), Ago(3, "KB1", "FAILED", "0x80070070"));
+
+        Assert.Equal(PatchFailureResolution.PatchSucceeded, _outstanding[0].Resolution);
+        Assert.Null(_filed);
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
+    public async Task WhenNothingIsWaiting_NothingIsFiledOrRetried_AndTheFailureItFiledCloses()
+    {
+        _host.RecordOperatingSystemPatched();
+        _outstanding.Add(PatchFailure.Open(_host.Id, "Windows", null, null, null, "Windows Update history: KB1 failed to install.", DateTimeOffset.UtcNow.AddDays(-1)));
+
+        await ReportAsync(Ago(1, "KB1", "FAILED", "0x80070070"));
+
+        Assert.Equal(PatchFailureResolution.PatchSucceeded, _outstanding[0].Resolution);
+        Assert.Null(_filed);
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
+    public async Task AFailureTheAgentFiledItselfIsLeftAlone()
+    {
+        _outstanding.Add(PatchFailure.Open(_host.Id, "Windows", null, null, null, "exit 1: the agent's own output", DateTimeOffset.UtcNow.AddDays(-2)));
+
+        await ReportAsync(Ago(1, "KB1", "FAILED", "0x80070070"));
+
+        Assert.Null(_filed);
+        Assert.Empty(_raised);
+        Assert.Equal("exit 1: the agent's own output", _outstanding[0].Details);
+    }
+
+    [Fact]
+    public async Task AnOldFailure_IsNotFiled()
+    {
+        await ReportAsync(Ago(20, "KB1", "FAILED", "0x80070070"));
+
+        Assert.Null(_filed);
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
+    public async Task AHostInMaintenance_GetsTheFailureButNoRetry()
+    {
+        _host.StartMaintenance(DateTimeOffset.UtcNow, null, "working on it");
+
+        await ReportAsync(Ago(1, "KB1", "FAILED", "0x80070070"));
+
+        Assert.NotNull(_filed);
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
+    public async Task ARetryStillLive_IsNotSentTwice()
+    {
+        _live.Add(ForcedPatchRun.Request(_host.Id, "Windows", "Windows", DateTimeOffset.UtcNow, ForcedPatchRun.DefaultLifetime));
+
+        await ReportAsync(Ago(1, "KB1", "FAILED", "0x80070070"));
+
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
+    public async Task ACancelledOrUninstalledEntry_IsNotAFailure()
+    {
+        await ReportAsync(Ago(1, "KB1", "ABORTED"), Ago(2, "KB2", "FAILED", "0x80070070", "UNINSTALL"));
+
+        Assert.Null(_filed);
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
+    public async Task TheQuery_ExplainsAFailedInstallAndSaysWhenKintsugiIsRetrying()
+    {
+        await ReportAsync(Ago(1, "KB1", "FAILED", "0x80070070"), Ago(2, "KB0", "SUCCEEDED"));
+        _outstanding.Add(PatchFailure.Open(_host.Id, "Windows", null, null, null, "Windows Update history: KB1 failed to install.", DateTimeOffset.UtcNow));
+
+        var dto = await new GetUpdateHistoryQueryHandler(_hosts.Object, _history.Object, _failures.Object)
+            .Handle(new GetUpdateHistoryQuery(_host.Id), CancellationToken.None);
+
+        Assert.True(dto.Retrying);
+        Assert.False(string.IsNullOrEmpty(dto.Entries[0].Explanation));
+        Assert.False(string.IsNullOrEmpty(dto.Entries[0].SuggestedFix));
+        Assert.Null(dto.Entries[1].Explanation);
     }
 }
