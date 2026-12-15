@@ -221,6 +221,57 @@ public class RecordHostLocationTests
     }
 
     [Fact]
+    public async Task ASubMicrosecondTimestampIsKeptAtMicrosecondPrecision_SoAResentBatchMatchesItsStoredRows()
+    {
+        // 100 ns ticks, as a Windows DateTimeOffset or a nanosecond RFC 3339 string can carry; Postgres keeps microseconds.
+        var at = new DateTimeOffset(DateTime.UtcNow.Ticks / 10 * 10 + 7, TimeSpan.Zero).AddMinutes(-10);
+        var handler = Handler();
+
+        var first = await handler.Handle(Report("ok", Reading(at)), CancellationToken.None);
+        var again = await handler.Handle(Report("ok", Reading(at)), CancellationToken.None);
+
+        Assert.Equal(1, first.Accepted);
+        Assert.Equal((0, 1), (again.Accepted, again.Skipped));
+        Assert.Equal(0, Assert.Single(_readings.Rows).CapturedUtc.Ticks % 10);
+        // Two ticks that differ only below a microsecond are one reading.
+        var two = await handler.Handle(Report("ok", Reading(at.AddTicks(1).AddMinutes(-5)), Reading(at.AddTicks(2).AddMinutes(-5))), CancellationToken.None);
+        Assert.Equal((1, 1), (two.Accepted, two.Skipped));
+    }
+
+    [Fact]
+    public async Task ABatchRacingItsOwnRetryOnTheUniqueIndexIsAcceptedNotA500()
+    {
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(_host);
+        _settings.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(LocationSettings.Create(true, 60, 30));
+        var clash = new InvalidOperationException("duplicate key");
+        var saves = 0;
+        _unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Returns(() => ++saves == 1 ? throw clash : Task.FromResult(1));
+        _unitOfWork.Setup(u => u.IsUniqueViolation(clash)).Returns(true);
+        var handler = new RecordHostLocationCommandHandler(hosts.Object, _settings.Object, _readings, _unitOfWork.Object);
+
+        var result = await handler.Handle(Report("noFix", Reading()), CancellationToken.None);
+
+        Assert.Equal((1, 0), (result.Accepted, result.Skipped));
+        Assert.Equal(2, saves); // the status is saved again after the failed save was discarded
+        _unitOfWork.Verify(u => u.DiscardChanges(), Times.Once);
+        Assert.Equal(LocationStatus.NoFix, _host.LocationStatus);
+    }
+
+    [Fact]
+    public async Task AnyOtherSaveFailureStillFails()
+    {
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(_host);
+        _settings.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(LocationSettings.Create(true, 60, 30));
+        _unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("boom"));
+        var handler = new RecordHostLocationCommandHandler(hosts.Object, _settings.Object, _readings, _unitOfWork.Object);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => handler.Handle(Report("ok", Reading()), CancellationToken.None));
+    }
+
+    [Fact]
     public async Task ADisabledHostStoresNothing_ButItsStatusIsRecorded()
     {
         var result = await Handler(enabled: false).Handle(

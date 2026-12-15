@@ -231,6 +231,8 @@ public class PullOutlookSignaturesTests : IAsyncLifetime
         }
 
         public void DiscardChanges() => _context.DiscardChanges();
+
+        public bool IsUniqueViolation(Exception exception) => _context.IsUniqueViolation(exception);
     }
 
     [Fact]

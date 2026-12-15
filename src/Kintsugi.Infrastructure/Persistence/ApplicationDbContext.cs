@@ -93,6 +93,9 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
 
     public void DiscardChanges() => ChangeTracker.Clear();
 
+    public bool IsUniqueViolation(Exception exception) =>
+        exception is DbUpdateException { InnerException: Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation } };
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("patching");
