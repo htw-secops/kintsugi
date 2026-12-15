@@ -40,7 +40,14 @@
 //! - **Device local time**, for quiet hours.
 //! - **Groups**: a Windows Server is in `servers`. Meeting rooms and the rest come from the server's policy later.
 //!
-//! A *cycle* starts when a restart first becomes necessary and ends when Windows no longer says one is needed.
+//! A *cycle* starts when Windows has asked for a restart for [`OPEN_AFTER_TICKS`] (15) readings in a row, and its
+//! deadline counts from the first of them. Not the first reading (IP-1221): Windows holds its restart key for 25 s to
+//! 9 min 5 s while it services itself and then drops it with no restart (13 times in one working day on one PC), and
+//! each of those used to start a reminder. A real pending restart stays until the reboot, so the wait costs nothing;
+//! the accepted costs are that a restart Kintsugi's own install needs is reminded 15 minutes later, and the policy's
+//! quiet-hours restart of an idle PC waits 15 readings too. The admin UI may still show "Restart needed" for a blip,
+//! because registration reads the key directly. A run that stops short is logged once and forgotten.
+//! A cycle ends when Windows no longer says one is needed.
 //! The flag has to be clear for [`CLEAR_TICKS_TO_END`] ticks in a row, so one unreadable key cannot end a cycle and
 //! start a fresh deadline. The cycle and the last report are kept in `restart-policy.json`.
 //!
@@ -88,6 +95,13 @@ const MAX_CALL_AGE_SECS: i64 = 12 * 60 * 60;
 
 /// Consecutive ticks with no restart pending before the cycle is over.
 const CLEAR_TICKS_TO_END: u32 = 2;
+
+/// Consecutive ticks with a restart pending before a cycle opens (IP-1221). Windows holds its restart key for a few
+/// seconds to a few minutes while it services itself and then drops it with no restart: on one PC on 15 Dec 2026 that
+/// happened 13 times in a working day, for 25 s to 9 min 5 s each, and every one started a reminder. The longest was
+/// 9 min 5 s, so 15 readings clears it with room to spare. A real pending restart stays until the reboot, so waiting
+/// costs nothing; this is [`CLEAR_TICKS_TO_END`]'s idea at the start of a cycle.
+const OPEN_AFTER_TICKS: u32 = 15;
 
 /// How long a reminder waits for the tray to collect it. It is delivered once: a tray that is not running at the time
 /// simply never shows it, and the next one comes with the next reminder.
@@ -157,6 +171,14 @@ pub struct Saved {
     pub state: Option<RestartState>,
     #[serde(default)]
     pub clear_ticks: u32,
+    /// The time of the first reading in the current run of "restart needed" readings while no cycle is open
+    /// ([`OPEN_AFTER_TICKS`]). The cycle's deadline counts from here. `#[serde(default)]` so a file written by an
+    /// agent before IP-1221 still loads.
+    #[serde(default)]
+    pub pending_since: Option<i64>,
+    /// How many readings in a row that run has had.
+    #[serde(default)]
+    pub pending_ticks: u32,
     /// What was last logged, so the same decision is not logged every minute.
     #[serde(default)]
     pub last_logged: Option<String>,
@@ -359,6 +381,15 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
     }
 
     if !snapshot.restart_pending {
+        if saved.state.is_none() && saved.pending_ticks > 0 {
+            log.push(format!(
+                "{tag}: Windows asked for a restart for {} minute(s), then stopped; no reminder",
+                saved.pending_ticks
+            ));
+            saved.pending_since = None;
+            saved.pending_ticks = 0;
+            saved.last_tick_at = None;
+        }
         if let Some(state) = saved.state.as_mut() {
             saved.clear_ticks += 1;
             if saved.clear_ticks >= CLEAR_TICKS_TO_END {
@@ -385,10 +416,21 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
         saved.logged_prompts_off = false;
     }
 
-    let state = saved.state.get_or_insert_with(|| {
+    // No cycle opens on the first reading: Windows holds this flag for minutes while it services itself (IP-1221).
+    // Readings are counted, not timed, so a run that spans a sleep is not mistaken for a long one. The deadline counts
+    // from the first reading, so the wait never moves a real restart's deadline.
+    if saved.state.is_none() {
+        let since = *saved.pending_since.get_or_insert(snapshot.now);
+        saved.pending_ticks += 1;
+        if saved.pending_ticks < OPEN_AFTER_TICKS {
+            return log;
+        }
         log.push(format!("{tag}: a restart is needed"));
-        RestartState::new(snapshot.now)
-    });
+        saved.state = Some(RestartState::new(since));
+        saved.pending_since = None;
+        saved.pending_ticks = 0;
+    }
+    let state = saved.state.as_mut().expect("a cycle is open");
 
     // While Kintsugi installs Windows updates the policy waits: no reminder, warning or countdown, no Windows message, no
     // order, and the policy is not stepped, so a reminder that falls due is raised after the install instead of being used
@@ -969,6 +1011,26 @@ mod tests {
         RestartPolicy::default()
     }
 
+    /// Seconds from the first reading of a run to the one that opens the cycle.
+    const OPEN_SPAN: i64 = (OPEN_AFTER_TICKS as i64 - 1) * 60;
+    /// When the first reading of the run is, for a cycle a test opens ending at `START`: the cycle's `required_at`
+    /// and so the time its deadline counts from (IP-1221).
+    const OPENED: i64 = START - OPEN_SPAN;
+
+    /// Opens a cycle the way the agent now does: [`OPEN_AFTER_TICKS`] pending readings a minute apart, the last at
+    /// `at`. Returns the log of that last reading, which is the one that says "a restart is needed".
+    fn open_cycle_with(policy: &RestartPolicy, saved: &mut Saved, make: impl Fn(i64) -> Snapshot, at: i64) -> Vec<String> {
+        let mut log = Vec::new();
+        for i in (0..OPEN_AFTER_TICKS as i64).rev() {
+            log = advance(policy, saved, &make(at - i * 60));
+        }
+        log
+    }
+
+    fn open_cycle(saved: &mut Saved, make: impl Fn(i64) -> Snapshot, at: i64) -> Vec<String> {
+        open_cycle_with(&policy(), saved, make, at)
+    }
+
     /// The tray collects what the service left for it: this is what makes a warning "delivered".
     fn deliver(saved: &mut Saved, now: i64) {
         answer_with(&policy(), saved, Command::Poll, now, DAYTIME, &mut || unreachable!());
@@ -1018,7 +1080,7 @@ mod tests {
         let installing = |now, tray_running| Snapshot { servicing: Some("Kintsugi is installing Windows updates"), ..snap_on(now, DAYTIME, false, false, true, tray_running) };
         let mut saved = Saved::default();
 
-        let log = advance(&policy(), &mut saved, &installing(START, true));
+        let log = open_cycle(&mut saved, |t| installing(t, true), START);
         assert!(log.iter().any(|line| line.contains("holding the restart prompts")), "{log:?}");
         assert_eq!((saved.view.clone(), saved.pending_notice.clone(), saved.pending_order), (None, None, None));
         advance(&policy(), &mut saved, &installing(START + 60, false));
@@ -1028,7 +1090,7 @@ mod tests {
         assert!(matches!(saved.view, Some(PromptView::Notify { .. })), "the reminder was not used up: {:?}", saved.view);
 
         // The final warning was seen, then an install ran past the deadline: no restart, and a fresh countdown afterwards.
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
         deliver(&mut saved, due - 600);
         assert_eq!(saved.warned_since, Some(due - 600));
@@ -1071,9 +1133,9 @@ mod tests {
     fn a_pending_restart_starts_a_cycle_and_says_what_it_would_do() {
         let mut saved = Saved::default();
 
-        let log = advance(&policy(), &mut saved, &snap(START, DAYTIME, true, false, false));
+        let log = open_cycle(&mut saved, |t| snap(t, DAYTIME, true, false, false), START);
 
-        assert_eq!(saved.state.as_ref().unwrap().required_at, START);
+        assert_eq!(saved.state.as_ref().unwrap().required_at, OPENED);
         assert!(log[0].contains("a restart is needed"));
         assert!(log[1].contains("would show the restart prompt"), "{log:?}");
         // The same decision a minute later is not logged again.
@@ -1086,7 +1148,7 @@ mod tests {
     fn idle_at_night_would_restart_quietly_but_nothing_is_marked_as_done() {
         let mut saved = Saved::default();
 
-        let log = advance(&policy(), &mut saved, &snap(START, NIGHT, true, true, false));
+        let log = open_cycle(&mut saved, |t| snap(t, NIGHT, true, true, false), START);
 
         assert!(log.iter().any(|l| l.contains("would restart quietly now")), "{log:?}");
         assert_eq!(saved.state.as_ref().unwrap().restart_issued, None);
@@ -1096,8 +1158,8 @@ mod tests {
     #[test]
     fn a_call_stops_the_quiet_restart_and_the_deadline_gets_its_grace() {
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap(START, NIGHT, true, true, true));
-        let due = START + 3 * DAY;
+        open_cycle(&mut saved, |t| snap(t, NIGHT, true, true, true), START);
+        let due = OPENED + 3 * DAY;
 
         let log = advance(&policy(), &mut saved, &snap(due, DAYTIME, true, false, true));
 
@@ -1108,12 +1170,12 @@ mod tests {
     #[test]
     fn the_cycle_ends_only_after_the_flag_has_been_clear_for_two_ticks_in_a_row() {
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap(START, DAYTIME, true, false, false));
+        open_cycle(&mut saved, |t| snap(t, DAYTIME, true, false, false), START);
 
         // One unreadable key: clear once, then pending again. Same cycle, same deadline.
         assert!(advance(&policy(), &mut saved, &snap(START + 60, DAYTIME, false, false, false)).is_empty());
         advance(&policy(), &mut saved, &snap(START + 120, DAYTIME, true, false, false));
-        assert_eq!(saved.state.as_ref().unwrap().required_at, START);
+        assert_eq!(saved.state.as_ref().unwrap().required_at, OPENED);
         assert_eq!(saved.clear_ticks, 0);
 
         // Genuinely done.
@@ -1123,27 +1185,135 @@ mod tests {
         assert!(log[0].contains("the restart is done"));
         assert_eq!(saved.state, None);
         let report = saved.last_report.clone().unwrap();
-        assert_eq!((report.required_at, report.method), (START, Some(Method::User)));
+        assert_eq!((report.required_at, report.method), (OPENED, Some(Method::User)));
     }
 
     #[test]
     fn a_new_restart_after_a_finished_cycle_starts_a_fresh_deadline() {
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap(START, DAYTIME, true, false, false));
+        open_cycle(&mut saved, |t| snap(t, DAYTIME, true, false, false), START);
         advance(&policy(), &mut saved, &snap(START + 60, DAYTIME, false, false, false));
         advance(&policy(), &mut saved, &snap(START + 120, DAYTIME, false, false, false));
 
-        advance(&policy(), &mut saved, &snap(START + 10 * DAY, DAYTIME, true, false, false));
+        open_cycle(&mut saved, |t| snap(t, DAYTIME, true, false, false), START + 10 * DAY);
 
-        assert_eq!(saved.state.as_ref().unwrap().required_at, START + 10 * DAY);
+        assert_eq!(saved.state.as_ref().unwrap().required_at, START + 10 * DAY - OPEN_SPAN);
+    }
+
+    // ---- IP-1221: a cycle opens only after OPEN_AFTER_TICKS readings in a row
+
+    fn pending(now: i64) -> Snapshot {
+        snap(now, DAYTIME, true, false, false)
+    }
+
+    fn clear(now: i64) -> Snapshot {
+        snap(now, DAYTIME, false, false, false)
+    }
+
+    /// Windows holds its restart key for a couple of minutes while it services itself, then drops it with no restart.
+    #[test]
+    fn a_two_reading_blip_opens_no_cycle_and_is_logged_once() {
+        let mut saved = Saved::default();
+        let mut log = Vec::new();
+        log.extend(advance(&policy(), &mut saved, &pending(START)));
+        log.extend(advance(&policy(), &mut saved, &pending(START + 60)));
+        assert_eq!((saved.state.is_none(), saved.view.is_none(), saved.pending_notice.is_none(), saved.pending_order), (true, true, true, None));
+
+        log.extend(advance(&policy(), &mut saved, &clear(START + 120)));
+
+        assert_eq!(log, vec!["restart policy (dry run): Windows asked for a restart for 2 minute(s), then stopped; no reminder".to_string()]);
+        assert_eq!(saved, Saved::default());
+    }
+
+    #[test]
+    fn a_nine_reading_blip_opens_no_cycle() {
+        let mut saved = Saved::default();
+        for i in 0..9 {
+            assert!(advance(&policy(), &mut saved, &pending(START + i * 60)).is_empty());
+            assert_eq!(saved.state, None);
+        }
+        let log = advance(&policy(), &mut saved, &clear(START + 9 * 60));
+        assert!(log[0].contains("9 minute(s)"), "{log:?}");
+        assert_eq!(saved, Saved::default());
+    }
+
+    #[test]
+    fn fifteen_readings_in_a_row_open_the_cycle_on_the_fifteenth_with_the_deadline_from_the_first() {
+        let mut saved = Saved::default();
+        for i in 0..(OPEN_AFTER_TICKS as i64 - 1) {
+            assert!(advance(&policy(), &mut saved, &pending(START + i * 60)).is_empty(), "reading {}", i + 1);
+            assert_eq!(saved.state, None);
+        }
+
+        let log = advance(&policy(), &mut saved, &pending(START + 14 * 60));
+
+        assert_eq!(saved.state.as_ref().unwrap().required_at, START);
+        assert!(log[0].contains("a restart is needed"), "{log:?}");
+        assert!(log.iter().any(|l| l.contains("would show the restart prompt")), "{log:?}");
+        assert_eq!((saved.pending_since, saved.pending_ticks), (None, 0));
+        assert!(advance(&policy(), &mut saved, &pending(START + 15 * 60)).is_empty(), "the 16th reading says nothing new");
+    }
+
+    #[test]
+    fn a_run_broken_by_a_clear_reading_starts_the_count_again() {
+        let mut saved = Saved::default();
+        for i in 0..10 {
+            advance(&policy(), &mut saved, &pending(START + i * 60));
+        }
+        let log = advance(&policy(), &mut saved, &clear(START + 10 * 60));
+        assert!(log[0].contains("10 minute(s)"), "{log:?}");
+
+        let second = START + 11 * 60;
+        for i in 0..14 {
+            advance(&policy(), &mut saved, &pending(second + i * 60));
+        }
+        assert_eq!(saved.state, None, "14 readings of the second run");
+
+        advance(&policy(), &mut saved, &pending(second + 14 * 60));
+        assert_eq!(saved.state.as_ref().unwrap().required_at, second);
+    }
+
+    /// A `restart-policy.json` the previous agent wrote has an open cycle and none of the new fields.
+    #[test]
+    fn a_file_from_the_previous_agent_loads_and_its_open_cycle_carries_on_without_waiting_again() {
+        let mut old = Saved::default();
+        open_cycle(&mut old, pending, START);
+        let mut json = serde_json::to_value(&old).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        assert!(fields.remove("pending_since").is_some() && fields.remove("pending_ticks").is_some());
+        let mut saved: Saved = serde_json::from_value(json).unwrap();
+        assert_eq!((saved.pending_since, saved.pending_ticks), (None, 0));
+        let required_at = saved.state.as_ref().unwrap().required_at;
+
+        let log = advance(&policy(), &mut saved, &pending(START + 60));
+
+        assert!(!log.iter().any(|l| l.contains("a restart is needed")), "{log:?}");
+        assert_eq!(saved.state.as_ref().unwrap().required_at, required_at);
+        assert_eq!((saved.pending_since, saved.pending_ticks), (None, 0));
+    }
+
+    #[test]
+    fn with_a_cycle_open_one_clear_reading_changes_nothing_and_two_end_it() {
+        let mut saved = Saved::default();
+        open_cycle(&mut saved, pending, START);
+
+        advance(&policy(), &mut saved, &clear(START + 60));
+        advance(&policy(), &mut saved, &pending(START + 120));
+        assert_eq!(saved.state.as_ref().unwrap().required_at, OPENED, "the same cycle, not a new run to debounce");
+        assert_eq!((saved.pending_since, saved.pending_ticks), (None, 0));
+
+        advance(&policy(), &mut saved, &clear(START + 180));
+        let log = advance(&policy(), &mut saved, &clear(START + 240));
+        assert!(log[0].contains("the restart is done"), "{log:?}");
+        assert_eq!(saved.state, None);
     }
 
     #[test]
     fn a_server_is_left_alone() {
         let mut saved = Saved::default();
-        let server = Snapshot { groups: vec!["servers".to_string()], ..snap(START + 3 * DAY, NIGHT, true, true, false) };
+        let server = |t| Snapshot { groups: vec!["servers".to_string()], ..snap(t, NIGHT, true, true, false) };
 
-        let log = advance(&policy(), &mut saved, &server);
+        let log = open_cycle(&mut saved, server, START + 3 * DAY);
 
         assert!(log.iter().any(|l| l.contains("nothing to do yet")), "{log:?}");
         assert!(!log.iter().any(|l| l.contains("would restart") || l.contains("would force")));
@@ -1152,7 +1322,7 @@ mod tests {
     #[test]
     fn the_saved_state_survives_a_round_trip_and_a_missing_or_damaged_file_starts_clean() {
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap(START, DAYTIME, true, false, false));
+        open_cycle(&mut saved, |t| snap(t, DAYTIME, true, false, false), START);
         let dir = std::env::temp_dir().join(format!("kintsugi-restart-watch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("restart-policy.json");
@@ -1178,7 +1348,7 @@ mod tests {
     }
 
     fn due_pending(saved: &mut Saved, minute: u32) {
-        advance(&policy(), saved, &snap(START, minute, true, false, false));
+        open_cycle(saved, |t| snap(t, minute, true, false, false), START);
     }
 
     /// Up past the limit opens the same cycle as a restart Windows asks for, with the days in the reminder, and a restart
@@ -1188,10 +1358,10 @@ mod tests {
         let mut saved = Saved::default();
         let up = |now| Snapshot { up_days: Some(9), ..snap(now, DAYTIME, true, false, false) };
 
-        advance(&policy(), &mut saved, &up(START));
+        open_cycle(&mut saved, up, START);
         let reply = answer_with(&policy(), &mut saved, Command::Poll, START + 10, DAYTIME, &mut || unreachable!());
 
-        assert_eq!(saved.state.as_ref().unwrap().required_at, START, "the deadline counts from the first tick past the limit");
+        assert_eq!(saved.state.as_ref().unwrap().required_at, OPENED, "the deadline counts from the first tick past the limit");
         assert!(matches!(reply.view, PromptView::Notify { up_days: Some(9), .. }), "{reply:?}");
         for now in [START + 60, START + 120] {
             advance(&policy(), &mut saved, &snap(now, DAYTIME, false, false, false));
@@ -1220,7 +1390,7 @@ mod tests {
     #[test]
     fn the_countdown_is_collected_every_time_and_the_final_warning_comes_back_only_every_five_minutes() {
         let mut saved = Saved::default();
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         due_pending(&mut saved, DAYTIME);
 
         advance(&policy(), &mut saved, &snap(due - 600, DAYTIME, true, false, false));
@@ -1263,7 +1433,7 @@ mod tests {
     fn the_busy_extension_is_granted_once_and_logged_and_a_second_request_is_refused() {
         let mut saved = Saved::default();
         due_pending(&mut saved, DAYTIME);
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
 
         let first = answer_with(&policy(), &mut saved, Command::Busy, due - 600, DAYTIME, &mut || unreachable!());
         let second = answer_with(&policy(), &mut saved, Command::Busy, due - 500, DAYTIME, &mut || unreachable!());
@@ -1305,11 +1475,11 @@ mod tests {
     #[test]
     fn a_quiet_restart_is_ordered_only_when_enforcement_is_on_and_is_then_credited_as_quiet() {
         let mut dry = Saved::default();
-        advance(&policy(), &mut dry, &snap(START, NIGHT, true, true, false));
+        open_cycle(&mut dry, |t| snap(t, NIGHT, true, true, false), START);
         assert_eq!(dry.pending_order, None, "dry run: said, not done");
 
         let mut saved = Saved::default();
-        let log = advance(&policy(), &mut saved, &snap_on(START, NIGHT, true, false, false, true));
+        let log = open_cycle(&mut saved, |t| snap_on(t, NIGHT, true, false, false, true), START);
 
         assert_eq!(saved.pending_order, Some(Method::Quiet));
         assert!(log.iter().any(|l| l.starts_with("restart policy: restarting quietly now")), "{log:?}");
@@ -1321,13 +1491,13 @@ mod tests {
 
     #[test]
     fn a_quiet_restart_does_not_need_the_prompts_but_a_forced_one_does() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap_on(START, NIGHT, true, false, false, true));
+        open_cycle(&mut saved, |t| snap_on(t, NIGHT, true, false, false, true), START);
         assert_eq!(saved.pending_order, Some(Method::Quiet), "quiet, prompts off: allowed");
 
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, false, true));
+        open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, false, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, false, true));
         advance(&policy(), &mut saved, &snap_on(due + 60, DAYTIME, false, false, false, true));
         let log = advance(&policy(), &mut saved, &snap_on(due + 400, DAYTIME, false, false, false, true));
@@ -1339,10 +1509,10 @@ mod tests {
 
     #[test]
     fn a_forced_restart_follows_the_warning_and_the_countdown_when_they_were_both_shown() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
         let at = |saved: &mut Saved, now| advance(&policy(), saved, &snap_on(now, DAYTIME, false, false, true, true));
-        at(&mut saved, START);
+        open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, true, true), START);
 
         at(&mut saved, due - 600);
         deliver(&mut saved, due - 600);
@@ -1358,9 +1528,9 @@ mod tests {
     /// The final warning was on screen, then the lid was closed for two days. Waking is not "the person was warned".
     #[test]
     fn a_lid_closed_during_the_final_warning_gets_a_fresh_countdown_on_waking() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, true));
+        open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, true, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
         deliver(&mut saved, due - 600);
         ticks(&mut saved, due - 540, due - 480);
@@ -1382,9 +1552,9 @@ mod tests {
 
     #[test]
     fn a_lid_closed_during_the_countdown_gets_a_fresh_countdown_on_waking() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, true));
+        open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, true, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
         deliver(&mut saved, due - 600);
         ticks(&mut saved, due - 540, due + 120);
@@ -1401,10 +1571,10 @@ mod tests {
     /// An administrator creates the prompts file after the deadline: nobody has been warned, so a whole countdown comes first.
     #[test]
     fn prompts_switched_on_after_the_deadline_start_with_a_countdown_not_a_restart() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
         let off = |now| snap_on(now, DAYTIME, false, false, false, true);
-        advance(&policy(), &mut saved, &off(START));
+        open_cycle(&mut saved, off, START);
         advance(&policy(), &mut saved, &off(due - 600));
         advance(&policy(), &mut saved, &off(due + 400));
         assert_eq!((saved.pending_order, saved.warned_since), (None, None));
@@ -1423,10 +1593,10 @@ mod tests {
 
     #[test]
     fn prompts_are_off_is_logged_once_and_not_every_tick() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
         let off = |now| snap_on(now, DAYTIME, false, false, false, true);
-        advance(&policy(), &mut saved, &off(START));
+        open_cycle(&mut saved, off, START);
         advance(&policy(), &mut saved, &off(due - 600));
         advance(&policy(), &mut saved, &off(due + 60));
         let first = advance(&policy(), &mut saved, &off(due + 400));
@@ -1440,9 +1610,9 @@ mod tests {
     #[test]
     fn a_warning_shown_by_msg_exe_counts_as_delivered_only_through_tick() {
         // `advance` only decides: the notice is pending, and nothing is "warned" until `tick` shows it.
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, false));
+        open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, true, false), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, false));
 
         assert!(saved.pending_notice.is_some());
@@ -1460,9 +1630,9 @@ mod tests {
 
     #[test]
     fn an_extension_that_puts_the_deadline_back_starts_the_next_warning_afresh() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap_on(START, DAYTIME, false, false, true, true));
+        open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, true, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
         deliver(&mut saved, due - 600);
         assert_eq!(saved.warned_since, Some(due - 600));
@@ -1476,7 +1646,7 @@ mod tests {
     #[test]
     fn an_order_is_not_repeated_while_windows_counts_down_and_comes_back_if_it_was_aborted() {
         let mut saved = Saved::default();
-        advance(&policy(), &mut saved, &snap_on(START, NIGHT, true, false, false, true));
+        open_cycle(&mut saved, |t| snap_on(t, NIGHT, true, false, false, true), START);
         assert_eq!(saved.pending_order.take(), Some(Method::Quiet));
 
         advance(&policy(), &mut saved, &snap_on(START + 60, NIGHT, true, false, false, true));
@@ -1489,18 +1659,20 @@ mod tests {
     fn a_call_still_holds_the_quiet_restart_back_when_enforcing() {
         let mut saved = Saved::default();
 
-        advance(&policy(), &mut saved, &snap_on(START, NIGHT, true, true, false, true));
+        open_cycle(&mut saved, |t| snap_on(t, NIGHT, true, true, false, true), START);
 
         assert_eq!(saved.pending_order, None);
     }
 
     #[test]
     fn a_server_is_never_restarted_even_with_enforcement_on() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
-        for now in [START, due - 600, due + 400, due + DAY] {
-            let server = Snapshot { groups: vec!["servers".to_string()], ..snap_on(now, NIGHT, true, false, true, true) };
-            advance(&policy(), &mut saved, &server);
+        let server = |now| Snapshot { groups: vec!["servers".to_string()], ..snap_on(now, NIGHT, true, false, true, true) };
+        open_cycle(&mut saved, server, START);
+        assert_eq!(saved.pending_order, None);
+        for now in [due - 600, due + 400, due + DAY] {
+            advance(&policy(), &mut saved, &server(now));
             assert_eq!(saved.pending_order, None);
         }
     }
@@ -1509,11 +1681,11 @@ mod tests {
 
     #[test]
     fn a_host_without_a_tray_gets_the_reminder_and_then_the_warnings_as_plain_messages() {
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
         let no_tray = |now| snap_on(now, DAYTIME, false, false, true, false);
 
-        advance(&policy(), &mut saved, &no_tray(START));
+        open_cycle(&mut saved, no_tray, START);
         assert!(saved.pending_notice.take().unwrap().contains("need a restart"));
 
         advance(&policy(), &mut saved, &no_tray(due - 20 * 60));
@@ -1530,11 +1702,11 @@ mod tests {
     #[test]
     fn no_notice_is_sent_while_the_tray_runs_or_the_prompts_are_off() {
         let mut with_tray = Saved::default();
-        advance(&policy(), &mut with_tray, &snap_on(START, DAYTIME, false, false, true, true));
+        open_cycle(&mut with_tray, |t| snap_on(t, DAYTIME, false, false, true, true), START);
         assert_eq!(with_tray.pending_notice, None);
 
         let mut prompts_off = Saved::default();
-        advance(&policy(), &mut prompts_off, &snap_on(START, DAYTIME, false, false, false, false));
+        open_cycle(&mut prompts_off, |t| snap_on(t, DAYTIME, false, false, false, false), START);
         assert_eq!(prompts_off.pending_notice, None);
     }
 
@@ -1542,12 +1714,12 @@ mod tests {
     #[test]
     fn no_plain_message_with_only_the_prompts_switch_or_during_a_call() {
         let mut prompts_only = Saved::default();
-        let snapshot = Snapshot { enforce: false, ..snap_on(START, DAYTIME, false, false, true, false) };
-        advance(&policy(), &mut prompts_only, &snapshot);
+        let snapshot = |t| Snapshot { enforce: false, ..snap_on(t, DAYTIME, false, false, true, false) };
+        open_cycle(&mut prompts_only, snapshot, START);
         assert_eq!(prompts_only.pending_notice, None);
 
         let mut in_call = Saved::default();
-        advance(&policy(), &mut in_call, &snap_on(START, DAYTIME, false, true, true, false));
+        open_cycle(&mut in_call, |t| snap_on(t, DAYTIME, false, true, true, false), START);
         assert_eq!(in_call.pending_notice, None);
     }
 
@@ -1562,10 +1734,10 @@ mod tests {
     #[test]
     fn an_advance_notice_host_is_told_the_time_by_a_heads_up_and_is_not_restarted_quietly_even_when_enforcing() {
         let notice = RestartPolicy { treatment: crate::restart_policy::Treatment::AdvanceNotice, advance_notice_hours: 24, deadline_hours: 7 * 24, ..policy() };
-        let due = START + 7 * DAY;
+        let due = OPENED + 7 * DAY;
         let mut saved = Saved::default();
 
-        advance(&notice, &mut saved, &snap_on(START, NIGHT, true, false, true, true));
+        open_cycle_with(&notice, &mut saved, |t| snap_on(t, NIGHT, true, false, true, true), START);
         assert_eq!(saved.pending_order, None, "idle at night, enforcing, and still not restarted early");
         assert!(matches!(saved.view, Some(PromptView::Notify { restart_at: Some(at), heads_up: false, .. }) if at == due + 300), "{:?}", saved.view);
 
@@ -1578,10 +1750,11 @@ mod tests {
     #[test]
     fn an_exempt_host_never_has_a_prompt_or_a_restart_ordered() {
         let exempt = RestartPolicy { treatment: crate::restart_policy::Treatment::Exempt, ..policy() };
-        let due = START + 3 * DAY;
+        let due = OPENED + 3 * DAY;
         let mut saved = Saved::default();
 
-        for now in [START, due - 600, due + 400] {
+        open_cycle_with(&exempt, &mut saved, |t| snap_on(t, NIGHT, true, false, true, false), START);
+        for now in [due - 600, due + 400] {
             advance(&exempt, &mut saved, &snap_on(now, NIGHT, true, false, true, false));
             assert_eq!((saved.pending_order.clone(), saved.pending_notice.clone(), saved.view.clone()), (None, None, None));
         }
