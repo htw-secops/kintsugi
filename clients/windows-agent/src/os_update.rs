@@ -863,6 +863,18 @@ pub(crate) const RESTORE_HEALTH: Repair = Repair {
     done: "repaired with DISM",
     script: r#"
 try {
+    # The disk clean-up leaves DISM /StartComponentCleanup running on purpose (`disk_cleanup`), and two DISMs cannot service
+    # the store at once: this one would fail on a healthy PC and send it down the heavy rungs. Wait for it, 20 minutes at
+    # most (the 45-minute budget below still leaves a full repair's time), and say so if it is still going.
+    $waited = 0
+    while ((Get-Process -Name Dism -ErrorAction SilentlyContinue) -and $waited -lt 1200) {
+        Start-Sleep -Seconds 10
+        $waited += 10
+    }
+    if (Get-Process -Name Dism -ErrorAction SilentlyContinue) {
+        Write-Output 'DISM_BUSY: another DISM was still running after 20 minutes'
+        exit 1
+    }
     $dism = Join-Path $env:SystemRoot 'System32\Dism.exe'
     $p = Start-Process -FilePath $dism -ArgumentList '/Online', '/Cleanup-Image', '/RestoreHealth' -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
 } catch {
@@ -953,7 +965,18 @@ try {
     } elseif (Test-Path -LiteralPath $download) {
         if (Test-Path -LiteralPath $old) { cmd /c rd /s /q "$old" | Out-Null }
         Rename-Item -LiteralPath $download -NewName 'Download.kintsugi-old' -ErrorAction Stop
-        New-Item -ItemType Directory -Path $download -ErrorAction Stop | Out-Null
+        try {
+            New-Item -ItemType Directory -Path $download -ErrorAction Stop | Out-Null
+        } catch {
+            # The rename worked and the new folder did not: put the old one back, so Windows Update is not left with none.
+            $failed = "could not create a new Download folder: $($_.Exception.Message)"
+            try {
+                Rename-Item -LiteralPath $old -NewName 'Download' -ErrorAction Stop
+                $failed += '; the old Download folder was put back'
+            } catch {
+                $failed += "; and it could not be put back: $($_.Exception.Message)"
+            }
+        }
     }
 } catch {
     $failed = $_.Exception.Message
@@ -1624,7 +1647,7 @@ mod tests {
         assert_eq!(clear.matches("softwaredistribution").count(), 1, "one path, and it is the download folder");
         assert!(clear.contains(r"join-path $env:systemroot 'softwaredistribution\download'"));
         assert!(clear.contains("test-path -literalpath $download"));
-        assert_eq!(clear.matches("rename-item").count(), 1);
+        assert_eq!(clear.matches("rename-item").count(), 2, "the rename, and the rename back");
         assert!(clear.contains("rename-item -literalpath $download -newname 'download.kintsugi-old'"));
         assert!(!RESTORE_HEALTH.script.contains("-NoNewWindow") && !RESTORE_HEALTH.script.contains("-Redirect"), "DISM would hold the output pipe past the deadline");
     }
@@ -1650,6 +1673,35 @@ mod tests {
         assert!(script.matches("cmd /c rd /s /q").count() == 2);
         assert!(script.contains("exit 1") && script.trim_end().ends_with("exit 0"));
         assert!(!script.to_ascii_lowercase().contains("remove-item"), "no recursive delete of Download");
+    }
+
+    /// Roman's review of IP-1210: if the rename works but the new `Download` cannot be created, the old folder goes back and the
+    /// failure says so (it reaches the log through `run_repair`).
+    #[test]
+    fn a_download_cache_clear_that_cannot_make_the_new_folder_puts_the_old_one_back() {
+        let script = CLEAR_DOWNLOAD_CACHE.script;
+        let rename = script.find("Rename-Item -LiteralPath $download -NewName 'Download.kintsugi-old'").unwrap();
+        let create = script.find("New-Item -ItemType Directory -Path $download").unwrap();
+        let back = script.find("Rename-Item -LiteralPath $old -NewName 'Download' -ErrorAction Stop").unwrap();
+        assert!(rename < create && create < back, "the put-back follows a failed create");
+        assert!(script.contains("could not create a new Download folder") && script.contains("the old Download folder was put back"));
+        let finally = script.find("} finally {").unwrap();
+        assert!(back < finally, "inside the try, before the services start again");
+        assert!(script.contains("exit 1"), "reported as a failure");
+    }
+
+    /// Roman's review of IP-1210: DISM /RestoreHealth must not run beside the clean-up's DISM, which is left running on purpose.
+    #[test]
+    fn restore_health_waits_for_a_running_dism_and_says_when_it_is_still_busy() {
+        let script = RESTORE_HEALTH.script;
+        let check = script.find("Get-Process -Name Dism").unwrap();
+        let run = script.find("Start-Process").unwrap();
+        assert!(check < run, "looked for before DISM is started");
+        assert!(script.contains("$waited -lt 1200"), "bounded at 20 minutes");
+        assert!(script.contains("DISM_BUSY"), "the marker `update_repair::DISM_BUSY` reads");
+        let busy = script.find("DISM_BUSY").unwrap();
+        assert!(busy < run && script[busy..run].contains("exit 1"), "a busy DISM ends the script before DISM is started");
+        assert!(RESTORE_HEALTH.budget.as_secs() >= 45 * 60, "the budget is unchanged");
     }
 
     #[test]
