@@ -1,0 +1,1 @@
+{"changes": [{"kind": "fixed", "text": "A Mac or Linux computer is no longer given a Windows update script (for example winget), so it no longer shows a failed update that could never work."}]}
