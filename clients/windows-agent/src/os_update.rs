@@ -328,6 +328,8 @@ pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script
         crate::config::disk_encryption_script_path(),
         crate::config::bitlocker_keys_script_path(),
         crate::config::bitlocker_script_path(),
+        crate::config::repair_bitlocker_suspend_script_path(),
+        crate::config::repair_bitlocker_resume_script_path(),
         crate::config::firmware_identity_script_path(),
         crate::config::maker_bios_check_script_path(),
         crate::config::printers_script_path(),
@@ -780,7 +782,7 @@ pub fn install() -> Result<InstallOutcome> {
             let text = format!("{failure:#}");
             // A reason for the disk clean-up to free space after the next check-in (`disk_cleanup::trigger`).
             if out_of_space(&text) {
-                crate::update_repair::mark_short_of_space();
+                crate::update_repair::mark_short_of_space(None);
             }
             Err(match crate::repair_install::note_failure(&text) {
                 Some(note) => failure.context(note),
@@ -827,7 +829,8 @@ fn install_and_repair() -> Result<InstallOutcome> {
         return Err(failure);
     };
     crate::logging::warn(&format!("the Windows update install failed; trying to {} and installing once more", repair.attempt));
-    if let Err(err) = run_repair(repair) {
+    let repaired = if *repair == CLEAR_DOWNLOAD_CACHE { run_clear_download_cache() } else { run_repair(repair) };
+    if let Err(err) = repaired {
         // No second install: it would fail on the same unrepaired store or service.
         return Err(failure.context(format!("tried to {}, which failed ({err:#})", repair.attempt)));
     }
@@ -860,6 +863,18 @@ pub(crate) const RESTORE_HEALTH: Repair = Repair {
     done: "repaired with DISM",
     script: r#"
 try {
+    # The disk clean-up leaves DISM /StartComponentCleanup running on purpose (`disk_cleanup`), and two DISMs cannot service
+    # the store at once: this one would fail on a healthy PC and send it down the heavy rungs. Wait for it, 20 minutes at
+    # most (the 45-minute budget below still leaves a full repair's time), and say so if it is still going.
+    $waited = 0
+    while ((Get-Process -Name Dism -ErrorAction SilentlyContinue) -and $waited -lt 1200) {
+        Start-Sleep -Seconds 10
+        $waited += 10
+    }
+    if (Get-Process -Name Dism -ErrorAction SilentlyContinue) {
+        Write-Output 'DISM_BUSY: another DISM was still running after 20 minutes'
+        exit 1
+    }
     $dism = Join-Path $env:SystemRoot 'System32\Dism.exe'
     $p = Start-Process -FilePath $dism -ArgumentList '/Online', '/Cleanup-Image', '/RestoreHealth' -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
 } catch {
@@ -914,24 +929,61 @@ exit 0
 /// or corrupt cached file: Windows fetches each update again on the next install. Only that folder: the rest of
 /// SoftwareDistribution (DataStore holds the update history), catroot2 and the registry are left alone, which a test
 /// holds. Shane allowed this one exception to "never reset SoftwareDistribution" on 1 Dec 2026, after a
-/// fleet PC's Defender platform update failed to download with 0x80070002. BITS and Windows Update are
-/// stopped first so nothing holds a file open, and started again whatever happened, so a failed delete never
-/// leaves them stopped.
+/// fleet PC's Defender platform update failed to download with 0x80070002.
+///
+/// **It cannot hang, and it never leaves Windows Update stopped** (IP-1210). It used to `Stop-Service` both services,
+/// which waits for ever on a busy `wuauserv`, then delete the folder's contents, so on a PC that was mid-install it ran
+/// into its 5-minute budget ("did not finish in time") and the kill could leave `wuauserv` and BITS stopped. Now each
+/// service is asked to stop with `.Stop()` and polled every 2 seconds for up to 120; one still running after that means
+/// Windows Update is busy and the script says so and deletes nothing. The folder is then renamed to
+/// `Download.kintsugi-old` (one rename, so nothing holds the time a recursive delete takes while the services are
+/// stopped) and an empty `Download` made; the services start again in `finally`, and only then is the old folder deleted
+/// with `rd /s /q`. A delete cut short is harmless: the next clear removes the old folder first, and the old folder is
+/// the `Download` folder renamed, not another path. `os_update::run_clear_download_cache` starts both services again when
+/// the budget kills the script anyway.
 const CLEAR_DOWNLOAD_CACHE: Repair = Repair {
     attempt: "clear Windows Update's download cache",
     done: "cleared Windows Update's download cache",
     script: r#"
 $download = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
+$old = $download + '.kintsugi-old'
 $failed = $null
 try {
-    Stop-Service -Name wuauserv, bits -Force -ErrorAction Stop
-    if (Test-Path -LiteralPath $download) {
-        Get-ChildItem -LiteralPath $download -Force -ErrorAction Stop | Remove-Item -Recurse -Force -ErrorAction Stop
+    $services = @(Get-Service -Name wuauserv, bits -ErrorAction Stop)
+    foreach ($service in $services) {
+        if ($service.Status -ne 'Stopped') { try { $service.Stop() } catch { } }
+    }
+    $waited = 0
+    while ($waited -lt 120) {
+        $running = @($services | ForEach-Object { $_.Refresh(); $_ } | Where-Object { $_.Status -ne 'Stopped' })
+        if ($running.Count -eq 0) { break }
+        Start-Sleep -Seconds 2
+        $waited += 2
+    }
+    if ($running.Count -ne 0) {
+        $failed = 'Windows Update was busy and did not stop within 2 minutes'
+    } elseif (Test-Path -LiteralPath $download) {
+        if (Test-Path -LiteralPath $old) { cmd /c rd /s /q "$old" | Out-Null }
+        Rename-Item -LiteralPath $download -NewName 'Download.kintsugi-old' -ErrorAction Stop
+        try {
+            New-Item -ItemType Directory -Path $download -ErrorAction Stop | Out-Null
+        } catch {
+            # The rename worked and the new folder did not: put the old one back, so Windows Update is not left with none.
+            $failed = "could not create a new Download folder: $($_.Exception.Message)"
+            try {
+                Rename-Item -LiteralPath $old -NewName 'Download' -ErrorAction Stop
+                $failed += '; the old Download folder was put back'
+            } catch {
+                $failed += "; and it could not be put back: $($_.Exception.Message)"
+            }
+        }
     }
 } catch {
     $failed = $_.Exception.Message
+} finally {
+    Start-Service -Name bits, wuauserv -ErrorAction SilentlyContinue
 }
-Start-Service -Name bits, wuauserv -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $old) { cmd /c rd /s /q "$old" | Out-Null }
 if ($failed) {
     Write-Output $failed
     exit 1
@@ -940,6 +992,20 @@ exit 0
 "#,
     budget: std::time::Duration::from_secs(5 * 60),
 };
+
+/// [`CLEAR_DOWNLOAD_CACHE`] through [`run_repair`], and when the script was killed at its budget (a timeout, not a failure
+/// it reported) Windows Update's two services are started again before the error goes back, so a killed script never leaves
+/// them stopped. Within [`SERVICES_START_BUDGET`]; whether that start worked is not asked.
+fn run_clear_download_cache() -> Result<()> {
+    let result = run_repair(&CLEAR_DOWNLOAD_CACHE);
+    if result.as_ref().is_err_and(timed_out) {
+        let _ = run_powershell_within(START_UPDATE_SERVICES, SERVICES_START_BUDGET);
+    }
+    result
+}
+
+const START_UPDATE_SERVICES: &str = "Start-Service -Name bits, wuauserv -ErrorAction SilentlyContinue";
+const SERVICES_START_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The codes that send a failure to [`RESTORE_HEALTH`]: the markers `OperatingSystemUpdateFailure.cs`
 /// (src/Kintsugi.Application/PatchFailures/) explains as "Windows' update files are damaged", lower
@@ -962,12 +1028,12 @@ pub(crate) const DAMAGED_STORE_CODES: [&str; 9] =
 
 /// The codes that send a failure to [`RESTART_SERVICES`]: RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE,
 /// what Windows Update's COM client reports when the service behind it died mid-call.
-const SERVICE_DIED_CODES: [&str; 2] = ["0x800706be", "0x800706ba"];
+pub(crate) const SERVICE_DIED_CODES: [&str; 2] = ["0x800706be", "0x800706ba"];
 
 /// The codes that send a failure to [`CLEAR_DOWNLOAD_CACHE`]: a cached file missing (ERROR_FILE_NOT_FOUND,
 /// ERROR_PATH_NOT_FOUND) or unusable (WU_E_DM_NOTDOWNLOADED, WU_E_UH_NEEDANOTHERDOWNLOAD, and CRYPT_E_NOT_FOUND when
 /// a downloaded file's signature cannot be found).
-const DOWNLOAD_CACHE_CODES: [&str; 5] = ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"];
+pub(crate) const DOWNLOAD_CACHE_CODES: [&str; 5] = ["0x80070002", "0x80070003", "0x80246007", "0x8024200d", "0x80092004"];
 
 /// Which repair a failed install's text calls for, if any. The install script prints codes upper case
 /// (`0x{2:X8}` in [`INSTALL_SCRIPT`]), so the text is lowered to match. A damaged component store is not here: it has its
@@ -1574,14 +1640,75 @@ mod tests {
         assert!(RESTORE_HEALTH.script.contains("'/Online', '/Cleanup-Image', '/RestoreHealth'"));
 
         let clear = CLEAR_DOWNLOAD_CACHE.script.to_ascii_lowercase();
-        for forbidden in ["catroot", "datastore", "rename-item", "hklm", "registry", "reg.exe", "-itemproperty"] {
+        for forbidden in ["catroot", "datastore", "hklm", "registry", "reg.exe", "-itemproperty", "stop-service", "remove-item"] {
             assert!(!clear.contains(forbidden), "the download cache repair mentions {forbidden}");
         }
+        // The only path is the download folder: everything else is that folder's own renamed copy.
         assert_eq!(clear.matches("softwaredistribution").count(), 1, "one path, and it is the download folder");
         assert!(clear.contains(r"join-path $env:systemroot 'softwaredistribution\download'"));
-        assert_eq!(clear.matches("remove-item").count(), 1);
-        assert!(clear.contains("get-childitem -literalpath $download") && clear.contains("test-path -literalpath $download"));
+        assert!(clear.contains("test-path -literalpath $download"));
+        assert_eq!(clear.matches("rename-item").count(), 2, "the rename, and the rename back");
+        assert!(clear.contains("rename-item -literalpath $download -newname 'download.kintsugi-old'"));
         assert!(!RESTORE_HEALTH.script.contains("-NoNewWindow") && !RESTORE_HEALTH.script.contains("-Redirect"), "DISM would hold the output pipe past the deadline");
+    }
+
+    /// IP-1210: the clear used to `Stop-Service` (which waits for ever on a busy service) and delete the folder's contents,
+    /// so on a busy PC it ran out its budget and a kill could leave Windows Update stopped. The script text is what pins the
+    /// replacement: ask to stop and poll, rename instead of delete, start in `finally`, delete the renamed folder last.
+    #[test]
+    fn the_download_cache_clear_polls_renames_and_always_starts_the_services_again() {
+        let script = CLEAR_DOWNLOAD_CACHE.script;
+        assert!(script.contains(".Stop()") && !script.contains("Stop-Service"), "a request to stop, never a wait for it");
+        assert!(script.contains("$waited -lt 120") && script.contains("Start-Sleep -Seconds 2"), "polled every 2 s for up to 120 s");
+        assert!(script.contains("Windows Update was busy and did not stop within 2 minutes"));
+        let busy = script.find("did not stop within 2 minutes").unwrap();
+        let rename = script.find("Rename-Item").unwrap();
+        assert!(busy < rename, "busy services skip the rename");
+        let finally = script.find("} finally {").unwrap();
+        let start = script.find("Start-Service -Name bits, wuauserv").unwrap();
+        assert!(rename < finally && finally < start, "started in finally, after the rename");
+        // The renamed folder is deleted after the services are back, and an older one first.
+        let last_delete = script.rfind("cmd /c rd /s /q").unwrap();
+        assert!(start < last_delete);
+        assert!(script.matches("cmd /c rd /s /q").count() == 2);
+        assert!(script.contains("exit 1") && script.trim_end().ends_with("exit 0"));
+        assert!(!script.to_ascii_lowercase().contains("remove-item"), "no recursive delete of Download");
+    }
+
+    /// Roman's review of IP-1210: if the rename works but the new `Download` cannot be created, the old folder goes back and the
+    /// failure says so (it reaches the log through `run_repair`).
+    #[test]
+    fn a_download_cache_clear_that_cannot_make_the_new_folder_puts_the_old_one_back() {
+        let script = CLEAR_DOWNLOAD_CACHE.script;
+        let rename = script.find("Rename-Item -LiteralPath $download -NewName 'Download.kintsugi-old'").unwrap();
+        let create = script.find("New-Item -ItemType Directory -Path $download").unwrap();
+        let back = script.find("Rename-Item -LiteralPath $old -NewName 'Download' -ErrorAction Stop").unwrap();
+        assert!(rename < create && create < back, "the put-back follows a failed create");
+        assert!(script.contains("could not create a new Download folder") && script.contains("the old Download folder was put back"));
+        let finally = script.find("} finally {").unwrap();
+        assert!(back < finally, "inside the try, before the services start again");
+        assert!(script.contains("exit 1"), "reported as a failure");
+    }
+
+    /// Roman's review of IP-1210: DISM /RestoreHealth must not run beside the clean-up's DISM, which is left running on purpose.
+    #[test]
+    fn restore_health_waits_for_a_running_dism_and_says_when_it_is_still_busy() {
+        let script = RESTORE_HEALTH.script;
+        let check = script.find("Get-Process -Name Dism").unwrap();
+        let run = script.find("Start-Process").unwrap();
+        assert!(check < run, "looked for before DISM is started");
+        assert!(script.contains("$waited -lt 1200"), "bounded at 20 minutes");
+        assert!(script.contains("DISM_BUSY"), "the marker `update_repair::DISM_BUSY` reads");
+        let busy = script.find("DISM_BUSY").unwrap();
+        assert!(busy < run && script[busy..run].contains("exit 1"), "a busy DISM ends the script before DISM is started");
+        assert!(RESTORE_HEALTH.budget.as_secs() >= 45 * 60, "the budget is unchanged");
+    }
+
+    #[test]
+    fn a_killed_download_cache_clear_starts_the_services_and_a_failed_one_does_not_need_to() {
+        assert!(START_UPDATE_SERVICES.contains("Start-Service") && START_UPDATE_SERVICES.contains("bits, wuauserv"));
+        assert!(SERVICES_START_BUDGET <= std::time::Duration::from_secs(60));
+        assert!(timed_out(&anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::TimedOut, "powershell did not finish in time"))));
     }
 
     /// `ReportOperatingSystemPatchedCommandHandler.WindowsFailureApplicationName` closes the rows

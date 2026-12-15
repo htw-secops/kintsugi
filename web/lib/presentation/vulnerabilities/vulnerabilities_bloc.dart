@@ -4,6 +4,7 @@ import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 
 import '../../core/network/api_exception.dart';
+import '../../domain/entities/enums.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 
@@ -458,6 +459,17 @@ class CpeMappingFilters extends Equatable {
   /// `all`, `with`, `exploited` or `none`.
   final String cves;
 
+  /// The filters a link sets in the address (`?status=suggested&cves=exploited`). A value this client does not
+  /// know is left at "all": a stale or hand-typed link shows the whole queue rather than an empty one.
+  factory CpeMappingFilters.fromQuery(Map<String, String> query) {
+    final status = query['status'];
+    final cves = query['cves'];
+    return CpeMappingFilters(
+      status: CpeMappingStatus.values.any((s) => s.name == status) ? status! : 'all',
+      cves: const ['with', 'exploited', 'none'].contains(cves) ? cves! : 'all',
+    );
+  }
+
   CpeMappingFilters copyWith({
     String? application,
     String? cpe,
@@ -629,6 +641,7 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
     required ResetCpeMapping resetMapping,
     required ConfirmCpeMappings confirmMappings,
     required ResetCpeMappings resetMappings,
+    CpeMappingFilters filters = const CpeMappingFilters(),
   })  : _getMappings = getMappings,
         _searchDictionary = searchDictionary,
         _confirmMapping = confirmMapping,
@@ -636,7 +649,7 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
         _resetMapping = resetMapping,
         _confirmMappings = confirmMappings,
         _resetMappings = resetMappings,
-        super(const CpeMappingsState()) {
+        super(CpeMappingsState(filters: filters)) {
     on<CpeMappingsRequested>(_onRequested);
     on<CpeDictionarySearched>(_onSearch);
     on<CpeMappingConfirmed>(_onConfirm);

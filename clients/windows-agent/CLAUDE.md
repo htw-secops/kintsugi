@@ -606,13 +606,65 @@ decision (1 Dec 2026).
   Each medium carries the server's signature over `canonical_text` (SHA-256, build, language), checked against the
   pinned key before anything is downloaded. The ISO is used only if it hashes to that SHA-256, and only one in this
   PC's install language at its build or newer. The download resumes across check-ins (range requests) into
-  `repair-media\`, and waits for 25 GB free beyond the ISO.
+  `repair-media\`. Every go waits for 25 GB free beyond the ISO and the copy setup runs from (`space_needed`), counted
+  even when the ISO is already downloaded.
 - **What runs.** On a worker thread, never the service thread. Setup starts only on mains power. The mounted ISO's
   `setup.exe` must carry a valid Microsoft signature, and its install image must be this PC's build or newer and in
-  its language. Then `setup.exe /auto upgrade /quiet /noreboot /dynamicupdate disable /compat ignorewarning`.
-  Dynamic Update is off because Windows Update is what is broken. `/noreboot` stages the repair, and
-  `os_update::reboot_pending` then reports a restart through `awaiting_restart`, since setup sets neither registry
-  key it reads. That restart is what the restart policy and prompts act on.
+  its language. Then the ISO's contents are copied to `repair-media\setup-media\` (robocopy `/E /A-:R`, inside the
+  agent's state folder, which standard users cannot write to), the ISO is dismounted, `setup.exe`'s signature is checked
+  again on the copy, and that copy runs `setup.exe /auto upgrade /quiet /eula accept /noreboot /dynamicupdate disable
+  /compat ignorewarning /telemetry disable /copylogs <setup-logs>`. **Nothing is mounted while setup runs** (IP-1154): see
+  the evidence below. A failed copy or dismount is the script's exit 3, which puts the install back to wanted rather than
+  marking a good ISO tried. Three exit 3s in a row (`MAX_COPY_FAILURES`, `State::copy_failures`) stop the hourly retries:
+  back to idle, the media deleted, and the note says why ("copying Kintsugi's Windows ISO for setup failed 3 times in a
+  row (...)"), since a copy a security agent blocks every time would otherwise copy gigabytes every hour for good. Any
+  other result starts the count again; a later request (broken servicing in another boot, the repair ladder, or
+  `feature_repair` three days on) gets one more go. Dynamic Update is off because Windows Update is what is broken. `/noreboot` stages the
+  repair, and `os_update::reboot_pending` then reports a restart through `awaiting_restart`, since setup sets neither
+  registry key it reads. That restart is what the restart policy and prompts act on.
+- **What setup's log said, and BitLocker** (`after_setup`, IP-1154). Once setup exits 0 or 3, the ends of
+  `$WINDOWS.~BT\Sources\Panther\setuperr.log` and `setupact.log` are read for the two lines that stood out in the first
+  rollback: `The TPM reseal failed, the error code is 0x80310030` (`suspects_in`), and a driver setup could not copy
+  into the new Windows (`uncopied_drivers`). Both go in the stage note ("setup's log: TPM reseal failed 0x80310030
+  (BitLocker suspended for two restarts), CrowdStrike\CSBoot.sys not copied"), in the agent's log, and are kept
+  (`State::suspects`) for that run's rollback reason, where the logs `/copylogs` saves after a rollback do not say it.
+  **When the reseal failed, BitLocker on the system drive is suspended with `-RebootCount 2`** before the repair is
+  reported staged (decided 11 Dec 2026, to get these PCs up to date). That is NinjaOne's recipe, the only in-place setup
+  that has completed on this fleet. The drive is unprotected from then until the restart, which can be days under
+  `/noreboot`; Windows turns protection back on by itself after the two restarts. Never before setup and never on a
+  clean log (`bitlocker_is_suspended_only_after_setups_log_shows_the_reseal_failed`), so a PC whose reseal worked keeps
+  BitLocker on throughout. A suspend that fails is said in the note, and the repair goes on as before. A run that
+  outlived `SETUP_BUDGET` and was settled by a later tick is not read.
+  Both the suspend and the resume go through the file runner (`os_update::run_powershell_file_within`, each with its own
+  file, see the IP-1166 table) and decide from a marker line the script prints on its success paths (`SUSPENDED`/`NOT-ON`,
+  `RESUMED`/`NOTHING`), after re-reading the protection they changed, not from the exit code, which is 0 under `-File`
+  unless the script throws (Roman's review of #374).
+  **Only this run's lines count** (`lines_since`, the review of 11 Dec 2026). The Panther logs outlive a run: the first
+  rollback's reseal line was still in the live folder five days later, and Windows Update's own upgrade attempts write
+  there too. So the run's start is kept in local time, as setup stamps its lines (`State::setup_started_at`,
+  `GetLocalTime`), and only lines stamped from then on are read, for the suspend, the stage note and the rollback reason
+  alike; a line with no stamp is dropped. A state saved before it was kept has none, and every line is read for it.
+  The hour that repeats when daylight saving ends is not handled (a `shortcut:` comment says so).
+  **After the restart, BitLocker goes back on** (`bitlocker_after_restart`, as `maker_bios::tick` does): once `tick` has
+  settled the outcome, whichever it was, if this run suspended BitLocker and the system drive's protection is still off
+  with the volume fully encrypted, it is resumed and the agent's log says so. A resume that fails is logged and not
+  tried again.
+- **Boot-start drivers setup left out of the new Windows** (`BOOT_DRIVERS_PS`, IP-1154). In the same script, once setup
+  exits 0 or 3 and before the run is reported staged, every service under `HKLM\SYSTEM\CurrentControlSet\Services` with
+  `Start` 0 and `Type` 1 or 2 (kernel or file-system driver) is looked up in `$WINDOWS.~BT\NewOS\Windows`. Its `ImagePath`
+  is resolved to a path under `System32\drivers\` (`\SystemRoot\...`, `System32\...` or `\??\C:\Windows\...`, case-insensitive,
+  anything else skipped). A file whose live copy exists and is validly signed, and which is missing from NewOS, gets its
+  folder made and is copied in (`Copy-Item`, SHA-256 compared with the live file, the copy deleted on a mismatch). A file
+  already in NewOS is left alone, never overwritten, and drivers that start later are not touched, because setup may have
+  dropped those on purpose (incompatible-driver blocks). The results (`copied`, `present`, `skipped`, `failed`, each with a
+  reason) go to `setup-logs\boot-drivers.json`; `read_boot_drivers` keeps the `copied` and `failed` ones in
+  `Suspects::boot_drivers`, and the stage note says "copied <file> into the new Windows" or "<file> missing from the new
+  Windows". A `failed` one is also named in the rollback reason. A failed copy neither stops the restart nor cancels setup. It
+  does not depend on the SPValidateMigratedServices line, which the second run never wrote. **Evidence (one PC, one run each):**
+  with the ISO dismounted and no reseal failure, the run that left CSBoot.sys out of NewOS rolled back with
+  0xC1900101-0x20017, and the run in which CSBoot.sys was copied into NewOS by hand after staging completed (`InstallDate`
+  changed). Setup creates `drivers` but not the vendor sub-folder, so the copy failed with "path not found". The Falcon skip on
+  the ISO upgrade is unchanged: lifting it waits for the fleet results (IP-1133).
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
@@ -625,6 +677,18 @@ decision (1 Dec 2026).
   say "no Windows ISO for en-US", which sent an administrator to add an ISO Kintsugi already had.
   The report of the next broken-servicing failure, which goes out before `tick` looks for an ISO, leads with the same
   reason (`record_failure`, 0.81.1): "...is scheduled" there was filed as "Kintsugi is reinstalling Windows over itself".
+  **A repair install that did not take, with no cause found, is tried once more after 7 days** (IP-1210,
+  `State::give_back_unexplained`, `UNEXPLAINED_RETRY_SECS`). A cause Kintsugi could not name (setup interrupted, the PC lost
+  power, nothing in the logs: `tried_because` is none, the bare "Windows rolled it back", or only the logs' folder) is often not
+  there next time, and without this the PC waited for a person to upload a newer ISO. `State::tried_at` (set by
+  `mark_tried`, wherever a medium goes onto `tried`) says when; on `State::load` the last medium tried is taken off `tried`
+  (so `choose` offers it again), put on `retried`, `tried_because` and the now-stale `note` cleared, and the state saved. Once
+  only: a second unexplained failure of the same ISO is a pattern. **A named cause is never retried**: a rollback reason with
+  "setup result 0x", "could not copy" or "missing from the new Windows" (the Falcon CSBoot rollbacks) is IP-1154's. A state
+  saved before `tried_at` existed is stamped on its first load, so its 7 days start then. **A setup refusal and an upgrade that
+  did not take go on `retried` at once** (`State::refuse`, `finish_upgrade`): a refusal's reason is setup's own words ("setup
+  exit code 0xC1900208", a wrong build or language) with a cause but none of those phrases, and an upgrade's is in
+  `upgrade_failure`, so neither could be judged by `tried_because`.
   A repair install that takes, or an update that installs, clears it. When the logs gave nothing at the restart (setup
   may not have copied them yet), only the bare "Windows rolled it back" is saved, and the logs are read again while only
   tried media are left (`reason_to_give`). `setup-logs` is emptied before each setup run, so an earlier run's logs are
@@ -637,11 +701,20 @@ decision (1 Dec 2026).
   asks again in three days. **The target caps every ISO, repairs too** (`Gate::cap`): the target's build or this PC's own,
   whichever is newer, so a PC past the target is repaired at its own build and none is moved past it; a target whose build
   `feature_repair::release_build` does not know caps at this PC's build. A blank target leaves repairs uncapped, as before.
-- **The first real run rolled back because of CrowdStrike Falcon** (an HP ProBook 440 G9, en-US 25H2 to the 26300
-  ISO, 3 to 4 Dec 2026). Setup staged under `/noreboot` and the restart went ahead with the ISO already deleted, but
-  setup could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003), the new Windows did not
-  boot, and Windows rolled back with 0xC1900101-0x20017. `InstallDate` caught the rollback. Expect the same on any PC
-  running Falcon until that is understood.
+- **The first real run rolled back, and why is not established** (an HP ProBook 440 G9 running CrowdStrike Falcon,
+  en-US 25H2 to the 26300 ISO, 3 to 4 Dec 2026; IP-1133). Setup staged under `/noreboot`, then Windows rolled back with
+  0xC1900101-0x20017, a SafeOS boot failure. `InstallDate` caught it. Setup's logs held two suspects, 8 s apart:
+  - it could not copy `drivers\CrowdStrike\CSBoot.sys` into the new Windows (0x80070003, path not found). Probably a
+    side issue: SafeOS boots before the new Windows' drivers load, and CSBoot's ErrorControl is 1 (boot carries on);
+  - `The TPM reseal failed, the error code is 0x80310030`: FVE_E_BOOTABLE_CDDVD, BitLocker saw bootable DVD media,
+    which was this ISO, mounted for the whole run. The leading candidate: a key sealed to the wrong boot path meets
+    SafeOS with a recovery screen or an unreadable C:. The NinjaOne setup runs that completed here suspended BitLocker
+    for two restarts first.
+  So setup now runs from a copy with nothing mounted, and every run records which of the two lines it hit and whether
+  BitLocker was suspended. Falcon is not ruled out: the ISO upgrade's Falcon skip (`feature_repair.rs`) stays until a
+  repair install completes on a Falcon PC with BitLocker on.
+  **Update (12 Dec 2026): the reseal failure was a side effect of the mounted ISO, and the CSBoot.sys copy was the cause** (see
+  "Boot-start drivers setup left out of the new Windows" above).
 
 ## Patch now with nobody logged on
 
@@ -779,8 +852,9 @@ hand (0x80092003), likely after a debloat script removed its Microsoft Store. 25
   first repair. `repair_install::request_upgrade` makes the in-place install wanted with purpose `Upgrade`; asked again at
   most every three days, never while one is under way. See "The in-place repair install" for the cap and the gate.
   **Never on a PC with CrowdStrike Falcon** (Shane, 10 Dec 2026, on Roman's review): the one ISO run so far rolled back
-  because setup could not copy Falcon's `CSBoot.sys` (below), and why is not understood. `falcon_from` reads the security
-  agent check this hour already ran (`security_agents::cached`, never a check of its own, which would take the hour's report
+  with setup unable to copy Falcon's `CSBoot.sys` and to reseal BitLocker ("The in-place repair install", above), and
+  the cause is not established. `falcon_from` reads the security agent check this hour already ran
+  (`security_agents::cached`, never a check of its own, which would take the hour's report
   from `security_agents::run`): Ok, Stopped and Degraded are present, Missing is absent, and Unknown or no check yet since the
   service started holds the rung for the hour. Only that rung: the appraiser repair, DISM/SFC and Windows Update's own offer
   run on Falcon PCs as on any other. A skipped rung is `isoSkipped: "crowdstrikeFalcon"` in the report, `FALCON_ISO_SKIP` in
@@ -876,6 +950,19 @@ say the rest; what is easy to break:
   presents; it stays up 50 minutes. A tray too old for the card ignores `popup` and shows the balloon (`Notice.text`),
   which can never be answered, so it only ever leads to the days rule. The text names no storage product ("somewhere
   safe, such as your cloud storage"): the card goes to every customer's fleet.
+- **The component store clean-up (DISM `/StartComponentCleanup`) is the script's last phase and is left running when its time is up** (IP-1210).
+  It can take an hour on a slow PC and used to come first with `-Wait`, so the agent's kill at `BUDGET` (60 minutes) lost the whole run: one PC's
+  14 Dec run was "stopped after 60 minutes" with nothing reported. Now `$started` is taken at the top, every other phase runs, and DISM is
+  started with `Start-Process -PassThru -WindowStyle Hidden` (no `-Wait`, so it holds none of the script's pipe) and given `WaitForExit` for what is left
+  of **50 minutes** since `$started`. Out of time it prints "Component store clean-up is still running after N minutes; it finishes by itself":
+  not a failure, and not killed, since stopping a servicing operation half way is worse (the reasoning `update_repair` gives for DISM and wusa). A DISM
+  already running is not started beside. The script now ends before the kill and reports every other phase.
+- **Still short of space after the clean-up: hibernation is turned off** (IP-1210, Shane: "Turn hibernation off"). `update_repair::mark_short_of_space`
+  writes the bytes its package step needed into `repair-short-of-space` (decimal text; empty for the 10 GB pre-check and a failed install). `run_live` reads
+  the marker **before** deleting it. If it existed (whatever the trigger, but never `Requested`), and after the run free space is below the marker's bytes
+  (or `freeSpaceGb` GiB when empty) and `hiberfil.sys` exists, it runs `powercfg.exe /hibernate off` and prepends "Hibernation was turned off to
+  free <size>, because a Windows update repair needed <needed> and the clean-up left <free>" to the event's detail (`hibernation_to_turn_off`, pure and
+  tested). Kintsugi never turns it back on. Same `held` guards as the clean-up: never on Windows Server, never in maintenance.
 - **Held, both ways**: on Windows Server, in maintenance, while a feature upgrade, a repair install, a Windows update or a
   `wusa` runs. A requested run held for a reason that passes reports `deferred`, so the action is asked again; a server
   reports `skipped`. Setup's folders are kept while a restart is pending or an upgrade or repair install is staged.
@@ -1335,6 +1422,8 @@ ported, not the code. The server's half is "What the PC is made of" in `src/CLAU
   | `bitlocker_keys::read` (`Win32_EncryptableVolume`, the recovery passwords) | every check-in that reports `on` or `suspended` | `bitlocker-keys.ps1` (`bitlocker_keys_script_path`) | 60 s |
   | `bitlocker::system::run` (every read and action of the `bitlocker` item: volume, TPM, add a password, TPM protector, encrypt, resume, delete a protector) | a check-in with a `bitlocker` item | `bitlocker.ps1` (`bitlocker_script_path`, one file: its calls run one after another) | 60 s read, the action budget otherwise |
   | `system_info::read_firmware_identity` (`Win32_ComputerSystemProduct`, BIOS, BaseBoard, SystemEnclosure) | `Agent::new`, only when the registry serial is missing | `firmware-identity.ps1` (`firmware_identity_script_path`) | 2 min |
+  | `repair_install::suspend_bitlocker` | after setup's log shows a TPM reseal failure | `repair-bitlocker-suspend.ps1` (`repair_bitlocker_suspend_script_path`) | 120 s |
+  | `repair_install::resume_bitlocker` | first tick after the restart, only when this run suspended | `repair-bitlocker-resume.ps1` (`repair_bitlocker_resume_script_path`) | 120 s |
   | `maker_bios::tick` (`Win32_BIOS`, BitLocker resume) | the first check-in after a staged HP BIOS's restart | `maker-bios-check.ps1` (`maker_bios_check_script_path`) | 60 s |
 
   The firmware pass had no budget before (`run_powershell` waits for ever); it got the inventory's two minutes rather
@@ -1507,7 +1596,18 @@ impersonates the test process's own user and round-trips the person's folder, hi
 
 ## The repair ladder for a damaged component store
 
-`update_repair.rs`. When `os_update::install` fails with one of `DAMAGED_STORE_CODES` (0x800F081F, 0x800F0831, 0x80073712,
+`update_repair.rs`. **The ladder is entered by a damaged-store code, or by any install failure Kintsugi has no repair for** (IP-1210,
+`update_repair::store_failure`). The first pass is the damaged-store codes below, as ever. The second takes the first
+*install* line (`install result code 4` or `5`, then `, 0x<8 hex>`) whose code is not in `NOT_FOR_THE_LADDER` and not a network
+code: the ladder's first rung is a second install, so a one-off clears there, and a code nobody has listed yet then gets DISM,
+the standalone package (wusa, not the Windows Update client) and the in-place repair install, where it got nothing before
+(0x80070005 on a PC that failed a cumulative update three times). Left out, each for a reason in its doc comment: 0x00000000,
+0x80240035 (another update failed), 0x8024001e and 0x8007045b (shutting down: IP-1153), 0x80070bc9 (a restart clears it),
+0x8024000b and 0x80240016 (cancelled, another install running), 0x80070070 and 0x80070027 (disk full: the clean-up's job), every
+`SERVICE_DIED_CODES` and `DOWNLOAD_CACHE_CODES` code (they keep their own repair in `os_update::repair_for`, so 0x8024200D still
+clears the download cache), 0x80246016 (`install_package_instead`'s), and the network codes (0x80244\*, 0x80072e\*, 0x80072f\*,
+0x80240438, 0x80240439, 0x80240440). `download result code` lines and a search exception never match: only install lines are read.
+When `os_update::install` fails with one of `DAMAGED_STORE_CODES` (0x800F081F, 0x800F0831, 0x80073712,
 0x800F0922, and since December 2026 0x800F0993, 0x80070306, 0x800F0989, 0x800736B3 and the undocumented 0x800F0991) it does not make the single DISM repair any more; it runs a ladder and stops at the first step that lets the install
 through: **1** a second install, **2** `DISM /RestoreHealth` and install again, **3** the update's standalone `.msu` from the
 Microsoft Update Catalog, installed with `wusa`, and install again (what is left pending), **4** fail with
@@ -1562,7 +1662,19 @@ update id and our own file paths reach a PowerShell script. The `.msu` Authentic
 
 **Limits.** The catalog and download clients follow no redirects. A page is read to at most 4 MiB, a package to at most 8 GiB (`Content-Length` refused above it, and the copy stopped at it; it was 4 GiB until a live answer for KB5132061 x64 listed a 4.73 GB file) and each download has a total deadline of 90 minutes, checked after every chunk in `copy_capped` (reqwest's blocking `.timeout()` restarts on every read, so it cannot bound a transfer; the client's own timeout is a 5-minute stall limit instead), and a catalog answer with more than two files is refused. A download also needs free space: its length times three (download plus wusa's unpacking) plus 2 GB, read when the file starts, so the second file counts what the first took. The whole of step 3 is at most `MSU_STEP_WORST_CASE` (294 minutes), which `os_update::PROMPTED_INSTALL_WORST_CASE` (the tray's and the self-update helper's wait) adds to the other installs and DISM: 594 minutes, so a test pins that it stays above. **Each of the ladder's own installs is killed after `os_update::LADDER_INSTALL_BUDGET` (60 minutes)**, the figure that worst case counts; the first install, the one that failed, is `os_update::install`'s ordinary one and has no deadline of its own.
 
-**An interrupted step is not a failed repair (IP-1153).** A step that hit its deadline (`os_update::timed_out`, a stalled read, the download's 90 minutes, `TookTooLong`) or lost the network (a connect or DNS error, a reset connection) says nothing about the store: the PC slept, shut down or went offline part-way. `interrupted` tells it from a step that finished and failed, and the ladder stops there for this run: no further step (DISM, wusa and the install's own Windows Update work are started to outlive the kill, so the killed one may still be running), no `NEEDS_REPAIR`, no give-up, and a failure that leads with `REPAIR_INTERRUPTED` and carries no HRESULT (`tried` goes to the log only), for the reason `REPAIR_BLOCKED` has none. It carries on at the next install. Before this, four PCs on KB5135566 (December 2026) ended in `NEEDS_REPAIR` with every step "did not finish in time" or offline, and went on toward an in-place repair install that had rolled back on Falcon's CSBoot.sys every time it ran. **It is bounded**: `update-repair.json` counts interrupted runs for the same KB and code, and the third in a row (`INTERRUPTED_RUNS_STOPPED`, 2, have stopped) goes on through the steps exactly as before and may end in `NEEDS_REPAIR`, so a PC that always sleeps mid-DISM still gets there. A run that ends in `NEEDS_REPAIR` resets the count, an install that goes through deletes it, and one blocked at the top (battery, metered, disk) leaves it as it was. A wusa restart (3010) before the interrupted install still travels in the text as `REBOOT_REQUIRED_MARKER`. The server reads the marker as "Kintsugi's repair of Windows Update was interrupted", Kintsugi's to finish.
+**The download-cache clear cannot hang or leave Windows Update stopped** (IP-1210, `os_update::CLEAR_DOWNLOAD_CACHE`, for 0x80070002, 0x80070003, 0x80246007, 0x8024200D, 0x80092004). It used to `Stop-Service wuauserv, bits`, which waits for ever on a busy service, then delete the folder's contents: one PC's clear "did not finish in time" and a kill there can leave both stopped. Now each service not already Stopped gets `.Stop()` (a request, not a wait) and is polled every 2 s for up to 120; still running means "Windows Update was busy and did not stop within 2 minutes", exit 1, nothing deleted. Otherwise `Download` is *renamed* to `Download.kintsugi-old` (any older one removed first with `cmd /c rd /s /q`) and an empty `Download` made, the services start again in `finally`, and only then is the old folder deleted. A delete cut short is harmless: the next clear removes it first. `run_clear_download_cache` also starts both services (60 s) when the 5-minute budget kills the script. Still only `SoftwareDistribution\Download`. If the rename works but the new `Download` cannot be created, the old folder is renamed back and the failure says so (IP-1210, Roman's review).
+
+**`DISM /RestoreHealth` waits for a DISM already running** (IP-1210, Roman's review): the disk clean-up leaves `/StartComponentCleanup` running on purpose, and two DISMs cannot service the store at once, so the repair would fail on a healthy PC and send it down the package and repair-install rungs. `RESTORE_HEALTH` looks for a `Dism` process, waits up to 20 minutes (inside its unchanged 45-minute budget; it cannot match the clean-up's 50), and prints `DISM_BUSY` if one is still going. The ladder then ends the attempt with a `REPAIR_BLOCKED` text (no HRESULT), remembers nothing and does not escalate; the next install tries again. 0x80242014 (post-reboot operation still in progress) and 0x80240017 (not applicable) are in `NOT_FOR_THE_LADDER`; 0x80242016 (unexpected state after a finished post-reboot operation) is not.
+
+**An interrupted step is not a failed repair (IP-1153).** A step that hit its deadline (`os_update::timed_out`, a stalled read, the download's 90 minutes, `TookTooLong`) or lost the network (a connect or DNS error, a reset connection) says nothing about the store: the PC slept, shut down or went offline part-way. `interrupted` tells it from a step that finished and failed, and the ladder stops there for this run: no further step (DISM, wusa and the install's own Windows Update work are started to outlive the kill, so the killed one may still be running), no `NEEDS_REPAIR`, no give-up, and a failure that leads with `REPAIR_INTERRUPTED` and carries no HRESULT (`tried` goes to the log only), for the reason `REPAIR_BLOCKED` has none. It carries on at the next install. Before this, four PCs on KB5135566 (December 2026) ended in `NEEDS_REPAIR` with every step "did not finish in time" or offline, and went on toward an in-place repair install that had rolled back on Falcon's CSBoot.sys every time it ran. **It is bounded**: `update-repair.json` counts interrupted runs for the same update (the KB; see `GaveUp::same_update`), and the third in a row (`INTERRUPTED_RUNS_STOPPED`, 2, have stopped) goes on through the steps exactly as before and may end in `NEEDS_REPAIR`, so a PC that always sleeps mid-DISM still gets there. A run that ends in `NEEDS_REPAIR` resets the count, an install that goes through deletes it, and one blocked at the top (battery, metered, disk) leaves it as it was. A wusa restart (3010) before the interrupted install still travels in the text as `REBOOT_REQUIRED_MARKER`. **A cut-short run resumes after the rung it was cut short at (IP-1188).** The budgets are fixed (second install 60 minutes, DISM and wusa 45) and a slow PC is cut off by the same one on every run: one PC's first install alone took 4h35m, and its ladder looped on the second install. The work a cut-short step started keeps going without us (DISM and wusa outlive the kill, and the next run's own first install is the retry a cut-short install was), so repeating the rung only repeats the loop. `update-repair.json` therefore also keeps `resume`, a `Rung` (`secondinstall`, `dism`, `package`, `done`; absent in an older agent's file means the top), and `run_ladder` skips every rung before it, noting each in the `tried` text. The step that was cut short gives the rung: the second install resumes at DISM; DISM and the install after it at the package; the package step itself at the package again (a downloaded package is kept and hashed again, and wusa answers an installed one 2359302, which `msu_result` takes as success); the install after the package at `Done`, which goes straight to `NEEDS_REPAIR`. With no KB the package rung is `Done`. The third, carry-on run resumes from the same point. **The count and the resume point belong to the KB, not the code** (`GaveUp::same_update`): a first install failed 0x800F081F and its second 0x800F0993 in one run, and a changed code must not send the ladder back to the top. The give-up keeps KB and code (`GaveUp::matches`). **The catalog not listing the update yet is a cut-short package step** (`NotListedYet`, from `matching_updates` finding no row): Windows Update offers a KB before the catalog lists it (KB5143579 on 11 Dec 2026, the 26H2 row three days later), and that answer used to cost a PC its rung, the three-day give-up and a repair install. More than one matching row is still a plain failure. The budgets, `INTERRUPTED_RUNS_STOPPED` and `GIVE_UP_FOR_SECS` are unchanged. The server reads the marker as "Kintsugi's repair of Windows Update was interrupted", Kintsugi's to finish.
+
+**A PC on a metered line repairs after waiting 3 days for an unmetered one** (IP-1210, Shane: "Repair after 3 days"). `Steps::blocked`
+now takes the `StoreFailure`. `RealSteps::blocked`, when the reason is a metered line, reads `repair-metered-since.json` (`config::repair_metered_since_path`:
+`{ kb, since }`). No record, or one for another KB (`GaveUp::same_update`'s rule), saves `{ kb, now }` and blocks as before; one that is
+`METERED_WAIT_SECS` (3 days) old runs the repair on the metered line, standalone package included, and logs it. A stamp from the future starts the wait
+again. A low battery and a full disk still block. `clear_gave_up` deletes the file where it deletes the short-of-space marker (an install went through).
+The `REPAIR_BLOCKED` text says "It runs on the metered connection once it has waited 3 days (since <date, UTC>)". The server's
+`OperatingSystemUpdateFailure` has no row for `REPAIR_BLOCKED`, so nothing there changed. The repair install's own media download is not covered.
 
 **It does not repeat itself every cycle.** When the ladder ends in `NEEDS_REPAIR` it writes `update-repair.json` (the KB, the code, the time; the same one record holds the interrupted-run count above, with no time). For the next three days (`GIVE_UP_FOR_SECS`) the same KB with the same code skips the second install, DISM and the download, and fails at once with the same `NEEDS_REPAIR` text ("... ended the same way 5 hours ago ..."), so the server's explanation and the in-place repair install's cue (`repair_install::is_servicing_broken` looks for `NEEDS_REPAIR`) are unchanged. A different KB, a different code, or three days start it afresh; skipping never moves the clock forward; a stamp from a clock that was ahead counts as expired. Any install that goes through (the ladder's or `os_update::install`'s own) deletes the file.
 

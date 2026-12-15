@@ -67,4 +67,12 @@ public class ManagedOwnerLookupTests
         Assert.Null(lookup.GetValueOrDefault("Other"));
         Assert.Throws<KeyNotFoundException>(() => lookup["Other"]);
     }
+
+    [Fact]
+    public void APathologicalPatternAgainstALongNameAnswersFalseWithoutThrowing()
+    {
+        var lookup = Lookup(("*a*a*a*a*a*a*a*a*a*a*a*a*b", "Owner"));
+
+        Assert.False(lookup.ContainsKey(new string('a', 10_000)));
+    }
 }

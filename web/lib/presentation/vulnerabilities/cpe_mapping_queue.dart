@@ -31,7 +31,9 @@ import 'vulnerabilities_bloc.dart';
 /// the row and closes again. It was a stack of permanently-open panels first, which meant six
 /// subjects filled a display and a backlog of three hundred could not be read at all.
 class CpeMappingQueue extends StatelessWidget {
-  const CpeMappingQueue({super.key});
+  const CpeMappingQueue({super.key, this.initialFilters = const CpeMappingFilters()});
+
+  final CpeMappingFilters initialFilters;
 
   @override
   Widget build(BuildContext context) => BlocProvider(
@@ -43,6 +45,7 @@ class CpeMappingQueue extends StatelessWidget {
           resetMapping: locator<ResetCpeMapping>(),
           confirmMappings: locator<ConfirmCpeMappings>(),
           resetMappings: locator<ResetCpeMappings>(),
+          filters: initialFilters,
         )..add(const CpeMappingsRequested()),
         child: const _MappingQueueView(),
       );

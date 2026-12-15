@@ -7,6 +7,8 @@ List<ExposedApplication> exposedApplicationsFromJson(Map<String, dynamic> json) 
     listFromJson(json['applications'], (entry) {
       final route = switch (entry['route']) {
         'ManagedElsewhere' => ExposureRoute.managedElsewhere,
+        'KintsugiPatches' => ExposureRoute.kintsugiPatches,
+        'NotResearched' => ExposureRoute.notResearched,
         _ => ExposureRoute.noUpgradePath,
       };
       return ExposedApplication(

@@ -446,6 +446,19 @@ pub fn bitlocker_script_path() -> PathBuf {
     program_data_root().join("bitlocker.ps1")
 }
 
+/// The BitLocker suspend after a failed TPM reseal (`repair_install::suspend_bitlocker`), written for one run and deleted
+/// after it through `os_update::run_powershell_file_within`, because Falcon blocks BitLocker cmdlets given inline. Its own
+/// path, not [`bitlocker_script_path`]'s: it runs after setup's log read, never beside the baseline item's calls.
+pub fn repair_bitlocker_suspend_script_path() -> PathBuf {
+    program_data_root().join("repair-bitlocker-suspend.ps1")
+}
+
+/// The BitLocker resume on the first tick after the restart (`repair_install::resume_bitlocker`), only when this run
+/// suspended it; its own file for the same reason as [`repair_bitlocker_suspend_script_path`].
+pub fn repair_bitlocker_resume_script_path() -> PathBuf {
+    program_data_root().join("repair-bitlocker-resume.ps1")
+}
+
 /// The SMBIOS identity fields (`system_info::read_firmware_identity`, only when the registry serial is missing), written
 /// for one run and deleted after it, for the reason [`hardware_inventory_script_path`] gives (IP-1166). A name of its own.
 pub fn firmware_identity_script_path() -> PathBuf {
@@ -637,6 +650,13 @@ pub fn restart_after_install_marker_path() -> PathBuf {
 /// written by the service only.
 pub fn update_repair_state_path() -> PathBuf {
     program_data_root().join("update-repair.json")
+}
+
+/// When the update repair first found a PC on a metered connection for one update (`update_repair::MeteredSince`: the KB and
+/// the time, epoch seconds), so it can run on that line once it has waited `METERED_WAIT_SECS`. Removed when an install goes
+/// through. Written by the service only.
+pub fn repair_metered_since_path() -> PathBuf {
+    program_data_root().join("repair-metered-since.json")
 }
 
 /// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the

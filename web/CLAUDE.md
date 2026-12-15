@@ -924,9 +924,8 @@ already pointing at it lands where it did, and the sidebar's parent entry goes t
 than to the first item under it, because what an administrator opens this menu for is what is
 being exploited right now.
 
-**Exposed Applications (`/vulnerabilities/exposed`) lists what Kintsugi cannot fix itself, and managing an application never removes
-it from there.** An application with an open CVE appears when another tool owns it (Managed Elsewhere) or when nobody does and
-research found no update path; one Kintsugi patches, or has not researched yet, does not. "Managed" is a label about who patches,
+**Exposed Applications (`/vulnerabilities/exposed`) lists every application with an open CVE and says who fixes it, and managing an application never removes
+it from there.** The route is Managed Elsewhere (another tool owns it), No update path (nobody does), Kintsugi patches it (research found a path) or Not researched yet; the last two sort after the first two at the same urgency, so what needs a person stays on top. "Managed" is a label about who patches,
 not a verdict on risk, so the CVEs stay visible and the row says whom to ask. The order and the urgency are the server's
 (`GetExposedApplicationsQueryHandler`, `ExposureRules`): exploited first, then CVSS (9+ Critical, 7+ High, 4+ Medium, and an
 unscored CVE ranks above Medium because a missing score is not a low one), and an application with no owner before one with an

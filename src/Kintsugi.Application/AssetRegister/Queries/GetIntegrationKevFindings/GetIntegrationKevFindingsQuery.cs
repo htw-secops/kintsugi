@@ -14,7 +14,8 @@ public record GetIntegrationKevFindingsQuery : IRequest<IntegrationKevFindingsRe
 /// The answer, snake_case and pinned per property, mirrored by hand on the caller's side (see
 /// <c>.claude/rules/hand-mirrored-dtos.md</c>). Vendor-neutral: each finding names its <c>source</c>, so a second scanner adds
 /// rows and not fields. <c>synced_at</c> is when the source was last read <em>successfully</em> (a failed sync does not move it), and
-/// <c>source_ok</c> is true only when that was within <see cref="FalconSettings.MaxSyncAge"/>; with it false the
+/// <c>source_ok</c> is true only when that was within <see cref="FalconSettings.MaxSyncAge"/>, or when Kintsugi's own record of exposures
+/// was refreshed within <see cref="GetIntegrationKevFindingsQueryHandler.OwnMaxAge"/>; with it false the
 /// rows may be out of date, and a caller must not read an empty list as "nothing open".
 /// </summary>
 public sealed record IntegrationKevFindingsResponse(
@@ -49,6 +50,9 @@ public sealed record IntegrationKevFinding(
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("mismatch")] bool Mismatch)
 {
+    /// <summary><c>source</c> of a row that comes from Kintsugi's own assessment.</summary>
+    public const string KintsugiSource = "kintsugi";
+
     public const string Open = "open";
     public const string StaleDuplicate = "stale_duplicate";
     public const string Unmatched = "unmatched";
@@ -60,12 +64,17 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
     private readonly IFalconSettingsRepository _settings;
     private readonly IHostRepository _hosts;
     private readonly IVulnerabilityRepository _vulnerabilities;
+    private readonly IKevExposureRepository _exposures;
     private readonly TimeProvider _time;
+
+    /// <summary>The own record is refreshed every 6 hours; twice that means a run was missed.</summary>
+    public static readonly TimeSpan OwnMaxAge = TimeSpan.FromHours(12);
 
     public GetIntegrationKevFindingsQueryHandler(
         IKevFindingRepository findings, IFalconSettingsRepository settings, IHostRepository hosts,
-        IVulnerabilityRepository vulnerabilities, TimeProvider time)
+        IVulnerabilityRepository vulnerabilities, IKevExposureRepository exposures, TimeProvider time)
     {
+        _exposures = exposures;
         _vulnerabilities = vulnerabilities;
         _findings = findings;
         _settings = settings;
@@ -78,14 +87,19 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
         var now = _time.GetUtcNow();
         var settings = await _settings.GetAsync(cancellationToken);
         var grace = settings?.GraceHours ?? FalconSettings.DefaultGraceHours;
-        var sourceOk = settings?.IsCurrent(now) == true;
+        var falconOk = settings?.IsCurrent(now) == true;
 
         var rows = await _findings.GetAllReadOnlyAsync(cancellationToken);
-        var hostIds = rows.Where(r => r.HostId is not null).Select(r => r.HostId!.Value).ToHashSet();
-        var serials = (await _hosts.GetByIdsAsync(hostIds, cancellationToken))
-            .ToDictionary(h => h.Id, h => AssetRecord.NormalizeSerial(h.SerialNumber));
+        var own = await _exposures.GetAllReadOnlyAsync(cancellationToken);
+        var hostIds = rows.Where(r => r.HostId is not null).Select(r => r.HostId!.Value).Concat(own.Select(o => o.HostId)).ToHashSet();
+        var hostsById = (await _hosts.GetByIdsAsync(hostIds, cancellationToken)).ToDictionary(h => h.Id);
+        var serials = hostsById.ToDictionary(p => p.Key, p => AssetRecord.NormalizeSerial(p.Value.SerialNumber));
 
-        var dueDates = (await _vulnerabilities.GetVulnerabilitiesByCveIdAsync(rows.Select(r => r.Cve).ToHashSet(), cancellationToken))
+        // An empty own record cannot say it ran, so it never vouches for itself: nothing open and "not run" look alike.
+        var ownOk = own.Count > 0 && now - own.Max(o => o.LastSeenUtc) <= OwnMaxAge;
+        var sourceOk = falconOk || ownOk;
+
+        var dueDates = (await _vulnerabilities.GetVulnerabilitiesByCveIdAsync(rows.Select(r => r.Cve).Concat(own.Select(o => o.Cve)).ToHashSet(), cancellationToken))
             .ToDictionary(v => v.Key, v => v.Value.KevDueDateUtc is { } due ? DateOnly.FromDateTime(due.UtcDateTime) : (DateOnly?)null, StringComparer.OrdinalIgnoreCase);
 
         var findings = rows
@@ -100,11 +114,17 @@ public class GetIntegrationKevFindingsQueryHandler : IRequestHandler<GetIntegrat
                     KevFindingState.StaleDuplicate => IntegrationKevFinding.StaleDuplicate,
                     _ => IntegrationKevFinding.Unmatched,
                 },
-                sourceOk && KevMismatch.IsMismatch(f, grace, now)))
+                falconOk && KevMismatch.IsMismatch(f, grace, now)))
+            .Concat(own.Select(o => new IntegrationKevFinding(
+                IntegrationKevFinding.KintsugiSource, o.Cve,
+                serials.GetValueOrDefault(o.HostId), hostsById.TryGetValue(o.HostId, out var h) ? h.Hostname : null,
+                null, null, null, null, o.FirstSeenUtc, o.FirstSeenUtc, null, dueDates.GetValueOrDefault(o.Cve),
+                IntegrationKevFinding.Open, false)))
             .OrderBy(f => f.Serial ?? f.Hostname, StringComparer.Ordinal)
             .ThenBy(f => f.Cve, StringComparer.Ordinal)
             .ToList();
 
-        return new IntegrationKevFindingsResponse(now, settings?.LastSuccessUtc, sourceOk, findings);
+        var syncedAt = new[] { settings?.LastSuccessUtc, own.Count > 0 ? own.Max(o => o.LastSeenUtc) : (DateTimeOffset?)null }.Max();
+        return new IntegrationKevFindingsResponse(now, syncedAt, sourceOk, findings);
     }
 }

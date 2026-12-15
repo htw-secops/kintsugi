@@ -16,7 +16,7 @@ import 'vanta_bloc.dart';
 ///
 /// What gets synced, and what deliberately does not, is stated on the screen itself rather than
 /// only in the code: an administrator wiring this up is entitled to know that the severity is a
-/// number they chose and not a CVSS score, and that no endpoint-hardening evidence is being sent on
+/// number they chose and not a CVSS score for an out-of-date version, and that no endpoint-hardening evidence is being sent on
 /// their behalf.
 class VantaSettingsScreen extends StatelessWidget {
   const VantaSettingsScreen({super.key});
@@ -330,11 +330,18 @@ class _VantaFormState extends State<_VantaForm> {
                       'same test the agent itself makes before running anything.',
                     ),
                     SizedBox(height: 12),
+                    HintText(
+                      'One more PackageVulnerability for each exploited CVE that CISA lists and that '
+                      'matches an application installed on a host, using a CPE mapping an '
+                      'administrator confirmed. It carries the CVE ID, and the CVSS 3 score and vector '
+                      'when the CVE has them. A CVE with no CVSS 3 score is sent without one.',
+                    ),
+                    SizedBox(height: 12),
                     AlertBox.info(
-                      'The severity is the number set here, applied uniformly. Kintsugi compares '
-                      'installed versions against latest known versions; it has no CVE feed, so no '
-                      'CVE ID, CVSS score or CVSS vector is ever sent — those fields are left '
-                      'off rather than filled with a guess.',
+                      'For an out-of-date version, the severity is the number set here, applied '
+                      'uniformly: that comparison has no CVE feed, so no CVE ID or CVSS value is '
+                      'sent for it. An exploited CVE record uses its CVSS 3 score when there is one, '
+                      'and this number when there is not.',
                     ),
                     SizedBox(height: 12),
                     HintText(

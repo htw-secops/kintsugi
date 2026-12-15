@@ -50,12 +50,15 @@ public static class VantaResourceBuilder
     /// <param name="hosts">Every host that has not been removed.</param>
     /// <param name="outdatedStatuses">Every (host, application) pairing whose installed version is
     /// behind the latest known one, fleet-wide.</param>
+    /// <param name="exploited">Known-exploited CVEs matched to installed applications. Each becomes one more package record
+    /// carrying the CVE id (and the CVSS 3 score and vector when held), for a host that is being synced.</param>
     /// <param name="settings">Resolved configuration — the console address every
     /// <c>externalUrl</c> is built from, and the severity every package record carries.</param>
     public static VantaFleetSnapshot Build(
         IReadOnlyList<Host> hosts,
         IReadOnlyList<UpgradeStatusDto> outdatedStatuses,
-        VantaSettingsSnapshot settings)
+        VantaSettingsSnapshot settings,
+        IReadOnlyList<VantaExploitedApplication>? exploited = null)
     {
         var consoleBaseUrl = (settings.ConsoleBaseUrl ?? string.Empty).TrimEnd('/');
 
@@ -87,6 +90,17 @@ public static class VantaResourceBuilder
             .ThenBy(s => s.ApplicationName, StringComparer.OrdinalIgnoreCase))
         {
             packages.Add(BuildApplicationPackage(status, consoleBaseUrl, settings.Severity));
+        }
+
+        foreach (var finding in (exploited ?? Array.Empty<VantaExploitedApplication>())
+            .Where(e => syncedSerials.Contains(e.SerialNumber))
+            // Two inventory rows can share a name; one uniqueId must not go out twice.
+            .DistinctBy(e => ExploitedPackageUniqueId(e.SerialNumber, e.ApplicationName, e.CveId))
+            .OrderBy(e => e.SerialNumber, StringComparer.Ordinal)
+            .ThenBy(e => e.ApplicationName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(e => e.CveId, StringComparer.Ordinal))
+        {
+            packages.Add(BuildExploitedPackage(finding, consoleBaseUrl, settings.Severity));
         }
 
         return new VantaFleetSnapshot(components, packages);
@@ -121,6 +135,11 @@ public static class VantaResourceBuilder
     /// </remarks>
     public static string ApplicationPackageUniqueId(string serialNumber, string applicationName) =>
         $"{IdPrefix}:app:{serialNumber.Trim().ToLowerInvariant()}:{applicationName.Trim().ToLowerInvariant()}";
+
+    /// <summary>The package <c>uniqueId</c> for one known-exploited CVE on one application on one host. The
+    /// application id plus the CVE, so it is as stable as the application id and never row identity.</summary>
+    public static string ExploitedPackageUniqueId(string serialNumber, string applicationName, string cveId) =>
+        $"{ApplicationPackageUniqueId(serialNumber, applicationName)}:{cveId.Trim().ToLowerInvariant()}";
 
     /// <summary>The package <c>uniqueId</c> for a host's pending operating-system update. A separate
     /// namespace from <see cref="ApplicationPackageUniqueId"/> so it cannot collide with an
@@ -175,6 +194,37 @@ public static class VantaResourceBuilder
                 + "Reported by Kintsugi from the host's package manager or an installed-version comparison, not from a CVE feed.",
             IsResolvable(status),
             RemediationFor(status, latest));
+    }
+
+    private static VantaPackageVulnerability BuildExploitedPackage(
+        VantaExploitedApplication finding, string consoleBaseUrl, double configuredSeverity)
+    {
+        // The score and vector are NVD's (or the vector's own arithmetic) and only CVSS 3 fits Vanta's fields.
+        // Without them the record carries the configured severity and no score: nothing is made up.
+        var isCvss3 = finding.CvssVersion is "3.0" or "3.1" && finding.CvssScore is not null && finding.CvssVector is not null;
+        var due = finding.KevDueDateUtc is { } d
+            ? $" CISA's due date for it is {d.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}."
+            : string.Empty;
+        var fixKnown = finding.UpdateAvailable == true;
+
+        return new VantaPackageVulnerability(
+            $"{finding.CveId} in {finding.ApplicationName} {finding.Version} on {finding.Hostname}",
+            ExploitedPackageUniqueId(finding.SerialNumber, finding.ApplicationName, finding.CveId),
+            ApplicationsUrl(consoleBaseUrl, finding.Hostname),
+            finding.ApplicationName,
+            finding.Version,
+            isCvss3 ? finding.CvssScore!.Value : configuredSeverity,
+            ComponentUniqueId(finding.SerialNumber),
+            $"{finding.ApplicationName} {finding.Version} is installed on {finding.Hostname}. CISA lists {finding.CveId} as exploited in the wild, "
+                + "and NVD's version ranges say this version is affected by it." + due
+                + " Matched by Kintsugi from a confirmed application-to-CPE mapping; it is not a scan of the host.",
+            fixKnown,
+            fixKnown
+                ? "Kintsugi installs the newer version of this application at the host's next patching run."
+                : "Kintsugi knows of no newer version it can install here. Follow CISA's required action for this CVE.",
+            finding.CveId,
+            isCvss3 ? finding.CvssScore : null,
+            isCvss3 ? finding.CvssVector : null);
     }
 
     private static VantaPackageVulnerability BuildOperatingSystemPackage(Host host, string consoleBaseUrl, double severity)

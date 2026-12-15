@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "With the next Windows agent, a Windows update repair that a slow PC cut short now carries on from where it stopped instead of starting over. Before, a PC that needed longer than a repair step's time limit repeated the same step on every try and never got further; now each try moves on to the next step, and a catalog that has not listed the update yet counts as a step cut short, not a failed repair. The Failed Updates wording for \"Kintsugi's repair of Windows Update was interrupted\" says so."
+    }
+  ]
+}
