@@ -98,7 +98,7 @@ public class FeatureUpgradeStatusTests
         var hosts = new Mock<IHostRepository>();
         var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(),
             Mock.Of<IRestartPolicyRepository>(),
-            CheckInDoubles.Baselines(WindowsPatchBaseline.Create("26200", 9000, DateTimeOffset.UtcNow.AddDays(-5)), WindowsPatchBaseline.Create("26300", 100, DateTimeOffset.UtcNow.AddDays(-5))));
+            CheckInDoubles.Baselines(WindowsPatchBaseline.Create("26200", 9000, DateTimeOffset.UtcNow.AddDays(-5)), WindowsPatchBaseline.Create("26300", 100, DateTimeOffset.UtcNow.AddDays(-5))), Mock.Of<ILocationSettingsRepository>());
 
         var result = await handler.Handle(new CreateHostCommand("h", "S1", OperatingSystem: os, OperatingSystemVersionId: version), CancellationToken.None);
 
