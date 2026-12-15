@@ -978,32 +978,6 @@ public static class WingetUpgradeScript
                 return [bool] (@($shown | Where-Object { "$_" -match '^\s*Installer Type:\s*msix\s*$' }).Count -gt 0)
             }
 
-            # The installer's own exit code as winget last printed it, or $null.
-            function Get-InstallerExitCode {
-                $found = $null
-                foreach ($line in @($script:WingetOutput)) {
-                    if ("$line" -match '(?i)installer failed with exit code:?\s*(-?\d+)') { $found = [int64] $Matches[1] }
-                }
-                return $found
-            }
-
-            # The lines that say why an installer failed: winget's own account of it, then the installer log's errors
-            # and failed actions. At most a dozen short lines, so the reason survives the agent's 4000-byte cut.
-            function Get-InstallerEvidence {
-                $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
-                $evidence += @(Select-InstallerLogErrors -Path $installerLog)
-                # Evidence only (IP-1212). 1603 from a Visual C++ bundle writes its MSI errors to its own dd_ log, not to --log.
-                if ((Get-InstallerExitCode) -eq 1603 -and $env:WINDIR) {
-                    $bundleLog = @(Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Temp') -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^dd_(vcredist|wcf)_.*\.log$' -and $_.LastWriteTime -gt (Get-Date).AddHours(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
-                    if ($bundleLog.Count -gt 0) { $evidence += @(Select-InstallerLogErrors -Path $bundleLog[0].FullName -Count 10) }
-                }
-                # 1646 is a patch that cannot be removed: the lines of the log that name a patch or its removal.
-                if ((Get-InstallerExitCode) -eq 1646 -and (Test-Path -LiteralPath $installerLog -PathType Leaf)) {
-                    $evidence += @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '(?i)\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}.*patch|patch.*\{[0-9A-F]{8}-|removal|remov\w* patch' } | Select-Object -Last 10)
-                }
-                return @($evidence | ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
-            }
-
             $source = Get-PackageSource -Id $AppId
             $installerLog = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-winget-' + [guid]::NewGuid().ToString('N') + '.log')
             $script:WingetOutput = @()
@@ -1406,6 +1380,36 @@ public static class WingetUpgradeScript
             }
             """;
 
+        // The installer evidence helpers, composed before the action modes (IP-1223) as well as the upgrade path,
+        // which both read $script:WingetOutput and $installerLog when they are called.
+        const string installerEvidence = """
+            # The installer's own exit code as winget last printed it, or $null.
+            function Get-InstallerExitCode {
+                $found = $null
+                foreach ($line in @($script:WingetOutput)) {
+                    if ("$line" -match '(?i)installer failed with exit code:?\s*(-?\d+)') { $found = [int64] $Matches[1] }
+                }
+                return $found
+            }
+
+            # The lines that say why an installer failed: winget's own account of it, then the installer log's errors
+            # and failed actions. At most a dozen short lines, so the reason survives the agent's 4000-byte cut.
+            function Get-InstallerEvidence {
+                $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
+                $evidence += @(Select-InstallerLogErrors -Path $installerLog)
+                # Evidence only (IP-1212). 1603 from a Visual C++ bundle writes its MSI errors to its own dd_ log, not to --log.
+                if ((Get-InstallerExitCode) -eq 1603 -and $env:WINDIR) {
+                    $bundleLog = @(Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Temp') -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^dd_(vcredist|wcf)_.*\.log$' -and $_.LastWriteTime -gt (Get-Date).AddHours(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+                    if ($bundleLog.Count -gt 0) { $evidence += @(Select-InstallerLogErrors -Path $bundleLog[0].FullName -Count 10) }
+                }
+                # 1646 is a patch that cannot be removed: the lines of the log that name a patch or its removal.
+                if ((Get-InstallerExitCode) -eq 1646 -and (Test-Path -LiteralPath $installerLog -PathType Leaf)) {
+                    $evidence += @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '(?i)\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}.*patch|patch.*\{[0-9A-F]{8}-|removal|remov\w* patch' } | Select-Object -Last 10)
+                }
+                return @($evidence | ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
+            }
+            """;
+
         // --install/--uninstall, for software titles: idempotent, as SYSTEM, no GUI. winget's own
         // "already installed", "no upgrade applies" and "no installed package found" codes are the
         // already-in-the-wanted-state cases and count as success, as does "reboot required to finish".
@@ -1425,8 +1429,15 @@ public static class WingetUpgradeScript
                     [Console]::Error.WriteLine('winget ships with App Installer and cannot install or remove itself')
                     exit 1
                 }
+                # winget's output is kept, with its log, for Get-InstallerEvidence (IP-1223): 0x8A150030 alone hid why.
+                $installerLog = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-winget-' + [guid]::NewGuid().ToString('N') + '.log')
+                $script:WingetOutput = @()
                 if ($Mode -eq 'install') {
-                    & $winget install --exact --id $AppId --source (Get-PackageSource -Id $AppId) --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+                    $lines = @(& $winget install --exact --id $AppId --source (Get-PackageSource -Id $AppId) --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --log $installerLog)
+                    $wingetExit = $LASTEXITCODE
+                    foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
+                    $script:WingetOutput += $lines
+                    $global:LASTEXITCODE = $wingetExit
                     $okCodes = @(0, -1978335189, -1978335135, -1978334967)
                 } else {
                     # An uninstaller that waits for a click is run by its maker's own silent form first (IP-1211), when the
@@ -1468,7 +1479,11 @@ public static class WingetUpgradeScript
                         }
                     }
                     if ($ranSilent -and -not (Test-WingetListed)) { exit 0 }
-                    & $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity
+                    $lines = @(& $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity --log $installerLog)
+                    $wingetExit = $LASTEXITCODE
+                    foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
+                    $script:WingetOutput += $lines
+                    $global:LASTEXITCODE = $wingetExit
                     $okCodes = @(0, -1978335212, -1978334967)
                     # A leftover Windows Installer entry (IP-1211): winget's 1605 (ERROR_UNKNOWN_PRODUCT) is Windows Installer
                     # saying it never heard of the product, which can only be cleared, never uninstalled. Backed up, then deleted.
@@ -1500,6 +1515,8 @@ public static class WingetUpgradeScript
                 if ($okCodes -contains $code) {
                     exit 0
                 }
+                foreach ($line in @(Get-InstallerEvidence)) { [Console]::Error.WriteLine($line) }
+                Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
                 [Console]::Error.WriteLine("winget $Mode exited with $(Get-ExitCodeText $code)")
                 exit 1
             }
@@ -1603,6 +1620,8 @@ public static class WingetUpgradeScript
                     exit 1
                 }
             }
+
+            {{installerEvidence}}
 
             {{actionModes}}
 
