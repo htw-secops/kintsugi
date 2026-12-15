@@ -47,9 +47,10 @@ class OverviewScreen extends StatelessWidget {
     ),
     OverviewItem(
       'Deploy',
-      'Agents patch on the interval you set.',
-      'Set how often agents patch and how long a restart can be put off. In an emergency, press '
-          'Patch now on an application row.',
+      'Agents patch on the interval you set. Servers only when you say.',
+      'Set how often agents patch and how long a restart can be put off. A server patches nothing '
+          'by itself: start it from its Hosts row (Do now) or press Patch now on an application '
+          'row. Failed updates and drafted script repairs are under Applications.',
       'Patching Policy',
       Routes.settingsPatchingPolicy,
     ),
@@ -68,16 +69,28 @@ class OverviewScreen extends StatelessWidget {
     OverviewItem(
       'Vulnerabilities',
       'CVEs matched to your fleet, exploited ones first.',
-      'CVE Reporting starts with the vulnerabilities attackers are using now. CVE Mapping lists '
-          'the applications Kintsugi could not match yet, so you know what it cannot see.',
+      'CVE Reporting starts with what attackers are using now: CISA\'s list, checked every hour. '
+          'CVE Mapping lists the applications Kintsugi could not match yet, so you know what it '
+          'cannot see. Exposed Applications lists what Kintsugi cannot patch itself, and CrowdStrike '
+          'shows what the last sync found.',
       'CVE Reporting',
       Routes.vulnerabilities,
     ),
     OverviewItem(
+      'Vendor alerts',
+      'New exploited CVEs, with who to warn and what to fix first.',
+      'Each CVE CISA lists, and each one VulnCheck lists if you add its free token on the server, '
+          'appears in a feed another system reads. It says the vendor and product, whether this '
+          'fleet has it, and a priority: critical when something here is affected. Kintsugi sends '
+          'nothing itself, and VulnCheck entries never change the exploited flags on the screens.',
+      'Vulnerabilities settings',
+      Routes.settingsVulnerabilities,
+    ),
+    OverviewItem(
       'Complete visibility',
       'Every host, its health, and what is waiting to be patched.',
-      'Filter hosts by health, department or location. Open one host to see its activity and '
-          'start a remote session.',
+      'Filter hosts by health, department or location. Open one host to see its activity, '
+          'and, where they are set up, its asset record and BitLocker key, and to start a remote session or terminal.',
       'Hosts',
       Routes.hosts,
     ),
@@ -88,6 +101,23 @@ class OverviewScreen extends StatelessWidget {
           'application row when it cannot wait.',
       'Patching Policy',
       Routes.settingsPatchingPolicy,
+    ),
+    OverviewItem(
+      'Software and baselines',
+      'Install software and keep settings the same on every device.',
+      'Software titles install or remove an application on the hosts you choose, with a script '
+          'a person has signed. Baselines put a signed set of settings on a device. Both work on '
+          'end-user devices or servers.',
+      'Software',
+      Routes.applicationsSoftware,
+    ),
+    OverviewItem(
+      'Printers',
+      'Add office printers to Windows PCs.',
+      'Choose the driver, the address and who gets each printer. A printer\'s office networks start '
+          'switched off, so try it on one PC first.',
+      'Printers',
+      Routes.printers,
     ),
     OverviewItem(
       'Audit destination',

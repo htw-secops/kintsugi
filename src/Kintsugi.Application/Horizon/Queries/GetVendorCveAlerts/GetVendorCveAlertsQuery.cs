@@ -3,7 +3,7 @@ using MediatR;
 
 namespace Kintsugi.Application.Horizon.Queries.GetVendorCveAlerts;
 
-/// <summary>The CVEs CISA has listed as exploited since a date, each with the vendor and product CISA names and whether
+/// <summary>The CVEs CISA (and VulnCheck, when a token is set) has listed as exploited since a date, each with the vendor and product CISA names and whether
 /// anything on this fleet is affected. Horizon matches the vendor to its own vendor list and tells that vendor.</summary>
 /// <param name="SinceUtc">Only entries CISA added on or after this. Null means the last <see cref="DefaultDays"/> days.</param>
 public record GetVendorCveAlertsQuery(DateTimeOffset? SinceUtc = null) : IRequest<VendorCveAlertsResponse>
@@ -33,6 +33,9 @@ public record VendorCveAlertsResponse(
 /// this fleet. High: not found here, but used in ransomware or scored CVSS 9.0 or more. Normal: the rest. CVSS only ever
 /// separates a listing that is not on the fleet, because it is often missing for days. <see cref="ExprtRating"/> is
 /// CrowdStrike's own risk word for the CVE (the highest on any device), null when CrowdStrike holds none.
+/// <see cref="Sources"/> is <c>cisa</c>, <c>vulncheck</c> or both; <see cref="DateAdded"/> is the earlier of the two dates
+/// beside it. A CVE only VulnCheck lists has no <see cref="DueDate"/>, and <see cref="VulnCheckEvidence"/> says whether
+/// VulnCheck's own honeypots saw it (<c>canary</c>, firsthand) or it rests on someone's report (<c>reported</c>, weaker).
 /// </summary>
 public record VendorCveAlert(
     [property: JsonPropertyName("cve")] string Cve,
@@ -52,4 +55,8 @@ public record VendorCveAlert(
     [property: JsonPropertyName("fleet_sources")] IReadOnlyList<string> FleetSources,
     [property: JsonPropertyName("priority")] string Priority,
     [property: JsonPropertyName("priority_reason")] string PriorityReason,
-    [property: JsonPropertyName("exprt_rating")] string? ExprtRating);
+    [property: JsonPropertyName("exprt_rating")] string? ExprtRating,
+    [property: JsonPropertyName("sources")] IReadOnlyList<string> Sources,
+    [property: JsonPropertyName("cisa_date_added")] DateTimeOffset? CisaDateAdded,
+    [property: JsonPropertyName("vulncheck_date_added")] DateTimeOffset? VulnCheckDateAdded,
+    [property: JsonPropertyName("vulncheck_evidence")] string? VulnCheckEvidence);

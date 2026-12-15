@@ -192,7 +192,7 @@ public class CveNotAffectedTests
         packages.Setup(p => p.GetDistinctPackageTriplesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<PackageTriple>());
 
         var handler = new RunVulnerabilityAssessmentCommandHandler(
-            settings.Object, new Mock<IVulnerabilitySettingsRepository>().Object, repository.Object, kev.Object, nvd.Object,
+            settings.Object, new Mock<IVulnerabilitySettingsRepository>().Object, repository.Object, kev.Object, new Mock<IVulnCheckKevClient>().Object, nvd.Object,
             new Mock<IOsvClient> { DefaultValue = DefaultValue.Empty }.Object,
             packages.Object,
             new Mock<ICpeSuggestionClient> { DefaultValue = DefaultValue.Empty }.Object,

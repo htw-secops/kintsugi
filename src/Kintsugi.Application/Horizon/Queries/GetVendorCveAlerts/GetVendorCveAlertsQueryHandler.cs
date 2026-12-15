@@ -29,8 +29,8 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
             return new VendorCveAlertsResponse(now, since, Array.Empty<VendorCveAlert>());
         }
 
-        // Where each CVE was found on this fleet. Three reads that are already narrowed to exploited CVEs in SQL, plus the
-        // open CrowdStrike findings: a handful of rows each, never every match of every severity.
+        // Where each CVE was found on this fleet: one read narrowed to the alerts' own CVE ids (not to CISA's flag, so a CVE only
+        // VulnCheck lists is found too), plus the open CrowdStrike findings.
         var sources = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
         void Found(string cve, string source)
         {
@@ -42,19 +42,9 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
             set.Add(source);
         }
 
-        foreach (var match in await _vulnerabilities.GetKnownExploitedApplicationCveMatchesAsync(cancellationToken))
+        foreach (var match in await _vulnerabilities.GetFleetCveSourcesAsync(rows.Select(r => r.CveId).ToList(), cancellationToken))
         {
-            Found(match.CveId, "application");
-        }
-
-        foreach (var match in await _vulnerabilities.GetKnownExploitedOperatingSystemCveMatchesAsync(cancellationToken))
-        {
-            Found(match.CveId, "operating_system");
-        }
-
-        foreach (var match in await _vulnerabilities.GetKnownExploitedPackageCveMatchesAsync(cancellationToken))
-        {
-            Found(match.CveId, "package");
+            Found(match.CveId, match.Source);
         }
 
         var exprt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -77,37 +67,59 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
         {
             var found = sources.TryGetValue(row.CveId, out var set) ? set.ToList() : new List<string>();
             var (priority, reason) = Prioritise(row, found);
+            var listedBy = new List<string>();
+            if (row.CisaAddedUtc is not null)
+            {
+                listedBy.Add("cisa");
+            }
+
+            if (row.VulnCheckAddedUtc is not null)
+            {
+                listedBy.Add("vulncheck");
+            }
+
+            var added = row.CisaAddedUtc is { } c && row.VulnCheckAddedUtc is { } n ? (c < n ? c : n) : row.CisaAddedUtc ?? row.VulnCheckAddedUtc;
             return new VendorCveAlert(
-                row.CveId, row.Vendor, VendorKey(row.Vendor), row.Product, row.Name, row.DateAddedUtc, row.DueDateUtc,
+                row.CveId, row.Vendor, VendorKey(row.Vendor), row.Product, row.Name, added, row.DueDateUtc,
                 row.KnownRansomwareUse, row.ShortDescription, row.RequiredAction, row.CvssBaseScore, row.CvssSeverity,
-                row.FirstSeenUtc, found.Count > 0, found, priority, reason, exprt.GetValueOrDefault(row.CveId));
+                row.FirstSeenUtc, found.Count > 0, found, priority, reason, exprt.GetValueOrDefault(row.CveId),
+                listedBy, row.CisaAddedUtc, row.VulnCheckAddedUtc, row.VulnCheckEvidence);
         }).ToList();
 
         return new VendorCveAlertsResponse(now, since, alerts);
     }
 
-    /// <summary>The one rule for how urgent an alert is. Everything here is exploited in the wild already (that is why CISA
-    /// lists it), so the question is whether it is ours: found on this fleet is critical, whatever the score. Otherwise a
+    /// <summary>The one rule for how urgent an alert is. Everything here is exploited in the wild already (that is why it is
+    /// listed), so the question is whether it is ours: found on this fleet is critical, whatever the score. Otherwise a
     /// listing used in ransomware, or scored 9.0 or more, is high. A missing score never lowers anything.</summary>
     public static (string Priority, string Reason) Prioritise(KevAlertRow row, IReadOnlyList<string> foundOn)
     {
         if (foundOn.Count > 0)
         {
-            return ("critical", $"On CISA's exploited list and found on this fleet ({string.Join(", ", foundOn)}).");
+            return ("critical", $"{Where(row)} and found on this fleet ({string.Join(", ", foundOn)}).");
         }
 
         if (row.KnownRansomwareUse)
         {
-            return ("high", "On CISA's exploited list and known to be used in ransomware; not found on this fleet.");
+            return ("high", $"{Where(row)} and known to be used in ransomware; not found on this fleet.");
         }
 
         if (row.CvssBaseScore is >= 9.0)
         {
-            return ("high", $"On CISA's exploited list and scored CVSS {row.CvssBaseScore:0.0}; not found on this fleet.");
+            return ("high", $"{Where(row)} and scored CVSS {row.CvssBaseScore:0.0}; not found on this fleet.");
         }
 
-        return ("normal", "On CISA's exploited list; not found on this fleet.");
+        return ("normal", $"{Where(row)}; not found on this fleet.");
     }
+
+    private static string Where(KevAlertRow row) => (row.CisaAddedUtc, row.VulnCheckAddedUtc) switch
+    {
+        (not null, not null) => "On CISA's and VulnCheck's exploited lists",
+        (not null, null) => "On CISA's exploited list",
+        _ => row.VulnCheckEvidence == "canary"
+            ? "On VulnCheck's exploited list (seen by its honeypots, not yet on CISA's)"
+            : "On VulnCheck's exploited list (reported, not yet on CISA's)",
+    };
 
     private static int ExprtRank(string rating) => rating.ToUpperInvariant() switch
     {
