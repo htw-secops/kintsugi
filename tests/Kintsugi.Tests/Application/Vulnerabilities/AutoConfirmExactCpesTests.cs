@@ -78,5 +78,10 @@ public class AutoConfirmExactCpesTests
         await handler.Handle(new RunVulnerabilityAssessmentCommand(), CancellationToken.None);
 
         Assert.Equal(expected, mapping.Status);
+        // An auto-confirmed row must not look like a person confirmed it.
+        if (expected == CpeMappingStatus.Confirmed)
+        {
+            Assert.Equal(CpeSuggestionSource.AiAutoConfirmed, mapping.SuggestionSource);
+        }
     }
 }

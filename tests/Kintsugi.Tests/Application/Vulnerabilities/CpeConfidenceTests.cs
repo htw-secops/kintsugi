@@ -17,6 +17,17 @@ public class CpeConfidenceTests
         CpeConfidence.Assess(displayName, vendor, product, CpeMappingStatus.Suggested, CpeSuggestionSource.Ai);
 
     [Fact]
+    public void An_auto_confirmed_row_says_no_person_reviewed_it()
+    {
+        var assessment = CpeConfidence.Assess(
+            "Google Chrome", "google", "chrome", CpeMappingStatus.Confirmed, CpeSuggestionSource.AiAutoConfirmed);
+
+        Assert.Equal(CpeConfidenceLevel.High, assessment.Level);
+        Assert.DoesNotContain("by a person", assessment.Reason);
+        Assert.Contains("automatically", assessment.Reason);
+    }
+
+    [Fact]
     public void NothingProposed_ScoresNoneAndSaysNothing()
     {
         var assessment = CpeConfidence.Assess(
