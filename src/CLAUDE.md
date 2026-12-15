@@ -814,6 +814,13 @@ running assessment; that is why `/api/admin/vulnerabilities/cpe-dictionary` has 
 `location` with a 180s read timeout, since the general `/api` block's 60s would turn a correct
 31-second wait into a 504.
 
+**An hourly pass keeps KEV news fast, and it is not a second assessment.** `KevCheckBackgroundService` sends
+`RunVulnerabilityAssessmentCommand(KevCheckOnly: true)` every hour: it refreshes the catalogue, and for each CVE CISA newly
+lists it puts every version of a confirmed product with the same vendor and product (exact, letters and digits only) at the head of the NVD queue,
+then assesses that slice. It skips while the full run is going, because both write the same CVE rows, and it never moves
+the coordinator's clock, so it cannot push the daily run back. A listing whose product has no confirmed mapping waits for the
+mapping, as before. A finding's "Kintsugi first saw it" is the CVE row's `CreatedAtUtc`.
+
 **A KEV entry cannot tell you whether you are affected.** CISA's catalogue is a CVE id, a vendor, a
 product and a due date, with **no version ranges at all**. So `KnownExploited` is only ever an
 overlay on a match NVD's ranges already produced; scanning the inventory for KEV's product names
