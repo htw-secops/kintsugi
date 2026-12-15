@@ -1,6 +1,7 @@
 using Moq;
 using Kintsugi.Application.Autonomy;
 using Kintsugi.Application.Autonomy.Commands.RecordKevBacklogSnapshot;
+using Kintsugi.Application.Autonomy.Commands.RecordKevExposures;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities;
@@ -236,6 +237,60 @@ public class KevBacklogTests
 
         snapshots.Verify(r => r.AddAsync(It.IsAny<KevBacklogSnapshot>(), It.IsAny<CancellationToken>()), Times.Never);
         vulnerabilities.Verify(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private sealed class Clock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    /// <summary>An in-memory exposure store: the handler's adds and removes land here, as the database would hold them.</summary>
+    private static (Mock<IKevExposureRepository>, List<HostKevExposure>) ExposureStore()
+    {
+        var store = new List<HostKevExposure>();
+        var repo = new Mock<IKevExposureRepository>();
+        repo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => store.ToList());
+        repo.Setup(r => r.AddAsync(It.IsAny<HostKevExposure>(), It.IsAny<CancellationToken>())).Callback<HostKevExposure, CancellationToken>((e, _) => store.Add(e)).Returns(Task.CompletedTask);
+        repo.Setup(r => r.Remove(It.IsAny<HostKevExposure>())).Callback<HostKevExposure>(e => store.Remove(e));
+        return (repo, store);
+    }
+
+    [Fact]
+    public async Task AnExposureKeepsTheDayItWasFirstSeen_AndGoesWhenTheCveCloses()
+    {
+        var host = SeenHost("pc", DateTimeOffset.UtcNow);
+        var (hosts, upgradePaths, vulnerabilities, packages) = Sources(host);
+        var (exposures, store) = ExposureStore();
+        var clock = new Clock(new DateTimeOffset(2026, 12, 1, 6, 0, 0, TimeSpan.Zero));
+        var handler = new RecordKevExposuresCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, exposures.Object, new Mock<IUnitOfWork>().Object, clock);
+
+        Assert.True(await handler.Handle(new RecordKevExposuresCommand(), CancellationToken.None));
+        clock.Now = clock.Now.AddDays(5);
+        await handler.Handle(new RecordKevExposuresCommand(), CancellationToken.None);
+
+        var row = Assert.Single(store);
+        Assert.Equal((host.Id, "CVE-1"), (row.HostId, row.Cve));
+        Assert.Equal(new DateTimeOffset(2026, 12, 1, 6, 0, 0, TimeSpan.Zero), row.FirstSeenUtc);   // not restarted by the second run
+        Assert.Equal(clock.Now, row.LastSeenUtc);
+
+        vulnerabilities.Setup(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<ApplicationCveMatch>());
+        await handler.Handle(new RecordKevExposuresCommand(), CancellationToken.None);
+
+        Assert.Empty(store);
+    }
+
+    [Fact]
+    public async Task NoHostsMeansTheExposureHistoryIsLeftAlone()
+    {
+        var (hosts, upgradePaths, vulnerabilities, packages) = Sources(SeenHost("pc", DateTimeOffset.UtcNow));
+        hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<Host>());
+        var (exposures, _) = ExposureStore();
+        var handler = new RecordKevExposuresCommandHandler(hosts.Object, upgradePaths.Object, vulnerabilities.Object, packages.Object, exposures.Object, new Mock<IUnitOfWork>().Object, TimeProvider.System);
+
+        Assert.False(await handler.Handle(new RecordKevExposuresCommand(), CancellationToken.None));
+
+        exposures.Verify(r => r.Remove(It.IsAny<HostKevExposure>()), Times.Never);
     }
 
     private static HostKevFinding Finding(Guid hostId, string cve, DateTimeOffset found, KevFindingState state = KevFindingState.Open)

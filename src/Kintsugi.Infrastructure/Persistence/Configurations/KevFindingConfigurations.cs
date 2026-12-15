@@ -30,6 +30,18 @@ public class HostKevFindingConfiguration : IEntityTypeConfiguration<HostKevFindi
     }
 }
 
+public class HostKevExposureConfiguration : IEntityTypeConfiguration<HostKevExposure>
+{
+    public void Configure(EntityTypeBuilder<HostKevExposure> builder)
+    {
+        builder.ToTable("host_kev_exposures");
+        builder.HasKey(e => e.Id);
+        builder.Property(e => e.Cve).HasMaxLength(HostKevFinding.MaxFieldLength).IsRequired();
+        builder.HasIndex(e => new { e.HostId, e.Cve }).IsUnique();
+        builder.HasOne<Host>().WithMany().HasForeignKey(e => e.HostId).OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
 public class FalconSettingsConfiguration : IEntityTypeConfiguration<FalconSettings>
 {
     public void Configure(EntityTypeBuilder<FalconSettings> builder)

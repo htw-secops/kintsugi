@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "DisplayLink Graphics now updates on ARM PCs: the ARM driver package was being passed over because it is labelled as a 32-bit installer. And removing an application that must go (a Prohibited title) now finishes by itself when its own uninstaller needs somebody to click, or when its uninstall entry is a leftover that Windows no longer knows, instead of failing on every try."
+    },
+    {
+      "kind": "fixed",
+      "text": "Adobe Acrobat that cannot take its update because an earlier patch cannot be removed (error 1646) is now reinstalled at the new version. A LibreOffice whose installer copy has gone missing is put back by copying the verified file rather than re-running its installer, which failed on fonts. An older entry of an application listed twice under one name (Visual C++ 2005) no longer shows as pending every day. Failures from Visual C++ redistributables and Mac apps that stay behind now say why in their details."
+    }
+  ]
+}

@@ -231,6 +231,14 @@ public class PatchFailureReconciler
                 failure.Resolve(PatchFailureResolution.FalsePositiveAutoResolved);
                 resolved++;
             }
+            else if (installed is not null
+                && !installed.PerUserOnly
+                && InstallationRules.IsLowerEntryOfSameName(AsRule(installed), inventory.Select(AsRule)))
+            {
+                // The work list never serves the lower of two same-name entries (IP-1212), so no success report will come.
+                failure.Resolve(PatchFailureResolution.FalsePositiveAutoResolved);
+                resolved++;
+            }
             else if (WillNeverBeRetried(failure, installed, inventory, path, nowUtc))
             {
                 failure.Resolve(PatchFailureResolution.NoLongerApplicable);

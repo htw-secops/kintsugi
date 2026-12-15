@@ -62,8 +62,11 @@ public class GetExposedApplicationsQueryHandler : IRequestHandler<GetExposedAppl
             }
             else
             {
-                // Found, or not researched yet: the normal pipeline owns it.
-                continue;
+                // Still listed, so an application with an open CVE is never missing from this screen: the
+                // route says who fixes it. Found means Kintsugi's patching does.
+                route = statuses.TryGetValue(exposure.DisplayName, out var known) && known.Contains(UpgradePathStatus.Found)
+                    ? ExposureRoute.KintsugiPatches
+                    : ExposureRoute.NotResearched;
             }
 
             exposed.Add(new ExposedApplicationDto(
@@ -82,8 +85,15 @@ public class GetExposedApplicationsQueryHandler : IRequestHandler<GetExposedAppl
 
         return new ExposedApplicationsDto(exposed
             .OrderBy(a => a.Criticality)
-            // No owner and no route is worse than a named owner at the same urgency.
-            .ThenBy(a => a.Route == ExposureRoute.NoUpgradePath ? 0 : 1)
+            // No owner and no route is worse than a named owner at the same urgency, and what Kintsugi
+            // patches itself comes last.
+            .ThenBy(a => a.Route switch
+            {
+                ExposureRoute.NoUpgradePath => 0,
+                ExposureRoute.ManagedElsewhere => 1,
+                ExposureRoute.NotResearched => 2,
+                _ => 3,
+            })
             .ThenByDescending(a => a.HostCount)
             .ThenBy(a => a.ApplicationName, StringComparer.OrdinalIgnoreCase)
             .ToList());

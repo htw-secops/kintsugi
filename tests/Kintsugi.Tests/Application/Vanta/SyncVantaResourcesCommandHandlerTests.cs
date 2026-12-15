@@ -14,6 +14,7 @@ public class SyncVantaResourcesCommandHandlerTests
     private readonly Mock<IVantaSettingsProvider> _settings = new();
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IUpgradePathRepository> _upgradePaths = new();
+    private readonly Mock<IVulnerabilityRepository> _vulnerabilities = new();
     private readonly Mock<IVantaSyncClient> _client = new();
 
     private static readonly VantaSettingsSnapshot Configured = new(
@@ -25,6 +26,10 @@ public class SyncVantaResourcesCommandHandlerTests
         _hosts.Setup(h => h.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { CheckedInHost() });
         _upgradePaths.Setup(r => r.GetOutdatedStatusesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<UpgradeStatusDto>());
+        _vulnerabilities.Setup(v => v.GetKnownExploitedApplicationFindingsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<ExploitedApplicationFinding>());
+        _upgradePaths.Setup(r => r.GetInstallationPatchStatusesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<InstallationPatchStatus>());
     }
 
     private static Host CheckedInHost(string hostname = "mac-01", string serial = "C02ABC123")
@@ -35,7 +40,7 @@ public class SyncVantaResourcesCommandHandlerTests
     }
 
     private SyncVantaResourcesCommandHandler Handler() =>
-        new(_settings.Object, _hosts.Object, _upgradePaths.Object, _client.Object);
+        new(_settings.Object, _hosts.Object, _upgradePaths.Object, _vulnerabilities.Object, _client.Object);
 
     [Fact]
     public async Task Handle_SendsComponentsBeforePackages()
@@ -128,5 +133,32 @@ public class SyncVantaResourcesCommandHandlerTests
         _client.VerifyNoOtherCalls();
         Assert.False(result.Attempted);
         Assert.Contains("not completely configured", result.Message);
+    }
+
+    [Fact]
+    public async Task Handle_SendsAKnownExploitedCveAsARecordForTheHostThatRunsTheMatchedVersion()
+    {
+        var host = CheckedInHost();
+        _hosts.Setup(h => h.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { host });
+        _upgradePaths.Setup(r => r.GetInstallationPatchStatusesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new InstallationPatchStatus(host.Id, "Firefox", "130.0", true),
+                new InstallationPatchStatus(host.Id, "Firefox", "145.0", true),
+            });
+        _vulnerabilities.Setup(v => v.GetKnownExploitedApplicationFindingsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new ExploitedApplicationFinding("firefox", "130.0", "CVE-2024-9680", 9.8, "CVSS:3.1/AV:N", "3.1", null) });
+        IReadOnlyList<VantaPackageVulnerability>? sent = null;
+        _client.Setup(c => c.SyncVulnerableComponentsAsync(It.IsAny<IReadOnlyList<VantaVulnerableComponent>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _client.Setup(c => c.SyncPackageVulnerabilitiesAsync(It.IsAny<IReadOnlyList<VantaPackageVulnerability>>(), It.IsAny<CancellationToken>()))
+            .Callback<IReadOnlyList<VantaPackageVulnerability>, CancellationToken>((p, _) => sent = p)
+            .Returns(Task.CompletedTask);
+
+        await Handler().Handle(new SyncVantaResourcesCommand(), CancellationToken.None);
+
+        var record = Assert.Single(sent!);
+        Assert.Equal("CVE-2024-9680", record.CveId);
+        Assert.Equal("130.0", record.PackageVersion);
     }
 }

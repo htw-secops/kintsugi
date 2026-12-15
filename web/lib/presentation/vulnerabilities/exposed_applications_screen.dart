@@ -55,8 +55,8 @@ class _ExposedApplicationsScreenState extends State<ExposedApplicationsScreen> {
     final applications = _applications;
     return PageScaffold(
       title: 'Exposed Applications',
-      subtitle: 'Applications with an open CVE that Kintsugi will not patch itself. Someone else is meant to fix '
-          'them, or nobody is. Marking an application as managed elsewhere does not hide its CVEs here.',
+      subtitle: 'Every application with an open CVE, and who is meant to fix it: Kintsugi, another tool, or nobody. '
+          'Marking an application as managed elsewhere does not hide its CVEs here.',
       children: [
         SectionHeader(
           title: 'Open Doors',
@@ -72,7 +72,7 @@ class _ExposedApplicationsScreenState extends State<ExposedApplicationsScreen> {
         if (applications == null)
           EmptyPanel(_error == null ? 'Loading…' : 'Could not load the list.')
         else if (applications.isEmpty)
-          const EmptyPanel('No application with an open CVE is waiting on someone else to patch it.')
+          const EmptyPanel('No application has an open CVE.')
         else
           for (final application in applications) ...[
             _ExposedRow(application: application),
@@ -121,6 +121,11 @@ class _ExposedRow extends StatelessWidget {
         ExposureRoute.noUpgradePath =>
           'Nobody is named and no update path was found. Name an owner on Managed Elsewhere, or find a fix, '
               'or remove it.',
+        ExposureRoute.kintsugiPatches =>
+          'Kintsugi patches this application. Hosts stay listed until their next patch cycle installs the fix.',
+        ExposureRoute.notResearched =>
+          'No update path has been researched yet, so it is not known who will fix it. Run Find Upgrade Paths '
+              'on Applications.',
       };
 
   @override
@@ -149,6 +154,10 @@ class _ExposedRow extends StatelessWidget {
                           : 'Managed · ${application.owner}',
                       statusKey: 'managed-elsewhere',
                     )
+                  else if (application.route == ExposureRoute.kintsugiPatches)
+                    const StatusChip('Kintsugi patches it', statusKey: 'up-to-date')
+                  else if (application.route == ExposureRoute.notResearched)
+                    const StatusChip('Not researched yet', statusKey: 'not-found')
                   else
                     const StatusChip('No owner · no update path', statusKey: 'check-failed'),
                 ],

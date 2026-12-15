@@ -33,12 +33,13 @@ public record VantaVulnerableComponent(
 /// component sync cancels the package sync outright — see <c>SyncVantaResourcesCommandHandler</c>.
 /// </para>
 /// <para>
-/// The spec's optional <c>cveId</c>, <c>cvss3Score</c>, <c>cvss3Vector</c> and <c>isReachable</c>
-/// fields are deliberately absent from this record rather than nullable. Kintsugi compares installed
-/// versions against latest known versions; it has no CVE feed, no CVSS vector and no reachability
-/// analysis, so there is no value it could put there that would not be a guess presented as a
-/// finding. See <see cref="Domain.Entities.VantaSettings.Severity"/> for the same reasoning applied
-/// to the one such field Vanta makes mandatory.
+/// <see cref="CveId"/>, <see cref="Cvss3Score"/> and <see cref="Cvss3Vector"/> are set only on a record
+/// for a known-exploited (CISA KEV) CVE that NVD's version ranges matched to a confirmed application
+/// mapping, and the score and vector only when the CVE has a CVSS 3 one. A record for an out-of-date
+/// version leaves all three null: that comparison has no CVE feed behind it, so any value there would be
+/// a guess presented as a finding. <c>isReachable</c> stays absent altogether, since there is no
+/// reachability analysis. See <see cref="Domain.Entities.VantaSettings.Severity"/> for the same reasoning
+/// applied to the one such field Vanta makes mandatory.
 /// </para>
 /// </remarks>
 public record VantaPackageVulnerability(
@@ -51,7 +52,10 @@ public record VantaPackageVulnerability(
     string VulnerableComponentUniqueId,
     string Description,
     bool IsResolvable,
-    string RemediationInstructions);
+    string RemediationInstructions,
+    string? CveId = null,
+    double? Cvss3Score = null,
+    string? Cvss3Vector = null);
 
 /// <summary>
 /// The complete state of the world this server would send Vanta right now: every component, and
@@ -67,3 +71,22 @@ public record VantaPackageVulnerability(
 public record VantaFleetSnapshot(
     IReadOnlyList<VantaVulnerableComponent> Components,
     IReadOnlyList<VantaPackageVulnerability> Packages);
+
+/// <summary>
+/// One known-exploited (CISA KEV) CVE matched to one application installed on one host: the input the
+/// builder turns into a CVE record. The join from match to host is the handler's, so the builder stays pure.
+/// </summary>
+/// <param name="CvssVersion">"3.0" or "3.1" make the score and vector Vanta's <c>cvss3</c> fields; any other
+/// revision is not sent, because the fields are named for CVSS 3.</param>
+/// <param name="UpdateAvailable">Kintsugi's verdict for that installation; null is unknown.</param>
+public record VantaExploitedApplication(
+    string SerialNumber,
+    string Hostname,
+    string ApplicationName,
+    string Version,
+    string CveId,
+    double? CvssScore,
+    string? CvssVector,
+    string? CvssVersion,
+    DateTimeOffset? KevDueDateUtc,
+    bool? UpdateAvailable);

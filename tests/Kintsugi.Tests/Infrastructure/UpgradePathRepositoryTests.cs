@@ -407,6 +407,44 @@ public class UpgradePathRepositoryTests
     }
 
     [Fact]
+    public async Task GetStatusesAsync_NeverHandsAMac_WingetsOwnPowerShellScript()
+    {
+        // A Mac that lists something named "winget" has no manager owning it, so the lookup used to fall back to the
+        // bucket named after the application, which is winget's own PowerShell self-update row. It can only fail there.
+        await using var context = CreateContext();
+        var mac = new Host("mac-1", "SERIAL-MAC", "macOS 27.2.1");
+        var windows = new Host("pc-1", "SERIAL-PC", "Windows 11 Pro");
+        context.Hosts.AddRange(mac, windows);
+        context.InstalledApplications.Add(new InstalledApplication(mac.Id, "winget", "1.0.0"));
+        context.InstalledApplications.Add(new InstalledApplication(windows.Id, "winget", "1.0.0"));
+        context.UpgradePaths.Add(UpgradePath.Create(
+            "winget", PlatformBucket.ForPackageManager(PackageManagerCatalog.Winget), UpgradePathStatus.Found, "2.0.0", UpgradeMethod.Script,
+            null, null, null, null, null, "# winget self-update"));
+        await context.SaveChangesAsync();
+        var repository = new UpgradePathRepository(context);
+
+        Assert.DoesNotContain(await repository.GetStatusesAsync("SERIAL-MAC", CancellationToken.None), r => r.ApplicationName == "winget");
+        Assert.Equal("2.0.0", Assert.Single(await repository.GetStatusesAsync("SERIAL-PC", CancellationToken.None), r => r.ApplicationName == "winget").LatestVersion);
+    }
+
+    [Fact]
+    public async Task GetStatusesAsync_NeverHandsAMac_AnApplicationOwnedByWinget()
+    {
+        await using var context = CreateContext();
+        var mac = new Host("mac-1", "SERIAL-MAC", "macOS 27.2.1");
+        context.Hosts.Add(mac);
+        AddManagedApplication(context, mac.Id, "Some App", "1.0.0", PackageManagerCatalog.Winget);
+        context.UpgradePaths.Add(UpgradePath.Create(
+            "Some App", PlatformBucket.ForPackageManager(PackageManagerCatalog.Winget), UpgradePathStatus.Found, "2.0.0", UpgradeMethod.Script,
+            null, null, null, null, null, "# winget script"));
+        await context.SaveChangesAsync();
+
+        var result = await new UpgradePathRepository(context).GetStatusesAsync("SERIAL-MAC", CancellationToken.None);
+
+        Assert.DoesNotContain(result, r => r.ApplicationName == "Some App");
+    }
+
+    [Fact]
     public async Task GetStatusesAsync_NeverHandsAWindowsHost_APackageManagerRowThatManagerDoesNotManage()
     {
         // The regression the per-manager bucket exists to prevent: a Windows host with an
