@@ -1753,6 +1753,122 @@ public class UpgradeScriptTests
     }
 
     /// <summary>
+    /// IP-1223: the action modes keep winget's output and its log, and a failure says why. A Prohibited PC Health Check
+    /// failed hourly with only "winget uninstall exited with 0x8A150030", the installer's own exit code lost.
+    /// </summary>
+    [Fact]
+    public void WingetScript_ActionModesCarryTheInstallerLogAndPutEvidenceBeforeTheFinalLine()
+    {
+        var script = WingetUpgradeScript.Build();
+        var modes = ActionModesText(script);
+
+        Assert.Contains("$lines = @(& $winget install --exact --id $AppId --source (Get-PackageSource -Id $AppId) --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --log $installerLog)", modes);
+        Assert.Contains("$lines = @(& $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity --log $installerLog)", modes);
+        var evidence = modes.IndexOf("foreach ($line in @(Get-InstallerEvidence)) { [Console]::Error.WriteLine($line) }", StringComparison.Ordinal);
+        var final = modes.IndexOf("[Console]::Error.WriteLine(\"winget $Mode exited with", StringComparison.Ordinal);
+        Assert.True(evidence >= 0 && evidence < final, "the evidence lines come before the final error line");
+
+        // One definition of each helper, composed before the action modes.
+        Assert.Equal(1, CountOf(script, "function Get-InstallerEvidence {"));
+        Assert.Equal(1, CountOf(script, "function Get-InstallerExitCode {"));
+        var modesStart = script.IndexOf("# --install / --uninstall: idempotent", StringComparison.Ordinal);
+        Assert.True(script.IndexOf("function Get-InstallerEvidence {", StringComparison.Ordinal) < modesStart);
+        Assert.True(script.IndexOf("function Get-InstallerExitCode {", StringComparison.Ordinal) < modesStart);
+    }
+
+    private static string ActionModesText(string script)
+    {
+        var start = script.IndexOf("# --install / --uninstall: idempotent", StringComparison.Ordinal);
+        var end = script.IndexOf("# Runs winget, echoes what it printed", start, StringComparison.Ordinal);
+        return script[start..end];
+    }
+
+    /// <summary>Runs the action-mode block of the generated script in a real pwsh against a fake winget that prints
+    /// <paramref name="printed"/> and exits with <paramref name="exitCode"/>. Null when there is no pwsh.</summary>
+    private static (int ExitCode, string Stdout, string Stderr)? RunActionMode(string mode, string printed, int exitCode)
+    {
+        var dir = Directory.CreateTempSubdirectory("kintsugi-action-test-");
+        try
+        {
+            var scriptPath = Path.Combine(dir.FullName, "winget.ps1");
+            File.WriteAllText(scriptPath, WingetUpgradeScript.Build());
+            var fakePath = Path.Combine(dir.FullName, "fake-winget.ps1");
+            File.WriteAllText(fakePath, $"'{printed}'\nexit {exitCode}\n");
+            var harnessPath = Path.Combine(dir.FullName, "harness.ps1");
+            File.WriteAllText(
+                harnessPath,
+                WingetHarnessPrelude.Replace("__SCRIPT__", scriptPath, StringComparison.Ordinal)
+                + $$"""
+
+                $Mode = '{{mode}}'
+                $AppId = 'Test.App'
+                $AppName = 'Kintsugi Test App Nobody Installed'
+                $winget = '{{fakePath}}'
+                function Test-WingetListed { return $true }
+                {{ActionModesText(WingetUpgradeScript.Build())}}
+                'fell through'
+                """);
+
+            var info = new System.Diagnostics.ProcessStartInfo("pwsh")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-File", harnessPath })
+            {
+                info.ArgumentList.Add(argument);
+            }
+
+            using var process = System.Diagnostics.Process.Start(info)!;
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            var stdout = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            return (process.ExitCode, stdout, stderrTask.Result);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData("uninstall", "Uninstall failed with exit code: 1603", "winget uninstall exited with 0x8A150030")]
+    [InlineData("install", "Installer failed with exit code: 1603", "winget install exited with 0x8A150030")]
+    public void WingetScript_ActionModeFailure_SaysWhyAndKeepsTheFinalLineLast(string mode, string printed, string finalLine)
+    {
+        var result = RunActionMode(mode, printed, unchecked((int)0x8A150030));
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(1, result.Value.ExitCode);
+        Assert.Contains(printed, result.Value.Stdout);
+        var stderr = result.Value.Stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Contains(printed, stderr);
+        Assert.StartsWith(finalLine, stderr[^1], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("uninstall")]
+    [InlineData("install")]
+    public void WingetScript_ActionModeSuccess_PrintsNoEvidenceAndExitsZero(string mode)
+    {
+        var result = RunActionMode(mode, "Successfully done", 0);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(0, result.Value.ExitCode);
+        Assert.Equal(string.Empty, result.Value.Stderr.Trim());
+    }
+
+    /// <summary>
     /// IP-1212, deliverable D (Shane's "Yes, reinstall", 15 Dec 2026): Adobe Acrobat's update failed 0x8A150006 with the
     /// installer's own exit 1646 (ERROR_PATCH_REMOVAL_UNSUPPORTED) on every cycle. That, for an Adobe.Acrobat* id only,
     /// takes the same download-check-uninstall-install path as 0x8A150114 and 0x8A15008E.
