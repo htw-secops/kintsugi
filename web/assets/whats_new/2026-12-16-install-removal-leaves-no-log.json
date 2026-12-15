@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Installing or removing an application for a software title no longer leaves its installer log behind in the PC's temporary folder when it succeeds. This takes effect with the next deploy of the server."
+    }
+  ]
+}
