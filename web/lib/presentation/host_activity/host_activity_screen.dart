@@ -18,6 +18,7 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/host_activity.dart';
+import '../../domain/entities/patch_failure.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
@@ -25,6 +26,7 @@ import '../hosts/host_hardware_panel.dart';
 import '../bitlocker/host_bitlocker_keys_panel.dart';
 import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
+import 'os_failure_card.dart';
 
 /// Everything about one host in one place: what is wrong with it, what happened to it and when, what
 /// is waiting to be installed, and what the installs said when they failed.
@@ -467,6 +469,16 @@ class _Activity extends StatelessWidget {
   final void Function(String id) onToggle;
   final VoidCallback onChangeRetention;
 
+  /// The open failure for the operating system the event names, if any. A failed Windows, macOS or Linux
+  /// update is filed under that name (the server's `OperatingSystemUpdateFailure`); an application never is.
+  PatchFailure? _osFailureRow(HostEvent event) =>
+      data.openFailures.where((f) => f.isOperatingSystemUpdate && f.applicationName == event.subject).firstOrNull;
+
+  /// True when [event] is a failed operating system update: an open row says so, and so does the name when it
+  /// has since cleared.
+  bool _isOsFailure(HostEvent event) =>
+      _osFailureRow(event) != null || const {'Windows', 'macOS', 'Linux'}.contains(event.subject);
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
@@ -536,7 +548,11 @@ class _Activity extends StatelessWidget {
                                       HintText(event.actor == null
                                           ? 'by the agent on this host'
                                           : 'by ${event.actor}'),
-                                      if (open.contains(event.id) && event.detail != null)
+                                      if (event.kind == HostEventKind.patchFailed && _isOsFailure(event) && !open.contains(event.id))
+                                        const HintText('Click for details'),
+                                      if (open.contains(event.id) && event.kind == HostEventKind.patchFailed && _isOsFailure(event))
+                                        OsFailureCard(event: event, failure: _osFailureRow(event), data: data)
+                                      else if (open.contains(event.id) && event.detail != null)
                                         Padding(
                                           padding: const EdgeInsets.only(top: 6),
                                           child: SelectableText(
