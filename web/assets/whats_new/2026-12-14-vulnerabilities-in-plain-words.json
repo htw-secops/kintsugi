@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "On CVE Reporting, opening a CVE now starts with whether you are affected, what the thing is, which version is installed on how many hosts, and what to do."
+    },
+    {
+      "kind": "new",
+      "text": "CVE Reporting has a \"Where this comes from\" panel that names each source and when it was last read."
+    },
+    {
+      "kind": "improved",
+      "text": "The CrowdStrike page now lists the steps to connect it when it is not connected."
+    }
+  ]
+}

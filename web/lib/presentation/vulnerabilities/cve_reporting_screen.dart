@@ -16,8 +16,10 @@ import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import 'cve_impact_card.dart';
+import 'finding_in_words.dart';
 import 'recent_cves_panel.dart';
 import 'vulnerabilities_bloc.dart';
+import 'vulnerability_sources.dart';
 
 /// Which published CVEs affect the versions this fleet has installed.
 ///
@@ -79,6 +81,8 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
               const SizedBox(height: 20),
               if (overview != null) ...[
                 _SummaryPanel(summary: overview.summary),
+                const SizedBox(height: 12),
+                VulnerabilitySources(summary: overview.summary),
                 const SizedBox(height: 20),
                 _CoverageNotice(summary: overview.summary),
                 _FilterBar(
@@ -669,6 +673,7 @@ class _FindingDetail extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            FindingInWords(finding: finding),
             if (finding.knownExploited) ...[
               AlertBox.error(
                 finding.kevShortDescription ?? 'CISA lists this vulnerability as actively exploited.',
