@@ -31,6 +31,7 @@ mod hardware_inventory;
 mod health;
 mod identity;
 mod input_injection;
+mod location;
 mod log_collection;
 mod logging;
 mod maker_bios;
@@ -166,6 +167,13 @@ fn main() -> Result<()> {
     // What installing a missing security agent would do on this PC, offline and read-only. See `security_install`.
     if args.iter().any(|arg| arg == "--diagnose-security-install") {
         println!("{}", security_install::diagnose());
+        return Ok(());
+    }
+
+    // One location reading and the fix-up check, printed, for trying a PC as SYSTEM before the server half is live. It
+    // prints the position, so it is for a person at the console. No log file on purpose. See `location`.
+    if args.iter().any(|arg| arg == "--diagnose-location") {
+        println!("{}", location::diagnose());
         return Ok(());
     }
 

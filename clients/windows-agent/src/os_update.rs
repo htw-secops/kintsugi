@@ -334,6 +334,7 @@ pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script
         crate::config::maker_bios_check_script_path(),
         crate::config::printers_script_path(),
         crate::config::disk_cleanup_script_path(),
+        crate::config::location_script_path(),
     ];
     assert_eq!(others.iter().filter(|other| other.as_path() == path).count(), 1, "no other pass's file");
 
