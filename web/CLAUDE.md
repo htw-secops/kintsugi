@@ -1186,6 +1186,8 @@ section of the host details panel (`hosts/host_location_section.dart`).
 - **OpenStreetMap's tile policy needs the visible "© OpenStreetMap contributors"** (`SimpleAttributionLayer`) and a real
   `userAgentPackageName`. There is no CSP anywhere (nginx sets none and `web/index.html` has no meta tag), so nothing needed
   allowing for `tile.openstreetmap.org`; if a CSP is ever added, the tile fetch needs `img-src https://tile.openstreetmap.org`.
+  shortcut: the tiles come from tile.openstreetmap.org, which sees the administrator's IP and the area viewed, and OSM's tile policy
+  is for light use, so self-host tiles if use grows.
 - **`/locations?host=<id>` opens straight into that host's history for today**; the route is keyed on `host` for the reason `/hosts`
   is keyed on its query. History asks for the *local* calendar day as a UTC span (`LocationsBloc.dayRange`); the server refuses
   more than 31 days.

@@ -69,12 +69,15 @@ public class AdminSettingsController : ControllerBase
     private readonly ISender _sender;
     private readonly IOptionsMonitorCache<OpenIdConnectOptions> _oidcOptionsCache;
     private readonly IVantaSyncCoordinator _vantaSyncCoordinator;
+    private readonly ILogger<AdminSettingsController> _logger;
 
     public AdminSettingsController(
         ISender sender,
         IOptionsMonitorCache<OpenIdConnectOptions> oidcOptionsCache,
-        IVantaSyncCoordinator vantaSyncCoordinator)
+        IVantaSyncCoordinator vantaSyncCoordinator,
+        ILogger<AdminSettingsController> logger)
     {
+        _logger = logger;
         _sender = sender;
         _oidcOptionsCache = oidcOptionsCache;
         _vantaSyncCoordinator = vantaSyncCoordinator;
@@ -353,8 +356,19 @@ public class AdminSettingsController : ControllerBase
     [ProducesResponseType(typeof(LocationSettingsDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<LocationSettingsDto>> UpdateLocation(
-        UpdateLocationSettingsCommand command, CancellationToken cancellationToken) =>
-        Ok(await _sender.Send(command, cancellationToken));
+        UpdateLocationSettingsCommand command, CancellationToken cancellationToken)
+    {
+        var saved = await _sender.Send(command, cancellationToken);
+
+        // Who switched collection on or off for the fleet, after the command succeeded. The email is logged as it is,
+        // deliberately: it is the audit line. shortcut: an ILogger line, not an audit event, because no audit emitter ships
+        // events yet (src/CLAUDE.md, "Nothing ships events yet"); move it to the audit pipeline once it does. The per-host
+        // override's write logs the same way in AdminLocationsController.
+        _logger.LogInformation(
+            "Location settings changed by {AdminEmail}: enabled {Enabled} intervalMinutes {IntervalMinutes} retentionDays {RetentionDays}",
+            AdminIdentity.VerifiedEmailOf(User) ?? "(authentication off)", saved.Enabled, saved.IntervalMinutes, saved.RetentionDays);
+        return Ok(saved);
+    }
 
     /// <summary>The vulnerability-assessment configuration. The NVD API key is never returned —
     /// <c>HasNvdApiKey</c> stands in for it, the same way every other secret here is handled.</summary>

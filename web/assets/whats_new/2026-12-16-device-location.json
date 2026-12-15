@@ -6,7 +6,7 @@
     },
     {
       "kind": "new",
-      "text": "Settings > Location sets whether Windows PCs report their position, how often (from every 5 minutes to once a day) and how long readings are kept (up to a year). Nothing is collected until it is switched on, and each look at a position is recorded with the administrator who made it."
+      "text": "Settings > Location sets whether Windows PCs report their position, how often (from every 5 minutes to once a day) and how long readings are kept (up to a year). Nothing is collected until it is switched on, and the server's log notes which administrator looked at a position or switched collection on or off."
     }
   ]
 }

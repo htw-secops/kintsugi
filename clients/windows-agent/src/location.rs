@@ -14,7 +14,9 @@
 //! most once an hour: the Geolocation service (`lfsvc`) from Disabled to Manual (Windows' default), and the two
 //! machine-wide "turn location off" policies (`DisableLocation`, `DisableWindowsLocationProvider`) from 1 to 0. That takes
 //! over the job of Ninja's "enable location services" script. `LetAppsAccessLocation`, `ConsentStore` and `NonPackaged`
-//! are never touched.
+//! are never touched. Deliberate (Shane, 16 Dec 2026, on #412's review): this undoes those policies even if someone set them on
+//! purpose. Nothing at HTW sets them today, but if a Group Policy or Intune policy ever does, the two will reverse each other
+//! every hour; make the fix-up a switch then.
 //!
 //! **When** (`service::run_loop`, its two-second pass): on the server's interval; 60 s after waking from sleep (two passes
 //! more than 120 s apart); and 60 s after the local address changes. Triggered readings are at most one per five minutes,

@@ -108,6 +108,8 @@ class _LocationMap extends StatelessWidget {
           onTap: (_, _) => history ? null : context.read<LocationsBloc>().add(const LocationsHostSelected(null)),
         ),
         children: [
+          // shortcut: tiles come from tile.openstreetmap.org, which sees the administrator's IP and the area viewed; OSM's tile
+          // policy is for light use, so self-host tiles if use grows.
           TileLayer(
             urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
             userAgentPackageName: 'au.com.htw.kintsugi',

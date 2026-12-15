@@ -38,7 +38,7 @@ public class AdminSettingsAuthenticationLockoutTests
             .ReturnsAsync(stored);
 
         return new AdminSettingsController(
-            _sender.Object, Mock.Of<IOptionsMonitorCache<OpenIdConnectOptions>>(), Mock.Of<IVantaSyncCoordinator>())
+            _sender.Object, Mock.Of<IOptionsMonitorCache<OpenIdConnectOptions>>(), Mock.Of<IVantaSyncCoordinator>(), Mock.Of<Microsoft.Extensions.Logging.ILogger<AdminSettingsController>>())
         {
             ControllerContext = new ControllerContext
             {
