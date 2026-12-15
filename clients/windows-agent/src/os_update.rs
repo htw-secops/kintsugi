@@ -803,7 +803,6 @@ fn install_and_repair() -> Result<InstallOutcome> {
         Ok(outcome) => {
             // An earlier give-up of the repair ladder is over: the store let an install through.
             crate::update_repair::clear_gave_up();
-            crate::update_unknown_repair::clear();
             return Ok(outcome);
         }
         Err(failure) => failure,
@@ -825,16 +824,7 @@ fn install_and_repair() -> Result<InstallOutcome> {
         return Ok(outcome);
     }
     let Some(repair) = repair_for(&text) else {
-        // A code nothing above fixes: repeated, it earns a download-cache clear and then DISM. See `update_unknown_repair`.
-        let Some((step, done)) = crate::update_unknown_repair::decide(&text) else {
-            return Err(failure);
-        };
-        let repair = if step == crate::update_unknown_repair::Step::RestoreHealth { &RESTORE_HEALTH } else { &CLEAR_DOWNLOAD_CACHE };
-        crate::logging::warn(&format!("the Windows update install failed again with the same code; trying to {} and installing once more", repair.attempt));
-        if let Err(err) = run_repair(repair) {
-            return Err(failure.context(format!("tried to {}, which failed ({err:#})", repair.attempt)));
-        }
-        return run_install(&install_script(None), None).map_err(|retry| retry.context(format!("{done}, still failed")));
+        return Err(failure);
     };
     crate::logging::warn(&format!("the Windows update install failed; trying to {} and installing once more", repair.attempt));
     if let Err(err) = run_repair(repair) {
@@ -927,7 +917,7 @@ exit 0
 /// fleet PC's Defender platform update failed to download with 0x80070002. BITS and Windows Update are
 /// stopped first so nothing holds a file open, and started again whatever happened, so a failed delete never
 /// leaves them stopped.
-pub(crate) const CLEAR_DOWNLOAD_CACHE: Repair = Repair {
+const CLEAR_DOWNLOAD_CACHE: Repair = Repair {
     attempt: "clear Windows Update's download cache",
     done: "cleared Windows Update's download cache",
     script: r#"

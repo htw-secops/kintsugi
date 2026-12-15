@@ -639,11 +639,6 @@ pub fn update_repair_state_path() -> PathBuf {
     program_data_root().join("update-repair.json")
 }
 
-/// What `update_unknown_repair` remembers about an update that keeps failing with a code nothing else handles. Service only.
-pub fn update_unknown_repair_state_path() -> PathBuf {
-    program_data_root().join("update-unknown-repair.json")
-}
-
 /// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
 /// state directory so a standard user can read but not replace a file after it was checked.
 pub fn update_repair_dir() -> PathBuf {
