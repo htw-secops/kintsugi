@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'package:go_router/go_router.dart';
+
 import '../../core/di/locator.dart';
+import '../../core/router/app_router.dart';
 import '../../core/network/api_exception.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
@@ -147,6 +150,10 @@ class _SyncPanel extends StatelessWidget {
               HintText('${never ? 'Falcon has not synced yet' : 'Falcon is not connected'}, so the numbers below are not '
                   'known. "Nothing open" here does not mean nothing is open.'),
             ],
+            if (unknown) ...[
+              const SizedBox(height: 12),
+              const _SetupSteps(),
+            ],
             if (failed && summary.lastError != null) ...[
               const SizedBox(height: 6),
               HintText('${summary.lastError}. The counts below are from an earlier sync and may be out of date.'),
@@ -156,6 +163,31 @@ class _SyncPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What to do when Falcon is not connected. Kintsugi works without it: it is a second opinion, so the steps say
+/// that first and then where the connection is set up.
+class _SetupSteps extends StatelessWidget {
+  const _SetupSteps();
+
+  @override
+  Widget build(BuildContext context) => Column(
+        key: const Key('falcon-setup-steps'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const HintText('Kintsugi works without CrowdStrike. Connecting it adds a second opinion and shows '
+              'devices Kintsugi cannot see.'),
+          const SizedBox(height: 6),
+          const Text('1. Open CrowdStrike settings and switch it on.'),
+          const Text('2. Save the client ID and the client secret.'),
+          const Text('3. Wait for the next sync. This page then shows the result.'),
+          const SizedBox(height: 8),
+          SecondaryButton(
+            label: 'Open CrowdStrike settings',
+            onPressed: () => GoRouter.maybeOf(context)?.go(Routes.settingsFalcon),
+          ),
+        ],
+      );
 }
 
 class _Tile extends StatelessWidget {

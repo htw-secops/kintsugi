@@ -49,6 +49,20 @@ const _orphan = ExposedApplication(
   hostCount: 2,
 );
 
+ExposedApplication _row(String name, ExposureRoute route) => ExposedApplication(
+      applicationName: name,
+      route: route,
+      owner: null,
+      ownerIsAuto: false,
+      criticality: ExposureCriticality.high,
+      worstCvssScore: 7.5,
+      worstCveId: 'CVE-2026-3333',
+      cveCount: 1,
+      knownExploited: false,
+      knownRansomwareUse: false,
+      hostCount: 4,
+    );
+
 Future<void> _pump(WidgetTester tester, Object result) async {
   locator.registerSingleton(GetExposedApplications(_FakeRepository(result)));
   tester.view.physicalSize = const Size(1400, 1600);
@@ -110,10 +124,32 @@ void main() {
     expect(find.text('CVE-2026-2222 · 2 host(s)'), findsOneWidget);
   });
 
+  testWidgets('an application Kintsugi patches, or has not researched, is listed with who fixes it', (tester) async {
+    await _pump(tester, [
+      _row('Acrobat', ExposureRoute.kintsugiPatches),
+      _row('Brand New', ExposureRoute.notResearched),
+    ]);
+
+    expect(find.text('KINTSUGI PATCHES IT'), findsOneWidget);
+    expect(find.text('NOT RESEARCHED YET'), findsOneWidget);
+    expect(find.textContaining('Kintsugi patches this application'), findsOneWidget);
+  });
+
+  test('the mapper reads the two new routes', () {
+    final rows = exposedApplicationsFromJson({
+      'applications': [
+        {'applicationName': 'A', 'route': 'KintsugiPatches'},
+        {'applicationName': 'B', 'route': 'NotResearched'},
+      ],
+    });
+
+    expect(rows.map((r) => r.route), [ExposureRoute.kintsugiPatches, ExposureRoute.notResearched]);
+  });
+
   testWidgets('an empty list says so', (tester) async {
     await _pump(tester, <ExposedApplication>[]);
 
-    expect(find.textContaining('No application with an open CVE'), findsOneWidget);
+    expect(find.textContaining('No application has an open CVE'), findsOneWidget);
   });
 
   testWidgets('a failed load shows the error', (tester) async {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
@@ -13,9 +14,12 @@ import '../../core/widgets/panel.dart';
 import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
+import 'cve_statement.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
+import 'finding_in_words.dart';
 import 'vulnerabilities_bloc.dart';
+import 'vulnerability_sources.dart';
 
 /// Which published CVEs affect the versions this fleet has installed.
 ///
@@ -65,6 +69,8 @@ class _VulnerabilitiesView extends StatelessWidget {
               if (state.error != null) AlertBox.error(state.error!),
               if (overview != null) ...[
                 _SummaryPanel(summary: overview.summary),
+                const SizedBox(height: 12),
+                VulnerabilitySources(summary: overview.summary),
                 const SizedBox(height: 20),
                 _CoverageNotice(summary: overview.summary),
                 _FilterBar(
@@ -642,6 +648,7 @@ class _FindingDetail extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            FindingInWords(finding: finding),
             if (finding.knownExploited) ...[
               AlertBox.error(
                 finding.kevShortDescription ?? 'CISA lists this vulnerability as actively exploited.',
@@ -662,6 +669,25 @@ class _FindingDetail extends StatelessWidget {
               const SizedBox(height: 12),
             ],
             if (finding.description != null) Text(finding.description!),
+            if (finding.kevDateAddedUtc != null || finding.firstSeenUtc != null) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 24,
+                runSpacing: 4,
+                children: [
+                  if (finding.kevDateAddedUtc != null)
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      const HintText('CISA listed it '),
+                      LocalTimestamp(finding.kevDateAddedUtc),
+                    ]),
+                  if (finding.firstSeenUtc != null)
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      const HintText('Kintsugi first saw it '),
+                      LocalTimestamp(finding.firstSeenUtc),
+                    ]),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 24,
@@ -680,6 +706,12 @@ class _FindingDetail extends StatelessWidget {
                   ),
                 LinkText(label: 'View on NVD', onTap: () => _openExternal(finding.nvdUrl)),
               ],
+            ),
+            const SizedBox(height: 8),
+            SecondaryButton(
+              label: 'Copy Statement',
+              tooltip: 'Copies a plain-words answer to “are you affected?” for a vendor or customer. No computer names.',
+              onPressed: () => _copyStatement(context),
             ),
             const SizedBox(height: 12),
             const SubHeadingTight('Affected'),
@@ -715,6 +747,21 @@ class _FindingDetail extends StatelessWidget {
               HintText('${kind.label}: ${kind.sourceLabel}'),
             ],
           ],
+        ),
+      );
+  }
+
+  Future<void> _copyStatement(BuildContext context) async {
+    await Clipboard.setData(ClipboardData(text: cveStatement(finding)));
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Copied the statement for ${finding.cveId}'),
+          duration: const Duration(milliseconds: 2200),
+          behavior: SnackBarBehavior.floating,
+          width: 360,
         ),
       );
   }
