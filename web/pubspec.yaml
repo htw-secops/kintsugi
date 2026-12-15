@@ -58,6 +58,8 @@ dependencies:
   web: ^1.1.1
   xterm: ^4.0.0
   pdf: ^3.13.1
+  flutter_map: ^8.4.0
+  latlong2: ^0.10.1
 
 dev_dependencies:
   flutter_test:

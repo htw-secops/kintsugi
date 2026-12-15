@@ -14,6 +14,7 @@ import '../../domain/entities/host.dart';
 import '../../domain/entities/kev_findings.dart';
 import '../../domain/entities/security_agent_install.dart';
 import '../../domain/usecases/host_usecases.dart';
+import 'host_location_section.dart';
 import 'host_os_update.dart';
 import 'host_server_patching.dart';
 import 'hosts_format.dart';
@@ -326,6 +327,8 @@ class _HostDetailsPanelState extends State<HostDetailsPanel> {
                 ],
               ],
             ),
+            const SizedBox(height: 12),
+            _Section(title: 'Location', children: [HostLocationSection(hostId: host.id)]),
             const SizedBox(height: 12),
             _KevSection(hostId: host.id),
             const SizedBox(height: 12),

@@ -39,7 +39,9 @@ import '../../presentation/settings/device_investigation_screen.dart';
 import '../../presentation/settings/github_screen.dart';
 import '../../presentation/settings/outlook_signatures_screen.dart';
 import '../../presentation/settings/patching_policy_screen.dart';
+import '../../presentation/settings/location_settings_screen.dart';
 import '../../presentation/settings/restart_policy_screen.dart';
+import '../../presentation/locations/locations_screen.dart';
 import '../../presentation/settings/falcon_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
@@ -63,6 +65,12 @@ import 'bloc_listenable.dart';
 abstract final class Routes {
   static const overview = '/overview';
   static const hosts = '/hosts';
+
+  /// The device-location map (IP-1218), beside Hosts. `/locations?host=<id>` opens straight into that host's history.
+  static const locations = '/locations';
+
+  static String locationsFor(String hostId) => Uri(path: locations, queryParameters: {'host': hostId}).toString();
+
   static const patchHealth = '/patch-health';
   static const autonomy = '/autonomy';
 
@@ -190,6 +198,7 @@ abstract final class Routes {
   static const settingsAuthentication = '/settings/authentication';
   static const settingsDeviceInvestigation = '/settings/device-investigation';
   static const settingsGitHub = '/settings/github';
+  static const settingsLocation = '/settings/location';
   static const settingsOutlookSignatures = '/settings/outlook-signatures';
   static const settingsPatchingPolicy = '/settings/patching-policy';
   static const settingsRestartPolicy = '/settings/restart-policy';
@@ -437,6 +446,15 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           ),
           GoRoute(path: Routes.diagnostics, builder: (_, _) => const DiagnosticsScreen()),
           GoRoute(path: Routes.whatsNew, builder: (_, _) => const WhatsNewScreen()),
+          GoRoute(
+            path: Routes.locations,
+            // Keyed on the host, for the reason /hosts is keyed on its query: `/locations` and `/locations?host=X` are one
+            // route, and without a changing key the bloc is not created again and the link changes only the address.
+            builder: (_, state) => LocationsScreen(
+              key: ValueKey('locations-${state.uri.queryParameters['host']}'),
+              initialHostId: state.uri.queryParameters['host'],
+            ),
+          ),
           GoRoute(path: Routes.clients, builder: (_, _) => const ClientsScreen()),
           GoRoute(path: Routes.upgradeScripts, builder: (_, _) => const UpgradeScriptsScreen()),
           GoRoute(
@@ -469,6 +487,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             path: Routes.settingsPatchingPolicy,
             builder: (_, _) => const PatchingPolicySettingsScreen(),
           ),
+          GoRoute(path: Routes.settingsLocation, builder: (_, _) => const LocationSettingsScreen()),
           GoRoute(
             path: Routes.settingsRestartPolicy,
             builder: (_, _) => const RestartPolicySettingsScreen(),

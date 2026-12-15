@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A new Locations page shows where Windows PCs last reported being, as one pin per PC on a map, labelled with the person and how long ago. Click a pin for the details, or History to see where that PC was over a day, joined in time order. Collection is off until you switch it on in Settings > Location, or for a single PC from its details on the Hosts page, where you can also give it its own interval."
+    },
+    {
+      "kind": "new",
+      "text": "Settings > Location sets whether Windows PCs report their position, how often (from every 5 minutes to once a day) and how long readings are kept (up to a year). Nothing is collected until it is switched on, and each look at a position is recorded with the administrator who made it."
+    }
+  ]
+}

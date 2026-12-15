@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using MediatR;
+using Kintsugi.Application.Location;
+using Kintsugi.Application.Location.Commands.UpdateLocationSettings;
+using Kintsugi.Application.Location.Queries;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Kintsugi.Application.Appearance;
@@ -337,6 +340,20 @@ public class AdminSettingsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<RestartPolicySettingsDto>> UpdateRestartPolicy(
         UpdateRestartPolicySettingsCommand command, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(command, cancellationToken));
+
+    /// <summary>The device-location setting (IP-1218): off by default, the report interval, and how long readings are kept.
+    /// A host can override the switch and the interval (<c>PUT /api/admin/hosts/{id}/location-override</c>).</summary>
+    [HttpGet("location")]
+    [ProducesResponseType(typeof(LocationSettingsDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<LocationSettingsDto>> GetLocation(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetLocationSettingsQuery(), cancellationToken));
+
+    [HttpPut("location")]
+    [ProducesResponseType(typeof(LocationSettingsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<LocationSettingsDto>> UpdateLocation(
+        UpdateLocationSettingsCommand command, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(command, cancellationToken));
 
     /// <summary>The vulnerability-assessment configuration. The NVD API key is never returned —
