@@ -463,9 +463,29 @@ public static class HomebrewUpgradeScript
               done
             }
 
+            # Evidence only (IP-1212): brew exited 0 but the app on the disk is still behind the target (android-studio sat at
+            # 2026.2.2.11 for nine tries). Says where the bundle was found, what brew lists and which versions the Caskroom
+            # holds, so the next failure names its cause. Never changes the exit status.
+            report_stale_install() {
+              local app dir found="none" token_dir
+              app=$(cask_app_name)
+              if [ -n "$app" ]; then
+                for dir in "/Applications" "$HOME/Applications"; do
+                  if [ -d "$dir/$app" ]; then found="$dir/$app"; break; fi
+                done
+              fi
+              echo "kintsugi: brew exited 0 but $APP_NAME is behind the target $TARGET; bundle: $found" >&2
+              echo "kintsugi: brew list --cask --versions: $(brew list --cask --versions "$APP_NAME" </dev/null 2>&1 | tr '\n' ' ')" >&2
+              token_dir="$(brew --caskroom 2>/dev/null)/$APP_NAME"
+              echo "kintsugi: Caskroom versions: $(ls -1 "$token_dir" 2>/dev/null | tr '\n' ' ')" >&2
+            }
+
             status=0
             upgrade_with_retries || status=$?
             if [ "$status" -eq 0 ]; then
+              if [ -n "$TARGET" ] && ! installed_is_current; then
+                report_stale_install || true
+              fi
               exit 0
             fi
 
