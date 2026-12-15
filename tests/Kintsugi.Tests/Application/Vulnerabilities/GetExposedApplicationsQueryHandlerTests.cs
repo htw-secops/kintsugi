@@ -65,7 +65,7 @@ public class GetExposedApplicationsQueryHandlerTests
     }
 
     [Fact]
-    public async Task AFailedCheckCountsAsNoPath_ButAnyFoundPathKeepsItOffTheList()
+    public async Task AFailedCheckCountsAsNoPath_ButAnyFoundPathMakesItKintsugisToPatch()
     {
         _findings.AddRange(Finding("CVE-1", 9.8, false, ("Failed App", "1")));
         _findings.AddRange(Finding("CVE-2", 9.8, false, ("Patched App", "1")));
@@ -73,15 +73,17 @@ public class GetExposedApplicationsQueryHandlerTests
         _paths.Add(Path("Patched App", UpgradePathStatus.Found));
         _paths.Add(Path("Patched App", UpgradePathStatus.NotFound));
 
-        Assert.Equal(new[] { "Failed App" }, (await Run()).Applications.Select(a => a.ApplicationName));
+        var rows = (await Run()).Applications.ToDictionary(a => a.ApplicationName, a => a.Route);
+        Assert.Equal(ExposureRoute.NoUpgradePath, rows["Failed App"]);
+        Assert.Equal(ExposureRoute.KintsugiPatches, rows["Patched App"]);
     }
 
     [Fact]
-    public async Task AnApplicationNotResearchedYet_IsLeftToTheNormalPipeline()
+    public async Task AnApplicationNotResearchedYet_IsListedAsNotResearched()
     {
         _findings.AddRange(Finding("CVE-1", 9.8, false, ("Brand New", "1")));
 
-        Assert.Empty((await Run()).Applications);
+        Assert.Equal(ExposureRoute.NotResearched, Assert.Single((await Run()).Applications).Route);
     }
 
     [Fact]

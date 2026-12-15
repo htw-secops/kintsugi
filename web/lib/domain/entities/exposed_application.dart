@@ -1,7 +1,7 @@
 import 'package:equatable/equatable.dart';
 
 /// Why Kintsugi is not the one fixing an exposed application. Mirrors `ExposureRoute`.
-enum ExposureRoute { managedElsewhere, noUpgradePath }
+enum ExposureRoute { managedElsewhere, noUpgradePath, kintsugiPatches, notResearched }
 
 /// How urgent it is, most urgent first. Mirrors `ExposureCriticality`.
 enum ExposureCriticality { critical, high, unscored, medium, low }
