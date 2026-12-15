@@ -1631,7 +1631,7 @@ the dismiss button. `DismissPatchFailureCommand` is for the ones that cannot rec
 
 ## Windows' own update history files failures and retries them (host_update_history)
 
-The Windows agent sends the newest 100 entries of the PC's own Windows Update history once a day (`POST /api/update-history`,
+The Windows agent sends the newest 100 entries of the PC's own Windows Update history every hour, at check-in (`POST /api/update-history`,
 agent-only, in nginx's agent regex); the server replaces the host's rows each time. `UpdateHistoryFailureSync` then reads the
 newest *install*: **Failed and "succeeded with errors" are both a failure** (a half state nobody retries is worse than either
 answer), shown as Failed on the Update history tab. A failure not older than 14 days and with an update still waiting is filed
