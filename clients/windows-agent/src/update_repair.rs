@@ -1,6 +1,8 @@
 //! The repair ladder for a Windows update that fails because Windows' component store is damaged
-//! (0x800F081F, 0x800F0831 and the other [`os_update::DAMAGED_STORE_CODES`]). `os_update::install` hands such a failure
-//! here; every other failure keeps the path it had.
+//! (0x800F081F, 0x800F0831 and the other [`os_update::DAMAGED_STORE_CODES`]), **or for any other install failure Kintsugi
+//! has no repair for** (IP-1210, see [`store_failure`]). `os_update::install` hands such a failure here; a failure with a
+//! repair of its own (a dead service, a bad download cache), one a restart or free space clears, and a network failure keep
+//! the path they had.
 //!
 //! The steps, in order, stopping at the first that lets the install through:
 //!
@@ -33,6 +35,13 @@
 //! an https Microsoft download host, its SHA-256 matches the one the catalog gave for it, and Windows says its
 //! Authenticode signature is valid and Microsoft's. `wusa` then checks the package's own signature again.
 //!
+//! **A PC on a metered line repairs after waiting 3 days for an unmetered one** (IP-1210). Repair work downloads from
+//! Windows Update and Microsoft and can cost several GB, so [`Steps::blocked`] holds it while the connection is metered, but
+//! a PC that is always on 5G never leaves that state and was held every day for ever. The first time a KB is held for it,
+//! `repair-metered-since.json` records the KB and the time ([`MeteredSince`]); once [`METERED_WAIT_SECS`] have passed for the
+//! same KB the repair runs on the metered line. A low battery or a full disk still blocks. The in-place repair install's own
+//! media download is not covered (`repair_install`).
+//!
 //! The ladder itself (`run_ladder`) is pure over the [`Steps`] it is given, so every case is tested without a machine.
 
 use std::io::{Read, Write};
@@ -55,6 +64,23 @@ pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
 /// went (the PC slept, shut down or went offline). No HRESULT, for the reason [`REPAIR_BLOCKED`] has none, and no
 /// `NEEDS_REPAIR`. `OperatingSystemUpdateFailure` matches on it.
 pub(crate) const REPAIR_INTERRUPTED: &str = "REPAIR_INTERRUPTED";
+
+/// What the DISM repair script prints when another DISM is still running after its wait (`os_update::RESTORE_HEALTH`).
+const DISM_BUSY: &str = "DISM_BUSY";
+
+/// [`Steps::dism`] found another DISM still running after waiting for it (the disk clean-up leaves its component store clean-up
+/// running on purpose). Not a repair that failed and not a step cut short: [`run_ladder`] ends the attempt without escalating
+/// and without counting it, so the next install tries again (IP-1210, Roman's review).
+#[derive(Debug)]
+struct DismBusy;
+
+impl std::fmt::Display for DismBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another DISM was still running")
+    }
+}
+
+impl std::error::Error for DismBusy {}
 
 /// How many runs in a row an interrupted step stops the ladder for the same update (its KB, see `GaveUp::same_update`). The next one carries on through
 /// the steps as before and may end in `NEEDS_REPAIR`, so a PC that always sleeps mid-DISM still gets there. Four PCs did on
@@ -110,10 +136,82 @@ pub(crate) struct StoreFailure {
     pub title: Option<String>,
 }
 
-/// The first update in `failure` that failed with a damaged-store code, or `None` when none did (the ladder is not used).
+/// The first update in `failure` the repair ladder is for, or `None` when there is none (the ladder is not used).
 /// `failure` is the install script's output (`install result code 4, 0x800F081F: <title>`) inside the error text.
+///
+/// Two passes. **First**, a line naming a damaged-store code ([`os_update::DAMAGED_STORE_CODES`]) wins, as it always did.
+/// **Second** (IP-1210), the first *install* line (`install result code 4` or `5`, then `, 0x<8 hex>`) whose code is not in
+/// [`NOT_FOR_THE_LADDER`] and is not a network code. Why: the ladder's first rung is a second install, so a one-off failure
+/// clears there, and a code nobody has listed yet then gets DISM, the standalone package (wusa, not the Windows Update
+/// client) and finally the in-place repair install, where it used to get nothing and never change: one PC failed a cumulative
+/// update three times with 0x80070005 (access denied) and nothing ever happened. `download result code` lines and a search
+/// exception never match, because only install lines are read.
 pub(crate) fn store_failure(failure: &str) -> Option<StoreFailure> {
-    failure_with(failure, &os_update::DAMAGED_STORE_CODES)
+    failure_with(failure, &os_update::DAMAGED_STORE_CODES).or_else(|| any_install_failure(failure))
+}
+
+/// The install codes the second pass of [`store_failure`] leaves alone, lower case, each because the ladder cannot help or
+/// something else already deals with it. `os_update::SERVICE_DIED_CODES` and `DOWNLOAD_CACHE_CODES` are left out too (see
+/// [`for_the_ladder`]): they keep their own repair in `os_update::repair_for`.
+const NOT_FOR_THE_LADDER: [&str; 11] = [
+    // Succeeded: no failure at all.
+    "0x00000000",
+    // Not processed because another update in the batch failed: the one that failed is the one to repair.
+    "0x80240035",
+    // Shutting down: IP-1153 closes these.
+    "0x8024001e",
+    "0x8007045b",
+    // ERROR_FAIL_REBOOT_REQUIRED: a restart clears it and DISM does not.
+    "0x80070bc9",
+    // WU_E_UH_POSTREBOOTSTILLPENDING: the update's post-reboot operation is still in progress, so it is waiting, not broken.
+    "0x80242014",
+    // WU_E_NOT_APPLICABLE: no applicable updates, so there is nothing to repair. (0x80242016, WU_E_UH_POSTREBOOTUNEXPECTEDSTATE,
+    // is not here: it is the state after a post-reboot operation *finished* being unexpected, a real failure.)
+    "0x80240017",
+    // Cancelled, or another install is running: nothing is wrong with the PC.
+    "0x8024000b",
+    "0x80240016",
+    // Disk full: `disk_cleanup`'s job, and the package step blocks on space itself.
+    "0x80070070",
+    "0x80070027",
+];
+
+/// Codes starting with these are Windows Update's network and server errors (WU_E_PT_*, WININET and WINHTTP): a repair of the
+/// PC changes nothing.
+const NETWORK_CODE_PREFIXES: [&str; 3] = ["0x80244", "0x80072e", "0x80072f"];
+/// Network errors that do not start with one of those.
+const NETWORK_CODES: [&str; 3] = ["0x80240438", "0x80240439", "0x80240440"];
+
+/// Whether an install failure with `code` (lower case, `0x` and eight hex digits) is for the ladder in the second pass of
+/// [`store_failure`].
+fn for_the_ladder(code: &str) -> bool {
+    !NOT_FOR_THE_LADDER.contains(&code)
+        && !os_update::SERVICE_DIED_CODES.contains(&code)
+        && !os_update::DOWNLOAD_CACHE_CODES.contains(&code)
+        // Handled by `install_package_instead`, which asks for this code after the ladder has said no.
+        && code != NO_USER_DOWNLOAD_CODE
+        && !NETWORK_CODE_PREFIXES.iter().any(|prefix| code.starts_with(prefix))
+        && !NETWORK_CODES.contains(&code)
+}
+
+/// The second pass of [`store_failure`]: the first install line whose code is [`for_the_ladder`].
+fn any_install_failure(failure: &str) -> Option<StoreFailure> {
+    for line in failure.lines() {
+        let lower = line.to_ascii_lowercase();
+        for marker in ["install result code 4, 0x", "install result code 5, 0x"] {
+            let Some(found) = lower.find(marker) else { continue };
+            let at = found + marker.len() - 2;
+            if !lower.get(at + 2..at + 10).is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit())) {
+                continue;
+            }
+            let code = &lower[at..at + 10];
+            if !for_the_ladder(code) {
+                continue;
+            }
+            return Some(store_failure_from(failure, line, &lower, at, code));
+        }
+    }
+    None
 }
 
 /// The first update in `failure` whose download Windows Update refused because nobody was signed in
@@ -134,15 +232,21 @@ fn failure_with(failure: &str, codes: &[&str]) -> Option<StoreFailure> {
         let Some((code, at)) = codes.iter().find_map(|code| lower.find(code).map(|at| (*code, at))) else {
             continue;
         };
-        let title = lower
-            .contains("result code")
-            .then(|| line[at + code.len()..].trim_start_matches(':').trim())
-            .filter(|title| !title.is_empty())
-            .map(str::to_string);
-        let kb = title.as_deref().and_then(kb_in).or_else(|| kb_in(failure));
-        return Some(StoreFailure { hresult: format!("0x{}", code[2..].to_ascii_uppercase()), kb, title });
+        return Some(store_failure_from(failure, line, &lower, at, code));
     }
     None
+}
+
+/// The failure at `at` in `line` (`lower` is its lower-case form), with the title after the code and its KB, or any KB in
+/// the whole text when the title has none.
+fn store_failure_from(failure: &str, line: &str, lower: &str, at: usize, code: &str) -> StoreFailure {
+    let title = lower
+        .contains("result code")
+        .then(|| line[at + code.len()..].trim_start_matches(':').trim())
+        .filter(|title| !title.is_empty())
+        .map(str::to_string);
+    let kb = title.as_deref().and_then(kb_in).or_else(|| kb_in(failure));
+    StoreFailure { hresult: format!("0x{}", code[2..].to_ascii_uppercase()), kb, title }
 }
 
 /// The first "KB" followed by six to eight digits, upper case.
@@ -335,7 +439,10 @@ pub(crate) trait Steps {
     fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String>;
     /// Why repair work (a second install, DISM, a download of up to 8 GiB) must wait on this host right now: a low battery,
     /// a metered connection or too little free disk. `None` when nothing stands in the way, or it could not be read.
-    fn blocked(&mut self) -> Option<String>;
+    ///
+    /// `failure` is the update being repaired: a metered line stops blocking once it has held that update for
+    /// [`METERED_WAIT_SECS`] (IP-1210).
+    fn blocked(&mut self, failure: &StoreFailure) -> Option<String>;
     /// The ladder ended in `NEEDS_REPAIR` for this update and code: remember it.
     fn gave_up(&mut self, failure: &StoreFailure);
     /// An install went through: forget any earlier give-up.
@@ -365,7 +472,7 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
 
     // Not NEEDS_REPAIR and not remembered: that would send a laptop on battery to an in-place repair install, and keep it
     // off the repair steps for three days over something an hour on the charger fixes.
-    if let Some(why) = steps.blocked() {
+    if let Some(why) = steps.blocked(store) {
         // A new error, not `first.context(..)`: `first` carries the HRESULT, and `repair_install::is_servicing_broken` matches
         // it, so two blocked boots would make a laptop on low battery want an in-place repair install.
         let what = store.kb.as_deref().unwrap_or("the update");
@@ -413,6 +520,16 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
                 Err(err) if stops(&err) => return Err(stop_interrupted(store, steps, earlier + 1, Rung::Package, "the install after DISM", &err, false, &tried)),
                 Err(err) => tried.push(format!("DISM ran and the install still failed ({})", short(&err))),
             },
+            // A busy DISM says nothing about the store: no package, no repair install, nothing remembered. Like `REPAIR_BLOCKED`
+            // it carries no HRESULT, so two such boots cannot make `repair_install` want a repair install.
+            Err(err) if err.chain().any(|cause| cause.is::<DismBusy>()) => {
+                let what = store.kb.as_deref().unwrap_or("the update");
+                let message = format!(
+                    "{REPAIR_BLOCKED}: the component store repair of {what} was not finished: another DISM (the disk clean-up's component store clean-up, say) was still running. It is tried again at the next install"
+                );
+                logging::warn(&format!("{message} (after {})", if tried.is_empty() { "nothing else".to_string() } else { tried.join(", then ") }));
+                return Err(anyhow::anyhow!(message));
+            }
             Err(err) if stops(&err) => return Err(stop_interrupted(store, steps, earlier + 1, Rung::Package, "DISM", &err, false, &tried)),
             Err(err) => tried.push(format!("DISM did not finish ({})", short(&err))),
         }
@@ -498,7 +615,7 @@ pub(crate) fn install_package_instead(
     let Some(kb) = refused.kb.as_deref() else {
         return Err(first);
     };
-    if let Some(why) = steps.blocked() {
+    if let Some(why) = steps.blocked(refused) {
         logging::warn(&format!("Windows Update refused to download {kb} with nobody signed in; its standalone package waits: {why}"));
         return Err(first);
     }
@@ -585,7 +702,8 @@ impl Steps for RealSteps {
     }
 
     fn dism(&mut self) -> Result<()> {
-        os_update::run_repair(&os_update::RESTORE_HEALTH)
+        // `RESTORE_HEALTH` waits for the disk clean-up's DISM and says `DISM_BUSY` when it is still going (IP-1210 review).
+        os_update::run_repair(&os_update::RESTORE_HEALTH).map_err(|err| if format!("{err:#}").contains(DISM_BUSY) { anyhow::Error::new(DismBusy) } else { err })
     }
 
     fn msu(&mut self, failure: &StoreFailure) -> Result<bool> {
@@ -610,7 +728,8 @@ impl Steps for RealSteps {
             let _ = std::fs::remove_dir_all(&dir);
         }
         if short_of_space {
-            mark_short_of_space();
+            let needed = result.as_ref().err().and_then(|err| err.chain().find_map(|cause| cause.downcast_ref::<NotEnoughSpace>())).map(NotEnoughSpace::needed);
+            mark_short_of_space(needed);
         }
         result
     }
@@ -619,10 +738,27 @@ impl Steps for RealSteps {
         GaveUp::load().filter(|saved| saved.matches(failure)).and_then(|saved| saved.ago(now_epoch()))
     }
 
-    fn blocked(&mut self) -> Option<String> {
+    fn blocked(&mut self, failure: &StoreFailure) -> Option<String> {
         let reason = repair_blocked_reason()?;
+        if reason == crate::update_download::Blocked::Metered {
+            let saved = MeteredSince::load();
+            let now = now_epoch();
+            return match metered_wait(saved.as_ref(), failure.kb.as_deref(), now) {
+                MeteredWait::Run => {
+                    logging::info("the connection has been metered for 3 days; the repair runs on it");
+                    None
+                }
+                MeteredWait::Hold { since, record } => {
+                    if let Some(record) = record {
+                        record.save();
+                    }
+                    Some(metered_words(since))
+                }
+            };
+        }
         on_block(reason, || {
-            mark_short_of_space();
+            // The 10 GB check: no figure of its own, so `disk_cleanup` aims for the policy's threshold.
+            mark_short_of_space(None);
             discard_packages();
         });
         Some(blocked_words(reason).to_string())
@@ -704,16 +840,97 @@ pub(crate) fn clear_gave_up() {
     }
     // An install that went through no longer needs the room the repair was short of.
     let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
+    // ...and no longer needs a metered line's wait counted either.
+    let _ = std::fs::remove_file(config::repair_metered_since_path());
 }
 
 /// The repair waited for disk space (the 10 GB check, or too little room for the standalone package), or an install failed
 /// for it (`os_update::install`). `disk_cleanup` reads this after the next check-in as a reason to free space, and deletes
 /// it when it runs; an install that works deletes it too.
-pub(crate) fn mark_short_of_space() {
+///
+/// `needed` is the free bytes the package step wanted (`check_free_space`'s figure), written as decimal text so that, when
+/// the clean-up still leaves the drive under it, `disk_cleanup` can turn hibernation off (IP-1210, Shane: "Turn hibernation
+/// off"): `hiberfil.sys` is about 40% of the RAM and nothing else Kintsugi may delete is that big. The 10 GB pre-check and
+/// a failed install pass none, and the file is left empty: `disk_cleanup` then aims for its own threshold.
+pub(crate) fn mark_short_of_space(needed: Option<u64>) {
     let path = config::repair_short_of_space_marker_path();
-    if let Err(err) = std::fs::write(&path, b"") {
+    let text = needed.map(|bytes| bytes.to_string()).unwrap_or_default();
+    if let Err(err) = std::fs::write(&path, text) {
         logging::warn(&format!("could not write {}: {err}", path.display()));
     }
+}
+
+/// The marker as it stands: `None` when there is none, `Some(None)` when it is empty (or holds nothing readable), and
+/// `Some(Some(bytes))` when it holds the figure [`mark_short_of_space`] wrote. Read by `disk_cleanup` before its run deletes it.
+pub(crate) fn short_of_space_marker() -> Option<Option<u64>> {
+    std::fs::read_to_string(config::repair_short_of_space_marker_path()).ok().map(|text| marker_bytes(&text))
+}
+
+/// What a marker's text says: the bytes, or nothing when it is empty.
+fn marker_bytes(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok()
+}
+
+/// How long the repair waits for an unmetered connection before it runs on a metered one (IP-1210, Shane: "repair after
+/// 3 days"). A PC that is always on 5G never sees an unmetered line, and was held by `REPAIR_BLOCKED` every day for ever. The
+/// repair's downloads are bounded (DISM, one package, [`MAX_PACKAGE_BYTES`]), so after three days the cost of waiting
+/// outweighs the data. Equal to [`GIVE_UP_FOR_SECS`] by coincidence of the same reasoning, not by coupling.
+const METERED_WAIT_SECS: u64 = 3 * 24 * 60 * 60;
+
+/// When a PC was first held for a metered line for one update, in `repair-metered-since.json` beside the other state files
+/// (`config::repair_metered_since_path`), written by the service only. One record: another update replaces it, and an
+/// install that goes through deletes it ([`clear_gave_up`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct MeteredSince {
+    kb: Option<String>,
+    /// Epoch seconds.
+    since: u64,
+}
+
+impl MeteredSince {
+    /// The same update as [`GaveUp::same_update`] counts it: the KB. Without one on either side both must have none.
+    fn is_for(&self, kb: Option<&str>) -> bool {
+        self.kb.as_deref() == kb
+    }
+
+    fn load() -> Option<MeteredSince> {
+        serde_json::from_str(&std::fs::read_to_string(config::repair_metered_since_path()).ok()?).ok()
+    }
+
+    fn save(&self) {
+        let path = config::repair_metered_since_path();
+        if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(&path, text).map_err(Into::into)) {
+            logging::warn(&format!("could not write {}: {err:#}", path.display()));
+        }
+    }
+}
+
+/// What a metered line means for the repair of one update right now.
+#[derive(Debug, PartialEq, Eq)]
+enum MeteredWait {
+    /// It has waited long enough: run the repair on this line.
+    Run,
+    /// Still waiting since `since`; `record` is what to save first, when the record is missing or for another update.
+    Hold { since: u64, record: Option<MeteredSince> },
+}
+
+/// The decision, pure so it is tested without a machine. A record for another update, or none, starts the wait now. A stamp
+/// from the future (the clock was ahead when it was written) starts it again, as [`GaveUp::ago`] distrusts one.
+fn metered_wait(saved: Option<&MeteredSince>, kb: Option<&str>, now: u64) -> MeteredWait {
+    match saved.filter(|saved| saved.is_for(kb) && saved.since <= now) {
+        Some(saved) if now - saved.since >= METERED_WAIT_SECS => MeteredWait::Run,
+        Some(saved) => MeteredWait::Hold { since: saved.since, record: None },
+        None => MeteredWait::Hold { since: now, record: Some(MeteredSince { kb: kb.map(str::to_string), since: now }) },
+    }
+}
+
+/// The metered reason as the failure text on the Failed Updates screen words it: the wait and when it began (UTC date).
+fn metered_words(since: u64) -> String {
+    let date = i64::try_from(since)
+        .ok()
+        .and_then(|secs| time::OffsetDateTime::from_unix_timestamp(secs).ok())
+        .map_or_else(|| "an unknown date".to_string(), |when| when.date().to_string());
+    format!("{}. It runs on the metered connection once it has waited 3 days (since {date})", blocked_words(crate::update_download::Blocked::Metered))
 }
 
 fn now_epoch() -> u64 {
@@ -1020,7 +1237,14 @@ fn check_length(length: Option<u64>, cap: u64) -> Result<()> {
 /// The disk is too small for the package. A type of its own so the ladder can tell it from a package that failed: the host
 /// is fine, it only needs room, and that is [`REPAIR_BLOCKED`] (no give-up, no in-place repair install), not `NEEDS_REPAIR`.
 #[derive(Debug)]
-struct NotEnoughSpace(String);
+struct NotEnoughSpace(String, u64);
+
+impl NotEnoughSpace {
+    /// The free bytes the step needed on the system drive, which `disk_cleanup` aims for (IP-1210).
+    fn needed(&self) -> u64 {
+        self.1
+    }
+}
 
 impl std::fmt::Display for NotEnoughSpace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1036,7 +1260,7 @@ fn check_free_space(length: Option<u64>, free: Option<u64>) -> Result<()> {
     if let (Some(length), Some(free)) = (length, free) {
         let needed = length.saturating_mul(UNPACK_FACTOR + 1).saturating_add(FREE_HEADROOM_BYTES);
         if free < needed {
-            return Err(NotEnoughSpace(format!("the package is {length} bytes and needs {needed} free on the system drive, which has {free}")).into());
+            return Err(NotEnoughSpace(format!("the package is {length} bytes and needs {needed} free on the system drive, which has {free}"), needed).into());
         }
     }
     Ok(())
@@ -1047,7 +1271,7 @@ fn check_unpack_space(length: u64, free: Option<u64>) -> Result<()> {
     if let Some(free) = free {
         let needed = length.saturating_mul(UNPACK_FACTOR).saturating_add(FREE_HEADROOM_BYTES);
         if free < needed {
-            return Err(NotEnoughSpace(format!("the kept package is {length} bytes and needs {needed} free on the system drive to unpack, which has {free}")).into());
+            return Err(NotEnoughSpace(format!("the kept package is {length} bytes and needs {needed} free on the system drive to unpack, which has {free}"), needed).into());
         }
     }
     Ok(())
@@ -1197,6 +1421,71 @@ mod tests {
         assert_eq!(store_failure("install result code 4, 0x80070070: not enough space (KB5132061)"), None);
         assert_eq!(store_failure("the Windows Update install exited with exit code: 1: 0x800706BE"), None);
         assert_eq!(store_failure(""), None);
+    }
+
+    /// IP-1210: one PC failed a cumulative update three times with 0x80070005 and no repair handled the code, so nothing ever
+    /// happened. Any install failure Kintsugi has no repair for goes on the ladder; its first rung is a second install.
+    #[test]
+    fn any_install_failure_without_a_repair_of_its_own_goes_on_the_ladder() {
+        let text = "the Windows Update install exited with exit code: 1: install result code 4, 0x80070005: 2026-12 Cumulative Update for Windows 11 (KB5143579)\r\nfailed 1 of 1 update(s)";
+        let failure = store_failure(text).expect("0x80070005 is on the ladder");
+        assert_eq!(failure.hresult, "0x80070005");
+        assert_eq!(failure.kb.as_deref(), Some("KB5143579"));
+        assert_eq!(failure.title.as_deref(), Some("2026-12 Cumulative Update for Windows 11 (KB5143579)"));
+        // "result code 5" is an install that was aborted: the same.
+        assert_eq!(store_failure("install result code 5, 0x80070005: B (KB5143579)").unwrap().hresult, "0x80070005");
+        // The first install line that qualifies, past one that does not.
+        let batch = "install result code 4, 0x80240035: A (KB5000001)\ninstall result code 4, 0x80070005: B (KB5000002)";
+        assert_eq!(store_failure(batch).unwrap().kb.as_deref(), Some("KB5000002"));
+    }
+
+    #[test]
+    fn post_reboot_pending_and_not_applicable_are_not_for_the_ladder_but_the_unexpected_post_reboot_state_is() {
+        for code in ["0x80242014", "0x80240017"] {
+            assert_eq!(store_failure(&format!("install result code 4, {code}: B (KB5000002)")), None, "{code}");
+        }
+        assert_eq!(store_failure("install result code 4, 0x80242016: B (KB5000002)").unwrap().hresult, "0x80242016");
+    }
+
+    #[test]
+    fn only_a_batch_not_processed_because_another_failed_is_not_for_the_ladder() {
+        assert_eq!(store_failure("install result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137299)\nfailed 1 of 1 update(s)"), None);
+    }
+
+    #[test]
+    fn download_lines_and_search_failures_never_reach_the_catch_all() {
+        assert_eq!(store_failure("download result code 4, 0x80070005: Update (KB5143579)\ndownload failed with result code 4"), None);
+        assert_eq!(store_failure("the update search failed: 0x80070005 (access denied)"), None);
+        assert_eq!(store_failure("installed 1 update(s), result code 4\ninstall failed with result code 4"), None);
+        // Not eight hex digits after the marker.
+        assert_eq!(store_failure("install result code 4, 0x8007: B"), None);
+    }
+
+    /// What has a repair of its own, or is another module's, is left where it was: 0x8024200D keeps the cache clear.
+    #[test]
+    fn a_failure_with_its_own_repair_or_a_cause_the_ladder_cannot_fix_is_left_alone() {
+        for code in NOT_FOR_THE_LADDER.iter().chain(os_update::SERVICE_DIED_CODES.iter()).chain(os_update::DOWNLOAD_CACHE_CODES.iter()) {
+            let text = format!("install result code 4, {}: B (KB5000002)", code.to_ascii_uppercase());
+            assert_eq!(store_failure(&text), None, "{code}");
+        }
+        // Network and server errors, by prefix and by name.
+        for code in ["0x80244022", "0x80244010", "0x80072EE7", "0x80072F8F", "0x80240438", "0x80240439", "0x80240440"] {
+            assert_eq!(store_failure(&format!("install result code 4, {code}: B (KB5000002)")), None, "{code}");
+        }
+        // The no-user download refusal is `install_package_instead`'s, whichever line it is on.
+        assert_eq!(store_failure(NO_USER), None);
+        assert_eq!(store_failure("install result code 4, 0x80246016: B (KB5000002)"), None);
+    }
+
+    /// A damaged-store code anywhere in the text is the first pass and wins over an earlier catch-all line.
+    #[test]
+    fn a_damaged_store_code_still_wins_over_a_catch_all_line_in_the_same_text() {
+        for code in os_update::DAMAGED_STORE_CODES {
+            let text = format!("install result code 4, 0x80070005: A (KB5000001)\ninstall result code 4, {}: B (KB5000002)", code.to_ascii_uppercase());
+            let failure = store_failure(&text).unwrap();
+            assert_eq!(failure.hresult, format!("0x{}", code[2..].to_ascii_uppercase()), "{code}");
+            assert_eq!(failure.kb.as_deref(), Some("KB5000002"), "{code}");
+        }
     }
 
     #[test]
@@ -1452,6 +1741,101 @@ mod tests {
         assert!(!steps.remembered);
     }
 
+    const DAY: u64 = 24 * 60 * 60;
+    const T0: u64 = 1_800_000_000;
+
+    fn since(kb: Option<&str>, at: u64) -> MeteredSince {
+        MeteredSince { kb: kb.map(str::to_string), since: at }
+    }
+
+    /// IP-1210 (Shane: "Repair after 3 days"): a PC always on 5G was held every day for ever. The first hold is recorded,
+    /// and three days later the repair runs on the metered line.
+    #[test]
+    fn a_metered_line_is_waited_on_for_three_days_and_then_the_repair_runs() {
+        // No record: held, and the wait starts now.
+        assert_eq!(
+            metered_wait(None, Some("KB5143579"), T0),
+            MeteredWait::Hold { since: T0, record: Some(since(Some("KB5143579"), T0)) }
+        );
+        // A record younger than 3 days: held, nothing to save.
+        let young = since(Some("KB5143579"), T0);
+        assert_eq!(metered_wait(Some(&young), Some("KB5143579"), T0 + 3 * DAY - 1), MeteredWait::Hold { since: T0, record: None });
+        // 3 days or older: runs.
+        assert_eq!(metered_wait(Some(&young), Some("KB5143579"), T0 + 3 * DAY), MeteredWait::Run);
+        assert_eq!(metered_wait(Some(&young), Some("KB5143579"), T0 + 30 * DAY), MeteredWait::Run);
+    }
+
+    #[test]
+    fn another_update_or_a_stamp_from_the_future_starts_the_metered_wait_again() {
+        let old = since(Some("KB5143579"), T0);
+        let later = T0 + 10 * DAY;
+        assert_eq!(metered_wait(Some(&old), Some("KB5150000"), later), MeteredWait::Hold { since: later, record: Some(since(Some("KB5150000"), later)) });
+        // A record with a KB against a failure with none (and the reverse) is another update too.
+        assert!(matches!(metered_wait(Some(&old), None, later), MeteredWait::Hold { record: Some(_), .. }));
+        assert!(matches!(metered_wait(Some(&since(None, T0)), Some("KB5143579"), later), MeteredWait::Hold { record: Some(_), .. }));
+        assert_eq!(metered_wait(Some(&since(None, T0)), None, later), MeteredWait::Run);
+        // Written while the clock was ahead: not trusted.
+        assert!(matches!(metered_wait(Some(&since(Some("KB5143579"), T0 + 5 * DAY)), Some("KB5143579"), T0), MeteredWait::Hold { since, record: Some(_) } if since == T0));
+    }
+
+    #[test]
+    fn the_metered_reason_says_the_wait_and_when_it_began() {
+        let words = metered_words(1_797_292_800);
+        assert_eq!(words, "the connection is metered. It runs on the metered connection once it has waited 3 days (since 2026-12-15)");
+    }
+
+    #[test]
+    fn the_metered_record_reads_back() {
+        let record = since(Some("KB5143579"), T0);
+        assert_eq!(serde_json::from_str::<MeteredSince>(&serde_json::to_string(&record).unwrap()).unwrap(), record);
+    }
+
+    /// The battery and the disk are not the metered line's to lift: they come from `repair_blocked_reason` first, so
+    /// `RealSteps::blocked` never reaches the metered decision for them, and a scripted block still stops the ladder.
+    #[test]
+    fn a_low_battery_still_blocks_whatever_the_metered_record_says() {
+        let mut steps = Scripted::new(vec![true], true, Some(false));
+        steps.blocked = Some("the PC is on a low battery".to_string());
+        assert!(ladder(&mut steps).is_err());
+        assert!(steps.calls.is_empty());
+        assert_eq!(metered_wait(Some(&since(Some("KB5132061"), T0)), Some("KB5132061"), T0 + 4 * DAY), MeteredWait::Run);
+    }
+
+    #[test]
+    fn the_short_of_space_marker_holds_the_bytes_or_nothing() {
+        assert_eq!(marker_bytes(""), None);
+        assert_eq!(marker_bytes("17179869184"), Some(17_179_869_184));
+        assert_eq!(marker_bytes(" 17179869184\r\n"), Some(17_179_869_184));
+        assert_eq!(marker_bytes("not a number"), None);
+    }
+
+    /// The package step carries the figure it needed, which the marker keeps for `disk_cleanup`.
+    #[test]
+    fn the_space_error_carries_what_the_package_needed() {
+        let err = check_free_space(Some(4_730_812_571), Some(1 << 30)).unwrap_err();
+        let needed = err.chain().find_map(|cause| cause.downcast_ref::<NotEnoughSpace>()).map(NotEnoughSpace::needed);
+        assert_eq!(needed, Some(4_730_812_571 * (UNPACK_FACTOR + 1) + FREE_HEADROOM_BYTES));
+        let kept = check_unpack_space(4_730_812_571, Some(1 << 30)).unwrap_err();
+        assert_eq!(kept.chain().find_map(|cause| cause.downcast_ref::<NotEnoughSpace>()).map(NotEnoughSpace::needed), Some(4_730_812_571 * UNPACK_FACTOR + FREE_HEADROOM_BYTES));
+    }
+
+    /// Roman's review of IP-1210: the clean-up leaves DISM running on purpose, and a DISM that was busy proves nothing about the
+    /// store. The ladder ends this attempt: no package, no NEEDS_REPAIR, no give-up, no interruption count.
+    #[test]
+    fn a_busy_dism_ends_the_attempt_without_escalating() {
+        let mut steps = Scripted::new(vec![false, true], false, Some(true));
+        steps.dism_busy = true;
+
+        let err = ladder(&mut steps).unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.starts_with(REPAIR_BLOCKED) && text.contains("another DISM"), "{text}");
+        assert!(!text.contains(NEEDS_REPAIR) && !text.contains("0x800F081F") && !text.contains("0x800f081f"), "{text}");
+        assert!(!crate::repair_install::is_servicing_broken(&text), "{text}");
+        assert_eq!(steps.calls, vec!["install", "dism"], "no package step, no install after DISM");
+        assert!(!steps.remembered && steps.interrupted_now.is_none() && !steps.forgot);
+    }
+
     #[test]
     fn each_reason_a_repair_waits_is_said_in_words() {
         use crate::update_download::Blocked;
@@ -1593,6 +1977,8 @@ mod tests {
     struct Scripted {
         /// When set, `msu` fails for lack of disk space, as `check_free_space` does.
         msu_no_room: bool,
+        /// `dism` finds another DISM still running.
+        dism_busy: bool,
         installs: Vec<bool>,
         dism_ok: bool,
         msu: Option<bool>,
@@ -1616,6 +2002,7 @@ mod tests {
         fn new(installs: Vec<bool>, dism_ok: bool, msu: Option<bool>) -> Scripted {
             Scripted {
                 msu_no_room: false,
+                dism_busy: false,
                 installs,
                 dism_ok,
                 msu,
@@ -1656,6 +2043,9 @@ mod tests {
             if let Some(err) = self.call("dism") {
                 return Err(err);
             }
+            if self.dism_busy {
+                return Err(anyhow::Error::new(DismBusy));
+            }
             if self.dism_ok { Ok(()) } else { Err(anyhow!("DISM exit code 0x800F081F")) }
         }
         fn msu(&mut self, _: &StoreFailure) -> Result<bool> {
@@ -1663,14 +2053,14 @@ mod tests {
                 return Err(err);
             }
             if self.msu_no_room {
-                return Err(anyhow::Error::from(NotEnoughSpace("the package is 4730812571 bytes and needs 21 free on the system drive, which has 12".into())).context("the download did not start"));
+                return Err(anyhow::Error::from(NotEnoughSpace("the package is 4730812571 bytes and needs 21 free on the system drive, which has 12".into(), 21)).context("the download did not start"));
             }
             self.msu.ok_or_else(|| anyhow!("no standalone package"))
         }
         fn recently_gave_up(&mut self, _: &StoreFailure) -> Option<String> {
             self.gave_up_ago.clone()
         }
-        fn blocked(&mut self) -> Option<String> {
+        fn blocked(&mut self, _: &StoreFailure) -> Option<String> {
             self.blocked.clone()
         }
         fn gave_up(&mut self, _: &StoreFailure) {

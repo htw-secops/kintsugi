@@ -646,6 +646,13 @@ pub fn update_repair_state_path() -> PathBuf {
     program_data_root().join("update-repair.json")
 }
 
+/// When the update repair first found a PC on a metered connection for one update (`update_repair::MeteredSince`: the KB and
+/// the time, epoch seconds), so it can run on that line once it has waited `METERED_WAIT_SECS`. Removed when an install goes
+/// through. Written by the service only.
+pub fn repair_metered_since_path() -> PathBuf {
+    program_data_root().join("repair-metered-since.json")
+}
+
 /// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
 /// state directory so a standard user can read but not replace a file after it was checked.
 pub fn update_repair_dir() -> PathBuf {

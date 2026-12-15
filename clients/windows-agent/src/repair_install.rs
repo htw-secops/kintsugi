@@ -90,6 +90,14 @@ struct State {
     /// SHA-256 of each medium a repair install was tried with and did not take.
     #[serde(default)]
     tried: Vec<String>,
+    /// When the last medium was pushed onto `tried`, epoch seconds ([`State::mark_tried`]). A state saved by an older agent has
+    /// none: [`State::load`] stamps it with the time of its first load, so [`UNEXPLAINED_RETRY_SECS`] starts then.
+    #[serde(default)]
+    tried_at: Option<u64>,
+    /// SHA-256 of each medium given its one retry ([`State::give_back_unexplained`]), or that must never get one (an upgrade
+    /// that did not take: its reason is in `upgrade_failure`, so `tried_because` cannot say it was explained).
+    #[serde(default)]
+    retried: Vec<String>,
     /// Why the last medium tried did not take. Said again while only tried media are on offer (`nothing_to_try`), which
     /// used to report "no Windows ISO" and hide a rollback behind it.
     #[serde(default)]
@@ -354,10 +362,66 @@ pub fn is_servicing_broken(failure: &str) -> bool {
 
 impl State {
     fn load() -> State {
-        fs::read_to_string(config::repair_install_path())
+        let mut state: State = fs::read_to_string(config::repair_install_path())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Saved only when something changed, so an ordinary read writes nothing.
+        if state.give_back_unexplained(now_epoch()) {
+            state.save();
+        }
+        state
+    }
+
+    /// Notes that a repair install with the medium `sha256` did not take: it is not tried again, until
+    /// [`State::give_back_unexplained`] says otherwise.
+    fn mark_tried(&mut self, sha256: String) {
+        self.tried.push(sha256);
+        self.tried_at = Some(now_epoch());
+    }
+
+    /// Setup refused this medium (`Outcome::Refused`): it is not tried again, and **never given back after a week**
+    /// (IP-1210 review). A refusal's reason is setup's own ("setup exit code 0xC1900208", an ISO of the wrong build or
+    /// language, a setup.exe not signed by Microsoft): it has a cause, but none of the phrases [`has_named_cause`] looks for,
+    /// so without `retried` it would be judged unexplained and run again.
+    fn refuse(&mut self, sha256: String, reason: String) {
+        self.stage = Stage::Idle;
+        self.mark_tried(sha256.clone());
+        self.retried.push(sha256);
+        self.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
+        self.tried_because = Some(reason);
+    }
+
+    /// A repair install that did not take, with no cause found, is tried once more with the same ISO after
+    /// [`UNEXPLAINED_RETRY_SECS`] (IP-1210). A cause Kintsugi could not name (setup interrupted, the PC lost power, nothing
+    /// in the logs) is often not there next time, and without this the PC waits for a person to upload a newer ISO. Once
+    /// only (`retried`): a second unexplained failure of the same ISO is a pattern. A named cause (`has_named_cause`: the
+    /// Falcon CSBoot rollbacks) is never retried here; IP-1154 deals with those.
+    ///
+    /// Gives the last medium back by taking it off `tried`, so `choose` offers it again, and clears `tried_because`. A state
+    /// with no `tried_at` (saved by an older agent) gets `now` and nothing is given back: its 7 days start now. True when the
+    /// state changed and should be saved.
+    fn give_back_unexplained(&mut self, now: u64) -> bool {
+        let Some(last) = self.tried.last().cloned() else { return false };
+        let Some(tried_at) = self.tried_at else {
+            self.tried_at = Some(now);
+            return true;
+        };
+        let explained = self.tried_because.as_deref().is_some_and(has_named_cause);
+        if explained || self.retried.contains(&last) || now.saturating_sub(tried_at) < UNEXPLAINED_RETRY_SECS {
+            return false;
+        }
+        crate::logging::info(&format!(
+            "the in-place repair install did not take with its ISO {} days ago and no cause was found ({}); that ISO is tried once more",
+            UNEXPLAINED_RETRY_SECS / 86_400,
+            self.tried_because.as_deref().unwrap_or("no reason saved")
+        ));
+        self.tried.pop();
+        self.retried.push(last);
+        self.tried_because = None;
+        // The note says it "is not tried again with the same ISO", which is no longer true until the retry has run.
+        self.note = None;
+        true
     }
 
     fn save(&self) {
@@ -463,6 +527,19 @@ fn nothing_to_try(media: &[Medium], language: &str, build: u32, cap: Option<u32>
 /// What `tick` saves as the reason when setup's logs give none: setup may not have copied them yet in the first minutes
 /// after the restart that rolled it back, so `reason_to_give` reads them again rather than keep this.
 const ROLLED_BACK: &str = "Windows rolled it back";
+
+/// How long an ISO whose repair install did not take, with no cause found, waits before its one retry (IP-1210). A week: long
+/// enough for what interrupted it (a power cut, a sleeping laptop, a person's restart) to be gone and for a newer ISO to
+/// arrive first, short enough that a PC does not wait on a person for ever.
+const UNEXPLAINED_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Whether a saved rollback reason names a cause: a setup result code, a file setup could not copy, or a driver left out of
+/// the new Windows. The words are the ones [`rollback_reason`] and `boot_failed_words` write. A refusal by setup
+/// (`Outcome::Refused`) is not judged here: [`State::refuse`] puts it on `retried`. Anything else (the bare `ROLLED_BACK`, a
+/// reason that is only the logs' folder) is unexplained.
+fn has_named_cause(because: &str) -> bool {
+    ["setup result 0x", "could not copy", "missing from the new Windows", "cannot repair this PC"].iter().any(|cause| because.contains(cause))
+}
 
 /// The reason to give while only tried media are left: the saved one, unless it is the bare `ROLLED_BACK` or there is
 /// none (a state saved before `tried_because` existed). Then setup's logs are read again (`read_logs`).
@@ -900,8 +977,10 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
             } else {
                 let because = rollback_reason(&config::repair_media_dir().join("setup-logs"), &state.suspects, state.setup_started_at.as_deref())
                     .unwrap_or_else(|| ROLLED_BACK.into());
-                state.tried.push(sha256);
+                state.mark_tried(sha256.clone());
                 if upgrade {
+                    // An upgrade's reason is in `upgrade_failure`, not `tried_because`, so it could not be judged unexplained.
+                    state.retried.push(sha256);
                     crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO did not take: {because}"));
                     state.upgrade_failure = Some(format!("{UPGRADE_FAILURE_MARKER} ({because}); it is not tried again with the same ISO"));
                     state.upgrade_note = state.upgrade_failure.clone();
@@ -1017,10 +1096,7 @@ fn finish(result: Result<Outcome>) {
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
-            state.stage = Stage::Idle;
-            state.tried.push(sha256);
-            state.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
-            state.tried_because = Some(reason);
+            state.refuse(sha256, reason);
             remove_media();
         }
         Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
@@ -1067,7 +1143,8 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
             crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO failed: {reason}"));
             state.stage = Stage::Idle;
             state.purpose = Purpose::Repair;
-            state.tried.push(sha256);
+            state.mark_tried(sha256.clone());
+            state.retried.push(sha256);
             state.upgrade_failure = Some(format!("{UPGRADE_FAILURE_MARKER} (setup failed: {reason}); it is not tried again with the same ISO"));
             state.upgrade_note = state.upgrade_failure.clone();
             remove_media();
@@ -1854,6 +1931,8 @@ mod tests {
             broken_in_boots: vec![1, 2],
             stage: Stage::Staged { sha256: "abc".into(), started: 3, install_date_before: 4 },
             tried: vec!["def".into()],
+            tried_at: Some(5),
+            retried: vec!["ghi".into()],
             tried_because: Some("w".into()),
             note: Some("n".into()),
             purpose: Purpose::Upgrade,
@@ -2280,5 +2359,116 @@ mod tests {
         // Already back on, by Windows' own count of restarts: nothing to say.
         assert_eq!(bitlocker_after_restart(&suspended, || Ok(false)), None);
         assert!(bitlocker_after_restart(&suspended, || anyhow::bail!("access denied")).unwrap().contains("could not be turned back on after the restart: access denied"));
+    }
+
+    const WEEK: u64 = UNEXPLAINED_RETRY_SECS;
+    const START: u64 = 1_800_000_000;
+
+    fn tried_once(because: Option<&str>, at: Option<u64>) -> State {
+        State { tried: vec!["iso-a".into()], tried_at: at, tried_because: because.map(str::to_string), ..State::default() }
+    }
+
+    /// IP-1210: a repair install that did not take with no cause found is tried once more after 7 days, with the same ISO.
+    #[test]
+    fn an_unexplained_repair_install_is_given_back_once_after_a_week() {
+        // The case that prompted it: the saved reason is only the logs' folder, no cause.
+        let because = "Windows rolled it back after the restart (setup's logs: C:\\state\\repair-media\\setup-logs)";
+        let mut state = tried_once(Some(because), Some(START));
+        assert!(!state.give_back_unexplained(START + WEEK - 1), "not before 7 days");
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+
+        assert!(state.give_back_unexplained(START + WEEK));
+        assert!(state.tried.is_empty(), "choose offers it again");
+        assert_eq!(state.retried, vec!["iso-a".to_string()]);
+        assert_eq!(state.tried_because, None);
+
+        // It tried again, did not take again: a second unexplained failure of the same ISO is a pattern.
+        state.mark_tried("iso-a".into());
+        let later = state.tried_at.unwrap() + 30 * 86_400;
+        assert!(!state.give_back_unexplained(later));
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+    }
+
+    #[test]
+    fn no_reason_and_the_bare_rollback_are_unexplained() {
+        for because in [None, Some(ROLLED_BACK), Some(" (setup's logs: C:\\x)")] {
+            let mut state = tried_once(because, Some(START));
+            assert!(state.give_back_unexplained(START + WEEK), "{because:?}");
+        }
+    }
+
+    /// The CSBoot rollbacks and the other named causes are IP-1154's, never retried here.
+    #[test]
+    fn a_medium_with_a_named_cause_is_never_given_back() {
+        for because in [
+            "Windows rolled it back after the restart, setup result 0xC1900101-0x20017 (setup's logs: x)",
+            "setup could not copy CrowdStrike\\CSBoot.sys into the new Windows",
+            "CrowdStrike\\CSBoot.sys missing from the new Windows",
+            "the ISO cannot repair this PC",
+        ] {
+            let mut state = tried_once(Some(because), Some(START));
+            assert!(!state.give_back_unexplained(START + 10 * WEEK), "{because}");
+            assert_eq!(state.tried.len(), 1);
+            assert!(state.retried.is_empty());
+        }
+    }
+
+    /// A state an older agent saved has no `tried_at`: its 7 days start at the first load, so nothing is given back then.
+    #[test]
+    fn an_older_state_is_stamped_and_not_given_back() {
+        let mut state = tried_once(None, None);
+        assert!(state.give_back_unexplained(START), "stamped, so it is saved");
+        assert_eq!(state.tried_at, Some(START));
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+        assert!(state.retried.is_empty());
+        assert!(!state.give_back_unexplained(START + WEEK - 1));
+        assert!(state.give_back_unexplained(START + WEEK));
+        let old: State = serde_json::from_str(r#"{"tried":["x"]}"#).unwrap();
+        assert_eq!((old.tried_at, old.retried.len()), (None, 0));
+        // Nothing tried, nothing to stamp or give back.
+        assert!(!State::default().give_back_unexplained(START));
+    }
+
+    /// Only the last medium tried is given back, and an upgrade that did not take never is: its reason is not in
+    /// `tried_because`, so it could not be told from an unexplained one.
+    #[test]
+    fn only_the_last_tried_medium_is_given_back_and_never_a_failed_upgrade() {
+        let mut state = State { tried: vec!["old".into(), "new".into()], tried_at: Some(START), ..State::default() };
+        assert!(state.give_back_unexplained(START + WEEK));
+        assert_eq!(state.tried, vec!["old".to_string()]);
+        assert_eq!(state.retried, vec!["new".to_string()]);
+
+        let mut upgraded = State { tried: vec!["iso-u".into()], tried_at: Some(START), retried: vec!["iso-u".into()], ..State::default() };
+        assert!(!upgraded.give_back_unexplained(START + 10 * WEEK));
+        assert_eq!(upgraded.tried, vec!["iso-u".to_string()]);
+    }
+
+    /// Review of IP-1210: setup's own refusals have a cause the four phrases do not name, so they must not be retried.
+    #[test]
+    fn a_refusal_by_setup_is_never_given_back() {
+        for reason in ["setup exit code 0xC1900208 (setup's logs: C:\\x)", "the ISO installs build 26100, older than this PC's 26300"] {
+            let mut state = State::default();
+            state.refuse("iso-a".into(), reason.into());
+            assert_eq!(state.tried, vec!["iso-a".to_string()]);
+            assert_eq!(state.tried_because.as_deref(), Some(reason));
+            assert!(!state.give_back_unexplained(state.tried_at.unwrap() + 10 * WEEK), "{reason}");
+            assert_eq!(state.tried.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_given_back_medium_no_longer_leaves_a_note_saying_it_is_not_tried_again() {
+        let mut state = tried_once(None, Some(START));
+        state.note = Some("an in-place repair install was tried and did not take (x); it is not tried again with the same ISO".into());
+        assert!(state.give_back_unexplained(START + WEEK));
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn marking_a_medium_tried_stamps_the_time() {
+        let mut state = State::default();
+        state.mark_tried("iso-a".into());
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+        assert!(state.tried_at.is_some_and(|at| at > 1_700_000_000));
     }
 }

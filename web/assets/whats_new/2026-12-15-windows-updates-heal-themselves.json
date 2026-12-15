@@ -1,0 +1,24 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "With the next Windows agent, a Windows update that fails with any error Kintsugi has no repair for now goes through Kintsugi's repair steps: a second install, Windows' own repair tool, the update's standalone package and then an in-place repair install. Before, an unlisted error was left for a person and never changed."
+    },
+    {
+      "kind": "improved",
+      "text": "A PC on a metered connection, such as one that is always on 5G, now runs the Windows update repair after it has waited three days for an unmetered one. Its Failed Updates entry says since when."
+    },
+    {
+      "kind": "improved",
+      "text": "A PC too full for the Windows update repair, even after the disk clean-up, has hibernation turned off to free the space. Kintsugi does not turn it back on. The clean-up's slow component store step now runs last, so the rest of its results are reported even when that step takes the whole hour."
+    },
+    {
+      "kind": "fixed",
+      "text": "Clearing Windows Update's download cache can no longer hang on a busy PC or leave Windows Update stopped."
+    },
+    {
+      "kind": "improved",
+      "text": "A repair install that failed for no clear reason is tried once more with the same Windows ISO after a week, instead of waiting for someone to add a newer one. A failure with a named cause, such as the CrowdStrike boot driver, is not retried."
+    }
+  ]
+}
