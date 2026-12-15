@@ -65,6 +65,23 @@ pub(crate) const NEEDS_REPAIR: &str = "NEEDS_REPAIR";
 /// `NEEDS_REPAIR`. `OperatingSystemUpdateFailure` matches on it.
 pub(crate) const REPAIR_INTERRUPTED: &str = "REPAIR_INTERRUPTED";
 
+/// What the DISM repair script prints when another DISM is still running after its wait (`os_update::RESTORE_HEALTH`).
+const DISM_BUSY: &str = "DISM_BUSY";
+
+/// [`Steps::dism`] found another DISM still running after waiting for it (the disk clean-up leaves its component store clean-up
+/// running on purpose). Not a repair that failed and not a step cut short: [`run_ladder`] ends the attempt without escalating
+/// and without counting it, so the next install tries again (IP-1210, Roman's review).
+#[derive(Debug)]
+struct DismBusy;
+
+impl std::fmt::Display for DismBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another DISM was still running")
+    }
+}
+
+impl std::error::Error for DismBusy {}
+
 /// How many runs in a row an interrupted step stops the ladder for the same update (its KB, see `GaveUp::same_update`). The next one carries on through
 /// the steps as before and may end in `NEEDS_REPAIR`, so a PC that always sleeps mid-DISM still gets there. Four PCs did on
 /// KB5135566 in December 2026 with no step ever finishing, which sent them toward an in-place repair install that had rolled
@@ -136,7 +153,7 @@ pub(crate) fn store_failure(failure: &str) -> Option<StoreFailure> {
 /// The install codes the second pass of [`store_failure`] leaves alone, lower case, each because the ladder cannot help or
 /// something else already deals with it. `os_update::SERVICE_DIED_CODES` and `DOWNLOAD_CACHE_CODES` are left out too (see
 /// [`for_the_ladder`]): they keep their own repair in `os_update::repair_for`.
-const NOT_FOR_THE_LADDER: [&str; 9] = [
+const NOT_FOR_THE_LADDER: [&str; 11] = [
     // Succeeded: no failure at all.
     "0x00000000",
     // Not processed because another update in the batch failed: the one that failed is the one to repair.
@@ -146,6 +163,11 @@ const NOT_FOR_THE_LADDER: [&str; 9] = [
     "0x8007045b",
     // ERROR_FAIL_REBOOT_REQUIRED: a restart clears it and DISM does not.
     "0x80070bc9",
+    // WU_E_UH_POSTREBOOTSTILLPENDING: the update's post-reboot operation is still in progress, so it is waiting, not broken.
+    "0x80242014",
+    // WU_E_NOT_APPLICABLE: no applicable updates, so there is nothing to repair. (0x80242016, WU_E_UH_POSTREBOOTUNEXPECTEDSTATE,
+    // is not here: it is the state after a post-reboot operation *finished* being unexpected, a real failure.)
+    "0x80240017",
     // Cancelled, or another install is running: nothing is wrong with the PC.
     "0x8024000b",
     "0x80240016",
@@ -498,6 +520,16 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
                 Err(err) if stops(&err) => return Err(stop_interrupted(store, steps, earlier + 1, Rung::Package, "the install after DISM", &err, false, &tried)),
                 Err(err) => tried.push(format!("DISM ran and the install still failed ({})", short(&err))),
             },
+            // A busy DISM says nothing about the store: no package, no repair install, nothing remembered. Like `REPAIR_BLOCKED`
+            // it carries no HRESULT, so two such boots cannot make `repair_install` want a repair install.
+            Err(err) if err.chain().any(|cause| cause.is::<DismBusy>()) => {
+                let what = store.kb.as_deref().unwrap_or("the update");
+                let message = format!(
+                    "{REPAIR_BLOCKED}: the component store repair of {what} was not finished: another DISM (the disk clean-up's component store clean-up, say) was still running. It is tried again at the next install"
+                );
+                logging::warn(&format!("{message} (after {})", if tried.is_empty() { "nothing else".to_string() } else { tried.join(", then ") }));
+                return Err(anyhow::anyhow!(message));
+            }
             Err(err) if stops(&err) => return Err(stop_interrupted(store, steps, earlier + 1, Rung::Package, "DISM", &err, false, &tried)),
             Err(err) => tried.push(format!("DISM did not finish ({})", short(&err))),
         }
@@ -670,7 +702,8 @@ impl Steps for RealSteps {
     }
 
     fn dism(&mut self) -> Result<()> {
-        os_update::run_repair(&os_update::RESTORE_HEALTH)
+        // `RESTORE_HEALTH` waits for the disk clean-up's DISM and says `DISM_BUSY` when it is still going (IP-1210 review).
+        os_update::run_repair(&os_update::RESTORE_HEALTH).map_err(|err| if format!("{err:#}").contains(DISM_BUSY) { anyhow::Error::new(DismBusy) } else { err })
     }
 
     fn msu(&mut self, failure: &StoreFailure) -> Result<bool> {
@@ -1407,6 +1440,14 @@ mod tests {
     }
 
     #[test]
+    fn post_reboot_pending_and_not_applicable_are_not_for_the_ladder_but_the_unexpected_post_reboot_state_is() {
+        for code in ["0x80242014", "0x80240017"] {
+            assert_eq!(store_failure(&format!("install result code 4, {code}: B (KB5000002)")), None, "{code}");
+        }
+        assert_eq!(store_failure("install result code 4, 0x80242016: B (KB5000002)").unwrap().hresult, "0x80242016");
+    }
+
+    #[test]
     fn only_a_batch_not_processed_because_another_failed_is_not_for_the_ladder() {
         assert_eq!(store_failure("install result code 4, 0x80240035: 2026-12 .NET Framework Security Update (KB5137299)\nfailed 1 of 1 update(s)"), None);
     }
@@ -1778,6 +1819,23 @@ mod tests {
         assert_eq!(kept.chain().find_map(|cause| cause.downcast_ref::<NotEnoughSpace>()).map(NotEnoughSpace::needed), Some(4_730_812_571 * UNPACK_FACTOR + FREE_HEADROOM_BYTES));
     }
 
+    /// Roman's review of IP-1210: the clean-up leaves DISM running on purpose, and a DISM that was busy proves nothing about the
+    /// store. The ladder ends this attempt: no package, no NEEDS_REPAIR, no give-up, no interruption count.
+    #[test]
+    fn a_busy_dism_ends_the_attempt_without_escalating() {
+        let mut steps = Scripted::new(vec![false, true], false, Some(true));
+        steps.dism_busy = true;
+
+        let err = ladder(&mut steps).unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.starts_with(REPAIR_BLOCKED) && text.contains("another DISM"), "{text}");
+        assert!(!text.contains(NEEDS_REPAIR) && !text.contains("0x800F081F") && !text.contains("0x800f081f"), "{text}");
+        assert!(!crate::repair_install::is_servicing_broken(&text), "{text}");
+        assert_eq!(steps.calls, vec!["install", "dism"], "no package step, no install after DISM");
+        assert!(!steps.remembered && steps.interrupted_now.is_none() && !steps.forgot);
+    }
+
     #[test]
     fn each_reason_a_repair_waits_is_said_in_words() {
         use crate::update_download::Blocked;
@@ -1919,6 +1977,8 @@ mod tests {
     struct Scripted {
         /// When set, `msu` fails for lack of disk space, as `check_free_space` does.
         msu_no_room: bool,
+        /// `dism` finds another DISM still running.
+        dism_busy: bool,
         installs: Vec<bool>,
         dism_ok: bool,
         msu: Option<bool>,
@@ -1942,6 +2002,7 @@ mod tests {
         fn new(installs: Vec<bool>, dism_ok: bool, msu: Option<bool>) -> Scripted {
             Scripted {
                 msu_no_room: false,
+                dism_busy: false,
                 installs,
                 dism_ok,
                 msu,
@@ -1981,6 +2042,9 @@ mod tests {
         fn dism(&mut self) -> Result<()> {
             if let Some(err) = self.call("dism") {
                 return Err(err);
+            }
+            if self.dism_busy {
+                return Err(anyhow::Error::new(DismBusy));
             }
             if self.dism_ok { Ok(()) } else { Err(anyhow!("DISM exit code 0x800F081F")) }
         }
