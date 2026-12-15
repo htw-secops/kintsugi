@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
@@ -13,6 +14,7 @@ import '../../core/widgets/panel.dart';
 import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
+import 'cve_statement.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import 'vulnerabilities_bloc.dart';
@@ -681,6 +683,12 @@ class _FindingDetail extends StatelessWidget {
                 LinkText(label: 'View on NVD', onTap: () => _openExternal(finding.nvdUrl)),
               ],
             ),
+            const SizedBox(height: 8),
+            SecondaryButton(
+              label: 'Copy Statement',
+              tooltip: 'Copies a plain-words answer to “are you affected?” for a vendor or customer. No computer names.',
+              onPressed: () => _copyStatement(context),
+            ),
             const SizedBox(height: 12),
             const SubHeadingTight('Affected'),
             for (final subject in finding.affectedSubjects)
@@ -715,6 +723,21 @@ class _FindingDetail extends StatelessWidget {
               HintText('${kind.label}: ${kind.sourceLabel}'),
             ],
           ],
+        ),
+      );
+  }
+
+  Future<void> _copyStatement(BuildContext context) async {
+    await Clipboard.setData(ClipboardData(text: cveStatement(finding)));
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Copied the statement for ${finding.cveId}'),
+          duration: const Duration(milliseconds: 2200),
+          behavior: SnackBarBehavior.floating,
+          width: 360,
         ),
       );
   }
