@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "The known-exploited findings that other tools read from Kintsugi now include Kintsugi's own results from its software check, so they no longer need CrowdStrike. CrowdStrike findings still appear if you have it connected."}]}
