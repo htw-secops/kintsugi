@@ -27,7 +27,9 @@
 //! error; a network error or a 5xx keeps it. A failed reading sends a status-only report, at most once an interval.
 //!
 //! **Coordinates are never logged**: `service.log` is sent to the server by log collection. They live only in the pending
-//! file, in the state directory that `identity::restrict_state_directory_permissions` locks.
+//! file, which (like the state file) is locked to SYSTEM and Administrators with no inheritance
+//! (`identity::restrict_file_to_system_and_administrators`): the state directory itself leaves `Users` read, so a standard
+//! user could otherwise read where every PC in the fleet has been.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -342,7 +344,19 @@ fn save_pending(path: &Path, readings: &[Reading]) -> Result<()> {
     }
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, serde_json::to_vec(readings)?).with_context(|| format!("could not write {}", temp.display()))?;
+    lock_down(&temp)?;
     std::fs::rename(&temp, path).with_context(|| format!("could not replace {}", path.display()))
+}
+
+/// Cuts the file off from the state directory's Users read before it is renamed into place. A file that could not be
+/// locked is not kept: the pending file holds positions, and the state file is cheap to rewrite.
+fn lock_down(file: &Path) -> Result<()> {
+    if crate::identity::restrict_file_to_system_and_administrators(file) {
+        Ok(())
+    } else {
+        let _ = std::fs::remove_file(file);
+        anyhow::bail!("could not restrict {} to SYSTEM and Administrators", file.display())
+    }
 }
 
 fn load_state(path: &Path) -> State {
@@ -351,7 +365,10 @@ fn load_state(path: &Path) -> State {
 
 fn save_state(path: &Path, state: &State) {
     let temp = path.with_extension("json.tmp");
-    let written = serde_json::to_vec(state).map_err(anyhow::Error::from).and_then(|bytes| Ok(std::fs::write(&temp, bytes)?));
+    let written = serde_json::to_vec(state)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| Ok(std::fs::write(&temp, bytes)?))
+        .and_then(|()| lock_down(&temp));
     if let Err(err) = written.and_then(|()| Ok(std::fs::rename(&temp, path)?)) {
         logging::warn(&format!("could not save the location state: {err:#}"));
     }
@@ -410,6 +427,10 @@ pub fn policies_to_clear(values: &[(&'static str, Option<u32>)]) -> Vec<&'static
 
 fn sc(args: &[&str]) -> Result<String> {
     let output = std::process::Command::new("sc.exe").args(args).output().context("could not run sc.exe")?;
+    // Only an exit of 0 is success, so "changed" and "started" in the log are true.
+    if !output.status.success() {
+        anyhow::bail!("sc.exe {} exited with {}", args.join(" "), output.status);
+    }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -584,6 +605,9 @@ fn run_once(trigger: Trigger, client: &reqwest::blocking::Client, config: &Confi
                 send_status = state.status_report_due(now);
                 if send_status {
                     state.last_status_report_epoch = now;
+                    // The readings waiting go with the status, so they do not wait for the next `ok` fix.
+                    batch = load_pending(&pending_path);
+                    prune(&mut batch, now as i64);
                 }
             }
         }
@@ -893,6 +917,24 @@ mod tests {
         assert!(SCRIPT.is_ascii(), "Windows PowerShell 5.1 reads the file in the ANSI code page");
         assert!(!SCRIPT.contains("ConsentStore"), "the script never reads or writes consent");
         assert!(!SCRIPT.contains("Set-ItemProperty") && !SCRIPT.contains("New-ItemProperty"), "the script changes nothing");
+    }
+
+    #[test]
+    fn the_script_runs_from_its_own_file() {
+        crate::os_update::assert_runs_from_its_own_file(&config::location_script_path(), "location.ps1", SCRIPT);
+    }
+
+    #[test]
+    fn the_state_and_pending_files_are_locked_to_system_and_administrators() {
+        let dir = std::env::temp_dir().join(format!("kintsugi-location-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("location-pending.json");
+        save_pending(&path, &[reading("2026-12-16T03:04:05.123Z")]).unwrap();
+        let acl = std::process::Command::new("icacls").arg(&path).output().unwrap();
+        let acl = String::from_utf8_lossy(&acl.stdout).to_string();
+        assert!(acl.contains("NT AUTHORITY\\SYSTEM") || acl.contains("SYSTEM:"), "{acl}");
+        assert!(!acl.contains("Users:"), "no Users entry: {acl}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
