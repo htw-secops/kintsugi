@@ -9,17 +9,20 @@ public class SyncVantaResourcesCommandHandler : IRequestHandler<SyncVantaResourc
     private readonly IVantaSettingsProvider _settingsProvider;
     private readonly IHostRepository _hostRepository;
     private readonly IUpgradePathRepository _upgradePathRepository;
+    private readonly IVulnerabilityRepository _vulnerabilityRepository;
     private readonly IVantaSyncClient _client;
 
     public SyncVantaResourcesCommandHandler(
         IVantaSettingsProvider settingsProvider,
         IHostRepository hostRepository,
         IUpgradePathRepository upgradePathRepository,
+        IVulnerabilityRepository vulnerabilityRepository,
         IVantaSyncClient client)
     {
         _settingsProvider = settingsProvider;
         _hostRepository = hostRepository;
         _upgradePathRepository = upgradePathRepository;
+        _vulnerabilityRepository = vulnerabilityRepository;
         _client = client;
     }
 
@@ -37,7 +40,8 @@ public class SyncVantaResourcesCommandHandler : IRequestHandler<SyncVantaResourc
 
         var hosts = await _hostRepository.GetAllAsync(cancellationToken);
         var outdated = await _upgradePathRepository.GetOutdatedStatusesAsync(cancellationToken);
-        var snapshot = VantaResourceBuilder.Build(hosts, outdated, settings);
+        var exploited = await LoadExploitedAsync(hosts, cancellationToken);
+        var snapshot = VantaResourceBuilder.Build(hosts, outdated, settings, exploited);
 
         // Sending an empty component list would tell Vanta every host this server ever reported has
         // ceased to exist, and take every vulnerability recorded against them with it. A fleet that
@@ -76,5 +80,37 @@ public class SyncVantaResourcesCommandHandler : IRequestHandler<SyncVantaResourc
         return new VantaSyncResultDto(
             true, true, snapshot.Components.Count, snapshot.Packages.Count,
             $"Synced {snapshot.Components.Count} host(s) and {snapshot.Packages.Count} outstanding update(s) to Vanta.");
+    }
+
+    /// <summary>Known-exploited CVEs joined to the installations they were matched to. Only confirmed mappings
+    /// produce matches at all, and an installation with no match gets no record.</summary>
+    private async Task<IReadOnlyList<VantaExploitedApplication>> LoadExploitedAsync(
+        IReadOnlyList<Domain.Entities.Host> hosts, CancellationToken cancellationToken)
+    {
+        var findings = (await _vulnerabilityRepository.GetKnownExploitedApplicationFindingsAsync(cancellationToken))
+            .ToLookup(f => (f.SubjectKey, f.Version));
+        if (findings.Count == 0)
+        {
+            return Array.Empty<VantaExploitedApplication>();
+        }
+
+        var hostsById = hosts.ToDictionary(h => h.Id);
+        var result = new List<VantaExploitedApplication>();
+        foreach (var status in await _upgradePathRepository.GetInstallationPatchStatusesAsync(cancellationToken))
+        {
+            if (!hostsById.TryGetValue(status.HostId, out var host))
+            {
+                continue;
+            }
+
+            foreach (var f in findings[(status.ApplicationName.ToLowerInvariant(), status.Version)])
+            {
+                result.Add(new VantaExploitedApplication(
+                    host.SerialNumber, host.Hostname, status.ApplicationName, status.Version, f.CveId,
+                    f.CvssScore, f.CvssVector, f.CvssVersion, f.KevDueDateUtc, status.UpdateAvailable));
+            }
+        }
+
+        return result;
     }
 }

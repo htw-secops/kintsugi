@@ -669,14 +669,22 @@ filling those from defaults would put invented evidence behind real controls. (T
 `linux_user_computer` endpoint at all, so a third of the fleet could not be covered even if the data
 existed.) The Vanta screen says all of this out loud; keep it saying it.
 
-**`severity` is a number the administrator picks, and the CVSS fields are absent rather than
-nullable.** Vanta makes severity mandatory on a 0-10 scale. Kintsugi compares an installed version
-against a latest known version; it has no CVE feed, no CVSS vector and no reachability analysis. So
-`VantaSettings.Severity` is one configured constant applied uniformly, `VantaPackageVulnerability`
-has no `CveId`/`Cvss3Score`/`Cvss3Vector`/`IsReachable` properties **at all** (a test asserts that),
-and each record's own description says it came from a version comparison rather than a feed. Do not
-"improve" this by deriving a score from staleness — a plausible number in a compliance record is
-worse than an honest constant.
+**`severity` is a number the administrator picks for an out-of-date version, and the CVSS fields are only
+filled for a known-exploited CVE.** Vanta makes severity mandatory on a 0-10 scale. A record for an installed
+version behind the latest one has no CVE feed behind it, so it carries `VantaSettings.Severity` (one configured
+constant), no `CveId`/`Cvss3Score`/`Cvss3Vector`, and a description that says it came from a version
+comparison. Do not "improve" that by deriving a score from staleness: a plausible number in a compliance record
+is worse than an honest constant. `isReachable` has no property at all (a test asserts that).
+
+**A known-exploited CVE is a second kind of record, from a source that does hold a CVE.** For each CISA KEV CVE
+that NVD's version ranges matched to an installed application (`GetKnownExploitedApplicationFindingsAsync`, so
+only through a mapping a person confirmed), `VantaResourceBuilder` adds one package record with `cveId` and,
+only when the CVE has a CVSS 3.0 or 3.1 score and vector, `cvss3Score` and `cvss3Vector` (v4 and v2 are not
+sent: the fields are named for 3). Its severity is that score, else the configured constant. Its `uniqueId` is
+the application's plus the CVE, so it is stable across inventory reports. `SyncVantaResourcesCommandHandler`
+does the join from match to host (by name and version, like `HostCveExposure`); the builder stays pure. The
+record says it is matched from a mapping, not a scan of the host. Operating systems and Linux packages are not
+sent yet.
 
 **Every sync is a state-of-the-world replacement, which makes an empty payload a deletion.** Vanta
 deletes any `uniqueId` previously sent and now omitted, so there is no chunked or incremental form of
