@@ -1478,7 +1478,7 @@ public static class WingetUpgradeScript
                             [Console]::Error.WriteLine("$(Split-Path -Leaf $exe) was still running after 20 minutes and was stopped")
                         }
                     }
-                    if ($ranSilent -and -not (Test-WingetListed)) { exit 0 }
+                    if ($ranSilent -and -not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
                     $lines = @(& $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity --log $installerLog)
                     $wingetExit = $LASTEXITCODE
                     foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
@@ -1507,12 +1507,13 @@ public static class WingetUpgradeScript
                             Remove-Item -LiteralPath "Registry::$($entry.Key)" -Recurse -Force
                             [Console]::Out.WriteLine("removed a leftover uninstall entry for $($entry.KeyName): Windows Installer does not know the product")
                         }
-                        if (@(Get-NamedUninstallEntries).Count -eq 0 -and -not (Test-WingetListed)) { exit 0 }
+                        if (@(Get-NamedUninstallEntries).Count -eq 0 -and -not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
                         $LASTEXITCODE = $wingetCode
                     }
                 }
                 $code = $LASTEXITCODE
                 if ($okCodes -contains $code) {
+                    Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
                     exit 0
                 }
                 foreach ($line in @(Get-InstallerEvidence)) { [Console]::Error.WriteLine($line) }

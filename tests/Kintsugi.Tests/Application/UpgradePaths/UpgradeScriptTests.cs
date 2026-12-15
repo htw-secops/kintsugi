@@ -1785,7 +1785,7 @@ public class UpgradeScriptTests
 
     /// <summary>Runs the action-mode block of the generated script in a real pwsh against a fake winget that prints
     /// <paramref name="printed"/> and exits with <paramref name="exitCode"/>. Null when there is no pwsh.</summary>
-    private static (int ExitCode, string Stdout, string Stderr)? RunActionMode(string mode, string printed, int exitCode)
+    private static (int ExitCode, string Stdout, string Stderr, string[] LeftoverLogs)? RunActionMode(string mode, string printed, int exitCode)
     {
         var dir = Directory.CreateTempSubdirectory("kintsugi-action-test-");
         try
@@ -1793,7 +1793,9 @@ public class UpgradeScriptTests
             var scriptPath = Path.Combine(dir.FullName, "winget.ps1");
             File.WriteAllText(scriptPath, WingetUpgradeScript.Build());
             var fakePath = Path.Combine(dir.FullName, "fake-winget.ps1");
-            File.WriteAllText(fakePath, $"'{printed}'\nexit {exitCode}\n");
+            // Like winget, it writes the log it was asked for with --log.
+            File.WriteAllText(fakePath, $"'{printed}'\n$i = [array]::IndexOf($args, '--log'); if ($i -ge 0) {{ Set-Content -LiteralPath $args[$i + 1] -Value 'log' }}\nexit {exitCode}\n");
+            var tempDir = Directory.CreateDirectory(Path.Combine(dir.FullName, "temp")).FullName;
             var harnessPath = Path.Combine(dir.FullName, "harness.ps1");
             File.WriteAllText(
                 harnessPath,
@@ -1814,6 +1816,9 @@ public class UpgradeScriptTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
+            info.Environment["TMPDIR"] = tempDir;
+            info.Environment["TMP"] = tempDir;
+            info.Environment["TEMP"] = tempDir;
             foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-File", harnessPath })
             {
                 info.ArgumentList.Add(argument);
@@ -1823,7 +1828,7 @@ public class UpgradeScriptTests
             var stderrTask = process.StandardError.ReadToEndAsync();
             var stdout = process.StandardOutput.ReadToEnd();
             process.WaitForExit();
-            return (process.ExitCode, stdout, stderrTask.Result);
+            return (process.ExitCode, stdout, stderrTask.Result, Directory.GetFiles(tempDir, "kintsugi-winget-*.log"));
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -1866,6 +1871,46 @@ public class UpgradeScriptTests
 
         Assert.Equal(0, result.Value.ExitCode);
         Assert.Equal(string.Empty, result.Value.Stderr.Trim());
+        Assert.Empty(result.Value.LeftoverLogs);
+    }
+
+    /// <summary>IP-1223 review: no exit of the action modes leaves kintsugi-winget-*.log in SYSTEM's temp folder (a title
+    /// whose detection misses re-runs hourly). The failure exit is covered too.</summary>
+    [Theory]
+    [InlineData("uninstall", 1)]
+    [InlineData("install", 1)]
+    public void WingetScript_ActionModeFailure_LeavesNoLogBehind(string mode, int expectedExit)
+    {
+        var result = RunActionMode(mode, "Installer failed with exit code: 1603", unchecked((int)0x8A150030));
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(expectedExit, result.Value.ExitCode);
+        Assert.Empty(result.Value.LeftoverLogs);
+    }
+
+    [Fact]
+    public void WingetScript_ActionModes_RemoveTheInstallerLogBeforeEveryExitAfterItIsSet()
+    {
+        var lines = ActionModesText(WingetUpgradeScript.Build()).Split('\n');
+        var set = Array.FindIndex(lines, l => l.Contains("$installerLog = Join-Path", StringComparison.Ordinal));
+        Assert.True(set >= 0);
+        var exits = 0;
+        for (var i = set + 1; i < lines.Length; i++)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(lines[i], @"\bexit [01]\b") || lines[i].TrimStart().StartsWith('#'))
+            {
+                continue;
+            }
+
+            exits++;
+            const string removal = "Remove-Item -LiteralPath $installerLog -Force";
+            Assert.True(lines[(i - 2)..(i + 1)].Any(l => l.Contains(removal, StringComparison.Ordinal)), $"no log removal before: {lines[i].Trim()}");
+        }
+
+        Assert.Equal(4, exits);
     }
 
     /// <summary>
