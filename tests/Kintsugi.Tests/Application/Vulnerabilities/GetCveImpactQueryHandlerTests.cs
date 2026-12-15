@@ -200,16 +200,14 @@ public class GetCveImpactListQueryHandlerTests
 
     public GetCveImpactListQueryHandlerTests()
     {
-        _vulnerabilities.Setup(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<ApplicationCveMatch>());
-        _vulnerabilities.Setup(r => r.GetKnownExploitedOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<OperatingSystemCveMatch>());
-        _vulnerabilities.Setup(r => r.GetKnownExploitedPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<PackageCveMatch>());
+        _vulnerabilities.Setup(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<FleetCveSource>());
         _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<CpeMapping>());
         _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new Dictionary<Guid, AssessmentSummary>());
         _falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<HostKevFinding>());
     }
 
     private static KevAlertRow Row(string cve, double? score, string vendor = "Acme", string product = "Widget", int daysAgo = 1) =>
-        new(cve, vendor, product, "Name", Now.AddDays(-daysAgo), Now.AddDays(10), false, "Short.", "Patch.", score, null, Now.AddDays(-daysAgo));
+        new(cve, vendor, product, "Name", Now.AddDays(-daysAgo), null, null, Now.AddDays(10), false, "Short.", "Patch.", score, null, Now.AddDays(-daysAgo));
 
     private Task<CveImpactListDto> Run(params KevAlertRow[] rows)
     {
@@ -227,8 +225,8 @@ public class GetCveImpactListQueryHandlerTests
         _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { mapping });
         _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<Guid, AssessmentSummary> { [mapping.Id] = new(0, 0, Now.AddHours(1), null) });
-        _vulnerabilities.Setup(r => r.GetKnownExploitedPackageCveMatchesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { new PackageCveMatch("Debian:12", "nltk", "1", "CVE-2026-3") });
+        _vulnerabilities.Setup(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new FleetCveSource("CVE-2026-3", "package") });
 
         var result = await Run(
             Row("CVE-2026-1", 9.8),                     // tracked, scored, no match: a proved no
@@ -239,6 +237,26 @@ public class GetCveImpactListQueryHandlerTests
         Assert.Equal(new[] { CveImpactBasis.Confirmed, CveImpactBasis.Assumed, CveImpactBasis.Checked }, result.Items.Select(i => i.Basis));
         Assert.Equal(new[] { true, true, false }, result.Items.Select(i => i.Impacted));
         Assert.Contains("package", result.Items[0].FoundOn);
+    }
+
+    [Fact]
+    public async Task ACveOnlyVulnCheckLists_ThatIsOnTheFleet_IsConfirmed_NotANo()
+    {
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, "widget", "Widget");
+        mapping.Confirm("acme", "widget", CpeSuggestionSource.Manual);
+        _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { mapping });
+        _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, AssessmentSummary> { [mapping.Id] = new(0, 0, Now.AddHours(1), null) });
+        _vulnerabilities.Setup(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new FleetCveSource("CVE-2026-9", "application") });
+
+        // CISA has not listed it: only VulnCheck has.
+        var row = Row("CVE-2026-9", 9.8) with { CisaAddedUtc = null, VulnCheckAddedUtc = Now.AddDays(-1) };
+        var result = await Run(row);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(CveImpactBasis.Confirmed, item.Basis);
+        Assert.True(item.Impacted);
     }
 
     [Fact]
