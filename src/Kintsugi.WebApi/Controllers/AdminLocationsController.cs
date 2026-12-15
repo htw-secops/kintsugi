@@ -13,9 +13,11 @@ namespace Kintsugi.WebApi.Controllers;
 /// <c>api/admin</c>, so nginx's agent regex can never match it, and behind <c>[RequireAdminSession]</c>.
 /// </summary>
 /// <remarks>
-/// Every read of a position writes one log line saying who looked. shortcut: that is an <c>ILogger</c> line, not an audit
-/// event, because no audit emitter ships events yet (src/CLAUDE.md, "Nothing ships events yet"). Move these to the audit
-/// pipeline once it does.
+/// Every read of a position writes one log line saying who looked, and every change to a host's override writes one saying who
+/// switched collection on or off (the fleet setting's write logs in <c>AdminSettingsController</c>). shortcut: these are
+/// <c>ILogger</c> lines, not audit events, because no audit emitter ships events yet (src/CLAUDE.md, "Nothing ships events
+/// yet"). Move them to the audit pipeline once it does. The administrator's email is logged as it is, deliberately: it is the
+/// audit line.
 /// </remarks>
 [ApiController]
 [Route("api/admin")]
@@ -67,8 +69,17 @@ public class AdminLocationsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<HostLocationSummaryDto>> SetOverride(
-        Guid id, LocationOverrideRequest body, CancellationToken cancellationToken) =>
-        Ok(await _sender.Send(new SetHostLocationOverrideCommand(id, body.Enabled, body.IntervalMinutes), cancellationToken));
+        Guid id, LocationOverrideRequest body, CancellationToken cancellationToken)
+    {
+        var summary = await _sender.Send(new SetHostLocationOverrideCommand(id, body.Enabled, body.IntervalMinutes), cancellationToken);
+
+        // After the command succeeded, so a refused value is not logged as a change. Null is "use the fleet setting".
+        _logger.LogInformation(
+            "Location override set by {AdminEmail}: host {HostId} enabled {Enabled} intervalMinutes {IntervalMinutes} (null = fleet setting)",
+            AdminIdentity.VerifiedEmailOf(User) ?? "(authentication off)", id,
+            body.Enabled?.ToString() ?? "fleet setting", body.IntervalMinutes?.ToString() ?? "fleet setting");
+        return Ok(summary);
+    }
 
     private void LogLook(string endpoint, Guid? hostId) =>
         _logger.LogInformation(
