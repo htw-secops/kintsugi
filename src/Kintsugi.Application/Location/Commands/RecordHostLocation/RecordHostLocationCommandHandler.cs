@@ -35,60 +35,70 @@ public class RecordHostLocationCommandHandler : IRequestHandler<RecordHostLocati
         var policy = LocationPolicyResolver.For(host, settings);
 
         var status = HostLocationWire.Parse<LocationStatus>(request.Status) ?? LocationStatus.Error;
-        host.RecordLocationStatus(status, request.StatusDetail, now);
-
         var batch = request.Readings ?? [];
-        var accepted = 0;
 
-        // The server enforces "off": a disabled host's readings are all skipped, but the status above is still recorded, so
-        // the page can say why nothing is arriving.
-        if (policy.Enabled && batch.Count > 0)
-        {
-            var oldest = now.AddDays(-settings.RetentionDays);
-            var newest = now.Add(FutureTolerance);
-            var existing = await _readings.GetExistingCapturedAsync(
-                host.Id, batch.Select(r => ToStoredPrecision(r.CapturedUtc)).Distinct().ToList(), cancellationToken);
-            var seen = new HashSet<DateTimeOffset>(existing);
-            var toAdd = new List<HostLocation>();
-
-            foreach (var reading in batch)
-            {
-                var captured = ToStoredPrecision(reading.CapturedUtc);
-                if (!HostLocation.IsPlausible(reading.Latitude, reading.Longitude, reading.AccuracyMetres)
-                    || captured > newest
-                    || captured < oldest
-                    || !seen.Add(captured)) // already stored, or earlier in this very batch
-                {
-                    continue;
-                }
-
-                toAdd.Add(HostLocation.Record(
-                    host.Id, captured, now, reading.Latitude, reading.Longitude, reading.AccuracyMetres,
-                    HostLocationWire.Parse<LocationSource>(reading.Source) ?? LocationSource.Unknown,
-                    HostLocationWire.Parse<LocationTrigger>(reading.Trigger) ?? LocationTrigger.Timer));
-            }
-
-            await _readings.AddRangeAsync(toAdd, cancellationToken);
-            accepted = toAdd.Count;
-        }
-
+        var accepted = await StageAsync(host, request, status, batch, policy.Enabled, settings, now, cancellationToken);
         try
         {
             await _unitOfWork.SaveChangesAsync(cancellationToken);
         }
         catch (Exception ex) when (accepted > 0 && _unitOfWork.IsUniqueViolation(ex))
         {
-            // The same batch was saving at the same moment (an agent retried while the first try was still in flight), and the
-            // other request won the unique index on (host, capturedUtc). Its readings are those readings: count them accepted
-            // rather than answer 500. The failed save took this request's status with it, so record that again on its own.
+            // Another request wrote one of these readings between our lookup and our save (an agent retried while the first try
+            // was still in flight). The failed save took everything with it, including the status, so start again from what is
+            // stored now: the lookup and the in-batch dedupe run afresh, so a reading the winner did not have (a retry that grew
+            // newer readings) is stored rather than counted and lost. Only a second failure is allowed to throw.
             _unitOfWork.DiscardChanges();
             var again = await _hosts.GetBySerialNumberAsync(request.SerialNumber, cancellationToken)
                 ?? throw new NotFoundException($"No host is registered with serial number '{request.SerialNumber}'.");
-            again.RecordLocationStatus(status, request.StatusDetail, now);
+            accepted = await StageAsync(again, request, status, batch, policy.Enabled, settings, now, cancellationToken);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
         }
 
         return new RecordHostLocationResult(accepted, batch.Count - accepted, policy);
+    }
+
+    /// <summary>Records the status on <paramref name="host"/> and adds every reading of the batch that is plausible and not already
+    /// stored, to be saved by the caller. Returns how many it added. Run again after a unique violation, against what is stored then.</summary>
+    private async Task<int> StageAsync(
+        Host host, RecordHostLocationCommand request, LocationStatus status, IReadOnlyList<LocationReadingRequest> batch,
+        bool enabled, LocationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        host.RecordLocationStatus(status, request.StatusDetail, now);
+
+        // The server enforces "off": a disabled host's readings are all skipped, but the status above is still recorded, so
+        // the page can say why nothing is arriving.
+        if (!enabled || batch.Count == 0)
+        {
+            return 0;
+        }
+
+        var oldest = now.AddDays(-settings.RetentionDays);
+        var newest = now.Add(FutureTolerance);
+        var existing = await _readings.GetExistingCapturedAsync(
+            host.Id, batch.Select(r => ToStoredPrecision(r.CapturedUtc)).Distinct().ToList(), cancellationToken);
+        var seen = new HashSet<DateTimeOffset>(existing);
+        var toAdd = new List<HostLocation>();
+
+        foreach (var reading in batch)
+        {
+            var captured = ToStoredPrecision(reading.CapturedUtc);
+            if (!HostLocation.IsPlausible(reading.Latitude, reading.Longitude, reading.AccuracyMetres)
+                || captured > newest
+                || captured < oldest
+                || !seen.Add(captured)) // already stored, or earlier in this very batch
+            {
+                continue;
+            }
+
+            toAdd.Add(HostLocation.Record(
+                host.Id, captured, now, reading.Latitude, reading.Longitude, reading.AccuracyMetres,
+                HostLocationWire.Parse<LocationSource>(reading.Source) ?? LocationSource.Unknown,
+                HostLocationWire.Parse<LocationTrigger>(reading.Trigger) ?? LocationTrigger.Timer));
+        }
+
+        await _readings.AddRangeAsync(toAdd, cancellationToken);
+        return toAdd.Count;
     }
 
     /// <summary>

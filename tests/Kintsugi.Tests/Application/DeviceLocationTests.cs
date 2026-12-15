@@ -136,6 +136,11 @@ public class RecordHostLocationTests
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ILocationSettingsRepository> _settings = new();
 
+    /// <summary>The fake repository adds at once, so it stands in for EF's change tracker here: rows staged but not yet saved are
+    /// dropped by DiscardChanges, as a failed save's would be. <paramref name="persisted"/> is what the database already holds.</summary>
+    private void DiscardDropsUnsaved(List<HostLocation> persisted) =>
+        _unitOfWork.Setup(u => u.DiscardChanges()).Callback(() => _readings.Rows.RemoveAll(r => !persisted.Contains(r)));
+
     private RecordHostLocationCommandHandler Handler(bool enabled = true, int retentionDays = 30)
     {
         var hosts = new Mock<IHostRepository>();
@@ -143,6 +148,8 @@ public class RecordHostLocationTests
         _settings.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(LocationSettings.Create(enabled, 60, retentionDays));
         return new RecordHostLocationCommandHandler(hosts.Object, _settings.Object, _readings, _unitOfWork.Object);
     }
+
+    private static DateTimeOffset Micros(DateTimeOffset t) => new(t.UtcTicks - t.UtcTicks % 10, TimeSpan.Zero);
 
     private static LocationReadingRequest Reading(DateTimeOffset? at = null, double lat = Lat, double lon = Lon, double accuracy = 35, string? source = "wifi", string? trigger = "timer") =>
         new(at ?? DateTimeOffset.UtcNow.AddMinutes(-1), lat, lon, accuracy, source, trigger);
@@ -249,6 +256,7 @@ public class RecordHostLocationTests
         _unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Returns(() => ++saves == 1 ? throw clash : Task.FromResult(1));
         _unitOfWork.Setup(u => u.IsUniqueViolation(clash)).Returns(true);
+        DiscardDropsUnsaved([]);
         var handler = new RecordHostLocationCommandHandler(hosts.Object, _settings.Object, _readings, _unitOfWork.Object);
 
         var result = await handler.Handle(Report("noFix", Reading()), CancellationToken.None);
@@ -257,6 +265,58 @@ public class RecordHostLocationTests
         Assert.Equal(2, saves); // the status is saved again after the failed save was discarded
         _unitOfWork.Verify(u => u.DiscardChanges(), Times.Once);
         Assert.Equal(LocationStatus.NoFix, _host.LocationStatus);
+    }
+
+    [Fact]
+    public async Task ARetryThatRacesTheWinnerAndCarriesAnExtraReading_StoresTheExtraOne()
+    {
+        var shared = DateTimeOffset.UtcNow.AddMinutes(-10);
+        var extra = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(_host);
+        _settings.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(LocationSettings.Create(true, 60, 30));
+        var clash = new InvalidOperationException("duplicate key");
+        var saves = 0;
+        var persisted = new List<HostLocation>();
+        DiscardDropsUnsaved(persisted);
+        // The first save loses to the original request, which stores only the shared reading, as the database would.
+        _unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).Returns(() =>
+        {
+            if (++saves == 1)
+            {
+                var winner = HostLocation.Record(_host.Id, Micros(shared), DateTimeOffset.UtcNow, Lat, Lon, 35, LocationSource.Wifi, LocationTrigger.Timer);
+                persisted.Add(winner);
+                _readings.Rows.Add(winner);
+                throw clash;
+            }
+
+            return Task.FromResult(1);
+        });
+        _unitOfWork.Setup(u => u.IsUniqueViolation(clash)).Returns(true);
+        var handler = new RecordHostLocationCommandHandler(hosts.Object, _settings.Object, _readings, _unitOfWork.Object);
+
+        var result = await handler.Handle(Report("ok", Reading(shared), Reading(extra)), CancellationToken.None);
+
+        Assert.Equal((1, 1), (result.Accepted, result.Skipped)); // the extra one is stored; the shared one was the winner's
+        Assert.Equal(2, saves);
+        Assert.Equal(2, _readings.Rows.Count);
+        Assert.Contains(_readings.Rows, r => r.CapturedUtc == Micros(extra));
+        Assert.Equal(LocationStatus.Ok, _host.LocationStatus);
+    }
+
+    [Fact]
+    public async Task AUniqueViolationOnTheSecondSaveToo_Throws()
+    {
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(_host);
+        _settings.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(LocationSettings.Create(true, 60, 30));
+        var clash = new InvalidOperationException("duplicate key");
+        _unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ThrowsAsync(clash);
+        _unitOfWork.Setup(u => u.IsUniqueViolation(clash)).Returns(true);
+        var handler = new RecordHostLocationCommandHandler(hosts.Object, _settings.Object, _readings, _unitOfWork.Object);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => handler.Handle(Report("ok", Reading()), CancellationToken.None));
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
