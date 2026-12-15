@@ -1,0 +1,133 @@
+using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Horizon.Queries.GetVendorCveAlerts;
+using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
+using Moq;
+
+namespace Kintsugi.Tests.Application.Horizon;
+
+public class GetVendorCveAlertsQueryHandlerTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 14, 9, 0, 0, TimeSpan.Zero);
+
+    private sealed class FixedTime(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private readonly Mock<IVulnerabilityRepository> _vulnerabilities = new() { DefaultValue = DefaultValue.Empty };
+    private readonly Mock<IKevFindingRepository> _falcon = new() { DefaultValue = DefaultValue.Empty };
+    private readonly List<KevAlertRow> _rows = new();
+    private readonly List<HostKevFinding> _findings = new();
+
+    public GetVendorCveAlertsQueryHandlerTests()
+    {
+        _vulnerabilities
+            .Setup(r => r.GetKevAlertsAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => _rows);
+        _vulnerabilities.Setup(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<ApplicationCveMatch>());
+        _vulnerabilities.Setup(r => r.GetKnownExploitedOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<OperatingSystemCveMatch>());
+        _vulnerabilities.Setup(r => r.GetKnownExploitedPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<PackageCveMatch>());
+        _falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _findings);
+    }
+
+    private Task<VendorCveAlertsResponse> Run(DateTimeOffset? since = null) =>
+        new GetVendorCveAlertsQueryHandler(_vulnerabilities.Object, _falcon.Object, new FixedTime(Now))
+            .Handle(new GetVendorCveAlertsQuery(since), CancellationToken.None);
+
+    private static KevAlertRow Row(string cve, string? vendor = "Microsoft", double? score = null) =>
+        new(cve, vendor, "IIS", "IIS Remote Code Execution", Now.AddDays(-1), Now.AddDays(20), false, "Short.", "Patch it.",
+            score, score is null ? null : "CRITICAL", Now.AddHours(-3));
+
+    private static HostKevFinding Finding(string cve, KevFindingState state, string? exprt = null)
+    {
+        var finding = HostKevFinding.Create("crowdstrike_falcon", "f-" + Guid.NewGuid(), Now);
+        finding.Refresh(null, state, cve, null, null, null, "PC", Now, "IIS", "1", "2", null, Now.AddDays(-2), exprt);
+        return finding;
+    }
+
+    [Fact]
+    public async Task ACveWithNothingOnTheFleet_IsStillAnAlert_ButDoesNotAffectIt()
+    {
+        _rows.Add(Row("CVE-2026-1"));
+
+        var alert = Assert.Single((await Run()).Alerts);
+
+        Assert.Equal("Microsoft", alert.Vendor);
+        Assert.Equal("microsoft", alert.VendorKey);
+        Assert.False(alert.AffectsFleet);
+        Assert.Empty(alert.FleetSources);
+        Assert.Null(alert.CvssScore);
+    }
+
+    [Fact]
+    public async Task AFindingOnTheFleet_NamesWhereItWasFound_AndAStaleDuplicateDoesNot()
+    {
+        _rows.AddRange(new[] { Row("CVE-2026-1", score: 9.8), Row("CVE-2026-2"), Row("CVE-2026-3") });
+        _vulnerabilities
+            .Setup(r => r.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new ApplicationCveMatch("iis", "10", "cve-2026-1") });
+        _findings.Add(Finding("CVE-2026-2", KevFindingState.Unmatched));
+        _findings.Add(Finding("CVE-2026-3", KevFindingState.StaleDuplicate));
+
+        var alerts = (await Run()).Alerts.ToDictionary(a => a.Cve);
+
+        Assert.Equal(new[] { "application" }, alerts["CVE-2026-1"].FleetSources);
+        Assert.Equal(9.8, alerts["CVE-2026-1"].CvssScore);
+        Assert.Equal(new[] { "crowdstrike_falcon" }, alerts["CVE-2026-2"].FleetSources);
+        Assert.False(alerts["CVE-2026-3"].AffectsFleet);
+    }
+
+    [Fact]
+    public async Task TheFleetRaisesAnAlertToCritical_AndRansomwareOrAHighScoreRaisesAnotherToHigh_AndTheRestIsNormal()
+    {
+        _rows.Add(Row("CVE-2026-1"));
+        _rows.Add(Row("CVE-2026-2") with { KnownRansomwareUse = true });
+        _rows.Add(Row("CVE-2026-3", score: 9.8));
+        _rows.Add(Row("CVE-2026-4", score: 5.0));
+        _rows.Add(Row("CVE-2026-5"));
+        _findings.Add(Finding("CVE-2026-1", KevFindingState.Open));
+
+        var alerts = (await Run()).Alerts.ToDictionary(a => a.Cve);
+
+        Assert.Equal("critical", alerts["CVE-2026-1"].Priority);
+        Assert.Contains("crowdstrike_falcon", alerts["CVE-2026-1"].PriorityReason);
+        Assert.Equal("high", alerts["CVE-2026-2"].Priority);
+        Assert.Equal("high", alerts["CVE-2026-3"].Priority);
+        Assert.Contains("9.8", alerts["CVE-2026-3"].PriorityReason);
+        Assert.Equal("normal", alerts["CVE-2026-4"].Priority);
+        Assert.Equal("normal", alerts["CVE-2026-5"].Priority);
+    }
+
+    [Fact]
+    public async Task TheExprtRating_IsTheHighestOnAnyDevice_AndNullWithoutOne()
+    {
+        _rows.AddRange(new[] { Row("CVE-2026-1"), Row("CVE-2026-2") });
+        _findings.Add(Finding("CVE-2026-1", KevFindingState.Open, "medium"));
+        _findings.Add(Finding("CVE-2026-1", KevFindingState.Open, "critical"));
+
+        var alerts = (await Run()).Alerts.ToDictionary(a => a.Cve);
+
+        Assert.Equal("CRITICAL", alerts["CVE-2026-1"].ExprtRating);
+        Assert.Null(alerts["CVE-2026-2"].ExprtRating);
+    }
+
+    [Fact]
+    public async Task WithoutADate_ItAsksForTheLastTwoWeeks_AndWithOneItAsksForThatDate()
+    {
+        var response = await Run();
+        Assert.Equal(Now.AddDays(-GetVendorCveAlertsQuery.DefaultDays), response.Since);
+
+        var asked = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        Assert.Equal(asked, (await Run(asked)).Since);
+        _vulnerabilities.Verify(r => r.GetKevAlertsAsync(asked, GetVendorCveAlertsQuery.MaxAlerts, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("Microsoft Corp.", "microsoftcorp")]
+    [InlineData("  ", null)]
+    [InlineData(null, null)]
+    [InlineData("F5", "f5")]
+    public void TheVendorKey_KeepsLettersAndDigitsOnly(string? vendor, string? key) =>
+        Assert.Equal(key, GetVendorCveAlertsQueryHandler.VendorKey(vendor));
+}

@@ -48,6 +48,9 @@ public class KevCheckOnlyTests
         // The three stages that run before the package one, answered with nothing so this test is
         // only about the fourth.
         _repository
+            .Setup(r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Vulnerability>());
+        _repository
             .Setup(r => r.GetKnownExploitedAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<Vulnerability>());
         _repository
@@ -181,5 +184,69 @@ public class KevCheckOnlyTests
         _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.Is<string>(n => n.Contains(":chrome:")), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
         _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
         _repository.Verify(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static Vulnerability Listed(string cve)
+    {
+        var vulnerability = Vulnerability.Create(cve);
+        vulnerability.ApplyKevEntry(DateTimeOffset.UtcNow.AddDays(-1), null, false, null, null, "Microsoft", "IIS", "IIS RCE");
+        return vulnerability;
+    }
+
+    private static NvdCveRecord Scored(string cve, double score) =>
+        new(cve, "A flaw.", score, "CVSS:3.1/AV:N", "CRITICAL", "3.1", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow);
+
+    private void ToScore(params Vulnerability[] vulnerabilities) => _repository
+        .Setup(r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+        .ReturnsAsync(vulnerabilities);
+
+    [Fact]
+    public async Task AListingWithoutAScore_IsScoredFromNvdById_AndMarkedChecked()
+    {
+        var iis = Listed("CVE-2026-9");
+        ToScore(iis);
+        _nvdClient.Setup(c => c.GetCveAsync("CVE-2026-9", It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(Scored("CVE-2026-9", 9.8));
+        CatalogLists();
+
+        await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        Assert.Equal(9.8, iis.CvssBaseScore);
+        Assert.Equal("CRITICAL", iis.CvssSeverity);
+        Assert.NotNull(iis.NvdCheckedUtc);
+        Assert.True(iis.KnownExploited);
+        _repository.Verify(r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), 10, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ACveNvdDoesNotHoldYet_IsMarkedChecked_SoItIsNotAskedAgainEveryPass()
+    {
+        var iis = Listed("CVE-2026-9");
+        ToScore(iis);
+        _nvdClient.Setup(c => c.GetCveAsync("CVE-2026-9", It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync((NvdCveRecord?)null);
+        CatalogLists();
+
+        await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        Assert.Null(iis.CvssBaseScore);
+        Assert.NotNull(iis.NvdCheckedUtc);
+    }
+
+    [Fact]
+    public async Task NvdRefusing_StopsTheScoring_WithoutFailingTheRun_AndLeavesTheRestUnchecked()
+    {
+        var first = Listed("CVE-2026-8");
+        var second = Listed("CVE-2026-9");
+        ToScore(first, second);
+        _nvdClient
+            .Setup(c => c.GetCveAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Kintsugi.Application.Common.Exceptions.ExternalServiceException("rate limit"));
+        CatalogLists();
+
+        var result = await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Null(first.NvdCheckedUtc);
+        Assert.Null(second.NvdCheckedUtc);
+        _nvdClient.Verify(c => c.GetCveAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 }

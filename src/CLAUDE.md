@@ -2412,6 +2412,29 @@ first-found date (Falcon's `created_timestamp`, `HostKevFinding.FoundUtc`), not 
 sync first saw it and so restarts at zero for every row the sync recreates. A row synced before `FoundUtc` existed has it null
 until the next sync fills it.
 
+**Vendor CVE alerts** (`GET /api/integration/v1/vendor-cve-alerts?since=`, `GetVendorCveAlertsQuery`) are how Horizon learns of a
+CISA-listed CVE early enough to ask the vendor that makes it. One row per CVE CISA added on or after `since` (the last 14 days when it is
+left out, newest first, at most 500; a bad date is a 400): `cve`, CISA's `vendor`, `product` and `name`, `vendor_key` (the vendor with only
+letters and digits, lower-cased, to ease a match and never a decision that two names are one vendor), `date_added`, `due_date`,
+`known_ransomware_use`, `short_description`, `required_action`, `cvss_score` and `cvss_severity`, `first_seen_at`, and `affects_fleet` with
+`fleet_sources`. **Every new listing is an alert, whether or not anything here matched it**, because the point is the vendor, and a product
+Kintsugi has no confirmed mapping for (IIS, say) is exactly the case a fleet-only list would miss. `cvss_score` comes from NVD: a CVE that matched
+something installed gets it from the assessment, and every refresh (`ScoreRecentKevCvesAsync`) asks NVD by id for up to 10 CVEs CISA listed in
+the last 30 days that still have none, each asked again after 6 hours (`Vulnerability.NvdCheckedUtc`) if NVD has no score yet. It stays null
+while NVD has not analysed a new CVE (often days), and for a listing older than 30 days. The asks are best effort: NVD refusing stops the
+step for that pass and never fails the refresh. **`affects_fleet` false means "not found", never "not affected"**:
+it is true when an application, operating-system or package match exists, or CrowdStrike holds an open or unmatched finding (a stale
+duplicate does not count), and `fleet_sources` names which. The vendor, product and name are stored on the CVE row from the catalogue
+(`Vulnerability.KevVendorProject`, `KevProduct`, `KevName`, written by `ApplyKevEntry` on every refresh, cleared with the entry); a row that
+predates them has them null until the next refresh, and a CVE with no `date_added` is never listed because it cannot be placed in time.
+**Kintsugi reads no vendor list and sends nothing**: matching the vendor to Vanta's vendors and the emails are Horizon's. It is on Horizon's
+caller list (`CallerList.HorizonCompliance`), not a new one, because the answer is the public catalogue plus one yes or no per CVE and names
+no device; the freshness is the catalogue's, refreshed every hour by `KevCheckBackgroundService` and by the daily assessment.
+
+Each alert also carries `priority` (`critical`: found on this fleet; `high`: not found, but ransomware use or CVSS 9.0+; `normal`: the rest),
+a one-sentence `priority_reason`, and `exprt_rating` (CrowdStrike's highest rating for the CVE, null without one). The rule is
+`GetVendorCveAlertsQueryHandler.Prioritise`: every listing is already exploited, so exposure decides, and a missing CVSS never lowers it.
+
 **The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
 caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
 fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never

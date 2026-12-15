@@ -3891,16 +3891,28 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("KevKnownRansomwareUse")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("KevName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("KevProduct")
+                        .HasColumnType("text");
+
                     b.Property<string>("KevRequiredAction")
                         .HasColumnType("text");
 
                     b.Property<string>("KevShortDescription")
                         .HasColumnType("text");
 
+                    b.Property<string>("KevVendorProject")
+                        .HasColumnType("text");
+
                     b.Property<bool>("KnownExploited")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("LastModifiedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("NvdCheckedUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("PublishedUtc")
