@@ -197,6 +197,17 @@ public class UpdateHistoryTests
     }
 
     [Fact]
+    public async Task AServer_GetsTheFailureButNoRetry()
+    {
+        _host.RecordRole(true);
+
+        await ReportAsync(Ago(1, "KB1", "FAILED", Retryable));
+
+        Assert.NotNull(_filed);
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
     public async Task ARetryStillLive_IsNotSentTwice()
     {
         _live.Add(ForcedPatchRun.Request(_host.Id, "Windows", "Windows", DateTimeOffset.UtcNow, ForcedPatchRun.DefaultLifetime));

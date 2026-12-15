@@ -34,7 +34,7 @@ namespace Kintsugi.Application.UpdateHistory;
 /// <see cref="MaxRetries"/> Patch nows per failure, the second a day after the first and the third three days after the
 /// second (<see cref="Waits"/>); after that the failure stays open in Autonomy for a person and nothing more is sent. It is raised
 /// only from a history report, so a PC that is offline sends none and one that returns collects at most the one live
-/// instruction (it expires after a day). Never for a host in maintenance, never while one is live, and never for a
+/// instruction (it expires after a day). Never for a server (IP-1128: only an administrator's run patches one), never for a host in maintenance, never while one is live, and never for a
 /// cause a retry cannot fix: a full disk is retried by <c>ReportUpdateDownloadsCommandHandler</c> once space is freed, and
 /// one the agent repairs itself (<see cref="OperatingSystemUpdateFailure.Cause.KintsugiRepairs"/>) is left to the agent. It also stops when
 /// the failure closes: a later successful install in the history, or no update waiting. The tries are counted from the
@@ -167,7 +167,9 @@ public class UpdateHistoryFailureSync
     private async Task RetryAsync(Host host, DateTimeOffset now, CancellationToken cancellationToken)
     {
         const string windows = OperatingSystemUpdateFailure.Windows;
-        if (host.IsInMaintenance(now))
+        // IP-1128: a server patches nothing by itself, and a retry would start a patch (and maybe a restart) with no
+        // administrator asking. The failure is still filed above, so a person sees it in Autonomy.
+        if (host.Role == HostRole.Server || host.IsInMaintenance(now))
         {
             return;
         }
