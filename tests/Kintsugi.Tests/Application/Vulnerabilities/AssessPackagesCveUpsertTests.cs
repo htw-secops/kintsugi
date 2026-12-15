@@ -111,6 +111,7 @@ public class AssessPackagesCveUpsertTests
         _settingsRepository.Object,
         _repository.Object,
         _kevCatalogClient.Object,
+        new Mock<IVulnCheckKevClient>().Object,
         _nvdClient.Object,
         _osvClient.Object,
         _packageRepository.Object,

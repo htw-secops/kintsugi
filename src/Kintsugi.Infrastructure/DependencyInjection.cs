@@ -231,6 +231,10 @@ public static class DependencyInjection
         services.AddSingleton<VantaAccessTokenProvider>();
         // CISA's KEV catalogue: one public JSON document, no key, no paging.
         services.AddHttpClient<IKevCatalogClient, KevCatalogClient>();
+        // VulnCheck's KEV catalogue: optional, needs VULNCHECK_API_TOKEN, and never follows a redirect so the token cannot
+        // be sent anywhere but the one fixed address.
+        services.AddHttpClient<IVulnCheckKevClient, VulnCheckKevClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         // The NVD 2.0 API. Its rate limiter is a *singleton* beside the typed client, for the same
         // shape of reason VantaAccessTokenProvider is one: NVD counts requests per source address
         // over a rolling window, so the allowance belongs to the server rather than to a scope.

@@ -2435,6 +2435,17 @@ Each alert also carries `priority` (`critical`: found on this fleet; `high`: not
 a one-sentence `priority_reason`, and `exprt_rating` (CrowdStrike's highest rating for the CVE, null without one). The rule is
 `GetVendorCveAlertsQueryHandler.Prioritise`: every listing is already exploited, so exposure decides, and a missing CVSS never lowers it.
 
+**VulnCheck's list, optional and a second source.** With `VULNCHECK_API_TOKEN` set (a free Community token; blank means CISA only),
+`RefreshVulnCheckAsync` reads what VulnCheck added or changed in the last 3 days from `VulnCheckKevClient`, in the same hourly and daily
+refresh. It writes only the `VulnCheck*` columns and never `KnownExploited`: that flag means "CISA lists it" and drives the screens, the
+exposure counts and the forced patch runs, so a VulnCheck-only CVE must not reach them. It withdraws nothing, and its failure is reported
+without stopping the run. The client's address is fixed and redirects are off, so the token goes only there; it travels in the header, never
+the URL. Everything VulnCheck sends is outsiders' text: stored and shown as plain text, cut to 1000 characters, never passed to an AI prompt, and
+its links to public exploit code are dropped. The vendor alerts carry `sources`, `cisa_date_added`, `vulncheck_date_added` and
+`vulncheck_evidence` (`canary`: its honeypots saw it; `reported`: someone's report, weaker). `GetFleetCveSourcesAsync` finds a
+VulnCheck-only CVE on the fleet through all matches, not only CISA-flagged ones. Not done: VulnCheck's paging past one page of 100,
+and its required credit on a screen (the Community terms ask for "prominent attribution"); ask before shipping to users.
+
 **The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
 caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
 fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never
