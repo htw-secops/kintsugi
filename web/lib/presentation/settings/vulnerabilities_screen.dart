@@ -275,7 +275,10 @@ class _VulnerabilitiesFormState extends State<_VulnerabilitiesForm> {
                     const HintText(
                       'Off by default. When on, a proposal NVD’s dictionary contains is accepted '
                       'without a person only if the reported name is exactly the product name, for '
-                      'example “Google Chrome”. Anything less sure stays in CVE Mapping for you.',
+                      'example “Google Chrome”. Anything less sure stays in CVE Mapping for you. The '
+                      'check does not compare the vendor, so a same-named product from another vendor '
+                      'could be accepted; those rows are marked “Confirmed automatically” so you can '
+                      'review them.',
                     ),
                   ],
                 ),
