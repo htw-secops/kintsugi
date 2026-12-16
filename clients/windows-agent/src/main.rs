@@ -43,6 +43,7 @@ mod patch_cycle;
 mod policy;
 mod printers;
 mod presence;
+mod process;
 mod priority_updates;
 mod progress_window;
 mod popup;
