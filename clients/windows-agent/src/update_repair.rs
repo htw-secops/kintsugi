@@ -458,6 +458,9 @@ pub(crate) trait Steps {
 /// Runs the ladder for `first`, the failure of the install that started it. `Ok` carries what fixed it, `Err` is the
 /// `NEEDS_REPAIR` failure with the original one inside it.
 pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut dyn Steps) -> Result<(os_update::InstallOutcome, &'static str)> {
+    // Held for every rung: a step cut short by the PC sleeping is the failure IP-1153 saw. Released on every way out, the
+    // error returns included. See `keep_awake`, which also stands down on battery, as `steps.blocked` does for a low one.
+    let _awake = crate::keep_awake::KeepAwake::acquire();
     let mut tried: Vec<String> = Vec::new();
     let label = store.kb.as_deref().map_or_else(|| store.hresult.clone(), |kb| format!("{kb}, {}", store.hresult));
 
