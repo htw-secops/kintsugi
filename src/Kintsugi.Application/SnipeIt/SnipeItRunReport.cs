@@ -23,8 +23,9 @@ namespace Kintsugi.Application.SnipeIt;
 /// too, as <c>Kind</c> <c>monitor</c>.</param>
 /// <param name="StatusCounts">How many matched PCs sit on each Snipe-IT status label, so an administrator can see what the
 /// labels hold before deciding which ones mean "remove from Kintsugi".</param>
-/// <param name="StatusHosts">The matched PCs whose status label is of type archived or undeployable (retired, lost, pending
-/// disposal, defective, pending wipe), capped. Read only: the sync removes nothing because of it.</param>
+/// <param name="StatusHosts">The PCs whose status label is of any type but deployable (retired, lost, pending disposal,
+/// defective, pending wipe...), capped. Includes a PC whose only asset is archived (Retired - Disposed), which Snipe's
+/// default list never returns. Read only: the sync removes nothing because of it.</param>
 /// <param name="Monitors">The monitor half (IP-1137): which PCs were in an office and what it did to their monitors.
 /// <see cref="Matched"/>, <see cref="NotInSnipe"/>, <see cref="Updated"/> and <see cref="Unchanged"/> count PCs only;
 /// <see cref="Failed"/> and the breaker count both.</param>

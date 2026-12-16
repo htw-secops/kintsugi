@@ -120,12 +120,23 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             .ToList();
 
         IReadOnlyList<SnipeItAsset> assets;
+        IReadOnlyList<SnipeItAsset> archived = [];
+        string? archivedError = null;
         IReadOnlyList<SnipeItItem> models, manufacturers;
         try
         {
             assets = await _snipe.ListAssetsAsync(connection, cancellationToken);
             models = await _snipe.ListAsync(connection, SnipeItList.Models, cancellationToken);
             manufacturers = await _snipe.ListAsync(connection, SnipeItList.Manufacturers, cancellationToken);
+            try
+            {
+                archived = await _snipe.ListArchivedAssetsAsync(connection, cancellationToken);
+            }
+            catch (ExternalServiceException ex)
+            {
+                // Only the status report needs them: a failed read leaves it without archived PCs, never stops the sync.
+                archivedError = $"Archived assets could not be read, so PCs marked Retired - Disposed are not listed. {ex.Message}";
+            }
         }
         catch (ExternalServiceException ex)
         {
@@ -136,7 +147,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
 
         // The office internet addresses are the Printers page's (SnipeItOffice): one list, read once per run.
         var offices = await _printers.GetSettingsAsync(cancellationToken);
-        var plan = Planner.Build(settings, hosts, assets, models, manufacturers, offices);
+        var plan = Planner.Build(settings, hosts, assets, models, manufacturers, offices, archived);
         if (!dryRun)
         {
             // "Allow this run once" is spent by the next real run that gets as far as a plan, whatever that run turns out
@@ -163,7 +174,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         var skipped = plan.Skipped.Take(SnipeItSync.MaxListEntries).ToList();
         var notInSnipe = plan.NotInSnipe.Take(SnipeItSync.MaxListEntries).ToList();
         var statusHosts = plan.StatusHosts?.Take(SnipeItSync.MaxListEntries).ToList();
-        var warnings = plan.Warnings.Take(SnipeItSync.MaxListEntries).ToList();
+        var warnings = plan.Warnings.Concat(archivedError is null ? [] : [archivedError]).Take(SnipeItSync.MaxListEntries).ToList();
         var truncated = plan.Writes.Count > SnipeItSync.MaxPlanEntries;
 
         if (dryRun || (tripped && !allowOnce))
@@ -378,8 +389,15 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             IReadOnlyList<SnipeItAsset> assets,
             IReadOnlyList<SnipeItItem> models,
             IReadOnlyList<SnipeItItem> manufacturers,
-            PrinterSettings? offices = null)
+            PrinterSettings? offices = null,
+            IReadOnlyList<SnipeItAsset>? archived = null)
         {
+            var archivedBySerial = (archived ?? [])
+                .Where(a => !string.IsNullOrWhiteSpace(a.Serial))
+                .GroupBy(a => SnipeItSync.Key(a.Serial))
+                .Where(g => g.Count() == 1)
+                .ToDictionary(g => g.Key, g => g.Single(), StringComparer.Ordinal);
+
             var bySerial = assets
                 .Where(a => !string.IsNullOrWhiteSpace(a.Serial))
                 .GroupBy(a => SnipeItSync.Key(a.Serial))
@@ -409,6 +427,22 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             var statusHosts = new List<SnipeItHostStatus>();
             var matched = 0;
 
+            // Counts every status; lists a PC whose status is anything but deployable (archived, undeployable, pending), so
+            // Pending Disposal and Pending Wipe show beside Retired and Missing.
+            void AddStatus(Host host, SnipeItAsset asset)
+            {
+                if (string.IsNullOrWhiteSpace(asset.StatusName))
+                {
+                    return;
+                }
+
+                statusCounts[asset.StatusName] = statusCounts.GetValueOrDefault(asset.StatusName) + 1;
+                if (asset.StatusType is not (null or "deployable"))
+                {
+                    statusHosts.Add(new SnipeItHostStatus(host.Hostname, host.SerialNumber.Trim(), asset.StatusName, asset.StatusType, host.LastSeenUtc));
+                }
+            }
+
             foreach (var (host, inventory) in hosts)
             {
                 if (!SnipeItSync.IsUsableSerial(host.SerialNumber))
@@ -429,20 +463,20 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                 // on at provisioning and recorded then, so a sync-created asset would carry a placeholder tag, and once
                 // provisioning recorded the PC itself its serial would be on two assets and skipped as ambiguous for good.
                 // Not a write, not an error, and not counted by the breaker or the failed-write limit.
+                if (candidates is null && archivedBySerial.TryGetValue(SnipeItSync.Key(host.SerialNumber), out var gone))
+                {
+                    // Only an archived asset holds this serial: the PC is finished with in Snipe, not missing from it.
+                    AddStatus(host, gone);
+                    continue;
+                }
+
                 if (candidates?.Single() is not { } asset)
                 {
                     notInSnipe.Add(new SnipeItNotInSnipe(host.Hostname, host.SerialNumber.Trim(), host.LastSeenUtc));
                     continue;
                 }
 
-                if (!string.IsNullOrWhiteSpace(asset.StatusName))
-                {
-                    statusCounts[asset.StatusName] = statusCounts.GetValueOrDefault(asset.StatusName) + 1;
-                    if (asset.StatusType is "archived" or "undeployable")
-                    {
-                        statusHosts.Add(new SnipeItHostStatus(host.Hostname, host.SerialNumber.Trim(), asset.StatusName, asset.StatusType, host.LastSeenUtc));
-                    }
-                }
+                AddStatus(host, asset);
 
                 var values = new Dictionary<string, object>(StringComparer.Ordinal);
                 var changes = new List<SnipeItFieldChange>();

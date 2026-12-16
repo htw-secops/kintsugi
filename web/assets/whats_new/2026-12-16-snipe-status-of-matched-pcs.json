@@ -1,1 +1,1 @@
-{"changes": [{"kind": "new", "text": "The Snipe-IT sync now shows the Snipe-IT status of each PC it matches (for example Retired or Missing), and lists the PCs Snipe-IT marks as retired or unusable. It only reports: nothing is removed."}]}
+{"changes": [{"kind": "new", "text": "The Snipe-IT sync now shows the Snipe-IT status of each PC it matches (for example Retired, Missing or Pending Disposal), and lists the PCs Snipe-IT does not count as in use, including ones marked Retired - Disposed. It only reports: nothing is removed."}]}

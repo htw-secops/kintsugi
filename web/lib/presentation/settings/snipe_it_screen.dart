@@ -658,8 +658,8 @@ class SnipeItLastRun extends StatelessWidget {
           ],
           if (report.statusHosts.isNotEmpty) ...[
             const SizedBox(height: 16),
-            SubHeadingTight('Marked retired or unusable in Snipe-IT (${report.statusHosts.length})'),
-            const HintText('A PC here that still checks in is worth a look.'),
+            SubHeadingTight('Not in use according to Snipe-IT (${report.statusHosts.length})'),
+            const HintText('Retired, lost, pending disposal or wipe, defective. A PC here that still checks in is worth a look.'),
             KintsugiTable(
               minWidth: 600,
               columns: const [

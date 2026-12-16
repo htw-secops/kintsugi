@@ -220,7 +220,7 @@ class SnipeItRunReport extends Equatable {
   /// How many matched PCs sit on each Snipe-IT status label.
   final Map<String, int> statusCounts;
 
-  /// Matched PCs whose status label is archived or undeployable (retired, lost, pending disposal...), capped at 500.
+  /// PCs whose status label is anything but deployable (retired, lost, pending disposal...), capped at 500.
   final List<SnipeItHostStatus> statusHosts;
 
   @override

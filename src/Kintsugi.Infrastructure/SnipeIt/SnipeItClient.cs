@@ -123,6 +123,9 @@ public class SnipeItClient : ISnipeItClient
     public async Task<IReadOnlyList<SnipeItAsset>> ListAssetsAsync(SnipeItConnection connection, CancellationToken cancellationToken) =>
         (await ListRowsAsync(connection, "hardware", cancellationToken)).Select(ReadAsset).OfType<SnipeItAsset>().ToList();
 
+    public async Task<IReadOnlyList<SnipeItAsset>> ListArchivedAssetsAsync(SnipeItConnection connection, CancellationToken cancellationToken) =>
+        (await ListRowsAsync(connection, "hardware?status=Archived", cancellationToken)).Select(ReadAsset).OfType<SnipeItAsset>().ToList();
+
     public async Task<IReadOnlyList<SnipeItItem>> ListAsync(SnipeItConnection connection, SnipeItList list, CancellationToken cancellationToken)
     {
         var path = list switch
@@ -200,7 +203,7 @@ public class SnipeItClient : ISnipeItClient
         int total;
         do
         {
-            var page = await SendAsync(connection, HttpMethod.Get, $"{path}?limit={PageSize}&offset={all.Count}", null, isRead: true, cancellationToken);
+            var page = await SendAsync(connection, HttpMethod.Get, $"{path}{(path.Contains('?') ? '&' : '?')}limit={PageSize}&offset={all.Count}", null, isRead: true, cancellationToken);
             if (!page.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Array
                 || !page.TryGetProperty("total", out var totalElement) || !totalElement.TryGetInt32(out total))
             {

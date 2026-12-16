@@ -2547,7 +2547,12 @@ run until an administrator switches dry run off**.
   `DropSnipeItPcCreateSettings`. Monitors still create: their tag is the sync's (`<prefix>-<serial>`), not a sticker.
 - **The sync reads each matched PC's Snipe status label and reports it, nothing more.** `SnipeItAsset.StatusName` /
   `StatusType` come from Snipe's `status_label`; `SnipeItRunReport.StatusCounts` counts matched PCs per label and
-  `StatusHosts` lists those whose type is `archived` or `undeployable` (retired, lost, pending disposal...), capped at 500.
+  `StatusHosts` lists those whose type is anything but `deployable` (at HTW: Retired - Awaiting Certificate and Missing - Lost
+  or Stolen are `undeployable`; Pending Disposal, Defective and Pending Wipe are `pending`), capped at 500. **Snipe's
+  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`; 2640 of 3388 at HTW), so
+  `ListArchivedAssetsAsync` reads them separately, for this report only: merging them into the sync's list would make a
+  re-provisioned PC's serial look ambiguous and skip it. A PC whose only asset is archived is listed here, not under "Not
+  in Snipe-IT". If that read fails the run only warns.
   Nothing is removed because of a status yet: which labels mean "finished with" is an administrator's decision, and a PC
   marked lost or stolen must never be removed, since a check-in from it is the signal that matters.
 - **The change breaker** (`SnipeItSync.Trips`). A run stops before writing when it would change more than

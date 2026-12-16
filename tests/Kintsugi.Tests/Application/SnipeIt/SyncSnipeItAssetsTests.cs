@@ -292,6 +292,24 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task APcWhoseOnlyAssetIsArchived_IsListedWithItsStatus_NotAsMissingFromSnipe_AndAPendingStatusIsListedToo()
+    {
+        await AddHost("PC-DISPOSED", "SERIAL0001");
+        await AddHost("PC-PENDING", "SERIAL0002");
+        _snipe.Archived.Add(new SnipeItAsset(201, "SERIAL0001", "PC-DISPOSED", "TAG-201", null, null, new Dictionary<string, string?>(),
+            StatusName: "Retired - Disposed", StatusType: "archived"));
+        UpToDate(102, "PC-PENDING", "SERIAL0002");
+        _snipe.Assets[102] = _snipe.Assets[102] with { StatusName = "In Stock - Pending Disposal", StatusType = "pending" };
+
+        var report = await Run();
+
+        Assert.Equal(0, report.NotInSnipe);
+        Assert.Equal(
+            new[] { ("PC-DISPOSED", "Retired - Disposed"), ("PC-PENDING", "In Stock - Pending Disposal") },
+            report.StatusHosts!.Select(h => (h.Hostname, h.Status)).Order().ToArray());
+    }
+
+    [Fact]
     public async Task AnUnmatchedPc_IsListedNotInSnipe_InARealRunAndADryRun_AndNothingIsCreated()
     {
         // IP-1138: Snipe owns the tag (a sticker recorded at provisioning), so a PC Snipe lacks is listed for a technician,
@@ -535,6 +553,11 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
             Assets[asset.Id] = copy;
             return copy;
         }
+
+        public List<SnipeItAsset> Archived { get; } = [];
+
+        public Task<IReadOnlyList<SnipeItAsset>> ListArchivedAssetsAsync(SnipeItConnection connection, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<SnipeItAsset>>(Archived.ToList());
 
         public Task<IReadOnlyList<SnipeItAsset>> ListAssetsAsync(SnipeItConnection connection, CancellationToken cancellationToken)
         {

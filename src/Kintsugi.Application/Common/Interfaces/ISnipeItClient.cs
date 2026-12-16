@@ -34,6 +34,11 @@ public interface ISnipeItClient
     /// returning a partial list, which would look like assets that do not exist.</summary>
     Task<IReadOnlyList<SnipeItAsset>> ListAssetsAsync(SnipeItConnection connection, CancellationToken cancellationToken);
 
+    /// <summary>Every archived asset (<c>hardware?status=Archived</c>). <see cref="ListAssetsAsync"/> never returns them: Snipe's
+/// default list leaves archived assets out, so a PC marked Retired - Disposed is only found here. Read for the status report
+/// alone, never merged into the sync's own list: a serial on both an archived and a live asset would read as ambiguous.</summary>
+    Task<IReadOnlyList<SnipeItAsset>> ListArchivedAssetsAsync(SnipeItConnection connection, CancellationToken cancellationToken);
+
     /// <summary>Every row of a simple list (models, manufacturers, status labels, categories, fieldsets), whole.</summary>
     Task<IReadOnlyList<SnipeItItem>> ListAsync(SnipeItConnection connection, SnipeItList list, CancellationToken cancellationToken);
 
