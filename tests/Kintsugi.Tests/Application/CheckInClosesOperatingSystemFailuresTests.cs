@@ -65,7 +65,7 @@ public class CheckInClosesOperatingSystemFailuresTests
         hosts.Setup(r => r.GetBySerialNumberAsync("S1", It.IsAny<CancellationToken>())).ReturnsAsync(host);
         var failures = new Mock<IPatchFailureRepository>();
         failures.Setup(r => r.GetOutstandingForHostAsync(host.Id, It.IsAny<CancellationToken>())).ReturnsAsync(outstanding);
-        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object, Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines());
+        var handler = new CreateHostCommandHandler(hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), failures.Object, Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines(), Mock.Of<ILocationSettingsRepository>());
 
         await handler.Handle(new CreateHostCommand(host.Hostname, "S1", OperatingSystemUpdateAvailable: available), CancellationToken.None);
     }

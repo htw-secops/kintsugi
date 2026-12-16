@@ -204,6 +204,9 @@ class _Sidebar extends StatelessWidget {
                   selected: location == Routes.hosts || location.startsWith('${Routes.hosts}/'),
                 ),
                 const SizedBox(height: 8),
+                // Where the devices are (IP-1218): about hosts, so it sits next to them.
+                _NavLink(label: 'Locations', path: Routes.locations, selected: location == Routes.locations),
+                const SizedBox(height: 8),
                 // Beside Hosts rather than under Applications: it answers "which machines are in
                 // trouble", which spans operating system and application failures alike.
                 _NavLink(
@@ -365,6 +368,11 @@ class _Sidebar extends StatelessWidget {
                       label: 'GitHub',
                       path: Routes.settingsGitHub,
                       selected: location == Routes.settingsGitHub,
+                    ),
+                    _SubNavLink(
+                      label: 'Location',
+                      path: Routes.settingsLocation,
+                      selected: location == Routes.settingsLocation,
                     ),
                     _SubNavLink(
                       label: 'Outlook Signatures',

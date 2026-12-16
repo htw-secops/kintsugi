@@ -3193,6 +3193,16 @@ mode, never one Windows Installer reports installed, after `reg.exe export` to
 `C:\ProgramData\Kintsugi\removed-uninstall-entries\<code>-<yyyyMMddHHmmss>.reg` (a failed backup keeps the key). With no
 entry left and the package unlisted, the run exits 0; otherwise winget's failure stands.
 
+**The action modes report the installer's own exit code and log errors (IP-1223).** `--install` and `--uninstall` used
+to let winget's output go and report only their own last line, so a Prohibited Windows PC Health Check failing hourly
+read just "winget uninstall exited with 0x8A150030" (the app's own uninstaller ran and failed) and the cause could not
+be seen. Both winget calls now run with `--log $installerLog`, echo winget's lines and keep them in
+`$script:WingetOutput`, and a failure writes `Get-InstallerEvidence` (winget's "... failed with exit code: N" and the
+installer log's errors, a dozen 300-character lines at most) to stderr before the final "winget <mode> exited with"
+line, which stays last. `Get-InstallerExitCode` and `Get-InstallerEvidence` live in the `installerEvidence` section,
+composed before the action modes and shared with the upgrade path: keep one definition. `$LASTEXITCODE` is captured
+straight after the call and restored after the echo, as the ok-code check and the leftover-entry block read it.
+
 **An ARM64 PC accepts an Intel-templated MSI named for ARM64 (IP-1211).** DisplayLink ships its ARM64 drivers in a
 32-bit installer package, `DisplayLink_arm64.msi`, whose summary Template says `Intel`; `Test-Arm64Msi` accepts that
 name as well as a Template of `Arm64`, so the IP-1191 reinstall is not refused for "no ARM64 MSI".
@@ -3466,3 +3476,24 @@ which one, and what it changes for the user is IT's decision; the policy must be
   the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
   the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
 
+## Device location (IP-1218)
+
+Windows agents (IP-1219) post position readings; the admin UI draws them. **Off for the whole fleet until switched on**
+(`LocationSettings.Enabled`), or for one host (`Host.LocationEnabledOverride`).
+
+- **One resolver for what is in force: `LocationPolicyResolver`** (override ?? fleet). The check-in answer
+  (`CreateHostResult.Location`), the `POST /api/host-location` answer and the admin views all read it, so they cannot disagree.
+  It rides on the check-in, not on `patching-policy`, which is fleet-wide and carries no host identity.
+- **`POST /api/host-location` is an agent route** (`host-location` is in nginx's agent regex and the copy of it in the root
+  `CLAUDE.md`; `[RequireAgentIdentity]`). 400 only for a shape error (no serial, over 500 readings). A bad coordinate, accuracy,
+  future or too-old time, or a duplicate `(host, capturedUtc)` is **skipped and counted**, never a failure, so an agent that resends
+  a batch cannot loop. A host whose effective setting is off stores nothing but still records its status: the server enforces
+  "off", not the agent.
+- **Wire spelling** (the contract for the agent): `source` is `satellite|wifi|cellular|ipAddress|unknown`, `trigger` is
+  `timer|wake|networkChange`, `status` is `ok|deviceLocationOff|serviceDisabled|accessDenied|noFix|error`, all camelCase strings
+  (`HostLocationWire`). They are strings in the command, not enums, so a word a newer agent adds cannot fail the request; an unknown
+  one maps to `unknown` / `timer` / `error`.
+- **Retention**: `HostLocationPruner`, from the existing daily loop in `HostEventPruneBackgroundService`. No "last location" column
+  on `Host`: the latest per host is read on the `(HostId, CapturedUtc)` index.
+- **Who looked**: every read of a position (`AdminLocationsController`) writes one `ILogger` line with the administrator's verified
+  email. shortcut: that is not an audit event, because nothing ships events yet; move it when the audit pipeline does.

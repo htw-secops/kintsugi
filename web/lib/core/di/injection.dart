@@ -4,6 +4,7 @@ import '../../data/repositories/agent_package_repository_impl.dart';
 import '../../data/repositories/ai_usage_repository_impl.dart';
 import '../../data/repositories/appearance_repository_impl.dart';
 import '../../data/repositories/application_repository_impl.dart';
+import '../../data/repositories/location_repository_impl.dart';
 import '../../data/repositories/kev_finding_repository_impl.dart';
 import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
@@ -33,6 +34,7 @@ import '../../data/repositories/windows_repair_media_repository_impl.dart';
 import '../../domain/usecases/ai_usage_usecases.dart';
 import '../../domain/usecases/appearance_usecases.dart';
 import '../../domain/usecases/application_usecases.dart';
+import '../../domain/usecases/location_usecases.dart';
 import '../../domain/usecases/managed_application_usecases.dart';
 import '../../domain/usecases/client_usecases.dart';
 import '../../domain/usecases/host_usecases.dart';
@@ -152,6 +154,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<GitHubSettingsRepository>(GitHubSettingsRepositoryImpl(api, locator<PageNavigator>()))
     ..registerSingleton<PatchingPolicySettingsRepository>(PatchingPolicySettingsRepositoryImpl(api))
     ..registerSingleton<RestartPolicySettingsRepository>(RestartPolicySettingsRepositoryImpl(api))
+    ..registerSingleton<LocationRepository>(LocationRepositoryImpl(api))
     ..registerSingleton<VantaSettingsRepository>(VantaSettingsRepositoryImpl(api))
     ..registerSingleton<FalconSettingsRepository>(FalconSettingsRepositoryImpl(api))
     ..registerSingleton<DeviceInvestigationSettingsRepository>(DeviceInvestigationSettingsRepositoryImpl(api))
@@ -326,6 +329,12 @@ void _registerUseCases() {
     ..registerSingleton(UpdatePatchingPolicySettings(policy))
     ..registerSingleton(GetRestartPolicySettings(restartPolicy))
     ..registerSingleton(UpdateRestartPolicySettings(restartPolicy))
+    ..registerSingleton(GetLocationSettings(locator<LocationRepository>()))
+    ..registerSingleton(UpdateLocationSettings(locator<LocationRepository>()))
+    ..registerSingleton(GetLatestLocations(locator<LocationRepository>()))
+    ..registerSingleton(GetHostLocationHistory(locator<LocationRepository>()))
+    ..registerSingleton(GetHostLocationSummary(locator<LocationRepository>()))
+    ..registerSingleton(SetHostLocationOverride(locator<LocationRepository>()))
     ..registerSingleton(GetFalconSettings(locator<FalconSettingsRepository>()))
     ..registerSingleton(UpdateFalconSettings(locator<FalconSettingsRepository>()))
     ..registerSingleton(GetVantaSettings(vanta))

@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "When Kintsugi can't install or remove an application, Patch Health now shows the installer's own error and the lines of its log that say why, instead of only winget's exit code. This takes effect with the next deploy of the server; no agent update is needed."
+    }
+  ]
+}

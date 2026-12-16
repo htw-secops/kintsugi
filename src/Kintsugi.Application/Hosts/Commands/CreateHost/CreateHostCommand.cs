@@ -134,4 +134,12 @@ public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedChec
     /// <see cref="RestartPolicy"/>, by the agents' server patch run (IP-1131). CheckInAnswerShapeTests pins where it lands.
     /// </summary>
     public ServerPatchingDto? ServerPatching { get; init; }
+
+    /// <summary>
+    /// This host's effective device-location setting (IP-1218): its own override, else the fleet's, resolved by
+    /// <see cref="Kintsugi.Application.Location.LocationPolicyResolver"/>. It rides on the check-in so a host that is not
+    /// collecting learns it has been switched on at its next check-in; it is not in <c>patching-policy</c>, which is
+    /// fleet-wide and carries no host identity. Sent to every host; only an agent that collects location reads it.
+    /// </summary>
+    public Kintsugi.Application.Location.HostLocationPolicyDto? Location { get; init; }
 }

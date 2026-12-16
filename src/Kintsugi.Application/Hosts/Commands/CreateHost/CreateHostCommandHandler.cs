@@ -17,11 +17,13 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     private readonly IPatchFailureRepository _failures;
     private readonly IRestartPolicyRepository _restartPolicy;
     private readonly IWindowsPatchBaselineRepository _baselines;
+    private readonly ILocationSettingsRepository _locationSettings;
 
     public CreateHostCommandHandler(
         IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer, IPatchFailureRepository failures,
-        IRestartPolicyRepository restartPolicy, IWindowsPatchBaselineRepository baselines)
+        IRestartPolicyRepository restartPolicy, IWindowsPatchBaselineRepository baselines, ILocationSettingsRepository locationSettings)
     {
+        _locationSettings = locationSettings;
         _baselines = baselines;
         _restartPolicy = restartPolicy;
         _hostRepository = hostRepository;
@@ -73,6 +75,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             return new CreateHostResult(await ForAgentAsync(existing, cancellationToken), WasCreated: false, suggestedCheckInMinute, await RestartPolicyFor(existing, cancellationToken))
             {
                 ServerPatching = ServerPatchingDto.For(existing, DateTimeOffset.UtcNow),
+                Location = Location.LocationPolicyResolver.For(existing, await _locationSettings.GetAsync(cancellationToken)),
             };
         }
 
@@ -108,6 +111,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         return new CreateHostResult(await ForAgentAsync(host, cancellationToken), WasCreated: true, suggestedCheckInMinute, await RestartPolicyFor(host, cancellationToken))
         {
             ServerPatching = ServerPatchingDto.For(host, DateTimeOffset.UtcNow),
+            Location = Location.LocationPolicyResolver.For(host, await _locationSettings.GetAsync(cancellationToken)),
         };
     }
 

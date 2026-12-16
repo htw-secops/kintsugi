@@ -1172,6 +1172,30 @@ silently re-maps every value.
 - **`knownDepartments` is read-only.** It is the departments the hosts are filed under, so a rule is picked from a list and not typed; the mapper does not send it back. Matching on the server is exact, ignoring case and spaces.
 - The form parses numbers leniently and lets the server validate, as the patching policy does: the limits live in one place.
 
+## Locations (device location, IP-1218)
+
+`presentation/locations/`, a top-level screen beside Hosts, plus `settings/location_*` (Settings > Location) and the Location
+section of the host details panel (`hosts/host_location_section.dart`).
+
+- **One pin per host, from `GET /api/admin/locations/latest`, refreshed every 60 s** by the `Polling` mixin. `LocationsBloc` reads
+  the retention (`/settings/location`) once, only for the date picker's window. A pin older than 24 h is drawn grey; the label is
+  the person, else the host name, and the server never sends the full name (`AssignedPerson.ShortName`).
+- **The camera is fitted by `MapOptions.initialCameraFit` and the `FlutterMap`'s key**: a change of view (first answer, one host's
+  day) is a new key and so a new fit, while a poll that changes neither keeps the person's pan and zoom. Do not "fix" it with a
+  `MapController` call before the map is built.
+- **OpenStreetMap's tile policy needs the visible "© OpenStreetMap contributors"** (`SimpleAttributionLayer`) and a real
+  `userAgentPackageName`. There is no CSP anywhere (nginx sets none and `web/index.html` has no meta tag), so nothing needed
+  allowing for `tile.openstreetmap.org`; if a CSP is ever added, the tile fetch needs `img-src https://tile.openstreetmap.org`.
+  shortcut: the tiles come from tile.openstreetmap.org, which sees the administrator's IP and the area viewed, and OSM's tile policy
+  is for light use, so self-host tiles if use grows.
+- **`/locations?host=<id>` opens straight into that host's history for today**; the route is keyed on `host` for the reason `/hosts`
+  is keyed on its query. History asks for the *local* calendar day as a UTC span (`LocationsBloc.dayRange`); the server refuses
+  more than 31 days.
+- **Every enum is a camelCase string on the wire** (`LocationStatus.wireName`; source and trigger are kept as the words, so a word a
+  newer agent adds still displays). An unknown status reads as `error`.
+- **A bloc handler must await before it reads `state`.** `state.copyWith(pins: await read())` evaluates `state` first and writes back
+  a stale copy that undoes a history opened meanwhile; the tests pin it.
+
 ## The asset register on the Hosts page, and its settings
 
 The server's half (the hourly pull, what a short pull keeps, the host-health route) is in `src/CLAUDE.md`. The shapes
