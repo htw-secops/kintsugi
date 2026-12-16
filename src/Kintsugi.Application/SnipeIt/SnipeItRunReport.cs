@@ -21,6 +21,10 @@ namespace Kintsugi.Application.SnipeIt;
 /// <param name="Plan">Per asset, what was (or would be) written, old value to new. Capped at
 /// <see cref="SnipeItSync.MaxPlanEntries"/>; <paramref name="PlanTruncated"/> says when it was cut. Monitors are in it
 /// too, as <c>Kind</c> <c>monitor</c>.</param>
+/// <param name="StatusCounts">How many matched PCs sit on each Snipe-IT status label, so an administrator can see what the
+/// labels hold before deciding which ones mean "remove from Kintsugi".</param>
+/// <param name="StatusHosts">The matched PCs whose status label is of type archived or undeployable (retired, lost, pending
+/// disposal, defective, pending wipe), capped. Read only: the sync removes nothing because of it.</param>
 /// <param name="Monitors">The monitor half (IP-1137): which PCs were in an office and what it did to their monitors.
 /// <see cref="Matched"/>, <see cref="NotInSnipe"/>, <see cref="Updated"/> and <see cref="Unchanged"/> count PCs only;
 /// <see cref="Failed"/> and the breaker count both.</param>
@@ -42,7 +46,9 @@ public sealed record SnipeItRunReport(
     IReadOnlyList<SnipeItPlannedAsset> Plan,
     bool PlanTruncated,
     SnipeItMonitorSummary? Monitors = null,
-    IReadOnlyList<SnipeItNotInSnipe>? NotInSnipeHosts = null)
+    IReadOnlyList<SnipeItNotInSnipe>? NotInSnipeHosts = null,
+    IReadOnlyDictionary<string, int>? StatusCounts = null,
+    IReadOnlyList<SnipeItHostStatus>? StatusHosts = null)
 {
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -76,6 +82,10 @@ public sealed record SnipeItSkip(string Hostname, string Serial, string Reason, 
 /// <summary>A Windows PC whose serial is on no Snipe-IT asset (IP-1138): listed so a technician can record it with its
 /// sticker tag, never created by the sync. <see cref="LastSeenUtc"/> is its last check-in.</summary>
 public sealed record SnipeItNotInSnipe(string Hostname, string Serial, DateTimeOffset? LastSeenUtc);
+
+/// <summary>A matched PC and the Snipe-IT status label its asset carries, with that label's type. <see cref="LastSeenUtc"/> is
+/// its last check-in: a PC marked finished that still checks in is the one to look at.</summary>
+public sealed record SnipeItHostStatus(string Hostname, string Serial, string Status, string? StatusType, DateTimeOffset? LastSeenUtc);
 
 /// <summary>The monitor half of a run (IP-1137). In a dry run the created, updated and checked-out counts are what a real
 /// run would do.</summary>

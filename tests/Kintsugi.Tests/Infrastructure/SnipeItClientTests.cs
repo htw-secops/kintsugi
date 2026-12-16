@@ -12,6 +12,17 @@ public class SnipeItClientTests
 {
     private static readonly SnipeItConnection Connection = new("https://snipe.example.com/", "made-up-token");
 
+    [Fact]
+    public void ReadAsset_ReadsTheStatusLabelNameAndType()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            """{"id":7,"serial":"S1","status_label":{"id":3,"name":"Retired - Awaiting Certificate","status_type":"archived","status_meta":"archived"}}""");
+
+        var asset = SnipeItClient.ReadAsset(doc.RootElement)!;
+
+        Assert.Equal(("Retired - Awaiting Certificate", "archived"), (asset.StatusName, asset.StatusType));
+    }
+
     private sealed class Script : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, int, HttpResponseMessage> _respond;

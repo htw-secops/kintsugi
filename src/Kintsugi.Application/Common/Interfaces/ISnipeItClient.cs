@@ -74,7 +74,9 @@ public enum SnipeItList
 /// <summary>One Snipe asset as the sync reads it. <see cref="CustomFields"/> is keyed by <c>db_column_name</c> (Snipe
 /// keys its own JSON by the field's label, which an administrator can rename). <see cref="CategoryId"/> (the model's
 /// category), <see cref="RtdLocationId"/> (the default location) and <see cref="AssignedTo"/> (what it is checked out
-/// to, if anything) are read for the monitor half (IP-1137).</summary>
+/// to, if anything) are read for the monitor half (IP-1137). <see cref="StatusName"/> and <see cref="StatusType"/> (Snipe's
+/// <c>status_label</c> name, and its type: <c>deployable</c>, <c>pending</c>, <c>undeployable</c> or <c>archived</c>) are read so
+/// the run can list the PCs Snipe says are finished with; nothing is written back to them.</summary>
 public sealed record SnipeItAsset(
     int Id,
     string? Serial,
@@ -85,7 +87,9 @@ public sealed record SnipeItAsset(
     IReadOnlyDictionary<string, string?> CustomFields,
     int? CategoryId = null,
     int? RtdLocationId = null,
-    SnipeItAssignment? AssignedTo = null);
+    SnipeItAssignment? AssignedTo = null,
+    string? StatusName = null,
+    string? StatusType = null);
 
 /// <summary>What an asset is checked out to: Snipe's <c>assigned_to</c>, whose <see cref="Type"/> is <c>location</c>,
 /// <c>user</c> or <c>asset</c>.</summary>

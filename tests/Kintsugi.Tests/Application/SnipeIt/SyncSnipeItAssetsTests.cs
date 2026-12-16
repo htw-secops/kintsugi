@@ -265,6 +265,33 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task APcWhoseAssetIsRetiredOrUndeployable_IsListedWithItsStatus_AndCountedPerStatus_AndNothingIsRemoved()
+    {
+        await AddHost("PC-RETIRED", "SERIAL0001");
+        await AddHost("PC-LOST", "SERIAL0002");
+        await AddHost("PC-LIVE", "SERIAL0003");
+        foreach (var (id, serial, status, type) in new[]
+                 {
+                     (101, "SERIAL0001", "Retired - Awaiting Certificate", "archived"),
+                     (102, "SERIAL0002", "Missing - Lost or Stolen", "undeployable"),
+                     (103, "SERIAL0003", "Deployed", "deployable"),
+                 })
+        {
+            UpToDate(id, "PC-" + id, serial);
+            _snipe.Assets[id] = _snipe.Assets[id] with { StatusName = status, StatusType = type };
+        }
+
+        var report = await Run();
+
+        Assert.Equal(
+            new[] { ("PC-LOST", "Missing - Lost or Stolen"), ("PC-RETIRED", "Retired - Awaiting Certificate") },
+            report.StatusHosts!.Select(h => (h.Hostname, h.Status)).Order().ToArray());
+        Assert.Equal(1, report.StatusCounts!["Deployed"]);
+        Assert.Equal(3, report.StatusCounts.Values.Sum());
+        Assert.Empty(_snipe.Updates);
+    }
+
+    [Fact]
     public async Task AnUnmatchedPc_IsListedNotInSnipe_InARealRunAndADryRun_AndNothingIsCreated()
     {
         // IP-1138: Snipe owns the tag (a sticker recorded at provisioning), so a PC Snipe lacks is listed for a technician,

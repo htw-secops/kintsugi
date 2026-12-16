@@ -162,6 +162,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         var unchanged = plan.Matched - updates;
         var skipped = plan.Skipped.Take(SnipeItSync.MaxListEntries).ToList();
         var notInSnipe = plan.NotInSnipe.Take(SnipeItSync.MaxListEntries).ToList();
+        var statusHosts = plan.StatusHosts?.Take(SnipeItSync.MaxListEntries).ToList();
         var warnings = plan.Warnings.Take(SnipeItSync.MaxListEntries).ToList();
         var truncated = plan.Writes.Count > SnipeItSync.MaxPlanEntries;
 
@@ -174,7 +175,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                   + "create when nothing matched). Check the plan, then use \"Allow this run once\" if the change is meant.";
             return await RecordAsync(settings,
                 new SnipeItRunReport(now, dryRun, !tripped || dryRun, error, hosts.Count, plan.Matched, plan.NotInSnipe.Count, updates,
-                    unchanged, 0, breaker, skipped, [], warnings, planned, truncated, plan.Monitors, notInSnipe),
+                    unchanged, 0, breaker, skipped, [], warnings, planned, truncated, plan.Monitors, notInSnipe, plan.StatusCounts, statusHosts),
                 cancellationToken);
         }
 
@@ -256,7 +257,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         return await RecordAsync(settings,
             new SnipeItRunReport(now, false, true, null, hosts.Count, plan.Matched, plan.NotInSnipe.Count, updated, unchanged, failed,
                 breaker, skipped, failures, warnings, planned, truncated,
-                plan.Monitors with { Created = monitorsCreated, Updated = monitorsUpdated, CheckedOut = monitorsCheckedOut }, notInSnipe),
+                plan.Monitors with { Created = monitorsCreated, Updated = monitorsUpdated, CheckedOut = monitorsCheckedOut }, notInSnipe, plan.StatusCounts, statusHosts),
             cancellationToken);
     }
 
@@ -364,7 +365,9 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         IReadOnlyList<string> Warnings,
         IReadOnlyDictionary<string, int> ManufacturerIds,
         SnipeItMonitorSummary Monitors,
-        IReadOnlyList<SnipeItNotInSnipe> NotInSnipe);
+        IReadOnlyList<SnipeItNotInSnipe> NotInSnipe,
+        IReadOnlyDictionary<string, int>? StatusCounts = null,
+        IReadOnlyList<SnipeItHostStatus>? StatusHosts = null);
 
     /// <summary>Builds the plan from what was read; pure, so a dry run and a real run plan exactly alike.</summary>
     internal static class Planner
@@ -402,6 +405,8 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             var skipped = new List<SnipeItSkip>();
             var warnings = new List<string>();
             var notInSnipe = new List<SnipeItNotInSnipe>();
+            var statusCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var statusHosts = new List<SnipeItHostStatus>();
             var matched = 0;
 
             foreach (var (host, inventory) in hosts)
@@ -428,6 +433,15 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                 {
                     notInSnipe.Add(new SnipeItNotInSnipe(host.Hostname, host.SerialNumber.Trim(), host.LastSeenUtc));
                     continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(asset.StatusName))
+                {
+                    statusCounts[asset.StatusName] = statusCounts.GetValueOrDefault(asset.StatusName) + 1;
+                    if (asset.StatusType is "archived" or "undeployable")
+                    {
+                        statusHosts.Add(new SnipeItHostStatus(host.Hostname, host.SerialNumber.Trim(), asset.StatusName, asset.StatusType, host.LastSeenUtc));
+                    }
                 }
 
                 var values = new Dictionary<string, object>(StringComparer.Ordinal);
@@ -492,7 +506,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             }
 
             var monitors = Monitors(settings, offices, hosts, bySerial, tags, modelIds, manufacturerIds, writes, skipped, warnings);
-            return new Plan(matched, writes, skipped, warnings, manufacturerIds, monitors, notInSnipe);
+            return new Plan(matched, writes, skipped, warnings, manufacturerIds, monitors, notInSnipe, statusCounts, statusHosts);
         }
 
         /// <summary>

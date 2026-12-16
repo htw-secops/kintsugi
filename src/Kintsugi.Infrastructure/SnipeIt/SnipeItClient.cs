@@ -352,7 +352,9 @@ public class SnipeItClient : ISnipeItClient
             fields,
             Object(row, "category") is { } c ? Int(c, "id") : null,
             Object(row, "rtd_location") is { } r ? Int(r, "id") : null,
-            assigned);
+            assigned,
+            Object(row, "status_label") is { } s ? Text(s, "name") : null,
+            Object(row, "status_label") is { } t ? Text(t, "status_type") ?? Text(t, "status_meta") : null);
     }
 
     private static JsonElement? Object(JsonElement row, string name) =>
