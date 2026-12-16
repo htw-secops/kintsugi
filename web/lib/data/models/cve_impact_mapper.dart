@@ -25,6 +25,7 @@ List<CveImpactListItem> cveImpactListFromJson(Map<String, dynamic> json) =>
         name: e['name'] as String?,
         listed: DateTime.tryParse(e['listedUtc'] as String? ?? ''),
         cvssScore: (e['cvssBaseScore'] as num?)?.toDouble(),
+        listedBy: [for (final l in (e['listedBy'] as List?) ?? const []) '$l'],
       );
     });
 

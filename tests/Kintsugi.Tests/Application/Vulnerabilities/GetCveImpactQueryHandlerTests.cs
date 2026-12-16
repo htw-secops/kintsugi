@@ -257,6 +257,17 @@ public class GetCveImpactListQueryHandlerTests
         var item = Assert.Single(result.Items);
         Assert.Equal(CveImpactBasis.Confirmed, item.Basis);
         Assert.True(item.Impacted);
+        Assert.Equal(new[] { "VulnCheck" }, item.ListedBy);
+    }
+
+    [Fact]
+    public async Task ARowNamesEachListThatHasIt()
+    {
+        var both = await Run(Row("CVE-2026-1", 9.8) with { CisaAddedUtc = Now.AddDays(-1), VulnCheckAddedUtc = Now.AddDays(-2) });
+        var cisaOnly = await Run(Row("CVE-2026-2", 9.8) with { CisaAddedUtc = Now.AddDays(-1), VulnCheckAddedUtc = null });
+
+        Assert.Equal(new[] { "CISA", "VulnCheck" }, Assert.Single(both.Items).ListedBy);
+        Assert.Equal(new[] { "CISA" }, Assert.Single(cisaOnly.Items).ListedBy);
     }
 
     [Fact]

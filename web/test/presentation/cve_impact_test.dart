@@ -41,11 +41,30 @@ class _Repo extends Fake implements VulnerabilityRepository {
   String? asked;
 
   @override
-  Future<List<CveImpactListItem>> readImpactList() async => cveImpactListFromJson({
+  Future<List<CveImpactListItem>> readImpactList() async =>
+      cveImpactListFromJson({
         'items': [
-          {'cveId': 'CVE-2026-1', 'impacted': true, 'basis': 'confirmed', 'reason': 'Found on this fleet (package).', 'vendor': 'Acme', 'product': 'Widget'},
-          {'cveId': 'CVE-2026-2', 'impacted': false, 'basis': 'checked', 'reason': 'Every affected product was checked.'},
-          {'cveId': 'CVE-2026-3', 'impacted': false, 'basis': 'surprise', 'reason': 'x'},
+          {
+            'cveId': 'CVE-2026-1',
+            'impacted': true,
+            'basis': 'confirmed',
+            'reason': 'Found on this fleet (package).',
+            'listedBy': ['CISA', 'VulnCheck'],
+            'vendor': 'Acme',
+            'product': 'Widget',
+          },
+          {
+            'cveId': 'CVE-2026-2',
+            'impacted': false,
+            'basis': 'checked',
+            'reason': 'Every affected product was checked.',
+          },
+          {
+            'cveId': 'CVE-2026-3',
+            'impacted': false,
+            'basis': 'surprise',
+            'reason': 'x',
+          },
         ],
       });
 
@@ -164,26 +183,42 @@ void main() {
       await locator.reset();
     });
 
-    testWidgets('lists each CVE with its verdict, and a click hands the id on', (tester) async {
-      locator.registerSingleton(GetCveImpactList(_Repo(_json())));
-      String? opened;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: SingleChildScrollView(child: RecentCvesPanel(onOpen: (id) => opened = id))),
-      ));
-      await tester.pumpAndSettle();
+    testWidgets(
+      'lists each CVE with its verdict, and a click hands the id on',
+      (tester) async {
+        locator.registerSingleton(GetCveImpactList(_Repo(_json())));
+        String? opened;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: RecentCvesPanel(onOpen: (id) => opened = id),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('CVE-2026-1'), findsOneWidget);
-      expect(find.text('IMPACTED'), findsNWidgets(2));
-      expect(find.text('NOT IMPACTED'), findsOneWidget);
+        expect(find.text('CVE-2026-1'), findsOneWidget);
+        expect(find.text('CISA'), findsOneWidget);
+        expect(find.text('VULNCHECK'), findsOneWidget);
+        expect(find.text('IMPACTED'), findsNWidgets(2));
+        expect(find.text('NOT IMPACTED'), findsOneWidget);
 
-      await tester.tap(find.text('CVE-2026-1'));
-      expect(opened, 'CVE-2026-1');
-    });
+        await tester.tap(find.text('CVE-2026-1'));
+        expect(opened, 'CVE-2026-1');
+      },
+    );
 
     test('a row with an unknown basis is a yes', () {
       final items = cveImpactListFromJson({
         'items': [
-          {'cveId': 'CVE-2026-3', 'impacted': false, 'basis': 'surprise', 'reason': 'x'},
+          {
+            'cveId': 'CVE-2026-3',
+            'impacted': false,
+            'basis': 'surprise',
+            'reason': 'x',
+          },
         ],
       });
 

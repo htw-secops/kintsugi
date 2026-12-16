@@ -10,7 +10,7 @@ import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/cve_impact.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 
-/// The CVEs CISA listed lately, each with the same yes or no as the "Are we impacted?" box, worst first, so the whole list
+/// The CVEs CISA or VulnCheck listed lately, each with the same yes or no as the "Are we impacted?" box, worst first, so the whole list
 /// can be read at a glance. Clicking a row sends its CVE to the box above, which opens the explanation.
 class RecentCvesPanel extends StatefulWidget {
   const RecentCvesPanel({super.key, required this.onOpen});
@@ -57,8 +57,9 @@ class _RecentCvesPanelState extends State<RecentCvesPanel> {
           children: [
             const Expanded(
               child: HintText(
-                'Every CVE CISA listed as exploited in the last 14 days. Confirmed means it was found on this fleet. '
-                'Assumed means Kintsugi cannot prove it is not here. Click a row to see why.',
+                'Every CVE CISA or VulnCheck listed as exploited in the last 14 days; each row says which list. '
+                'Confirmed means it was found on this fleet. Assumed means Kintsugi cannot prove it is not here. '
+                'Click a row to see why.',
               ),
             ),
             SecondaryButton(label: 'Reload', onPressed: _busy ? null : _load),
@@ -73,7 +74,7 @@ class _RecentCvesPanelState extends State<RecentCvesPanel> {
           EmptyPanel(_error == null ? 'Loading…' : 'Could not load the list.')
         else if (items.isEmpty)
           const EmptyPanel(
-            'CISA listed nothing in the last 14 days, or the catalogue has not loaded yet.',
+            'Neither list added anything in the last 14 days, or the catalogue has not loaded yet.',
           )
         else
           for (final item in items) ...[
@@ -122,6 +123,7 @@ class _Row extends StatelessWidget {
                       ImpactBasis.assumed => 'Assumed',
                       ImpactBasis.checked => 'Checked',
                     }),
+                    for (final list in item.listedBy) StatusChip.neutral(list),
                     if (item.cvssScore != null)
                       HintText('CVSS ${item.cvssScore!.toStringAsFixed(1)}'),
                     if (item.listed != null) LocalTimestamp(item.listed),

@@ -113,6 +113,7 @@ class CveImpactListItem extends Equatable {
     required this.name,
     required this.listed,
     required this.cvssScore,
+    this.listedBy = const [],
   });
 
   final String cveId;
@@ -125,6 +126,20 @@ class CveImpactListItem extends Equatable {
   final DateTime? listed;
   final double? cvssScore;
 
+  /// The exploited-CVE lists that name it: `CISA`, `VulnCheck`, or both.
+  final List<String> listedBy;
+
   @override
-  List<Object?> get props => [cveId, impacted, basis, reason, vendor, product, name, listed, cvssScore];
+  List<Object?> get props => [
+    cveId,
+    impacted,
+    basis,
+    reason,
+    vendor,
+    product,
+    name,
+    listed,
+    cvssScore,
+    listedBy,
+  ];
 }
