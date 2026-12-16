@@ -287,6 +287,29 @@ public class KevCheckOnlyTests
         Assert.True(result.Succeeded);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ThePassesThatReadVulnCheckAlongsideCisa_ReportACveTheyStampedFirst_SoItIsNotLostToTheQuarterHourlyPass(bool hourly)
+    {
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(true);
+        _vulnCheck.Setup(c => c.GetRecentAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Listed("CVE-2026-9", canary: false), Listed("CVE-2026-8", canary: false) });
+        var known = Vulnerability.Create("CVE-2026-8");
+        known.ApplyVulnCheckEntry(DateTimeOffset.UtcNow.AddHours(-1), "Rejetto", "hfs2", null, null, false);
+        _repository
+            .Setup(r => r.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, Vulnerability>(StringComparer.OrdinalIgnoreCase) { ["CVE-2026-8"] = known });
+        // The daily run reaches the package stage too, which the hourly pass never does.
+        _repository.Setup(r => r.GetPackageAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<PackageAssessment>());
+        CatalogLists();
+
+        var result = await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: hourly), CancellationToken.None);
+
+        // Only the CVE this server had no VulnCheck date for: the other was alerted on when it was first seen.
+        Assert.Equal(new[] { "CVE-2026-9" }, result.NewVulnCheckCves);
+    }
+
     [Fact]
     public async Task VulnCheckFailing_IsReported_AndDoesNotStopTheRun()
     {

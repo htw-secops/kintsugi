@@ -1,4 +1,5 @@
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Application.Vulnerabilities.Commands.RunVulnerabilityAssessment;
 using MediatR;
 
@@ -46,11 +47,12 @@ public class KevCheckBackgroundService : BackgroundService
                     continue;
                 }
 
+                using var scope = _scopeFactory.CreateScope();
+                var sender = scope.ServiceProvider.GetRequiredService<ISender>();
+                VulnerabilityRunResultDto result;
                 try
                 {
-                    using var scope = _scopeFactory.CreateScope();
-                    var result = await scope.ServiceProvider.GetRequiredService<ISender>()
-                        .Send(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), stoppingToken);
+                    result = await sender.Send(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), stoppingToken);
 
                     if (result.Attempted && result.AssessmentsCompleted > 0)
                     {
@@ -61,6 +63,9 @@ public class KevCheckBackgroundService : BackgroundService
                 {
                     _coordinator.EndKevCheck();
                 }
+
+                // This pass reads VulnCheck too and stamps what it finds, so it must say so: the quarter-hourly pass would not see it as new.
+                await VulnCheckAlertPoster.PostAsync(sender, result, _logger, stoppingToken);
             }
             catch (OperationCanceledException)
             {
