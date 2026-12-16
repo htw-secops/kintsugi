@@ -62,6 +62,23 @@ public class PostVulnCheckAlertTests
     }
 
     [Fact]
+    public async Task ACveAlertWebhook_WhenSaved_TakesThePostInsteadOfTheMainOne()
+    {
+        const string CveHook = "https://hooks.example.com/cve-channel";
+        _settings.Setup(s => s.GetSettingsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DeviceInvestigationSettings.Create(false, Hook, "https://kintsugi.example.com", cveAlertWebhookUrl: CveHook));
+        _chat.Setup(c => c.PostAsync(CveHook, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, CancellationToken>((_, text, _) => _posted.Add(text)).Returns(Task.CompletedTask);
+        Impact("CVE-2026-1001", true, CveImpactBasis.Assumed);
+
+        var outcome = await Handler().Handle(new PostVulnCheckAlertCommand(new[] { "CVE-2026-1001" }), CancellationToken.None);
+
+        Assert.True(outcome.Posted);
+        _chat.Verify(c => c.PostAsync(CveHook, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        _chat.Verify(c => c.PostAsync(Hook, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task ACveThatIsCheckedAndNotImpacted_IsLeftOut_AndAloneItPostsNothing()
     {
         Impact("CVE-2026-1001", false, CveImpactBasis.Checked);

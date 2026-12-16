@@ -7,7 +7,8 @@ using MediatR;
 namespace Kintsugi.Application.Vulnerabilities.Commands.PostVulnCheckAlert;
 
 /// <summary>Posts one message to the device-investigation webhook (Slack or Google Chat) naming the CVEs VulnCheck just listed
-/// that may affect this fleet. The webhook is the one the Failed Updates digest already uses; no second setting.</summary>
+/// that may affect this fleet. It goes to the CVE alert webhook when one is saved, else to the webhook the Failed Updates
+/// digest uses, so a channel can be chosen and changed on the Device Investigation screen.</summary>
 public record PostVulnCheckAlertCommand(IReadOnlyList<string> CveIds) : IRequest<VulnCheckAlertOutcome>;
 
 /// <param name="Posted">Whether a message went out.</param>
@@ -37,7 +38,7 @@ public partial class PostVulnCheckAlertCommandHandler : IRequestHandler<PostVuln
     {
         // No webhook, no post: the Recently listed tab still shows the CVE.
         var settings = await _settings.GetSettingsAsync(cancellationToken);
-        if (settings?.SlackWebhookUrl is not { } webhook || request.CveIds.Count == 0)
+        if ((settings?.CveAlertWebhookUrl ?? settings?.SlackWebhookUrl) is not { } webhook || request.CveIds.Count == 0)
         {
             return new VulnCheckAlertOutcome(false);
         }

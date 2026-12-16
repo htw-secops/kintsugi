@@ -392,6 +392,8 @@ class UpdateDeviceInvestigationSettings {
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
     bool installMakerBios = false,
+    String? cveAlertWebhookUrl,
+    bool clearCveAlertWebhook = false,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -403,6 +405,8 @@ class UpdateDeviceInvestigationSettings {
         repairSystemFiles: repairSystemFiles,
         reinstallWindows: reinstallWindows,
         installMakerBios: installMakerBios,
+        cveAlertWebhookUrl: cveAlertWebhookUrl,
+        clearCveAlertWebhook: clearCveAlertWebhook,
       );
 }
 
@@ -411,7 +415,7 @@ class SendDeviceInvestigationTestAlert {
 
   final DeviceInvestigationSettingsRepository _repository;
 
-  Future<void> call() => _repository.sendTestAlert();
+  Future<void> call({bool cve = false}) => _repository.sendTestAlert(cve: cve);
 }
 
 class GetPatchingPolicySettings {

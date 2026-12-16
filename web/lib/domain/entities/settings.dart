@@ -524,10 +524,14 @@ class DeviceInvestigationSettings extends Equatable {
     this.repairSystemFiles = true,
     this.reinstallWindows = true,
     this.installMakerBios = false,
+    this.hasCveAlertWebhook = false,
   });
 
   final bool enabled;
   final bool hasSlackWebhook;
+
+  /// Whether a separate webhook is stored for the alert about a new exploited CVE. When none is, that alert uses the main one.
+  final bool hasCveAlertWebhook;
 
   /// The admin UI's address, for the alert's link to the device report. Null until one is saved.
   final String? consoleBaseUrl;
@@ -550,7 +554,7 @@ class DeviceInvestigationSettings extends Equatable {
 
   @override
   List<Object?> get props =>
-      [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios];
+      [enabled, hasSlackWebhook, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios, hasCveAlertWebhook];
 }
 
 /// Mirrors `WindowsDiskCleanupDto`: the Windows agent's disk clean-up (`disk_cleanup.rs`), its switch and what it may delete.
