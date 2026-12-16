@@ -507,7 +507,6 @@ then stopped; no reminder") and forgotten. The debounce is only where a cycle op
 still ends on two clear readings. Accepted costs: a restart Kintsugi's own install needs is reminded 15 minutes later, the
 quiet-hours restart of an idle PC waits 15 readings too, and the admin UI may still show "Restart needed" for a blip,
 because registration reads the key directly.
-State is `restart-policy.json`, written by the service.
 **The prompts are the tray's half, and off unless switched on as above** (a standard user cannot write the file, and the
 saved policy is written by the service). The service answers these on the restart worker's own thread (`restart_watch::spawn_worker`, with the
 minute tick), not `run_loop`, which a check-in or patch can hold for many minutes. Every 30 seconds the tray's poll
