@@ -63,19 +63,19 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
         var evidence = new List<ImpactEvidenceDto>();
         var facts = new CveImpactFactsDto(
             vuln?.CvssBaseScore, vuln?.CvssSeverity, vuln?.KnownExploited ?? false, vuln?.KevDateAddedUtc,
-            vuln?.CreatedAtUtc, vuln?.KevVendorProject, vuln?.KevProduct, vuln?.KevName,
+            vuln?.CreatedAtUtc, vuln?.KevVendorProject ?? vuln?.VulnCheckVendorProject, vuln?.KevProduct ?? vuln?.VulnCheckProduct, vuln?.KevName,
             vuln?.KevShortDescription ?? vuln?.Description);
 
         var scored = vuln?.CvssBaseScore is not null;
         var matchedLocal = finding is not null;
         var matched = matchedLocal || falconDevices > 0;
         var outcome = ImpactRule.Assess(
-            new ImpactRule.Input(vuln is not null, scored, vuln?.KevVendorProject, vuln?.KevProduct, vuln?.CreatedAtUtc, matched),
+            new ImpactRule.Input(vuln is not null, scored, vuln?.KevVendorProject ?? vuln?.VulnCheckVendorProject, vuln?.KevProduct ?? vuln?.VulnCheckProduct, vuln?.CreatedAtUtc, matched),
             await _vulnerabilities.GetMappingsAsync(cancellationToken),
             await _vulnerabilities.GetAssessmentSummariesAsync(cancellationToken));
         var reasons = outcome.Reasons.ToList();
         var tracked = outcome.Tracked;
-        var name = $"{vuln?.KevVendorProject} {vuln?.KevProduct}".Trim();
+        var name = $"{vuln?.KevVendorProject ?? vuln?.VulnCheckVendorProject} {vuln?.KevProduct ?? vuln?.VulnCheckProduct}".Trim();
 
         if (vuln is null)
         {
