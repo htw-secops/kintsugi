@@ -387,6 +387,18 @@ fn write_request(queue_dir: &Path, kind: RequestKind, body: &str) -> Result<Path
     Ok(request_path)
 }
 
+/// When a request was written and by which process, read back from its file name (`<epoch>-<pid>-<seq>.<kind>`, see
+/// [`write_request`]). `None` for a name that doesn't have both, which `process_queue` then handles as before.
+pub fn request_origin(path: &Path) -> Option<(u64, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let mut parts = name.split('.').next()?.split('-');
+    let epoch = parts.next()?.parse().ok()?;
+    let pid = parts.next()?.parse().ok()?;
+    // The sequence must follow, so `<epoch>-<pid>.<kind>` isn't taken for a request that has a pid.
+    parts.next()?.parse::<u64>().ok()?;
+    Some((epoch, pid))
+}
+
 /// Submits a request and blocks (polling) until the service writes a result, or `timeout` elapses.
 ///
 /// Polling rather than a directory-change notification on this side on purpose: the tray process is
@@ -425,6 +437,12 @@ pub trait RequestHandler {
     /// Answers a [`RequestKind::ForcedPatchRuns`] — see `forced_patch_run::collect`, which is what
     /// the service's implementation calls.
     fn forced_patch_runs(&mut self) -> Result<Vec<ForcedPatchRun>>;
+    /// Whether the process that wrote a request (`pid`, at `requested_epoch`) is still there to receive its answer.
+    /// `process_queue` drops a request whose sender has gone, rather than act for a tray that no longer exists. A
+    /// default that asks Windows; tests override it so none touches a real process.
+    fn requester_alive(&self, pid: u32, requested_epoch: u64) -> bool {
+        crate::process::alive_since(pid, requested_epoch)
+    }
     /// Called each time `process_queue` answers a [`RequestKind::ForcedPatchRuns`], which only a tray sends: the service
     /// records that a tray is alive and polling (`service::service_may_claim`). A default that does nothing, so the
     /// handlers in tests need not know.
@@ -454,6 +472,20 @@ pub fn process_queue(queue_dir: &Path, handler: &mut impl RequestHandler, restar
     // loop can be busy for many minutes in a check-in, a download or a patch, and a tray that waits that long for
     // an answer gives up and loses the person's choice.
     for (request_path, kind) in pending_requests(queue_dir, |kind| !matches!(kind, RequestKind::RestartPrompt | RequestKind::BrowserPrompt)) {
+        // Every sender waits on its answer (`submit`), so a request whose sender has gone has nobody to act for: a
+        // forced run collected for a dead tray is lost (the server marks it collected when fetched), and an AppPatch,
+        // OsUpdate or Restart is an install or restart nobody announced. Dropped with no result, and before
+        // `run_request`, so a dropped ForcedPatchRuns never reaches `note_tray_forced_poll` and a dead tray never holds
+        // off the service's own claim. A failed liveness read counts as alive; a name that doesn't parse is processed.
+        if let Some((requested_epoch, pid)) = request_origin(&request_path) {
+            if !handler.requester_alive(pid, requested_epoch) {
+                let file = request_path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                crate::logging::info(&format!("dropping {kind:?} request {file}: the process that asked ({pid}) has gone"));
+                let _ = fs::remove_file(&request_path);
+                continue;
+            }
+        }
+
         crate::logging::info(&format!("processing {kind:?} request: {}", request_path.display()));
 
         let body = fs::read_to_string(&request_path).unwrap_or_default();
@@ -639,9 +671,19 @@ mod tests {
         restarts: Vec<u64>,
         reboot_required: bool,
         sessions: Vec<crate::presence::LogonState>,
+        requester_gone: bool,
+        tray_polls: usize,
     }
 
     impl RequestHandler for RecordingHandler {
+        fn requester_alive(&self, _pid: u32, _requested_epoch: u64) -> bool {
+            !self.requester_gone
+        }
+
+        fn note_tray_forced_poll(&mut self) {
+            self.tray_polls += 1;
+        }
+
         fn plan(&mut self, _restarting_updates_only: bool) -> Result<Plan> {
             self.plans_requested += 1;
             Ok(Plan {
@@ -733,6 +775,77 @@ mod tests {
         let result: RequestResult = serde_json::from_str(&fs::read_to_string(result_path_for(&prompt)).unwrap()).unwrap();
         assert_eq!((result.success, result.output.as_str()), (true, "answered poll"));
         assert_eq!(handler.plans_requested, 1, "and the prompt function did not run the plan");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_origin_reads_the_epoch_and_pid_from_the_name() {
+        let path = Path::new(r"C:\queue\1797410740-7636-1085.forced-patch-runs.request");
+        assert_eq!(request_origin(path), Some((1797410740, 7636)));
+        assert_eq!(request_origin(Path::new("1700000000-42-0.plan.request")), Some((1700000000, 42)));
+    }
+
+    #[test]
+    fn request_origin_is_none_for_a_malformed_name_or_one_without_a_pid() {
+        for name in ["notes.txt", "abc-42-0.plan.request", "1700000000-xyz-0.plan.request", "1700000000-42.plan.request", "1700000000.plan.request", ""] {
+            assert_eq!(request_origin(Path::new(name)), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn process_queue_drops_a_forced_patch_runs_request_from_a_dead_requester() {
+        let dir = scratch_dir("dead-forced");
+        let request = write_request(&dir, RequestKind::ForcedPatchRuns, "").unwrap();
+        let mut handler = RecordingHandler { requester_gone: true, ..Default::default() };
+
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+
+        assert_eq!(handler.forced_collections, 0, "nothing was collected for a tray that has gone");
+        assert_eq!(handler.tray_polls, 0, "and a dead tray's request does not count as the tray polling");
+        assert!(!request.exists());
+        assert!(!result_path_for(&request).exists(), "no result is written");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_queue_drops_an_app_patch_request_from_a_dead_requester() {
+        let dir = scratch_dir("dead-app-patch");
+        let request = write_request(&dir, RequestKind::AppPatch, "Firefox").unwrap();
+        let mut handler = RecordingHandler { requester_gone: true, ..Default::default() };
+
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+
+        assert!(handler.patched.is_empty());
+        assert!(!request.exists());
+        assert!(!result_path_for(&request).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_queue_still_answers_requests_from_a_live_requester() {
+        let dir = scratch_dir("live-requester");
+        let forced = write_request(&dir, RequestKind::ForcedPatchRuns, "").unwrap();
+        let patch = write_request(&dir, RequestKind::AppPatch, "Firefox").unwrap();
+        let mut handler = RecordingHandler::default();
+
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+
+        assert_eq!((handler.forced_collections, handler.tray_polls), (1, 1));
+        assert_eq!(handler.patched, vec!["Firefox".to_string()]);
+        assert!(result_path_for(&forced).exists() && result_path_for(&patch).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_queue_processes_a_request_whose_name_has_no_pid() {
+        let dir = scratch_dir("no-pid");
+        let request = dir.join("1700000000.plan.request");
+        fs::write(&request, "").unwrap();
+        let mut handler = RecordingHandler { requester_gone: true, ..Default::default() };
+
+        process_queue(&dir, &mut handler, &mut RestartAuthorisation::default());
+
+        assert_eq!(handler.plans_requested, 1, "a name that doesn't parse is processed as before");
         let _ = fs::remove_dir_all(&dir);
     }
 
