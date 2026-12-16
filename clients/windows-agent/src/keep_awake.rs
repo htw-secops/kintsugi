@@ -88,4 +88,14 @@ mod tests {
         assert!(may_hold(Some((false, 50))));
         assert!(may_hold(None));
     }
+
+    /// By hand, on a PC on mains power: `cargo test keep_awake -- --ignored hold_for_powercfg`, then `powercfg /requests`
+    /// from another shell while it sleeps. SYSTEM lists "Kintsugi is installing updates" until the test ends, and not after.
+    #[test]
+    #[ignore = "holds a power request for 40 s so powercfg /requests can be read; needs mains power"]
+    fn hold_for_powercfg() {
+        let _awake = KeepAwake::acquire();
+        assert!(_awake.request.is_some(), "no request was made: on battery, or Windows refused it");
+        std::thread::sleep(std::time::Duration::from_secs(40));
+    }
 }
