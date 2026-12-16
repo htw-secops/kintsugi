@@ -50,6 +50,7 @@ import '../../presentation/upgrade_scripts/upgrade_scripts_screen.dart';
 import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
 import '../../presentation/vulnerabilities/exposed_applications_screen.dart';
+import '../../presentation/vulnerabilities/vulnerabilities_bloc.dart';
 import '../../presentation/vulnerabilities/falcon_summary_screen.dart';
 import '../../presentation/whats_new/whats_new_screen.dart';
 import '../di/locator.dart';
@@ -175,6 +176,17 @@ abstract final class Routes {
   /// points at, and it is what somebody opening the menu came to read.
   static const vulnerabilities = '/vulnerabilities';
   static const vulnerabilitiesMapping = '/vulnerabilities/mapping';
+
+  /// CVE Mapping with its Status and CVEs filters already set (the Autonomy page's "mappings to check" card
+  /// links here). Values are [CpeMappingStatus] names and `all`, `with`, `exploited`, `none`; anything else is
+  /// ignored by the screen and shows the unfiltered queue.
+  static String vulnerabilitiesMappingFor({String? status, String? cves}) {
+    final query = [
+      if (status != null) 'status=${Uri.encodeQueryComponent(status)}',
+      if (cves != null) 'cves=${Uri.encodeQueryComponent(cves)}',
+    ].join('&');
+    return query.isEmpty ? vulnerabilitiesMapping : '$vulnerabilitiesMapping?$query';
+  }
   static const vulnerabilitiesExposed = '/vulnerabilities/exposed';
   static const vulnerabilitiesFalcon = '/vulnerabilities/falcon';
 
@@ -498,7 +510,12 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           ),
           GoRoute(
             path: Routes.vulnerabilitiesMapping,
-            builder: (_, _) => const CveMappingScreen(),
+            // Keyed on the query for the reason /applications is: the filters are read once, when the queue's bloc
+            // is created, so /vulnerabilities/mapping -> ?status=suggested is the same route and would do nothing.
+            builder: (_, state) => CveMappingScreen(
+              key: ValueKey(state.uri.query),
+              initialFilters: CpeMappingFilters.fromQuery(state.uri.queryParameters),
+            ),
           ),
           GoRoute(
             path: Routes.vulnerabilitiesExposed,
