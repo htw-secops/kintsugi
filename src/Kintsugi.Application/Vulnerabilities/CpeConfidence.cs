@@ -59,6 +59,14 @@ public static class CpeConfidence
             // A person deciding is the strongest evidence this system can hold, and stronger than
             // any string comparison — the reviewer had the dictionary, the installed versions and
             // the product's own website in front of them.
+            // Not a person: the system accepted an exact name match itself (setting is off by default).
+            if (source == CpeSuggestionSource.AiAutoConfirmed)
+            {
+                return new CpeConfidenceAssessment(
+                    CpeConfidenceLevel.High,
+                    "Confirmed automatically: an AI suggestion found in NVD's dictionary whose product name matches the reported name exactly. No person has reviewed it.");
+            }
+
             return new CpeConfidenceAssessment(
                 CpeConfidenceLevel.High,
                 source == CpeSuggestionSource.Manual
@@ -117,6 +125,7 @@ public static class CpeConfidence
         CpeSuggestionSource.Ai => "an AI suggestion",
         CpeSuggestionSource.Dictionary => "NVD's dictionary",
         CpeSuggestionSource.Manual => "a hand-entered pair",
+        CpeSuggestionSource.AiAutoConfirmed => "an AI suggestion accepted automatically",
         _ => "an unrecorded source",
     };
 

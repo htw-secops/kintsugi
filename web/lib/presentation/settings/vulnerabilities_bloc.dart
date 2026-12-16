@@ -27,6 +27,7 @@ final class VulnerabilitySettingsSaveRequested extends VulnerabilitySettingsEven
     required this.assessmentsPerRun,
     required this.packagesPerRun,
     required this.autoSuggestCpes,
+    this.autoConfirmExactCpes = false,
   });
 
   final bool enabled;
@@ -40,10 +41,11 @@ final class VulnerabilitySettingsSaveRequested extends VulnerabilitySettingsEven
   final int? assessmentsPerRun;
   final int? packagesPerRun;
   final bool autoSuggestCpes;
+  final bool autoConfirmExactCpes;
 
   @override
   List<Object?> get props =>
-      [enabled, nvdApiKey, clearNvdApiKey, syncIntervalHours, assessmentsPerRun, packagesPerRun, autoSuggestCpes];
+      [enabled, nvdApiKey, clearNvdApiKey, syncIntervalHours, assessmentsPerRun, packagesPerRun, autoSuggestCpes, autoConfirmExactCpes];
 }
 
 final class VulnerabilitySettingsEdited extends VulnerabilitySettingsEvent {
@@ -172,6 +174,7 @@ class VulnerabilitySettingsBloc extends Bloc<VulnerabilitySettingsEvent, Vulnera
         assessmentsPerRun: event.assessmentsPerRun,
         packagesPerRun: event.packagesPerRun,
         autoSuggestCpes: event.autoSuggestCpes,
+        autoConfirmExactCpes: event.autoConfirmExactCpes,
       );
       emit(state.copyWith(settings: state.settings.copyWith(value: saved, saving: false, saved: true)));
     } on ApiException catch (error) {

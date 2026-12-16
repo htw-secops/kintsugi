@@ -4083,6 +4083,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<int>("AssessmentsPerRun")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("AutoConfirmExactCpes")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("AutoSuggestCpes")
                         .HasColumnType("boolean");
 
