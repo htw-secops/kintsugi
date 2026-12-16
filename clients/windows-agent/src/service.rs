@@ -414,6 +414,10 @@ struct RegisterHostResponse {
     /// `server_patch`.
     #[serde(default)]
     server_patching: Option<crate::server_patch::ServerPatching>,
+    /// This PC's effective location setting (IP-1218, `CreateHostResult.Location`). Absent from a server that predates it,
+    /// which leaves the saved setting alone. See `location`.
+    #[serde(default)]
+    location: Option<crate::location::Setting>,
 }
 
 /// The part of `CreateHostResult.Host` (the server's `HostDto`) this agent reads. Absent or unreadable is "not in
@@ -554,6 +558,14 @@ impl Agent {
         }
     }
 
+    /// Starts a location reading when one is due (see `location`). Not before this PC has an identity: the report is
+    /// certificate-gated and would only be refused.
+    pub fn tick_location(&self, scheduler: &mut crate::location::Scheduler, worker: &crate::location::Worker) {
+        if self.identity.is_some() {
+            crate::location::tick(scheduler, worker, &self.client, &self.config, &self.serial_number);
+        }
+    }
+
     /// One full check-in: register this host and its installed applications, then check for a newer
     /// build of this agent itself, then adopt whichever check-in minute the server wants this host
     /// to use from now on.
@@ -654,6 +666,9 @@ impl Agent {
 
         if let Some(policy) = &host_response.restart_policy {
             crate::restart_config::store(policy);
+        }
+        if let Some(setting) = &host_response.location {
+            crate::location::apply_setting(setting);
         }
         self.in_maintenance = host_response.host.as_ref().is_some_and(|host| host.in_maintenance);
         self.windows_no_longer_serviced = host_response.host.as_ref().is_some_and(|host| host.windows_no_longer_serviced);
@@ -1709,8 +1724,17 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
     // above cannot hold up a person's "I'm busy".
     restart_watch::spawn_worker(shutdown.clone());
+    // Readings run on threads of their own, one at a time, so nothing below waits for Windows' location service.
+    let mut location_scheduler = crate::location::Scheduler::default();
+    let location_worker = crate::location::Worker::default();
 
     while !shutdown.load(Ordering::SeqCst) {
+        // Before the check-in, and `mark_pass` at the bottom: the gap between them is the loop's own pause, so a long
+        // check-in is not mistaken for the PC sleeping.
+        if !agent.was_removed() {
+            agent.tick_location(&mut location_scheduler, &location_worker);
+        }
+
         if now_epoch() >= next_check_in_at {
             match agent.check_in(CheckInTrigger::Timer) {
                 Ok(()) => failures = 0,
@@ -1792,6 +1816,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
             return;
         }
 
+        location_scheduler.mark_pass(now_epoch());
         std::thread::sleep(QUEUE_POLL_INTERVAL);
     }
 

@@ -22,6 +22,7 @@ import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/cve_impact.dart';
 import '../entities/exposed_application.dart';
+import '../entities/location.dart';
 import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
 import '../entities/kev_findings.dart';
@@ -837,4 +838,20 @@ abstract interface class BitLockerKeyRepository {
   Future<List<BitLockerKey>> find(String search);
 
   Future<RevealedBitLockerKey> reveal(String id, String reason);
+}
+
+/// Device location (IP-1218): the fleet setting, the map's data, and one host's override.
+abstract interface class LocationRepository {
+  Future<LocationSettings> readSettings();
+
+  Future<LocationSettings> updateSettings(LocationSettings settings);
+
+  Future<List<LatestHostLocation>> latest();
+
+  Future<List<LocationReading>> history(String hostId, DateTime fromUtc, DateTime toUtc);
+
+  Future<HostLocationSummary> summary(String hostId);
+
+  /// Null for either field means "use the fleet setting".
+  Future<HostLocationSummary> setOverride(String hostId, {bool? enabled, int? intervalMinutes});
 }

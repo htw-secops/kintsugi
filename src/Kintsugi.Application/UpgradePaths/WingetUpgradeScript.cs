@@ -289,6 +289,47 @@ public static class WingetUpgradeScript
                 return $name
             }
 
+            # Where Windows Installer expects the cached copy of a per-machine product's MSI: the LocalPackage value of its
+            # InstallProperties key (read only), when it names a .msi directly under $env:WINDIR\Installer. $null for a
+            # per-user product, no value, or any other path (IP-1212).
+            function Get-MsiLocalPackagePath {
+                param([string] $ProductCode)
+                try {
+                    if (-not (Test-PerMachineMsi -Name $AppName)) { return $null }
+                    $packed = ConvertTo-PackedProductCode $ProductCode
+                    if (-not $packed) { return $null }
+                    $properties = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\$packed\InstallProperties" -ErrorAction Stop
+                    $property = $properties.PSObject.Properties['LocalPackage']
+                    $path = if ($property) { ([string] $property.Value).Trim() } else { '' }
+                    if (-not $path) { return $null }
+                    $folder = [IO.Path]::GetFullPath((Join-Path $env:WINDIR 'Installer')).TrimEnd('\')
+                    $full = [IO.Path]::GetFullPath($path)
+                    if ($full -notmatch '\.msi$' -or (Split-Path -Parent $full).TrimEnd('\') -ine $folder) { return $null }
+                    return $full
+                } catch {
+                    return $null
+                }
+            }
+
+            # Puts the verified MSI at $To, the cached copy Windows Installer wants, and runs no installer sequence: it writes one
+            # file and edits no registry key. Only into a place where nothing is, and kept only when the copy's SHA-256 is the
+            # source's; a copy that differs is deleted again. Returns $true when the file is there and identical.
+            function Copy-MsiToLocalPackage {
+                param([string] $From, [string] $To)
+                try {
+                    if (Test-Path -LiteralPath $To) { return $false }
+                    Copy-Item -LiteralPath $From -Destination $To -ErrorAction Stop
+                    if ((Get-FileHash -LiteralPath $To -Algorithm SHA256).Hash -ine (Get-FileHash -LiteralPath $From -Algorithm SHA256).Hash) {
+                        Remove-Item -LiteralPath $To -Force -ErrorAction SilentlyContinue
+                        return $false
+                    }
+                    return $true
+                } catch {
+                    Remove-Item -LiteralPath $To -Force -ErrorAction SilentlyContinue
+                    return $false
+                }
+            }
+
             # Runs msiexec and waits for it. The caller quotes any path in $Arguments.
             function Invoke-Msiexec {
                 param([string[]] $Arguments)
@@ -484,6 +525,20 @@ public static class WingetUpgradeScript
                             }
                             # The same verified MSI goes on to the repair below, so it is not downloaded twice.
                             [Console]::Out.WriteLine("the verified $($msi.Name) could not be registered as an install source (Windows Installer answered $added), so the cache is repaired with msiexec /fv")
+                        }
+                        # The last route but one (IP-1212): the verified MSI is copied to the exact file Windows Installer looks for,
+                        # because /fv re-runs the old product's install sequence and its RegisterFonts failed two PCs' LibreOffice
+                        # 7.6.7.2 with Error 1907. A missing LocalPackage value, a path outside Windows\Installer, a file that is
+                        # already there or a copy that differs from the source keeps the /fv route below.
+                        $localPackage = Get-MsiLocalPackagePath -ProductCode $installed.ProductCode
+                        if ($localPackage -and -not (Test-Path -LiteralPath $localPackage)) {
+                            if (Copy-MsiToLocalPackage -From $msi.FullName -To $localPackage) {
+                                [Console]::Out.WriteLine("copied the verified $($msi.Name) to $localPackage, the cached copy Windows Installer registered for $productCode (route: file copy, no installer run)")
+                                return $true
+                            }
+                            [Console]::Out.WriteLine("the verified $($msi.Name) could not be copied to $localPackage (or the copy differed), so the cache is repaired with msiexec /fv")
+                        } else {
+                            [Console]::Out.WriteLine('no missing LocalPackage file under Windows\Installer was found for this product, so the cache is repaired with msiexec /fv')
                         }
                         [Console]::Out.WriteLine("re-caching $($msi.Name) ($productCode) with msiexec /fv (route: msiexec /fv)")
                         $recacheLog = Join-Path $work 'recache.log'
@@ -704,6 +759,16 @@ public static class WingetUpgradeScript
                 }
             }
 
+            # Whether a downloaded file is an MSI built for ARM64. Its summary Template says Arm64, or, for DisplayLink Graphics,
+            # Intel: DisplayLink ships its ARM64 drivers in a 32-bit (Intel-templated) installer package, named
+            # DisplayLink_arm64.msi, so an Intel MSI whose file name says arm64 counts too.
+            function Test-Arm64Msi {
+                param([System.IO.FileInfo] $File)
+                if ($File.Extension -ine '.msi') { return $false }
+                $platform = Get-MsiPlatform -Path $File.FullName
+                return [bool] ($platform -match '(?i)^arm64$' -or ($platform -match '(?i)^intel$' -and $File.Name -match '(?i)arm64'))
+            }
+
             # The platform of an installed product's cached MSI (Windows Installer's copy, per machine), or $null.
             function Get-InstalledMsiPlatform {
                 param([string] $ProductCode)
@@ -740,8 +805,12 @@ public static class WingetUpgradeScript
             function Invoke-ReinstallForUpgrade {
                 param([int] $Code)
                 $foreign = Get-ForeignArchitectureBlock -Code $Code
-                if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign) { return $Code }
-                $why = if ($foreign) { "the installed $AppName is its $foreign build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723)" } elseif ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
+                # The fourth trigger (IP-1212, the owner's yes of 15 Dec 2026, Adobe Acrobat only): winget's 0x8A150006 with the
+                # installer's own exit 1646, ERROR_PATCH_REMOVAL_UNSUPPORTED. Acrobat's update cannot remove an earlier patch of
+                # the installed one and fails the same way every cycle. Any other id with 1646 is left alone.
+                $acrobatPatch = ($Code -eq -1978335226 -and $AppId -like 'Adobe.Acrobat*' -and (Get-InstallerExitCode) -eq 1646)
+                if ($Code -ne -1978334956 -and $Code -ne -1978335090 -and -not $foreign -and -not $acrobatPatch) { return $Code }
+                $why = if ($acrobatPatch) { "Acrobat's update cannot remove an earlier Acrobat patch (installer exit 1646)" } elseif ($foreign) { "the installed $AppName is its $foreign build, which the upgrade to this ARM64 PC's own build cannot remove (Error 1723)" } elseif ($Code -eq -1978334956) { "the installer cannot upgrade the installed $AppName in place (0x8A150114)" } else { "the new $AppName uses a different install technology than the installed one (0x8A15008E)" }
                 if ($source -ne 'winget') {
                     [Console]::Error.WriteLine("not reinstalled: $why, and $AppId is not a winget-source package")
                     return $Code
@@ -797,7 +866,7 @@ public static class WingetUpgradeScript
                         }
                     }
                     # Only worth removing the old build for if what replaces it is the ARM64 one.
-                    if ($foreign -and -not @($files | Where-Object { $_.Extension -ieq '.msi' -and (Get-MsiPlatform -Path $_.FullName) -match '(?i)^arm64$' })) {
+                    if ($foreign -and -not @($files | Where-Object { Test-Arm64Msi -File $_ })) {
                         # What it did hold, so the next reader does not have to guess (this once said only "no ARM64 MSI").
                         $held = @($files | ForEach-Object { if ($_.Extension -ieq '.msi') { "$($_.Name) ($(Get-MsiPlatform -Path $_.FullName))" } else { $_.Name } }) -join ', '
                         [Console]::Error.WriteLine("not reinstalled: $why, and winget's download of the new version holds no ARM64 MSI (it holds: $held), so the installed one was kept")
@@ -907,23 +976,6 @@ public static class WingetUpgradeScript
                     return $false
                 }
                 return [bool] (@($shown | Where-Object { "$_" -match '^\s*Installer Type:\s*msix\s*$' }).Count -gt 0)
-            }
-
-            # The installer's own exit code as winget last printed it, or $null.
-            function Get-InstallerExitCode {
-                $found = $null
-                foreach ($line in @($script:WingetOutput)) {
-                    if ("$line" -match '(?i)installer failed with exit code:?\s*(-?\d+)') { $found = [int64] $Matches[1] }
-                }
-                return $found
-            }
-
-            # The lines that say why an installer failed: winget's own account of it, then the installer log's errors
-            # and failed actions. At most a dozen short lines, so the reason survives the agent's 4000-byte cut.
-            function Get-InstallerEvidence {
-                $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
-                $evidence += @(Select-InstallerLogErrors -Path $installerLog)
-                return @($evidence | ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
             }
 
             $source = Get-PackageSource -Id $AppId
@@ -1328,6 +1380,36 @@ public static class WingetUpgradeScript
             }
             """;
 
+        // The installer evidence helpers, composed before the action modes (IP-1223) as well as the upgrade path,
+        // which both read $script:WingetOutput and $installerLog when they are called.
+        const string installerEvidence = """
+            # The installer's own exit code as winget last printed it, or $null.
+            function Get-InstallerExitCode {
+                $found = $null
+                foreach ($line in @($script:WingetOutput)) {
+                    if ("$line" -match '(?i)installer failed with exit code:?\s*(-?\d+)') { $found = [int64] $Matches[1] }
+                }
+                return $found
+            }
+
+            # The lines that say why an installer failed: winget's own account of it, then the installer log's errors
+            # and failed actions. At most a dozen short lines, so the reason survives the agent's 4000-byte cut.
+            function Get-InstallerEvidence {
+                $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
+                $evidence += @(Select-InstallerLogErrors -Path $installerLog)
+                # Evidence only (IP-1212). 1603 from a Visual C++ bundle writes its MSI errors to its own dd_ log, not to --log.
+                if ((Get-InstallerExitCode) -eq 1603 -and $env:WINDIR) {
+                    $bundleLog = @(Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Temp') -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^dd_(vcredist|wcf)_.*\.log$' -and $_.LastWriteTime -gt (Get-Date).AddHours(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+                    if ($bundleLog.Count -gt 0) { $evidence += @(Select-InstallerLogErrors -Path $bundleLog[0].FullName -Count 10) }
+                }
+                # 1646 is a patch that cannot be removed: the lines of the log that name a patch or its removal.
+                if ((Get-InstallerExitCode) -eq 1646 -and (Test-Path -LiteralPath $installerLog -PathType Leaf)) {
+                    $evidence += @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '(?i)\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}.*patch|patch.*\{[0-9A-F]{8}-|removal|remov\w* patch' } | Select-Object -Last 10)
+                }
+                return @($evidence | ForEach-Object { $text = "$_".Trim(); if ($text.Length -gt 300) { $text.Substring(0, 300) } else { $text } })
+            }
+            """;
+
         // --install/--uninstall, for software titles: idempotent, as SYSTEM, no GUI. winget's own
         // "already installed", "no upgrade applies" and "no installed package found" codes are the
         // already-in-the-wanted-state cases and count as success, as does "reboot required to finish".
@@ -1347,17 +1429,95 @@ public static class WingetUpgradeScript
                     [Console]::Error.WriteLine('winget ships with App Installer and cannot install or remove itself')
                     exit 1
                 }
+                # winget's output is kept, with its log, for Get-InstallerEvidence (IP-1223): 0x8A150030 alone hid why.
+                $installerLog = Join-Path ([IO.Path]::GetTempPath()) ('kintsugi-winget-' + [guid]::NewGuid().ToString('N') + '.log')
+                $script:WingetOutput = @()
                 if ($Mode -eq 'install') {
-                    & $winget install --exact --id $AppId --source (Get-PackageSource -Id $AppId) --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+                    $lines = @(& $winget install --exact --id $AppId --source (Get-PackageSource -Id $AppId) --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --log $installerLog)
+                    $wingetExit = $LASTEXITCODE
+                    foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
+                    $script:WingetOutput += $lines
+                    $global:LASTEXITCODE = $wingetExit
                     $okCodes = @(0, -1978335189, -1978335135, -1978334967)
                 } else {
-                    & $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity
+                    # An uninstaller that waits for a click is run by its maker's own silent form first (IP-1211), when the
+                    # table below has one, and when that removes the application there is nothing for winget to do.
+                    # Maker's executable file name -> its silent arguments, one row each with the maker's source.
+                    # UninstallHPSA.exe: HP's own silent form, from https://h30434.www3.hp.com/t5/Desktop-Software-and-How-To-Questions/HP-Support-Assistant-Silent-Uninstall/m-p/7832091
+                    # and https://silentinstallhq.com/hp-support-assistant-silent-uninstall-powershell/ . UninstallKeepPreferences=FALSE
+                    # suppresses the "save personal settings" prompt, which would otherwise wait for a click.
+                    $SilentUninstallers = @{
+                        'UninstallHPSA.exe' = '/s /v/qn UninstallKeepPreferences=FALSE'
+                    }
+                    $uninstallRoots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+                    # The HKLM uninstall entries (both views, never a user hive: IP-1165) whose DisplayName is exactly $AppName.
+                    function Get-NamedUninstallEntries {
+                        foreach ($root in $uninstallRoots) {
+                            foreach ($entry in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+                                $values = Get-ItemProperty -LiteralPath $entry.PSPath -ErrorAction SilentlyContinue
+                                if (-not $values) { continue }
+                                $displayName = $values.PSObject.Properties['DisplayName']
+                                if (-not $displayName -or ([string] $displayName.Value).Trim() -ine $AppName.Trim()) { continue }
+                                $uninstallString = $values.PSObject.Properties['UninstallString']
+                                [pscustomobject]@{ Key = $entry.Name; KeyName = $entry.PSChildName; UninstallString = $(if ($uninstallString) { ([string] $uninstallString.Value).Trim() } else { '' }) }
+                            }
+                        }
+                    }
+                    $ranSilent = $false
+                    foreach ($entry in @(Get-NamedUninstallEntries)) {
+                        $exe = if ($entry.UninstallString -match '^"([^"]+)"') { $Matches[1] } elseif ($entry.UninstallString -match '(?i)^(.+?\.exe)(?=\s|$)') { $Matches[1] } else { '' }
+                        if (-not $exe -or -not $SilentUninstallers.ContainsKey((Split-Path -Leaf $exe))) { continue }
+                        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+                        $ranSilent = $true
+                        $silent = Start-Process -FilePath $exe -ArgumentList $SilentUninstallers[(Split-Path -Leaf $exe)] -PassThru
+                        $null = $silent.Handle
+                        if ($silent.WaitForExit(20 * 60 * 1000)) {
+                            [Console]::Out.WriteLine("ran $(Split-Path -Leaf $exe) with its silent arguments for $AppName, exit code $($silent.ExitCode)")
+                        } else {
+                            & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $silent.Id /T /F 2>&1 | Out-Null
+                            [Console]::Error.WriteLine("$(Split-Path -Leaf $exe) was still running after 20 minutes and was stopped")
+                        }
+                    }
+                    if ($ranSilent -and -not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
+                    $lines = @(& $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity --log $installerLog)
+                    $wingetExit = $LASTEXITCODE
+                    foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
+                    $script:WingetOutput += $lines
+                    $global:LASTEXITCODE = $wingetExit
                     $okCodes = @(0, -1978335212, -1978334967)
+                    # A leftover Windows Installer entry (IP-1211): winget's 1605 (ERROR_UNKNOWN_PRODUCT) is Windows Installer
+                    # saying it never heard of the product, which can only be cleared, never uninstalled. Backed up, then deleted.
+                    if ($okCodes -notcontains $LASTEXITCODE) {
+                        $wingetCode = $LASTEXITCODE
+                        foreach ($entry in @(Get-NamedUninstallEntries)) {
+                            if (-not (ConvertTo-PackedProductCode $entry.KeyName)) { continue }
+                            $installer = New-Object -ComObject WindowsInstaller.Installer
+                            try { $state = [int] $installer.GetType().InvokeMember('ProductState', 'GetProperty', $null, $installer, @($entry.KeyName)) }
+                            catch { $state = 0 }
+                            finally { [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($installer) }
+                            if ($state -ge 0) { continue }
+                            $backups = 'C:\ProgramData\Kintsugi\removed-uninstall-entries'
+                            New-Item -ItemType Directory -Path $backups -Force | Out-Null
+                            $backup = Join-Path $backups ("$($entry.KeyName)-$(Get-Date -Format 'yyyyMMddHHmmss').reg")
+                            & (Join-Path $env:SystemRoot 'System32\reg.exe') export $entry.Key $backup /y | Out-Null
+                            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $backup)) {
+                                [Console]::Error.WriteLine("could not back up the uninstall entry for $($entry.KeyName), so it was kept")
+                                continue
+                            }
+                            Remove-Item -LiteralPath "Registry::$($entry.Key)" -Recurse -Force
+                            [Console]::Out.WriteLine("removed a leftover uninstall entry for $($entry.KeyName): Windows Installer does not know the product")
+                        }
+                        if (@(Get-NamedUninstallEntries).Count -eq 0 -and -not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
+                        $LASTEXITCODE = $wingetCode
+                    }
                 }
                 $code = $LASTEXITCODE
                 if ($okCodes -contains $code) {
+                    Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
                     exit 0
                 }
+                foreach ($line in @(Get-InstallerEvidence)) { [Console]::Error.WriteLine($line) }
+                Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue
                 [Console]::Error.WriteLine("winget $Mode exited with $(Get-ExitCodeText $code)")
                 exit 1
             }
@@ -1461,6 +1621,8 @@ public static class WingetUpgradeScript
                     exit 1
                 }
             }
+
+            {{installerEvidence}}
 
             {{actionModes}}
 

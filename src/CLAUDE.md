@@ -669,14 +669,22 @@ filling those from defaults would put invented evidence behind real controls. (T
 `linux_user_computer` endpoint at all, so a third of the fleet could not be covered even if the data
 existed.) The Vanta screen says all of this out loud; keep it saying it.
 
-**`severity` is a number the administrator picks, and the CVSS fields are absent rather than
-nullable.** Vanta makes severity mandatory on a 0-10 scale. Kintsugi compares an installed version
-against a latest known version; it has no CVE feed, no CVSS vector and no reachability analysis. So
-`VantaSettings.Severity` is one configured constant applied uniformly, `VantaPackageVulnerability`
-has no `CveId`/`Cvss3Score`/`Cvss3Vector`/`IsReachable` properties **at all** (a test asserts that),
-and each record's own description says it came from a version comparison rather than a feed. Do not
-"improve" this by deriving a score from staleness — a plausible number in a compliance record is
-worse than an honest constant.
+**`severity` is a number the administrator picks for an out-of-date version, and the CVSS fields are only
+filled for a known-exploited CVE.** Vanta makes severity mandatory on a 0-10 scale. A record for an installed
+version behind the latest one has no CVE feed behind it, so it carries `VantaSettings.Severity` (one configured
+constant), no `CveId`/`Cvss3Score`/`Cvss3Vector`, and a description that says it came from a version
+comparison. Do not "improve" that by deriving a score from staleness: a plausible number in a compliance record
+is worse than an honest constant. `isReachable` has no property at all (a test asserts that).
+
+**A known-exploited CVE is a second kind of record, from a source that does hold a CVE.** For each CISA KEV CVE
+that NVD's version ranges matched to an installed application (`GetKnownExploitedApplicationFindingsAsync`, so
+only through a mapping a person confirmed), `VantaResourceBuilder` adds one package record with `cveId` and,
+only when the CVE has a CVSS 3.0 or 3.1 score and vector, `cvss3Score` and `cvss3Vector` (v4 and v2 are not
+sent: the fields are named for 3). Its severity is that score, else the configured constant. Its `uniqueId` is
+the application's plus the CVE, so it is stable across inventory reports. `SyncVantaResourcesCommandHandler`
+does the join from match to host (by name and version, like `HostCveExposure`); the builder stays pure. The
+record says it is matched from a mapping, not a scan of the host. Operating systems and Linux packages are not
+sent yet.
 
 **Every sync is a state-of-the-world replacement, which makes an empty payload a deletion.** Vanta
 deletes any `uniqueId` previously sent and now omitted, so there is no chunked or incremental form of
@@ -1472,7 +1480,7 @@ Flatpak rebuild under the same version string) or `PerUserOnly` (a Windows appli
 whose version is the lowest among whoever is signed in). Two more closures need no success report, because none
 will ever come (`InstallationRules`, which the agent's work list applies too, so the two never disagree): a stale
 registration beside a current one of the same package (same manager, same catalog id, another name: a Visual C++
-2015-2019 entry left behind by the v14 runtime that replaced it) closes as `FalsePositiveAutoResolved`, and a patch
+2015-2019 entry left behind by the v14 runtime that replaced it) closes as `FalsePositiveAutoResolved`, **as does a lower entry beside a higher one under the same name** (IP-1212: Visual C++ 2005 x64's SP1 install, 8.0.61000, leaves the RTM entry, 8.0.50727.42, beside it, so the lower one was "patched" every day for ever; `InstallationRules.IsLowerEntryOfSameName` makes only the highest readable version of a name on a host evaluated, in the work list and the reconciler alike, and a per-user-only higher row proves nothing), and a patch
 the agent will never run again closes as `NoLongerApplicable`: the application is gone from an inventory that would
 have listed it (for a package manager, only when that manager's row has packages under it, so one failed `winget list`
 cannot close every winget failure; and only once the failure is more than 7 days old, `AbsenceGracePeriod`, because an
@@ -2458,6 +2466,17 @@ its links to public exploit code are dropped. The vendor alerts carry `sources`,
 VulnCheck-only CVE on the fleet through all matches, not only CISA-flagged ones. Not done: VulnCheck's paging past one page of 100,
 and its required credit on a screen (the Community terms ask for "prominent attribution"); ask before shipping to users.
 
+**Kintsugi's own rows (no scanner needed).** The same route also returns one row per exploited CVE that Kintsugi's own
+NIST-based assessment finds open on a device (`HostCveExposure.LoadOpenExploitedAsync`), with `source` `kintsugi`. They come from
+`HostKevExposure` (`host_kev_exposures`), kept by `RecordKevExposuresCommand`, which `KpiSnapshotBackgroundService` runs every 6 hours:
+a new row is stamped with that moment, a still-open one is refreshed, a closed one is deleted, and an empty fleet changes nothing.
+`found_at` and `first_seen_at` are both that first-seen moment, because the assessment never kept when a CVE became open: on a new
+server every row starts its clock at the first run, so age is under-counted until history builds up. Product, versions, `kb` and
+`exprt_rating` are null (null is unknown, as ever), and `mismatch` is always false (that comparison is Falcon's). `source_ok` is true when
+Falcon's last sync is current **or** an own row was refreshed within 12 hours; an empty own record cannot show it ran, so with Falcon
+off and nothing open `source_ok` is false. Falcon rows are unchanged and still appear when it is configured, so a caller reads
+the `source` it trusts. The backlog page's 14-day rule is not changed by this.
+
 **The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
 caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
 fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never
@@ -3157,11 +3176,11 @@ it with the reason on stderr, and the download folder is always deleted. **The f
 re-runs the old product's install sequence, which failed LibreOffice 7.6.7.2 with 1603 (Error 1907, could not register a
 font). So the verified, renamed MSI's folder is first registered as an install source of the product
 (`MsiSourceListAddSourceEx`, per machine, `Add-MsiSource`) and the upgrade run again with nothing repaired; only if that
-upgrade still ends in 1612/1714, or the source cannot be registered, is `/fv` run as before. The output says which route
+upgrade still ends in 1612/1714, or the source cannot be registered, is `/fv` run as before. **Before `/fv`, the verified MSI is copied** (IP-1212): `/fv` failed two PCs' LibreOffice 7.6.7.2 with Error 1907 (RegisterFonts), so `Get-MsiLocalPackagePath` reads the product's `LocalPackage` from `Installer\UserData\S-1-5-18\Products\<packed>\InstallProperties` (read only; per-machine products only, and only a `.msi` directly under `%WINDIR%\Installer`) and, when that file is missing, `Copy-MsiToLocalPackage` copies the already-verified MSI there and keeps it only when its SHA-256 equals the source's. That writes one file and runs no install sequence. No value, another path, a file already there or a mismatch keep `/fv`, and stdout says which way it went. The output says which route
 was used, and the source and its folder are cleared afterwards. Not yet proven on a real PC: see the IP-1191 card. A network failure partway
 (`0x80072EFF`, `0x80072F19`, `0x80072F78`, `0x80072EE7`, `0x80072EFD`, `0x80072EE2`) is run once more after a minute.
 
-**Two codes are reinstalled, and that is the script's only uninstall outside a Prohibited title.** `0x8A150114` (the
+**Four triggers reinstall, and that is the script's only uninstall outside a Prohibited title.** The fourth (IP-1212, Shane's "Yes, reinstall" of 15 Dec 2026, **Adobe Acrobat only**): winget's `0x8A150006` with the installer's own exit **1646** (`ERROR_PATCH_REMOVAL_UNSUPPORTED`, an earlier Acrobat patch the update cannot remove; 2 PCs failed 30 times each) for an id `Adobe.Acrobat*`; another id with 1646 is a question for the owner, not a reinstall. Same safeguards as the others, `Test-NeverUninstalled` still wins and Acrobat is not on it. The first two are these two codes. `0x8A150114` (the
 installer refuses to upgrade an existing installation: PDF Architect 9 on 24 hosts) and `0x8A15008E` (the new version
 uses a different install technology: PDFCreator 5 to 6, HP Support Assistant 8 to 9) can never be upgraded in place, so
 `Invoke-ReinstallForUpgrade` does what an administrator would: remove the old version and install the new. The owner
@@ -3186,6 +3205,35 @@ nothing, and `/silent` and `/S` wait like the plain one, so no silent form exist
 Windows Installer) with no quiet string, the reinstall stops before downloading anything, removes nothing, and says
 "uninstaller has no silent mode". `ApplicationUpdateFailure` titles that, and the older "still running after 20
 minutes", "Its uninstaller needs somebody to click"; the fix is a person at the PC.
+
+**`--uninstall` finishes a removal winget cannot (IP-1211).** A Prohibited title on a winget id runs the script's
+`--uninstall` mode, and two kinds of application defeated plain `winget uninstall`. First, one whose uninstaller waits
+for a click (HP Support Assistant, 20 minutes an attempt, up to 19 attempts): before winget, the script reads the HKLM
+uninstall entries of exactly that name (both views, never `HKEY_USERS`, per IP-1165), takes the executable's file name
+from `UninstallString`, and when `$SilentUninstallers` (file name to the maker's silent arguments, one row each with
+the maker's source) has it, runs that file from the entry's path for at most 20 minutes (then kills it, on stderr). If
+winget no longer lists the package it exits 0; otherwise winget runs as before. The table is empty until HP's own
+published guidance for `UninstallHPSA.exe` has been checked. Second, one whose entry is a leftover (Windows PC Health
+Check: winget exits 1605, ERROR_UNKNOWN_PRODUCT): when winget's uninstall fails, each HKLM entry of that name whose key
+is a product code is asked `WindowsInstaller.Installer.ProductState`; below 0 means Windows Installer has forgotten the
+product, so nothing can ever uninstall it. **This deletes a registry key**, only such a key and only in `--uninstall`
+mode, never one Windows Installer reports installed, after `reg.exe export` to
+`C:\ProgramData\Kintsugi\removed-uninstall-entries\<code>-<yyyyMMddHHmmss>.reg` (a failed backup keeps the key). With no
+entry left and the package unlisted, the run exits 0; otherwise winget's failure stands.
+
+**The action modes report the installer's own exit code and log errors (IP-1223).** `--install` and `--uninstall` used
+to let winget's output go and report only their own last line, so a Prohibited Windows PC Health Check failing hourly
+read just "winget uninstall exited with 0x8A150030" (the app's own uninstaller ran and failed) and the cause could not
+be seen. Both winget calls now run with `--log $installerLog`, echo winget's lines and keep them in
+`$script:WingetOutput`, and a failure writes `Get-InstallerEvidence` (winget's "... failed with exit code: N" and the
+installer log's errors, a dozen 300-character lines at most) to stderr before the final "winget <mode> exited with"
+line, which stays last. `Get-InstallerExitCode` and `Get-InstallerEvidence` live in the `installerEvidence` section,
+composed before the action modes and shared with the upgrade path: keep one definition. `$LASTEXITCODE` is captured
+straight after the call and restored after the echo, as the ok-code check and the leftover-entry block read it.
+
+**An ARM64 PC accepts an Intel-templated MSI named for ARM64 (IP-1211).** DisplayLink ships its ARM64 drivers in a
+32-bit installer package, `DisplayLink_arm64.msi`, whose summary Template says `Intel`; `Test-Arm64Msi` accepts that
+name as well as a Template of `Arm64`, so the IP-1191 reinstall is not refused for "no ARM64 MSI".
 
 **Two more winget outcomes say why instead of a code (IP-1170).** `Resolve-Winget` uses only a `winget.exe` that
 starts (`Test-WingetStarts`): one PC failed three upgrades in a run with PowerShell's "not a valid application for this
@@ -3456,3 +3504,24 @@ which one, and what it changes for the user is IT's decision; the policy must be
   the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
   the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
 
+## Device location (IP-1218)
+
+Windows agents (IP-1219) post position readings; the admin UI draws them. **Off for the whole fleet until switched on**
+(`LocationSettings.Enabled`), or for one host (`Host.LocationEnabledOverride`).
+
+- **One resolver for what is in force: `LocationPolicyResolver`** (override ?? fleet). The check-in answer
+  (`CreateHostResult.Location`), the `POST /api/host-location` answer and the admin views all read it, so they cannot disagree.
+  It rides on the check-in, not on `patching-policy`, which is fleet-wide and carries no host identity.
+- **`POST /api/host-location` is an agent route** (`host-location` is in nginx's agent regex and the copy of it in the root
+  `CLAUDE.md`; `[RequireAgentIdentity]`). 400 only for a shape error (no serial, over 500 readings). A bad coordinate, accuracy,
+  future or too-old time, or a duplicate `(host, capturedUtc)` is **skipped and counted**, never a failure, so an agent that resends
+  a batch cannot loop. A host whose effective setting is off stores nothing but still records its status: the server enforces
+  "off", not the agent.
+- **Wire spelling** (the contract for the agent): `source` is `satellite|wifi|cellular|ipAddress|unknown`, `trigger` is
+  `timer|wake|networkChange`, `status` is `ok|deviceLocationOff|serviceDisabled|accessDenied|noFix|error`, all camelCase strings
+  (`HostLocationWire`). They are strings in the command, not enums, so a word a newer agent adds cannot fail the request; an unknown
+  one maps to `unknown` / `timer` / `error`.
+- **Retention**: `HostLocationPruner`, from the existing daily loop in `HostEventPruneBackgroundService`. No "last location" column
+  on `Host`: the latest per host is read on the `(HostId, CapturedUtc)` index.
+- **Who looked**: every read of a position (`AdminLocationsController`) writes one `ILogger` line with the administrator's verified
+  email. shortcut: that is not an audit event, because nothing ships events yet; move it when the audit pipeline does.

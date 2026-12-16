@@ -53,6 +53,7 @@ public static class DependencyInjection
         // AddScoped<IVulnerabilitySource, ...> line; the sync and the queue read the interface only.
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IKevFindingRepository, KevFindingRepository>();
+        services.AddScoped<IKevExposureRepository, KevExposureRepository>();
         services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
         services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
@@ -82,6 +83,8 @@ public static class DependencyInjection
         services.AddScoped<IPatchingPolicySettingsRepository, PatchingPolicySettingsRepository>();
         services.AddScoped<IRestartPolicyRepository, RestartPolicyRepository>();
         services.AddScoped<IRestartReportRepository, RestartReportRepository>();
+        services.AddScoped<ILocationSettingsRepository, LocationSettingsRepository>();
+        services.AddScoped<IHostLocationRepository, HostLocationRepository>();
         services.AddScoped<IAgentPackageRepository, AgentPackageRepository>();
         services.AddScoped<IApprovedScriptRepository, ApprovedScriptRepository>();
         services.AddScoped<IServerWrittenScriptRepository, ServerWrittenScriptRepository>();

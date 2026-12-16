@@ -32,7 +32,7 @@ public class CreateHostCommandHandlerTests
         return host;
     }
 
-    private CreateHostCommandHandler CreateHandler() => new(_hostRepository.Object, _unitOfWork.Object, _loadBalancer.Object, _failures.Object, Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines());
+    private CreateHostCommandHandler CreateHandler() => new(_hostRepository.Object, _unitOfWork.Object, _loadBalancer.Object, _failures.Object, Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines(), Mock.Of<ILocationSettingsRepository>());
 
     [Fact]
     public async Task Handle_TheCheckInAnswerCarriesNoInventoryDetailsOrPerson()

@@ -41,6 +41,14 @@ public class HostEventPruneBackgroundService : BackgroundService
                     _logger.LogInformation("Removed {Count} host activity events past their retention", removed);
                 }
 
+                // Device-location readings past their retention (IP-1218): the same daily loop, not a second hosted service.
+                var locations = scope.ServiceProvider.GetRequiredService<Kintsugi.Application.Location.HostLocationPruner>();
+                var removedLocations = await locations.PruneAsync(DateTimeOffset.UtcNow, stoppingToken);
+                if (removedLocations > 0)
+                {
+                    _logger.LogInformation("Removed {Count} device location readings past their retention", removedLocations);
+                }
+
                 var logs = scope.ServiceProvider.GetRequiredService<Kintsugi.Application.LogCollections.LogCollectionPruner>();
                 var removedLogs = await logs.PruneAsync(DateTimeOffset.UtcNow, stoppingToken);
                 if (removedLogs > 0)

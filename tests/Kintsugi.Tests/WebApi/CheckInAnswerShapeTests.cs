@@ -119,7 +119,7 @@ public class CheckInAnswerShapeTests
         hosts.Setup(r => r.GetBySerialNumberAsync(host.SerialNumber, It.IsAny<CancellationToken>())).ReturnsAsync(host);
         var handler = new CreateHostCommandHandler(
             hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(),
-            Mock.Of<IRestartPolicyRepository>(), Kintsugi.Tests.Application.CheckInDoubles.Baselines());
+            Mock.Of<IRestartPolicyRepository>(), Kintsugi.Tests.Application.CheckInDoubles.Baselines(), Mock.Of<ILocationSettingsRepository>());
 
         return Serialise(await handler.Handle(new CreateHostCommand(host.Hostname, host.SerialNumber), CancellationToken.None));
     }
@@ -181,7 +181,7 @@ public class CheckInAnswerShapeTests
         hosts.Setup(r => r.GetBySerialNumberAsync(server.SerialNumber, It.IsAny<CancellationToken>())).ReturnsAsync(server);
         var handler = new CreateHostCommandHandler(
             hosts.Object, Mock.Of<IUnitOfWork>(), Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(),
-            Mock.Of<IRestartPolicyRepository>(), Kintsugi.Tests.Application.CheckInDoubles.Baselines());
+            Mock.Of<IRestartPolicyRepository>(), Kintsugi.Tests.Application.CheckInDoubles.Baselines(), Mock.Of<ILocationSettingsRepository>());
 
         using var json = Serialise(await handler.Handle(
             new CreateHostCommand(server.Hostname, server.SerialNumber, LastBootUtc: booted), CancellationToken.None));

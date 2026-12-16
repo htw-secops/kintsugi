@@ -18,6 +18,9 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Property(h => h.IpAddress).HasMaxLength(45);
         builder.Property(h => h.PublicIpAddress).HasMaxLength(45);
         builder.Property(h => h.Status).HasConversion<string>().HasMaxLength(32);
+        // IP-1218: by name, nullable. Null overrides mean "use the fleet's"; a null status means no report has arrived.
+        builder.Property(h => h.LocationStatus).HasConversion<string>().HasMaxLength(32);
+        builder.Property(h => h.LocationStatusDetail).HasMaxLength(Host.MaxLocationStatusDetailLength);
         // By name, like Status, so a role can be added without renumbering. The AddHostRole migration fills the rows already
         // there with EndUserDevice: every host is one until its agent says otherwise (IP-1128).
         builder.Property(h => h.Role).HasConversion<string>().HasMaxLength(32);

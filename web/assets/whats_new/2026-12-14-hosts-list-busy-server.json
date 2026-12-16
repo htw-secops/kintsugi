@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "The Hosts list, the autonomy overview and the vulnerability screens no longer fail with an error while the server is busy, such as during an agent rollout."
+    }
+  ]
+}

@@ -37,7 +37,7 @@ public class AdminSettingsAdministratorsLockoutTests
         var identity = new ClaimsIdentity(
             new[] { new Claim("email", Me), new Claim("email_verified", "true"), new Claim("hd", "example.invalid") }, "TestAuth");
         return new AdminSettingsController(
-            _sender.Object, Mock.Of<IOptionsMonitorCache<OpenIdConnectOptions>>(), Mock.Of<IVantaSyncCoordinator>())
+            _sender.Object, Mock.Of<IOptionsMonitorCache<OpenIdConnectOptions>>(), Mock.Of<IVantaSyncCoordinator>(), Mock.Of<Microsoft.Extensions.Logging.ILogger<AdminSettingsController>>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) } }
         };

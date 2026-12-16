@@ -25,6 +25,12 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`HostRestartPolicyDto.deadlineHours` and `deadlineDays` are both sent**, mirrored by `ServerRestartPolicy.deadline_hours`
   (`Option`, read first) and `deadline_days` (required by every agent before 0.78.0, so removing it from the DTO breaks their
   check-in parse). The admin UI and the update command carry hours only (`deadlineHours`).
+- **`RecordHostLocationCommand` (`POST /api/host-location`) and `CreateHostResult.Location`** (`{enabled, intervalMinutes}`, from
+  `LocationPolicyResolver`) are mirrored by the Windows agent's location report (IP-1219) and by the admin UI's
+  `location_mapper.dart`. `source`, `trigger` and `status` are **camelCase strings** on the wire (`satellite|wifi|cellular|ipAddress|unknown`,
+  `timer|wake|networkChange`, `ok|deviceLocationOff|serviceDisabled|accessDenied|noFix|error`), never ordinals: the C# enums are
+  `LocationSource`, `LocationTrigger` and `LocationStatus`, read leniently (an unknown word maps to `unknown` / `timer` / `error`).
+  The answer is `{accepted, skipped, location}`. An agent that predates `location` on the check-in answer ignores it.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
 - **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of

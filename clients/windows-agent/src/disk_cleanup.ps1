@@ -18,6 +18,8 @@
 # agent writes it with one, but an ASCII script reads the same either way.
 # =============================================================================
 
+# When this run began: the component store clean-up, last, is given what is left of its 50 minutes since now.
+$started = Get-Date
 $failed = New-Object System.Collections.Generic.List[string]
 $removedProfiles = New-Object System.Collections.Generic.List[string]
 $removedFolders = New-Object System.Collections.Generic.List[string]
@@ -122,16 +124,6 @@ try {
     # PHASE 1: WINDOWS SYSTEM JUNK
     # ==========================================
     Write-Output "`n--- Phase 1: Windows System Junk ---"
-    try {
-        if ($DryRun) {
-            Write-Output "[DRY-RUN] Would run DISM /Online /Cleanup-Image /StartComponentCleanup."
-        } else {
-            Write-Output "Running DISM Component Cleanup (this may take a few minutes)..."
-            $dism = Start-Process -FilePath "$env:WINDIR\System32\DISM.exe" -ArgumentList "/Online /Cleanup-Image /StartComponentCleanup /Quiet" -Wait -NoNewWindow -PassThru
-            if ($dism.ExitCode -ne 0 -and $dism.ExitCode -ne 3010) { Add-Failure 'Component store clean-up' "DISM exit code $($dism.ExitCode)" }
-        }
-    } catch { Add-Failure 'Component store clean-up' $_ }
-
     try {
         Write-Output "Clearing Windows Update cache..."
         if ($DryRun) {
@@ -615,6 +607,35 @@ try {
 catch {
     Add-Failure 'Clean-up' $_
 }
+
+# ==========================================
+# LAST PHASE: COMPONENT STORE CLEAN-UP
+# ==========================================
+# DISM /StartComponentCleanup can take an hour on a slow PC, so it runs after every other phase and is given only what is
+# left of 50 minutes since the script began. The agent kills the script at 60 minutes, which used to lose the whole run's
+# result when DISM came first. It is started without -Wait and not killed when the time is up: stopping a servicing
+# operation half way is worse than letting it finish, so it carries on by itself. -WindowStyle Hidden, not -NoNewWindow,
+# so it holds none of this script's output pipe and the agent is not kept waiting on it after the script ends.
+try {
+    Write-Output "`n--- Last phase: Component store clean-up ---"
+    if ($DryRun) {
+        Write-Output "[DRY-RUN] Would run DISM /Online /Cleanup-Image /StartComponentCleanup."
+    } elseif (Get-Process -Name Dism -ErrorAction SilentlyContinue) {
+        Write-Output "Component store clean-up skipped: a DISM process is already running."
+    } else {
+        Write-Output "Running DISM Component Cleanup (it gets what is left of 50 minutes)..."
+        $dism = Start-Process -FilePath "$env:WINDIR\System32\DISM.exe" -ArgumentList "/Online /Cleanup-Image /StartComponentCleanup /Quiet" -WindowStyle Hidden -PassThru
+        # Keeps the process handle, so ExitCode can be read after WaitForExit(ms) without -Wait.
+        $null = $dism.Handle
+        $leftMs = [int][Math]::Max(0, (50 * 60 - ((Get-Date) - $started).TotalSeconds) * 1000)
+        if ($dism.WaitForExit($leftMs)) {
+            if ($dism.ExitCode -ne 0 -and $dism.ExitCode -ne 3010) { Add-Failure 'Component store clean-up' "DISM exit code $($dism.ExitCode)" }
+        } else {
+            $minutes = [int]((Get-Date) - $started).TotalMinutes
+            Write-Output "Component store clean-up is still running after $minutes minutes; it finishes by itself"
+        }
+    }
+} catch { Add-Failure 'Component store clean-up' $_ }
 
 $diskAfter = $null
 try { $diskAfter = Get-SystemDisk } catch { }

@@ -216,15 +216,70 @@ public class VantaResourceBuilderTests
     }
 
     [Fact]
-    public void VantaPackageVulnerability_HasNoCveOrCvssFieldsAtAll()
+    public void VantaPackageVulnerability_NeverCarriesReachability()
     {
         var names = typeof(VantaPackageVulnerability).GetProperties().Select(p => p.Name).ToList();
 
-        // Absent rather than nullable, deliberately: Kintsugi compares versions, so any value here
-        // would be a guess presented as a finding in a compliance record.
-        Assert.DoesNotContain(names, n => n.StartsWith("Cve", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(names, n => n.StartsWith("Cvss", StringComparison.OrdinalIgnoreCase));
+        // There is no reachability analysis, so the field does not exist at all.
         Assert.DoesNotContain(names, n => n.Equals("IsReachable", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Build_LeavesTheCveFieldsOffAnOutOfDateVersionRecord()
+    {
+        var package = VantaResourceBuilder.Build(new[] { CheckedInHost() }, new[] { OutdatedApp() }, Settings).Packages.Single();
+
+        // A version comparison has no CVE feed behind it.
+        Assert.Null(package.CveId);
+        Assert.Null(package.Cvss3Score);
+        Assert.Null(package.Cvss3Vector);
+    }
+
+    private static VantaExploitedApplication Exploited(
+        string serial = "C02ABC123", string cve = "CVE-2024-9680", double? score = 9.8, string? vector = "CVSS:3.1/AV:N/AC:L",
+        string? version = "3.1") =>
+        new(serial, "mac-01", "Firefox", "130.0", cve, score, vector, version, new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero), true);
+
+    [Fact]
+    public void Build_AddsOneCveRecordPerExploitedCveWithItsCvss3Values()
+    {
+        var snapshot = VantaResourceBuilder.Build(
+            new[] { CheckedInHost() }, Array.Empty<UpgradeStatusDto>(), Settings with { Severity = 5d },
+            new[] { Exploited(), Exploited(cve: "CVE-2024-1111", score: null, vector: null, version: null) });
+
+        var withScore = snapshot.Packages.Single(p => p.CveId == "CVE-2024-9680");
+        Assert.Equal(9.8d, withScore.Cvss3Score);
+        Assert.Equal("CVSS:3.1/AV:N/AC:L", withScore.Cvss3Vector);
+        Assert.Equal(9.8d, withScore.Severity);
+        Assert.Equal("kintsugi:app:c02abc123:firefox:cve-2024-9680", withScore.UniqueId);
+        Assert.Contains("2026-12-20", withScore.Description);
+
+        // No score held: nothing is invented, and the record falls back to the configured severity.
+        var noScore = snapshot.Packages.Single(p => p.CveId == "CVE-2024-1111");
+        Assert.Null(noScore.Cvss3Score);
+        Assert.Null(noScore.Cvss3Vector);
+        Assert.Equal(5d, noScore.Severity);
+    }
+
+    [Fact]
+    public void Build_SendsNoCvss3ValuesForACvss4Score()
+    {
+        var package = VantaResourceBuilder.Build(
+            new[] { CheckedInHost() }, Array.Empty<UpgradeStatusDto>(), Settings,
+            new[] { Exploited(version: "4.0") }).Packages.Single();
+
+        Assert.Null(package.Cvss3Score);
+        Assert.Null(package.Cvss3Vector);
+    }
+
+    [Fact]
+    public void Build_DropsAnExploitedCveWhoseHostIsNotSyncedAndRepeatedRows()
+    {
+        var snapshot = VantaResourceBuilder.Build(
+            new[] { CheckedInHost(serial: "KEPT") }, Array.Empty<UpgradeStatusDto>(), Settings,
+            new[] { Exploited(serial: "KEPT"), Exploited(serial: "KEPT"), Exploited(serial: "GONE") });
+
+        Assert.Single(snapshot.Packages);
     }
 
     [Fact]

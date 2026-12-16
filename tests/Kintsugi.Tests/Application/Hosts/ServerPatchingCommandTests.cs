@@ -140,7 +140,7 @@ public class ServerPatchingCommandTests
         _hosts.Setup(r => r.GetBySerialNumberAsync(existing.SerialNumber, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
         return new CreateHostCommandHandler(
             _hosts.Object, _unitOfWork.Object, Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(),
-            Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines());
+            Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines(), Mock.Of<ILocationSettingsRepository>());
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public class ServerPatchingCommandTests
     {
         var handler = new CreateHostCommandHandler(
             _hosts.Object, _unitOfWork.Object, Mock.Of<ICheckInLoadBalancer>(), Mock.Of<IPatchFailureRepository>(),
-            Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines());
+            Mock.Of<IRestartPolicyRepository>(), CheckInDoubles.Baselines(), Mock.Of<ILocationSettingsRepository>());
 
         var result = await handler.Handle(new CreateHostCommand("srv-2", "SERIAL-3", IsServer: true), CancellationToken.None);
 
