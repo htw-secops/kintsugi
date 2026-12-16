@@ -208,7 +208,9 @@ public static class DependencyInjection
         services.AddScoped<IDeviceInvestigationClient>(sp => (AiUpgradePathResearchClient)sp.GetRequiredService<IUpgradePathResearchClient>());
         // No redirects: a webhook that redirects is not one, and following it would send the message somewhere else.
         services.AddHttpClient<IChatWebhookClient, Kintsugi.Infrastructure.Notifications.ChatWebhookClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            // The address is the credential, and the framework's request logging writes a request's path to the log.
+            .RemoveAllLoggers();
         // The makers' BIOS catalogs, read by the device report. The cache is a singleton so a day's answers survive the
         // typed client, which is transient.
         services.AddSingleton<Kintsugi.Infrastructure.Firmware.FirmwareCatalogCache>();
