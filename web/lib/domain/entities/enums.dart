@@ -419,13 +419,15 @@ enum CpeSuggestionSource {
   none,
   ai,
   dictionary,
-  manual;
+  manual,
+  aiAutoConfirmed;
 
   String get label => switch (this) {
         CpeSuggestionSource.none => '',
         CpeSuggestionSource.ai => 'Suggested by AI',
         CpeSuggestionSource.dictionary => 'From NVD’s dictionary',
         CpeSuggestionSource.manual => 'Entered by hand',
+        CpeSuggestionSource.aiAutoConfirmed => 'Confirmed automatically',
       };
 }
 

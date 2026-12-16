@@ -1,0 +1,1 @@
+{"changes": [{"kind": "new", "text": "Settings > Vulnerabilities has a new option, \"Accept a proposal by itself when the name matches exactly\". It is off by default. When on, an application whose reported name is exactly the product name NVD knows (for example Google Chrome) no longer waits in CVE Mapping for you to confirm it."}]}

@@ -85,7 +85,7 @@ class OsFailureCard extends StatelessWidget {
           if (data.isWindows) ...[
             const SizedBox(height: 4),
             const HintText('Windows keeps its own list of what it installed: Settings → Windows Update → Update history on the device. '
-                'Kintsugi shows what it tried and what failed; it does not yet read that list.'),
+                'Kintsugi shows what it tried and what failed here; the Update history tab shows Windows’ own list once the PC has sent it.'),
           ],
           if (output.isNotEmpty) ...[
             const SizedBox(height: 10),

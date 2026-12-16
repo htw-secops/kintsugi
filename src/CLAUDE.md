@@ -1667,6 +1667,24 @@ reminder, so an unsigned draft is not mentioned once and forgotten. The last pos
 settings row, stamped only after the webhook accepted it, so a deploy cannot post twice. The link is hash-routed
 (`/hosts#/applications/failed`) because the web app uses Flutter's default URL strategy.
 
+
+## Windows' own update history files failures and retries them (host_update_history)
+
+The Windows agent sends the newest 100 entries of the PC's own Windows Update history every hour, at check-in (`POST /api/update-history`,
+agent-only, in nginx's agent regex); the server replaces the host's rows each time. `UpdateHistoryFailureSync` then reads the
+newest *install*: **Failed and "succeeded with errors" are both a failure** (a half state nobody retries is worse than either
+answer), shown as Failed on the Update history tab. A failure not older than 14 days and with an update still waiting is filed
+through `ReportPatchFailureCommand` as a `Windows` row whose details start with `Windows Update history:`, so it gets the
+usual cause, repair, timeline line and Autonomy place. It is filed once and again only when the failure changes. Then up to 3
+Patch nows are raised from history reports, the second a day after the first and the third three days after the second (counted
+from the timeline: Patch now events by `UpdateHistoryFailureSync.Requester` since the row first failed). None for a host in
+maintenance, while one is live, or for a cause a retry cannot fix (a full disk, which the freed-space retry handles, or one the
+agent repairs). A PC that is offline sends no report and so gets none. After the third the failure stays open in Autonomy for a
+person; a later successful install or "nothing waiting" closes it earlier. A row whose details the agent has since replaced is
+never written over. Rows the agent filed itself
+are left alone: it already retries them and one row is kept per (host, application). Only the newest install counts, because a
+cumulative update replaces the one before it. The Windows agent does not send the history yet (separate change).
+
 ## Host activity: what happened on a host, and who did it
 
 `HostEvent` (`host_events`) is an append-only timeline per host, shown by the Hosts screen's host

@@ -51,6 +51,7 @@ class _VulnerabilitiesFormState extends State<_VulnerabilitiesForm> {
   bool _enabled = false;
   bool _clearNvdApiKey = false;
   bool _autoSuggestCpes = true;
+  bool _autoConfirmExactCpes = false;
 
   /// Set when a numeric box holds something that is not a number. Checked here rather than left to
   /// the server for the reason the Vanta screen gives: the command reads these as nullable and
@@ -80,6 +81,7 @@ class _VulnerabilitiesFormState extends State<_VulnerabilitiesForm> {
     setState(() {
       _enabled = settings.enabled;
       _autoSuggestCpes = settings.autoSuggestCpes;
+      _autoConfirmExactCpes = settings.autoConfirmExactCpes;
       _clearNvdApiKey = false;
       _syncIntervalError = null;
       _assessmentsPerRunError = null;
@@ -128,6 +130,7 @@ class _VulnerabilitiesFormState extends State<_VulnerabilitiesForm> {
           assessmentsPerRun: perRun,
           packagesPerRun: packages,
           autoSuggestCpes: _autoSuggestCpes,
+          autoConfirmExactCpes: _autoConfirmExactCpes,
         ));
   }
 
@@ -260,6 +263,22 @@ class _VulnerabilitiesFormState extends State<_VulnerabilitiesForm> {
                       'Uses whichever provider is configured on the AI Agent settings page. A '
                       'proposal is discarded unless NVD’s own dictionary contains that vendor and '
                       'product, and somebody still has to accept it before anything is assessed.',
+                    ),
+                    KintsugiCheckbox(
+                      label: 'Accept a proposal by itself when the name matches exactly',
+                      value: _autoConfirmExactCpes,
+                      onChanged: (value) {
+                        setState(() => _autoConfirmExactCpes = value);
+                        _edited();
+                      },
+                    ),
+                    const HintText(
+                      'Off by default. When on, a proposal NVD’s dictionary contains is accepted '
+                      'without a person only if the reported name is exactly the product name, for '
+                      'example “Google Chrome”. Anything less sure stays in CVE Mapping for you. The '
+                      'check does not compare the vendor, so a same-named product from another vendor '
+                      'could be accepted; those rows are marked “Confirmed automatically” so you can '
+                      'review them.',
                     ),
                   ],
                 ),

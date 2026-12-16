@@ -741,8 +741,8 @@ mod tests {
     fn a_changed_address_is_read_60_seconds_later_and_the_first_sight_is_not_a_change() {
         let mut scheduler = Scheduler::default();
         let state = on(600, 10_000);
-        let office = || Some("10.0.2.141".to_string());
-        let cafe = || Some("192.168.1.20".to_string());
+        let office = || Some("192.0.2.10".to_string());
+        let cafe = || Some("198.51.100.20".to_string());
         assert_eq!(scheduler.due(10_000, &state, &office), None, "the first address is only noted");
         assert_eq!(scheduler.due(10_030, &state, &cafe), None);
         assert_eq!(scheduler.due(10_089, &state, &cafe), None);
@@ -756,7 +756,7 @@ mod tests {
         let asked = std::cell::Cell::new(0);
         let counting = || {
             asked.set(asked.get() + 1);
-            Some("10.0.2.141".to_string())
+            Some("192.0.2.10".to_string())
         };
         for now in 10_000..10_029 {
             scheduler.due(now, &state, &counting);
