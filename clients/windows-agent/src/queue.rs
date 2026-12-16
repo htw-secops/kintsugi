@@ -425,6 +425,10 @@ pub trait RequestHandler {
     /// Answers a [`RequestKind::ForcedPatchRuns`] — see `forced_patch_run::collect`, which is what
     /// the service's implementation calls.
     fn forced_patch_runs(&mut self) -> Result<Vec<ForcedPatchRun>>;
+    /// Called each time `process_queue` answers a [`RequestKind::ForcedPatchRuns`], which only a tray sends: the service
+    /// records that a tray is alive and polling (`service::service_may_claim`). A default that does nothing, so the
+    /// handlers in tests need not know.
+    fn note_tray_forced_poll(&mut self) {}
     fn patch_application(&mut self, application_name: &str) -> Result<()>;
     fn install_os_updates(&mut self) -> Result<crate::os_update::InstallOutcome>;
     /// Starts a restart of this host in `delay_seconds`, with Windows' own on-screen countdown.
@@ -581,15 +585,18 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler,
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
         },
-        RequestKind::ForcedPatchRuns => match handler.forced_patch_runs() {
-            Ok(forced) => RequestResult {
-                success: true,
-                output: format!("{} forced patch run(s) collected", forced.len()),
-                data: None,
-                forced,
-            },
-            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
-        },
+        RequestKind::ForcedPatchRuns => {
+            handler.note_tray_forced_poll();
+            match handler.forced_patch_runs() {
+                Ok(forced) => RequestResult {
+                    success: true,
+                    output: format!("{} forced patch run(s) collected", forced.len()),
+                    data: None,
+                    forced,
+                },
+                Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+            }
+        }
     }
 }
 

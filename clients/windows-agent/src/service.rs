@@ -90,6 +90,37 @@ fn nobody_logged_on(sessions: &Result<Vec<crate::presence::LogonState>>) -> bool
     matches!(sessions, Ok(sessions) if sessions.is_empty())
 }
 
+/// How long the tray must have gone without asking for a forced run before the service, with everybody signed in away,
+/// stops waiting for it: three missed polls (`UNATTENDED_FORCED_POLL_INTERVAL`, the tray's `AGENT_POLL_INTERVAL`). A tray
+/// polling normally is never this quiet, and a PC asleep with its tray suspended is. Wall-clock seconds (`now_epoch`),
+/// never `Instant`, because time asleep has to count.
+const TRAY_SILENT_SECS: u64 = 180;
+
+/// Why the service may collect a forced run itself (`service_may_claim`), which decides what its log line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimCase {
+    /// Nobody is logged on, so there is no tray to ask.
+    NobodyLoggedOn,
+    /// Everybody signed in is away and the tray has been silent for this many seconds.
+    EveryoneAway { tray_silent_secs: u64 },
+}
+
+/// The gate on the service's own forced-run claim (IP-1244). `Some` when nobody is logged on, as before, or when every
+/// session is `Away` and the tray has not polled for `TRAY_SILENT_SECS`: a PC whose user locked it and let it sleep, whose
+/// tray (a desktop app) sleeps too, while the service still wakes briefly. Not while anybody is `AtTheDesk` (the tray owns
+/// the five-minute warning and would run it twice), not while the tray is polling (the same), and not when the sessions
+/// could not be read, which counts as somebody, as for a restart. `None` otherwise: someone `AtTheDesk` with no tray
+/// running stays uncovered, because that run would need a warning.
+fn service_may_claim(sessions: &Result<Vec<crate::presence::LogonState>>, now: u64, last_tray_poll: u64) -> Option<ClaimCase> {
+    use crate::presence::LogonState;
+    let sessions = sessions.as_ref().ok()?;
+    if sessions.is_empty() {
+        return Some(ClaimCase::NobodyLoggedOn);
+    }
+    let silent = now.saturating_sub(last_tray_poll);
+    (sessions.iter().all(|state| *state == LogonState::Away) && silent >= TRAY_SILENT_SECS).then_some(ClaimCase::EveryoneAway { tray_silent_secs: silent })
+}
+
 /// What an unattended forced run does with the names it collected: the tray's `run_forced` narrowing.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct UnattendedRun {
@@ -492,6 +523,10 @@ pub struct Agent {
     /// Set when an administrator's Patch now lifted the feature upgrade's retry pause (`feature_update::lift_retry_pause`),
     /// so `run_loop` tries the upgrade straight away rather than at the next hourly check-in. Taken by that try.
     feature_update_now: bool,
+    /// When the tray last asked for a forced run through the queue (`RequestHandler::note_tray_forced_poll`), in
+    /// wall-clock seconds so sleep counts. Starts at the service's start, so a booting service does not race a tray that
+    /// has not started yet. See `service_may_claim`.
+    last_tray_forced_poll: u64,
 }
 
 impl Agent {
@@ -523,6 +558,7 @@ impl Agent {
             windows_no_longer_serviced: false,
             server_patch_now: false,
             feature_update_now: false,
+            last_tray_forced_poll: now_epoch(),
         })
     }
 
@@ -959,8 +995,8 @@ impl Agent {
     /// in somebody's session, so a host nobody was logged on to kept the request for its 24 hours and
     /// let it expire. That is the host an administrator most needs it for: no scheduled cycle runs
     /// there either, because the schedule is the tray's too. This does what the tray's
-    /// `patch_cycle::run_forced` does, from here, and only while there is no session for a tray to
-    /// run in (`nobody_logged_on`):
+    /// `patch_cycle::run_forced` does, from here, and only when `service_may_claim` says so: nobody logged on, or (IP-1244)
+    /// everybody signed in is away and their tray has been silent for `TRAY_SILENT_SECS`, as on a locked PC that has slept:
     ///
     /// - **The same narrowing.** Only the named applications on this host's verified work list, less
     ///   self-service titles as the tray's `plan` leaves them out, and the Windows update only for a
@@ -976,9 +1012,14 @@ impl Agent {
     /// still on the server for the restarted one. `keep_going` is the shutdown flag, as for the silent
     /// pass; a stop between applications drops the rest, which the server has already marked collected.
     pub fn run_forced_patch_runs_unattended(&mut self, keep_going: &dyn Fn() -> bool) {
-        if !nobody_logged_on(&crate::presence::logged_on_sessions()) || config::self_update_restart_marker_path().exists() {
+        let Some(case) = service_may_claim(&crate::presence::logged_on_sessions(), now_epoch(), self.last_tray_forced_poll) else {
+            return;
+        };
+        if config::self_update_restart_marker_path().exists() {
             return;
         }
+        // From the claim to the end of the run, so a PC that wakes briefly is not let sleep mid-install. See `keep_awake`.
+        let _awake = crate::keep_awake::KeepAwake::acquire();
         let requested = match RequestHandler::forced_patch_runs(self) {
             Ok(requested) if requested.is_empty() => return,
             Ok(requested) => requested,
@@ -987,10 +1028,13 @@ impl Agent {
                 return;
             }
         };
-        logging::info(&format!(
-            "nobody is logged on, so the service runs this forced patch run itself, with no warning: {}",
-            requested.iter().map(|run| run.application_name.as_str()).collect::<Vec<_>>().join(", ")
-        ));
+        let names = requested.iter().map(|run| run.application_name.as_str()).collect::<Vec<_>>().join(", ");
+        match case {
+            ClaimCase::NobodyLoggedOn => logging::info(&format!("nobody is logged on, so the service runs this forced patch run itself, with no warning: {names}")),
+            ClaimCase::EveryoneAway { tray_silent_secs } => logging::info(&format!(
+                "everyone signed in is away and the tray hasn't asked for {tray_silent_secs} s, so the service runs this forced patch run itself, with no warning: {names}"
+            )),
+        }
 
         let patchable = match self.runnable() {
             Ok(statuses) => statuses.into_iter().filter(|status| !status.self_service).map(|status| status.application_name).collect::<Vec<_>>(),
@@ -1420,6 +1464,10 @@ impl RequestHandler for Agent {
     /// `AppPatch` request per application, which comes straight back to `patch_application` above —
     /// where the work list is re-fetched from the server and every signature re-verified. That is
     /// what keeps a forced run an urgency override rather than a trust override.
+    fn note_tray_forced_poll(&mut self) {
+        self.last_tray_forced_poll = now_epoch();
+    }
+
     fn forced_patch_runs(&mut self) -> Result<Vec<ForcedPatchRun>> {
         self.ensure_identity();
 
@@ -1455,6 +1503,8 @@ impl RequestHandler for Agent {
     /// a click in the "Install Software" submenu needed on this side: both arrive as this same
     /// request, and `upgrade::is_actionable` verifies the action and its secrets like the script.
     fn patch_application(&mut self, application_name: &str) -> Result<()> {
+        // The one place an application's script runs, for the tray's forced run as for the rest. See `keep_awake`.
+        let _awake = crate::keep_awake::KeepAwake::acquire();
         self.ensure_identity();
         let identity = self.identity.as_ref().context("this agent has not enrolled an identity yet")?;
 
@@ -1503,6 +1553,8 @@ impl RequestHandler for Agent {
     }
 
     fn install_os_updates(&mut self) -> Result<os_update::InstallOutcome> {
+        // Every Windows install passes through here: the tray's forced run, the unattended ones and the server patch run.
+        let _awake = crate::keep_awake::KeepAwake::acquire();
         // Once for this install; fail open to the normal order. See `priority_updates`.
         priority_updates::refresh(&self.client, &self.config);
         let outcome = match os_update::install() {
@@ -2218,6 +2270,38 @@ mod tests {
         assert!(!nobody_logged_on(&Ok(vec![LogonState::Away])));
         assert!(!nobody_logged_on(&Ok(vec![LogonState::AtTheDesk])));
         assert!(!nobody_logged_on(&Err(anyhow::anyhow!("WTSEnumerateSessionsW failed"))));
+    }
+
+    #[test]
+    fn the_service_claims_a_forced_run_only_when_nobody_is_there_or_the_tray_has_gone_silent() {
+        use crate::presence::LogonState::{Away, AtTheDesk};
+        let now = 1_000_000;
+        let started = now - 10_000;
+        // Nobody signed in: as before, whatever the tray did.
+        assert_eq!(service_may_claim(&Ok(vec![]), now, now), Some(ClaimCase::NobodyLoggedOn));
+        // Everyone away and the tray silent for 180 s exactly, and for longer (the PC slept).
+        assert_eq!(service_may_claim(&Ok(vec![Away]), now, now - 180), Some(ClaimCase::EveryoneAway { tray_silent_secs: 180 }));
+        assert_eq!(service_may_claim(&Ok(vec![Away, Away]), now, started), Some(ClaimCase::EveryoneAway { tray_silent_secs: 10_000 }));
+        // The tray polled 60 s ago, or 179 s ago: it is alive and owns the run, and a second claim would run it twice.
+        assert_eq!(service_may_claim(&Ok(vec![Away]), now, now - 60), None);
+        assert_eq!(service_may_claim(&Ok(vec![Away]), now, now - 179), None);
+        // Somebody at the desk needs the warning only the tray gives: never, however silent the tray is.
+        assert_eq!(service_may_claim(&Ok(vec![AtTheDesk]), now, started), None);
+        assert_eq!(service_may_claim(&Ok(vec![Away, AtTheDesk]), now, started), None);
+        // Sessions that cannot be read count as somebody.
+        assert_eq!(service_may_claim(&Err(anyhow::anyhow!("WTSEnumerateSessionsW failed")), now, started), None);
+    }
+
+    #[test]
+    fn a_service_that_has_just_started_leaves_the_tray_three_minutes_to_poll() {
+        use crate::presence::LogonState::Away;
+        // `Agent::new` starts the clock at the service's start.
+        let start = 5_000_000;
+        assert_eq!(service_may_claim(&Ok(vec![Away]), start, start), None);
+        assert_eq!(service_may_claim(&Ok(vec![Away]), start + 179, start), None);
+        assert!(service_may_claim(&Ok(vec![Away]), start + 180, start).is_some());
+        // A clock that moved back is not a silent tray.
+        assert_eq!(service_may_claim(&Ok(vec![Away]), start - 5, start), None);
     }
 
     #[test]

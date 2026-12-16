@@ -31,6 +31,7 @@ mod hardware_inventory;
 mod health;
 mod identity;
 mod input_injection;
+mod keep_awake;
 mod location;
 mod log_collection;
 mod logging;
