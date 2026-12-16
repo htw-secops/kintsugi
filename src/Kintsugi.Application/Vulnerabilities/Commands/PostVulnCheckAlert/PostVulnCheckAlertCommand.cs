@@ -95,13 +95,13 @@ public partial class PostVulnCheckAlertCommandHandler : IRequestHandler<PostVuln
         return new VulnCheckAlertOutcome(true);
     }
 
-    /// <summary>Vendor and product come from VulnCheck, which is outsiders' text going into a chat channel where <c>&lt;!channel&gt;</c>
-    /// or a link would act. Letters, digits and a few joiners only, cut short.</summary>
     /// <summary>True only when something is found and every affected installation is known to be current: nothing to patch,
     /// so a person has to mitigate. Any that is behind, or not known, keeps the message silent about it.</summary>
     private static bool NothingToInstall(CveImpactDto hit) =>
         hit.Basis == CveImpactBasis.Confirmed && hit.Fixes.Count > 0 && hit.Fixes.All(f => f.UpdateState == ImpactUpdateState.None);
 
+    /// <summary>Vendor and product come from VulnCheck, which is outsiders' text going into a chat channel where <c>&lt;!channel&gt;</c>
+    /// or a link would act. Letters, digits and a few joiners only, cut short.</summary>
     private static string Clean(string? value)
     {
         var kept = new string((value ?? string.Empty).Where(c => char.IsLetterOrDigit(c) || c is ' ' or '.' or '-' or '_' or '+').ToArray()).Trim();
