@@ -314,4 +314,66 @@ public class KevCheckOnlyTests
         _repository.Verify(
             r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), 10, It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    [Fact]
+    public async Task TheQuarterHourlyPass_WithoutAToken_DoesNothingAtAll()
+    {
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(false);
+
+        var result = await Handler().Handle(new RunVulnerabilityAssessmentCommand(VulnCheckOnly: true), CancellationToken.None);
+
+        Assert.False(result.Attempted);
+        _kevCatalogClient.Verify(c => c.GetCatalogAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _repository.Verify(
+            r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task TheQuarterHourlyPass_ReadsOnlyVulnCheck_AndNamesTheCvesItSawFirst()
+    {
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(true);
+        _vulnCheck.Setup(c => c.GetRecentAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Listed("CVE-2026-9", false) });
+
+        var result = await Handler().Handle(new RunVulnerabilityAssessmentCommand(VulnCheckOnly: true), CancellationToken.None);
+
+        Assert.Equal(new[] { "CVE-2026-9" }, result.NewVulnCheckCves);
+        Assert.Contains(_added, v => v.CveId == "CVE-2026-9");
+        _kevCatalogClient.Verify(c => c.GetCatalogAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ACveVulnCheckAlreadyListed_IsNotNamedAgain()
+    {
+        var known = Vulnerability.Create("CVE-2026-9");
+        known.ApplyVulnCheckEntry(DateTimeOffset.UtcNow.AddHours(-1), "Rejetto", "hfs2", null, null, false);
+        _repository
+            .Setup(r => r.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, Vulnerability>(StringComparer.OrdinalIgnoreCase) { ["CVE-2026-9"] = known });
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(true);
+        _vulnCheck.Setup(c => c.GetRecentAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Listed("CVE-2026-9", false) });
+
+        var result = await Handler().Handle(new RunVulnerabilityAssessmentCommand(VulnCheckOnly: true), CancellationToken.None);
+
+        Assert.Empty(result.NewVulnCheckCves!);
+    }
+
+    [Fact]
+    public async Task TheQuarterHourlyPass_AsksNvdAboutTheProductANewListingNames()
+    {
+        var chrome = Confirmed("google", "chrome");
+        var slack = Confirmed("slack", "slack");
+        _repository.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Mapping, slack.Mapping });
+        _repository.Setup(r => r.GetAssessmentsForMappingAsync(chrome.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Assessment });
+        _repository.Setup(r => r.GetAssessmentsForMappingAsync(slack.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { slack.Assessment });
+        _vulnCheck.SetupGet(c => c.IsConfigured).Returns(true);
+        _vulnCheck.Setup(c => c.GetRecentAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new VulnCheckEntry("CVE-2026-9", "Google", "Chrome", null, DateTimeOffset.UtcNow, null, false) });
+
+        await Handler().Handle(new RunVulnerabilityAssessmentCommand(VulnCheckOnly: true), CancellationToken.None);
+
+        _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.Is<string>(n => n.Contains(":chrome:")), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        _nvdClient.Verify(c => c.GetCvesForCpeAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
 }
