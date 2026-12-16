@@ -3175,6 +3175,16 @@ mode, never one Windows Installer reports installed, after `reg.exe export` to
 `C:\ProgramData\Kintsugi\removed-uninstall-entries\<code>-<yyyyMMddHHmmss>.reg` (a failed backup keeps the key). With no
 entry left and the package unlisted, the run exits 0; otherwise winget's failure stands.
 
+**The action modes report the installer's own exit code and log errors (IP-1223).** `--install` and `--uninstall` used
+to let winget's output go and report only their own last line, so a Prohibited Windows PC Health Check failing hourly
+read just "winget uninstall exited with 0x8A150030" (the app's own uninstaller ran and failed) and the cause could not
+be seen. Both winget calls now run with `--log $installerLog`, echo winget's lines and keep them in
+`$script:WingetOutput`, and a failure writes `Get-InstallerEvidence` (winget's "... failed with exit code: N" and the
+installer log's errors, a dozen 300-character lines at most) to stderr before the final "winget <mode> exited with"
+line, which stays last. `Get-InstallerExitCode` and `Get-InstallerEvidence` live in the `installerEvidence` section,
+composed before the action modes and shared with the upgrade path: keep one definition. `$LASTEXITCODE` is captured
+straight after the call and restored after the echo, as the ok-code check and the leftover-entry block read it.
+
 **An ARM64 PC accepts an Intel-templated MSI named for ARM64 (IP-1211).** DisplayLink ships its ARM64 drivers in a
 32-bit installer package, `DisplayLink_arm64.msi`, whose summary Template says `Intel`; `Test-Arm64Msi` accepts that
 name as well as a Template of `Arm64`, so the IP-1191 reinstall is not refused for "no ARM64 MSI".
