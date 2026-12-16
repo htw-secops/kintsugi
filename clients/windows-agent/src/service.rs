@@ -26,6 +26,7 @@ use crate::priority_updates;
 use crate::security_agents;
 use crate::security_install;
 use crate::update_download;
+use crate::update_history;
 use crate::update_state;
 use crate::upgrade;
 use crate::{checkin_schedule, GET_ATTEMPTS, GET_ATTEMPT_TIMEOUT, GET_RETRY_DELAY, MAX_ATTEMPTS, INITIAL_BACKOFF};
@@ -825,6 +826,13 @@ impl Agent {
     pub fn predownload_windows_updates(&self) {
         let report_to = self.identity.is_some().then(|| (&self.client, &self.config, self.serial_number.as_str()));
         update_download::run(report_to);
+    }
+
+    /// Sends Windows' own update history, once an hour. Needs an identity for the report. See `update_history`.
+    pub fn report_update_history(&self) {
+        if self.identity.is_some() {
+            update_history::run(&self.client, &self.config, &self.serial_number);
+        }
     }
 
     /// Looks for the security agents and tells the server, at most once an hour. Needs an identity for the report;
@@ -1760,6 +1768,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     agent.tick_repair_install();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();
+                    agent.report_update_history();
                 }
                 agent.report_security_agents();
                 if !shutdown.load(Ordering::SeqCst) {

@@ -28,6 +28,7 @@ import '../entities/kev_findings.dart';
 import '../entities/security_agent_install.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
+import '../entities/update_history.dart';
 import '../entities/patch_failure.dart';
 import '../entities/printer.dart';
 import '../entities/remote_control_session.dart';
@@ -257,6 +258,11 @@ abstract interface class HostActivityRepository {
 
   /// Returns the retention the server stored.
   Future<int> setRetention(int months);
+}
+
+/// A Windows host's own Windows Update history — reads `/api/admin/update-history`.
+abstract interface class UpdateHistoryRepository {
+  Future<UpdateHistory> get(String hostId);
 }
 
 /// The Autonomy page's data — reads `/api/admin/autonomy`.

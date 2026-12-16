@@ -249,6 +249,12 @@ impl Config {
         format!("{}/api/update-downloads", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Sends Windows' own update history — see `update_history::run` and
+    /// Kintsugi.WebApi/Controllers/HostUpdateHistoryController.cs.
+    pub fn update_history_url(&self) -> String {
+        format!("{}/api/update-history", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Escrows the system volume's BitLocker recovery passwords — see `bitlocker_keys::escrow` and
     /// Kintsugi.WebApi/Controllers/BitLockerKeysController.cs.
     pub fn bitlocker_keys_url(&self) -> String {
