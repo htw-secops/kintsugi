@@ -821,6 +821,18 @@ then assesses that slice. It skips while the full run is going, because both wri
 the coordinator's clock, so it cannot push the daily run back. A listing whose product has no confirmed mapping waits for the
 mapping, as before. A finding's "Kintsugi first saw it" is the CVE row's `CreatedAtUtc`.
 
+**"Are we impacted by this CVE?" answers yes or no, and a no has to be proved.** `GET /api/admin/vulnerabilities/impact/{cveId}`
+(`GetCveImpactQueryHandler`, shown at the top of CVE Reporting) says IMPACTED for a real match (an application, the operating
+system, a package, or an open non-stale CrowdStrike finding) with basis `confirmed`, and for anything it cannot rule out with
+basis `assumed` and one reason per missing condition. It says NOT IMPACTED (`checked`) only when all four hold: the CVE row
+exists and NVD has scored it; CISA names a vendor and product for it; a *confirmed* `CpeMapping` covers that vendor and product
+(same vendor, product equal or one a prefix of the other, at least four characters); and that mapping's last assessment ran
+without error after Kintsugi first saw the CVE (`CreatedAtUtc`). There is deliberately no list of known blind spots: a product
+nobody tracks fails the third condition by itself, so IIS, a .NET runtime or a firmware flaw is a yes until the agent reports
+it. The cost is false alarms for a brand-new CVE until NVD scores it; the panel says "assumed" so they can be told apart. A CVE
+Kintsugi has never seen is a yes too. The web mapper reads any unknown basis as assumed and believes a no only with basis `checked`.
+`ImpactRule` is that rule in one place, used by the single check and by `GET /api/admin/vulnerabilities/impact` (the Recently listed tab: CISA's last 14 days, one read of the matches and mappings for every row, confirmed first), so the two cannot disagree.
+
 **A KEV entry cannot tell you whether you are affected.** CISA's catalogue is a CVE id, a vendor, a
 product and a due date, with **no version ranges at all**. So `KnownExploited` is only ever an
 overlay on a match NVD's ranges already produced; scanning the inventory for KEV's product names

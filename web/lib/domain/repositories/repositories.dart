@@ -20,6 +20,7 @@ import '../entities/device_report.dart';
 import '../entities/baseline.dart';
 import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
+import '../entities/cve_impact.dart';
 import '../entities/exposed_application.dart';
 import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
@@ -669,6 +670,12 @@ abstract interface class ExposedApplicationRepository {
 
 /// The Vulnerabilities screen and the CPE mapping queue behind it.
 abstract interface class VulnerabilityRepository {
+  /// Whether the fleet is impacted by one CVE: a yes or no with the evidence. Throws with the server's reason for a bad id.
+  Future<CveImpact> readImpact(String cveId);
+
+  /// Every CVE CISA listed lately, each with its yes or no, worst first.
+  Future<List<CveImpactListItem>> readImpactList();
+
   /// One page of the fleet's exposure, filtered and sorted as [query] asks.
   ///
   /// Everything in [VulnerabilityQuery] is applied on the server, including the sort: the page is

@@ -948,6 +948,13 @@ the first row of each mapped product (never a package, which has no mapping) and
 listed under the table with Undo, because each one removes findings from every number on the page. Why it exists and
 what it changes on the server is in `src/CLAUDE.md`, "Vulnerability assessment".
 
+**CVE Reporting opens with "Are we impacted?" (`cve_impact_card.dart`).** One CVE id in, a yes or no out, from
+`GET /api/admin/vulnerabilities/impact/{id}`; the rule is in `src/CLAUDE.md`. The card draws what the server sent: it never works a
+verdict out itself, and `cveImpactFromJson` believes a no only with basis `checked`. The verdict is a toggle; the explanation
+(why, evidence per source, what to fix, the facts) opens under it. The card's text box is the first `TextField` on the screen,
+so a test that wants the table's search boxes starts at index 1.
+The third tab, **Recently listed** (`recent_cves_panel.dart`, `GET /api/admin/vulnerabilities/impact`), lists CISA's last 14 days with the same verdict per row, worst first. It is local state in the view, not the bloc's query, and a click on a row calls `CveImpactCardState.openFor` so the card above shows the full explanation.
+
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an
 empty findings table says which of the *three* empties it is — "nothing installed here is in

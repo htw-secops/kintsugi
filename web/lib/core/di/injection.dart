@@ -348,6 +348,8 @@ void _registerUseCases() {
     ..registerSingleton(ParseSnipeItOfficeNetworks(snipeIt))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
+    ..registerSingleton(GetCveImpact(vulnerabilities))
+    ..registerSingleton(GetCveImpactList(vulnerabilities))
     ..registerSingleton(GetCpeMappings(vulnerabilities))
     ..registerSingleton(SearchCpeDictionary(vulnerabilities))
     ..registerSingleton(ConfirmCpeMapping(vulnerabilities))
