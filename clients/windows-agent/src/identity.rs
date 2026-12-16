@@ -296,6 +296,34 @@ pub fn restrict_to_system_and_administrators(dir: &Path) {
     restrict_directory(dir, None, "SYSTEM and Administrators");
 }
 
+/// Locks one file to SYSTEM and Administrators with no inheritance, so the Users read that the state directory gives
+/// (`restrict_state_directory_permissions`) does not reach it: for what a standard user must not read, such as the
+/// location readings. Call it on a file before it is renamed into place, as the rename keeps the ACL. Returns whether
+/// it was applied; a failure is logged, and the caller decides whether to write the file anyway.
+pub fn restrict_file_to_system_and_administrators(file: &Path) -> bool {
+    // SIDs, as in `restrict_directory`. No (OI)(CI): a file has nothing to inherit down to.
+    let output = std::process::Command::new("icacls")
+        .arg(file)
+        .args(["/inheritance:r", "/grant:r", "*S-1-5-18:F", "/grant:r", "*S-1-5-32-544:F"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => true,
+        Ok(output) => {
+            crate::logging::warn(&format!(
+                "could not restrict permissions on {}: icacls exited with {}: {}",
+                file.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+            false
+        }
+        Err(err) => {
+            crate::logging::warn(&format!("could not run icacls to restrict {}: {err}", file.display()));
+            false
+        }
+    }
+}
+
 /// Locks the state directory (`config::config_dir`) the same way, except that `Users` keep read.
 ///
 /// Left alone it inherits `%ProgramData%`'s ACL, whose `BUILTIN\Users:(CI)(WD,AD)` entry lets any

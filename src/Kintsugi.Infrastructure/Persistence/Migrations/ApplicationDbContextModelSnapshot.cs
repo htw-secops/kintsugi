@@ -1453,6 +1453,23 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<bool?>("LocationEnabledOverride")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("LocationIntervalMinutesOverride")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LocationStatus")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("LocationStatusDetail")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset?>("LocationStatusUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("MaintenanceReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -1942,6 +1959,56 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("host_kev_findings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.HostLocation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("AccuracyMetres")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset>("CapturedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset>("ReceivedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Trigger")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CapturedUtc");
+
+                    b.HasIndex("HostId", "CapturedUtc")
+                        .IsUnique();
+
+                    b.ToTable("host_locations", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.HostPersonResolution", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2347,6 +2414,32 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("kpi_snapshots", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.LocationSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("IntervalMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RetentionDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("location_settings", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.LogCollection", b =>
@@ -4251,6 +4344,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("HostId")
                         .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.HostLocation", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.Host", null)
+                        .WithMany()
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.HostPersonResolution", b =>

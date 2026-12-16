@@ -57,6 +57,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<RestartPolicySettings> RestartPolicySettings => Set<RestartPolicySettings>();
     public DbSet<RestartDepartmentRule> RestartDepartmentRules => Set<RestartDepartmentRule>();
     public DbSet<RestartReport> RestartReports => Set<RestartReport>();
+    public DbSet<LocationSettings> LocationSettings => Set<LocationSettings>();
+    public DbSet<HostLocation> HostLocations => Set<HostLocation>();
     public DbSet<AgentPackage> AgentPackages => Set<AgentPackage>();
     public DbSet<AuthenticationSettings> AuthenticationSettings => Set<AuthenticationSettings>();
     public DbSet<AuditSettings> AuditSettings => Set<AuditSettings>();
@@ -91,6 +93,9 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<OsvAdvisory> OsvAdvisories => Set<OsvAdvisory>();
 
     public void DiscardChanges() => ChangeTracker.Clear();
+
+    public bool IsUniqueViolation(Exception exception) =>
+        exception is DbUpdateException { InnerException: Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation } };
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

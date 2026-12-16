@@ -196,6 +196,12 @@ impl Config {
         format!("{}/api/printers", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// Where this PC posts its location readings — see `location::post` and
+    /// Kintsugi.WebApi/Controllers/HostLocationController.cs.
+    pub fn host_location_url(&self) -> String {
+        format!("{}/api/host-location", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// What the agent did with each printer it was served — see `printers::report`.
     pub fn printer_results_url(&self) -> String {
         format!("{}/api/printer-results", self.api_base_url.trim_end_matches('/'))
@@ -662,6 +668,22 @@ pub fn update_repair_dir() -> PathBuf {
 /// When the disk clean-up last ran and the report of it the server has not taken yet (`disk_cleanup::State`). Service only.
 pub fn disk_cleanup_state_path() -> PathBuf {
     program_data_root().join("disk-cleanup.json")
+}
+
+/// What the location feature remembers across a restart (`location::State`): whether the server has it switched on, how often,
+/// and when the last reading was tried.
+pub fn location_state_path() -> PathBuf {
+    program_data_root().join("location-state.json")
+}
+
+/// Readings taken but not yet accepted by the server (`location::Pending`), so being offline loses none.
+pub fn location_pending_path() -> PathBuf {
+    program_data_root().join("location-pending.json")
+}
+
+/// The location reading's script, written just before it runs and removed after, like the disk clean-up's.
+pub fn location_script_path() -> PathBuf {
+    program_data_root().join("location.ps1")
 }
 
 /// The disk clean-up's script, written just before it runs and removed after: inside the state directory, so a standard user

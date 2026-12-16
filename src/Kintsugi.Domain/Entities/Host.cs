@@ -251,6 +251,44 @@ public class Host : BaseEntity
     /// row itself is only ever hard-deleted, once that confirmation actually arrives.</summary>
     public DateTimeOffset? DeletedAtUtc { get; private set; }
 
+    /// <summary>Device location (IP-1218): this host's own switch, or null for "use the fleet setting"
+    /// (<see cref="LocationSettings.Enabled"/>). The effective value is resolved in one place, <c>LocationPolicyResolver</c>.</summary>
+    public bool? LocationEnabledOverride { get; private set; }
+
+    /// <summary>This host's own location interval in minutes, or null for the fleet's.</summary>
+    public int? LocationIntervalMinutesOverride { get; private set; }
+
+    /// <summary>How the agent's last location attempt went, set by every report; null until one arrives.</summary>
+    public LocationStatus? LocationStatus { get; private set; }
+
+    public string? LocationStatusDetail { get; private set; }
+
+    public DateTimeOffset? LocationStatusUtc { get; private set; }
+
+    public const int MaxLocationStatusDetailLength = 500;
+
+    /// <summary>Sets or clears (null) this host's location overrides. An interval outside the allowed range is refused.</summary>
+    public void SetLocationOverride(bool? enabled, int? intervalMinutes)
+    {
+        if (intervalMinutes is { } minutes && !LocationSettings.IsValidInterval(minutes))
+        {
+            throw new DomainException(
+                $"The interval must be between {LocationSettings.MinIntervalMinutes} and {LocationSettings.MaxIntervalMinutes} minutes.");
+        }
+
+        LocationEnabledOverride = enabled;
+        LocationIntervalMinutesOverride = intervalMinutes;
+    }
+
+    /// <summary>Records what the agent said about its last attempt. The detail is cut to the column, not refused: a
+    /// display string must never fail the report that carries it.</summary>
+    public void RecordLocationStatus(LocationStatus status, string? detail, DateTimeOffset now)
+    {
+        LocationStatus = status;
+        LocationStatusDetail = Truncate(detail, MaxLocationStatusDetailLength);
+        LocationStatusUtc = now;
+    }
+
     /// <summary>Longest department, location or organization kept.</summary>
     public const int MaxProfileTextLength = 100;
 

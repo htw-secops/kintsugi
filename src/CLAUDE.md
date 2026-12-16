@@ -3448,3 +3448,24 @@ which one, and what it changes for the user is IT's decision; the policy must be
   the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
   the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
 
+## Device location (IP-1218)
+
+Windows agents (IP-1219) post position readings; the admin UI draws them. **Off for the whole fleet until switched on**
+(`LocationSettings.Enabled`), or for one host (`Host.LocationEnabledOverride`).
+
+- **One resolver for what is in force: `LocationPolicyResolver`** (override ?? fleet). The check-in answer
+  (`CreateHostResult.Location`), the `POST /api/host-location` answer and the admin views all read it, so they cannot disagree.
+  It rides on the check-in, not on `patching-policy`, which is fleet-wide and carries no host identity.
+- **`POST /api/host-location` is an agent route** (`host-location` is in nginx's agent regex and the copy of it in the root
+  `CLAUDE.md`; `[RequireAgentIdentity]`). 400 only for a shape error (no serial, over 500 readings). A bad coordinate, accuracy,
+  future or too-old time, or a duplicate `(host, capturedUtc)` is **skipped and counted**, never a failure, so an agent that resends
+  a batch cannot loop. A host whose effective setting is off stores nothing but still records its status: the server enforces
+  "off", not the agent.
+- **Wire spelling** (the contract for the agent): `source` is `satellite|wifi|cellular|ipAddress|unknown`, `trigger` is
+  `timer|wake|networkChange`, `status` is `ok|deviceLocationOff|serviceDisabled|accessDenied|noFix|error`, all camelCase strings
+  (`HostLocationWire`). They are strings in the command, not enums, so a word a newer agent adds cannot fail the request; an unknown
+  one maps to `unknown` / `timer` / `error`.
+- **Retention**: `HostLocationPruner`, from the existing daily loop in `HostEventPruneBackgroundService`. No "last location" column
+  on `Host`: the latest per host is read on the `(HostId, CapturedUtc)` index.
+- **Who looked**: every read of a position (`AdminLocationsController`) writes one `ILogger` line with the administrator's verified
+  email. shortcut: that is not an audit event, because nothing ships events yet; move it when the audit pipeline does.
