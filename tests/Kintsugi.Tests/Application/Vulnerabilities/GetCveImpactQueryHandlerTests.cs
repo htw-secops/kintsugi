@@ -181,6 +181,22 @@ public class GetCveImpactQueryHandlerTests
     }
 
     [Fact]
+    public async Task ACveOnlyVulnCheckLists_UsesItsVendorAndProduct_SoItCanBeANo()
+    {
+        var v = Vulnerability.Create(Cve);
+        v.ApplyVulnCheckEntry(DateTimeOffset.UtcNow, "Acme", "Widget", "Name", "Short.", false);
+        v.ApplyNvdRecord("Description.", 9.8, "CVSS:3.1/AV:N", "CRITICAL", "3.1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        _rows[Cve] = v;
+        Track("acme", "widget_pro");
+
+        var result = await Run();
+
+        Assert.False(result.Impacted);
+        Assert.Equal(CveImpactBasis.Checked, result.Basis);
+        Assert.Equal("Acme", result.Facts.Vendor);
+    }
+
+    [Fact]
     public async Task ANotAnIdInput_IsRejected()
     {
         await Assert.ThrowsAsync<ArgumentException>(() => Run("not-a-cve"));
