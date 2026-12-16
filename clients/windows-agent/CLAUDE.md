@@ -493,6 +493,21 @@ each signed-in person's camera and microphone records under `HKEY_USERS\<SID>\..
 (started, not stopped, and under 12 hours old, so a crashed program's leftover is not a call); device local time
 (`GetLocalTime`); and whether this is a Windows Server (excluded). A cycle ends only after the flag has been clear for
 two ticks, so one unreadable key cannot restart the deadline. State is `restart-policy.json`, written by the service.
+
+**A cycle opens only after 15 readings in a row (`OPEN_AFTER_TICKS`, IP-1221).** Windows holds its restart key
+(CBS `RebootPending`) for 25 s to 9 min 5 s while it services itself, then drops it with no restart: on one PC on 15 Dec
+2026 that happened 13 times in a working day, and each one used to start a cycle and a reminder on the first one-minute
+reading, so the person restarted five times for nothing. 15 clears the longest blip seen. A real pending restart stays
+until the reboot, so the wait costs nothing; it is `CLEAR_TICKS_TO_END`'s idea at the start. `advance` counts readings,
+not time, in `Saved::pending_ticks` (with `pending_since`, the first reading's time, both `#[serde(default)]` so a file
+from an older agent loads), so a run that spans a sleep is not mistaken for a long one. While counting there is no cycle,
+view, notice, order or policy step. The cycle then opens with `required_at` at the *first* reading, so the debounce never
+moves a real restart's deadline. A run that stops short is logged once ("Windows asked for a restart for N minute(s),
+then stopped; no reminder") and forgotten. The debounce is only where a cycle opens, not in `snapshot()`: an open cycle
+still ends on two clear readings. Accepted costs: a restart Kintsugi's own install needs is reminded 15 minutes later, the
+quiet-hours restart of an idle PC waits 15 readings too, and the admin UI may still show "Restart needed" for a blip,
+because registration reads the key directly.
+State is `restart-policy.json`, written by the service.
 **The prompts are the tray's half, and off unless switched on as above** (a standard user cannot write the file, and the
 saved policy is written by the service). The service answers these on the restart worker's own thread (`restart_watch::spawn_worker`, with the
 minute tick), not `run_loop`, which a check-in or patch can hold for many minutes. Every 30 seconds the tray's poll
