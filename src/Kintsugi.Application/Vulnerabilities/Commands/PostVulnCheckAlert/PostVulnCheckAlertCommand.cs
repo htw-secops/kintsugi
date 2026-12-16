@@ -68,7 +68,8 @@ public partial class PostVulnCheckAlertCommandHandler : IRequestHandler<PostVuln
         {
             var what = $"{Clean(hit.Facts.Vendor)} {Clean(hit.Facts.Product)}".Trim();
             text.Append("• ").Append(hit.CveId.ToUpperInvariant()).Append(what.Length > 0 ? " (" + what + ")" : "").Append(": ")
-                .AppendLine(hit.Basis == CveImpactBasis.Confirmed ? "found on your devices" : "may affect you, not confirmed");
+                .Append(hit.Basis == CveImpactBasis.Confirmed ? "found on your devices" : "may affect you, not confirmed")
+                .AppendLine(NothingToInstall(hit) ? ". No newer version is known, so mitigate it" : "");
         }
 
         if (hits.Count > MaxListed)
@@ -96,6 +97,11 @@ public partial class PostVulnCheckAlertCommandHandler : IRequestHandler<PostVuln
 
     /// <summary>Vendor and product come from VulnCheck, which is outsiders' text going into a chat channel where <c>&lt;!channel&gt;</c>
     /// or a link would act. Letters, digits and a few joiners only, cut short.</summary>
+    /// <summary>True only when something is found and every affected installation is known to be current: nothing to patch,
+    /// so a person has to mitigate. Any that is behind, or not known, keeps the message silent about it.</summary>
+    private static bool NothingToInstall(CveImpactDto hit) =>
+        hit.Basis == CveImpactBasis.Confirmed && hit.Fixes.Count > 0 && hit.Fixes.All(f => f.UpdateState == ImpactUpdateState.None);
+
     private static string Clean(string? value)
     {
         var kept = new string((value ?? string.Empty).Where(c => char.IsLetterOrDigit(c) || c is ' ' or '.' or '-' or '_' or '+').ToArray()).Trim();

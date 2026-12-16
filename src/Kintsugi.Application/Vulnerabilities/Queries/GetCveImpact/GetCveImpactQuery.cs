@@ -25,7 +25,18 @@ public record CveImpactDto(
 /// <param name="Result"><see cref="ImpactEvidenceResult"/>.</param>
 public record ImpactEvidenceDto(string Source, string Result, string Detail);
 
-public record ImpactFixDto(string Name, string Version, int HostCount, string Kind);
+/// <param name="UpdateState">Whether Kintsugi knows of a newer version of this installed application: <c>available</c>,
+/// <c>none</c> (every installation of it is current as far as Kintsugi's latest version goes: nothing to install yet, so
+/// mitigate) or <c>unknown</c> (not researched, no match by name, or not an application). <c>none</c> says Kintsugi found
+/// no newer version, not that the vendor has none.</param>
+public record ImpactFixDto(string Name, string Version, int HostCount, string Kind, string UpdateState = ImpactUpdateState.Unknown);
+
+public static class ImpactUpdateState
+{
+    public const string Available = "available";
+    public const string None = "none";
+    public const string Unknown = "unknown";
+}
 
 public record CveImpactFactsDto(
     double? CvssBaseScore,

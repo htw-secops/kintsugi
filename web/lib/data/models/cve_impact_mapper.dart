@@ -66,6 +66,11 @@ CveImpact cveImpactFromJson(Map<String, dynamic> json) {
         name: f['name'] as String? ?? '',
         version: f['version'] as String? ?? '',
         hostCount: (f['hostCount'] as num?)?.toInt() ?? 0,
+        updateState: switch (f['updateState']) {
+          'available' => ImpactUpdateState.available,
+          'none' => ImpactUpdateState.none,
+          _ => ImpactUpdateState.unknown,
+        },
       ),
     ),
     requiredAction: json['requiredAction'] as String?,

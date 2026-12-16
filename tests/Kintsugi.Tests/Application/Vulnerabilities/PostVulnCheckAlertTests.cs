@@ -28,11 +28,27 @@ public class PostVulnCheckAlertTests
 
     private PostVulnCheckAlertCommandHandler Handler() => new(_settings.Object, _sender.Object, _chat.Object);
 
-    private void Impact(string cve, bool impacted, string basis, string? vendor = "Rejetto", string? product = "hfs2") =>
+    private void Impact(string cve, bool impacted, string basis, string? vendor = "Rejetto", string? product = "hfs2", params string[] updateStates) =>
         _sender.Setup(s => s.Send(It.Is<GetCveImpactQuery>(q => q.CveId == cve), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CveImpactDto(
-                cve, impacted, basis, "headline", Array.Empty<string>(), Array.Empty<ImpactEvidenceDto>(), Array.Empty<ImpactFixDto>(), null,
+                cve, impacted, basis, "headline", Array.Empty<string>(), Array.Empty<ImpactEvidenceDto>(),
+                updateStates.Select(u => new ImpactFixDto("App", "1.0", 2, "application", u)).ToList(), null,
                 new CveImpactFactsDto(null, null, false, null, null, vendor, product, null, null)));
+
+    [Fact]
+    public async Task ACveWithNothingToInstall_SaysToMitigate_OnlyWhenEveryFixIsKnownCurrent()
+    {
+        Impact("CVE-2026-1001", true, CveImpactBasis.Confirmed, "Acme", "Widget", ImpactUpdateState.None);
+        Impact("CVE-2026-1002", true, CveImpactBasis.Confirmed, "Acme", "Gadget", ImpactUpdateState.None, ImpactUpdateState.Available);
+        Impact("CVE-2026-1003", true, CveImpactBasis.Assumed, "Acme", "Gizmo", ImpactUpdateState.None);
+
+        await Handler().Handle(new PostVulnCheckAlertCommand(new[] { "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003" }), CancellationToken.None);
+
+        var text = Assert.Single(_posted);
+        Assert.Contains("CVE-2026-1001 (Acme Widget): found on your devices. No newer version is known, so mitigate it", text);
+        Assert.Contains("CVE-2026-1002 (Acme Gadget): found on your devices" + Environment.NewLine, text);
+        Assert.Contains("CVE-2026-1003 (Acme Gizmo): may affect you, not confirmed" + Environment.NewLine, text);
+    }
 
     [Fact]
     public async Task WithoutAWebhook_NothingIsAsked_AndNothingIsPosted()
