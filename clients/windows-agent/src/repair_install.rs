@@ -21,6 +21,16 @@
 //! is needed and the restart prompts take it from there. Windows updates and self-update wait while setup runs or is
 //! staged. After the restart `InstallDate` tells whether it took: an in-place install resets it.
 //!
+//! **Setup runs from a copy, never from the mounted ISO (IP-1154).** The first rollback's setup logged "The TPM reseal
+//! failed, the error code is 0x80310030" (FVE_E_BOOTABLE_CDDVD: BitLocker saw bootable DVD media, which was this ISO,
+//! mounted for the whole run). So the checks run on the mounted ISO, its contents are copied to `setup-media`, the ISO is
+//! dismounted, and setup.exe's signature is checked again on the copy before it runs. After setup, its own logs are read
+//! for that reseal line and for drivers it could not copy into the new Windows ([`after_setup`]); a reseal failure
+//! suspends BitLocker for two restarts (decided 11 Dec 2026), and both go in the stage note and any rollback reason. Only
+//! lines stamped from the run's start on are read ([`lines_since`]), since those logs outlive a run. Once the restart has
+//! settled the outcome, BitLocker goes back on if this run suspended it and it is still off ([`bitlocker_after_restart`]).
+//! A copy or dismount that fails [`MAX_COPY_FAILURES`] times in a row stops the hourly retries.
+//!
 //! **The same install, as an upgrade (IP-1125).** `feature_repair` asks for one with [`request_upgrade`] for a PC on a
 //! build Microsoft no longer services whose Windows Update will not offer the target release. Everything above is the
 //! same (signed media, a Microsoft-signed setup, mains power, `/noreboot`, the restart policy, `InstallDate`, `tried`);
@@ -42,12 +52,24 @@ use sha2::{Digest, Sha256};
 use crate::config::{self, Config};
 use crate::identity::AgentIdentity;
 
-/// Free space setup needs on the system drive beyond the ISO: its working copy (`$WINDOWS.~BT`) and `Windows.old`.
+/// Free space setup needs on the system drive beyond the ISO and the copy it runs from: its working copy (`$WINDOWS.~BT`)
+/// and `Windows.old`.
 const SETUP_HEADROOM_BYTES: u64 = 25 * 1024 * 1024 * 1024;
+
+/// Free space needed before a go at setup, with `have` bytes of an ISO of `size` already downloaded: the rest of the
+/// download, the copy of the ISO's contents setup runs from (`setup-media`, about the ISO's size), and setup's headroom.
+/// The copy counts even when the ISO is already here.
+fn space_needed(size: u64, have: u64) -> u64 {
+    size.saturating_sub(have) + size + SETUP_HEADROOM_BYTES
+}
 
 /// How long setup may run before this agent stops waiting for it. Setup carries on by itself; a later tick finds it
 /// still running (`SetupHost`) or finished.
 const SETUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
+/// Failed copies or dismounts in a row (the script's exit 3) before the hourly retries stop. A copy that fails every time,
+/// say because a security agent blocks a file on the ISO, would otherwise copy gigabytes every hour for good.
+const MAX_COPY_FAILURES: u32 = 3;
 
 /// Two boot times closer than this are the same boot. `boot_epoch` is now minus uptime, read to the second at
 /// different moments, so two readings of one boot differ by a second or two.
@@ -68,6 +90,14 @@ struct State {
     /// SHA-256 of each medium a repair install was tried with and did not take.
     #[serde(default)]
     tried: Vec<String>,
+    /// When the last medium was pushed onto `tried`, epoch seconds ([`State::mark_tried`]). A state saved by an older agent has
+    /// none: [`State::load`] stamps it with the time of its first load, so [`UNEXPLAINED_RETRY_SECS`] starts then.
+    #[serde(default)]
+    tried_at: Option<u64>,
+    /// SHA-256 of each medium given its one retry ([`State::give_back_unexplained`]), or that must never get one (an upgrade
+    /// that did not take: its reason is in `upgrade_failure`, so `tried_because` cannot say it was explained).
+    #[serde(default)]
+    retried: Vec<String>,
     /// Why the last medium tried did not take. Said again while only tried media are on offer (`nothing_to_try`), which
     /// used to report "no Windows ISO" and hide a rollback behind it.
     #[serde(default)]
@@ -84,6 +114,93 @@ struct State {
     /// An upgrade that failed or rolled back, waiting for `feature_update` to report it (`take_upgrade_failure`).
     #[serde(default)]
     upgrade_failure: Option<String>,
+    /// What setup's logs said when it staged the last run ([`after_setup`]), kept for that run's rollback reason: the
+    /// logs setup copies after a rollback may not hold the lines it wrote before the restart. Emptied when a run starts.
+    #[serde(default)]
+    suspects: Suspects,
+    /// When the last run started, in local time as setup stamps its log lines ("2026-12-11 09:30:00"). Only lines from then
+    /// on are read ([`lines_since`]): the Panther logs outlive a run, and an earlier run's reseal failure must neither
+    /// suspend BitLocker nor be named as this run's. None in a state saved before it was kept: then every line is read.
+    #[serde(default)]
+    setup_started_at: Option<String>,
+    /// Goes in a row whose copy or dismount failed (the script's exit 3); [`MAX_COPY_FAILURES`] of them stop the retries.
+    #[serde(default)]
+    copy_failures: u32,
+}
+
+/// The two lines in setup's logs that stood out in the first rollback (IP-1133, 3 Dec 2026), as one run found them.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Suspects {
+    /// The code in "The TPM reseal failed, the error code is 0x80310030": BitLocker could not seal its key to the boot
+    /// path setup made. Empty when the line gave no readable code.
+    #[serde(default)]
+    reseal_failed: Option<String>,
+    /// Drivers setup could not copy into the new Windows (`uncopied_drivers`): CrowdStrike\CSBoot.sys on that PC.
+    #[serde(default)]
+    uncopied: Vec<String>,
+    /// What this agent did about BitLocker because the reseal failed, in words ([`after_setup`]).
+    #[serde(default)]
+    bitlocker: Option<String>,
+    /// What the script's boot-driver step did in the new Windows (`boot-drivers.json`, [`read_boot_drivers`]): only the
+    /// `copied` and `failed` entries are kept, since `present` and `skipped` need no words.
+    #[serde(default)]
+    boot_drivers: Vec<BootDriver>,
+}
+
+/// One entry of `setup-logs\boot-drivers.json`, written by [`setup_script`]'s boot-driver step (IP-1154).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BootDriver {
+    /// Relative to the Windows folder, e.g. `System32\drivers\CrowdStrike\CSBoot.sys`.
+    #[serde(default)]
+    file: String,
+    /// `copied`, `present`, `skipped` or `failed`.
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl BootDriver {
+    /// The path as the notes name it: without the leading `System32\drivers\`.
+    fn short_name(&self) -> &str {
+        let lower = self.file.to_ascii_lowercase();
+        if lower.starts_with(r"system32\drivers\") { &self.file[r"system32\drivers\".len()..] } else { &self.file }
+    }
+}
+
+impl Suspects {
+    /// "copied CrowdStrike\CSBoot.sys into the new Windows", one per driver the boot-driver step copied.
+    fn boot_copied_words(&self) -> Vec<String> {
+        self.boot_drivers.iter().filter(|d| d.result == "copied").map(|d| format!("copied {} into the new Windows", d.short_name())).collect()
+    }
+
+    /// "CrowdStrike\CSBoot.sys missing from the new Windows", one per driver the step could not put there.
+    fn boot_failed_words(&self) -> Vec<String> {
+        self.boot_drivers.iter().filter(|d| d.result == "failed").map(|d| format!("{} missing from the new Windows", d.short_name())).collect()
+    }
+
+    /// "TPM reseal failed 0x80310030 (BitLocker suspended for two restarts)", when it did.
+    fn reseal_words(&self) -> Option<String> {
+        let code = self.reseal_failed.as_deref()?;
+        let mut words = format!("TPM reseal failed {code}").trim_end().to_string();
+        if let Some(bitlocker) = &self.bitlocker {
+            words.push_str(&format!(" ({bitlocker})"));
+        }
+        Some(words)
+    }
+
+    /// Everything found, for the stage note and the log; None for a clean log.
+    fn words(&self) -> Option<String> {
+        let parts: Vec<String> = self
+            .reseal_words()
+            .into_iter()
+            .chain(self.uncopied.iter().map(|d| format!("{d} not copied")))
+            .chain(self.boot_copied_words())
+            .chain(self.boot_failed_words())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,10 +362,66 @@ pub fn is_servicing_broken(failure: &str) -> bool {
 
 impl State {
     fn load() -> State {
-        fs::read_to_string(config::repair_install_path())
+        let mut state: State = fs::read_to_string(config::repair_install_path())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Saved only when something changed, so an ordinary read writes nothing.
+        if state.give_back_unexplained(now_epoch()) {
+            state.save();
+        }
+        state
+    }
+
+    /// Notes that a repair install with the medium `sha256` did not take: it is not tried again, until
+    /// [`State::give_back_unexplained`] says otherwise.
+    fn mark_tried(&mut self, sha256: String) {
+        self.tried.push(sha256);
+        self.tried_at = Some(now_epoch());
+    }
+
+    /// Setup refused this medium (`Outcome::Refused`): it is not tried again, and **never given back after a week**
+    /// (IP-1210 review). A refusal's reason is setup's own ("setup exit code 0xC1900208", an ISO of the wrong build or
+    /// language, a setup.exe not signed by Microsoft): it has a cause, but none of the phrases [`has_named_cause`] looks for,
+    /// so without `retried` it would be judged unexplained and run again.
+    fn refuse(&mut self, sha256: String, reason: String) {
+        self.stage = Stage::Idle;
+        self.mark_tried(sha256.clone());
+        self.retried.push(sha256);
+        self.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
+        self.tried_because = Some(reason);
+    }
+
+    /// A repair install that did not take, with no cause found, is tried once more with the same ISO after
+    /// [`UNEXPLAINED_RETRY_SECS`] (IP-1210). A cause Kintsugi could not name (setup interrupted, the PC lost power, nothing
+    /// in the logs) is often not there next time, and without this the PC waits for a person to upload a newer ISO. Once
+    /// only (`retried`): a second unexplained failure of the same ISO is a pattern. A named cause (`has_named_cause`: the
+    /// Falcon CSBoot rollbacks) is never retried here; IP-1154 deals with those.
+    ///
+    /// Gives the last medium back by taking it off `tried`, so `choose` offers it again, and clears `tried_because`. A state
+    /// with no `tried_at` (saved by an older agent) gets `now` and nothing is given back: its 7 days start now. True when the
+    /// state changed and should be saved.
+    fn give_back_unexplained(&mut self, now: u64) -> bool {
+        let Some(last) = self.tried.last().cloned() else { return false };
+        let Some(tried_at) = self.tried_at else {
+            self.tried_at = Some(now);
+            return true;
+        };
+        let explained = self.tried_because.as_deref().is_some_and(has_named_cause);
+        if explained || self.retried.contains(&last) || now.saturating_sub(tried_at) < UNEXPLAINED_RETRY_SECS {
+            return false;
+        }
+        crate::logging::info(&format!(
+            "the in-place repair install did not take with its ISO {} days ago and no cause was found ({}); that ISO is tried once more",
+            UNEXPLAINED_RETRY_SECS / 86_400,
+            self.tried_because.as_deref().unwrap_or("no reason saved")
+        ));
+        self.tried.pop();
+        self.retried.push(last);
+        self.tried_because = None;
+        // The note says it "is not tried again with the same ISO", which is no longer true until the retry has run.
+        self.note = None;
+        true
     }
 
     fn save(&self) {
@@ -301,6 +474,13 @@ impl State {
         true
     }
 
+    /// Counts a go whose copy or dismount failed (`failed`), or starts the count again for one that got past them or never
+    /// reached them. True when that makes [`MAX_COPY_FAILURES`] in a row: stop retrying.
+    fn count_copy(&mut self, failed: bool) -> bool {
+        self.copy_failures = if failed { self.copy_failures + 1 } else { 0 };
+        self.copy_failures >= MAX_COPY_FAILURES
+    }
+
     /// What a Windows update install has to wait for, if anything.
     fn blocks_updates(&self) -> Option<&'static str> {
         match self.stage {
@@ -348,6 +528,19 @@ fn nothing_to_try(media: &[Medium], language: &str, build: u32, cap: Option<u32>
 /// after the restart that rolled it back, so `reason_to_give` reads them again rather than keep this.
 const ROLLED_BACK: &str = "Windows rolled it back";
 
+/// How long an ISO whose repair install did not take, with no cause found, waits before its one retry (IP-1210). A week: long
+/// enough for what interrupted it (a power cut, a sleeping laptop, a person's restart) to be gone and for a newer ISO to
+/// arrive first, short enough that a PC does not wait on a person for ever.
+const UNEXPLAINED_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Whether a saved rollback reason names a cause: a setup result code, a file setup could not copy, or a driver left out of
+/// the new Windows. The words are the ones [`rollback_reason`] and `boot_failed_words` write. A refusal by setup
+/// (`Outcome::Refused`) is not judged here: [`State::refuse`] puts it on `retried`. Anything else (the bare `ROLLED_BACK`, a
+/// reason that is only the logs' folder) is unexplained.
+fn has_named_cause(because: &str) -> bool {
+    ["setup result 0x", "could not copy", "missing from the new Windows", "cannot repair this PC"].iter().any(|cause| because.contains(cause))
+}
+
 /// The reason to give while only tried media are left: the saved one, unless it is the bare `ROLLED_BACK` or there is
 /// none (a state saved before `tried_because` existed). Then setup's logs are read again (`read_logs`).
 fn reason_to_give(saved: Option<String>, read_logs: impl FnOnce() -> Option<String>) -> Option<String> {
@@ -361,20 +554,225 @@ fn reason_to_give(saved: Option<String>, read_logs: impl FnOnce() -> Option<Stri
 /// wrong is at its end: there the failed copy was 80 seconds before the last line. A failure further back is not named.
 const LOG_TAIL_BYTES: u64 = 32 << 20;
 
-/// What setup's logs (copied to `logs` by `/copylogs`) say about a rollback: setup's result and any driver it could not
-/// copy into the new Windows. That was CrowdStrike Falcon's CSBoot.sys on the first PC to roll back (4 Dec 2026,
-/// 0xC1900101-0x20017): the new Windows did not boot without it. None when there is no rollback log.
-fn rollback_reason(logs: &Path) -> Option<String> {
+/// What setup's logs (copied to `logs` by `/copylogs`) say about a rollback: setup's result, whether the TPM reseal failed,
+/// and any driver it could not copy into the new Windows. On the first PC to roll back (4 Dec 2026, 0xC1900101-0x20017)
+/// that was the reseal (0x80310030) and CrowdStrike Falcon's CSBoot.sys; which of them stopped the new Windows booting is
+/// not known (IP-1133). `staged` is what the same run's logs said before the restart ([`after_setup`]), used where the
+/// copied logs no longer say it. None when there is no rollback log. Only lines from `since`, the run's start, are read
+/// ([`lines_since`]).
+fn rollback_reason(logs: &Path, staged: &Suspects, since: Option<&str>) -> Option<String> {
     let mut reason = "Windows rolled it back after the restart".to_string();
-    if let Some(code) = setup_result(&log_tail(&logs.join(r"Rollback\setupact.log"))?) {
+    if let Some(code) = setup_result(&lines_since(&log_tail(&logs.join(r"Rollback\setupact.log"))?, since)) {
         reason.push_str(&format!(", setup result {code}"));
     }
-    let drivers = log_tail(&logs.join(r"Panther\setupact.log")).map(|log| uncopied_drivers(&log)).unwrap_or_default();
-    if !drivers.is_empty() {
-        reason.push_str(&format!(", and setup could not copy {} into the new Windows", drivers.join(", ")));
+    let mut found = suspects_in(&lines_since(&panther_logs(&logs.join("Panther")), since));
+    found.reseal_failed = found.reseal_failed.or_else(|| staged.reseal_failed.clone());
+    found.bitlocker = staged.bitlocker.clone();
+    if found.uncopied.is_empty() {
+        found.uncopied = staged.uncopied.clone();
+    }
+    // What the boot-driver step did: this run's own words from before the restart, else its file in the saved logs.
+    found.boot_drivers = if staged.boot_drivers.is_empty() { read_boot_drivers(&logs.join("boot-drivers.json")) } else { staged.boot_drivers.clone() };
+    if let Some(reseal) = found.reseal_words() {
+        reason.push_str(&format!(", {reseal}"));
+    }
+    if !found.uncopied.is_empty() {
+        reason.push_str(&format!(", and setup could not copy {} into the new Windows", found.uncopied.join(", ")));
+    }
+    for missing in found.boot_failed_words() {
+        reason.push_str(&format!(", and {missing}"));
     }
     reason.push_str(&format!(" (setup's logs: {})", logs.display()));
     Some(reason)
+}
+
+/// The most entries of `boot-drivers.json` that are kept: a PC has a few dozen boot-start drivers at most.
+const MAX_BOOT_DRIVERS: usize = 200;
+
+/// Reads `boot-drivers.json`, written by the script's boot-driver step, keeping the `copied` and `failed` entries. A
+/// file that is not there or does not parse gives none: the step is an addition to setup, never a reason to stop. The
+/// script writes a JSON array (an empty one when there is no NewOS), and PowerShell 5.1 may add a byte order mark.
+fn read_boot_drivers(path: &Path) -> Vec<BootDriver> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let all: Vec<BootDriver> = serde_json::from_str(text).or_else(|_| serde_json::from_str::<BootDriver>(text).map(|one| vec![one])).unwrap_or_default();
+    all.into_iter().filter(|d| d.result == "copied" || d.result == "failed").take(MAX_BOOT_DRIVERS).collect()
+}
+
+/// The ends of setup's two Panther logs in `panther`, error log first. Empty for logs that are not there.
+fn panther_logs(panther: &Path) -> String {
+    ["setuperr.log", "setupact.log"].iter().filter_map(|name| log_tail(&panther.join(name))).collect::<Vec<_>>().join("\n")
+}
+
+/// The lines of a setup log stamped at or after `since`, the run's start in local time, which is how setup stamps them
+/// ("2026-12-03 14:39:26, Error ..."). The Panther logs outlive a run: the first rollback's reseal line was still in the
+/// live folder five days later (IP-1133), and Windows Update's own upgrade attempts write there too. A line with no stamp
+/// of its own is dropped. With no `since` (a run started before it was kept), every line.
+/// shortcut: when daylight saving ends, local times repeat for an hour, so a run started in the hour before the change
+/// drops what it writes in the hour after; move to the run's UTC start if setup's logs ever carry an offset.
+fn lines_since(log: &str, since: Option<&str>) -> String {
+    let Some(since) = since else {
+        return log.to_string();
+    };
+    let stamped = |stamp: &str| {
+        stamp.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b' ',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        })
+    };
+    log.lines().filter(|line| line.get(..19).is_some_and(|stamp| stamped(stamp) && stamp >= since)).collect::<Vec<_>>().join("\n")
+}
+
+/// The device's clock now, as setup stamps its log lines: "2026-12-11 09:30:00".
+fn local_stamp_now() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+    // SAFETY: an all-zero SYSTEMTIME is a valid value, and the call fills it in.
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// Where setup keeps its logs while it runs and after it stages a repair: `$WINDOWS.~BT\Sources\Panther` on the system
+/// drive. `/copylogs` copies them to `setup-logs` only when setup fails.
+fn live_panther_dir() -> PathBuf {
+    let drive = std::env::var("SystemDrive").ok().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| "C:".into());
+    PathBuf::from(format!(r"{drive}\$WINDOWS.~BT\Sources\Panther"))
+}
+
+/// The two suspects in setup's logs: the last "The TPM reseal failed, the error code is 0x80310030 and output flag is
+/// 0x0" line, and the drivers whose copy into the new Windows failed (the `pSPCopyFile` lines that follow
+/// `SPValidateMigratedServices`).
+fn suspects_in(log: &str) -> Suspects {
+    let reseal_failed = log.lines().rev().find(|line| line.contains("TPM reseal failed")).map(|line| {
+        line.split_once("error code is ")
+            .and_then(|(_, rest)| rest.split(|c: char| c.is_whitespace() || c == ',').next())
+            .filter(|code| is_hex_code(code))
+            .unwrap_or_default()
+            .to_string()
+    });
+    Suspects { reseal_failed, uncopied: uncopied_drivers(log), bitlocker: None, boot_drivers: Vec::new() }
+}
+
+/// After setup staged the repair (exit 0 or 3): what its logs say, and, only when they say the TPM reseal failed,
+/// BitLocker suspended on the system drive for two restarts (decided 11 Dec 2026, to get these PCs up to date). That is
+/// NinjaOne's recipe, the one in-place setup that completed on this fleet. Never before setup and never on a clean log,
+/// so a PC whose reseal worked keeps BitLocker on throughout. The drive is unprotected from here until the restart,
+/// which can be days under `/noreboot`; Windows turns protection back on by itself after the two restarts. `suspend`
+/// says whether it suspended (false: protection was not on); a failure is said and the repair goes on as before. Only lines
+/// from `since`, this run's start, are read ([`lines_since`]), so an earlier run's reseal failure suspends nothing.
+fn after_setup(log: &str, since: Option<&str>, suspend: impl FnOnce() -> Result<bool>) -> Suspects {
+    let mut suspects = suspects_in(&lines_since(log, since));
+    if suspects.reseal_failed.is_some() {
+        suspects.bitlocker = Some(match suspend() {
+            Ok(true) => BITLOCKER_SUSPENDED.into(),
+            Ok(false) => "BitLocker was not on".into(),
+            Err(err) => {
+                crate::logging::warn(&format!("setup could not reseal BitLocker and suspending it failed: {err:#}"));
+                "BitLocker could not be suspended".into()
+            }
+        });
+    }
+    suspects
+}
+
+/// The suspend pass, run as a file ([`suspend_bitlocker`]). Prints `SUSPENDED` or `NOT-ON` only on its success paths and
+/// re-reads the protection it changed, since under `-File` the exit code is 0 unless the script throws or exits.
+const SUSPEND_BITLOCKER_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+if (-not (Get-Command Suspend-BitLocker -ErrorAction SilentlyContinue)) { 'NOT-ON'; exit 0 }
+if ((Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus -ne 'On') { 'NOT-ON'; exit 0 }
+Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount 2 | Out-Null
+if ((Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus -ne 'Off') { throw 'protection is still on after Suspend-BitLocker' }
+'SUSPENDED'"#;
+
+/// The resume pass, run as a file ([`resume_bitlocker`]); the same marker-line rule as [`SUSPEND_BITLOCKER_SCRIPT`].
+const RESUME_BITLOCKER_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+if (-not (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) { 'NOTHING'; exit 0 }
+$volume = Get-BitLockerVolume -MountPoint $env:SystemDrive
+if ($volume.ProtectionStatus -ne 'Off' -or $volume.VolumeStatus -ne 'FullyEncrypted') { 'NOTHING'; exit 0 }
+Resume-BitLocker -MountPoint $env:SystemDrive | Out-Null
+if ((Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus -ne 'On') { throw 'protection is still off after Resume-BitLocker' }
+'RESUMED'"#;
+
+/// Reads a marker-line pass's result: a non-zero exit is an error carrying its output; on exit 0 a whole trimmed line
+/// `yes` is `Ok(true)`, `no` is `Ok(false)`, and anything else is an error (a pass that printed nothing proves nothing).
+fn marker_result(success: bool, stdout: &str, stderr: &str, yes: &str, no: &str) -> Result<bool> {
+    let said = stdout.trim_start_matches('\u{feff}');
+    if !success {
+        anyhow::bail!("{} {}", said.trim(), stderr.trim());
+    }
+    let mut lines = said.lines().map(str::trim);
+    if lines.clone().any(|line| line == yes) {
+        Ok(true)
+    } else if lines.any(|line| line == no) {
+        Ok(false)
+    } else {
+        anyhow::bail!("no result line: {} {}", said.trim(), stderr.trim())
+    }
+}
+
+/// What [`SUSPEND_BITLOCKER_SCRIPT`] said: true when it suspended protection, false when there was nothing to suspend.
+fn suspend_result(success: bool, stdout: &str, stderr: &str) -> Result<bool> {
+    marker_result(success, stdout, stderr, "SUSPENDED", "NOT-ON")
+}
+
+/// What [`RESUME_BITLOCKER_SCRIPT`] said: true when it turned protection back on, false when there was nothing to do.
+fn resume_result(success: bool, stdout: &str, stderr: &str) -> Result<bool> {
+    marker_result(success, stdout, stderr, "RESUMED", "NOTHING")
+}
+
+/// Suspends BitLocker on the system drive for two restarts ([`after_setup`]). False when there is nothing to suspend: no
+/// BitLocker cmdlets (some Home editions) or protection not on. The same checks as `maker_bios`'s suspend. Runs from its
+/// own file, never inline: Falcon blocks BitLocker cmdlets on the command line (Roman's review of #374).
+fn suspend_bitlocker() -> Result<bool> {
+    let output = crate::os_update::run_powershell_file_within(
+        &config::repair_bitlocker_suspend_script_path(),
+        SUSPEND_BITLOCKER_SCRIPT,
+        std::time::Duration::from_secs(120),
+    )?;
+    suspend_result(output.status.success(), &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
+}
+
+/// What [`after_setup`] keeps in `Suspects::bitlocker` when it suspended BitLocker, which is how [`bitlocker_after_restart`]
+/// knows this run did.
+const BITLOCKER_SUSPENDED: &str = "BitLocker suspended for two restarts";
+
+/// Once the restart has settled the outcome: BitLocker back on if this run suspended it and it is still off, as
+/// `maker_bios::tick` does, since setup's own restarts need not be the two Windows counts. `resume` says whether it turned
+/// protection back on (false: it was on already). Says so in the agent's log, and returns what it said.
+fn bitlocker_after_restart(suspects: &Suspects, resume: impl FnOnce() -> Result<bool>) -> Option<String> {
+    if suspects.bitlocker.as_deref() != Some(BITLOCKER_SUSPENDED) {
+        return None;
+    }
+    match resume() {
+        Ok(true) => {
+            let said = "BitLocker, suspended for the in-place install, was still off after the restart, so it was turned back on";
+            crate::logging::info(said);
+            Some(said.into())
+        }
+        Ok(false) => None,
+        Err(err) => {
+            let said = format!("BitLocker, suspended for the in-place install, could not be turned back on after the restart: {err:#}");
+            crate::logging::warn(&said);
+            Some(said)
+        }
+    }
+}
+
+/// Turns BitLocker on the system drive back on if its protection is off: `maker_bios::tick`'s check. True when it did.
+/// Runs from its own file, never inline, as [`suspend_bitlocker`].
+fn resume_bitlocker() -> Result<bool> {
+    let output = crate::os_update::run_powershell_file_within(
+        &config::repair_bitlocker_resume_script_path(),
+        RESUME_BITLOCKER_SCRIPT,
+        std::time::Duration::from_secs(120),
+    )?;
+    resume_result(output.status.success(), &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
 }
 
 fn log_tail(path: &Path) -> Option<String> {
@@ -391,9 +789,13 @@ fn log_tail(path: &Path) -> Option<String> {
 fn setup_result(log: &str) -> Option<String> {
     let line = log.lines().rev().find(|line| line.contains("Reporting post reboot event -> ["))?;
     let (code, extended) = line.split_once("-> [")?.1.split_once(']')?.0.split_once(',')?;
-    let hex = |s: &str| s.strip_prefix("0x").is_some_and(|h| (1..=8).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()));
     let (code, extended) = (code.trim(), extended.trim());
-    (hex(code) && hex(extended)).then(|| format!("{code}-{extended}"))
+    (is_hex_code(code) && is_hex_code(extended)).then(|| format!("{code}-{extended}"))
+}
+
+/// A code as setup writes it: 0x and one to eight hex digits.
+fn is_hex_code(s: &str) -> bool {
+    s.strip_prefix("0x").is_some_and(|h| (1..=8).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The drivers setup's log says it could not copy into the new Windows ("pSPCopyFile: Failed to open destination file
@@ -573,9 +975,12 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
                     state.tried_because = None;
                 }
             } else {
-                let because = rollback_reason(&config::repair_media_dir().join("setup-logs")).unwrap_or_else(|| ROLLED_BACK.into());
-                state.tried.push(sha256);
+                let because = rollback_reason(&config::repair_media_dir().join("setup-logs"), &state.suspects, state.setup_started_at.as_deref())
+                    .unwrap_or_else(|| ROLLED_BACK.into());
+                state.mark_tried(sha256.clone());
                 if upgrade {
+                    // An upgrade's reason is in `upgrade_failure`, not `tried_because`, so it could not be judged unexplained.
+                    state.retried.push(sha256);
                     crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO did not take: {because}"));
                     state.upgrade_failure = Some(format!("{UPGRADE_FAILURE_MARKER} ({because}); it is not tried again with the same ISO"));
                     state.upgrade_note = state.upgrade_failure.clone();
@@ -589,6 +994,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
             state.purpose = Purpose::Repair;
             state.save();
             remove_media();
+            bitlocker_after_restart(&state.suspects, resume_bitlocker);
         }
         Stage::Wanted => {
             if state.purpose == Purpose::Upgrade {
@@ -647,14 +1053,22 @@ enum Outcome {
     Waiting(String),
     /// Every medium on offer for this PC was tried here and did not take. The next tick looks again for a newer one.
     Spent(String),
-    /// Setup staged the repair.
-    Staged { sha256: String, started: u64, install_date_before: u64 },
+    /// Setup staged the repair, and what its logs said ([`after_setup`]).
+    Staged { sha256: String, started: u64, install_date_before: u64, suspects: Suspects },
     /// This medium cannot repair this PC; it is not tried again.
     Refused { sha256: String, reason: String },
     /// Setup was still running when this agent stopped waiting; a later tick settles it.
     StillRunning,
     /// An upgrade called off right before setup, for this reason ([`upgrade_may_leave_wanted`]).
     CalledOff(&'static str),
+    /// The copy or the dismount failed [`MAX_COPY_FAILURES`] times in a row, the last time saying this. Back to Idle, with
+    /// the ISO not marked tried: a later request tries again.
+    CopyFailed(String),
+}
+
+/// Why a go stopped after [`Outcome::CopyFailed`], for the note.
+fn copy_failed_words(said: &str) -> String {
+    format!("copying Kintsugi's Windows ISO for setup failed {MAX_COPY_FAILURES} times in a row ({said}), so it is not retried hourly")
 }
 
 fn finish(result: Result<Outcome>) {
@@ -673,23 +1087,30 @@ fn finish(result: Result<Outcome>) {
             crate::logging::info(&format!("the in-place repair install has no untried ISO: {reason}"));
             state.note = Some(reason);
         }
-        Ok(Outcome::Staged { sha256, started, install_date_before }) => {
+        Ok(Outcome::Staged { sha256, started, install_date_before, suspects }) => {
             crate::logging::info("the in-place repair install is staged; a restart finishes it");
             state.stage = Stage::Staged { sha256, started, install_date_before };
-            state.note = Some("an in-place repair install is staged and waiting for a restart".into());
+            state.note = Some(staged_note("an in-place repair install is staged and waiting for a restart", &suspects));
+            state.suspects = suspects;
             remove_media();
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
-            state.stage = Stage::Idle;
-            state.tried.push(sha256);
-            state.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
-            state.tried_because = Some(reason);
+            state.refuse(sha256, reason);
             remove_media();
         }
         Ok(Outcome::StillRunning) => crate::logging::info("Windows setup is still running; the next check-in looks again"),
         // Only an upgrade is called off; a repair never gets this.
         Ok(Outcome::CalledOff(_)) => {}
+        Ok(Outcome::CopyFailed(said)) => {
+            let words = copy_failed_words(&said);
+            crate::logging::warn(&format!("the in-place repair install stopped: {words}"));
+            state.stage = Stage::Idle;
+            state.note = Some(format!(
+                "an in-place repair install stopped: {words}. A broken-servicing failure in another boot, or the repair ladder, asks for it again"
+            ));
+            remove_media();
+        }
         Err(err) => {
             crate::logging::warn(&format!("could not prepare the in-place repair install; the next check-in tries again: {err:#}"));
             state.note = Some(format!("an in-place repair install is scheduled; preparing it failed and is retried hourly: {err:#}"));
@@ -712,16 +1133,18 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
             state.purpose = Purpose::Repair;
             state.upgrade_note = say(format!("the in-place upgrade from Kintsugi's Windows ISO has no untried ISO: {reason}"));
         }
-        Ok(Outcome::Staged { sha256, started, install_date_before }) => {
+        Ok(Outcome::Staged { sha256, started, install_date_before, suspects }) => {
             state.stage = Stage::Staged { sha256, started, install_date_before };
-            state.upgrade_note = say("the in-place upgrade from Kintsugi's Windows ISO is staged; a restart finishes it".into());
+            state.upgrade_note = say(staged_note("the in-place upgrade from Kintsugi's Windows ISO is staged; a restart finishes it", &suspects));
+            state.suspects = suspects;
             remove_media();
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO failed: {reason}"));
             state.stage = Stage::Idle;
             state.purpose = Purpose::Repair;
-            state.tried.push(sha256);
+            state.mark_tried(sha256.clone());
+            state.retried.push(sha256);
             state.upgrade_failure = Some(format!("{UPGRADE_FAILURE_MARKER} (setup failed: {reason}); it is not tried again with the same ISO"));
             state.upgrade_note = state.upgrade_failure.clone();
             remove_media();
@@ -733,7 +1156,24 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
             }
             remove_media();
         }
+        Ok(Outcome::CopyFailed(said)) => {
+            // Back to Idle, like Spent: `feature_repair` asks again in three days.
+            state.stage = Stage::Idle;
+            state.purpose = Purpose::Repair;
+            state.upgrade_note = say(format!("the in-place upgrade from Kintsugi's Windows ISO stopped: {}", copy_failed_words(&said)));
+            remove_media();
+        }
         Err(err) => state.upgrade_note = say(format!("could not prepare the in-place upgrade from Kintsugi's Windows ISO; the next check-in tries again: {err:#}")),
+    }
+}
+
+/// The stage note, with what setup's logs said when there was anything: "...; setup's log: TPM reseal failed 0x80310030
+/// (BitLocker suspended for two restarts), CrowdStrike\CSBoot.sys not copied". `OperatingSystemUpdateFailure.cs` matches
+/// the note's start, which this leaves as it was.
+fn staged_note(note: &str, suspects: &Suspects) -> String {
+    match suspects.words() {
+        Some(words) => format!("{note}; setup's log: {words}"),
+        None => note.to_string(),
     }
 }
 
@@ -744,7 +1184,7 @@ pub const UPGRADE_FAILURE_MARKER: &str = "the in-place upgrade from Kintsugi's W
 fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Result<Outcome> {
     let build = current_build().context("could not read this PC's Windows build")?;
     let language = install_language().context("could not read the language Windows was installed in")?;
-    let State { tried, tried_because, purpose, .. } = State::load();
+    let State { tried, tried_because, purpose, suspects, setup_started_at, .. } = State::load();
     let cap = gate.cap(build);
     // An upgrade needs a build above this PC's and a target to cap it; a repair takes this PC's build or newer.
     let min = match purpose {
@@ -765,7 +1205,9 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     let offer: Offer = response.json().context("could not read Kintsugi's repair media")?;
     let Some(medium) = choose(&offer.media, &language, min, cap, &tried).cloned() else {
         return Ok(nothing_to_try(&offer.media, &language, min, cap, || {
-            let because = reason_to_give(tried_because.clone(), || rollback_reason(&config::repair_media_dir().join("setup-logs")));
+            let because = reason_to_give(tried_because.clone(), || {
+                rollback_reason(&config::repair_media_dir().join("setup-logs"), &suspects, setup_started_at.as_deref())
+            });
             if because != tried_because {
                 // Saved, so the next broken-servicing report (`record_failure`) gives it too.
                 let mut state = State::load();
@@ -785,17 +1227,20 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     fs::create_dir_all(&folder).with_context(|| format!("could not create {}", folder.display()))?;
     let iso = folder.join(&medium.file_name);
     let partial = folder.join(format!("{}.partial", medium.file_name));
+    let media = folder.join("setup-media");
+    // A copy left by a go that failed part-way is not counted against the space check, nor mixed into the next copy.
+    let _ = fs::remove_dir_all(&media);
+    let have = if iso.exists() { medium.size_bytes } else { fs::metadata(&partial).map(|m| m.len()).unwrap_or(0) };
+    let free = free_bytes_on_system_drive()?;
+    let needed = space_needed(medium.size_bytes, have);
+    if free < needed {
+        return Ok(Outcome::Waiting(format!(
+            "it needs {} GB free on the system drive and there are {} GB",
+            needed >> 30,
+            free >> 30
+        )));
+    }
     if !iso.exists() {
-        let have = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
-        let free = free_bytes_on_system_drive()?;
-        let needed = medium.size_bytes.saturating_sub(have) + SETUP_HEADROOM_BYTES;
-        if free < needed {
-            return Ok(Outcome::Waiting(format!(
-                "it needs {} GB free on the system drive and there are {} GB",
-                needed >> 30,
-                free >> 30
-            )));
-        }
         let download = crate::identity::build_client(std::time::Duration::from_secs(4 * 60 * 60), Some(identity))?;
         download_resuming(&download, &config.repair_media_file_url(&medium.file_name), &partial, medium.size_bytes)?;
         if sha256_of(&partial)? != medium.sha256 {
@@ -821,9 +1266,12 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     }
 
     let started = now_epoch();
+    let started_at = local_stamp_now();
     let install_date_before = install_date().unwrap_or(0);
     let mut state = State::load();
     state.stage = Stage::Running { sha256: medium.sha256.clone(), started, install_date_before };
+    state.suspects = Suspects::default();
+    state.setup_started_at = Some(started_at.clone());
     match state.purpose {
         Purpose::Repair => state.note = Some("an in-place repair install of Windows is running".into()),
         Purpose::Upgrade => state.upgrade_note = Some(format!("an in-place upgrade to build {} from Kintsugi's Windows ISO is running", medium.build)),
@@ -834,29 +1282,51 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     // Emptied first, so `rollback_reason` never reads an earlier run's logs as this one's.
     let _ = fs::remove_dir_all(&logs);
     let _ = fs::create_dir_all(&logs);
-    let output = match crate::os_update::run_powershell_within(&setup_script(&iso, build, &language, &logs)?, SETUP_BUDGET) {
+    // Nothing ran, or nothing that says the ISO is at fault: back to Wanted, and the next check-in tries again.
+    let try_again = |err: anyhow::Error| {
+        let mut state = State::load();
+        state.stage = Stage::Wanted;
+        state.save();
+        Err(err)
+    };
+    let output = crate::os_update::run_powershell_within(&setup_script(&iso, &media, build, &language, &logs)?, SETUP_BUDGET);
+    // Exit 3 is a failed copy or dismount; anything else got past them (setup ran, or still runs) or never reached them.
+    let mut state = State::load();
+    let stop_copying = state.count_copy(matches!(&output, Ok(output) if output.status.code() == Some(3)));
+    state.save();
+    let output = match output {
         Ok(output) => output,
         Err(err) if crate::os_update::timed_out(&err) => return Ok(Outcome::StillRunning),
-        Err(err) => {
-            let mut state = State::load();
-            state.stage = Stage::Wanted;
-            state.save();
-            return Err(err);
-        }
+        Err(err) => return try_again(err),
     };
     let said = String::from_utf8_lossy(&output.stdout).trim().to_string();
     crate::logging::info(&format!("Windows setup for the repair install finished (exit {}): {said}", output.status));
     match output.status.code() {
-        Some(0) => Ok(Outcome::Staged { sha256: medium.sha256, started, install_date_before }),
+        Some(0) => {
+            let mut suspects = after_setup(&panther_logs(&live_panther_dir()), Some(&started_at), suspend_bitlocker);
+            suspects.boot_drivers = read_boot_drivers(&logs.join("boot-drivers.json"));
+            let found = suspects.words().unwrap_or_else(|| "no TPM reseal failure and no driver left uncopied or missing".into());
+            crate::logging::info(&format!("setup's log after staging the repair install: {found}"));
+            Ok(Outcome::Staged { sha256: medium.sha256, started, install_date_before, suspects })
+        }
+        // The copy or the dismount failed (`setup_script`): the ISO is not marked tried for that, and it is retried hourly
+        // until it has failed MAX_COPY_FAILURES times in a row.
+        Some(3) if stop_copying => Ok(Outcome::CopyFailed(said)),
+        Some(3) => try_again(anyhow::anyhow!("{said}")),
         _ => Ok(Outcome::Refused { sha256: medium.sha256, reason: format!("{said} (setup's logs: {})", logs.display()) }),
     }
 }
 
-/// Mounts the ISO, checks it, runs setup and dismounts it. Exit 0: setup staged the repair (its own exit code 0, or 3,
-/// which in-place upgrades with `/noreboot` have been reported to return on success; the restart and `InstallDate`
-/// decide in the end). Exit 1: setup failed. Exit 2: the ISO cannot repair this PC. Everything it is given is this
-/// agent's own: paths it made and numbers it read, so nothing a server sends reaches the script's text.
-fn setup_script(iso: &Path, build: u32, language: &str, logs: &Path) -> Result<String> {
+/// Mounts the ISO and checks it, copies its contents to `media`, dismounts it, checks setup.exe again on the copy and runs
+/// setup from there. Nothing is mounted while setup runs: the first rollback's setup could not reseal BitLocker because
+/// this ISO was mounted as a bootable DVD (0x80310030, IP-1133), and ConfigMgr also runs setup from a copied folder.
+/// `media` is inside the agent's state folder, which standard users cannot write to, and the second signature check
+/// is on the very file that runs. Exit 0: setup staged the repair (its own exit code 0, or 3, which in-place upgrades
+/// with `/noreboot` have been reported to return on success; the restart and `InstallDate` decide in the end). Exit 1:
+/// setup failed. Exit 2: the ISO cannot repair this PC. Exit 3: the copy or the dismount failed, which is not the ISO's
+/// fault, so it is tried again. Everything it is given is this agent's own: paths it made and numbers it read, so
+/// nothing a server sends reaches the script's text.
+fn setup_script(iso: &Path, media: &Path, build: u32, language: &str, logs: &Path) -> Result<String> {
     let quote = |path: &Path| -> Result<String> {
         let text = path.to_str().context("a path that is not valid Unicode")?;
         anyhow::ensure!(!text.contains('\''), "a path with a quote in it: {text}");
@@ -866,6 +1336,7 @@ fn setup_script(iso: &Path, build: u32, language: &str, logs: &Path) -> Result<S
     Ok(format!(
         r#"$ErrorActionPreference = 'Stop'
 $iso = {iso}
+$media = {media}
 $logs = {logs}
 $minBuild = {build}
 $language = '{language}'
@@ -886,21 +1357,103 @@ try {{
     $imageBuild = [int]($info.Version.Split('.')[2])
     if ($imageBuild -lt $minBuild) {{ Write-Output "the ISO installs build $imageBuild, older than this PC's $minBuild"; exit 2 }}
     if (-not ($info.Languages | Where-Object {{ $_ -like "$language*" }})) {{ Write-Output "the ISO is in $($info.Languages -join ', '), not $language"; exit 2 }}
+    # /A-:R: files on an ISO are read-only, and the copy must be deletable (`remove_media`). /R:2 /W:5, not robocopy's
+    # default of a million retries 30 seconds apart. Exit 8 and above is a failed copy.
+    robocopy $root $media /E /A-:R /R:2 /W:5 /NP /NFL /NDL /NJH /NJS | Out-Null
+    if ($LASTEXITCODE -ge 8) {{ Write-Output "could not copy the ISO to $media (robocopy exit $LASTEXITCODE)"; exit 3 }}
+    try {{ Dismount-DiskImage -ImagePath $iso | Out-Null }} catch {{ Write-Output "could not dismount the ISO: $($_.Exception.Message)"; exit 3 }}
+    $mounted = $null
+    $setup = Join-Path $media 'setup.exe'
+    $signature = Get-AuthenticodeSignature -LiteralPath $setup
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {{
+        Write-Output "setup.exe copied from the ISO is not signed by Microsoft ($($signature.Status))"; exit 2
+    }}
     $process = Start-Process -FilePath $setup -ArgumentList @('/auto', 'upgrade', '/quiet', '/eula', 'accept', '/noreboot', '/dynamicupdate', 'disable', '/compat', 'ignorewarning', '/telemetry', 'disable', '/copylogs', "`"$logs`"") -Wait -PassThru -WindowStyle Hidden
     Write-Output ('setup exit code 0x{{0:X8}}' -f $process.ExitCode)
-    if ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3) {{ exit 0 }}
+    if ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3) {{
+{boot_drivers}
+        exit 0
+    }}
     exit 1
 }} catch {{
     Write-Output $_.Exception.Message
     exit 2
 }} finally {{
-    if ($mounted) {{ Dismount-DiskImage -ImagePath $iso | Out-Null }}
+    if ($mounted) {{ Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue | Out-Null }}
 }}
 "#,
         iso = quote(iso)?,
+        media = quote(media)?,
         logs = quote(logs)?,
+        boot_drivers = format!("{RESOLVE_DRIVER_PATH_PS}\n{BOOT_DRIVERS_PS}"),
     ))
 }
+
+/// PowerShell: the path of a boot-start driver's file relative to the Windows folder, or `$null` when its ImagePath is
+/// not under `System32\drivers\`. Accepts `\SystemRoot\System32\drivers\...`, `System32\drivers\...` and
+/// `\??\C:\Windows\System32\drivers\...` (the last only for the live Windows folder), in any case. Kept apart from the
+/// script so a test can run it.
+const RESOLVE_DRIVER_PATH_PS: &str = r#"function Get-DriverRelativePath([string]$imagePath, [string]$windir) {
+    if (-not $imagePath) { return $null }
+    $path = $imagePath.Trim().Trim('"')
+    $win = $windir.TrimEnd('\')
+    $ignore = [System.StringComparison]::OrdinalIgnoreCase
+    if ($path.StartsWith('\SystemRoot\', $ignore)) { $rel = $path.Substring(12) }
+    elseif ($path.StartsWith('\??\', $ignore)) {
+        $rest = $path.Substring(4)
+        if (-not $rest.StartsWith($win + '\', $ignore)) { return $null }
+        $rel = $rest.Substring($win.Length + 1)
+    }
+    elseif ($path.StartsWith('System32\', $ignore)) { $rel = $path }
+    else { return $null }
+    if ($rel.Length -le 'System32\drivers\'.Length -or -not $rel.StartsWith('System32\drivers\', $ignore) -or $rel.Contains('..')) { return $null }
+    return $rel
+}"#;
+
+/// PowerShell, run after setup exits 0 or 3 and before the repair is reported staged (IP-1154): every boot-start
+/// (`Start` 0) kernel or file-system driver of the live Windows that setup left out of `$WINDOWS.~BT\NewOS` is copied in.
+/// On the one PC tried, setup made `drivers` but not `drivers\CrowdStrike`, so Falcon's boot driver CSBoot.sys was
+/// missing and the first boot into the new Windows failed (0xC1900101-0x20017); with the file copied in it completed.
+/// Only Start 0: drivers that start later may have been dropped on purpose. A file is never overwritten, and only a
+/// validly signed live file is copied, then checked by SHA-256. The result goes to `boot-drivers.json` ([`read_boot_drivers`]).
+/// A failure inside the step is output and never ends the run: setup has already staged.
+const BOOT_DRIVERS_PS: &str = r#"        try {
+            $results = New-Object System.Collections.ArrayList
+            $newOs = Join-Path $env:SystemDrive '$WINDOWS.~BT\NewOS\Windows'
+            if (Test-Path -LiteralPath $newOs) {
+                foreach ($service in Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services') {
+                    $rel = $null
+                    try {
+                        $values = Get-ItemProperty -LiteralPath $service.PSPath
+                        if ($values.Start -ne 0 -or ($values.Type -ne 1 -and $values.Type -ne 2)) { continue }
+                        $rel = Get-DriverRelativePath $values.ImagePath $env:SystemRoot
+                        if (-not $rel) { continue }
+                        $live = Join-Path $env:SystemRoot $rel
+                        $target = Join-Path $newOs $rel
+                        if (-not (Test-Path -LiteralPath $live -PathType Leaf)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'the live file does not exist' }); continue }
+                        $driverSignature = Get-AuthenticodeSignature -LiteralPath $live
+                        if ($driverSignature.Status -ne 'Valid') { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = "the live file's signature is $($driverSignature.Status)" }); continue }
+                        if (Test-Path -LiteralPath $target) { [void]$results.Add([ordered]@{ file = $rel; result = 'present'; reason = '' }); continue }
+                        $folder = Split-Path -Parent $target
+                        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
+                        Copy-Item -LiteralPath $live -Destination $target
+                        if ((Get-FileHash -LiteralPath $live -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) {
+                            Remove-Item -LiteralPath $target
+                            [void]$results.Add([ordered]@{ file = $rel; result = 'failed'; reason = 'the copy did not match the live file' })
+                        } else {
+                            [void]$results.Add([ordered]@{ file = $rel; result = 'copied'; reason = '' })
+                        }
+                    } catch {
+                        $name = if ($rel) { $rel } else { $service.PSChildName }
+                        [void]$results.Add([ordered]@{ file = $name; result = 'failed'; reason = $_.Exception.Message })
+                    }
+                }
+            }
+            $json = ConvertTo-Json -InputObject @($results.ToArray()) -Depth 3
+            [System.IO.File]::WriteAllText((Join-Path $logs 'boot-drivers.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
+        } catch {
+            Write-Output "the boot-driver step failed: $($_.Exception.Message)"
+        }"#;
 
 /// Downloads `url` to `path`, carrying on from what is already there when the server answers a range request (the
 /// controller serves the ISO with range processing). A server that ignores the range sends the whole file, which
@@ -941,9 +1494,16 @@ pub(crate) fn sha256_of(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// Deletes the ISO, a partial download and the copy setup ran from, once what setup did is settled (staged, refused,
+/// called off, or after the restart). Setup has its own copy in `$WINDOWS.~BT` by the time it stages, as it must: a
+/// mounted ISO does not survive the restart either. `setup-logs` stays for whoever looks into a rollback.
 fn remove_media() {
-    let folder = config::repair_media_dir();
-    if let Ok(entries) = fs::read_dir(&folder) {
+    remove_media_in(&config::repair_media_dir());
+}
+
+fn remove_media_in(folder: &Path) {
+    let _ = fs::remove_dir_all(folder.join("setup-media"));
+    if let Ok(entries) = fs::read_dir(folder) {
         for entry in entries.flatten() {
             let path: PathBuf = entry.path();
             if path.extension().is_some_and(|e| e == "iso" || e == "partial") {
@@ -1347,7 +1907,7 @@ mod tests {
     fn the_rollback_reason_comes_from_the_copied_logs_and_needs_a_rollback_log() {
         let logs = std::env::temp_dir().join(format!("kintsugi-setup-logs-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&logs);
-        assert_eq!(rollback_reason(&logs), None);
+        assert_eq!(rollback_reason(&logs, &Suspects::default(), None), None);
         fs::create_dir_all(logs.join("Rollback")).unwrap();
         fs::create_dir_all(logs.join("Panther")).unwrap();
         fs::write(logs.join(r"Rollback\setupact.log"), "x MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]\r\n").unwrap();
@@ -1356,7 +1916,7 @@ mod tests {
             r"x SP pSPCopyFile: Failed to open destination file \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\drivers\CrowdStrike\CSBoot.sys. Error: 0x80070003",
         )
         .unwrap();
-        let reason = rollback_reason(&logs);
+        let reason = rollback_reason(&logs, &Suspects::default(), None);
         let _ = fs::remove_dir_all(&logs);
         let reason = reason.unwrap();
         assert!(
@@ -1371,25 +1931,544 @@ mod tests {
             broken_in_boots: vec![1, 2],
             stage: Stage::Staged { sha256: "abc".into(), started: 3, install_date_before: 4 },
             tried: vec!["def".into()],
+            tried_at: Some(5),
+            retried: vec!["ghi".into()],
             tried_because: Some("w".into()),
             note: Some("n".into()),
             purpose: Purpose::Upgrade,
             upgrade_note: Some("u".into()),
             upgrade_failure: Some("f".into()),
+            suspects: Suspects { reseal_failed: Some("0x80310030".into()), uncopied: vec![r"CrowdStrike\CSBoot.sys".into()], bitlocker: Some("b".into()), boot_drivers: vec![BootDriver { file: r"System32\drivers\CrowdStrike\CSBoot.sys".into(), result: "copied".into(), reason: Some("r".into()) }] },
+            setup_started_at: Some("2026-12-11 09:30:00".into()),
+            copy_failures: 2,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert!(text.contains(r#""kind":"staged""#), "{text}");
         assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
+        // A staged run saved before the start and the copy count were kept: it loads, and every line is read for it.
+        let older: State = serde_json::from_str(r#"{"stage":{"kind":"staged","sha256":"abc","started":3,"install_date_before":4},"suspects":{"resealFailed":"0x80310030"}}"#).unwrap();
+        assert_eq!((older.setup_started_at, older.copy_failures, older.suspects.reseal_failed.as_deref()), (None, 0, Some("0x80310030")));
     }
 
     #[test]
     fn the_setup_script_carries_only_this_agents_own_values() {
-        let script = setup_script(Path::new(r"C:\ProgramData\Kintsugi\kintsugi-agent\repair-media\windows-26300-en-GB-1a2b3c4d5e6f.iso"), 26300, "en-GB", Path::new(r"C:\ProgramData\Kintsugi\kintsugi-agent\repair-media\setup-logs")).unwrap();
+        let script = setup_script(Path::new(r"C:\ProgramData\Kintsugi\kintsugi-agent\repair-media\windows-26300-en-GB-1a2b3c4d5e6f.iso"), Path::new(r"C:\ProgramData\Kintsugi\kintsugi-agent\repair-media\setup-media"), 26300, "en-GB", Path::new(r"C:\ProgramData\Kintsugi\kintsugi-agent\repair-media\setup-logs")).unwrap();
         assert!(script.contains("$minBuild = 26300"));
         assert!(script.contains("'/auto', 'upgrade', '/quiet'") && script.contains("'/noreboot'"));
         assert!(script.contains("O=Microsoft Corporation"));
-        assert!(setup_script(Path::new(r"C:\it's\x.iso"), 26300, "en-GB", Path::new(r"C:\logs")).is_err());
-        assert!(setup_script(Path::new(r"C:\x.iso"), 26300, "en-GB'; rm", Path::new(r"C:\logs")).is_err());
+        assert!(setup_script(Path::new(r"C:\it's\x.iso"), Path::new(r"C:\media"), 26300, "en-GB", Path::new(r"C:\logs")).is_err());
+        assert!(setup_script(Path::new(r"C:\x.iso"), Path::new(r"C:\it's"), 26300, "en-GB", Path::new(r"C:\logs")).is_err());
+        assert!(setup_script(Path::new(r"C:\x.iso"), Path::new(r"C:\media"), 26300, "en-GB'; rm", Path::new(r"C:\logs")).is_err());
+    }
+
+    /// IP-1154: setup runs from the copy, with the ISO dismounted first, so BitLocker never sees a bootable DVD while
+    /// setup reseals it. setup.exe is checked on the ISO and again on the copy that runs.
+    #[test]
+    fn setup_runs_from_the_copy_with_the_iso_dismounted() {
+        let script = setup_script(Path::new(r"C:\state\repair-media\windows-26300-en-GB-1a2b3c4d5e6f.iso"), Path::new(r"C:\state\repair-media\setup-media"), 26300, "en-GB", Path::new(r"C:\state\repair-media\setup-logs")).unwrap();
+        let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text} is not in the script"));
+        assert!(script.contains(r"$media = 'C:\state\repair-media\setup-media'"));
+        let copy = at("robocopy $root $media /E ");
+        let dismount = at("try { Dismount-DiskImage");
+        let from_copy = at("$setup = Join-Path $media 'setup.exe'");
+        let start = at("Start-Process -FilePath $setup");
+        assert!(at("Mount-DiskImage") < copy && copy < dismount && dismount < from_copy && from_copy < start, "{script}");
+        // The image checks are made on the mounted ISO, before the copy; the signature check again on the copy.
+        assert!(at("Get-WindowsImage") < copy);
+        assert_eq!(script.matches("Get-AuthenticodeSignature -LiteralPath $setup").count(), 2);
+        let setup_check = script.rfind("Get-AuthenticodeSignature -LiteralPath $setup").unwrap();
+        assert!(setup_check > from_copy && setup_check < start);
+        // `$mounted` cleared, so `finally` has nothing left to dismount, and a failed copy or dismount is exit 3.
+        assert!(at("$mounted = $null\n    $setup = Join-Path $media") > dismount);
+        assert!(script.contains("(robocopy exit $LASTEXITCODE)\"; exit 3") && script.contains("could not dismount the ISO: $($_.Exception.Message)\"; exit 3"));
+        // Robocopy's 1 to 7 are successes (1: files copied); only 8 and above failed. `-ne 0` would fail every go.
+        assert!(script.contains("if ($LASTEXITCODE -ge 8) {"), "{script}");
+        // BitLocker is never touched before or during setup: only `after_setup` suspends it.
+        assert!(!script.contains("BitLocker"));
+    }
+
+    /// IP-1154 (K2): after setup's exit-code check and before the script ends (which is what reports the run staged), boot-start
+    /// drivers setup left out of NewOS are copied in. Nothing is overwritten, and only Start 0 is looked at.
+    #[test]
+    fn the_boot_driver_step_comes_after_setups_exit_check_and_never_overwrites() {
+        let script = setup_script(Path::new(r"C:\s\x.iso"), Path::new(r"C:\s\setup-media"), 26300, "en-GB", Path::new(r"C:\s\setup-logs")).unwrap();
+        let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text} is not in the script"));
+        let exit_check = at("if ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3) {");
+        let step = at("$newOs = Join-Path $env:SystemDrive");
+        let done = at("        exit 0\n    }\n    exit 1");
+        assert!(at("Start-Process -FilePath $setup") < exit_check && exit_check < step && step < done, "{script}");
+        assert!(script.contains("$values.Start -ne 0"), "Start 0 only");
+        assert!(script.contains("-Path $folder") && script.contains("Test-Path -LiteralPath $target) { [void]$results.Add([ordered]@{ file = $rel; result = 'present'"));
+        assert!(!script.contains("-Force"), "never -Force on an existing target");
+        assert!(script.contains("Get-FileHash") && script.contains("boot-drivers.json"));
+        // A failure inside the step is its own try/catch: setup has staged, so the script still ends 0.
+        assert!(script.contains("the boot-driver step failed"));
+    }
+
+    fn driver(file: &str, result: &str) -> BootDriver {
+        BootDriver { file: file.into(), result: result.into(), reason: None }
+    }
+
+    #[test]
+    fn boot_drivers_json_reaches_the_note_and_the_rollback_reason() {
+        let dir = std::env::temp_dir().join(format!("kintsugi-boot-drivers-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("boot-drivers.json");
+        // PowerShell's own shapes: a BOM, several entries, and a single one that is an object, not an array.
+        fs::write(
+            &file,
+            "\u{feff}[{\"file\":\"System32\\\\drivers\\\\CrowdStrike\\\\CSBoot.sys\",\"result\":\"copied\",\"reason\":\"\"},\
+             {\"file\":\"System32\\\\drivers\\\\a.sys\",\"result\":\"present\",\"reason\":\"\"},\
+             {\"file\":\"System32\\\\drivers\\\\b.sys\",\"result\":\"failed\",\"reason\":\"x\"},\
+             {\"file\":\"System32\\\\drivers\\\\c.sys\",\"result\":\"skipped\",\"reason\":null}]",
+        )
+        .unwrap();
+        let read = read_boot_drivers(&file);
+        assert_eq!(read.len(), 2, "present and skipped are not kept: {read:?}");
+        let suspects = Suspects { boot_drivers: read, ..Suspects::default() };
+        assert_eq!(suspects.words().as_deref(), Some(r"copied CrowdStrike\CSBoot.sys into the new Windows, b.sys missing from the new Windows"));
+        assert_eq!(
+            staged_note("an in-place repair install is staged", &suspects),
+            r"an in-place repair install is staged; setup's log: copied CrowdStrike\CSBoot.sys into the new Windows, b.sys missing from the new Windows"
+        );
+
+        // A single object, an empty array, a missing file and rubbish all read cleanly.
+        fs::write(&file, r#"{"file":"System32\\drivers\\z.sys","result":"copied","reason":""}"#).unwrap();
+        assert_eq!(read_boot_drivers(&file).len(), 1);
+        fs::write(&file, "[]").unwrap();
+        assert!(read_boot_drivers(&file).is_empty());
+        assert_eq!(Suspects::default().words(), None, "an empty array adds no text");
+        assert_eq!(Suspects { boot_drivers: vec![driver("System32\\drivers\\a.sys", "present")], ..Suspects::default() }.words(), None);
+        fs::write(&file, "not json").unwrap();
+        assert!(read_boot_drivers(&file).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+        assert!(read_boot_drivers(&file).is_empty());
+    }
+
+    #[test]
+    fn a_driver_the_step_could_not_copy_is_named_in_the_rollback_reason_but_a_copied_one_is_not() {
+        let logs = std::env::temp_dir().join(format!("kintsugi-setup-logs-bootdrv-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&logs);
+        fs::create_dir_all(logs.join("Rollback")).unwrap();
+        fs::write(logs.join(r"Rollback\setupact.log"), "x MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]\r\n").unwrap();
+        let failed = Suspects { boot_drivers: vec![driver(r"System32\drivers\CrowdStrike\CSBoot.sys", "failed")], ..Suspects::default() };
+        let reason = rollback_reason(&logs, &failed, None).unwrap();
+        let copied = Suspects { boot_drivers: vec![driver(r"System32\drivers\CrowdStrike\CSBoot.sys", "copied")], ..Suspects::default() };
+        let said_copied = rollback_reason(&logs, &copied, None).unwrap();
+        let _ = fs::remove_dir_all(&logs);
+        assert!(reason.contains(r", and CrowdStrike\CSBoot.sys missing from the new Windows (setup's logs: "), "{reason}");
+        assert!(!said_copied.contains("missing"), "{said_copied}");
+    }
+
+    /// Runs the real PowerShell function: `real_windows` so a run without PowerShell (Wine) skips it.
+    #[cfg(windows)]
+    mod real_windows {
+        use super::*;
+
+        fn resolve(image_path: &str) -> String {
+            let script = format!("{RESOLVE_DRIVER_PATH_PS}\n$r = Get-DriverRelativePath '{image_path}' 'C:\\Windows'\nif ($r) {{ $r }} else {{ 'NULL' }}");
+            let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+
+        /// Both BitLocker passes parse with PowerShell's own parser (no run).
+        #[test]
+        fn the_bitlocker_scripts_parse() {
+            for (name, script) in [("suspend", SUSPEND_BITLOCKER_SCRIPT), ("resume", RESUME_BITLOCKER_SCRIPT)] {
+                let file = std::env::temp_dir().join(format!("kintsugi-repair-bitlocker-{name}-parse-{}.ps1", std::process::id()));
+                std::fs::write(&file, script).unwrap();
+                let check = format!(
+                    "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); if ($e.Count -eq 0) {{ 'OK' }} else {{ $e | Out-String }}",
+                    file.display()
+                );
+                let output = crate::os_update::run_powershell_within(&check, std::time::Duration::from_secs(60)).unwrap();
+                let _ = std::fs::remove_file(&file);
+                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK", "{name}");
+            }
+        }
+
+        #[test]
+        fn the_three_image_path_forms_resolve_and_anything_else_is_skipped() {
+            let want = r"System32\drivers\CrowdStrike\CSBoot.sys";
+            assert_eq!(resolve(r"\SystemRoot\System32\drivers\CrowdStrike\CSBoot.sys"), want);
+            assert_eq!(resolve(r"System32\drivers\CrowdStrike\CSBoot.sys"), want);
+            assert_eq!(resolve(r"\??\C:\Windows\System32\drivers\CrowdStrike\CSBoot.sys"), want);
+            assert_eq!(resolve(r"\??\c:\WINDOWS\system32\DRIVERS\CrowdStrike\CSBoot.sys"), r"system32\DRIVERS\CrowdStrike\CSBoot.sys");
+            assert_eq!(resolve(r"\SystemRoot\System32\notepad.exe"), "NULL");
+            assert_eq!(resolve(r"\??\D:\Windows\System32\drivers\a.sys"), "NULL");
+            assert_eq!(resolve(r"\SystemRoot\System32\drivers\..\evil.sys"), "NULL");
+            assert_eq!(resolve(r"\SystemRoot\System32\drivers\"), "NULL");
+            assert_eq!(resolve(""), "NULL");
+        }
+    }
+
+    #[test]
+    fn the_space_check_counts_the_copy_setup_runs_from() {
+        let iso = 7u64 << 30;
+        assert_eq!(space_needed(iso, 0), iso + iso + SETUP_HEADROOM_BYTES, "nothing downloaded: the ISO, its copy and setup's room");
+        assert_eq!(space_needed(iso, 3 << 30), (4u64 << 30) + iso + SETUP_HEADROOM_BYTES, "a partial download");
+        assert_eq!(space_needed(iso, iso), iso + SETUP_HEADROOM_BYTES, "already downloaded: the copy still needs room");
+    }
+
+    /// The lines from the first PC to roll back (3 Dec 2026). The reseal line's message is as read from screenshots of
+    /// its setuperr.log; the copy-failure lines are its setupact.log's, also in `a_rollback_is_named_from_setups_own_logs`.
+    const RESEAL_FAILED: &str = "2026-12-03 14:39:26, Error                 CUpdateBootCode::DoExecute: The TPM reseal failed, the error code is 0x80310030 and output flag is 0x0";
+    const CSBOOT_NOT_COPIED: &str = r"2026-12-03 14:39:18, Info SP SPValidateMigratedServices: validating presence of binary file: C:\$WINDOWS.~BT\NewOS\Windows\System32\drivers\CrowdStrike\CSBoot.sys
+2026-12-03 14:39:18, Info SP pSPCopyFile: Failed to open destination file \\?\C:\$WINDOWS.~BT\NewOS\Windows\System32\drivers\CrowdStrike\CSBoot.sys. Error: 0x80070003";
+    /// Neighbours that must not match. Their wording is made up, apart from the SPValidateMigratedServices line's form.
+    const CLEAN: &str = "2026-12-03 14:39:26, Info                  CUpdateBootCode::DoExecute: TPM reseal done\r\n\
+                         2026-12-03 14:39:32, Info                  BFSVC: Boot files updated\r\n\
+                         2026-12-03 14:39:18, Info SP SPValidateMigratedServices: validating presence of binary file: C:\\$WINDOWS.~BT\\NewOS\\Windows\\System32\\drivers\\example.sys";
+
+    #[test]
+    fn setups_log_names_a_failed_tpm_reseal_and_a_driver_it_could_not_copy() {
+        let both = suspects_in(&format!("{RESEAL_FAILED}\r\n{CSBOOT_NOT_COPIED}"));
+        assert_eq!(both.reseal_failed.as_deref(), Some("0x80310030"));
+        assert_eq!(both.uncopied, vec![r"CrowdStrike\CSBoot.sys".to_string()]);
+        assert_eq!(both.words().as_deref(), Some(r"TPM reseal failed 0x80310030, CrowdStrike\CSBoot.sys not copied"));
+
+        let reseal = suspects_in(RESEAL_FAILED);
+        assert_eq!((reseal.reseal_failed.as_deref(), reseal.uncopied.len()), (Some("0x80310030"), 0));
+        let csboot = suspects_in(CSBOOT_NOT_COPIED);
+        assert_eq!((csboot.reseal_failed, csboot.uncopied.len()), (None, 1));
+
+        assert_eq!(suspects_in(CLEAN), Suspects::default(), "a clean log gives neither");
+        assert_eq!(suspects_in(CLEAN).words(), None);
+        // A reseal line with no readable code still counts.
+        assert_eq!(suspects_in("x: The TPM reseal failed, the error code is unknown").reseal_failed.as_deref(), Some(""));
+        assert_eq!(suspects_in("x: The TPM reseal failed").words().as_deref(), Some("TPM reseal failed"));
+    }
+
+    /// Decided 11 Dec 2026: BitLocker is suspended only once setup's own log says the TPM reseal failed.
+    #[test]
+    fn bitlocker_is_suspended_only_after_setups_log_shows_the_reseal_failed() {
+        // A clean log, or only a driver left uncopied: never suspended.
+        assert_eq!(after_setup(CLEAN, None, || panic!("suspended on a clean log")).bitlocker, None);
+        assert_eq!(after_setup(CSBOOT_NOT_COPIED, None, || panic!("suspended without a reseal failure")).bitlocker, None);
+
+        let mut asked = 0;
+        let staged = after_setup(&format!("{RESEAL_FAILED}\n{CSBOOT_NOT_COPIED}"), None, || {
+            asked += 1;
+            Ok(true)
+        });
+        assert_eq!(asked, 1);
+        assert_eq!(staged.bitlocker.as_deref(), Some("BitLocker suspended for two restarts"));
+        let note = staged_note("an in-place repair install is staged and waiting for a restart", &staged);
+        assert_eq!(
+            note,
+            r"an in-place repair install is staged and waiting for a restart; setup's log: TPM reseal failed 0x80310030 (BitLocker suspended for two restarts), CrowdStrike\CSBoot.sys not copied"
+        );
+
+        // A suspend that fails is said, and the repair goes on staged.
+        let failed = after_setup(RESEAL_FAILED, None, || anyhow::bail!("Suspend-BitLocker: access denied"));
+        assert_eq!(failed.bitlocker.as_deref(), Some("BitLocker could not be suspended"));
+        assert!(staged_note("x", &failed).ends_with("TPM reseal failed 0x80310030 (BitLocker could not be suspended)"));
+        assert_eq!(after_setup(RESEAL_FAILED, None, || Ok(false)).bitlocker.as_deref(), Some("BitLocker was not on"));
+        // Nothing found: the note is as before, which OperatingSystemUpdateFailure.cs matches.
+        assert_eq!(staged_note("an in-place repair install is staged and waiting for a restart", &Suspects::default()), "an in-place repair install is staged and waiting for a restart");
+    }
+
+    #[test]
+    fn a_rollback_reason_names_the_reseal_from_before_the_restart_when_the_copied_logs_do_not() {
+        let logs = std::env::temp_dir().join(format!("kintsugi-setup-logs-reseal-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&logs);
+        fs::create_dir_all(logs.join("Rollback")).unwrap();
+        fs::write(logs.join(r"Rollback\setupact.log"), "x MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]\r\n").unwrap();
+        let staged = after_setup(&format!("{RESEAL_FAILED}\n{CSBOOT_NOT_COPIED}"), None, || Ok(true));
+        let from_staging = rollback_reason(&logs, &staged, None).unwrap();
+        // Setup's own copied error log says it too.
+        fs::create_dir_all(logs.join("Panther")).unwrap();
+        fs::write(logs.join(r"Panther\setuperr.log"), RESEAL_FAILED).unwrap();
+        let from_copied = rollback_reason(&logs, &Suspects::default(), None).unwrap();
+        let _ = fs::remove_dir_all(&logs);
+        assert!(
+            from_staging.starts_with(r"Windows rolled it back after the restart, setup result 0xC1900101-0x20017, TPM reseal failed 0x80310030 (BitLocker suspended for two restarts), and setup could not copy CrowdStrike\CSBoot.sys into the new Windows (setup's logs: "),
+            "{from_staging}"
+        );
+        assert!(from_copied.starts_with("Windows rolled it back after the restart, setup result 0xC1900101-0x20017, TPM reseal failed 0x80310030 (setup's logs: "), "{from_copied}");
+    }
+
+    #[test]
+    fn removing_the_media_deletes_the_copy_and_keeps_setups_logs() {
+        let folder = std::env::temp_dir().join(format!("kintsugi-repair-media-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(r"setup-media\sources")).unwrap();
+        fs::create_dir_all(folder.join(r"setup-logs\Panther")).unwrap();
+        for file in ["windows-26300-en-GB-1a2b3c4d5e6f.iso", "windows-26300-en-GB-1a2b3c4d5e6f.iso.partial", r"setup-media\setup.exe", r"setup-media\sources\install.wim", r"setup-logs\Panther\setupact.log"] {
+            fs::write(folder.join(file), "x").unwrap();
+        }
+        // Read-only, as files copied from an ISO are when robocopy's /A-:R is missing.
+        let wim = folder.join(r"setup-media\sources\install.wim");
+        let mut permissions = fs::metadata(&wim).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&wim, permissions).unwrap();
+
+        remove_media_in(&folder);
+        let left: Vec<bool> = ["setup-media", "windows-26300-en-GB-1a2b3c4d5e6f.iso", "windows-26300-en-GB-1a2b3c4d5e6f.iso.partial", r"setup-logs\Panther\setupact.log"]
+            .iter()
+            .map(|path| folder.join(path).exists())
+            .collect();
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(left, vec![false, false, false, true]);
+    }
+
+    /// A run that started at 09:30 on 11 Dec, and the lines its setup wrote, none of them a reseal failure.
+    const STARTED: &str = "2026-12-11 09:30:00";
+    const CLEAN_TAIL: &str = "2026-12-11 10:05:12, Info                  CUpdateBootCode::DoExecute: TPM reseal done\r\n\
+                              2026-12-11 10:05:18, Info                  BFSVC: Boot files updated";
+
+    /// The review of 11 Dec 2026: the Panther logs outlive a run (the 3 Dec reseal line was still there on 8 Dec), so an
+    /// earlier run's line must neither suspend BitLocker nor be named as this run's, before the restart or after it.
+    #[test]
+    fn an_earlier_runs_reseal_failure_suspends_nothing_and_is_not_named_as_this_runs() {
+        let staged = after_setup(&format!("{RESEAL_FAILED}\r\n{CSBOOT_NOT_COPIED}\r\n{CLEAN_TAIL}"), Some(STARTED), || panic!("suspended on an earlier run's line"));
+        assert_eq!(staged, Suspects::default());
+        let note = "an in-place repair install is staged and waiting for a restart";
+        assert_eq!(staged_note(note, &staged), note);
+
+        // After a rollback, the logs /copylogs saved get the same cut-off.
+        let logs = std::env::temp_dir().join(format!("kintsugi-setup-logs-since-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&logs);
+        fs::create_dir_all(logs.join("Rollback")).unwrap();
+        fs::create_dir_all(logs.join("Panther")).unwrap();
+        fs::write(logs.join(r"Rollback\setupact.log"), "2026-12-12 08:01:02, Info MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]\r\n").unwrap();
+        fs::write(logs.join(r"Panther\setuperr.log"), format!("{RESEAL_FAILED}\r\n{CLEAN_TAIL}")).unwrap();
+        let reason = rollback_reason(&logs, &staged, Some(STARTED));
+        // A state saved before the start was kept reads every line, as before.
+        let unbounded = rollback_reason(&logs, &Suspects::default(), None);
+        let _ = fs::remove_dir_all(&logs);
+        let reason = reason.unwrap();
+        assert!(reason.starts_with("Windows rolled it back after the restart, setup result 0xC1900101-0x20017 (setup's logs: "), "{reason}");
+        assert!(unbounded.unwrap().contains("TPM reseal failed 0x80310030"));
+    }
+
+    #[test]
+    fn a_reseal_failure_stamped_from_the_runs_start_on_counts() {
+        let this_run = RESEAL_FAILED.replace("2026-12-03 14:39:26", "2026-12-11 10:05:20");
+        let mut asked = 0;
+        let staged = after_setup(&format!("{RESEAL_FAILED}\r\n{CLEAN_TAIL}\r\n{this_run}"), Some(STARTED), || {
+            asked += 1;
+            Ok(true)
+        });
+        assert_eq!(asked, 1);
+        assert_eq!(staged_note("x", &staged), "x; setup's log: TPM reseal failed 0x80310030 (BitLocker suspended for two restarts)");
+        // The very second the run started counts; a line with no stamp of its own does not.
+        let at_start = RESEAL_FAILED.replace("2026-12-03 14:39:26", STARTED);
+        assert_eq!(suspects_in(&lines_since(&at_start, Some(STARTED))).reseal_failed.as_deref(), Some("0x80310030"));
+        assert_eq!(lines_since("x: The TPM reseal failed\r\nx MOUPG  SetupHost: Reporting post reboot event -> [0xC1900101, 0x20017]", Some(STARTED)), "");
+    }
+
+    #[test]
+    fn three_failed_copies_in_a_row_stop_the_retries_and_one_that_completes_starts_the_count_again() {
+        let mut state = State::default();
+        assert!(!state.count_copy(true));
+        assert!(!state.count_copy(true));
+        assert!(!state.count_copy(false), "a go that got past the copy");
+        assert_eq!(state.copy_failures, 0);
+        assert!(!state.count_copy(true));
+        assert!(!state.count_copy(true));
+        assert!(state.count_copy(true), "the third in a row");
+        // What the note says when it stops.
+        let said = r"could not copy the ISO to C:\state\repair-media\setup-media (robocopy exit 8)";
+        assert_eq!(
+            copy_failed_words(said),
+            r"copying Kintsugi's Windows ISO for setup failed 3 times in a row (could not copy the ISO to C:\state\repair-media\setup-media (robocopy exit 8)), so it is not retried hourly"
+        );
+    }
+
+    /// Roman's review of #374: the BitLocker cmdlets go through the file runner, as `bitlocker.rs` does, never inline.
+    #[test]
+    fn suspend_runs_from_its_own_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(
+            &config::repair_bitlocker_suspend_script_path(),
+            "repair-bitlocker-suspend.ps1",
+            SUSPEND_BITLOCKER_SCRIPT,
+        );
+        let source = include_str!("repair_install.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\nfn suspend_bitlocker() -> Result<bool> {");
+        assert!(body.contains("run_powershell_file_within("), "{body}");
+        assert!(body.contains("&config::repair_bitlocker_suspend_script_path(),\n        SUSPEND_BITLOCKER_SCRIPT,"), "{body}");
+        assert!(!body.contains(concat!("run_powershell", "_within(")), "inline runner");
+    }
+
+    #[test]
+    fn resume_runs_from_its_own_file_never_inline() {
+        crate::os_update::assert_runs_from_its_own_file(
+            &config::repair_bitlocker_resume_script_path(),
+            "repair-bitlocker-resume.ps1",
+            RESUME_BITLOCKER_SCRIPT,
+        );
+        let source = include_str!("repair_install.rs").replace("\r\n", "\n");
+        let body = crate::os_update::function_body(&source, "\nfn resume_bitlocker() -> Result<bool> {");
+        assert!(body.contains("run_powershell_file_within("), "{body}");
+        assert!(body.contains("&config::repair_bitlocker_resume_script_path(),\n        RESUME_BITLOCKER_SCRIPT,"), "{body}");
+        assert!(!body.contains(concat!("run_powershell", "_within(")), "inline runner");
+    }
+
+    /// The result is the marker line, not the exit code: under `-File` exit 0 proves nothing.
+    #[test]
+    fn the_suspend_result_comes_from_its_marker_line() {
+        assert!(suspend_result(true, "SUSPENDED\r\n", "").unwrap());
+        assert!(!suspend_result(true, "NOT-ON\r\n", "").unwrap());
+        assert!(suspend_result(true, "\u{feff}SUSPENDED\r\n", "").unwrap());
+        assert!(!suspend_result(true, "\u{feff}NOT-ON\r\n", "").unwrap());
+        assert!(suspend_result(true, "", "").unwrap_err().to_string().contains("no result line"));
+        assert!(suspend_result(true, "something else\r\n", "warning").is_err());
+        assert!(suspend_result(true, "NOT-SUSPENDED", "").is_err(), "only a whole line counts");
+        let failed = suspend_result(false, " access denied \r\n", " boom ").unwrap_err().to_string();
+        assert_eq!(failed, "access denied boom");
+        assert!(suspend_result(false, "SUSPENDED", "").is_err(), "a failed exit is an error whatever it printed");
+        for line in ["throw 'protection is still on after Suspend-BitLocker'", "'SUSPENDED'"] {
+            assert!(SUSPEND_BITLOCKER_SCRIPT.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_resume_result_comes_from_its_marker_line() {
+        assert!(resume_result(true, "RESUMED\r\n", "").unwrap());
+        assert!(!resume_result(true, "NOTHING\r\n", "").unwrap());
+        assert!(resume_result(true, "\u{feff}RESUMED\r\n", "").unwrap());
+        assert!(!resume_result(true, "\u{feff}NOTHING\r\n", "").unwrap());
+        assert!(resume_result(true, "", "").unwrap_err().to_string().contains("no result line"));
+        assert!(resume_result(true, "something else\r\n", "").is_err());
+        assert_eq!(resume_result(false, "x", "y").unwrap_err().to_string(), "x y");
+        for line in ["throw 'protection is still off after Resume-BitLocker'", "'RESUMED'"] {
+            assert!(RESUME_BITLOCKER_SCRIPT.contains(line), "{line}");
+        }
+    }
+
+    /// The 10:46 decision on IP-1154: after the restart, BitLocker goes back on if this run suspended it and it is still off,
+    /// as `maker_bios::tick` does.
+    #[test]
+    fn bitlocker_is_turned_back_on_after_the_restart_only_if_this_run_suspended_it() {
+        // Not suspended by this run (a clean log, protection not on, a suspend that failed): never touched.
+        for bitlocker in [None, Some("BitLocker was not on"), Some("BitLocker could not be suspended")] {
+            let suspects = Suspects { reseal_failed: Some("0x80310030".into()), bitlocker: bitlocker.map(Into::into), ..Suspects::default() };
+            assert_eq!(bitlocker_after_restart(&suspects, || panic!("resumed after {bitlocker:?}")), None);
+        }
+        let suspended = after_setup(RESEAL_FAILED, None, || Ok(true));
+        let mut asked = 0;
+        let said = bitlocker_after_restart(&suspended, || {
+            asked += 1;
+            Ok(true)
+        });
+        assert_eq!(asked, 1);
+        assert!(said.unwrap().ends_with("was still off after the restart, so it was turned back on"));
+        // Already back on, by Windows' own count of restarts: nothing to say.
+        assert_eq!(bitlocker_after_restart(&suspended, || Ok(false)), None);
+        assert!(bitlocker_after_restart(&suspended, || anyhow::bail!("access denied")).unwrap().contains("could not be turned back on after the restart: access denied"));
+    }
+
+    const WEEK: u64 = UNEXPLAINED_RETRY_SECS;
+    const START: u64 = 1_800_000_000;
+
+    fn tried_once(because: Option<&str>, at: Option<u64>) -> State {
+        State { tried: vec!["iso-a".into()], tried_at: at, tried_because: because.map(str::to_string), ..State::default() }
+    }
+
+    /// IP-1210: a repair install that did not take with no cause found is tried once more after 7 days, with the same ISO.
+    #[test]
+    fn an_unexplained_repair_install_is_given_back_once_after_a_week() {
+        // The case that prompted it: the saved reason is only the logs' folder, no cause.
+        let because = "Windows rolled it back after the restart (setup's logs: C:\\state\\repair-media\\setup-logs)";
+        let mut state = tried_once(Some(because), Some(START));
+        assert!(!state.give_back_unexplained(START + WEEK - 1), "not before 7 days");
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+
+        assert!(state.give_back_unexplained(START + WEEK));
+        assert!(state.tried.is_empty(), "choose offers it again");
+        assert_eq!(state.retried, vec!["iso-a".to_string()]);
+        assert_eq!(state.tried_because, None);
+
+        // It tried again, did not take again: a second unexplained failure of the same ISO is a pattern.
+        state.mark_tried("iso-a".into());
+        let later = state.tried_at.unwrap() + 30 * 86_400;
+        assert!(!state.give_back_unexplained(later));
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+    }
+
+    #[test]
+    fn no_reason_and_the_bare_rollback_are_unexplained() {
+        for because in [None, Some(ROLLED_BACK), Some(" (setup's logs: C:\\x)")] {
+            let mut state = tried_once(because, Some(START));
+            assert!(state.give_back_unexplained(START + WEEK), "{because:?}");
+        }
+    }
+
+    /// The CSBoot rollbacks and the other named causes are IP-1154's, never retried here.
+    #[test]
+    fn a_medium_with_a_named_cause_is_never_given_back() {
+        for because in [
+            "Windows rolled it back after the restart, setup result 0xC1900101-0x20017 (setup's logs: x)",
+            "setup could not copy CrowdStrike\\CSBoot.sys into the new Windows",
+            "CrowdStrike\\CSBoot.sys missing from the new Windows",
+            "the ISO cannot repair this PC",
+        ] {
+            let mut state = tried_once(Some(because), Some(START));
+            assert!(!state.give_back_unexplained(START + 10 * WEEK), "{because}");
+            assert_eq!(state.tried.len(), 1);
+            assert!(state.retried.is_empty());
+        }
+    }
+
+    /// A state an older agent saved has no `tried_at`: its 7 days start at the first load, so nothing is given back then.
+    #[test]
+    fn an_older_state_is_stamped_and_not_given_back() {
+        let mut state = tried_once(None, None);
+        assert!(state.give_back_unexplained(START), "stamped, so it is saved");
+        assert_eq!(state.tried_at, Some(START));
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+        assert!(state.retried.is_empty());
+        assert!(!state.give_back_unexplained(START + WEEK - 1));
+        assert!(state.give_back_unexplained(START + WEEK));
+        let old: State = serde_json::from_str(r#"{"tried":["x"]}"#).unwrap();
+        assert_eq!((old.tried_at, old.retried.len()), (None, 0));
+        // Nothing tried, nothing to stamp or give back.
+        assert!(!State::default().give_back_unexplained(START));
+    }
+
+    /// Only the last medium tried is given back, and an upgrade that did not take never is: its reason is not in
+    /// `tried_because`, so it could not be told from an unexplained one.
+    #[test]
+    fn only_the_last_tried_medium_is_given_back_and_never_a_failed_upgrade() {
+        let mut state = State { tried: vec!["old".into(), "new".into()], tried_at: Some(START), ..State::default() };
+        assert!(state.give_back_unexplained(START + WEEK));
+        assert_eq!(state.tried, vec!["old".to_string()]);
+        assert_eq!(state.retried, vec!["new".to_string()]);
+
+        let mut upgraded = State { tried: vec!["iso-u".into()], tried_at: Some(START), retried: vec!["iso-u".into()], ..State::default() };
+        assert!(!upgraded.give_back_unexplained(START + 10 * WEEK));
+        assert_eq!(upgraded.tried, vec!["iso-u".to_string()]);
+    }
+
+    /// Review of IP-1210: setup's own refusals have a cause the four phrases do not name, so they must not be retried.
+    #[test]
+    fn a_refusal_by_setup_is_never_given_back() {
+        for reason in ["setup exit code 0xC1900208 (setup's logs: C:\\x)", "the ISO installs build 26100, older than this PC's 26300"] {
+            let mut state = State::default();
+            state.refuse("iso-a".into(), reason.into());
+            assert_eq!(state.tried, vec!["iso-a".to_string()]);
+            assert_eq!(state.tried_because.as_deref(), Some(reason));
+            assert!(!state.give_back_unexplained(state.tried_at.unwrap() + 10 * WEEK), "{reason}");
+            assert_eq!(state.tried.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_given_back_medium_no_longer_leaves_a_note_saying_it_is_not_tried_again() {
+        let mut state = tried_once(None, Some(START));
+        state.note = Some("an in-place repair install was tried and did not take (x); it is not tried again with the same ISO".into());
+        assert!(state.give_back_unexplained(START + WEEK));
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn marking_a_medium_tried_stamps_the_time() {
+        let mut state = State::default();
+        state.mark_tried("iso-a".into());
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+        assert!(state.tried_at.is_some_and(|at| at > 1_700_000_000));
     }
 }

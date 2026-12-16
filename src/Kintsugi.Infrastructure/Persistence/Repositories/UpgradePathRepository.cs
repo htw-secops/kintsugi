@@ -549,6 +549,7 @@ public class UpgradePathRepository : IUpgradePathRepository
         // installation's package id (Adobe.Acrobat.Reader.64-bit), so it failed "No uninstall registry key found"
         // on every winget host: Acrobat 237 rows, VC++ 2005 199 (2 Dec 2026).
         if (packageManagerName is not null
+            && ManagerRunsOn(packageManagerName, operatingSystem)
             && byNameAndPlatform.TryGetValue((name, PlatformBucket.ForPackageManager(packageManagerName)), out var managed))
         {
             return managed;
@@ -561,9 +562,25 @@ public class UpgradePathRepository : IUpgradePathRepository
 
         // No manager: a bucket named after the application itself, which finds a package manager's own
         // self-update row.
-        return packageManagerName is null && byNameAndPlatform.TryGetValue((name, PlatformBucket.ForPackageManager(applicationName)), out path)
+        return packageManagerName is null
+            && ManagerRunsOn(applicationName, operatingSystem)
+            && byNameAndPlatform.TryGetValue((name, PlatformBucket.ForPackageManager(applicationName)), out path)
             ? path
             : null;
+    }
+
+    /// <summary>
+    /// Whether a package manager's script can run on a host with this operating system. A recognized manager
+    /// runs only on its own OS (winget on Windows, Homebrew on macOS, Flatpak on Linux), so a Mac that lists
+    /// something named "winget" is not handed winget's PowerShell script, which could only ever fail there.
+    /// A host whose OS is not recognized, or a name that is not a recognized manager, is not stopped here.
+    /// </summary>
+    private static bool ManagerRunsOn(string packageManagerName, string? operatingSystem)
+    {
+        var hostOs = PlatformBucket.From(operatingSystem);
+        return hostOs == PlatformBucket.Generic
+            || !PackageManagerCatalog.TryGet(packageManagerName, out var manager)
+            || string.Equals(manager.OperatingSystem, hostOs, StringComparison.Ordinal);
     }
 
     // ApplicationName is matched case-insensitively (see GetAsync's own comment for why), but the

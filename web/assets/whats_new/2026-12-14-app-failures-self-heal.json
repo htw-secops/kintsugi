@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "An application update that failed on a PC where Kintsugi is removing that application (a Prohibited software title, such as PDF Architect) no longer sits on Failed Updates: the failure closes as \"No longer applicable\" at the next check, without waiting a week."
+    },
+    {
+      "kind": "fixed",
+      "text": "Older versions of an application whose installer copy had gone missing (LibreOffice 7.6) now upgrade: Kintsugi points Windows Installer at a verified copy of the old installer instead of repairing the old version first, and repairs it only if that is not enough."
+    },
+    {
+      "kind": "improved",
+      "text": "A PC whose winget would not start or was missing now repairs App Installer from Kintsugi's own verified copy and carries on with the update, once per run, instead of failing until somebody noticed."
+    },
+    {
+      "kind": "improved",
+      "text": "A failed application update on Windows now always says why: when its error output was only a progress bar (from the next Windows agent), or the script stopped on an error it did not expect, the reason is taken from what the script printed instead of leaving the failure blank. The ARM64 reinstall of DisplayLink Graphics also asks for the ARM64 build by name and lists what it downloaded when it finds none."
+    }
+  ]
+}

@@ -163,15 +163,15 @@ public class OperatingSystemUpdateFailureTests
     // update_repair.rs's REPAIR_INTERRUPTED texts, as the agent words them.
     private const string InterruptedByDeadline =
         "REPAIR_INTERRUPTED: the component store repair of KB5135566 was interrupted: DISM did not finish (powershell did not finish in time). "
-        + "The PC may have slept, shut down or lost its network, and what it started may still be running. It carries on at the next install";
+        + "The PC may have slept, shut down or lost its network, and what it started may still be running. It carries on from the update's standalone package at the next install";
     private const string InterruptedOffline =
         "REPAIR_INTERRUPTED: the component store repair of KB5135566 was interrupted: the standalone package did not finish (error sending request "
         + "for url (https://www.catalog.update.microsoft.com/Search.aspx?q=KB5135566): client error (Connect): dns error: No such host is known. "
-        + "(os error 11001)). The PC may have slept, shut down or lost its network, and what it started may still be running. It carries on at the next install";
+        + "(os error 11001)). The PC may have slept, shut down or lost its network, and what it started may still be running. It carries on from the update's standalone package at the next install";
     private const string InterruptedWithRestart =
         "REPAIR_INTERRUPTED: the component store repair of KB5135566 was interrupted: the install after the standalone package did not finish "
         + "(powershell did not finish in time) (a reboot is required to finish). The PC may have slept, shut down or lost its network, and what it "
-        + "started may still be running. It carries on at the next install";
+        + "started may still be running. It carries on from the end of the repair steps at the next install";
 
     [Theory]
     [InlineData("Windows", "the Windows Update install exited with exit code: 1: A system shutdown is in progress.", true)]

@@ -201,12 +201,41 @@ public class PatchFailureReconciler
                 continue;
             }
 
+            // An upgrade of an application a Prohibited title is removing from this host is closed (IP-1191): the work list
+            // drops that upgrade row (GetUpgradeStatusesQueryHandler's `dropped`, which asks the same SoftwareTitle.Detects),
+            // so no success report will come. PDF Architect 9 failed on 28 PCs, its uninstaller waiting for a click, while a
+            // Prohibited "PDF Architect" removed it from all of them. Whether or not the app is still in the inventory: the
+            // title's removal is what happens to it next, so the 7-day absence grace below (there to keep a broken upgrade's
+            // host visible) has nothing to protect.
+            titles ??= await _titles.GetAllAsync(cancellationToken);
+            if (!hostsById.TryGetValue(failure.HostId, out var upgradeHost))
+            {
+                upgradeHost = await _hosts.GetByIdAsync(failure.HostId, cancellationToken);
+                hostsById[failure.HostId] = upgradeHost;
+            }
+
+            if (upgradeHost is not null
+                && IsUpgradeOfProhibitedApplication(failure.ApplicationName, installed?.ApplicationIdentifier, upgradeHost, inventory, titles))
+            {
+                failure.Resolve(PatchFailureResolution.NoLongerApplicable);
+                resolved++;
+                continue;
+            }
+
             if (installed is not null
                 && installed.UpdateAvailable != true
                 && !installed.PerUserOnly
                 && (IsProvablyUpToDate(installed.Version, failure.AttemptedVersion, path?.LatestVersion)
                     || InstallationRules.IsSuperseded(AsRule(installed), inventory.Select(AsRule), failure.AttemptedVersion, path?.LatestVersion)))
             {
+                failure.Resolve(PatchFailureResolution.FalsePositiveAutoResolved);
+                resolved++;
+            }
+            else if (installed is not null
+                && !installed.PerUserOnly
+                && InstallationRules.IsLowerEntryOfSameName(AsRule(installed), inventory.Select(AsRule)))
+            {
+                // The work list never serves the lower of two same-name entries (IP-1212), so no success report will come.
                 failure.Resolve(PatchFailureResolution.FalsePositiveAutoResolved);
                 resolved++;
             }
@@ -327,6 +356,20 @@ public class PatchFailureReconciler
             && string.Equals(t.Name, applicationName, StringComparison.OrdinalIgnoreCase)
             && t.AppliesTo(host.Id, PlatformBucket.From(host.OperatingSystem), host.Role, inventory)
             && t.IsInstalledOn(inventory));
+
+    /// <summary>
+    /// Whether a Prohibited title both applies to the host (<see cref="SoftwareTitle.AppliesTo"/>) and detects an application
+    /// of this name (<see cref="SoftwareTitle.Detects"/>, the matcher <see cref="SoftwareTitle.IsInstalledOn"/> uses): the
+    /// application is being removed, so the work list serves it no upgrade (<c>GetUpgradeStatusesQueryHandler</c> drops the
+    /// rows <see cref="SoftwareTitle.DetectedIn"/> finds under the same two conditions). Unlike
+    /// <see cref="IsRemovalNoLongerServed"/> it does not need the app in the inventory.
+    /// </summary>
+    public static bool IsUpgradeOfProhibitedApplication(
+        string applicationName, string? applicationIdentifier, Host host, IReadOnlyList<InstalledApplication> inventory,
+        IEnumerable<SoftwareTitle> titles) =>
+        titles.Any(t => t.Mode == SoftwareMode.Prohibited
+            && t.Detects(applicationName, applicationIdentifier)
+            && t.AppliesTo(host.Id, PlatformBucket.From(host.OperatingSystem), host.Role, inventory));
 
     /// <summary>Installed is at least the version the failed attempt was reaching for, or at least
     /// the path's current latest. Either known target being met is enough; neither being known (or
