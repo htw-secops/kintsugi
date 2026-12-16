@@ -7,14 +7,12 @@ namespace Kintsugi.Application.Vulnerabilities.Queries.GetCveImpact;
 public class GetCveImpactListQueryHandler : IRequestHandler<GetCveImpactListQuery, CveImpactListDto>
 {
     private readonly IVulnerabilityRepository _vulnerabilities;
-    private readonly IKevFindingRepository _falconFindings;
     private readonly TimeProvider _time;
 
     public GetCveImpactListQueryHandler(
-        IVulnerabilityRepository vulnerabilities, IKevFindingRepository falconFindings, TimeProvider time)
+        IVulnerabilityRepository vulnerabilities, TimeProvider time)
     {
         _vulnerabilities = vulnerabilities;
-        _falconFindings = falconFindings;
         _time = time;
     }
 
@@ -42,13 +40,6 @@ public class GetCveImpactListQueryHandler : IRequestHandler<GetCveImpactListQuer
         }
 
         foreach (var m in await _vulnerabilities.GetFleetCveSourcesAsync(rows.Select(r => r.CveId).ToList(), cancellationToken)) Found(m.CveId, m.Source);
-        foreach (var f in await _falconFindings.GetAllReadOnlyAsync(cancellationToken))
-        {
-            if (f.State != KevFindingState.StaleDuplicate)
-            {
-                Found(f.Cve, f.Source);
-            }
-        }
 
         var mappings = await _vulnerabilities.GetMappingsAsync(cancellationToken);
         var summaries = await _vulnerabilities.GetAssessmentSummariesAsync(cancellationToken);

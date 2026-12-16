@@ -12,7 +12,7 @@ import '../../domain/usecases/settings_usecases.dart';
 import 'falcon_bloc.dart';
 import 'settings_state.dart';
 
-/// The CrowdStrike Falcon API client Kintsugi reads known-exploited findings with, and how the last sync went.
+/// The CrowdStrike Falcon API client Kintsugi uses to tag hosts and download the sensor installer, and which browsers it may update.
 ///
 /// The findings sync only reads (the "Vulnerabilities: Read" and "Hosts: Read" scopes), but the same API client also
 /// tags hosts (`FalconHostTagger`, "Hosts: Write") and downloads the sensor installer ("Sensor Download: Read"), so the
@@ -115,29 +115,17 @@ class _FalconFormState extends State<_FalconForm> {
           final settings = state.value;
           return PageScaffold(
             title: 'CrowdStrike',
-            subtitle: 'Lets Kintsugi read which known-exploited (CISA KEV) vulnerabilities CrowdStrike Falcon still '
-                'reports as open on each device. The findings sync only reads from Falcon. The same API client also tags hosts '
-                'and downloads the sensor installer, when those are used.',
+            subtitle: 'The CrowdStrike Falcon API client Kintsugi uses to tag hosts and to download the sensor installer, '
+                'when those are used. Known-exploited vulnerabilities now come from CISA and VulnCheck, not from CrowdStrike.',
             children: [
               if (state.error != null) AlertBox.error(state.error!),
               if (state.saved) const AlertBox.success('CrowdStrike settings saved.'),
-              if (settings != null) _StatusPanel(settings: settings),
               const SizedBox(height: 20),
               SettingsColumns(
                 form: SettingsFormPanel(
                   maxWidth: double.infinity,
                   children: [
                     const SubHeadingTight('Connection'),
-                    KintsugiCheckbox(
-                      label: 'Read known-exploited findings from CrowdStrike',
-                      value: _enabled,
-                      onChanged: (value) {
-                        setState(() => _enabled = value);
-                        _edited();
-                      },
-                    ),
-                    if (settings != null && settings.enabled && !settings.isConfigured)
-                      const AlertBox.error('Switched on, but the client ID or secret is missing. Nothing is being read.'),
                     const SizedBox(height: 16),
                     LabelledField(
                       label: 'API client ID',
@@ -190,25 +178,11 @@ class _FalconFormState extends State<_FalconForm> {
                         onChanged: (_) => _edited(),
                       ),
                     ),
-                    const SubHeadingTight('Mismatch'),
-                    LabelledField(
-                      label: 'Grace period (hours)',
-                      hints: const [
-                        HintText('Falcon can take hours to close a finding after a restart. A device Kintsugi calls '
-                            'compliant is flagged as a mismatch only after Falcon still shows the finding open this '
-                            'long. 1 to 336.'),
-                      ],
-                      child: KintsugiTextField(
-                        controller: _graceHours,
-                        hintText: '48',
-                        errorText: _graceError ?? state.errorFor('GraceHours'),
-                        onChanged: (_) => _edited(),
-                      ),
-                    ),
                     const SubHeadingTight('Browser updates'),
-                    const HintText('Off by default. When a known-exploited finding names one of these browsers, '
+                    const HintText('Off by default. When CISA or VulnCheck lists an exploited vulnerability for '
+                        'one of these browsers and the installed version is older than the newest one Kintsugi knows, '
                         'Kintsugi may update it and relaunch it. A browser another tool already patches is left '
-                        'alone, and every other product is only reported.'),
+                        'alone.'),
                     for (final entry in _browsers.entries)
                       KintsugiCheckbox(
                         label: entry.value,
@@ -223,14 +197,8 @@ class _FalconFormState extends State<_FalconForm> {
                 aside: const SettingsAside(
                   title: 'How it works',
                   children: [
-                    HintText('Kintsugi asks Falcon for open findings that CISA lists as known-exploited and matches '
-                        'each to a device by Falcon device id, serial number or name. A device it cannot match is '
-                        'counted, not acted on.'),
-                    SizedBox(height: 12),
-                    HintText('The sync runs on the server\'s own timer. If a sync fails, the findings already held '
-                        'stay and patching goes on.'),
-                    SizedBox(height: 12),
-                    AlertBox.info('Until a sync has worked, "nothing open" means "nothing is known".'),
+                    HintText('Kintsugi no longer reads vulnerability findings from Falcon. The API client is used only to '
+                        'tag hosts that stay behind on patches and to download the sensor installer.'),
                   ],
                 ),
               ),
@@ -248,34 +216,4 @@ class _FalconFormState extends State<_FalconForm> {
           );
         },
       );
-}
-
-class _StatusPanel extends StatelessWidget {
-  const _StatusPanel({required this.settings});
-
-  final FalconSettings settings;
-
-  @override
-  Widget build(BuildContext context) {
-    final failed = settings.lastSyncStatus == 'error';
-    final never = settings.lastSyncUtc == null;
-    return SettingsFormPanel(
-      maxWidth: double.infinity,
-      children: [
-        const SubHeadingTight('Last sync'),
-        if (never)
-          const HintText('No sync has run yet.')
-        else if (failed)
-          AlertBox.error('${settings.lastError ?? 'The last sync did not complete.'} The findings already held are kept.')
-        else
-          HintText('Read ${settings.lastSyncFindings ?? 0} finding(s). '
-              '${settings.lastSyncUnmatched ?? 0} on devices Kintsugi does not manage, '
-              '${settings.lastSyncStale ?? 0} on old device records.'),
-        if (settings.lastSyncUtc != null) ...[
-          const SizedBox(height: 6),
-          Row(children: [const HintText('Finished '), LocalTimestamp(settings.lastSyncUtc)]),
-        ],
-      ],
-    );
-  }
 }

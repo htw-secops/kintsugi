@@ -148,8 +148,6 @@ builder.Services.AddSingleton<IVulnerabilityRunCoordinator>(sp => sp.GetRequired
 // nothing fails without it until somebody presses Assess now.
 builder.Services.AddSingleton<IVulnerabilityRunProgress>(sp => sp.GetRequiredService<VulnerabilityRunCoordinator>());
 builder.Services.AddHostedService<VulnerabilityAssessmentBackgroundService>();
-// Known-exploited findings from vulnerability sources (Falcon first), hourly; inert until Falcon is set up.
-builder.Services.AddHostedService<Kintsugi.WebApi.VulnerabilitySources.KevSyncBackgroundService>();
 // Installers for the install queue, and settling installs: inert until installs are switched on.
 builder.Services.AddHostedService<Kintsugi.WebApi.SecurityAgentInstall.SecurityAgentInstallBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.FalconTagging.FalconTagBackgroundService>();

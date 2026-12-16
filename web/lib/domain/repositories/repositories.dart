@@ -25,7 +25,7 @@ import '../entities/exposed_application.dart';
 import '../entities/location.dart';
 import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
-import '../entities/kev_findings.dart';
+import '../entities/host_exploited.dart';
 import '../entities/security_agent_install.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
@@ -789,12 +789,9 @@ abstract interface class RestartPolicySettingsRepository {
   Future<RestartPolicySettings> update(RestartPolicySettings settings);
 }
 
-/// Known-exploited findings from CrowdStrike, for one device's page.
-abstract interface class KevFindingRepository {
-  Future<HostKevFindings> forHost(String hostId);
-
-  /// The fleet-wide Falcon summary (admin session).
-  Future<FalconSummary> summary();
+/// The known-exploited CVEs (CISA's list and VulnCheck's) that Kintsugi finds open on one device, for its page.
+abstract interface class HostExploitedRepository {
+  Future<HostExploited> forHost(String hostId);
 }
 
 /// The security agent install attempts for one device's page, as the admin API lists them.

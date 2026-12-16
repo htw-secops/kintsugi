@@ -120,8 +120,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   update command, replaced the report's `created` with `notInSnipe` (a count) and added `notInSnipeHosts`
   (`SnipeItNotInSnipe`: `hostname`, `serial`, `lastSeenUtc`), all in the same mapper; an older report without them reads as 0
   and empty.
-- **`FalconSummaryDto` (`GET /api/admin/falcon-settings/summary`)** is read by `falconSummaryFromJson` in `kev_findings_mapper.dart`, camelCase;
-  every field defaults to 0 or null when absent.
+- **`HostExploitedDto` (`GET /api/hosts/{id}/exploited`)** is read by `hostExploitedFromJson` in `host_exploited_mapper.dart`, camelCase (`items[]`: `cve`, `vendor`, `product`, `name`, `listedBy`, `listedUtc`); every field defaults to empty or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
   coupling as well as a shape one.** Only the Linux agent sends it (macOS and Windows have no
   equivalent inventory), and it is `Option`/nullable on both ends so that null means "this agent
@@ -279,14 +278,13 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **The priority update list is mirrored by hand with the Windows agent.** `PriorityUpdatesDto`
   (`Kintsugi.Application/VulnerabilitySources/Queries/KevQueries.cs`, `GET /api/priority-updates`: `{"kbs":["KB5132061"]}`)
   against `clients/windows-agent/src/priority_updates.rs`. The agent keeps only `KB` plus 6 to 8 digits and at most 200
-  entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The admin UI reads
-  `HostKevFindingsDto` (`open`, `staleDuplicates`, `falconMismatch`, `graceHours`, `falconSynced`) in `kev_findings_mapper.dart`.
+  entries, so a change to either side's pattern or cap changes what reaches the PowerShell script. The server now always answers
+  an empty list (the KBs came from CrowdStrike), so the agent's list is empty until a source for them exists.
 - **The browser update plan is mirrored by hand with the Windows agent**, in snake_case. `BrowserUpdatesDto`
   (`Kintsugi.Application/VulnerabilitySources/Queries/GetBrowserUpdatesQuery.cs`, `POST /api/browser-updates`):
   `browsers[]` of `app` (`chrome` or `edge`), `fixed_version` (2 to 4 numeric parts) and `cves` against
   `clients/windows-agent/src/browser_updates.rs`. The agent drops any other app, a bad version or a malformed CVE, so a
-  new browser needs the agent first. The admin UI reads `product`, `installedVersion`, `fixedVersion` and `handling`
-  (`os_update`, `browser`, `report_only`) from `HostKevFindingsDto` in `kev_findings_mapper.dart`.
+  new browser needs the agent first. `fixed_version` is the newest version Kintsugi knows for that browser, not a fix version.
 - **The security agent install exchange is mirrored by hand in all three agents.** `NextSecurityAgentInstallCommand`,
   `ClaimSecurityAgentInstallCommand`, `GetSecurityAgentInstallerQuery`, `ReportSecurityAgentInstallCommand` and their
   answers (`Kintsugi.Application/SecurityAgentInstall/SecurityAgentInstallCommands.cs`, `/api/security-agent-install/...`)
