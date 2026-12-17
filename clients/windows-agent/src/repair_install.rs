@@ -1134,7 +1134,6 @@ fn finish(result: Result<Outcome>) {
             state.suspects = suspects;
             // The media stay while staged: setup applies the image from `setup-media` after the restart. `tick` removes
             // them once the restart has settled the outcome (IP-1154, K5).
-            remove_media();
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
