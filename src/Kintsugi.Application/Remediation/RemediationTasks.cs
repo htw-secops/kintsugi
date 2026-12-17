@@ -47,7 +47,7 @@ public static class RemediationTasks
                 _ => ($"Find an update path for {a.ApplicationName}", "Find upgrade paths", "research"),
             };
             var why = a.WorstCveId is null ? Plural(a.CveCount, "CVE") : $"{a.WorstCveId}{(a.CveCount > 1 ? $" and {a.CveCount - 1} more" : "")}";
-            candidates.Add(Open("app:" + a.ApplicationName.ToLowerInvariant(), group, kind, title, why, Plural(a.HostCount, "device"), fix, fixKind));
+            candidates.Add(Open("app:" + a.ApplicationName.ToLowerInvariant(), group, kind, title, why, Plural(a.HostCount, "device"), fix, fixKind) with { Target = a.ApplicationName });
         }
 
         if (input.MappingsAwaitingReview > 0)

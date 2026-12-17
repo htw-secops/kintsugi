@@ -16,6 +16,7 @@ class RemediationTask extends Equatable {
     this.startedUtc,
     this.doneUtc,
     this.reopened = false,
+    this.target,
   });
 
   /// Stable across days, so a started task is still started tomorrow.
@@ -43,9 +44,12 @@ class RemediationTask extends Equatable {
   /// Marked done on an earlier day and the problem is still there.
   final bool reopened;
 
+  /// The application the task is about, so its fix can open on that one. Null when it is about many things.
+  final String? target;
+
   bool get isDone => status == 'done';
   bool get isStarted => status == 'inProgress';
 
   @override
-  List<Object?> get props => [key, group, kind, title, why, affects, fix, fixKind, status, owner, startedUtc, doneUtc, reopened];
+  List<Object?> get props => [key, group, kind, title, why, affects, fix, fixKind, status, owner, startedUtc, doneUtc, reopened, target];
 }

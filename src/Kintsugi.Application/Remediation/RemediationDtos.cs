@@ -6,6 +6,7 @@ namespace Kintsugi.Application.Remediation;
 /// <param name="Why">One line on what is wrong, in the words an administrator uses.</param>
 /// <param name="Affects">What it touches, for example "14 devices".</param>
 /// <param name="Fix">What starts the work, for example "Patch now". The web turns <paramref name="FixKind"/> into a screen.</param>
+/// <param name="Target">The application the task is about, so the web can open that one; null when the task is about many things.</param>
 /// <param name="Status">"open", "inProgress", "done" or "blocked".</param>
 /// <param name="Reopened">Marked done on an earlier day, and the problem is still there.</param>
 public record RemediationTaskDto(
@@ -21,6 +22,7 @@ public record RemediationTaskDto(
     string? Owner,
     DateTimeOffset? StartedUtc,
     DateTimeOffset? DoneUtc,
-    bool Reopened);
+    bool Reopened,
+    string? Target = null);
 
 public record RemediationDto(IReadOnlyList<RemediationTaskDto> Tasks);

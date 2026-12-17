@@ -17,14 +17,16 @@ import '../../domain/entities/enums.dart';
 import '../../domain/usecases/remediation_usecases.dart';
 
 /// Which screen a task's fix is on. A task names the fix, not the address, so the server does not know the routes.
-String remediationFixRoute(String fixKind) => switch (fixKind) {
+String remediationFixRoute(String fixKind, {String? target}) => switch (fixKind) {
       'sign' => Routes.upgradeScripts,
       'mapping' => Routes.vulnerabilitiesMappingFor(status: CpeMappingStatus.suggested.name),
       'owner' => Routes.applicationsManaged,
       'repair' => Routes.applicationsFailed,
-      'patch' || 'research' => Routes.applications,
+      'patch' || 'research' => target == null ? Routes.applications : Routes.applicationsNamed(target),
+      'vendor' => Routes.vulnerabilitiesAffected('applications'),
+      'devices' => Routes.vulnerabilitiesAffected('devices'),
       'queue' || 'autonomy' => Routes.autonomy,
-      _ => Routes.vulnerabilities, // vendor, devices: CVE Reporting, whose Applications and Devices tabs hold the lists
+      _ => Routes.vulnerabilities,
     };
 
 enum _View { all, kev, cve, patching, blocked, done }
@@ -95,7 +97,7 @@ class _RemediationScreenState extends State<RemediationScreen> {
     try {
       await locator<SetRemediationStatus>()(task, action);
       // The fix opens in a new tab, so this list stays where the administrator was working.
-      if (openFix) locator<PageNavigator>().openAppRouteInNewTab(remediationFixRoute(task.fixKind));
+      if (openFix) locator<PageNavigator>().openAppRouteInNewTab(remediationFixRoute(task.fixKind, target: task.target));
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     }
@@ -178,7 +180,14 @@ class _RemediationScreenState extends State<RemediationScreen> {
                           value: t.isDone,
                           onChanged: (_) => _set(t, t.isDone ? 'reopen' : 'done'),
                         ),
-                        Text(t.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        // The title goes where Start goes, without recording anything: look first, then start.
+                        InkWell(
+                          key: Key('open-${t.key}'),
+                          onTap: t.isDone
+                              ? null
+                              : () => locator<PageNavigator>().openAppRouteInNewTab(remediationFixRoute(t.fixKind, target: t.target)),
+                          child: Text(t.title, style: const TextStyle(fontWeight: FontWeight.w600, decoration: TextDecoration.underline)),
+                        ),
                         StatusChip(_kindLabel(t.kind), statusKey: _kindKey(t.kind)),
                         Text(t.why),
                         Text(t.affects),

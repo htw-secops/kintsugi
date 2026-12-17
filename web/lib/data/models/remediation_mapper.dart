@@ -17,5 +17,6 @@ List<RemediationTask> remediationFromJson(Map<String, dynamic> j) => [
           startedUtc: DateTime.tryParse(t['startedUtc'] as String? ?? ''),
           doneUtc: DateTime.tryParse(t['doneUtc'] as String? ?? ''),
           reopened: t['reopened'] as bool? ?? false,
+          target: t['target'] as String?,
         ),
     ];

@@ -112,9 +112,24 @@ void main() {
     expect(find.text('Done by Roman'), findsOneWidget);
   });
 
+  testWidgets('the title opens the same place as Start, without recording anything', (tester) async {
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('open-scripts:unsigned')));
+    await tester.pumpAndSettle();
+    expect(nav.opened, [Routes.upgradeScripts]);
+    expect(repo.calls, isEmpty);
+  });
+
+  test('an application task opens on that application, and the lists open on their tab', () {
+    expect(remediationFixRoute('patch', target: 'Google Chrome'), '/applications?search=Google+Chrome');
+    expect(remediationFixRoute('research', target: 'Zoom'), '/applications?search=Zoom');
+    expect(remediationFixRoute('patch'), Routes.applications);
+    expect(remediationFixRoute('vendor', target: 'Office'), '/vulnerabilities?view=applications');
+    expect(remediationFixRoute('devices'), '/vulnerabilities?view=devices');
+  });
+
   test('each fix kind has a screen', () {
     expect(remediationFixRoute('sign'), Routes.upgradeScripts);
-    expect(remediationFixRoute('vendor'), Routes.vulnerabilities);
     expect(remediationFixRoute('repair'), Routes.applicationsFailed);
     expect(remediationFixRoute('mapping'), contains('status=suggested'));
   });

@@ -39,7 +39,10 @@ import 'vulnerability_sources.dart';
 /// not sync. What it cannot see is fixed next door, on CVE Mapping — so every sentence here that
 /// names a gap names that screen rather than pointing at something below it.
 class CveReportingScreen extends StatelessWidget {
-  const CveReportingScreen({super.key, this.initialQuery = const VulnerabilityQuery()});
+  const CveReportingScreen({super.key, this.initialQuery = const VulnerabilityQuery(), this.initialView});
+
+  /// `applications` or `devices` opens that tab, from a link such as Remediation's; anything else opens the CVE list.
+  final String? initialView;
 
   /// What the list opens on, from a link such as the Autonomy page's CVE ring.
   final VulnerabilityQuery initialQuery;
@@ -53,7 +56,7 @@ class CveReportingScreen extends StatelessWidget {
           initialQuery: initialQuery,
         )
           ..add(const VulnerabilitiesRequested()),
-        child: const _VulnerabilitiesView(),
+        child: _VulnerabilitiesView(initialView: initialView),
       );
 }
 
@@ -64,14 +67,20 @@ enum _View { cves, applications, devices }
 const _devicesListed = 500;
 
 class _VulnerabilitiesView extends StatefulWidget {
-  const _VulnerabilitiesView();
+  const _VulnerabilitiesView({this.initialView});
+
+  final String? initialView;
 
   @override
   State<_VulnerabilitiesView> createState() => _VulnerabilitiesViewState();
 }
 
 class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
-  _View _view = _View.cves;
+  late _View _view = switch (widget.initialView) {
+    'applications' => _View.applications,
+    'devices' => _View.devices,
+    _ => _View.cves,
+  };
 
   // Null until loaded, and again if the load failed: the tab then shows no number rather than 0.
   List<ExposedApplication>? _applications;

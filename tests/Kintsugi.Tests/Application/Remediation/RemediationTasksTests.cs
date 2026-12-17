@@ -35,6 +35,7 @@ public class RemediationTasksTests
         var office = tasks.Single(t => t.Key == "app:office");
         Assert.Equal("Ask NinjaOne to fix Office", office.Title);
         Assert.Equal("vendor", office.FixKind);
+        Assert.Equal("Office", office.Target);   // so the web can open that application
     }
 
     [Fact]

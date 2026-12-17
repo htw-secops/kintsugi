@@ -158,6 +158,10 @@ abstract final class Routes {
   /// or several joined by commas, each matched exactly (CVE-2024-1234 does not also list CVE-2024-12345). Not only
   /// the exploited ones, because a CVE the Autonomy page names may be there for its score alone and would
   /// otherwise be missing from the list it was linked to.
+  /// CVE Reporting on its Applications affected or Devices affected tab (`applications` or `devices`).
+  static String vulnerabilitiesAffected(String view) =>
+      Uri(path: vulnerabilities, queryParameters: {'view': view}).toString();
+
   static String vulnerabilitiesFor({String? cve}) =>
       Uri(path: vulnerabilities, queryParameters: {'exploited': '0', 'cve': ?cve}).toString();
 
@@ -523,6 +527,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             path: Routes.vulnerabilities,
             builder: (_, state) => CveReportingScreen(
               key: ValueKey(state.uri.query),
+              initialView: state.uri.queryParameters['view'],
               initialQuery: VulnerabilityQuery(
                 knownExploitedOnly: state.uri.queryParameters['exploited'] != '0',
                 cveSearch: state.uri.queryParameters['cve'] ?? '',
