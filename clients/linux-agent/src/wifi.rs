@@ -824,9 +824,11 @@ fn try_run(client: &reqwest::blocking::Client, config: &Config, identity: &Agent
         }
     }
 
+    // `WifiState::save_to` is shared byte for byte and writes with the umask, and `fs::write` keeps the mode of a file that
+    // exists. So the file is created at 0600 first. It holds no passphrase, but it names the networks, and only root has any
+    // business with it.
+    let _ = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(config::wifi_state_path());
     state.save();
-    // `WifiState::save_to` is shared byte for byte and writes with the umask. The file holds no passphrase, but it names
-    // the networks, and only root has any business with it.
     if let Err(err) = fs::set_permissions(config::wifi_state_path(), fs::Permissions::from_mode(0o600)) {
         logging::warn(&format!("wifi: could not set the mode of wifi.json: {err}"));
     }
@@ -1240,6 +1242,17 @@ mod linux_tests {
         let before = snapshot(&nm);
         let mut network = net("Kintsugi Test 1266", "made-up passphrase 1266", true);
         network.id = "6f1c2a9e-1266-4000-8000-000000001266".to_string();
+
+        // However the test ends, a failed assert included, the test connection, its duplicate and its keyfile go, so the run
+        // can be repeated.
+        struct Cleanup<'a>(&'a Nm, String);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.remove_managed(&self.1);
+                let _ = self.0.delete_ssid("Kintsugi Test 1266");
+            }
+        }
+        let _cleanup = Cleanup(&nm, network.id.clone());
         let ssid_of = |nm: &Nm| unescape_terse(nm.run(&["-g", "802-11-wireless.ssid", "connection", "show", "uuid", &network.id]).ok().unwrap().trim_end_matches('\n'));
 
         assert!(!nm.present(&network.id));
