@@ -160,6 +160,16 @@ KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
       topCveDevices: _int(j['topCveDevices']),
     );
 
+/// Reads a `MostExposedDevicesDto`: the worst devices, most exploited CVEs first.
+List<ExposedDevice> exposedDevicesFromJson(Map<String, dynamic> j) => [
+      for (final d in (j['devices'] as List<dynamic>? ?? const []))
+        ExposedDevice(
+          hostId: (d as Map<String, dynamic>)['hostId'] as String? ?? '',
+          hostname: d['hostname'] as String? ?? '',
+          exploitedCveCount: _int(d['exploitedCveCount']),
+        ),
+    ];
+
 /// Reads a `KevBacklogDto`.
 KevBacklog kevBacklogFromJson(Map<String, dynamic> j) => KevBacklog(
       series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],

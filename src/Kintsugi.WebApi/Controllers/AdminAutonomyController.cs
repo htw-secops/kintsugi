@@ -5,6 +5,7 @@ using Kintsugi.Application.Autonomy.Commands.RequestAutonomyPatchNow;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomy;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomyCauseDevices;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
+using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
 using Kintsugi.WebApi.Filters;
 
 namespace Kintsugi.WebApi.Controllers;
@@ -49,6 +50,13 @@ public class AdminAutonomyController : ControllerBase
     [ProducesResponseType(typeof(KevBacklogDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<KevBacklogDto>> KevBacklog([FromQuery] int days = 60, CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetKevBacklogQuery(days), cancellationToken));
+
+    /// <summary>The devices with the most exploited (KEV) CVEs open, worst first, for the Autonomy page's "Most exposed" card.</summary>
+    /// <param name="take">1 to 20; 5 when outside that.</param>
+    [HttpGet("most-exposed-devices")]
+    [ProducesResponseType(typeof(MostExposedDevicesDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<MostExposedDevicesDto>> MostExposedDevices([FromQuery] int take = 5, CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetMostExposedDevicesQuery(take), cancellationToken));
 
     /// <summary>A page of the devices held up by one cause, optionally filtered by name.</summary>
     [HttpGet("causes/{key}/devices")]

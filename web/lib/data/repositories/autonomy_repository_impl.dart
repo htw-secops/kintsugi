@@ -36,6 +36,12 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
   }
 
   @override
+  Future<List<ExposedDevice>> mostExposedDevices({int take = 5}) async {
+    final json = await _api.getJson('$_base/most-exposed-devices', query: {'take': '$take'}) as Map<String, dynamic>;
+    return exposedDevicesFromJson(json);
+  }
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     final json = await _api.postJson(
       '$_base/causes/${Uri.encodeComponent(key)}/patch-now',

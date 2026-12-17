@@ -10,6 +10,15 @@ class GetAutonomy {
   Future<Autonomy> call(AutonomyPeriod period, {String? month}) => _repository.get(period, month: month);
 }
 
+/// The devices with the most exploited CVEs open, for the Autonomy page's "Most exposed" card.
+class GetMostExposedDevices {
+  const GetMostExposedDevices(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<List<ExposedDevice>> call({int take = 5}) => _repository.mostExposedDevices(take: take);
+}
+
 /// Devices with an exploited CVE open, per day, and how many are past the 14-day target.
 class GetKevBacklog {
   const GetKevBacklog(this._repository);
