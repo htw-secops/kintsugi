@@ -628,7 +628,10 @@ decision (1 Dec 2026).
   agent's state folder, which standard users cannot write to), the ISO is dismounted, `setup.exe`'s signature is checked
   again on the copy, and that copy runs `setup.exe /auto upgrade /quiet /eula accept /noreboot /dynamicupdate disable
   /compat ignorewarning /telemetry disable /copylogs <setup-logs>`. **Nothing is mounted while setup runs** (IP-1154): see
-  the evidence below. A failed copy or dismount is the script's exit 3, which puts the install back to wanted rather than
+  the evidence below. **The copy and the ISO stay until the restart has settled the outcome** (IP-1154, K5): setup's SafeOS
+  "Apply image" step opens `setup-media\Sources\Install.wim` where it lies after the restart, and the HP rolled back with
+  0x8007000D-0x2000C (`CApplyWIM` 0x80070003) when the agent had deleted it at staging. `tick` removes them after the restart
+  (completed or rolled back), and a refused, called-off or failed-copy run removes them at once. A failed copy or dismount is the script's exit 3, which puts the install back to wanted rather than
   marking a good ISO tried. Three exit 3s in a row (`MAX_COPY_FAILURES`, `State::copy_failures`) stop the hourly retries:
   back to idle, the media deleted, and the note says why ("copying Kintsugi's Windows ISO for setup failed 3 times in a
   row (...)"), since a copy a security agent blocks every time would otherwise copy gigabytes every hour for good. Any
