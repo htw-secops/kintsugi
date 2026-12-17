@@ -21,19 +21,27 @@ class ImpactEvidence extends Equatable {
   List<Object?> get props => [source, result, detail];
 }
 
+/// Wire names: `available`, `none`, `unknown` (anything else reads as unknown, so a newer server never claims a fix is missing).
+enum ImpactUpdateState { available, none, unknown }
+
 class ImpactFix extends Equatable {
   const ImpactFix({
     required this.name,
     required this.version,
     required this.hostCount,
+    this.updateState = ImpactUpdateState.unknown,
   });
 
   final String name;
   final String version;
   final int hostCount;
 
+  /// Whether Kintsugi knows of a newer version of this application. [ImpactUpdateState.none] says it found none, not that
+  /// the vendor has none, so the screen words it that way.
+  final ImpactUpdateState updateState;
+
   @override
-  List<Object?> get props => [name, version, hostCount];
+  List<Object?> get props => [name, version, hostCount, updateState];
 }
 
 /// The answer to "are we impacted by this CVE?". Mirrors `CveImpactDto`. [impacted] is a plain yes or no, and a no only
@@ -113,6 +121,7 @@ class CveImpactListItem extends Equatable {
     required this.name,
     required this.listed,
     required this.cvssScore,
+    this.listedBy = const [],
   });
 
   final String cveId;
@@ -125,6 +134,20 @@ class CveImpactListItem extends Equatable {
   final DateTime? listed;
   final double? cvssScore;
 
+  /// The exploited-CVE lists that name it: `CISA`, `VulnCheck`, or both.
+  final List<String> listedBy;
+
   @override
-  List<Object?> get props => [cveId, impacted, basis, reason, vendor, product, name, listed, cvssScore];
+  List<Object?> get props => [
+    cveId,
+    impacted,
+    basis,
+    reason,
+    vendor,
+    product,
+    name,
+    listed,
+    cvssScore,
+    listedBy,
+  ];
 }

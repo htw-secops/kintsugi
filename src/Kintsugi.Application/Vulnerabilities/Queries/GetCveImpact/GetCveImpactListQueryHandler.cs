@@ -67,7 +67,8 @@ public class GetCveImpactListQueryHandler : IRequestHandler<GetCveImpactListQuer
             };
             return new CveImpactListItemDto(
                 row.CveId, outcome.Impacted, outcome.Basis, reason, row.Vendor, row.Product, row.Name, row.CisaAddedUtc ?? row.VulnCheckAddedUtc,
-                row.CvssBaseScore, sources);
+                row.CvssBaseScore, sources,
+                [.. row.CisaAddedUtc is null ? Array.Empty<string>() : ["CISA"], .. row.VulnCheckAddedUtc is null ? Array.Empty<string>() : ["VulnCheck"]]);
         })
         // Worst first: confirmed, then assumed, then the proved nos. Newest first within each.
         .OrderBy(i => i.Basis switch { CveImpactBasis.Confirmed => 0, CveImpactBasis.Assumed => 1, _ => 2 })

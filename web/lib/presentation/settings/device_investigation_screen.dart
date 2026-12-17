@@ -41,6 +41,7 @@ class _Form extends StatefulWidget {
 
 class _FormState extends State<_Form> {
   final _webhook = TextEditingController();
+  final _cveWebhook = TextEditingController();
   final _consoleBaseUrl = TextEditingController();
   bool _enabled = false;
   bool _scheduleMemoryTest = false;
@@ -52,6 +53,7 @@ class _FormState extends State<_Form> {
   @override
   void dispose() {
     _webhook.dispose();
+    _cveWebhook.dispose();
     _consoleBaseUrl.dispose();
     super.dispose();
   }
@@ -60,6 +62,7 @@ class _FormState extends State<_Form> {
     _consoleBaseUrl.text = settings.consoleBaseUrl ?? _pageOrigin();
     // Never echo the webhook back, even one just saved: it is a credential the page was never given.
     _webhook.clear();
+    _cveWebhook.clear();
     setState(() {
       _enabled = settings.enabled;
       _scheduleMemoryTest = settings.scheduleMemoryTest;
@@ -72,8 +75,9 @@ class _FormState extends State<_Form> {
 
   void _edited() => context.read<DeviceInvestigationCubit>().edited();
 
-  void _save({bool clearSlackWebhook = false}) {
+  void _save({bool clearSlackWebhook = false, bool clearCveAlertWebhook = false}) {
     final webhook = _webhook.text.trim();
+    final cveWebhook = _cveWebhook.text.trim();
     context.read<DeviceInvestigationCubit>().save(
           enabled: _enabled,
           slackWebhookUrl: clearSlackWebhook || webhook.isEmpty ? null : webhook,
@@ -84,6 +88,8 @@ class _FormState extends State<_Form> {
           reinstallWindows: _reinstallWindows,
           installMakerBios: _installMakerBios,
           clearSlackWebhook: clearSlackWebhook,
+          cveAlertWebhookUrl: clearCveAlertWebhook || cveWebhook.isEmpty ? null : cveWebhook,
+          clearCveAlertWebhook: clearCveAlertWebhook,
         );
   }
 
@@ -97,6 +103,7 @@ class _FormState extends State<_Form> {
         builder: (context, state) {
           final settings = state.settings.value;
           final hasWebhook = settings?.hasSlackWebhook ?? false;
+          final hasCveWebhook = settings?.hasCveAlertWebhook ?? false;
           final busy = state.settings.loading || state.settings.saving;
 
           return PageScaffold(
@@ -220,6 +227,39 @@ class _FormState extends State<_Form> {
                       const SizedBox(height: 8),
                       AlertBox.error(state.testError!),
                     ],
+                    const SizedBox(height: 16),
+                    LabelledField(
+                      label: 'Slack webhook for CVE alerts (optional)',
+                      hints: const [
+                        HintText(
+                          'Where the alert goes when VulnCheck lists a new exploited CVE that may affect this fleet. A Slack webhook '
+                          'belongs to one channel, so to choose or change the channel, save the webhook of that channel here. '
+                          'Blank uses the webhook above. Never sent back to this screen.',
+                        ),
+                      ],
+                      child: KintsugiTextField(
+                        controller: _cveWebhook,
+                        obscureText: true,
+                        hintText: hasCveWebhook ? 'Saved — leave blank to keep the saved one' : 'Blank: use the webhook above',
+                        errorText: state.settings.errorFor('CveAlertWebhookUrl'),
+                        onChanged: (_) => _edited(),
+                      ),
+                    ),
+                    Wrap(spacing: 8, runSpacing: 8, children: [
+                      SecondaryButton(
+                        label: 'Send test CVE alert',
+                        busy: state.testing,
+                        tooltip: hasCveWebhook || hasWebhook ? 'Sends to the CVE alert webhook, or the main one.' : 'Save a Slack webhook first.',
+                        onPressed: (hasCveWebhook || hasWebhook) && !busy
+                            ? () => context.read<DeviceInvestigationCubit>().sendTest(cve: true)
+                            : null,
+                      ),
+                      if (hasCveWebhook)
+                        SecondaryButton(
+                          label: 'Use the main webhook',
+                          onPressed: busy ? null : () => _save(clearCveAlertWebhook: true),
+                        ),
+                    ]),
                     const SizedBox(height: 16),
                     const SubHeadingTight('This server'),
                     LabelledField(

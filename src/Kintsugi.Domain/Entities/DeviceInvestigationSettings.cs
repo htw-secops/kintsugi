@@ -19,6 +19,10 @@ public class DeviceInvestigationSettings : BaseEntity
     /// <summary>A Slack incoming webhook. A Google Chat space webhook takes the same <c>{"text": …}</c> post.</summary>
     public string? SlackWebhookUrl { get; private set; }
 
+    /// <summary>Where the alert for a new exploited CVE goes, when that should be a different channel from
+    /// <see cref="SlackWebhookUrl"/>. Blank means the same webhook. A credential like the other, so write-only on the API.</summary>
+    public string? CveAlertWebhookUrl { get; private set; }
+
     /// <summary>The admin UI's own address, so the alert can link to the device report. Not
     /// <c>AGENT_API_BASE_URL</c>: see <c>VantaSettings.ConsoleBaseUrl</c>, which is the same thing for the same reason.</summary>
     public string? ConsoleBaseUrl { get; private set; }
@@ -65,23 +69,29 @@ public class DeviceInvestigationSettings : BaseEntity
     /// <param name="slackWebhookUrl">Null or blank keeps the stored one; the page never receives it to send back.</param>
     public static DeviceInvestigationSettings Create(
         bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
-        bool repairSystemFiles = true, bool reinstallWindows = true, bool installMakerBios = false)
+        bool repairSystemFiles = true, bool reinstallWindows = true, bool installMakerBios = false, string? cveAlertWebhookUrl = null)
     {
         var settings = new DeviceInvestigationSettings();
-        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios);
+        settings.Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios, cveAlertWebhookUrl);
         return settings;
     }
 
     public void Update(
         bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool clearSlackWebhook, bool scheduleMemoryTest = false, bool installDeviceUpdates = true,
-        bool repairSystemFiles = true, bool reinstallWindows = true, bool installMakerBios = false)
+        bool repairSystemFiles = true, bool reinstallWindows = true, bool installMakerBios = false, string? cveAlertWebhookUrl = null,
+        bool clearCveAlertWebhook = false)
     {
         if (clearSlackWebhook)
         {
             SlackWebhookUrl = null;
         }
 
-        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios);
+        if (clearCveAlertWebhook)
+        {
+            CveAlertWebhookUrl = null;
+        }
+
+        Apply(enabled, slackWebhookUrl, consoleBaseUrl, scheduleMemoryTest, installDeviceUpdates, repairSystemFiles, reinstallWindows, installMakerBios, cveAlertWebhookUrl);
         MarkUpdated();
     }
 
@@ -91,7 +101,7 @@ public class DeviceInvestigationSettings : BaseEntity
 
     private void Apply(
         bool enabled, string? slackWebhookUrl, string? consoleBaseUrl, bool scheduleMemoryTest, bool installDeviceUpdates, bool repairSystemFiles, bool reinstallWindows,
-        bool installMakerBios)
+        bool installMakerBios, string? cveAlertWebhookUrl)
     {
         Enabled = enabled;
         InstallMakerBios = installMakerBios;
@@ -100,6 +110,7 @@ public class DeviceInvestigationSettings : BaseEntity
         RepairSystemFiles = repairSystemFiles;
         ReinstallWindows = reinstallWindows;
         SlackWebhookUrl = HttpsUrl(slackWebhookUrl, "The Slack webhook") ?? SlackWebhookUrl;
+        CveAlertWebhookUrl = HttpsUrl(cveAlertWebhookUrl, "The CVE alert webhook") ?? CveAlertWebhookUrl;
         ConsoleBaseUrl = HttpsUrl(consoleBaseUrl, "This server's address")?.TrimEnd('/');
     }
 

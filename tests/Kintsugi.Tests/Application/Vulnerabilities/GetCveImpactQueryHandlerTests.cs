@@ -22,6 +22,8 @@ public class GetCveImpactQueryHandlerTests
     private readonly Dictionary<Guid, AssessmentSummary> _summaries = new();
     private readonly List<HostKevFinding> _falconFindings = new();
     private VulnerabilityFindingDto? _finding;
+    private readonly Mock<IUpgradePathRepository> _paths = new();
+    private readonly List<InstallationPatchStatus> _installs = new();
 
     public GetCveImpactQueryHandlerTests()
     {
@@ -30,6 +32,7 @@ public class GetCveImpactQueryHandlerTests
         _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _mappings);
         _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _summaries);
         _falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _falconFindings);
+        _paths.Setup(r => r.GetInstallationPatchStatusesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _installs);
         _sender.Setup(s => s.Send(It.IsAny<GetVulnerabilityOverviewQuery>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new VulnerabilityOverviewDto(
                 new VulnerabilitySummaryDto(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null),
@@ -38,7 +41,7 @@ public class GetCveImpactQueryHandlerTests
     }
 
     private Task<CveImpactDto> Run(string id = Cve) =>
-        new GetCveImpactQueryHandler(_vulnerabilities.Object, _falcon.Object, _sender.Object)
+        new GetCveImpactQueryHandler(_vulnerabilities.Object, _falcon.Object, _paths.Object, _sender.Object)
             .Handle(new GetCveImpactQuery(id), CancellationToken.None);
 
     private void Listed(double? score, string vendor = "Microsoft", string product = "IIS")
@@ -63,7 +66,7 @@ public class GetCveImpactQueryHandlerTests
 
     private static VulnerabilityFindingDto Found(int hosts) =>
         new(Cve, null, 9.8, "CRITICAL", null, "3.1", false, null, true, null, null, false, null, null, hosts,
-            new[] { new AffectedSubjectDto(Guid.NewGuid(), VulnerabilitySubjectKind.Application, "Acme Web", "1.2", hosts) },
+            new[] { new AffectedSubjectDto(Guid.NewGuid(), VulnerabilitySubjectKind.Application, "Acme Web", "1.2", hosts, "acme web") },
             new[] { "Windows" });
 
     [Fact]
@@ -81,6 +84,34 @@ public class GetCveImpactQueryHandlerTests
         Assert.Equal(("Acme Web", "1.2", 3), (fix.Name, fix.Version, fix.HostCount));
         Assert.Equal("Patch it.", result.RequiredAction);
         Assert.DoesNotContain(result.Evidence, e => e.Source == "Product");
+    }
+
+    [Theory]
+    [InlineData(new[] { false, false }, ImpactUpdateState.None)]
+    [InlineData(new[] { false, true }, ImpactUpdateState.Available)]
+    public async Task EachFix_SaysWhetherANewerVersionIsKnown(bool[] updateAvailable, string expected)
+    {
+        Listed(9.8);
+        _finding = Found(2);
+        _installs.AddRange(updateAvailable.Select(u => new InstallationPatchStatus(Guid.NewGuid(), "Acme Web", "1.2", u)));
+
+        var result = await Run();
+
+        Assert.Equal(expected, Assert.Single(result.Fixes).UpdateState);
+    }
+
+    [Fact]
+    public async Task AFix_IsUnknownWhenAnInstallWasNeverResearched_OrNothingMatchesByName()
+    {
+        Listed(9.8);
+        _finding = Found(2);
+        _installs.Add(new InstallationPatchStatus(Guid.NewGuid(), "Acme Web", "1.2", false));
+        _installs.Add(new InstallationPatchStatus(Guid.NewGuid(), "Acme Web", "1.2", null));
+        Assert.Equal(ImpactUpdateState.Unknown, Assert.Single((await Run()).Fixes).UpdateState);
+
+        _installs.Clear();
+        _installs.Add(new InstallationPatchStatus(Guid.NewGuid(), "Another App", "1.2", false));
+        Assert.Equal(ImpactUpdateState.Unknown, Assert.Single((await Run()).Fixes).UpdateState);
     }
 
     [Fact]
@@ -181,6 +212,22 @@ public class GetCveImpactQueryHandlerTests
     }
 
     [Fact]
+    public async Task ACveOnlyVulnCheckLists_UsesItsVendorAndProduct_SoItCanBeANo()
+    {
+        var v = Vulnerability.Create(Cve);
+        v.ApplyVulnCheckEntry(DateTimeOffset.UtcNow, "Acme", "Widget", "Name", "Short.", false);
+        v.ApplyNvdRecord("Description.", 9.8, "CVSS:3.1/AV:N", "CRITICAL", "3.1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        _rows[Cve] = v;
+        Track("acme", "widget_pro");
+
+        var result = await Run();
+
+        Assert.False(result.Impacted);
+        Assert.Equal(CveImpactBasis.Checked, result.Basis);
+        Assert.Equal("Acme", result.Facts.Vendor);
+    }
+
+    [Fact]
     public async Task ANotAnIdInput_IsRejected()
     {
         await Assert.ThrowsAsync<ArgumentException>(() => Run("not-a-cve"));
@@ -257,6 +304,17 @@ public class GetCveImpactListQueryHandlerTests
         var item = Assert.Single(result.Items);
         Assert.Equal(CveImpactBasis.Confirmed, item.Basis);
         Assert.True(item.Impacted);
+        Assert.Equal(new[] { "VulnCheck" }, item.ListedBy);
+    }
+
+    [Fact]
+    public async Task ARowNamesEachListThatHasIt()
+    {
+        var both = await Run(Row("CVE-2026-1", 9.8) with { CisaAddedUtc = Now.AddDays(-1), VulnCheckAddedUtc = Now.AddDays(-2) });
+        var cisaOnly = await Run(Row("CVE-2026-2", 9.8) with { CisaAddedUtc = Now.AddDays(-1), VulnCheckAddedUtc = null });
+
+        Assert.Equal(new[] { "CISA", "VulnCheck" }, Assert.Single(both.Items).ListedBy);
+        Assert.Equal(new[] { "CISA" }, Assert.Single(cisaOnly.Items).ListedBy);
     }
 
     [Fact]

@@ -41,11 +41,30 @@ class _Repo extends Fake implements VulnerabilityRepository {
   String? asked;
 
   @override
-  Future<List<CveImpactListItem>> readImpactList() async => cveImpactListFromJson({
+  Future<List<CveImpactListItem>> readImpactList() async =>
+      cveImpactListFromJson({
         'items': [
-          {'cveId': 'CVE-2026-1', 'impacted': true, 'basis': 'confirmed', 'reason': 'Found on this fleet (package).', 'vendor': 'Acme', 'product': 'Widget'},
-          {'cveId': 'CVE-2026-2', 'impacted': false, 'basis': 'checked', 'reason': 'Every affected product was checked.'},
-          {'cveId': 'CVE-2026-3', 'impacted': false, 'basis': 'surprise', 'reason': 'x'},
+          {
+            'cveId': 'CVE-2026-1',
+            'impacted': true,
+            'basis': 'confirmed',
+            'reason': 'Found on this fleet (package).',
+            'listedBy': ['CISA', 'VulnCheck'],
+            'vendor': 'Acme',
+            'product': 'Widget',
+          },
+          {
+            'cveId': 'CVE-2026-2',
+            'impacted': false,
+            'basis': 'checked',
+            'reason': 'Every affected product was checked.',
+          },
+          {
+            'cveId': 'CVE-2026-3',
+            'impacted': false,
+            'basis': 'surprise',
+            'reason': 'x',
+          },
         ],
       });
 
@@ -66,6 +85,23 @@ void main() {
       expect(impact.evidence.first.result, ImpactResult.notVisible);
       expect(impact.cvssScore, 9.8);
       expect(impact.knownExploited, isTrue);
+    });
+
+    test('a fix says whether a newer version is known, and anything else reads as unknown', () {
+      final json = _json()
+        ..['fixes'] = [
+          {'name': 'A', 'version': '1', 'hostCount': 1, 'updateState': 'none'},
+          {'name': 'B', 'version': '1', 'hostCount': 1, 'updateState': 'available'},
+          {'name': 'C', 'version': '1', 'hostCount': 1, 'updateState': 'something new'},
+          {'name': 'D', 'version': '1', 'hostCount': 1},
+        ];
+
+      expect(cveImpactFromJson(json).fixes.map((f) => f.updateState), [
+        ImpactUpdateState.none,
+        ImpactUpdateState.available,
+        ImpactUpdateState.unknown,
+        ImpactUpdateState.unknown,
+      ]);
     });
 
     test('a no is only believed with the checked basis', () {
@@ -134,6 +170,24 @@ void main() {
       expect(find.text('NOT VISIBLE'), findsOneWidget);
     });
 
+    testWidgets('a fix with no newer version says to mitigate, not to update', (tester) async {
+      final json = _json(basis: 'confirmed')
+        ..['fixes'] = [
+          {'name': 'Acme Web', 'version': '1.2', 'hostCount': 3, 'updateState': 'none'},
+          {'name': 'Other', 'version': '2', 'hostCount': 1, 'updateState': 'available'},
+        ];
+      await pump(tester, json);
+
+      await tester.enterText(find.byType(TextField), 'CVE-2026-142748');
+      await tester.tap(find.text('Check'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('IMPACTED'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Acme Web 1.2: 3 host(s). Kintsugi knows of no newer version'), findsOneWidget);
+      expect(find.textContaining('Other 2: 1 host(s). A newer version is available. Update it.'), findsOneWidget);
+    });
+
     testWidgets('shows NOT IMPACTED only for a checked no', (tester) async {
       await pump(tester, _json(basis: 'checked', impacted: false));
 
@@ -164,26 +218,42 @@ void main() {
       await locator.reset();
     });
 
-    testWidgets('lists each CVE with its verdict, and a click hands the id on', (tester) async {
-      locator.registerSingleton(GetCveImpactList(_Repo(_json())));
-      String? opened;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: SingleChildScrollView(child: RecentCvesPanel(onOpen: (id) => opened = id))),
-      ));
-      await tester.pumpAndSettle();
+    testWidgets(
+      'lists each CVE with its verdict, and a click hands the id on',
+      (tester) async {
+        locator.registerSingleton(GetCveImpactList(_Repo(_json())));
+        String? opened;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: RecentCvesPanel(onOpen: (id) => opened = id),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('CVE-2026-1'), findsOneWidget);
-      expect(find.text('IMPACTED'), findsNWidgets(2));
-      expect(find.text('NOT IMPACTED'), findsOneWidget);
+        expect(find.text('CVE-2026-1'), findsOneWidget);
+        expect(find.text('CISA'), findsOneWidget);
+        expect(find.text('VULNCHECK'), findsOneWidget);
+        expect(find.text('IMPACTED'), findsNWidgets(2));
+        expect(find.text('NOT IMPACTED'), findsOneWidget);
 
-      await tester.tap(find.text('CVE-2026-1'));
-      expect(opened, 'CVE-2026-1');
-    });
+        await tester.tap(find.text('CVE-2026-1'));
+        expect(opened, 'CVE-2026-1');
+      },
+    );
 
     test('a row with an unknown basis is a yes', () {
       final items = cveImpactListFromJson({
         'items': [
-          {'cveId': 'CVE-2026-3', 'impacted': false, 'basis': 'surprise', 'reason': 'x'},
+          {
+            'cveId': 'CVE-2026-3',
+            'impacted': false,
+            'basis': 'surprise',
+            'reason': 'x',
+          },
         ],
       });
 

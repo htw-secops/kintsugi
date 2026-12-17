@@ -664,10 +664,13 @@ abstract interface class DeviceInvestigationSettingsRepository {
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
     bool installMakerBios = false,
+    String? cveAlertWebhookUrl,
+    bool clearCveAlertWebhook = false,
   });
 
-  /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.
-  Future<void> sendTestAlert();
+  /// Posts a test message to the saved webhook, or with [cve] to the one for CVE alerts (the main one when no other is saved).
+  /// Throws with the server's reason when it was not accepted.
+  Future<void> sendTestAlert({bool cve = false});
 }
 
 /// Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.

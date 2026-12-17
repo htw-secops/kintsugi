@@ -25,6 +25,7 @@ List<CveImpactListItem> cveImpactListFromJson(Map<String, dynamic> json) =>
         name: e['name'] as String?,
         listed: DateTime.tryParse(e['listedUtc'] as String? ?? ''),
         cvssScore: (e['cvssBaseScore'] as num?)?.toDouble(),
+        listedBy: [for (final l in (e['listedBy'] as List?) ?? const []) '$l'],
       );
     });
 
@@ -65,6 +66,11 @@ CveImpact cveImpactFromJson(Map<String, dynamic> json) {
         name: f['name'] as String? ?? '',
         version: f['version'] as String? ?? '',
         hostCount: (f['hostCount'] as num?)?.toInt() ?? 0,
+        updateState: switch (f['updateState']) {
+          'available' => ImpactUpdateState.available,
+          'none' => ImpactUpdateState.none,
+          _ => ImpactUpdateState.unknown,
+        },
       ),
     ),
     requiredAction: json['requiredAction'] as String?,
