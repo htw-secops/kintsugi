@@ -326,6 +326,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
           MostExposedCard(
             applications: _exposedApps,
             devices: _exposedDevices,
+            kev: _kev,
             onOpen: (route) => locator<PageNavigator>().openAppRouteInNewTab(route),
           ),
           const SizedBox(height: 16),

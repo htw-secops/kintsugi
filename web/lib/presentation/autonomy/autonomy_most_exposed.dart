@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/router/app_router.dart';
 import '../../core/theme/kintsugi_palette.dart';
@@ -15,11 +16,14 @@ const mostExposedShown = 5;
 /// the device's own report for a device. A list that has nothing to show says so instead of disappearing, so a quiet
 /// fleet and a failed load do not look alike: a null list means the load failed and shows no list at all.
 class MostExposedCard extends StatelessWidget {
-  const MostExposedCard({super.key, required this.applications, required this.devices, required this.onOpen});
+  const MostExposedCard({super.key, required this.applications, required this.devices, required this.onOpen, this.kev});
 
   /// Worst first, as the server orders them. Null when they could not be loaded.
   final List<ExposedApplication>? applications;
   final List<ExposedDevice>? devices;
+
+  /// The daily KEV record, for the "checked every day" line. Null when it could not be loaded: the line is left out.
+  final KevBacklog? kev;
 
   /// Opens a route of this app in a new tab.
   final void Function(String route) onOpen;
@@ -55,6 +59,8 @@ class MostExposedCard extends StatelessWidget {
                               exploited: a.knownExploited,
                               // CVE Reporting opens on the CVE to quote for this application: its exploited one first.
                               onTap: a.worstCveId == null ? null : () => onOpen(Routes.vulnerabilitiesFor(cve: a.worstCveId)),
+                              // Where to see the versions installed and update them: Currently Installed, on this name.
+                              onInstalled: () => onOpen(Routes.applicationsNamed(a.applicationName)),
                             ),
                         ],
                       ),
@@ -75,6 +81,10 @@ class MostExposedCard extends StatelessWidget {
                       ),
                   ],
                 ),
+                if (kev != null) ...[
+                  const SizedBox(height: 12),
+                  Text(dailyCheckLine(kev!), key: const Key('most-exposed-daily'), style: const TextStyle(fontSize: 12.5)),
+                ],
               ],
             ),
           ),
@@ -82,13 +92,27 @@ class MostExposedCard extends StatelessWidget {
       );
 }
 
+/// The daily line: the server records the KEV backlog once a day, so this says when it last did and whether the
+/// number of devices with an exploited CVE open went up or down since the day before. With one record there is
+/// nothing to compare yet, and it says so rather than "no change".
+String dailyCheckLine(KevBacklog kev) {
+  final today = kev.today.devicesOpen;
+  final last = kev.series.isEmpty ? null : kev.series.last;
+  final base = 'Checked every day. ${DateFormat('yyyy-MM-dd').format(kev.today.dateUtc)}: $today ${today == 1 ? 'device has' : 'devices have'} an exploited CVE open';
+  if (last == null) return '$base. The change shows from tomorrow.';
+  final change = today - last.devicesOpen;
+  if (change == 0) return '$base, the same as ${DateFormat('yyyy-MM-dd').format(last.dateUtc)}.';
+  return '$base, ${change > 0 ? '$change more' : '${-change} fewer'} than on ${DateFormat('yyyy-MM-dd').format(last.dateUtc)}.';
+}
+
 class _Row {
-  const _Row({required this.name, required this.count, required this.exploited, required this.onTap});
+  const _Row({required this.name, required this.count, required this.exploited, required this.onTap, this.onInstalled});
 
   final String name;
   final int count;
   final bool exploited;
   final VoidCallback? onTap;
+  final VoidCallback? onInstalled;
 }
 
 class _Column extends StatelessWidget {
@@ -122,6 +146,12 @@ class _Column extends StatelessWidget {
                     const SizedBox(width: 12),
                     // Red for a count that includes an exploited CVE: the ones somebody acts on this week.
                     Text('${r.count} $unit', style: TextStyle(fontWeight: FontWeight.w600, color: r.exploited ? palette.red : null)),
+                    if (r.onInstalled != null)
+                      TextButton(
+                        key: Key('most-exposed-installed-${r.name}'),
+                        onPressed: r.onInstalled,
+                        child: const Text('Installed'),
+                      ),
                   ],
                 ),
               ),

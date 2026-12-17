@@ -21,6 +21,8 @@ ExposedApplication _app(String name, int cves, {String? worst = 'CVE-2026-0001'}
     );
 
 void main() {
+  dailyTests();
+
   Future<List<String>> pump(
     WidgetTester tester, {
     List<ExposedApplication>? apps,
@@ -75,5 +77,31 @@ void main() {
       'totalDevices': 1,
     });
     expect(devices, const [ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 3)]);
+  });
+}
+
+KevBacklogPoint _point(DateTime d, int open) => KevBacklogPoint(
+      dateUtc: d, devicesOpen: open, withinTarget: open, overdue: 0, dueWithin7Days: 0, overdueNotSeen7Days: 0, topCveId: null, topCveDevices: 0);
+
+void dailyTests() {
+  test('the daily line says when it was recorded and how the number changed', () {
+    final today = _point(DateTime.utc(2026, 12, 17), 5);
+    expect(
+      dailyCheckLine(KevBacklog(series: [_point(DateTime.utc(2026, 12, 16), 3)], today: today, target: '')),
+      'Checked every day. 2026-12-17: 5 devices have an exploited CVE open, 2 more than on 2026-12-16.',
+    );
+    expect(dailyCheckLine(KevBacklog(series: [_point(DateTime.utc(2026, 12, 16), 5)], today: today, target: '')), endsWith('the same as 2026-12-16.'));
+    expect(dailyCheckLine(KevBacklog(series: const [], today: _point(DateTime.utc(2026, 12, 17), 1), target: '')),
+        'Checked every day. 2026-12-17: 1 device has an exploited CVE open. The change shows from tomorrow.');
+  });
+
+  testWidgets('an application has an Installed link to Currently Installed on its name', (tester) async {
+    final opened = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(body: MostExposedCard(applications: [_app('Google Chrome', 3)], devices: const [], onOpen: opened.add)),
+    ));
+    await tester.tap(find.byKey(const Key('most-exposed-installed-Google Chrome')));
+    expect(opened, ['/applications?search=Google+Chrome']);
   });
 }
