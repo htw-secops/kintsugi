@@ -39,6 +39,7 @@ class PatchFailure extends Equatable {
     this.sameFailureCount = 1,
     this.repairDraftedUtc,
     this.kintsugiRepairing = false,
+    this.exploitedCves = const [],
   });
 
   final String id;
@@ -115,6 +116,10 @@ class PatchFailure extends Equatable {
   /// output (`OperatingSystemUpdateFailure.IsKintsugiRepairing`). False from an older server.
   final bool kintsugiRepairing;
 
+  /// The exploited CVEs signing this row's draft lets Kintsugi patch. Empty when there are none, the row has no draft, or
+  /// the server is older.
+  final List<String> exploitedCves;
+
   /// Outstanding, and nothing Kintsugi can still try by itself: the queue a person works.
   bool get needsAPerson => isOutstanding && !kintsugiRepairing;
 
@@ -184,6 +189,7 @@ class PatchFailure extends Equatable {
         sameFailureCount,
         repairDraftedUtc,
         kintsugiRepairing,
+        exploitedCves,
       ];
 }
 
