@@ -12,6 +12,29 @@ public class SnipeItClientTests
 {
     private static readonly SnipeItConnection Connection = new("https://snipe.example.com/", "made-up-token");
 
+    [Fact]
+    public void ReadAsset_ReadsTheStatusLabelNameAndType()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            """{"id":7,"serial":"S1","status_label":{"id":3,"name":"Retired - Awaiting Certificate","status_type":"archived","status_meta":"archived"}}""");
+
+        var asset = SnipeItClient.ReadAsset(doc.RootElement)!;
+
+        Assert.Equal(("Retired - Awaiting Certificate", "archived"), (asset.StatusName, asset.StatusType));
+    }
+
+    [Fact]
+    public async Task ListArchivedAssets_AsksForTheArchivedStatus_WithPagingAfterTheQuery()
+    {
+        var script = new Script((_, _) => Json("""{"total":1,"rows":[{"id":9,"serial":"SN9","name":"Z","custom_fields":[]}]}"""));
+        var (client, _, _) = Client(script);
+
+        var assets = await client.ListArchivedAssetsAsync(Connection, CancellationToken.None);
+
+        Assert.Single(assets);
+        Assert.Equal("https://snipe.example.com/api/v1/hardware?status=Archived&limit=500&offset=0", script.Seen[0].Url);
+    }
+
     private sealed class Script : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, int, HttpResponseMessage> _respond;

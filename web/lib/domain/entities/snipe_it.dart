@@ -191,6 +191,8 @@ class SnipeItRunReport extends Equatable {
     required this.planTruncated,
     this.monitors,
     this.notInSnipeHosts = const [],
+    this.statusCounts = const {},
+    this.statusHosts = const [],
   });
 
   final DateTime? atUtc;
@@ -215,6 +217,12 @@ class SnipeItRunReport extends Equatable {
   final SnipeItMonitorSummary? monitors;
   final List<SnipeItNotInSnipe> notInSnipeHosts;
 
+  /// How many matched PCs sit on each Snipe-IT status label.
+  final Map<String, int> statusCounts;
+
+  /// PCs whose status label is anything but deployable (retired, lost, pending disposal...), capped at 500.
+  final List<SnipeItHostStatus> statusHosts;
+
   @override
   List<Object?> get props => [
         atUtc,
@@ -235,7 +243,22 @@ class SnipeItRunReport extends Equatable {
         planTruncated,
         monitors,
         notInSnipeHosts,
+        statusCounts,
+        statusHosts,
       ];
+}
+
+/// A matched PC and the Snipe-IT status label its asset carries. Mirrors `SnipeItHostStatus`.
+class SnipeItHostStatus extends Equatable {
+  const SnipeItHostStatus(this.hostname, this.serial, this.status, this.lastSeenUtc);
+
+  final String hostname;
+  final String serial;
+  final String status;
+  final DateTime? lastSeenUtc;
+
+  @override
+  List<Object?> get props => [hostname, serial, status, lastSeenUtc];
 }
 
 /// A Windows PC Snipe-IT has no asset for, with its last check-in. Mirrors `SnipeItNotInSnipe`.

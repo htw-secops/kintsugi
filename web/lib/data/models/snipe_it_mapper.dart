@@ -111,6 +111,20 @@ SnipeItRunReport snipeItRunReportFromJson(Map<String, dynamic> json) => SnipeItR
               _date(entry['lastSeenUtc']),
             ),
       ],
+      statusCounts: {
+        if (json['statusCounts'] is Map<String, dynamic>)
+          for (final entry in (json['statusCounts'] as Map<String, dynamic>).entries) entry.key: _int(entry.value) ?? 0,
+      },
+      statusHosts: [
+        for (final entry in (json['statusHosts'] as List<dynamic>?) ?? const [])
+          if (entry is Map<String, dynamic>)
+            SnipeItHostStatus(
+              entry['hostname'] as String? ?? '',
+              entry['serial'] as String? ?? '',
+              entry['status'] as String? ?? '',
+              _date(entry['lastSeenUtc']),
+            ),
+      ],
     );
 
 SnipeItMonitorSummary _monitors(Map<String, dynamic> json) => SnipeItMonitorSummary(

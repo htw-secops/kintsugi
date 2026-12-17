@@ -3,9 +3,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/data/models/host_activity_mapper.dart';
+import 'package:kintsugi_web/data/models/update_history_mapper.dart';
 import 'package:kintsugi_web/domain/entities/application.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/host_activity.dart';
+import 'package:kintsugi_web/domain/entities/update_history.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/application_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/host_activity_usecases.dart';
@@ -114,6 +116,15 @@ class _Activity implements HostActivityRepository {
     json = {...json, 'retentionMonths': months};
     return months;
   }
+}
+
+class _History implements UpdateHistoryRepository {
+  _History(this.history);
+
+  final UpdateHistory history;
+
+  @override
+  Future<UpdateHistory> get(String hostId) async => history;
 }
 
 class _Applications implements ApplicationRepository {
@@ -234,6 +245,31 @@ void main() {
       expect(find.text('by david@example.com'), findsOneWidget);
       expect(find.text('Patched Firefox 131.0 → 132.0'), findsOneWidget);
       expect(find.text('Kept for 6 months.'), findsOneWidget);
+    });
+
+    testWidgets('a Patched Windows line opens to the updates installed, read from the Update history', (tester) async {
+      activity.json = {
+        ...activity.json,
+        'events': [
+          {'id': 'p1', 'occurredUtc': '2026-11-05T02:00:00Z', 'kind': 'OperatingSystemPatched', 'subject': 'Windows', 'count': 1},
+        ],
+      };
+      locator.registerSingleton(GetUpdateHistory(_History(updateHistoryFromJson({
+        'hostId': 'h1',
+        'hostname': 'BNN-ZO2',
+        'entries': [
+          {'occurredUtc': '2026-11-05T01:50:00Z', 'title': '2026-11 Cumulative Update (KB5044321)', 'operation': 'Install', 'result': 'Succeeded'},
+        ],
+      }))));
+      await pump(tester);
+      await tester.tap(find.text('ACTIVITY'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('KB5044321'), findsNothing);
+
+      await tester.tap(find.text('Patched Windows'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('2026-11 Cumulative Update (KB5044321)'), findsOneWidget);
     });
 
     testWidgets('a filter leaves only its kind', (tester) async {

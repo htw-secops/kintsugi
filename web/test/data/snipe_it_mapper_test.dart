@@ -74,6 +74,10 @@ void main() {
         'notInSnipeHosts': [
           {'hostname': 'PC-NEW', 'serial': 'SERIAL0099', 'lastSeenUtc': '2026-12-10T04:30:00+00:00'},
         ],
+        'statusCounts': {'Deployed': 5, 'Retired - Awaiting Certificate': 1},
+        'statusHosts': [
+          {'hostname': 'PC-OLD', 'serial': 'SERIAL0007', 'status': 'Retired - Awaiting Certificate', 'lastSeenUtc': null},
+        ],
       },
     });
 
@@ -92,12 +96,16 @@ void main() {
     expect(run.notInSnipe, 1);
     expect(run.notInSnipeHosts.single,
         SnipeItNotInSnipe('PC-NEW', 'SERIAL0099', DateTime.utc(2026, 12, 10, 4, 30)));
+    expect(run.statusCounts['Deployed'], 5);
+    expect(run.statusHosts.single, const SnipeItHostStatus('PC-OLD', 'SERIAL0007', 'Retired - Awaiting Certificate', null));
   });
 
   test('a report from before IP-1138 reads as nobody not in Snipe-IT', () {
     final report = snipeItRunReportFromJson({'created': 3, 'matched': 2});
     expect(report.notInSnipe, 0);
     expect(report.notInSnipeHosts, isEmpty);
+    expect(report.statusCounts, isEmpty);
+    expect(report.statusHosts, isEmpty);
   });
 
   test('an older server, or nothing saved, reads as off and in dry run', () {
