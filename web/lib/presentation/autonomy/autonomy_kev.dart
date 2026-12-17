@@ -105,7 +105,18 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Expanded(child: Text('KEV backlog', style: TextStyle(color: palette.onNav, fontSize: 16, fontWeight: FontWeight.w700))),
-            TextButton(key: const Key('kev-report'), onPressed: () => showExposureReport(context), child: const Text('Report')),
+            // Compact on purpose: the card is a fixed height beside the calendar (kevRowHeight), and the default 48px target would grow it.
+            TextButton(
+              key: const Key('kev-report'),
+              style: TextButton.styleFrom(
+                minimumSize: Size.zero,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () => showExposureReport(context),
+              child: const Text('Report'),
+            ),
           ]),
           Text(
               'Devices with an exploited CVE still open, per day. '
