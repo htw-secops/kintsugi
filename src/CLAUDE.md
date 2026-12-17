@@ -218,6 +218,11 @@ Once it is connected *and installed*, `GitHubSettingsProvider` mints an installa
 of each stored token, and none of the five consumers changed — that seam is the whole design. Four
 things are load-bearing:
 
+- **A third, read-only scope lists the open approval pull requests.** `GitHubTokenScope.ApprovalPullRequestsRead`
+  (`pull_requests:read`, restricted by name to the approval repository) becomes `ApprovalPullRequestsToken`, which
+  `GetOpenApprovalPullRequestsAsync` uses for the "Waiting for review on GitHub" list: the repository is private, and
+  `ReadOnly` has no pull-request permission (and must not get one). With stored tokens the list uses `ApiToken`, which then
+  needs "Pull requests: read" on that repository, or the page shows the "unavailable" reason.
 - **The two tokens stay two scopes.** `GitHubTokenScope.ReadOnly` (`contents:read`, every
   repository the installation reaches) replaces `ApiToken`; `GitHubTokenScope.ApprovalWrite`
   (`contents:write` + `pull_requests:write`, restricted by *name* to the approval repository)

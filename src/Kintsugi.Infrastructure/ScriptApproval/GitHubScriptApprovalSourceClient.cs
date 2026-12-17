@@ -90,7 +90,7 @@ public class GitHubScriptApprovalSourceClient : IScriptApprovalSourceClient
             using var request = ScriptApprovalGitHubHeaders.Request(
                 HttpMethod.Get,
                 $"https://api.github.com/repos/{settings.ScriptApprovalRepository}/pulls?state=open&per_page=100",
-                settings.ApiToken);
+                settings.ApprovalPullRequestsToken);
             using var response = await _httpClient.SendAsync(request, timeout.Token);
             response.EnsureSuccessStatusCode();
 

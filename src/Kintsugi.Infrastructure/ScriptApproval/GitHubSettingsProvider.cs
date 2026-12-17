@@ -68,14 +68,16 @@ public class GitHubSettingsProvider : IGitHubSettingsProvider
                 agentPackageRepository,
                 scriptApprovalRepository,
                 await TryMintAsync(settings, GitHubTokenScope.ReadOnly, cancellationToken),
-                await TryMintAsync(settings, GitHubTokenScope.ApprovalWrite(RepositoryName(scriptApprovalRepository)), cancellationToken));
+                await TryMintAsync(settings, GitHubTokenScope.ApprovalWrite(RepositoryName(scriptApprovalRepository)), cancellationToken),
+                await TryMintAsync(settings, GitHubTokenScope.ApprovalPullRequestsRead(RepositoryName(scriptApprovalRepository)), cancellationToken));
         }
 
         return new GitHubSettingsSnapshot(
             agentPackageRepository,
             scriptApprovalRepository,
             NullIfBlank(settings?.ApiToken),
-            NullIfBlank(settings?.ScriptApprovalToken));
+            NullIfBlank(settings?.ScriptApprovalToken),
+            NullIfBlank(settings?.ApiToken));
     }
 
     private async Task<string?> TryMintAsync(GitHubSettings settings, GitHubTokenScope scope, CancellationToken cancellationToken)

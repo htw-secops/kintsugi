@@ -28,3 +28,9 @@ paths:
   `ScriptApprovalBranch.Prefix` + `<sha256 first 12>-<signer first 12>`, which the publisher names and
   `GitHubScriptApprovalSourceClient.ParseOpenPullRequests` reads. Change the branch name on one side only
   and every open approval silently drops off that list, so a signed script reads as unreviewed again.
+- **The "Waiting for review on GitHub" list has a token of its own** (`GitHubSettingsSnapshot.ApprovalPullRequestsToken`). The approval
+  repository is private, so listing its pull requests needs `pull_requests:read`, which neither the read-only API token nor a
+  fine-grained PAT without "Pull requests: read" holds, and GitHub answers 403. With a GitHub App it is minted as
+  `GitHubTokenScope.ApprovalPullRequestsRead`: `pull_requests:read` and `metadata:read` on the approval repository alone. Do not add
+  `pull_requests` to `ReadOnly` (the AI research and agent-package clients hold that one) and do not read the list with the write token.
+  With stored tokens it is `ApiToken`, so that PAT needs "Pull requests: read" on the approval repository.
