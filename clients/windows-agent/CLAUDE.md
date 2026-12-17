@@ -507,7 +507,6 @@ then stopped; no reminder") and forgotten. The debounce is only where a cycle op
 still ends on two clear readings. Accepted costs: a restart Kintsugi's own install needs is reminded 15 minutes later, the
 quiet-hours restart of an idle PC waits 15 readings too, and the admin UI may still show "Restart needed" for a blip,
 because registration reads the key directly.
-State is `restart-policy.json`, written by the service.
 **The prompts are the tray's half, and off unless switched on as above** (a standard user cannot write the file, and the
 saved policy is written by the service). The service answers these on the restart worker's own thread (`restart_watch::spawn_worker`, with the
 minute tick), not `run_loop`, which a check-in or patch can hold for many minutes. Every 30 seconds the tray's poll
@@ -739,8 +738,8 @@ administrator most needs Patch now for, because the scheduled cycle is the tray'
 sat on a failed LibreOffice upgrade with the fixed script signed and a Patch now waiting, and nothing
 on the machine would run it. So the service collects forced runs itself, every
 `UNATTENDED_FORCED_POLL_INTERVAL` (60s, the tray's own interval), **only while nobody at all is logged
-on** (`service::nobody_logged_on`, read from `presence::logged_on_sessions`). Anybody logged on,
-locked or disconnected included, has a tray polling, and the tray owns the five-minute warning; a
+on** (`service::nobody_logged_on`, read from `presence::logged_on_sessions`; see below for the one other case). Anybody logged on,
+locked or disconnected included, has a tray polling while the PC is awake, and the tray owns the five-minute warning; a
 session list that cannot be read counts as somebody, as it does for a restart. The two never race:
 the tray's poll is a queue request the same service thread answers.
 
@@ -751,8 +750,32 @@ application through `patch_application`, which re-fetches, re-verifies and repor
 no warning, and for `Windows` a restart only through `queue::restart_decision` with the sessions read
 again after the install. Nothing is collected while a self-update waits for the service to restart.
 It does not retry a failure (`RetryList` is the tray's): it is on Failed Updates like any other, and
-the next sign-in's scheduled cycle tries again. A host somebody is signed in to whose tray is not
-running is still not covered.
+the next sign-in's scheduled cycle tries again.
+
+**Also when everyone signed in is away and the tray has gone quiet (IP-1244).** A user who locks the PC and lets it sleep
+left a forced run waiting all night: the tray, a desktop app, sleeps with the PC and stops polling, while the service still
+wakes briefly (check-ins) but stood aside because a locked session counts as signed in. `service::service_may_claim` now
+also lets the service claim when **every** session is `LogonState::Away` and the tray has not polled for `TRAY_SILENT_SECS`
+(180 s, three missed polls). The tray's poll is any `RequestKind::ForcedPatchRuns` that `queue::process_queue` answers
+(`RequestHandler::note_tray_forced_poll`), kept as `Agent::last_tray_forced_poll` in wall-clock seconds, not `Instant`,
+because time asleep has to count, and started at the service's start so a booting service does not race a tray that has
+not started yet. Not covered, deliberately: somebody `AtTheDesk` with no tray running, which would need the warning the
+service cannot show; a failed session read counts as somebody. The log line says which case it was ("everyone signed in is
+away and the tray hasn't asked for N s"). Everything after the gate is unchanged, so the restart is still deferred while
+anyone is locked or disconnected (`queue::restart_decision`): a locked PC installs overnight and restarts once its user is
+back.
+
+## Keeping the PC awake while the service installs (IP-1244)
+
+Nothing in the agent used to ask Windows to stay awake, so a claim made at a brief wake could be cut short when the PC
+slept again, the same failure as the repair ladder's interrupted steps (IP-1153). `keep_awake::KeepAwake` is an RAII
+guard: `PowerCreateRequest` with the reason "Kintsugi is installing updates" and `PowerSetRequest(PowerRequestSystemRequired)`,
+cleared and closed on drop, so every way out of the install, an error included, releases it. It is not
+`SetThreadExecutionState`, which is per thread. It is acquired in four places, each the one a kind of install passes through:
+`run_forced_patch_runs_unattended` (after the gate), `Agent::install_os_updates` (every Windows install, the tray-started
+forced run's included), `Agent::patch_application` and `update_repair::run_ladder`. Guards nest harmlessly. **Not on battery,
+at any charge** (`update_download::battery`): the install still runs, only the request is skipped; a request that cannot
+be created is logged and the install goes on. `powercfg /requests` lists it under SYSTEM while it is held.
 
 ## The Windows update with nobody logged on
 
