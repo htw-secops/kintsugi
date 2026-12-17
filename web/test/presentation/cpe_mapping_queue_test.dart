@@ -83,12 +83,9 @@ void main() {
   String textOf(WidgetTester tester, Finder field) =>
       tester.widget<TextField>(field).controller!.text;
 
-  /// Opens one row's detail. There is one chevron per row and they are in layout order, so the
-  /// row's own position is what picks it out.
+  /// Opens one row's detail by pressing its name, which is what a reader does.
   Future<void> expand(WidgetTester tester, String name) async {
-    await tester.tap(
-      find.byTooltip('Search NVD’s dictionary for this').at(_rowIndexOf(tester, name)),
-    );
+    await tester.tap(find.byKey(ValueKey('open-${name.toLowerCase()}')));
     await tester.pumpAndSettle();
   }
 
@@ -146,12 +143,13 @@ void main() {
     expect(textOf(tester, fieldIn('zoom', 'Product name')), 'zoom video');
   });
 
-  testWidgets('the row’s own tick confirms what it already carries', (tester) async {
+  testWidgets('the Confirm button in an opened row confirms what it already carries', (tester) async {
     await pumpQueue(tester);
 
     // Firefox proposes mozilla:firefox already; accepting it needs no typing and no dictionary
-    // search, which is the whole point of the tick being on the row.
-    await tester.tap(find.byTooltip('Confirm mozilla:firefox.'));
+    // search. Opening the row is what shows the evidence, so the button lives there.
+    await expand(tester, 'Firefox');
+    await tester.tap(find.widgetWithText(PrimaryButton, 'Confirm mozilla:firefox'));
     await tester.pumpAndSettle();
 
     expect(repository.confirmed, ['firefox:mozilla:firefox']);
@@ -252,10 +250,8 @@ void main() {
 
     // Marking one row not-applicable changes the table under the banner, which would otherwise
     // read as a report on what just happened. Slack is the row with something left to decide.
-    await tester.tap(find.byTooltip(
-      'Not applicable: for in-house software, or anything NVD does not track. Takes it out of the '
-      'not-assessed count, because that is a decision rather than a gap.',
-    ).first);
+    await expand(tester, 'Slack');
+    await tester.tap(find.widgetWithText(SecondaryButton, 'Not applicable'));
     await tester.pumpAndSettle();
 
     expect(find.text('2 subjects updated, 1 left unchanged.'), findsNothing);

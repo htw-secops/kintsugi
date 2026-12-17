@@ -142,7 +142,7 @@ class _MappingsTable extends StatelessWidget {
       // sideways inside its panel rather than compressing the CPE column to the point where
       // `cpe:2.3:a:mozilla:firefox` reads as `cpe:2.3:a:moz…`, which is the one thing this screen
       // is for.
-      minWidth: 1500,
+      minWidth: 1320,
       toolbar: selectedVisible == 0 ? null : _SelectionToolbar(selected: selectedVisible, state: state),
       columns: [
         TableColumnSpec(
@@ -235,10 +235,6 @@ class _MappingsTable extends StatelessWidget {
             onChanged: (value) => filter(filters.copyWith(cves: value)),
           ),
         ),
-        // Four 40px icon buttons — Material 3 lays an IconButton out at 40 whatever constraints
-        // it is given — plus this table's two 12px gutters. Narrower and the last one is painted
-        // outside its own cell.
-        const TableColumnSpec(label: 'Actions', width: FixedColumnWidth(184)),
       ],
       rows: [
         if (visible.isEmpty)
@@ -268,7 +264,6 @@ class _MappingsTable extends StatelessWidget {
 
   List<Widget> _cells(BuildContext context, CpeMapping mapping) {
     final bloc = context.read<CpeMappingsBloc>();
-    final busy = state.busyId == mapping.id;
     final selected = state.selectedIds.contains(mapping.id);
     final expanded = state.expandedId == mapping.id;
 
@@ -277,27 +272,36 @@ class _MappingsTable extends StatelessWidget {
         value: selected,
         onChanged: (_) => bloc.add(CpeMappingSelectionToggled(mapping.id)),
       ),
-      Row(
-        children: [
-          if (mapping.subjectKind == CpeSubjectKind.operatingSystem) ...[
-            // An icon rather than the second line this row used to carry: the kind changes what a
-            // wrong mapping costs — an OS mapping covers every host at once — and it has to stay
-            // visible without spending a line on it.
-            Tooltip(
-              message: 'Operating system',
-              child: Icon(Icons.dns_outlined, size: 14, color: context.palette.muted),
+      // The name opens the row: everything about it, and the buttons that decide it, are in the
+      // detail. They were four icons in a column at the far right, which on a window narrower than
+      // the table sat off-screen until somebody scrolled sideways.
+      InkWell(
+        key: ValueKey('open-${mapping.id}'),
+        onTap: () => bloc.add(CpeMappingExpansionToggled(mapping.id)),
+        child: Row(
+          children: [
+            Icon(expanded ? Icons.expand_less : Icons.expand_more, size: 18, color: context.palette.muted),
+            const SizedBox(width: 4),
+            if (mapping.subjectKind == CpeSubjectKind.operatingSystem) ...[
+              // An icon rather than the second line this row used to carry: the kind changes what a
+              // wrong mapping costs — an OS mapping covers every host at once — and it has to stay
+              // visible without spending a line on it.
+              Tooltip(
+                message: 'Operating system',
+                child: Icon(Icons.dns_outlined, size: 14, color: context.palette.muted),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Expanded(
+              child: Text(
+                mapping.displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
             ),
-            const SizedBox(width: 6),
           ],
-          Expanded(
-            child: Text(
-              mapping.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-          ),
-        ],
+        ),
       ),
       mapping.cpeName != null ? _Ellipsised(mapping.cpeName!) : const NoValue(),
       mapping.vendor != null ? _Ellipsised(mapping.vendor!) : const NoValue(),
@@ -316,49 +320,6 @@ class _MappingsTable extends StatelessWidget {
         tooltip: mapping.knownExploitedCount > 0
             ? '${mapping.knownExploitedCount} known exploited'
             : null,
-      ),
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconActionButton(
-            icon: Icons.check,
-            tooltip: mapping.vendor == null
-                ? 'Nothing is proposed for this yet — open the row and search NVD’s dictionary.'
-                : mapping.status == CpeMappingStatus.confirmed
-                    ? 'Already confirmed as ${mapping.vendor}:${mapping.product}.'
-                    : 'Confirm ${mapping.vendor}:${mapping.product}.',
-            busy: busy,
-            // Confirms what the row already carries. Anything else — a correction, a pair from the
-            // dictionary — is typed in the detail below, which has its own Confirm.
-            onPressed: mapping.vendor == null || mapping.status == CpeMappingStatus.confirmed
-                ? null
-                : () => bloc.add(CpeMappingConfirmed(
-                      id: mapping.id,
-                      vendor: mapping.vendor!,
-                      product: mapping.product!,
-                    )),
-          ),
-          IconActionButton(
-            icon: Icons.block_outlined,
-            tooltip: 'Not applicable: for in-house software, or anything NVD does not track. Takes '
-                'it out of the not-assessed count, because that is a decision rather than a gap.',
-            onPressed: busy || mapping.status == CpeMappingStatus.notApplicable
-                ? null
-                : () => bloc.add(CpeMappingDismissed(mapping.id)),
-          ),
-          IconActionButton(
-            icon: Icons.undo,
-            tooltip: 'Clear: returns this to the queue and discards what it was matched against.',
-            onPressed: busy || mapping.status == CpeMappingStatus.unmapped
-                ? null
-                : () => bloc.add(CpeMappingReset(mapping.id)),
-          ),
-          IconActionButton(
-            icon: expanded ? Icons.expand_less : Icons.expand_more,
-            tooltip: expanded ? 'Hide the dictionary search' : 'Search NVD’s dictionary for this',
-            onPressed: () => bloc.add(CpeMappingExpansionToggled(mapping.id)),
-          ),
-        ],
       ),
     ];
   }
@@ -524,6 +485,38 @@ class _MappingDetailState extends State<_MappingDetail> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // The decision, where the evidence is. The row's pair is confirmed without asking NVD
+          // again (it was checked when it was stored); a typed pair is the button further down.
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (mapping.vendor != null && mapping.status != CpeMappingStatus.confirmed)
+                PrimaryButton(
+                  label: 'Confirm ${mapping.vendor}:${mapping.product}',
+                  busy: busy,
+                  onPressed: () => context.read<CpeMappingsBloc>().add(CpeMappingConfirmed(
+                        id: mapping.id,
+                        vendor: mapping.vendor!,
+                        product: mapping.product!,
+                      )),
+                ),
+              if (mapping.status != CpeMappingStatus.notApplicable)
+                SecondaryButton(
+                  label: 'Not applicable',
+                  tooltip: 'For in-house software, or anything NVD does not track. Takes it out of '
+                      'the not-assessed count, because that is a decision rather than a gap.',
+                  onPressed: busy ? null : () => context.read<CpeMappingsBloc>().add(CpeMappingDismissed(mapping.id)),
+                ),
+              if (mapping.status != CpeMappingStatus.unmapped)
+                SecondaryButton(
+                  label: 'Clear',
+                  tooltip: 'Returns this to the queue and discards what it was matched against.',
+                  onPressed: busy ? null : () => context.read<CpeMappingsBloc>().add(CpeMappingReset(mapping.id)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
           HintText(mapping.status.description),
           if (mapping.confidenceReason != null) ...[
             const SizedBox(height: 6),
