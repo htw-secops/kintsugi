@@ -84,6 +84,8 @@ class _Vulns extends Fake implements VulnerabilityRepository {
   }
 }
 
+class _Remediation extends Fake implements CveRemediationRepository {}
+
 void main() {
   group('the screens a link opens', () {
     test('the Hosts bloc starts with the filters it is given', () async {
@@ -104,6 +106,8 @@ void main() {
         getOverview: GetVulnerabilityOverview(repo),
         markNotAffected: MarkCveNotAffected(repo),
         removeNotAffected: RemoveCveNotAffected(repo),
+        getRemediation: GetCveRemediation(_Remediation()),
+        patchCveNow: PatchCveNow(_Remediation()),
         initialQuery: const VulnerabilityQuery(knownExploitedOnly: false, cveSearch: 'CVE-2026-1'),
       );
       addTearDown(bloc.close);

@@ -165,7 +165,8 @@ enum AiFeature {
   scriptRepair,
   cpeSuggestion,
   failureClassification,
-  deviceInvestigation;
+  deviceInvestigation,
+  containmentAdvice;
 
   String get label => switch (this) {
         AiFeature.scriptResearch => 'Script research',
@@ -173,6 +174,7 @@ enum AiFeature {
         AiFeature.cpeSuggestion => 'CPE suggestion',
         AiFeature.failureClassification => 'Failure classification',
         AiFeature.deviceInvestigation => 'Device investigation',
+        AiFeature.containmentAdvice => 'Containment advice',
       };
 
   /// The C# member name, for the `routes/{feature}` path.
@@ -182,6 +184,7 @@ enum AiFeature {
         AiFeature.cpeSuggestion => 'CpeSuggestion',
         AiFeature.failureClassification => 'FailureClassification',
         AiFeature.deviceInvestigation => 'DeviceInvestigation',
+        AiFeature.containmentAdvice => 'ContainmentAdvice',
       };
 
   String get description => switch (this) {
@@ -195,6 +198,8 @@ enum AiFeature {
           'Names why a patch failed, only when the text rules cannot tell (50 a day at most). No search, no tools. Falls back to script repair, then research.',
         AiFeature.deviceInvestigation =>
           'Writes the likely cause and fix when Kintsugi investigates an unstable device by itself. No search, no tools. Falls back to script repair, then research.',
+        AiFeature.containmentAdvice =>
+          'Drafts cited, display-only steps to contain a known-exploited or Critical CVE Kintsugi cannot patch (five a pass at most). Searches the web, so it falls back to script research.',
       };
 }
 

@@ -83,6 +83,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<AppearanceSettings> AppearanceSettings => Set<AppearanceSettings>();
     public DbSet<CpeMapping> CpeMappings => Set<CpeMapping>();
     public DbSet<Vulnerability> Vulnerabilities => Set<Vulnerability>();
+
+    public DbSet<CveContainmentDraft> CveContainmentDrafts => Set<CveContainmentDraft>();
     public DbSet<CpeAssessment> CpeAssessments => Set<CpeAssessment>();
     public DbSet<VulnerabilityMatch> VulnerabilityMatches => Set<VulnerabilityMatch>();
     public DbSet<CveNotAffected> CveNotAffected => Set<CveNotAffected>();

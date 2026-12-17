@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Infrastructure.Vulnerabilities;
 
@@ -253,7 +254,42 @@ public class NvdClient : INvdClient
             metric?.CvssData?.BaseSeverity ?? metric?.BaseSeverity,
             metric?.CvssData?.Version,
             ParseTimestamp(cve.Published),
-            ParseTimestamp(cve.LastModified));
+            ParseTimestamp(cve.LastModified),
+            ActionableReferences(cve.References));
+    }
+
+    private static readonly string[] ActionableTags = ["Mitigation", "Vendor Advisory", "Patch"];
+
+    /// <summary>
+    /// The links an administrator can act on: https only (a link is only ever displayed and opened by a person, and a
+    /// plain-http one is not worth sending them to), tagged Mitigation, Vendor Advisory or Patch, deduplicated, at most
+    /// <see cref="Vulnerability.MaxReferences"/>. Only the tags that qualified it are kept.
+    /// </summary>
+    private static IReadOnlyList<NvdReference> ActionableReferences(IReadOnlyList<CveReference>? references)
+    {
+        var result = new List<NvdReference>();
+        foreach (var reference in references ?? [])
+        {
+            if (!Uri.TryCreate(reference.Url?.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+                || result.Any(r => r.Url == uri.AbsoluteUri))
+            {
+                continue;
+            }
+
+            var tags = (reference.Tags ?? []).Where(t => ActionableTags.Contains(t, StringComparer.OrdinalIgnoreCase)).Distinct().ToList();
+            if (tags.Count == 0)
+            {
+                continue;
+            }
+
+            result.Add(new NvdReference(uri.AbsoluteUri, tags));
+            if (result.Count == Vulnerability.MaxReferences)
+            {
+                break;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -301,7 +337,12 @@ public class NvdClient : INvdClient
         [property: JsonPropertyName("published")] string? Published,
         [property: JsonPropertyName("lastModified")] string? LastModified,
         [property: JsonPropertyName("descriptions")] IReadOnlyList<LocalizedText>? Descriptions,
-        [property: JsonPropertyName("metrics")] CveMetrics? Metrics);
+        [property: JsonPropertyName("metrics")] CveMetrics? Metrics,
+        [property: JsonPropertyName("references")] IReadOnlyList<CveReference>? References);
+
+    private record CveReference(
+        [property: JsonPropertyName("url")] string? Url,
+        [property: JsonPropertyName("tags")] IReadOnlyList<string>? Tags);
 
     private record LocalizedText(
         [property: JsonPropertyName("lang")] string? Lang,

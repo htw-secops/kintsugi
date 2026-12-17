@@ -715,6 +715,11 @@ sequenceDiagram
   `UnassessableHostCount` ride beside the findings, and an empty table distinguishes "nothing found"
   from "nothing looked at". Windows refuses to assess without the update revision rather than
   assuming `.0`, because `10.0.22631.4317` answers 1355 CVEs where `.6000` answers 793.
+- **Fixing and containing is computed on read, not by this run.** Opening a CVE row asks
+  `GET /api/admin/vulnerabilities/{cveId}/remediation`, which works out each host's status from current state
+  (`CveRemediationPlanner`); the only stored part is the AI's cited containment draft, written by an hourly pass
+  (`ContainmentAdviceBackgroundService`), and the hourly `PatchKnownExploitedCommand` forces known-exploited and
+  Critical CVEs. See "Fixing and containing a finding" in `src/CLAUDE.md`.
 
 ---
 

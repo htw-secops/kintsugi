@@ -1,0 +1,171 @@
+using Moq;
+using Kintsugi.Application.Common.Exceptions;
+using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.HostActivity;
+using Kintsugi.Application.Vulnerabilities;
+using Kintsugi.Application.Vulnerabilities.Commands.RequestCvePatchNow;
+using Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
+using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
+
+namespace Kintsugi.Tests.Application.Vulnerabilities;
+
+public class RequestCvePatchNowCommandHandlerTests
+{
+    private const string Cve = "CVE-2026-0001";
+    private readonly Mock<IVulnerabilityRepository> _vulnerabilities = new();
+    private readonly Mock<IUpgradePathRepository> _paths = new();
+    private readonly Mock<IManagedApplicationRepository> _managed = new();
+    private readonly Mock<IPatchFailureRepository> _failures = new();
+    private readonly Mock<IHostRepository> _hosts = new();
+    private readonly Mock<IForcedPatchRunRepository> _runs = new();
+    private readonly Mock<IInstalledPackageRepository> _packages = new();
+    private readonly Mock<IHostEventRecorder> _events = new();
+    private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<ICveContainmentDraftRepository> _drafts = new();
+
+    private readonly Host _ready = new("ready", "SERIAL-1", "Windows 11");
+    private readonly Host _raised = new("raised", "SERIAL-2", "Windows 11");
+    private readonly Host _signedOff = new("unsigned", "SERIAL-3", "Windows 11");
+    private readonly List<ForcedPatchRun> _added = [];
+    private readonly List<ForcedPatchRun> _unexpired = [];
+    private readonly Vulnerability _vulnerability = Vulnerability.Create(Cve);
+
+    public RequestCvePatchNowCommandHandlerTests()
+    {
+        foreach (var h in new[] { _ready, _raised, _signedOff }) { h.RecordHeartbeat(HostStatus.Online); }
+        _vulnerabilities.Setup(v => v.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyCollection<string> ids, CancellationToken _) =>
+                ids.Contains(Cve) ? new Dictionary<string, Vulnerability> { [Cve] = _vulnerability } : new Dictionary<string, Vulnerability>());
+        _vulnerabilities.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([new ApplicationCveMatch("7-zip", "23.01", Cve)]);
+        _vulnerabilities.Setup(v => v.GetOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _vulnerabilities.Setup(v => v.GetPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _hosts.Setup(h => h.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([_ready, _raised, _signedOff]);
+        _paths.Setup(p => p.GetInstallationPatchStatusesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            new InstallationPatchStatus(_ready.Id, "7-Zip", "23.01", true, "pm:winget", true),
+            new InstallationPatchStatus(_raised.Id, "7-Zip", "23.01", true, "pm:winget", true),
+            new InstallationPatchStatus(_signedOff.Id, "7-Zip", "23.01", true, "pm:winget", false),
+        ]);
+        _paths.Setup(p => p.GetPathStatusesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _managed.Setup(m => m.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _failures.Setup(f => f.GetAllOutstandingAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _packages.Setup(p => p.GetHostCountsByTripleAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new Dictionary<PackageTriple, int>());
+        _unexpired.Add(ForcedPatchRun.Request(_raised.Id, "7-Zip", "pm:winget", DateTimeOffset.UtcNow, ForcedPatchRun.DefaultLifetime));
+        _runs.Setup(r => r.GetUnexpiredAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => _unexpired);
+        _runs.Setup(r => r.AddAsync(It.IsAny<ForcedPatchRun>(), It.IsAny<CancellationToken>()))
+            .Callback<ForcedPatchRun, CancellationToken>((run, _) => _added.Add(run));
+    }
+
+    private CveRemediationPlanner Planner() =>
+        new(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object);
+
+    private Task<CvePatchNowResultDto> PatchNow(string cve = Cve) =>
+        new RequestCvePatchNowCommandHandler(_vulnerabilities.Object, Planner(), _runs.Object, _events.Object, _unitOfWork.Object)
+            .Handle(new RequestCvePatchNowCommand(cve, "an administrator"), CancellationToken.None);
+
+    [Fact]
+    public async Task RaisesARunOnlyForHostsWaitingForTheirCycle_SkipsRaisedAndUnsigned_AndSavesOnce()
+    {
+        var result = await PatchNow();
+
+        Assert.Equal(1, result.Raised);
+        var run = Assert.Single(_added);
+        Assert.Equal((_ready.Id, "7-Zip", "pm:winget"), (run.HostId, run.ApplicationName, run.Platform));
+        _events.Verify(e => e.PatchNowRequestedAsync(_ready.Id, "7-Zip", "an administrator", It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task APressWithNothingWaiting_RaisesNothing_AndDoesNotSave()
+    {
+        _unexpired.Add(ForcedPatchRun.Request(_ready.Id, "7-Zip", "pm:winget", DateTimeOffset.UtcNow, ForcedPatchRun.DefaultLifetime));
+
+        Assert.Equal(0, (await PatchNow()).Raised);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AnUnknownCve_IsNotFound()
+    {
+        await Assert.ThrowsAsync<NotFoundException>(() => PatchNow("CVE-2026-9999"));
+    }
+
+    [Theory]
+    [InlineData("CVE-2026-0001", true)]
+    [InlineData("cve-2026-12345", true)]
+    [InlineData("CVE-26-0001", false)]
+    [InlineData("CVE-2026-001", false)]
+    [InlineData("CVE-2026-0001; drop", false)]
+    [InlineData("", false)]
+    public void TheValidatorsAcceptOnlyACveId(string id, bool valid)
+    {
+        Assert.Equal(valid, new RequestCvePatchNowCommandValidator().Validate(new RequestCvePatchNowCommand(id, "x")).IsValid);
+        Assert.Equal(valid, new GetCveRemediationQueryValidator().Validate(new GetCveRemediationQuery(id)).IsValid);
+    }
+
+    // ---- the remediation query ----
+
+    private GetCveRemediationQueryHandler Query() => new(_vulnerabilities.Object, Planner(), _drafts.Object);
+
+    [Fact]
+    public async Task TheRemediationQuery_ForAnUnknownCve_IsNotFound()
+    {
+        await Assert.ThrowsAsync<NotFoundException>(() => Query().Handle(new GetCveRemediationQuery("CVE-2026-9999"), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TheRemediationQuery_CountsPatchNowHosts_AndSaysWhenAnAutomaticCveIsForcedFrom()
+    {
+        var published = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        _vulnerability.ApplyNvdRecord("d", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CRITICAL", "3.1", published, null);
+
+        var dto = await Query().Handle(new GetCveRemediationQuery("cve-2026-0001"), CancellationToken.None);
+
+        Assert.True(dto.AutomaticallyForced);
+        Assert.Equal(published.AddDays(2), dto.ForcedFromUtc);
+        Assert.Equal(1, dto.PatchNowHostCount);
+        Assert.True(dto.NeedsContainment); // the unsigned host
+        Assert.NotEmpty(dto.Steps);
+        Assert.True(dto.DraftExpected);
+    }
+
+    [Fact]
+    public async Task TheRemediationQuery_ForAKev_StartsFromCisasDate_AndShowsAStoredDraft_AndForANonAutomaticCveSaysNeitherForcedNorExpected()
+    {
+        _vulnerability.ApplyKevEntry(new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero), null, false, null, "Patch.");
+        var draft = CveContainmentDraft.Create(Cve);
+        draft.RecordDraft(["Block it."], ["https://vendor.example/advisory"], "model-x", DateTimeOffset.UtcNow);
+        _drafts.Setup(d => d.GetAsync(Cve, It.IsAny<CancellationToken>())).ReturnsAsync(draft);
+
+        var dto = await Query().Handle(new GetCveRemediationQuery(Cve), CancellationToken.None);
+
+        Assert.Equal(new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero), dto.ForcedFromUtc);
+        Assert.Equal(["Block it."], dto.Draft!.Steps);
+        Assert.False(dto.DraftExpected);
+
+        var plain = Vulnerability.Create(Cve);
+        plain.ApplyNvdRecord("d", 7.5, null, "HIGH", "3.1", null, null);
+        _vulnerabilities.Setup(v => v.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, Vulnerability> { [Cve] = plain });
+        _drafts.Setup(d => d.GetAsync(Cve, It.IsAny<CancellationToken>())).ReturnsAsync((CveContainmentDraft?)null);
+
+        var other = await Query().Handle(new GetCveRemediationQuery(Cve), CancellationToken.None);
+
+        Assert.False(other.AutomaticallyForced);
+        Assert.Null(other.ForcedFromUtc);
+        Assert.False(other.DraftExpected);
+    }
+
+    [Fact]
+    public void BothNewRoutes_AreBehindTheAdminSession()
+    {
+        var controller = typeof(Kintsugi.WebApi.Controllers.AdminVulnerabilitiesController);
+
+        Assert.NotNull(Attribute.GetCustomAttribute(controller, typeof(Kintsugi.WebApi.Filters.RequireAdminSessionAttribute)));
+        foreach (var action in new[] { "GetRemediation", "PatchNow" })
+        {
+            Assert.NotNull(controller.GetMethod(action));
+        }
+    }
+}
