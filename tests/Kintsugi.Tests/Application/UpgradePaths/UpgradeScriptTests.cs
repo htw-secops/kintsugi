@@ -2533,6 +2533,22 @@ public class UpgradeScriptTests
         Assert.Equal(blocked ? "True" : "False", result.Value.Output.Trim());
     }
 
+    [Fact]
+    public void WingetScript_LatestVersion_SkipsAPreRelease_ButKeepsOneWhenItIsAllThereIs()
+    {
+        var result = WingetFunctions(
+            "function Invoke-RestMethod { [CmdletBinding()] param($Method, $Headers, $Uri) @([pscustomobject]@{ type = 'dir'; name = '2.0.0-rc1' }, [pscustomobject]@{ type = 'dir'; name = '2.0.0' }, [pscustomobject]@{ type = 'dir'; name = '1.9.0' }) }\n"
+            + "$AppName = 'Some App'\n\"stable=$(Get-LatestVersion -AppId 'Some.App')\"\n"
+            + "function Invoke-RestMethod { [CmdletBinding()] param($Method, $Headers, $Uri) @([pscustomobject]@{ type = 'dir'; name = '3.0.0-beta' }) }\n\"only=$(Get-LatestVersion -AppId 'Some.App')\"");
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains("stable=2.0.0", result.Value.Output);
+        Assert.Contains("only=3.0.0-beta", result.Value.Output);
+    }
+
     [Theory]
     // package version, winget version, expected text in the failure
     [InlineData("", "1.10.390", "App Installer is not installed")]
