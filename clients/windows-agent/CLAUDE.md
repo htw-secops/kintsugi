@@ -765,6 +765,20 @@ away and the tray hasn't asked for N s"). Everything after the gate is unchanged
 anyone is locked or disconnected (`queue::restart_decision`): a locked PC installs overnight and restarts once its user is
 back.
 
+**The service drops a queue request whose sender has gone (IP-1246).** A request is named `<epoch>-<pid>-<seq>.<kind>`
+(`queue::write_request`), and every sender waits on its answer (`queue::submit`). The queue waits whenever the service is
+busy (check-in, pre-download, the silent pass), so a tray that signed out, crashed or was stopped by a self-update could
+leave a request that the service answered minutes later. Found on the HP: a dead tray's ForcedPatchRuns request was
+answered a minute late, the server marked the run collected, and nothing ran it. `process_queue` now reads the sender from
+the name (`queue::request_origin`) and, if `RequestHandler::requester_alive` says it has gone, logs "dropping ... the
+process that asked (N) has gone", deletes the request and writes no result, before `run_request`, so a dropped
+ForcedPatchRuns never reaches `note_tray_forced_poll` and a dead tray cannot hold off the service's own claim. Any kind
+is dropped, not just forced runs: an AppPatch, OsUpdate or Restart for a dead tray is an unannounced install or restart.
+`process::alive_since` is gone only if `OpenProcess` fails with `ERROR_INVALID_PARAMETER`, the exit code isn't
+`STILL_ACTIVE`, or the process was created more than 5 s after the request (a reused pid); any other failure counts as
+alive, so only a provably dead sender's request is dropped. A name that doesn't parse is processed as before. The two
+prompt threads, `discard_stale` and `submit`'s own timeout clean-up are unchanged.
+
 ## Keeping the PC awake while the service installs (IP-1244)
 
 Nothing in the agent used to ask Windows to stay awake, so a claim made at a brief wake could be cut short when the PC
