@@ -789,6 +789,22 @@ public class AiFailureClassifierSecurityTests
         Assert.Contains(result, FailureClassifier.AiCategories);
     }
 
+    // Two Windows updates waiting out a metered connection read "Blocked by policy on the PC" (Dec 2026).
+    [Fact]
+    public async Task TheAiCannotNameAPolicyBlock_OnlyTheExitCodeCan()
+    {
+        var (sut, client) = Create();
+        client.Setup(c => c.ClassifyFailureAsync(It.IsAny<Kintsugi.Application.AiSettings.AiProviderSettings>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("BlockedByPolicy");
+
+        var result = await sut.ClassifyAsync("Windows", "REPAIR_BLOCKED: the component store repair was not started: the connection is metered.", "H", "S", Now, CancellationToken.None);
+
+        Assert.Equal("ScriptError", result);
+        Assert.DoesNotContain(FailureClassifier.BlockedByPolicy, FailureClassifier.AiCategories);
+        Assert.Contains(FailureClassifier.NetworkOrCertificate, FailureClassifier.AiCategories);
+        Assert.Equal(FailureClassifier.BlockedByPolicy, FailureClassifier.Classify("MainEngineThread is returning 1625"));
+    }
+
     [Theory]
     [InlineData(AiProvider.GooseCli)]
     [InlineData(AiProvider.ClaudeAgentSdk)]

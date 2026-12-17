@@ -47,10 +47,12 @@ public static class FailureClassifier
         (NoApplicableUpdate, new[] { "no applicable update", "no newer package versions", "no available upgrade", "is up to date" }),
     };
 
-    /// <summary>What the AI fallback may answer with — every rule category (not
+    /// <summary>What the AI fallback may answer with — every rule category but <see cref="BlockedByPolicy"/> (not
     /// <see cref="ScriptError"/>, which is "nothing matched"). Anything else it says is discarded.</summary>
+    /// <remarks>A policy block is named only by its exit code or log note. Offered to the AI, it was picked for Windows
+    /// updates held back by a metered connection ("REPAIR_BLOCKED", Dec 2026).</remarks>
     public static readonly IReadOnlyList<string> AiCategories =
-        Rules.Select(r => r.Category).Distinct().ToList();
+        Rules.Select(r => r.Category).Where(c => c != BlockedByPolicy).Distinct().ToList();
 
     /// <summary>The first matching category, or <see cref="ScriptError"/> when the output says
     /// something but nothing matched, or null when there is no output to read.</summary>
