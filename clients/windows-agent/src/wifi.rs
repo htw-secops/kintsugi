@@ -381,7 +381,6 @@ fn redact(text: &str, passphrases: &[&str]) -> String {
     out
 }
 
-// ---- Windows ----
 
 #[cfg(test)]
 mod tests {
@@ -687,6 +686,8 @@ mod tests {
     }
 }
 
+// ---- Windows ----
+
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
@@ -733,7 +734,7 @@ fn try_run(client: &reqwest::blocking::Client, config: &Config, identity: &Agent
                     results.push((index, WifiResult::new(network, "NotApplicable", None, why, &passphrases)));
                 }
             }
-            return report(client, config, serial_number, results, &passphrases);
+            return report(client, config, serial_number, results);
         }
         Err(why) => {
             for (index, (network, outcome)) in checked.iter().enumerate() {
@@ -741,7 +742,7 @@ fn try_run(client: &reqwest::blocking::Client, config: &Config, identity: &Agent
                     results.push((index, WifiResult::new(network, "Failed", None, &why, &passphrases)));
                 }
             }
-            return report(client, config, serial_number, results, &passphrases);
+            return report(client, config, serial_number, results);
         }
     };
 
@@ -803,7 +804,7 @@ fn try_run(client: &reqwest::blocking::Client, config: &Config, identity: &Agent
 
     // What a joined network replaces, and its own old names.
     for (id, ssid) in removals_after(&state, &checked) {
-        if !wlan.present(&ssid) {
+        if wlan.absent(&ssid) {
             drop_retired(&mut state, &id, &ssid);
             continue;
         }
@@ -817,7 +818,7 @@ fn try_run(client: &reqwest::blocking::Client, config: &Config, identity: &Agent
     }
 
     state.save();
-    report(client, config, serial_number, results, &passphrases)
+    report(client, config, serial_number, results)
 }
 
 fn fetch(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) -> Result<Vec<ServedNetwork>> {
@@ -829,22 +830,18 @@ fn fetch(client: &reqwest::blocking::Client, config: &Config, serial_number: &st
     Ok(parsed.networks)
 }
 
-fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, mut results: Vec<(usize, WifiResult)>, passphrases: &[&str]) -> Result<()> {
+fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, mut results: Vec<(usize, WifiResult)>) -> Result<()> {
     results.sort_by_key(|(index, _)| *index);
+    // A report holds at most 50 results, so a network served beyond the 50th is refused (`screen`) but cannot be reported.
     if results.len() > MAX_NETWORKS {
         logging::warn(&format!("wifi: {} networks were served; reporting the first {MAX_NETWORKS}", results.len()));
         results.truncate(MAX_NETWORKS);
     }
     let results: Vec<WifiResult> = results.into_iter().map(|(_, result)| result).collect();
     let request = Report { serial_number, results: &results };
-    // The server answers 204, which `post_with_retry` reads as a body it cannot parse once the POST has succeeded: that is
-    // an accepted report, not a failed one (a rejected or unreachable one errors before it gets to parsing).
-    if let Err(err) = crate::service::post_with_retry::<_, serde_json::Value>(client, &config.wifi_results_url(), &request) {
-        let text = format!("{err:#}");
-        if !text.contains("could not parse response body") {
-            anyhow::bail!("{}", redact(&format!("the Wi-Fi report could not be sent: {text}"), passphrases));
-        }
-    }
+    // Posted directly, as the printers do: the server answers 204, which `post_with_retry` would read as a body it cannot parse.
+    let response = client.post(config.wifi_results_url()).json(&request).send().map_err(|err| anyhow::anyhow!("the Wi-Fi report could not be sent: {err:#}"))?;
+    anyhow::ensure!(response.status().is_success(), "the server rejected the Wi-Fi report (HTTP {})", response.status());
     let failed = results.iter().filter(|r| r.state == "Failed").count();
     logging::info(&format!("wifi: reported {} network(s), {failed} failed", results.len()));
     Ok(())
@@ -953,10 +950,20 @@ impl Wlan {
         Ok(profiles)
     }
 
-    /// Whether an all-user profile named `ssid` (ignoring case) exists on every adapter.
+    /// Whether an all-user profile named `ssid` (ignoring case) exists on every adapter. An adapter whose list cannot be
+    /// read counts as having it: not knowing must not make [`plan`] rewrite a current profile.
     fn present(&self, ssid: &str) -> bool {
         self.interfaces.iter().all(|guid| match self.profiles(guid) {
             Ok(profiles) => profiles.iter().any(|(name, all_user)| *all_user && same_ssid(name, ssid)),
+            Err(_) => true,
+        })
+    }
+
+    /// Whether no adapter has an all-user profile named `ssid`. An adapter whose list cannot be read counts as having it,
+    /// so a name still on one adapter is never dropped from `retired` unremoved.
+    fn absent(&self, ssid: &str) -> bool {
+        self.interfaces.iter().all(|guid| match self.profiles(guid) {
+            Ok(profiles) => !profiles.iter().any(|(name, all_user)| *all_user && same_ssid(name, ssid)),
             Err(_) => false,
         })
     }
