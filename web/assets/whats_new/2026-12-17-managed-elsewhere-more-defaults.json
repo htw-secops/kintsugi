@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "Managed Elsewhere now starts with NinjaRMMAgent (NinjaOne), AteraAgent (Atera) and Windows cumulative updates such as \"Update for x64-based Windows Systems (KB...)\" (Windows Update). Kintsugi no longer tries to write upgrade scripts for them. You can still remove or reassign them on that page."}]}

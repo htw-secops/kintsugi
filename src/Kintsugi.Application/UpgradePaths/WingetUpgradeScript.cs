@@ -67,14 +67,31 @@ public static class WingetUpgradeScript
                 # split on '.'>/, where each subdirectory name is a published version.
                 $segments = $AppId -split '\.'
                 $path = 'manifests/' + $AppId.Substring(0, 1).ToLowerInvariant() + '/' + ($segments -join '/')
-                $listing = Invoke-RestMethod -Method Get -ErrorAction Stop `
-                    -Headers @{ 'User-Agent' = 'kintsugi-agent'; 'Accept' = 'application/vnd.github+json' } `
-                    -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path"
+                try {
+                    $listing = Invoke-RestMethod -Method Get -ErrorAction Stop `
+                        -Headers @{ 'User-Agent' = 'kintsugi-agent'; 'Accept' = 'application/vnd.github+json' } `
+                        -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path"
 
-                # Directories only, and only ones that look like a version: the tree also carries
-                # non-version entries (a '.validation' directory, the odd stray file).
-                $versions = @($listing | Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d' } | ForEach-Object { $_.name })
+                    # Directories only, and only ones that look like a version: the tree also carries
+                    # non-version entries (a '.validation' directory, the odd stray file).
+                    $versions = @($listing | Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d' } | ForEach-Object { $_.name })
+                } catch {
+                    # The API allows 60 requests an hour per address, which a large fleet scan reaches (403). The
+                    # repository's own web page lists the same folders and has no such limit, so it is read instead.
+                    # A package that does not exist fails there too, and the first error is the one reported.
+                    $apiError = $_
+                    try {
+                        $page = [string] (Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Headers @{ 'User-Agent' = 'kintsugi-agent' } -Uri "https://github.com/microsoft/winget-pkgs/tree/master/$path").Content
+                    } catch {
+                        throw $apiError
+                    }
+                    $versions = @([regex]::Matches($page, [regex]::Escape($path) + '/(\d[^"/<>\s]*)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+                }
                 if ($versions.Count -eq 0) { throw "no published versions found for $AppId" }
+                # A pre-release (2.0.0-rc1) sorts above its release (2.0.0) below, so it is left out whenever a
+                # plain numeric version exists, or the row would offer a version winget never installs.
+                $stable = @($versions | Where-Object { $_ -match '^\d+(\.\d+)*$' })
+                if ($stable.Count -gt 0) { $versions = $stable }
                 return ($versions | Sort-Object { ConvertTo-SortableVersion $_ } | Select-Object -Last 1)
             }
             """;
@@ -1489,13 +1506,15 @@ public static class WingetUpgradeScript
                     # saying it never heard of the product, which can only be cleared, never uninstalled. Backed up, then deleted.
                     if ($okCodes -notcontains $LASTEXITCODE) {
                         $wingetCode = $LASTEXITCODE
-                        foreach ($entry in @(Get-NamedUninstallEntries)) {
-                            if (-not (ConvertTo-PackedProductCode $entry.KeyName)) { continue }
+                        $leftovers = @(Get-NamedUninstallEntries)
+                        if ($leftovers.Count -eq 0) { [Console]::Error.WriteLine("no HKLM uninstall entry is named '$AppName', so no leftover entry was cleared (an install kept in a user's own registry is not visible here)") }
+                        foreach ($entry in $leftovers) {
+                            if (-not (ConvertTo-PackedProductCode $entry.KeyName)) { [Console]::Error.WriteLine("the uninstall entry $($entry.KeyName) is not a Windows Installer product code, so it was kept"); continue }
                             $installer = New-Object -ComObject WindowsInstaller.Installer
                             try { $state = [int] $installer.GetType().InvokeMember('ProductState', 'GetProperty', $null, $installer, @($entry.KeyName)) }
                             catch { $state = 0 }
                             finally { [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($installer) }
-                            if ($state -ge 0) { continue }
+                            if ($state -ge 0) { [Console]::Error.WriteLine("Windows Installer knows $($entry.KeyName) (state $state), so the uninstall entry was kept"); continue }
                             $backups = 'C:\ProgramData\Kintsugi\removed-uninstall-entries'
                             New-Item -ItemType Directory -Path $backups -Force | Out-Null
                             $backup = Join-Path $backups ("$($entry.KeyName)-$(Get-Date -Format 'yyyyMMddHHmmss').reg")

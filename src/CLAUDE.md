@@ -894,6 +894,59 @@ composes its message out of the progress the coordinator was already holding —
 checking Linux packages, after 412 of 4000." The client reads `lastRunCancelled` *first*, because
 null `lastRunSucceeded` is also what "nothing has run since this server started" looks like.
 
+### Fixing and containing a finding (IP-1263)
+
+The CVE Reporting detail panel answers two questions per CVE: *is Kintsugi fixing this, and if not, what should an
+administrator do?* Everything below is computed on read from current fleet state, never stored, because every input
+(inventory, signatures, forced runs, failures, maintenance) changes under it. The one stored thing is the AI draft.
+
+**Which CVEs are forced automatically: known-exploited or Critical.** `PatchKnownExploitedCommand` (name kept)
+now also forces any CVE with a CVSS base score of `CriticalScore` (9.0) or more, from any CVSS version, derived
+scores included (`GetCriticalAsync`; an unscored CVE is not Critical). The clock is two days (`ScheduleFirst`)
+from NVD's published date, as a KEV's is from CISA's date added; no date means already late. It covers apps **and**
+the OS (Windows PCs and Macs, never Server, never Linux), the same as KEV forcing. That was Shane's call
+(18 Dec 2026), knowing that most Patch Tuesdays will now force an install and restart on PCs still behind two days
+after publication. The timeline names the requester `CriticalRequester` unless a due KEV matches the same
+(subject, version), when `Requester` wins. Every other rule is unchanged; the facts the planner shares with the
+pass (`Passing`, `IsScriptFault`, `IsReachable`, `OperatingSystemRunName`) live in `ForcedRunRules`, so the panel
+cannot promise a fix the pass would not raise.
+
+**Per host, one status, the first rule that matches** (`CveRemediationPlanner`, `RemediationStatus`). The order is the
+point. Applications: managed elsewhere (Kintsugi must not touch what it does not own) > maintenance > an unexpired
+run (`PatchNowRaised`; after maintenance because a run raised before it began will not be acted on) > per-user
+install (no agent is served its upgrade, whatever research found) > no path (`NoUpgradePath` when research found
+none, else `NotResearched`) > unsigned > the script's own failing > an update waiting (`PatchingOnSchedule`, or
+`Offline` when unseen for a day) > `NoFixYet`. Operating systems: maintenance > raised run > Linux
+(`DistributionUpdates`) > not Windows/macOS (`NoUpgradePath`) > Server (`ServerWindow`) > a full disk > update
+waiting > `NoFixYet`. A Linux package is one `DistributionUpdates` line with its host count. **Patchable** is
+`PatchNowRaised`, `PatchingOnSchedule`, `DistributionUpdates` and `Offline`; every other status needs containment.
+The planner reads each source once and answers for many CVEs (`// shortcut:` fleet-wide rows per call, fine at a few
+thousand hosts); the panel asks for one, the draft pass for all automatic ones.
+
+**Patch now for any CVE** (`POST /api/admin/vulnerabilities/{cveId}/patch-now`, `RequestCvePatchNowCommand`): raises
+a `ForcedPatchRun` for each (host, subject) the planner puts in `PatchingOnSchedule` (so never an unsigned script,
+a host in maintenance, or one that already has a run), on the timeline under the administrator's name from the
+session. The run carries no script, as always.
+
+**Containment steps are rules from facts** (`ContainmentRules`): CISA's required action and due date, then one step
+per non-patchable status present (what to do about *that* reason), then one step chosen from the CVSS vector's
+`AV`/`UI` (any of v2, v3.x, v4.0), then the compromise advice for a KEV. No model is involved. NVD's links tagged
+Mitigation, Vendor Advisory or Patch (https only, at most ten) are kept on `Vulnerability.NvdReferences`, replaced
+on every NVD apply, so existing rows fill in as the assessment re-fetches them. OSV advisories' references are not kept.
+
+**The AI draft, and why it is allowed.** `ContainmentAdviceBackgroundService` runs `DraftContainmentAdviceCommand`
+hourly (first pass five minutes after start) and stores a `CveContainmentDraft` per CVE: up to six steps and the https
+sources the model cited, for **known-exploited and Critical CVEs only** that are on the fleet and need
+containment. The line this codebase draws (`ICpeSuggestionClient`, `VantaResourceBuilder`) is about facts that drive
+automation. The draft drives none: it is shown, labelled as a draft with its sources, and is never an input to
+matching, to a script, to a signature, or to anything an agent runs. Its limits: five CVEs a pass, KEV first then
+score then host count; a CVE is skipped while its draft is newer than NVD's last change to it, or its last attempt
+failed under 24 hours ago; the pass stops at `AiBudgetReachedException`; a draft with no https source is no draft;
+the prompt carries the CVE id, vector, CISA's action, product names and versions and the reasons in words, and
+never a host, serial, address, person or department; the NVD description in it is untrusted and delimited as
+`BuildFailureClassificationPrompt` delimits installer output. The call is `AiFeature.ContainmentAdvice`, which
+searches the web and so falls back to script research only. It does nothing when no AI provider is configured.
+
 ### Linux packages: a second source, because NVD cannot answer this question
 
 **Distribution packages are assessed against OSV, never against NVD's CPE ranges, and that is a
@@ -1326,14 +1379,16 @@ work list and `is_patchable` still verifies the signature against the key pinned
 forced run cannot make an unsigned script runnable. Do not add a script, a signature, or a "skip the
 check" flag to this shape; the admin UI disables the button on an unsigned row instead.
 
-**A known-exploited application is forced without anyone asking** (IP-1120, the "KEVs down" priority).
+**A known-exploited or Critical application is forced without anyone asking** (IP-1120, the "KEVs down" priority;
+Critical added by IP-1263, see "Fixing and containing a finding").
 `KnownExploitedPatchBackgroundService` runs `PatchKnownExploitedCommand` hourly: every installation at a
-version with a CISA KEV match (`GetKnownExploitedApplicationCveMatchesAsync`, so only what NVD's ranges say is
-affected) whose path is signed and behind (`InstallationPatchStatus.UpdateAvailable == true`, `Signed`, and
-`Platform` for the run) gets a run, on the timeline as `PatchKnownExploitedCommand.Requester`. Before that, an
+version with a due CISA KEV or Critical (CVSS 9.0 or more) match (`GetApplicationCveMatchesAsync` narrowed to the
+due CVEs, so only what NVD's ranges say is affected) whose path is signed and behind (`InstallationPatchStatus.UpdateAvailable == true`, `Signed`, and
+`Platform` for the run) gets a run, on the timeline as `PatchKnownExploitedCommand.Requester` (or `CriticalRequester` when only a Critical CVE
+caused it; KEV wins when both match). Before that, an
 NVD/CISA KEV with a fix waiting sat until the host's own cycle, which the person at the desk can delay; only
-the KEV backlog counted it. Five rules, each in the handler's remarks: only a CVE CISA listed more than
-`ScheduleFirst` (2 days) ago, so the scheduled cycle and Chrome's own updater get the first go; never unknown or
+the KEV backlog counted it. Five rules, each in the handler's remarks: only a CVE CISA listed (or, for Critical,
+NVD published) more than `ScheduleFirst` (2 days) ago, so the scheduled cycle and Chrome's own updater get the first go; never unknown or
 current (nothing to run; they stay in the backlog as the "why is it still open" cases); not in maintenance or
 unseen for a day (it gets one within the hour of checking in);
 one run per (host, application) a day, collected or not, which is also the daily retry; and not while an
@@ -1342,7 +1397,7 @@ the repair drafter, which takes KEV applications first, and signing the repair c
 pass forces the fixed script. A passing cause and a package manager's failure are still forced.
 
 **The operating system too, on Windows PCs and Macs** (Shane, 10 Dec 2026, knowing it restarts them). A host whose
-build matches a due KEV (`GetKnownExploitedOperatingSystemCveMatchesAsync` against `OperatingSystemSubject.Derive`,
+build matches a due KEV or Critical CVE (`GetOperatingSystemCveMatchesAsync` against `OperatingSystemSubject.Derive`,
 the Hosts list's own pairing) and reports `OperatingSystemUpdateAvailable == true` gets a run named `Windows` or
 `macOS`: the name Patch Health's Patch now sends and each agent's `run_forced` reads as "install the OS update". On
 Windows it installs and the restart follows the restart policy, as that button's does. On a Mac it installs only
@@ -1683,8 +1738,8 @@ application with a counter, and a forced run did not say who asked for it.
 **Written in the same transaction as the change it describes.** `IHostEventRecorder` only adds to
 the unit of work; the calling handler saves. Eight places write: `RequestForcedPatchRunsCommandHandler`
 (Patch now, with the administrator), `ReportUpdateDownloadsCommandHandler` (Patch now once the disk has room,
-by `DiskFreedRequester`), `PatchKnownExploitedCommandHandler` (Patch now for a known-exploited application, by
-its `Requester`), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
+by `DiskFreedRequester`), `PatchKnownExploitedCommandHandler` (Patch now for a known-exploited or Critical application, by
+its `Requester` or `CriticalRequester`), `RequestCvePatchNowCommandHandler` (Patch now for one CVE, with the administrator), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
 `ReportPatchResultCommandHandler`, `ReportOperatingSystemPatchedCommandHandler`,
 `ReportPatchFailureCommandHandler` and `DismissPatchFailureCommandHandler`. A new place that changes
 patch state should record an event too, or the page tells a story with a hole in it.
@@ -2567,7 +2622,7 @@ run until an administrator switches dry run off**.
   `StatusType` come from Snipe's `status_label`; `SnipeItRunReport.StatusCounts` counts matched PCs per label and
   `StatusHosts` lists those whose type is anything but `deployable` (at HTW: Retired - Awaiting Certificate and Missing - Lost
   or Stolen are `undeployable`; Pending Disposal, Defective and Pending Wipe are `pending`), capped at 500. **Snipe's
-  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`; 2640 of 3388 at HTW), so
+  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`), so
   `ListArchivedAssetsAsync` reads them separately, for this report only: merging them into the sync's list would make a
   re-provisioned PC's serial look ambiguous and skip it. A PC whose only asset is archived is listed here, not under "Not
   in Snipe-IT". If that read fails the run only warns.
@@ -2794,6 +2849,14 @@ day (`kpi_snapshots`, unique per day and id; the command does nothing if today a
 history before the first snapshot cannot be rebuilt. "Prior" is the snapshot a week or more old; the trend
 lines need two days. This is also how Kintsugi is prepared, but not wired, to feed another report: the ids
 and the read are stable. There is deliberately no machine-to-machine token.
+
+**The exposure report answers "what is outstanding, how old, when zero" from the same data as the KEV chart.** `GET /api/admin/autonomy/exposure-report`
+(and `.csv`) is `GetExposureReportQuery`, built by the pure `ExposureReport.Build` from `HostCveExposure.LoadOpenExploitedAsync`, the CVE rows and `HostKevExposure`, so it cannot
+disagree with the chart. It carries two ages and says whose each is: `OldestListedUtc` is CISA's date added (the age that counts), and `OldestFirstSeenUtc` is only when Kintsugi
+first recorded the CVE on a device, so it is later than the real age for anything open before recording began. Its "zero by" date is a straight line through the last 30 recorded
+days of devices open (`ExposureReport.ZeroBy`): null with a stated reason when there are fewer than 7 points, the line is flat or rising, or zero is over a year away, because patching
+is not linear and new listings raise the count. It covers exploited CVEs matched through a confirmed CPE mapping, a Windows build with an update revision, and Linux packages; it does
+not cover network devices or anything unmapped, and the screen says so. The CSV holds only ids, numbers, bands and dates the server wrote, so no cell needs quoting.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a

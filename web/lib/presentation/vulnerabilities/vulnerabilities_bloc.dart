@@ -4,6 +4,7 @@ import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 
 import '../../core/network/api_exception.dart';
+import '../../domain/entities/cve_remediation.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
@@ -81,6 +82,26 @@ final class VulnerabilitiesRowExpansionToggled extends VulnerabilitiesEvent {
   List<Object?> get props => [cveId];
 }
 
+/// The open row asked what Kintsugi is doing about its CVE (the detail panel's "Fixing it" and "Containing it").
+final class VulnerabilityRemediationRequested extends VulnerabilitiesEvent {
+  const VulnerabilityRemediationRequested(this.cveId);
+
+  final String cveId;
+
+  @override
+  List<Object?> get props => [cveId];
+}
+
+/// Patch now for one CVE, from the detail panel. Reloads that CVE's remediation afterwards and reports how many hosts it raised.
+final class VulnerabilityPatchNowRequested extends VulnerabilitiesEvent {
+  const VulnerabilityPatchNowRequested(this.cveId);
+
+  final String cveId;
+
+  @override
+  List<Object?> get props => [cveId];
+}
+
 /// A CVE marked as not affecting a product, from the detail panel. The list reloads, because the
 /// decision removes findings and can empty a row.
 final class VulnerabilitiesNotAffectedMarked extends VulnerabilitiesEvent {
@@ -126,6 +147,10 @@ class VulnerabilitiesState extends Equatable {
     this.query = const VulnerabilityQuery(),
     this.expandedCveId,
     this.error,
+    this.remediation,
+    this.remediationLoading = false,
+    this.remediationError,
+    this.patchNowRaised,
   });
 
   final VulnerabilityOverview? overview;
@@ -143,6 +168,15 @@ class VulnerabilitiesState extends Equatable {
 
   final String? error;
 
+  /// What Kintsugi is doing about the open row's CVE, keyed by [CveRemediation.cveId]: one at a time, like the panel, and
+  /// dropped with it when the rows are reloaded.
+  final CveRemediation? remediation;
+  final bool remediationLoading;
+  final String? remediationError;
+
+  /// How many hosts the last Patch now raised a run for, shown beside the button until the panel closes.
+  final int? patchNowRaised;
+
   bool get knownExploitedOnly => query.knownExploitedOnly;
 
   VulnerabilitiesState copyWith({
@@ -153,6 +187,12 @@ class VulnerabilitiesState extends Equatable {
     String? error,
     bool clearExpanded = false,
     bool clearError = false,
+    CveRemediation? remediation,
+    bool? remediationLoading,
+    String? remediationError,
+    int? patchNowRaised,
+    bool clearRemediation = false,
+    bool clearRemediationError = false,
   }) =>
       VulnerabilitiesState(
         overview: overview ?? this.overview,
@@ -160,10 +200,16 @@ class VulnerabilitiesState extends Equatable {
         query: query ?? this.query,
         expandedCveId: clearExpanded ? null : (expandedCveId ?? this.expandedCveId),
         error: clearError ? null : (error ?? this.error),
+        // Closing or re-pointing the panel drops its remediation with it: a different CVE's answer must never show under this one.
+        remediation: clearRemediation || clearExpanded ? null : (remediation ?? this.remediation),
+        remediationLoading: clearRemediation || clearExpanded ? false : (remediationLoading ?? this.remediationLoading),
+        remediationError: clearRemediation || clearExpanded || clearRemediationError ? null : (remediationError ?? this.remediationError),
+        patchNowRaised: clearRemediation || clearExpanded ? null : (patchNowRaised ?? this.patchNowRaised),
       );
 
   @override
-  List<Object?> get props => [overview, loading, query, expandedCveId, error];
+  List<Object?> get props =>
+      [overview, loading, query, expandedCveId, error, remediation, remediationLoading, remediationError, patchNowRaised];
 }
 
 class VulnerabilitiesBloc extends Bloc<VulnerabilitiesEvent, VulnerabilitiesState> {
@@ -171,10 +217,14 @@ class VulnerabilitiesBloc extends Bloc<VulnerabilitiesEvent, VulnerabilitiesStat
     required GetVulnerabilityOverview getOverview,
     required MarkCveNotAffected markNotAffected,
     required RemoveCveNotAffected removeNotAffected,
+    required GetCveRemediation getRemediation,
+    required PatchCveNow patchCveNow,
     VulnerabilityQuery initialQuery = const VulnerabilityQuery(),
   })  : _getOverview = getOverview,
         _markNotAffected = markNotAffected,
         _removeNotAffected = removeNotAffected,
+        _getRemediation = getRemediation,
+        _patchCveNow = patchCveNow,
         super(VulnerabilitiesState(query: initialQuery)) {
     on<VulnerabilitiesRequested>((_, emit) => _load(emit, state.query));
 
@@ -212,11 +262,30 @@ class VulnerabilitiesBloc extends Bloc<VulnerabilitiesEvent, VulnerabilitiesStat
 
     on<VulnerabilitiesNotAffectedRemoved>((event, emit) => _changeThenLoad(emit, () => _removeNotAffected(event.id)));
 
-    on<VulnerabilitiesRowExpansionToggled>((event, emit) => emit(
-          state.expandedCveId == event.cveId
-              ? state.copyWith(clearExpanded: true)
-              : state.copyWith(expandedCveId: event.cveId),
-        ));
+    on<VulnerabilitiesRowExpansionToggled>((event, emit) {
+      if (state.expandedCveId == event.cveId) {
+        emit(state.copyWith(clearExpanded: true));
+        return;
+      }
+
+      // Opening another row drops the previous row's remediation before the new one is asked for.
+      emit(state.copyWith(expandedCveId: event.cveId, clearRemediation: true));
+      add(VulnerabilityRemediationRequested(event.cveId));
+    });
+
+    on<VulnerabilityRemediationRequested>((event, emit) => _loadRemediation(emit, event.cveId));
+
+    on<VulnerabilityPatchNowRequested>((event, emit) async {
+      try {
+        final raised = await _patchCveNow(event.cveId);
+        if (state.expandedCveId != event.cveId) return;
+        // Reloaded so the hosts just raised move from "on schedule" to "Patch now raised" and the button disables.
+        await _loadRemediation(emit, event.cveId);
+        if (state.expandedCveId == event.cveId) emit(state.copyWith(patchNowRaised: raised));
+      } on ApiException catch (error) {
+        if (state.expandedCveId == event.cveId) emit(state.copyWith(remediationError: error.message));
+      }
+    });
 
     on<VulnerabilitiesFiltersCleared>((_, emit) => _load(
           emit,
@@ -233,6 +302,21 @@ class VulnerabilitiesBloc extends Bloc<VulnerabilitiesEvent, VulnerabilitiesStat
   final GetVulnerabilityOverview _getOverview;
   final MarkCveNotAffected _markNotAffected;
   final RemoveCveNotAffected _removeNotAffected;
+  final GetCveRemediation _getRemediation;
+  final PatchCveNow _patchCveNow;
+
+  Future<void> _loadRemediation(Emitter<VulnerabilitiesState> emit, String cveId) async {
+    emit(state.copyWith(remediationLoading: true, clearRemediationError: true));
+    try {
+      final remediation = await _getRemediation(cveId);
+      // The reader may have closed this row or opened another while it was loading.
+      if (state.expandedCveId != cveId) return;
+      emit(state.copyWith(remediation: remediation, remediationLoading: false, clearRemediationError: true));
+    } on ApiException catch (error) {
+      if (state.expandedCveId != cveId) return;
+      emit(state.copyWith(remediationLoading: false, remediationError: error.message));
+    }
+  }
 
   Future<void> _changeThenLoad(Emitter<VulnerabilitiesState> emit, Future<void> Function() change) async {
     try {

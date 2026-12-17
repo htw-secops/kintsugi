@@ -7,6 +7,7 @@ import '../../data/repositories/application_repository_impl.dart';
 import '../../data/repositories/location_repository_impl.dart';
 import '../../data/repositories/kev_finding_repository_impl.dart';
 import '../../data/repositories/security_agent_install_repository_impl.dart';
+import '../../data/repositories/cve_remediation_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
 import '../../data/repositories/host_hardware_repository_impl.dart';
@@ -147,6 +148,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<AiUsageRepository>(AiUsageRepositoryImpl(api))
     ..registerSingleton<ManagedApplicationRepository>(ManagedApplicationRepositoryImpl(api))
     ..registerSingleton<ExposedApplicationRepository>(ExposedApplicationRepositoryImpl(api))
+    ..registerSingleton<CveRemediationRepository>(CveRemediationRepositoryImpl(api))
     ..registerSingleton<AdministratorsRepository>(AdministratorsRepositoryImpl(api))
     ..registerSingleton<AppearanceSettingsRepository>(AppearanceSettingsRepositoryImpl(api))
     ..registerSingleton<AuditSettingsRepository>(AuditSettingsRepositoryImpl(api))
@@ -203,6 +205,7 @@ void _registerUseCases() {
   final snipeIt = locator<SnipeItSettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
+  final cveRemediation = locator<CveRemediationRepository>();
   final vulnerabilitySettings = locator<VulnerabilitySettingsRepository>();
   final remoteControl = locator<RemoteControlRepository>();
 
@@ -239,6 +242,7 @@ void _registerUseCases() {
     ..registerSingleton(GetAutonomy(autonomy))
     ..registerSingleton(GetAutonomyCauseDevices(autonomy))
     ..registerSingleton(GetKevBacklog(autonomy))
+    ..registerSingleton(GetExposureReport(autonomy))
     ..registerSingleton(PatchAutonomyCause(autonomy))
     ..registerSingleton(GetDeviceReport(deviceReport))
     ..registerSingleton(GetLatestLogCollection(deviceReport))
@@ -360,6 +364,8 @@ void _registerUseCases() {
     ..registerSingleton(ParseSnipeItOfficeNetworks(snipeIt))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
+    ..registerSingleton(GetCveRemediation(cveRemediation))
+    ..registerSingleton(PatchCveNow(cveRemediation))
     ..registerSingleton(GetCpeMappings(vulnerabilities))
     ..registerSingleton(SearchCpeDictionary(vulnerabilities))
     ..registerSingleton(ConfirmCpeMapping(vulnerabilities))

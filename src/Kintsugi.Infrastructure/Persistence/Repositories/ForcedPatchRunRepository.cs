@@ -37,6 +37,11 @@ public class ForcedPatchRunRepository : IForcedPatchRunRepository
             .Where(r => r.HostId == hostId && r.ExpiresUtc > asOfUtc)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<ForcedPatchRun>> GetUnexpiredAsync(DateTimeOffset asOfUtc, CancellationToken cancellationToken) =>
+        await _context.ForcedPatchRuns.AsNoTracking()
+            .Where(r => r.ExpiresUtc > asOfUtc)
+            .ToListAsync(cancellationToken);
+
     public async Task AddAsync(ForcedPatchRun run, CancellationToken cancellationToken) =>
         await _context.ForcedPatchRuns.AddAsync(run, cancellationToken);
 }
