@@ -1569,12 +1569,16 @@ public static class WingetUpgradeScript
                     function Remove-PerUserMsiProducts {
                         $products = Get-PerUserMsiProducts
                         if ($null -eq $products) { return }
+                        # A run the agent kills at its ACTION_TIMEOUT never reaches the finally below and leaves its task under \Kintsugi\; the
+                        # next run registers its task with -Force, which replaces it (IP-1264 review, finding 3: accepted).
                         foreach ($product in $products) {
                             $sid = "$($product.UserSid)".Trim().ToUpperInvariant()
                             if (-not (ConvertTo-PackedProductCode $product.ProductCode)) { [Console]::Error.WriteLine("the per-user product $($product.ProductCode) of $AppName is not a product code, so it was skipped"); continue }
                             if ($sid -notmatch '^S-1-(5-21|12-1)(-\d+)+$') { [Console]::Error.WriteLine("the per-user product $($product.ProductCode) of $AppName names '$sid', which is not a user account SID, so it was skipped"); continue }
                             $result = Invoke-MsiexecAsOwner -ProductCode $product.ProductCode -Sid $sid
-                            if ($result -is [int64] -and @(0, 3010, 1641, 1605) -contains $result) {
+                            if ($result -is [int64] -and $result -eq 1605) {
+                                [Console]::Out.WriteLine("Windows Installer did not find $AppName for that person ($sid) (msiexec exited 1605)")
+                            } elseif ($result -is [int64] -and @(0, 3010, 1641) -contains $result) {
                                 [Console]::Out.WriteLine("removed $AppName, installed for one person ($sid), by running its uninstall as that person: msiexec exited $result")
                             } elseif ($result -is [int64]) {
                                 [Console]::Error.WriteLine("could not remove $AppName, installed for one person ($sid): msiexec exit $result")

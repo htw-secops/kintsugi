@@ -3000,7 +3000,7 @@ public class UpgradeScriptTests
     // msiexec for and answers with the given code.
     [Theory]
     // 1605 (already gone for that person) and 3010 are successes
-    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-5-21-1-2-3-1001", 1605, "RUN {39F7F98F-3A8C-43B4-B6C3-778FB442B040} S-1-5-21-1-2-3-1001", "removed Kintsugi Test App, installed for one person (S-1-5-21-1-2-3-1001), by running its uninstall as that person: msiexec exited 1605")]
+    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-5-21-1-2-3-1001", 1605, "RUN {39F7F98F-3A8C-43B4-B6C3-778FB442B040} S-1-5-21-1-2-3-1001", "Windows Installer did not find Kintsugi Test App for that person (S-1-5-21-1-2-3-1001) (msiexec exited 1605)")]
     [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-12-1-1-2-3-4", 3010, "RUN {39F7F98F-3A8C-43B4-B6C3-778FB442B040} S-1-12-1-1-2-3-4", "msiexec exited 3010")]
     // any other code is an error line
     [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-5-21-1-2-3-1001", 1603, "RUN {39F7F98F-3A8C-43B4-B6C3-778FB442B040} S-1-5-21-1-2-3-1001", "could not remove Kintsugi Test App, installed for one person (S-1-5-21-1-2-3-1001): msiexec exit 1603")]
@@ -3031,7 +3031,7 @@ public class UpgradeScriptTests
     // The uninstall branch run for real in pwsh against a fake winget that answers from a queue of "printed text|exit code",
     // Windows Installer busy for busyPolls polls, and no real sleeping (the clock moves instead). The output carries one
     // "[winget call]" per winget call and one "[slept]" per wait.
-    private static (int ExitCode, string Output)? RunUninstallWithQueue(string[] answers, int busyPolls)
+    private static (int ExitCode, string Output)? RunUninstallWithQueue(string[] answers, int busyPolls, string afterDefinitions = "function Get-PerUserMsiProducts { return , @() }", string beforeBlock = "function Test-WingetListed { return $true }")
     {
         var dir = Directory.CreateTempSubdirectory("kintsugi-uninstall-queue-");
         try
@@ -3063,9 +3063,8 @@ public class UpgradeScriptTests
                 function Test-InstallerBusy { return ($script:busy -gt 0) }
                 function Start-Sleep { param([int] $Seconds) $script:busy--; $script:clock = $script:clock.AddSeconds($Seconds); [Console]::Out.WriteLine('[slept]') }
                 function Get-Date { param([string] $Format) return $script:clock }
-                function Test-WingetListed { return $true }
-                function Get-PerUserMsiProducts { return , @() }
-                {{ActionModesText(WingetUpgradeScript.Build())}}
+                {{beforeBlock}}
+                {{ActionModesText(WingetUpgradeScript.Build()).Replace("$ranSilent = $false", afterDefinitions + "\n$ranSilent = $false", StringComparison.Ordinal)}}
                 """);
         }
         finally
@@ -3098,6 +3097,36 @@ public class UpgradeScriptTests
         Assert.Equal(sleeps, CountOf(result.Value.Output, "[slept]"));
         Assert.Equal(succeeds ? 0 : 1, result.Value.ExitCode);
         Assert.Equal(wingetCalls == 2, result.Value.Output.Contains("another installation was running; the uninstall is run once more now that Windows Installer is free", StringComparison.Ordinal));
+    }
+
+    /// <summary>IP-1264 review, finding 4: the per-user removal's finish path. winget answers 1605; the stubbed Windows
+    /// Installer lists one per-user product, which the stubbed owner-run removes; with nothing left the run exits 0. The stubs are
+    /// put after the block's own function definitions, so they win over the real ones.</summary>
+    [Theory]
+    [InlineData(0, 0, true)]
+    // the product is still registered afterwards: the run fails
+    [InlineData(0, 1, false)]
+    // the removal failed: it fails
+    [InlineData(1603, 0, false)]
+    public void WingetScript_PerUserRemovalThatLeavesNothing_ExitsZero_OtherwiseTheFailureStands(int msiexecExit, int leftBehind, bool succeeds)
+    {
+        var result = RunUninstallWithQueue(
+            ["Uninstall failed with exit code: 1605|-1978335184"],
+            0,
+            $$"""
+            $script:present = $true
+            $script:registered = 1
+            function Get-PerUserMsiProducts { if ($script:registered -gt 0) { return , @([pscustomobject]@{ ProductCode = '{39F7F98F-3A8C-43B4-B6C3-778FB442B040}'; UserSid = 'S-1-5-21-1-2-3-1001' }) } return , @() }
+            function Invoke-MsiexecAsOwner { param([string] $ProductCode, [string] $Sid) if ({{msiexecExit}} -eq 0) { $script:present = $false; $script:registered = {{leftBehind}} } return [int64] {{msiexecExit}} }
+            """,
+            "function Test-WingetListed { return $script:present }");
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(succeeds ? 0 : 1, result.Value.ExitCode);
+        Assert.Equal(msiexecExit == 0, result.Value.Output.Contains("removed Kintsugi Test App Nobody Installed, installed for one person (S-1-5-21-1-2-3-1001)", StringComparison.Ordinal));
     }
 
     /// <summary>A Windows Installer that is still busy at the ten-minute deadline is waited for 40 times and left alone: the
