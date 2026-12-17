@@ -1914,13 +1914,25 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
     public Task<string> WriteInvestigationAsync(AiProviderSettings settings, string prompt, CancellationToken cancellationToken) =>
         AskProviderRawAsync(settings, AiFeature.DeviceInvestigation, prompt, null, cancellationToken);
 
+    /// <summary>Removes the prompt's data delimiters from untrusted text, repeatedly: one pass turns "&gt;&gt;&gt;&gt;&gt;" into
+    /// "&gt;&gt;&gt;", which would close the block.</summary>
+    private static string StripDelimiters(string text)
+    {
+        while (text.Contains("<<<", StringComparison.Ordinal) || text.Contains(">>>", StringComparison.Ordinal))
+        {
+            text = text.Replace("<<<", "<").Replace(">>>", ">");
+        }
+
+        return text;
+    }
+
     private static string BuildFailureClassificationPrompt(string applicationName, string output, IReadOnlyList<string> categories)
     {
         // The output is untrusted: it is whatever a third-party installer printed. It goes in only as
         // delimited data, the delimiter is removed from it so it cannot close its own block, and the
         // reply is one token that the caller validates against the fixed list — nothing the model
         // writes is ever run, stored (beyond that token) or shown.
-        var data = output.Replace("<<<", "<").Replace(">>>", ">");
+        var data = StripDelimiters(output);
         return $$"""
             You classify why a software update failed. You have no tools and cannot run anything.
 
@@ -2035,7 +2047,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // so it cannot close its own block, and the reply is validated (ValidateContainmentAdvice) and only ever displayed:
         // nothing the model writes is run, signed, stored as a script or sent to an agent. No host name, serial, address,
         // person or department is ever in this prompt: the products, versions and reasons are fleet-wide facts.
-        var description = (request.Description ?? "(none)").Replace("<<<", "<").Replace(">>>", ">");
+        var description = StripDelimiters(request.Description ?? "(none)");
         return $$"""
             You advise an IT administrator on containing a published vulnerability until it can be patched.
             You may search the web. Use only what you actually read from the vendor's advisory, CISA or another

@@ -124,7 +124,6 @@ public class AdminVulnerabilitiesController : ControllerBase
     public async Task<ActionResult<ExposedApplicationsDto>> GetExposed(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetExposedApplicationsQuery(), cancellationToken));
 
-    /// <summary>The CPE mapping queue — every subject the fleet has, and how far each has got.</summary>
     /// <summary>What Kintsugi is doing about one CVE, per affected application or operating system and per host status,
     /// and, for what it cannot fix, the steps to contain it. Computed when asked, so opening a row is what costs.</summary>
     [HttpGet("{cveId}/remediation")]
@@ -143,6 +142,7 @@ public class AdminVulnerabilitiesController : ControllerBase
     public async Task<ActionResult<CvePatchNowResultDto>> PatchNow(string cveId, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new RequestCvePatchNowCommand(cveId, AdminRemoteControlController.DescribeRequester(User)), cancellationToken));
 
+    /// <summary>The CPE mapping queue — every subject the fleet has, and how far each has got.</summary>
     [HttpGet("mappings")]
     [ProducesResponseType(typeof(IReadOnlyList<CpeMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<CpeMappingDto>>> GetMappings(CancellationToken cancellationToken) =>
