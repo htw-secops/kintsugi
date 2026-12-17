@@ -362,6 +362,7 @@ abstract interface class AssetRegisterRepository {
     required List<String> healthCallers,
     required List<String> horizonCallers,
     required List<String> kevCallers,
+    required List<String> removalCallers,
   });
 
   /// Pulls now rather than at the next hour. Null when the pull is not enabled.

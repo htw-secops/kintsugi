@@ -19,6 +19,12 @@ public class HostRepository : IHostRepository
     public Task<Host?> GetBySerialNumberAsync(string serialNumber, CancellationToken cancellationToken) =>
         _context.Hosts.FirstOrDefaultAsync(h => h.SerialNumber == serialNumber, cancellationToken);
 
+    public Task<Host?> GetBySerialNumberIncludingRemovedAsync(string normalisedSerial, CancellationToken cancellationToken) =>
+        _context.Hosts
+            .Where(h => h.SerialNumber.Trim().ToUpper() == normalisedSerial)
+            .OrderBy(h => h.DeletedAtUtc != null)
+            .FirstOrDefaultAsync(cancellationToken);
+
     public Task<Host?> GetByHostnameAsync(string hostname, CancellationToken cancellationToken) =>
         _context.Hosts.FirstOrDefaultAsync(h => h.Hostname == hostname, cancellationToken);
 

@@ -15,8 +15,9 @@ namespace Kintsugi.Application.AssetRegister.Commands.UpdateAssetRegisterSetting
 /// <param name="HorizonCallers">Caller emails allowed to read the Horizon compliance feed. <b>Null keeps the stored list</b>, so a
 /// settings page built before the list existed cannot clear it by saving; an empty list clears it on purpose.</param>
 /// <param name="KevCallers">Caller emails allowed to read the known-exploited findings feed. Null keeps the stored list, the same way.</param>
+/// <param name="RemovalCallers">Caller emails allowed to ask for a host's removal by serial (IP-1257). Null keeps the stored list, the same way.</param>
 public record UpdateAssetRegisterSettingsCommand(
-    bool Enabled, string? EndpointUrl, string? HealthAudience, IReadOnlyList<string>? HealthCallers, IReadOnlyList<string>? HorizonCallers = null, IReadOnlyList<string>? KevCallers = null)
+    bool Enabled, string? EndpointUrl, string? HealthAudience, IReadOnlyList<string>? HealthCallers, IReadOnlyList<string>? HorizonCallers = null, IReadOnlyList<string>? KevCallers = null, IReadOnlyList<string>? RemovalCallers = null)
     : IRequest<AssetRegisterSettingsDto>;
 
 public class UpdateAssetRegisterSettingsCommandValidator : AbstractValidator<UpdateAssetRegisterSettingsCommand>
@@ -58,6 +59,14 @@ public class UpdateAssetRegisterSettingsCommandValidator : AbstractValidator<Upd
         RuleForEach(c => c.KevCallers)
             .Must(e => string.IsNullOrWhiteSpace(e) || AssetRegisterSettings.IsValidEmail(e))
             .WithMessage("'{PropertyValue}' is not an email address.");
+
+        RuleFor(c => c.RemovalCallers)
+            .Must(c => c is null || c.Count(e => !string.IsNullOrWhiteSpace(e)) <= AssetRegisterSettings.MaxRemovalCallers)
+            .WithMessage($"At most {AssetRegisterSettings.MaxRemovalCallers} callers.");
+
+        RuleForEach(c => c.RemovalCallers)
+            .Must(e => string.IsNullOrWhiteSpace(e) || AssetRegisterSettings.IsValidEmail(e))
+            .WithMessage("'{PropertyValue}' is not an email address.");
     }
 }
 
@@ -79,12 +88,12 @@ public class UpdateAssetRegisterSettingsCommandHandler : IRequestHandler<UpdateA
         var settings = await _repository.GetAsync(cancellationToken);
         if (settings is null)
         {
-            settings = AssetRegisterSettings.Create(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers, request.HorizonCallers, request.KevCallers);
+            settings = AssetRegisterSettings.Create(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers, request.HorizonCallers, request.KevCallers, request.RemovalCallers);
             await _repository.AddAsync(settings, cancellationToken);
         }
         else
         {
-            settings.Update(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers, request.HorizonCallers, request.KevCallers);
+            settings.Update(request.Enabled, request.EndpointUrl, request.HealthAudience, request.HealthCallers, request.HorizonCallers, request.KevCallers, request.RemovalCallers);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
