@@ -43,7 +43,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: ExposureReportBody(report: exposureReportFromJson(_json())))));
 
     expect(find.byKey(const Key('exposure-summary')), findsOneWidget);
-    expect(find.textContaining('4 devices have an exploited CVE open (3 past the 14-day target)'), findsOneWidget);
+    expect(find.textContaining('Devices with an exploited CVE open: 4 (3 past the 14-day target)'), findsOneWidget);
     expect(find.byKey(const Key('exposure-seen')), findsOneWidget);
     expect(find.textContaining('none recorded'), findsOneWidget);
     expect(find.textContaining('No date. Not enough history'), findsOneWidget);

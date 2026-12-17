@@ -65,8 +65,8 @@ class ExposureReportBody extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         Text('As of ${_day(report.asOfUtc)}', style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 8),
-        Text('${report.devicesOpen} devices have an exploited CVE open (${report.devicesPastTarget} past the 14-day target). '
-            '${report.cvesOpen} different CVEs, ${report.deviceCvePairs} device-and-CVE pairs.',
+        Text('Devices with an exploited CVE open: ${report.devicesOpen} (${report.devicesPastTarget} past the 14-day target). '
+            'Different CVEs: ${report.cvesOpen}. Device-and-CVE pairs: ${report.deviceCvePairs}.',
             key: const Key('exposure-summary')),
         const SizedBox(height: 8),
         Text('Listed by CISA: $listed', key: const Key('exposure-listed')),
