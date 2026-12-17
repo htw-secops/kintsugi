@@ -32,6 +32,7 @@ class _FakeRegister implements AssetRegisterRepository {
     required List<String> healthCallers,
     required List<String> horizonCallers,
     required List<String> kevCallers,
+    required List<String> removalCallers,
   }) async {
     if (refuseSave != null) throw refuseSave!;
     saved = {
@@ -41,6 +42,7 @@ class _FakeRegister implements AssetRegisterRepository {
       'healthCallers': healthCallers,
       'horizonCallers': horizonCallers,
       'kevCallers': kevCallers,
+      'removalCallers': removalCallers,
     };
     stored = AssetRegisterSettings(
       enabled: enabled,
@@ -49,6 +51,7 @@ class _FakeRegister implements AssetRegisterRepository {
       healthCallers: healthCallers,
       horizonCallers: horizonCallers,
       kevCallers: kevCallers,
+      removalCallers: removalCallers,
     );
     return stored;
   }
@@ -94,6 +97,7 @@ void main() {
         healthCallers: const ['reader@project.example.com', 'other@project.example.com'],
         horizonCallers: const [],
         kevCallers: const [],
+        removalCallers: const [],
         lastPullUtc: DateTime.utc(2026, 12, 1, 0, 40),
         lastPullStatus: 'error',
         lastPullCount: 0,
@@ -106,6 +110,7 @@ void main() {
       'https://register.example.com/v1/register',
       'https://kintsugi.example.com/health',
       'reader@project.example.com\nother@project.example.com',
+      '',
       '',
       '',
     ]);
@@ -122,6 +127,9 @@ void main() {
 
     expect(find.textContaining("The token's audience is this URL, exactly as saved here"), findsOneWidget);
     expect(find.textContaining('Empty refuses everyone'), findsOneWidget);
+    // The removal list says what its callers can do: uninstall an agent from an end-user device.
+    expect(find.text('MAY REMOVE HOSTS (DEVICE DECOMMISSION)'), findsOneWidget);
+    expect(find.textContaining('uninstall its agent from any end-user device by serial'), findsOneWidget);
     expect(find.text('No pull yet'), findsOneWidget);
     expect(find.text('Never'), findsOneWidget);
   });
@@ -135,6 +143,7 @@ void main() {
     await tester.enterText(fields.at(2), 'reader@project.example.com\n\n other@project.example.com \n');
     await tester.enterText(fields.at(3), ' horizon@project.example.com ');
     await tester.enterText(fields.at(4), ' kev@project.example.com ');
+    await tester.enterText(fields.at(5), ' decommission@project.example.com ');
     await tester.tap(find.text('Pull from the asset register'));
     await tester.tap(find.text('Save Settings'));
     await tester.pumpAndSettle();
@@ -146,6 +155,7 @@ void main() {
       'healthCallers': ['reader@project.example.com', 'other@project.example.com'],
       'horizonCallers': ['horizon@project.example.com'],
       'kevCallers': ['kev@project.example.com'],
+      'removalCallers': ['decommission@project.example.com'],
     });
     expect(find.text('Settings saved.'), findsOneWidget);
   });
@@ -156,6 +166,7 @@ void main() {
       'EndpointUrl': ['The register URL must be https.'],
       'HealthAudience': ['The audience must be a URL.'],
       'HealthCallers[1]': ['"nope" is not an email address.'],
+      'RemovalCallers[0]': ['"nah" is not an email address.'],
     });
 
     await tester.tap(find.text('Save Settings'));
@@ -164,6 +175,7 @@ void main() {
     expect(find.text('The register URL must be https.'), findsOneWidget);
     expect(find.text('The audience must be a URL.'), findsOneWidget);
     expect(find.text('"nope" is not an email address.'), findsOneWidget);
+    expect(find.text('"nah" is not an email address.'), findsOneWidget);
     expect(find.text('Settings saved.'), findsNothing);
     // Field errors, so no general alert repeating the summary.
     expect(find.text('One or more validation errors occurred.'), findsNothing);

@@ -41,6 +41,9 @@ public class AssetRegisterSettings : BaseEntity
     /// <summary>Service accounts allowed to read the known-exploited findings feed. Its own cap, like its own list.</summary>
     public const int MaxKevCallers = 20;
 
+    /// <summary>Service accounts allowed to ask for a host's removal by serial (IP-1257). Its own cap, like its own list.</summary>
+    public const int MaxRemovalCallers = 20;
+
     /// <summary>The longest an email address can be (RFC 5321).</summary>
     public const int MaxEmailLength = 254;
 
@@ -77,6 +80,12 @@ public class AssetRegisterSettings : BaseEntity
     /// shared (<see cref="HealthAudience"/>); the list is what says who may ask.</summary>
     public string KevCallers { get; private set; } = string.Empty;
 
+    /// <summary>The caller emails allowed to ask Kintsugi to remove a host by serial (IP-1257), lower-cased, one per line.
+    /// A list of its own, and the most dangerous one: each listed caller can make Kintsugi uninstall its agent from an
+    /// end-user device, where the others only read. So being a host-health, Horizon or KEV caller never allows this, nor
+    /// the reverse. Empty refuses every caller. The audience is shared (<see cref="HealthAudience"/>).</summary>
+    public string RemovalCallers { get; private set; } = string.Empty;
+
     public DateTimeOffset? LastPullUtc { get; private set; }
 
     /// <summary><see cref="StatusOk"/>, <see cref="StatusDisabled"/> or <see cref="StatusError"/>; null until the first pull.</summary>
@@ -95,20 +104,21 @@ public class AssetRegisterSettings : BaseEntity
     }
 
     public static AssetRegisterSettings Create(
-        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null, IEnumerable<string>? kevCallers = null)
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null, IEnumerable<string>? kevCallers = null, IEnumerable<string>? removalCallers = null)
     {
         var settings = new AssetRegisterSettings();
-        settings.Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers, kevCallers);
+        settings.Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers, kevCallers, removalCallers);
         return settings;
     }
 
     /// <param name="horizonCallers">Null keeps the stored list, so a settings page that predates the list cannot clear it by
     /// saving; an empty list clears it on purpose.</param>
     /// <param name="kevCallers">The same for the known-exploited findings list.</param>
+    /// <param name="removalCallers">The same for the host-removal list.</param>
     public void Update(
-        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null, IEnumerable<string>? kevCallers = null)
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers = null, IEnumerable<string>? kevCallers = null, IEnumerable<string>? removalCallers = null)
     {
-        Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers ?? HorizonCallerList, kevCallers ?? KevCallerList);
+        Apply(enabled, endpointUrl, healthAudience, healthCallers, horizonCallers ?? HorizonCallerList, kevCallers ?? KevCallerList, removalCallers ?? RemovalCallerList);
         MarkUpdated();
     }
 
@@ -118,6 +128,7 @@ public class AssetRegisterSettings : BaseEntity
 
     public IReadOnlyList<string> HorizonCallerList => Lines(HorizonCallers);
     public IReadOnlyList<string> KevCallerList => Lines(KevCallers);
+    public IReadOnlyList<string> RemovalCallerList => Lines(RemovalCallers);
 
     /// <summary>Whether <paramref name="email"/> may read host health. Case-insensitive; an empty list allows nobody.</summary>
     public bool IsHealthCaller(string? email) => IsListed(HealthCallerList, email);
@@ -128,6 +139,10 @@ public class AssetRegisterSettings : BaseEntity
     /// <summary>Whether <paramref name="email"/> may read the known-exploited findings feed. Case-insensitive; an empty list
     /// allows nobody, and being a host-health caller does not count.</summary>
     public bool IsKevCaller(string? email) => IsListed(KevCallerList, email);
+
+    /// <summary>Whether <paramref name="email"/> may ask for a host's removal by serial. Case-insensitive; an empty list
+    /// allows nobody, and being a host-health, Horizon or KEV caller does not count.</summary>
+    public bool IsRemovalCaller(string? email) => IsListed(RemovalCallerList, email);
 
     private static IReadOnlyList<string> Lines(string text) =>
         text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -187,7 +202,7 @@ public class AssetRegisterSettings : BaseEntity
     }
 
     private void Apply(
-        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers, IEnumerable<string>? kevCallers)
+        bool enabled, string? endpointUrl, string? healthAudience, IEnumerable<string>? healthCallers, IEnumerable<string>? horizonCallers, IEnumerable<string>? kevCallers, IEnumerable<string>? removalCallers)
     {
         var url = Normalize(endpointUrl);
         if (url is not null && (url.Length > MaxUrlLength || !IsHttpsUrl(url)))
@@ -204,12 +219,14 @@ public class AssetRegisterSettings : BaseEntity
         var callers = NormalizeCallers(healthCallers, MaxHealthCallers, "host-health");
         var horizon = NormalizeCallers(horizonCallers, MaxHorizonCallers, "Horizon-compliance");
         var kev = NormalizeCallers(kevCallers, MaxKevCallers, "known-exploited-findings");
+        var removal = NormalizeCallers(removalCallers, MaxRemovalCallers, "host-removal");
 
         EndpointUrl = url;
         HealthAudience = audience;
         HealthCallers = string.Join('\n', callers);
         HorizonCallers = string.Join('\n', horizon);
         KevCallers = string.Join('\n', kev);
+        RemovalCallers = string.Join('\n', removal);
         Enabled = enabled;
         if (Enabled && !IsConfigured)
         {

@@ -7,6 +7,13 @@ public interface IHostRepository
     Task<Host?> GetByIdAsync(Guid id, CancellationToken cancellationToken);
     Task<Host?> GetBySerialNumberAsync(string serialNumber, CancellationToken cancellationToken);
 
+    /// <summary>The host holding this serial, removed or not, compared trimmed and ignoring case (<paramref name="normalisedSerial"/>
+    /// is already trimmed and upper-cased). A live row wins over a soft-deleted one with the same serial. **Tracked**, but
+    /// a caller wanting to remove it sends <c>RequestHostRemovalCommand</c> rather than changing it here. Unlike
+    /// <see cref="GetBySerialNumberAsync"/>, which is exact-case and hides nothing, this one exists for the decommission
+    /// route (IP-1257), which must tell "already removed" from "never existed".</summary>
+    Task<Host?> GetBySerialNumberIncludingRemovedAsync(string normalisedSerial, CancellationToken cancellationToken);
+
     /// <summary>The host holding this hostname, removed or not. Hostname is uniquely indexed, so
     /// this is what stands between a re-registering host and an unhandled constraint violation —
     /// see CreateHostCommandHandler. Deliberately not filtered on <see cref="Host.DeletedAtUtc"/>:

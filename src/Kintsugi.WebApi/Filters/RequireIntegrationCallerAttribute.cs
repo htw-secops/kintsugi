@@ -44,6 +44,7 @@ public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
         HostHealth,
         HorizonCompliance,
         KevFindings,
+        HostRemoval,
     }
 
     public RequireIntegrationCallerAttribute(CallerList list)
@@ -88,6 +89,7 @@ public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
         {
             CallerList.HorizonCompliance => settings?.HorizonCallerList,
             CallerList.KevFindings => settings?.KevCallerList,
+            CallerList.HostRemoval => settings?.RemovalCallerList,
             CallerList.HostHealth => settings?.HealthCallerList,
             _ => null, // a new CallerList value without its own arm refuses everyone
         };
@@ -118,6 +120,7 @@ public sealed class RequireIntegrationCallerAttribute : ActionFilterAttribute
         {
             CallerList.HorizonCompliance => settings.IsHorizonCaller(verified.Email),
             CallerList.KevFindings => settings.IsKevCaller(verified.Email),
+            CallerList.HostRemoval => settings.IsRemovalCaller(verified.Email),
             CallerList.HostHealth => settings.IsHealthCaller(verified.Email),
             _ => false,
         };

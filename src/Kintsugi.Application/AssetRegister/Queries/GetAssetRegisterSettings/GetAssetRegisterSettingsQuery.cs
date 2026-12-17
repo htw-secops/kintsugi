@@ -22,7 +22,7 @@ public class GetAssetRegisterSettingsQueryHandler : IRequestHandler<GetAssetRegi
         var held = await _records.CountAsync(cancellationToken);
 
         return stored is null
-            ? new AssetRegisterSettingsDto(false, null, null, [], [], [], null, null, null, null, held)
+            ? new AssetRegisterSettingsDto(false, null, null, [], [], [], [], null, null, null, null, held)
             : new AssetRegisterSettingsDto(
                 stored.Enabled,
                 stored.EndpointUrl,
@@ -30,6 +30,7 @@ public class GetAssetRegisterSettingsQueryHandler : IRequestHandler<GetAssetRegi
                 stored.HealthCallerList,
                 stored.HorizonCallerList,
                 stored.KevCallerList,
+                stored.RemovalCallerList,
                 stored.LastPullUtc,
                 stored.LastPullStatus,
                 stored.LastPullCount,
