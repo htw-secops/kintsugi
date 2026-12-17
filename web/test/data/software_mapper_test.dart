@@ -137,4 +137,66 @@ void main() {
     expect(secret.toString(), isNot(contains('should-not-appear')));
     expect(secret.props, isNot(contains('should-not-appear')));
   });
+
+  group('the Prohibit DTOs (IP-1265)', () {
+    test('reads an option from a package manager, scriptState by name', () {
+      final option = prohibitOptionFromJson({
+        'operatingSystem': 'Windows',
+        'hostCount': 374,
+        'source': 'packageManager',
+        'packageManager': 'winget',
+        'packageId': 'Example.Assistant',
+        'coveredHostCount': 336,
+        'outsideHostCount': 38,
+        'scriptState': 'NoActionMode',
+        'existingTitleId': '11111111-1111-1111-1111-111111111111',
+      });
+
+      expect(option.viaPackageManager, isTrue);
+      expect((option.packageManager, option.packageId), ('winget', 'Example.Assistant'));
+      expect((option.hostCount, option.coveredHostCount, option.outsideHostCount), (374, 336, 38));
+      expect(option.scriptState, SoftwareScriptState.noActionMode);
+      expect(option.existingTitleId, '11111111-1111-1111-1111-111111111111');
+    });
+
+    test('a custom option has no manager or id, and no existing title', () {
+      final option = prohibitOptionFromJson({
+        'operatingSystem': 'macOS',
+        'hostCount': 2,
+        'source': 'custom',
+        'packageManager': null,
+        'packageId': null,
+        'coveredHostCount': 2,
+        'outsideHostCount': 0,
+        'scriptState': 'Missing',
+        'existingTitleId': null,
+      });
+
+      expect(option.viaPackageManager, isFalse);
+      expect((option.packageManager, option.packageId, option.existingTitleId), (null, null, null));
+      expect(option.scriptState, SoftwareScriptState.missing);
+    });
+
+    test('a scriptState this client does not know reads as null, never as Ready', () {
+      final option = prohibitOptionFromJson({'operatingSystem': 'Linux', 'source': 'custom', 'scriptState': 'Quarantined'});
+
+      expect(option.scriptState, isNull);
+    });
+
+    test('reads a preview with its options, and a refusal with none', () {
+      final allowed = prohibitPreviewFromJson({
+        'applicationName': 'Example',
+        'refusal': null,
+        'options': [
+          {'operatingSystem': 'Windows', 'hostCount': 1, 'source': 'custom', 'scriptState': 'Ready'},
+        ],
+      });
+      final refused = prohibitPreviewFromJson({'applicationName': 'Kintsugi Patching Agent', 'refusal': 'Kintsugi cannot remove itself.', 'options': []});
+
+      expect(allowed.refusal, isNull);
+      expect(allowed.options.single.scriptState, SoftwareScriptState.ready);
+      expect(refused.refusal, 'Kintsugi cannot remove itself.');
+      expect(refused.options, isEmpty);
+    });
+  });
 }
