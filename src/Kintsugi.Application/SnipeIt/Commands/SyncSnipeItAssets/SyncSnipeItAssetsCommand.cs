@@ -120,12 +120,23 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             .ToList();
 
         IReadOnlyList<SnipeItAsset> assets;
+        IReadOnlyList<SnipeItAsset> archived = [];
+        string? archivedError = null;
         IReadOnlyList<SnipeItItem> models, manufacturers;
         try
         {
             assets = await _snipe.ListAssetsAsync(connection, cancellationToken);
             models = await _snipe.ListAsync(connection, SnipeItList.Models, cancellationToken);
             manufacturers = await _snipe.ListAsync(connection, SnipeItList.Manufacturers, cancellationToken);
+            try
+            {
+                archived = await _snipe.ListArchivedAssetsAsync(connection, cancellationToken);
+            }
+            catch (ExternalServiceException ex)
+            {
+                // Only the status report needs them: a failed read leaves it without archived PCs, never stops the sync.
+                archivedError = $"Archived assets could not be read, so PCs marked Retired - Disposed are not listed. {ex.Message}";
+            }
         }
         catch (ExternalServiceException ex)
         {
@@ -136,7 +147,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
 
         // The office internet addresses are the Printers page's (SnipeItOffice): one list, read once per run.
         var offices = await _printers.GetSettingsAsync(cancellationToken);
-        var plan = Planner.Build(settings, hosts, assets, models, manufacturers, offices);
+        var plan = Planner.Build(settings, hosts, assets, models, manufacturers, offices, archived);
         if (!dryRun)
         {
             // "Allow this run once" is spent by the next real run that gets as far as a plan, whatever that run turns out
@@ -162,7 +173,8 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         var unchanged = plan.Matched - updates;
         var skipped = plan.Skipped.Take(SnipeItSync.MaxListEntries).ToList();
         var notInSnipe = plan.NotInSnipe.Take(SnipeItSync.MaxListEntries).ToList();
-        var warnings = plan.Warnings.Take(SnipeItSync.MaxListEntries).ToList();
+        var statusHosts = plan.StatusHosts?.Take(SnipeItSync.MaxListEntries).ToList();
+        var warnings = plan.Warnings.Concat(archivedError is null ? [] : [archivedError]).Take(SnipeItSync.MaxListEntries).ToList();
         var truncated = plan.Writes.Count > SnipeItSync.MaxPlanEntries;
 
         if (dryRun || (tripped && !allowOnce))
@@ -174,7 +186,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                   + "create when nothing matched). Check the plan, then use \"Allow this run once\" if the change is meant.";
             return await RecordAsync(settings,
                 new SnipeItRunReport(now, dryRun, !tripped || dryRun, error, hosts.Count, plan.Matched, plan.NotInSnipe.Count, updates,
-                    unchanged, 0, breaker, skipped, [], warnings, planned, truncated, plan.Monitors, notInSnipe),
+                    unchanged, 0, breaker, skipped, [], warnings, planned, truncated, plan.Monitors, notInSnipe, plan.StatusCounts, statusHosts),
                 cancellationToken);
         }
 
@@ -256,7 +268,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         return await RecordAsync(settings,
             new SnipeItRunReport(now, false, true, null, hosts.Count, plan.Matched, plan.NotInSnipe.Count, updated, unchanged, failed,
                 breaker, skipped, failures, warnings, planned, truncated,
-                plan.Monitors with { Created = monitorsCreated, Updated = monitorsUpdated, CheckedOut = monitorsCheckedOut }, notInSnipe),
+                plan.Monitors with { Created = monitorsCreated, Updated = monitorsUpdated, CheckedOut = monitorsCheckedOut }, notInSnipe, plan.StatusCounts, statusHosts),
             cancellationToken);
     }
 
@@ -364,7 +376,9 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         IReadOnlyList<string> Warnings,
         IReadOnlyDictionary<string, int> ManufacturerIds,
         SnipeItMonitorSummary Monitors,
-        IReadOnlyList<SnipeItNotInSnipe> NotInSnipe);
+        IReadOnlyList<SnipeItNotInSnipe> NotInSnipe,
+        IReadOnlyDictionary<string, int>? StatusCounts = null,
+        IReadOnlyList<SnipeItHostStatus>? StatusHosts = null);
 
     /// <summary>Builds the plan from what was read; pure, so a dry run and a real run plan exactly alike.</summary>
     internal static class Planner
@@ -375,8 +389,15 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             IReadOnlyList<SnipeItAsset> assets,
             IReadOnlyList<SnipeItItem> models,
             IReadOnlyList<SnipeItItem> manufacturers,
-            PrinterSettings? offices = null)
+            PrinterSettings? offices = null,
+            IReadOnlyList<SnipeItAsset>? archived = null)
         {
+            var archivedBySerial = (archived ?? [])
+                .Where(a => !string.IsNullOrWhiteSpace(a.Serial))
+                .GroupBy(a => SnipeItSync.Key(a.Serial))
+                .Where(g => g.Count() == 1)
+                .ToDictionary(g => g.Key, g => g.Single(), StringComparer.Ordinal);
+
             var bySerial = assets
                 .Where(a => !string.IsNullOrWhiteSpace(a.Serial))
                 .GroupBy(a => SnipeItSync.Key(a.Serial))
@@ -402,7 +423,25 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             var skipped = new List<SnipeItSkip>();
             var warnings = new List<string>();
             var notInSnipe = new List<SnipeItNotInSnipe>();
+            var statusCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var statusHosts = new List<SnipeItHostStatus>();
             var matched = 0;
+
+            // Counts every status; lists a PC whose status is anything but deployable (archived, undeployable, pending), so
+            // Pending Disposal and Pending Wipe show beside Retired and Missing.
+            void AddStatus(Host host, SnipeItAsset asset)
+            {
+                if (string.IsNullOrWhiteSpace(asset.StatusName))
+                {
+                    return;
+                }
+
+                statusCounts[asset.StatusName] = statusCounts.GetValueOrDefault(asset.StatusName) + 1;
+                if (asset.StatusType is not (null or "deployable"))
+                {
+                    statusHosts.Add(new SnipeItHostStatus(host.Hostname, host.SerialNumber.Trim(), asset.StatusName, asset.StatusType, host.LastSeenUtc));
+                }
+            }
 
             foreach (var (host, inventory) in hosts)
             {
@@ -424,11 +463,20 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                 // on at provisioning and recorded then, so a sync-created asset would carry a placeholder tag, and once
                 // provisioning recorded the PC itself its serial would be on two assets and skipped as ambiguous for good.
                 // Not a write, not an error, and not counted by the breaker or the failed-write limit.
+                if (candidates is null && archivedBySerial.TryGetValue(SnipeItSync.Key(host.SerialNumber), out var gone))
+                {
+                    // Only an archived asset holds this serial: the PC is finished with in Snipe, not missing from it.
+                    AddStatus(host, gone);
+                    continue;
+                }
+
                 if (candidates?.Single() is not { } asset)
                 {
                     notInSnipe.Add(new SnipeItNotInSnipe(host.Hostname, host.SerialNumber.Trim(), host.LastSeenUtc));
                     continue;
                 }
+
+                AddStatus(host, asset);
 
                 var values = new Dictionary<string, object>(StringComparer.Ordinal);
                 var changes = new List<SnipeItFieldChange>();
@@ -492,7 +540,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
             }
 
             var monitors = Monitors(settings, offices, hosts, bySerial, tags, modelIds, manufacturerIds, writes, skipped, warnings);
-            return new Plan(matched, writes, skipped, warnings, manufacturerIds, monitors, notInSnipe);
+            return new Plan(matched, writes, skipped, warnings, manufacturerIds, monitors, notInSnipe, statusCounts, statusHosts);
         }
 
         /// <summary>
