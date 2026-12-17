@@ -157,15 +157,16 @@ class _RemediationScreenState extends State<RemediationScreen> {
               _GroupHeader(group: group, count: shown.where((t) => (t.isDone ? 'done' : t.group) == group).length),
               KintsugiTable(
                 minWidth: 1030,
-                columns: const [
-                  TableColumnSpec(label: 'Done', width: FixedColumnWidth(60)),
-                  TableColumnSpec(label: 'Task', width: FlexColumnWidth(3)),
-                  TableColumnSpec(label: 'Type', width: FixedColumnWidth(100)),
-                  TableColumnSpec(label: 'Why', width: FlexColumnWidth(2.4)),
-                  TableColumnSpec(label: 'Affects', width: FlexColumnWidth(1.2)),
-                  TableColumnSpec(label: 'Fix', width: FlexColumnWidth(1.6)),
-                  TableColumnSpec(label: 'Status', width: FlexColumnWidth(1.4)),
-                  TableColumnSpec(label: '', width: FixedColumnWidth(160)),
+                columns: [
+                  const TableColumnSpec(label: 'Done', width: FixedColumnWidth(60)),
+                  const TableColumnSpec(label: 'Task', width: FlexColumnWidth(3)),
+                  // Sized to the widest chip, so "PATCHING" does not break mid-word.
+                  TableColumnSpec(label: 'Type', width: TableColumnSpec.forContent(StatusChip.widthFor(context, 'Patching'))),
+                  const TableColumnSpec(label: 'Why', width: FlexColumnWidth(2.4)),
+                  const TableColumnSpec(label: 'Affects', width: FlexColumnWidth(1.2)),
+                  const TableColumnSpec(label: 'Fix', width: FlexColumnWidth(1.6)),
+                  const TableColumnSpec(label: 'Status', width: FlexColumnWidth(1.4)),
+                  const TableColumnSpec(label: '', width: FixedColumnWidth(160)),
                 ],
                 rows: [
                   for (final t in shown.where((t) => (t.isDone ? 'done' : t.group) == group))
