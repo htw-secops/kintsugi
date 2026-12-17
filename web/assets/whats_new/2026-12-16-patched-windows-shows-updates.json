@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "On a Windows PC's Activity tab, clicking \"Patched Windows\" now shows which updates Windows installed, taken from the PC's Update history."
+    }
+  ]
+}

@@ -27,6 +27,7 @@ import '../bitlocker/host_bitlocker_keys_panel.dart';
 import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
 import 'os_failure_card.dart';
+import 'patched_windows_card.dart';
 import 'update_history_tab.dart';
 
 /// Everything about one host in one place: what is wrong with it, what happened to it and when, what
@@ -484,6 +485,13 @@ class _Activity extends StatelessWidget {
   bool _isOsFailure(HostEvent event) =>
       _osFailureRow(event) != null || const {'Windows', 'macOS', 'Linux'}.contains(event.subject);
 
+  bool _isWindowsPatched(HostEvent event) =>
+      event.kind == HostEventKind.operatingSystemPatched && event.subject == 'Windows';
+
+  /// The "Patched Windows" line just before [event] (the list is newest first), which is where its updates start.
+  HostEvent? _previousWindowsPatched(HostEvent event) =>
+      data.events.where((e) => _isWindowsPatched(e) && e.occurredUtc.isBefore(event.occurredUtc)).firstOrNull;
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
@@ -555,8 +563,16 @@ class _Activity extends StatelessWidget {
                                           : 'by ${event.actor}'),
                                       if (event.kind == HostEventKind.patchFailed && _isOsFailure(event) && !open.contains(event.id))
                                         const HintText('Click for details'),
+                                      if (_isWindowsPatched(event) && !open.contains(event.id))
+                                        const HintText('Click to see the updates'),
                                       if (open.contains(event.id) && event.kind == HostEventKind.patchFailed && _isOsFailure(event))
                                         OsFailureCard(event: event, failure: _osFailureRow(event), data: data)
+                                      else if (open.contains(event.id) && _isWindowsPatched(event))
+                                        PatchedWindowsCard(
+                                          hostId: data.hostId,
+                                          patchedUtc: event.occurredUtc,
+                                          sinceUtc: _previousWindowsPatched(event)?.occurredUtc,
+                                        )
                                       else if (open.contains(event.id) && event.detail != null)
                                         Padding(
                                           padding: const EdgeInsets.only(top: 6),
