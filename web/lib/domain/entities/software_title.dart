@@ -267,3 +267,66 @@ class SoftwareTitleDraft extends Equatable {
   @override
   List<Object?> get props => [name, packageManager, platform, packageId, detectAs, mode, secretNames, waitForPrinters, role];
 }
+
+/// What the Applications screen's Prohibit dialog shows for one application. Mirrors `ProhibitPreviewDto`: why it
+/// cannot be prohibited ([refusal], with no [options]), or what prohibiting it would do on each OS that has it.
+class ProhibitPreview extends Equatable {
+  const ProhibitPreview({required this.applicationName, this.refusal, this.options = const []});
+
+  final String applicationName;
+
+  /// The server's sentence for a name that may not be prohibited; null when it may.
+  final String? refusal;
+
+  final List<ProhibitOption> options;
+
+  @override
+  List<Object?> get props => [applicationName, refusal, options];
+}
+
+/// What one click would do on one OS. Mirrors `ProhibitOptionDto`. Worked out on the server and never sent back: the
+/// POST sends the name and the OS only, so the package id cannot be chosen from the browser.
+class ProhibitOption extends Equatable {
+  const ProhibitOption({
+    required this.operatingSystem,
+    required this.hostCount,
+    required this.viaPackageManager,
+    this.packageManager,
+    this.packageId,
+    required this.coveredHostCount,
+    required this.outsideHostCount,
+    required this.scriptState,
+    this.existingTitleId,
+  });
+
+  final String operatingSystem;
+  final int hostCount;
+
+  /// `source` was "packageManager"; otherwise a custom title that runs the application's own script.
+  final bool viaPackageManager;
+  final String? packageManager;
+  final String? packageId;
+  final int coveredHostCount;
+
+  /// Hosts that have it installed some other way, which the title will not remove.
+  final int outsideHostCount;
+
+  /// Null for a value this client does not know, which the dialog reads as not ready.
+  final SoftwareScriptState? scriptState;
+
+  /// A software title for this application and OS already exists.
+  final String? existingTitleId;
+
+  @override
+  List<Object?> get props => [
+        operatingSystem,
+        hostCount,
+        viaPackageManager,
+        packageManager,
+        packageId,
+        coveredHostCount,
+        outsideHostCount,
+        scriptState,
+        existingTitleId,
+      ];
+}

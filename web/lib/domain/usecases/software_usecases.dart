@@ -107,3 +107,22 @@ class DeleteScriptSecret {
 
   Future<SoftwareOverview> call(String name) => _repository.deleteSecret(name);
 }
+
+/// What the Applications screen's Prohibit button would do for one application, or why it may not.
+class GetProhibitPreview {
+  const GetProhibitPreview(this._repository);
+
+  final SoftwareRepository _repository;
+
+  Future<ProhibitPreview> call(String applicationName) => _repository.prohibitPreview(applicationName);
+}
+
+/// Prohibits an application on one OS: a Prohibited title assigned to every end-user host there.
+class ProhibitApplication {
+  const ProhibitApplication(this._repository);
+
+  final SoftwareRepository _repository;
+
+  Future<SoftwareOverview> call(String applicationName, String operatingSystem) =>
+      _repository.prohibit(applicationName, operatingSystem);
+}
