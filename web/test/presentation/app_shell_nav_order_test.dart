@@ -83,6 +83,7 @@ void main() {
       'Vulnerabilities',
       'Baselines',
       'Printers',
+      'Wi-Fi',
       'Sync',
       'Settings',
       'Overview',

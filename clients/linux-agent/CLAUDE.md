@@ -243,8 +243,8 @@ The agent only reports it; it does not restart the host.
 
 ## Wi-Fi (`wifi.rs`, 0.34)
 
-Networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1270), replacing the NinjaOne "Linux WIFI HTW Device
-profile creation" script. What the three agents share is in `clients/CLAUDE.md`, "Wi-Fi networks"; everything above
+Networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1270), replacing the NinjaOne Linux Wi-Fi
+profile creation script. What the three agents share is in `clients/CLAUDE.md`, "Wi-Fi networks"; everything above
 `// ---- Linux ----` in `wifi.rs` is the Windows file's, byte for byte. It runs in the root unit's `register_and_report`, on
 the timer check-in with an identity and a policy, just before `upgrade::act_on_assigned`. State is `wifi.json` in the state
 directory (`config::wifi_state_path`), set to `0600` after every save.

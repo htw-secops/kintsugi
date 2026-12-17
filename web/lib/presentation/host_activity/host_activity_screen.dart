@@ -25,6 +25,7 @@ import '../patch_health/patch_now_dialog.dart';
 import '../hosts/host_hardware_panel.dart';
 import '../bitlocker/host_bitlocker_keys_panel.dart';
 import '../printers/host_printers_panel.dart';
+import '../wifi/host_wifi_panel.dart';
 import 'install_software_dialog.dart';
 import 'os_failure_card.dart';
 import 'patched_windows_card.dart';
@@ -443,6 +444,11 @@ class _Overview extends StatelessWidget {
         if (data.isWindows && HostPrintersPanel.available) ...[
           const SizedBox(height: 16),
           HostPrintersPanel(key: ValueKey('printers-${data.hostId}'), hostId: data.hostId),
+        ],
+        // Wi-Fi goes to Windows, macOS and Linux alike (IP-1266), so every host gets the panel.
+        if (HostWifiPanel.available) ...[
+          const SizedBox(height: 16),
+          HostWifiPanel(key: ValueKey('wifi-${data.hostId}'), hostId: data.hostId),
         ],
         // BitLocker recovery keys are escrowed by the Windows agent only (IP-1158); FileVault and LUKS are reported, never held.
         if (data.isWindows && HostBitLockerKeysPanel.available) ...[

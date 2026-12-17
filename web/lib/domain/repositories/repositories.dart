@@ -31,6 +31,7 @@ import '../entities/host_activity.dart';
 import '../entities/update_history.dart';
 import '../entities/patch_failure.dart';
 import '../entities/printer.dart';
+import '../entities/wifi_network.dart';
 import '../entities/remote_control_session.dart';
 import '../entities/session.dart';
 import '../entities/settings.dart';
@@ -855,4 +856,21 @@ abstract interface class LocationRepository {
 
   /// Null for either field means "use the fleet setting".
   Future<HostLocationSummary> setOverride(String hostId, {bool? enabled, int? intervalMinutes});
+}
+
+/// The Wi-Fi screen (`AdminWifiNetworksController`). Unlike printers a write does not answer with the whole
+/// screen: a save answers with the one network and a delete with nothing, so the bloc re-reads the list.
+abstract interface class WifiRepository {
+  Future<List<WifiNetwork>> read();
+
+  /// Adds a network ([id] null) or changes one. A blank password on an edit keeps the stored one.
+  Future<void> save(String? id, WifiNetworkDraft draft);
+
+  Future<void> delete(String id);
+
+  /// The devices one network is served to, with what each last reported.
+  Future<List<WifiNetworkHost>> hosts(String networkId);
+
+  /// The networks one device gets: the host page's Wi-Fi panel.
+  Future<List<HostWifi>> forHost(String hostId);
 }

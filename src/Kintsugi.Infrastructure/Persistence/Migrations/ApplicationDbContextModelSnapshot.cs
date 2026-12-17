@@ -2297,6 +2297,42 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("host_update_history", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.HostWifiState", b =>
+                {
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("WifiNetworkId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<int?>("LastJoinedRevision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LastJoinedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ReportedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("HostId", "WifiNetworkId");
+
+                    b.HasIndex("WifiNetworkId");
+
+                    b.ToTable("host_wifi_states", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.InstalledApplication", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4241,6 +4277,76 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("warranty_settings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.WifiNetwork", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<bool>("Everyone")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Hidden")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Linux")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("MacOs")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Passphrase")
+                        .IsRequired()
+                        .HasMaxLength(63)
+                        .HasColumnType("character varying(63)");
+
+                    b.PrimitiveCollection<List<string>>("Replaces")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Security")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Signature")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Ssid")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<bool>("Windows")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("wifi_networks", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.WindowsPatchBaseline", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4469,6 +4575,21 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.HasOne("Kintsugi.Domain.Entities.Host", null)
                         .WithMany()
                         .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.HostWifiState", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.Host", null)
+                        .WithMany()
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Kintsugi.Domain.Entities.WifiNetwork", null)
+                        .WithMany()
+                        .HasForeignKey("WifiNetworkId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
