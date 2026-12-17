@@ -445,7 +445,9 @@ impl State {
         // A refusal is on `retried` with setup's own reason, which has none of `has_named_cause`'s words; a rollback does,
         // even when the unexplained give-back already used its one retry on the same medium.
         let refused = self.retried.contains(&last) && !has_named_cause(because);
-        if !because.to_ascii_lowercase().contains("csboot.sys") || refused {
+        // An upgrade's refusal or rollback pushes onto `tried` but never touches `tried_because`, which may belong to an older
+        // medium: only a medium tried by a repair install is judged by it.
+        if !because.to_ascii_lowercase().contains("csboot.sys") || refused || self.purpose != Purpose::Repair {
             return false;
         }
         crate::logging::info(&format!("the in-place repair install rolled back on CrowdStrike's boot driver ({because}); that ISO is tried once more"));
@@ -1451,6 +1453,12 @@ function Test-InVendorFolder([string]$rel) {
     $prefix = 'System32\drivers\'
     if (-not $rel.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
     return $rel.Substring($prefix.Length).Contains('\')
+}
+
+# The signer certificate's common name, as `GetNameInfo('SimpleName')` gives it. Exactly `Microsoft Windows` is a Windows
+# component; a vendor's early-launch driver (CSBoot.sys) carries Microsoft's ELAM or hardware publisher signature instead.
+function Test-WindowsComponent([string]$signerName) {
+    return $signerName -ceq 'Microsoft Windows'
 }"#;
 
 /// PowerShell, run after setup exits 0 or 3 and before the repair is reported staged (IP-1154): every boot-start
@@ -1460,6 +1468,8 @@ function Test-InVendorFolder([string]$rel) {
 /// first boot into the new Windows failed (0xC1900101-0x20017); with only that file copied in, it completed.
 /// Setup leaves WESP (`drivers\wesp.sys`, `wesp_elam.sys`) out on purpose ("excluded from migration because it is a system
 /// object"); a run that copied them as well rolled back (IP-1154, 15 and 17 Dec 2026), so drivers directly in `drivers` stay.
+/// A driver signed as `Microsoft Windows` (exact common name; Windows' own components, as WESP is, including Defender's
+/// `drivers\wd`) is skipped too, so a Microsoft sub-folder setup leaves out is not copied in either.
 /// Only Start 0: drivers that start later may have been dropped on purpose. A file is never overwritten, and only a
 /// validly signed live file is copied, then checked by SHA-256. The result goes to `boot-drivers.json` ([`read_boot_drivers`]).
 /// A failure inside the step is output and never ends the run: setup has already staged.
@@ -1480,6 +1490,7 @@ const BOOT_DRIVERS_PS: &str = r#"        try {
                         if (-not (Test-Path -LiteralPath $live -PathType Leaf)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'the live file does not exist' }); continue }
                         $driverSignature = Get-AuthenticodeSignature -LiteralPath $live
                         if ($driverSignature.Status -ne 'Valid') { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = "the live file's signature is $($driverSignature.Status)" }); continue }
+                        if (Test-WindowsComponent $driverSignature.SignerCertificate.GetNameInfo('SimpleName', $false)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'a Windows component, which setup carries or leaves out on purpose' }); continue }
                         if (Test-Path -LiteralPath $target) { [void]$results.Add([ordered]@{ file = $rel; result = 'present'; reason = '' }); continue }
                         $folder = Split-Path -Parent $target
                         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
@@ -2155,6 +2166,34 @@ mod tests {
         }
 
         #[test]
+        fn only_the_exact_microsoft_windows_signer_is_a_windows_component() {
+            let run = |name: &str| {
+                let script = format!("{RESOLVE_DRIVER_PATH_PS}\nTest-WindowsComponent '{name}'");
+                let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            };
+            assert_eq!(run("Microsoft Windows"), "True");
+            for other in ["Microsoft Windows Hardware Compatibility Publisher", "Microsoft Windows Early Launch Anti-malware Publisher", "Microsoft Windows Publisher", "microsoft windows", "CrowdStrike, Inc.", ""] {
+                assert_eq!(run(other), "False", "{other}");
+            }
+        }
+
+        /// The live wesp.sys, where CI's Windows image has one: its signer reads as a Windows component through the same call the step makes.
+        #[test]
+        fn the_live_wesp_driver_is_a_windows_component_when_present() {
+            let wesp = std::path::Path::new(r"C:\Windows\System32\drivers\wesp.sys");
+            if !wesp.exists() {
+                return;
+            }
+            let script = format!(
+                "{RESOLVE_DRIVER_PATH_PS}\n$s = Get-AuthenticodeSignature -LiteralPath '{}'\nTest-WindowsComponent $s.SignerCertificate.GetNameInfo('SimpleName', $false)",
+                wesp.display()
+            );
+            let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
+        }
+
+        #[test]
         fn the_three_image_path_forms_resolve_and_anything_else_is_skipped() {
             let want = r"System32\drivers\CrowdStrike\CSBoot.sys";
             assert_eq!(resolve(r"\SystemRoot\System32\drivers\CrowdStrike\CSBoot.sys"), want);
@@ -2436,6 +2475,29 @@ mod tests {
         assert!(folder_test < BOOT_DRIVERS_PS.find("Copy-Item").unwrap(), "decided before anything is copied");
         assert!(RESOLVE_DRIVER_PATH_PS.contains("function Test-InVendorFolder"));
         assert!(!BOOT_DRIVERS_PS.contains("-Force"));
+        // A Windows component is skipped after the signature is read and before anything is copied.
+        let component = BOOT_DRIVERS_PS.find("Test-WindowsComponent $driverSignature").unwrap();
+        assert!(BOOT_DRIVERS_PS.find("$driverSignature = Get-AuthenticodeSignature").unwrap() < component);
+        assert!(component < BOOT_DRIVERS_PS.find("Copy-Item").unwrap());
+        assert!(BOOT_DRIVERS_PS.contains("a Windows component, which setup carries or leaves out on purpose"));
+    }
+
+    /// Review of IP-1154 K4: a medium an upgrade tried never takes the CSBoot give-back, whatever `tried_because` holds from an
+    /// older repair install.
+    #[test]
+    fn an_upgrade_medium_is_not_given_back_for_an_older_repair_installs_csboot_reason() {
+        // tried = [A: repair, CSBoot rollback; B: upgrade, refused]; the reason is still A's.
+        let mut state = tried_once(Some(CSBOOT_ROLLBACK), Some(START));
+        state.tried.push("iso-b".into());
+        state.retried.push("iso-b".into());
+        state.purpose = Purpose::Upgrade;
+        assert!(!state.give_back_csboot_rollback());
+        assert_eq!(state.tried, vec!["iso-a".to_string(), "iso-b".to_string()]);
+        assert!(!state.boot_driver_rule_retry);
+        // The same state as a repair install's is given back.
+        state.purpose = Purpose::Repair;
+        state.retried.clear();
+        assert!(state.give_back_csboot_rollback());
     }
 
     const CSBOOT_ROLLBACK: &str = r"Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and setup could not copy CrowdStrike\CSBoot.sys into the new Windows (setup's logs: C:\state)";
