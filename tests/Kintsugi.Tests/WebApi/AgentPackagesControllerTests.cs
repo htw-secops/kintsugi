@@ -87,6 +87,7 @@ public class AgentPackagesControllerTests
                 $"{nameof(HostsController)}.{nameof(HostsController.Enroll)}",
                 $"{nameof(IntegrationController)}.{nameof(IntegrationController.HorizonCompliance)}",
                 $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostHealth)}",
+                $"{nameof(IntegrationController)}.{nameof(IntegrationController.HostRemoval)}",
                 $"{nameof(IntegrationController)}.{nameof(IntegrationController.KevFindings)}",
                 $"{nameof(IntegrationController)}.{nameof(IntegrationController.VendorCveAlerts)}",
             },

@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "CVE Reporting > Where this comes from now names VulnCheck Known Exploited Vulnerabilities (VulnCheck KEV) as a source and credits VulnCheck (vulncheck.com), as VulnCheck's free terms ask. It says VulnCheck is read only when a token is set and never changes the exploited flags."}]}

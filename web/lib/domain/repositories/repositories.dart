@@ -29,6 +29,7 @@ import '../entities/host_exploited.dart';
 import '../entities/security_agent_install.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
+import '../entities/update_history.dart';
 import '../entities/patch_failure.dart';
 import '../entities/printer.dart';
 import '../entities/remote_control_session.dart';
@@ -260,6 +261,11 @@ abstract interface class HostActivityRepository {
   Future<int> setRetention(int months);
 }
 
+/// A Windows host's own Windows Update history — reads `/api/admin/update-history`.
+abstract interface class UpdateHistoryRepository {
+  Future<UpdateHistory> get(String hostId);
+}
+
 /// The Autonomy page's data — reads `/api/admin/autonomy`.
 abstract interface class AutonomyRepository {
   Future<Autonomy> get(AutonomyPeriod period, {String? month});
@@ -357,6 +363,7 @@ abstract interface class AssetRegisterRepository {
     required List<String> healthCallers,
     required List<String> horizonCallers,
     required List<String> kevCallers,
+    required List<String> removalCallers,
   });
 
   /// Pulls now rather than at the next hour. Null when the pull is not enabled.
@@ -745,6 +752,7 @@ abstract interface class VulnerabilitySettingsRepository {
     required int? assessmentsPerRun,
     required int? packagesPerRun,
     required bool? autoSuggestCpes,
+    bool? autoConfirmExactCpes,
   });
 }
 

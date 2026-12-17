@@ -44,6 +44,7 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
   final _healthCallers = TextEditingController();
   final _horizonCallers = TextEditingController();
   final _kevCallers = TextEditingController();
+  final _removalCallers = TextEditingController();
   bool _enabled = false;
 
   @override
@@ -53,6 +54,7 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
     _healthCallers.dispose();
     _horizonCallers.dispose();
     _kevCallers.dispose();
+    _removalCallers.dispose();
     super.dispose();
   }
 
@@ -62,6 +64,7 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
     _healthCallers.text = settings.healthCallers.join('\n');
     _horizonCallers.text = settings.horizonCallers.join('\n');
     _kevCallers.text = settings.kevCallers.join('\n');
+    _removalCallers.text = settings.removalCallers.join('\n');
     setState(() => _enabled = settings.enabled);
   }
 
@@ -80,6 +83,7 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
         healthCallers: _lines(_healthCallers),
         horizonCallers: _lines(_horizonCallers),
         kevCallers: _lines(_kevCallers),
+        removalCallers: _lines(_removalCallers),
       ));
 
   /// The callers' error, whether the server keyed it on the list or on one entry of it (`HealthCallers[1]`).
@@ -102,6 +106,13 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
       [
         for (final entry in state.fieldErrors.entries)
           if (entry.key.toLowerCase().startsWith('kevcallers[') && entry.value.isNotEmpty) entry.value.first,
+      ].firstOrNull;
+
+  static String? _removalCallersError(SettingsState<AssetRegisterSettings> state) =>
+      state.errorFor('RemovalCallers') ??
+      [
+        for (final entry in state.fieldErrors.entries)
+          if (entry.key.toLowerCase().startsWith('removalcallers[') && entry.value.isNotEmpty) entry.value.first,
       ].firstOrNull;
 
   Widget _text(TextEditingController controller, SettingsState<AssetRegisterSettings> state, String property,
@@ -218,6 +229,25 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
                         onChanged: (_) => _edited(),
                       ),
                     ),
+                    LabelledField(
+                      label: 'May remove hosts (device decommission)',
+                      hints: const [
+                        HintText(
+                          'Service-account emails, one per line. Each listed caller can make Kintsugi uninstall its agent '
+                          'from any end-user device by serial. A separate list from the others; servers are never removed this way. '
+                          'With none listed, nobody can.',
+                        ),
+                      ],
+                      child: KintsugiTextField(
+                        controller: _removalCallers,
+                        minLines: 3,
+                        maxLines: 8,
+                        keyboardType: TextInputType.multiline,
+                        hintText: 'decommission@project.example.com',
+                        errorText: _removalCallersError(settings),
+                        onChanged: (_) => _edited(),
+                      ),
+                    ),
                     Align(
                       alignment: Alignment.centerLeft,
                       child: PrimaryButton(
@@ -242,7 +272,8 @@ class _AssetRegisterFormState extends State<_AssetRegisterForm> {
       a.healthAudience == b.healthAudience &&
       a.healthCallers.join('\n') == b.healthCallers.join('\n') &&
       a.horizonCallers.join('\n') == b.horizonCallers.join('\n') &&
-      a.kevCallers.join('\n') == b.kevCallers.join('\n');
+      a.kevCallers.join('\n') == b.kevCallers.join('\n') &&
+      a.removalCallers.join('\n') == b.removalCallers.join('\n');
 }
 
 /// The last pull, read-only, and "Pull now". A pull that fails keeps every record, so "Error" beside a

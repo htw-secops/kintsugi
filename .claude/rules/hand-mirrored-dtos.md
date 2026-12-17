@@ -58,7 +58,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   reads; `snipe_url` lands in `AssetUrl`) and `IntegrationHostHealthResponse` (what host health answers). Nothing
   cross-checks them with the register. The admin UI mirrors `HostAssetDto` in `hostAssetFromJson` and
   `AssetRegisterSettingsDto` in `assetRegisterSettingsFromJson`; the settings' validation keys
-  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`, `KevCallers[n]`) are what put a field error under its box.
+  (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`, `KevCallers[n]`, `RemovalCallers[n]`) are what put a field error under its box.
+- **`HostRemovalResponse` (`POST /api/integration/v1/host-removal`, IP-1257) is mirrored by hand by GW Tools' decommission** (IP-1258), snake_case, pinned per property: `serial` (normalised) and `result`, a closed set of four words (`removal_requested`, `already_removed`, `not_found`, `server_refused`). The caller treats anything but a 200 with one of them as a failure, so a new word is a contract change on both cards.
 - **`IntegrationKevFindingsResponse` (`GET /api/integration/v1/kev-findings`) is mirrored by hand by the caller's collector**, snake_case, pinned
   per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) `found_at` may be null, and so may `exprt_rating` (the source's own risk word, upper-cased: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) and `kev_due_date` (CISA's due date as a plain date like `2026-11-22`, from the CVE row; null when vulnerability assessment is off, since that writes the row). They are facts as received, not a fix-by date: the caller works that out, and null means unknown, never "not overdue".
 - **`RegisterHostRequest.isServer` (IP-1128) is sent by Windows and Linux, never macOS**, mirrored by

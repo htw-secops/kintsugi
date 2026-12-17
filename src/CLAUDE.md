@@ -1667,6 +1667,24 @@ reminder, so an unsigned draft is not mentioned once and forgotten. The last pos
 settings row, stamped only after the webhook accepted it, so a deploy cannot post twice. The link is hash-routed
 (`/hosts#/applications/failed`) because the web app uses Flutter's default URL strategy.
 
+
+## Windows' own update history files failures and retries them (host_update_history)
+
+The Windows agent sends the newest 100 entries of the PC's own Windows Update history every hour, at check-in (`POST /api/update-history`,
+agent-only, in nginx's agent regex); the server replaces the host's rows each time. `UpdateHistoryFailureSync` then reads the
+newest *install*: **Failed and "succeeded with errors" are both a failure** (a half state nobody retries is worse than either
+answer), shown as Failed on the Update history tab. A failure not older than 14 days and with an update still waiting is filed
+through `ReportPatchFailureCommand` as a `Windows` row whose details start with `Windows Update history:`, so it gets the
+usual cause, repair, timeline line and Autonomy place. It is filed once and again only when the failure changes. Then up to 3
+Patch nows are raised from history reports, the second a day after the first and the third three days after the second (counted
+from the timeline: Patch now events by `UpdateHistoryFailureSync.Requester` since the row first failed). None for a host in
+maintenance, while one is live, or for a cause a retry cannot fix (a full disk, which the freed-space retry handles, or one the
+agent repairs). A PC that is offline sends no report and so gets none. After the third the failure stays open in Autonomy for a
+person; a later successful install or "nothing waiting" closes it earlier. A row whose details the agent has since replaced is
+never written over. Rows the agent filed itself
+are left alone: it already retries them and one row is kept per (host, application). Only the newest install counts, because a
+cumulative update replaces the one before it. The Windows agent does not send the history yet (separate change).
+
 ## Host activity: what happened on a host, and who did it
 
 `HostEvent` (`host_events`) is an append-only timeline per host, shown by the Hosts screen's host
@@ -2454,7 +2472,7 @@ without stopping the run. The client's address is fixed and redirects are off, s
 the URL. Everything VulnCheck sends is outsiders' text: stored and shown as plain text, cut to 1000 characters, never passed to an AI prompt, and
 its links to public exploit code are dropped. The vendor alerts carry `sources`, `cisa_date_added`, `vulncheck_date_added` and
 `vulncheck_evidence` (`canary`: its honeypots saw it; `reported`: someone's report, weaker). `GetFleetCveSourcesAsync` finds a
-VulnCheck-only CVE on the fleet through all matches, not only CISA-flagged ones. A second timer, `VulnCheckBackgroundService`, reads only VulnCheck every 15 minutes (`RunVulnerabilityAssessmentCommand(VulnCheckOnly: true)`): VulnCheck has no push, so a short timer is how a listing arrives in minutes. It takes the hourly pass's slot (`TryStartKevCheck`), does nothing without a token, queues and asks NVD about the products a new listing names, and returns the CVEs it saw VulnCheck-dated for the first time (`NewVulnCheckCves`). `PostVulnCheckAlertCommand` then posts one message for those that `GetCveImpactQuery` calls impacted, confirmed ones first, at most 10 named. It goes to `DeviceInvestigationSettings.CveAlertWebhookUrl` when one is saved (Settings > Device Investigation, write-only like the main webhook, with its own test button), else to the main `SlackWebhookUrl` the Failed Updates digest uses. A Slack webhook is bound to one channel, so choosing or changing the channel means saving another webhook. Each fix in the impact answer carries `UpdateState` (`available`, `none`, `unknown`) read from `InstallationPatchStatus` by `(SubjectKey, Version)`: `none` only when every installation of that application and version was checked and is current, so there is nothing to install and the card and this alert say to mitigate. It means Kintsugi found no newer version, not that the vendor has none. The operating system and Linux packages are always `unknown` here (they carry their own update flags this answer does not read). The handler loads every installation status per call, which is fine for one card and a 15-minute pass, and not for a loop over many CVEs.
+VulnCheck-only CVE on the fleet through all matches, not only CISA-flagged ones. A second timer, `VulnCheckBackgroundService`, reads only VulnCheck every 15 minutes (`RunVulnerabilityAssessmentCommand(VulnCheckOnly: true)`): VulnCheck has no push, so a short timer is how a listing arrives in minutes. It takes the hourly pass's slot (`TryStartKevCheck`), does nothing without a token, queues and asks NVD about the products a new listing names, and returns the CVEs it saw VulnCheck-dated for the first time (`NewVulnCheckCves`). The hourly and the daily pass read VulnCheck too and stamp the date, so they return the same list and post the alert as well (`VulnCheckAlertPoster`); a pass that stamped a CVE and said nothing would leave the quarter-hourly pass with nothing new. `PostVulnCheckAlertCommand` then posts one message for those that `GetCveImpactQuery` calls impacted, confirmed ones first, at most 10 named. It goes to `DeviceInvestigationSettings.CveAlertWebhookUrl` when one is saved (Settings > Device Investigation, write-only like the main webhook, with its own test button), else to the main `SlackWebhookUrl` the Failed Updates digest uses. A Slack webhook is bound to one channel, so choosing or changing the channel means saving another webhook. Each fix in the impact answer carries `UpdateState` (`available`, `none`, `unknown`) read from `InstallationPatchStatus` by `(SubjectKey, Version)`: `none` only when every installation of that application and version was checked and is current, so there is nothing to install and the card and this alert say to mitigate. It means Kintsugi found no newer version, not that the vendor has none. The operating system and Linux packages are always `unknown` here (they carry their own update flags this answer does not read). The handler loads every installation status per call, which is fine for one card and a 15-minute pass, and not for a loop over many CVEs.
 
 **A CVE only VulnCheck lists is patched automatically too, once a real match exists.** `PatchKnownExploitedCommand` unions its CISA sets with `GetVulnCheckListedApplicationCveMatchesAsync` / `...OperatingSystem...` (matches whose CVE has `VulnCheckAddedUtc`), after the same two days, with the same rules, and names `VulnCheckRequester` on the timeline unless CISA lists it too. Those methods are separate from the `KnownExploited` ones on purpose: VulnCheck's list never sets that flag, so exposure counts and screens do not move. `DraftPatchFailureRepairsCommand` counts those applications as exploited too, so their failing scripts are drafted first. When it drafts one, it sends `PostRepairWaitingAlertCommand` (once, at draft time; no webhook, no post) and the result's `WaitingToSign` lines are logged at warning level. Signing stays a person's: nothing here signs anything. Vendor and product are outsiders' text and are cut to letters and digits. "New" is held in memory, not in a column: a post the webhook refuses, or a restart between the save and the post, is not retried, and the Recently listed tab still shows the CVE. Not done: VulnCheck's paging past one page of 100,
 and its required credit on a screen (the Community terms ask for "prominent attribution"); ask before shipping to users.
@@ -2470,7 +2488,23 @@ Falcon's last sync is current **or** an own row was refreshed within 12 hours; a
 off and nothing open `source_ok` is false. Falcon rows are unchanged and still appear when it is configured, so a caller reads
 the `source` it trusts. The backlog page's 14-day rule is not changed by this.
 
-
+**Host removal by serial** (`POST /api/integration/v1/host-removal`, body `{"serial": "..."}`, IP-1257), called by GW Tools' device decommission so a
+retired PC does not linger on the Hosts list. It is the one integration route that **changes** something, so it is POST-only in nginx (`limit_except POST`)
+and has **its own caller list**, the most sensitive of them (`AssetRegisterSettings.RemovalCallers`, `IsRemovalCaller`, `MaxRemovalCallers` 20,
+`RequireIntegrationCaller(CallerList.HostRemoval)`, shown on Settings > Asset Register as "May remove hosts (device decommission)"): each listed caller
+can make Kintsugi uninstall its agent from any end-user device by serial. The list ships empty, which refuses everyone; a host-health, Horizon or KEV caller cannot call
+it and a removal caller cannot read the others (`IntegrationCallerRouteTests`, both ways). `RemoveHostBySerialCommand` trims and upper-cases the serial (empty or over 100
+characters is a 400, after the caller gate), looks the row up with `IHostRepository.GetBySerialNumberIncludingRemovedAsync` (trimmed, case-insensitive, soft-deleted
+rows included, a live row preferred; the exact-case `GetBySerialNumberAsync` is untouched) and answers **200 with `{"serial", "result"}`**, `result` being one of:
+`removal_requested` (a live end-user device: the handler sends `RequestHostRemovalCommand` through MediatR, the Hosts screen's own delete, so there is one removal path:
+same soft delete, same `RemovalRequested` flag, same BitLocker-key clock); `already_removed` (the row has `DeletedAtUtc`; nothing changes, which is what a second call
+gets); `not_found` (no row; nothing changes); `server_refused` (`Role` is `HostRole.Server`; nothing changes, because a helpdesk tool must never uninstall the agent from
+a server, and an administrator removes those on the Hosts screen). **It is a 200 rather than a 404 for "not found"** because nginx answers every unknown path under
+`/api/integration` with 404, so a 404 could not tell "no such host" from "route not deployed"; the caller treats anything but a 200 with one of the four as a failure. The
+attribute audits every call under event 1011 and the controller adds one line (`Host removal by serial`) with the serial, the result and the host id, never a person or a
+token (the Application project carries no logger, so the handler returns the id and the controller writes the line). **Known limit:** a soft-deleted row still matches its
+serial at check-in, so a decommissioned laptop later re-imaged and re-issued under the same serial is told to uninstall until that row is hard-deleted; the Hosts
+screen's delete has the same behaviour today.
 
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
@@ -2562,6 +2596,16 @@ run until an administrator switches dry run off**.
   failed-write limit; the next run after a technician records the PC matches it by serial and fills in the rest. The
   settings that served only the create (the tag-numbering switch and the new-asset status) were dropped by migration
   `DropSnipeItPcCreateSettings`. Monitors still create: their tag is the sync's (`<prefix>-<serial>`), not a sticker.
+- **The sync reads each matched PC's Snipe status label and reports it, nothing more.** `SnipeItAsset.StatusName` /
+  `StatusType` come from Snipe's `status_label`; `SnipeItRunReport.StatusCounts` counts matched PCs per label and
+  `StatusHosts` lists those whose type is anything but `deployable` (at HTW: Retired - Awaiting Certificate and Missing - Lost
+  or Stolen are `undeployable`; Pending Disposal, Defective and Pending Wipe are `pending`), capped at 500. **Snipe's
+  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`; 2640 of 3388 at HTW), so
+  `ListArchivedAssetsAsync` reads them separately, for this report only: merging them into the sync's list would make a
+  re-provisioned PC's serial look ambiguous and skip it. A PC whose only asset is archived is listed here, not under "Not
+  in Snipe-IT". If that read fails the run only warns.
+  Nothing is removed because of a status yet: which labels mean "finished with" is an administrator's decision, and a PC
+  marked lost or stolen must never be removed, since a check-in from it is the signal that matters.
 - **The change breaker** (`SnipeItSync.Trips`). A run stops before writing when it would change more than
   `SnipeItSync.BreakerPercent` (10%) of the matched assets (anything but last synced counts), **or create assets for more
   than 10% of the PCs and monitors in scope, or create any while matching none**. Only monitors are created now, but the

@@ -246,6 +246,7 @@ class UpdateAssetRegisterSettings {
     required List<String> healthCallers,
     required List<String> horizonCallers,
     required List<String> kevCallers,
+    required List<String> removalCallers,
   }) =>
       _repository.update(
         enabled: enabled,
@@ -254,6 +255,7 @@ class UpdateAssetRegisterSettings {
         healthCallers: healthCallers,
         horizonCallers: horizonCallers,
         kevCallers: kevCallers,
+        removalCallers: removalCallers,
       );
 }
 

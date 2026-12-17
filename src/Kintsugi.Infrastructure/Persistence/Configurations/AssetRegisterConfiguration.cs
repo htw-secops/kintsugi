@@ -24,6 +24,10 @@ public class AssetRegisterSettingsConfiguration : IEntityTypeConfiguration<Asset
             .HasMaxLength(AssetRegisterSettings.MaxKevCallers * (AssetRegisterSettings.MaxEmailLength + 1))
             .IsRequired()
             .HasDefaultValue(string.Empty);
+        builder.Property(s => s.RemovalCallers)
+            .HasMaxLength(AssetRegisterSettings.MaxRemovalCallers * (AssetRegisterSettings.MaxEmailLength + 1))
+            .IsRequired()
+            .HasDefaultValue(string.Empty);
         builder.Property(s => s.LastPullStatus).HasMaxLength(20);
         builder.Property(s => s.LastError).HasMaxLength(AssetRegisterSettings.MaxErrorLength);
         builder.Ignore(s => s.IsConfigured);
@@ -31,6 +35,7 @@ public class AssetRegisterSettingsConfiguration : IEntityTypeConfiguration<Asset
         builder.Ignore(s => s.HealthCallerList);
         builder.Ignore(s => s.HorizonCallerList);
         builder.Ignore(s => s.KevCallerList);
+        builder.Ignore(s => s.RemovalCallerList);
     }
 }
 

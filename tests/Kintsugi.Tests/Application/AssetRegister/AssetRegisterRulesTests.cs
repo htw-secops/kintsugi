@@ -51,6 +51,44 @@ public class AssetRegisterRulesTests
     }
 
     [Fact]
+    public void RemovalCallers_AreTheirOwnList_AndNullKeepsIt()
+    {
+        var settings = AssetRegisterSettings.Create(false, null, "https://x.example.com/", ["health@example.com"], ["horizon@example.com"], ["kev@example.com"], removalCallers: [" Remove@Example.com ", "remove@example.com"]);
+
+        Assert.Equal(["remove@example.com"], settings.RemovalCallerList);
+        Assert.True(settings.IsRemovalCaller("REMOVE@example.com"));
+        // Being on any other list is not being allowed to remove hosts, and the reverse.
+        Assert.False(settings.IsRemovalCaller("health@example.com"));
+        Assert.False(settings.IsRemovalCaller("horizon@example.com"));
+        Assert.False(settings.IsRemovalCaller("kev@example.com"));
+        Assert.False(settings.IsHealthCaller("remove@example.com"));
+        Assert.False(settings.IsHorizonCaller("remove@example.com"));
+        Assert.False(settings.IsKevCaller("remove@example.com"));
+
+        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], removalCallers: null);
+        Assert.Equal(["remove@example.com"], settings.RemovalCallerList);
+
+        settings.Update(false, null, "https://x.example.com/", ["health@example.com"], removalCallers: []);
+        Assert.Empty(settings.RemovalCallerList);
+        Assert.False(settings.IsRemovalCaller("remove@example.com"));
+    }
+
+    [Fact]
+    public void ANewSettingsRow_RefusesEveryRemovalCaller()
+    {
+        Assert.Empty(AssetRegisterSettings.Create(false, null, null, []).RemovalCallerList);
+    }
+
+    [Fact]
+    public void RemovalCallers_MustBeEmailAddresses_AndAtMostTheCap()
+    {
+        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], removalCallers: ["not-an-email"]));
+        var atCap = Enumerable.Range(0, AssetRegisterSettings.MaxRemovalCallers).Select(i => $"u{i}@example.com").ToList();
+        Assert.Equal(20, AssetRegisterSettings.Create(false, null, null, [], removalCallers: atCap).RemovalCallerList.Count);
+        Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], removalCallers: [.. atCap, "one-more@example.com"]));
+    }
+
+    [Fact]
     public void KevCallers_MustBeEmailAddresses_AndAtMostTheCap()
     {
         Assert.Throws<DomainException>(() => AssetRegisterSettings.Create(false, null, null, [], kevCallers: ["not-an-email"]));

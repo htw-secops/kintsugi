@@ -25,5 +25,11 @@ public enum CpeSuggestionSource
     Dictionary,
 
     /// <summary>Typed in by a human, who is then confirming their own entry.</summary>
-    Manual
+    Manual,
+
+    /// <summary>Proposed by the AI provider, found in NVD's dictionary and then confirmed by the
+    /// system itself because the setting "accept an exact name match by itself" was on. No person
+    /// looked at it, which is why it is not <see cref="Ai"/>: that value means a person confirmed
+    /// the suggestion. Stored by name, so appending it needs no migration.</summary>
+    AiAutoConfirmed
 }

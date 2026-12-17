@@ -1,4 +1,3 @@
-using Kintsugi.Application.Vulnerabilities.Commands.PostVulnCheckAlert;
 using Kintsugi.Application.Vulnerabilities.Commands.RunVulnerabilityAssessment;
 using Kintsugi.Application.Vulnerabilities;
 using MediatR;
@@ -64,14 +63,7 @@ public class VulnCheckBackgroundService : BackgroundService
                 }
 
                 // After the slot is released: a slow webhook must not hold up the hourly pass.
-                if (result.NewVulnCheckCves is { Count: > 0 } added)
-                {
-                    var alert = await sender.Send(new PostVulnCheckAlertCommand(added), stoppingToken);
-                    if (alert.RefusedBy is not null)
-                    {
-                        _logger.LogWarning("The VulnCheck alert was not accepted by the webhook ({Reason})", alert.RefusedBy);
-                    }
-                }
+                await VulnCheckAlertPoster.PostAsync(sender, result, _logger, stoppingToken);
             }
             catch (OperationCanceledException)
             {

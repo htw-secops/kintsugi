@@ -15,6 +15,7 @@ import '../../data/repositories/autonomy_repository_impl.dart';
 import '../../data/repositories/device_report_repository_impl.dart';
 import '../../data/repositories/baseline_repository_impl.dart';
 import '../../data/repositories/host_activity_repository_impl.dart';
+import '../../data/repositories/update_history_repository_impl.dart';
 import '../../data/repositories/patch_failure_repository_impl.dart';
 import '../../data/repositories/printer_repository_impl.dart';
 import '../../data/repositories/bitlocker_key_repository_impl.dart';
@@ -130,6 +131,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<ApplicationRepository>(ApplicationRepositoryImpl(api))
     ..registerSingleton<PatchFailureRepository>(PatchFailureRepositoryImpl(api))
     ..registerSingleton<HostActivityRepository>(HostActivityRepositoryImpl(api))
+    ..registerSingleton<UpdateHistoryRepository>(UpdateHistoryRepositoryImpl(api))
     ..registerSingleton<AutonomyRepository>(AutonomyRepositoryImpl(api))
     ..registerSingleton<DeviceReportRepository>(DeviceReportRepositoryImpl(api))
     ..registerSingleton<BaselineRepository>(BaselineRepositoryImpl(api))
@@ -276,6 +278,7 @@ void _registerUseCases() {
     ..registerSingleton(ImportPrinters(printers))
     ..registerSingleton(GetHostActivity(hostActivity))
     ..registerSingleton(SetHostActivityRetention(hostActivity))
+    ..registerSingleton(GetUpdateHistory(locator<UpdateHistoryRepository>()))
     ..registerSingleton(GetPatchFailures(patchFailures))
     ..registerSingleton(DismissPatchFailure(patchFailures))
     ..registerSingleton(ReverifyPatchFailures(patchFailures))

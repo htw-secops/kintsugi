@@ -332,8 +332,9 @@ class _VantaFormState extends State<_VantaForm> {
                     SizedBox(height: 12),
                     HintText(
                       'One more PackageVulnerability for each exploited CVE that CISA lists and that '
-                      'matches an application installed on a host, using a CPE mapping an '
-                      'administrator confirmed. It carries the CVE ID, and the CVSS 3 score and vector '
+                      'matches an application installed on a host, using a confirmed '
+                      'CPE mapping (an administrator’s, or one accepted automatically if that '
+                      'setting is on). It carries the CVE ID, and the CVSS 3 score and vector '
                       'when the CVE has them. A CVE with no CVSS 3 score is sent without one.',
                     ),
                     SizedBox(height: 12),
