@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../domain/entities/autonomy.dart';
+import 'exposure_report_dialog.dart';
 
 /// The least height both cards get when they sit side by side, so the calendar is as tall as the chart. It is the
 /// chart's natural height without the coverage warning (318 to 388px); with the warning the chart is taller and the
@@ -102,7 +103,21 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
           border: Border.all(color: palette.navLine.withValues(alpha: 0.5)),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('KEV backlog', style: TextStyle(color: palette.onNav, fontSize: 16, fontWeight: FontWeight.w700)),
+          Row(children: [
+            Expanded(child: Text('KEV backlog', style: TextStyle(color: palette.onNav, fontSize: 16, fontWeight: FontWeight.w700))),
+            // Compact on purpose: the card is a fixed height beside the calendar (kevRowHeight), and the default 48px target would grow it.
+            TextButton(
+              key: const Key('kev-report'),
+              style: TextButton.styleFrom(
+                minimumSize: Size.zero,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () => showExposureReport(context),
+              child: const Text('Report'),
+            ),
+          ]),
           Text(
               'Devices with an exploited CVE still open, per day. '
               '${widget.backlog.target.isEmpty ? 'Target: fixed within 14 days of CISA adding it.' : widget.backlog.target}',
