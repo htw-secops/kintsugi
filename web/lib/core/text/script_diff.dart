@@ -75,6 +75,14 @@ class ScriptDiff {
           if (segment is ChangedSegment) segment.change,
       ];
 
+  /// The keys of the changes nothing flagged. "Mark all reviewed" ticks only these: a change flagged for a second look
+  /// (a download, a deletion, a new host, text run as code) is how a signer is made to read the part of a script that
+  /// runs as root, so each of those still needs its own tick.
+  List<String> get unflaggedKeys => [
+        for (final change in changes)
+          if (change.flags.isEmpty) change.key,
+      ];
+
   bool get isEmpty => changes.isEmpty;
   int get added => changes.fold(0, (sum, c) => sum + c.added);
   int get removed => changes.fold(0, (sum, c) => sum + c.removed);

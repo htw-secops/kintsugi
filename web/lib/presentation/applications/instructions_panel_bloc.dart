@@ -98,11 +98,12 @@ final class ChangeReviewToggled extends InstructionsPanelEvent {
   List<Object?> get props => [key];
 }
 
-/// The reviewer has read every change and marks them all at once. Signing is still its own event.
+/// The reviewer has read the changes and marks them at once. Signing is still its own event.
 ///
-/// [keys] are the changes the diff on screen shows, not `state.changeKeys`: that list is only filled
-/// by a save, while the Changes tab already diffs unsaved edits, and marking nothing there would look
-/// like a broken button.
+/// [keys] are the unflagged changes the diff on screen shows (`ScriptDiff.unflaggedKeys`), not
+/// `state.changeKeys`: that list is only filled by a save, while the Changes tab already diffs unsaved
+/// edits, and marking nothing there would look like a broken button. A change flagged for a second look
+/// is left out on purpose, so it still needs its own tick.
 final class AllChangesReviewed extends InstructionsPanelEvent {
   const AllChangesReviewed(this.keys);
 

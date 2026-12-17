@@ -504,7 +504,7 @@ class _ScriptColumnState extends State<_ScriptColumn> {
             // Only a script that differs from a *signed* one has to be read before it is signed.
             reviewRequired: state.baselineSigned,
             onToggleReviewed: (key) => bloc.add(ChangeReviewToggled(key)),
-            onMarkAllReviewed: () => bloc.add(AllChangesReviewed([for (final change in diff.changes) change.key])),
+            onMarkAllReviewed: () => bloc.add(AllChangesReviewed(diff.unflaggedKeys)),
           ),
       ],
     );
