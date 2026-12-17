@@ -18,7 +18,8 @@ enum AiUsageFeature {
   scriptRepair('Script repair'),
   cpeSuggestion('CPE suggestion'),
   failureClassification('Failure classification'),
-  deviceInvestigation('Device investigation');
+  deviceInvestigation('Device investigation'),
+  containmentAdvice('Containment advice');
 
   const AiUsageFeature(this.label);
 

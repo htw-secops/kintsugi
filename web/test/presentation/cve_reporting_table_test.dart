@@ -5,6 +5,7 @@ import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/core/theme/kintsugi_palette.dart';
 import 'package:kintsugi_web/core/widgets/buttons.dart';
+import 'package:kintsugi_web/domain/entities/cve_remediation.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
@@ -28,7 +29,9 @@ void main() {
     locator
       ..registerSingleton(GetVulnerabilityOverview(repository))
       ..registerSingleton(MarkCveNotAffected(repository))
-      ..registerSingleton(RemoveCveNotAffected(repository));
+      ..registerSingleton(RemoveCveNotAffected(repository))
+      ..registerSingleton(GetCveRemediation(_FakeRemediationRepository()))
+      ..registerSingleton(PatchCveNow(_FakeRemediationRepository()));
   });
 
   tearDown(() => locator.reset());
@@ -622,6 +625,27 @@ VulnerabilityFinding _finding(
       ],
       platforms: platforms,
     );
+
+/// The remediation panel under an expanded row asks for this; nothing here is about it (see cve_remediation_test.dart), so it
+/// answers a CVE with nothing affected and nothing to contain.
+class _FakeRemediationRepository implements CveRemediationRepository {
+  @override
+  Future<CveRemediation> read(String cveId) async => CveRemediation(
+        cveId: cveId,
+        automaticallyForced: false,
+        forcedFromUtc: null,
+        subjects: const [],
+        patchNowHostCount: 0,
+        needsContainment: false,
+        steps: const [],
+        references: const [],
+        draft: null,
+        draftExpected: false,
+      );
+
+  @override
+  Future<int> patchNow(String cveId) async => 0;
+}
 
 /// Answers whatever it is told to, and records what it was asked. It deliberately does **not**
 /// filter or sort: the point of every assertion here is the outgoing query, because that is where
