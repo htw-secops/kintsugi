@@ -30,19 +30,6 @@ public class ConfirmCpeMappingCommandHandler : IRequestHandler<ConfirmCpeMapping
         var mapping = await _repository.GetMappingAsync(request.Id, cancellationToken)
             ?? throw new NotFoundException($"No CPE mapping with id {request.Id}.");
 
-        // Checked on confirmation as well as on suggestion, because a reviewer may have typed a
-        // correction by hand and a typo here silently attributes another product's CVEs to this
-        // one. It is one HTTP call against a decision that stands until somebody changes it.
-        var settings = await _settingsProvider.GetAsync(cancellationToken);
-        var matchString = CpeMapping.ToCpeMatchString(mapping.Part, request.Vendor, request.Product);
-
-        if (!await _nvdClient.CpeExistsAsync(matchString, settings.NvdApiKey, cancellationToken))
-        {
-            throw new ConflictException(
-                $"NVD's CPE dictionary contains no product matching {request.Vendor}:{request.Product}. "
-                + "Search the dictionary for the right vendor and product, or mark this application as not applicable.");
-        }
-
         // Manual means "a human entered this pair", not "a human pressed a button" — the Confidence
         // column reads this field and says where the pair came from. Accepting a suggestion
         // unchanged leaves its own source in place, which is what ConfirmCpeMappingsCommandHandler
@@ -52,6 +39,22 @@ public class ConfirmCpeMappingCommandHandler : IRequestHandler<ConfirmCpeMapping
         var unchanged = mapping.Vendor == request.Vendor
             && mapping.Product == request.Product
             && mapping.SuggestionSource != CpeSuggestionSource.None;
+
+        // Checked on confirmation as well as on suggestion, because a reviewer may have typed a
+        // correction by hand and a typo here silently attributes another product's CVEs to this
+        // one. An unchanged pair is not asked again: it was checked against the dictionary before
+        // it was stored, as the bulk route says. Asking anyway put every tick in the one queue NVD
+        // allows (5 requests per 30 seconds without a key, shared with the assessment run), so a
+        // confirm could sit for half a minute with its row busy.
+        var settings = await _settingsProvider.GetAsync(cancellationToken);
+        var matchString = CpeMapping.ToCpeMatchString(mapping.Part, request.Vendor, request.Product);
+
+        if (!unchanged && !await _nvdClient.CpeExistsAsync(matchString, settings.NvdApiKey, cancellationToken))
+        {
+            throw new ConflictException(
+                $"NVD's CPE dictionary contains no product matching {request.Vendor}:{request.Product}. "
+                + "Search the dictionary for the right vendor and product, or mark this application as not applicable.");
+        }
 
         mapping.Confirm(
             request.Vendor,
