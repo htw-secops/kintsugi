@@ -254,5 +254,30 @@ void main() {
       expect(repository.signed.single.failureId, 'f1');
       expect(find.textContaining('Signed the repaired script for DBeaver'), findsOneWidget);
     });
+
+    testWidgets('Repair Drafts names the exploited CVEs the signature lets Kintsugi patch', (tester) async {
+      wide(tester);
+      repository.failures
+        ..clear()
+        ..add(patchFailureFromJson({
+          ..._failureJson(draftedUtc: '2026-11-27T01:00:00Z'),
+          'exploitedCves': ['CVE-2026-0001', 'CVE-2026-0002'],
+        }));
+      await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: RepairDraftsScreen())));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Signing it lets Kintsugi patch CVE-2026-0001, CVE-2026-0002'), findsOneWidget);
+    });
+
+    testWidgets('Repair Drafts says nothing about CVEs when the server names none', (tester) async {
+      wide(tester);
+      repository.failures
+        ..clear()
+        ..add(patchFailureFromJson(_failureJson(draftedUtc: '2026-11-27T01:00:00Z')));
+      await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: RepairDraftsScreen())));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Signing it lets Kintsugi patch'), findsNothing);
+    });
   });
 }
