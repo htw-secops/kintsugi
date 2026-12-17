@@ -279,6 +279,8 @@ abstract interface class AutonomyRepository {
   Future<void> setCveTreatment(String cveId, {required String owner, DateTime? targetDate, String? interimControl});
 
   Future<void> clearCveTreatment(String cveId);
+  /// Which devices run an operating system its vendor no longer fixes, from endoflife.date.
+  Future<EndOfLifeReport> endOfLifeReport();
 
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }

@@ -168,6 +168,9 @@ class _Repo implements AutonomyRepository {
   Future<void> clearCveTreatment(String cveId) async {}
 
   @override
+  Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     if (patchError != null) throw patchError!;
     patched.add((key, expectedConnected, includeOffline));

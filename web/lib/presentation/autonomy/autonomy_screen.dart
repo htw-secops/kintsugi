@@ -10,6 +10,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
+import 'end_of_life_dialog.dart';
 import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/kintsugi_table.dart';
 import '../../core/widgets/page_scaffold.dart';
@@ -265,7 +266,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
               'hosts alike.',
             ),
           ],
-          actions: [SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load)],
+          actions: [
+            SecondaryButton(key: const Key('eol-report'), label: 'OS support', onPressed: () => showEndOfLifeReport(context)),
+            SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load),
+          ],
         ),
         if (_error != null) ...[AlertBox.error(_error!), const SizedBox(height: 12)],
         if (_notice != null) ...[AlertBox.success(_notice!), const SizedBox(height: 12)],

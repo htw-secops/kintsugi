@@ -242,6 +242,7 @@ void _registerUseCases() {
     ..registerSingleton(GetExposureReport(autonomy))
     ..registerSingleton(SetCveTreatment(autonomy))
     ..registerSingleton(ClearCveTreatment(autonomy))
+    ..registerSingleton(GetEndOfLifeReport(autonomy))
     ..registerSingleton(PatchAutonomyCause(autonomy))
     ..registerSingleton(GetDeviceReport(deviceReport))
     ..registerSingleton(GetLatestLogCollection(deviceReport))
