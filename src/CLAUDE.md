@@ -1825,6 +1825,57 @@ no current key (`HostDto.RecoveryKeyEscrowOf`, the one rule), `escrowed` when it
 Linux are never asked, since FileVault and LUKS are reported, not escrowed. The Hosts list reads the current-key host ids in
 one query per poll.
 
+## Local administrator passwords: rotation, KMS escrow, audited reveal (IP-1272)
+
+Kintsugi keeps a managed local administrator on each workstation (the account name is a setting; HTW's is `ith-admin`) with a
+random password the **agent** generates, encrypts on the device to a Cloud KMS public key, and escrows. It replaces NinjaOne's
+`Laps.ps1`. A product feature: whether HTW keeps it after the Intune move is decided later. macOS is out (Jamf LAPS keeps
+`itadmin`), as are servers. This is slice 1 (server, KMS service, settings, routes, web); the agents' `local_admin.rs` and the
+Windows gated deletion are slices 2 to 4, so nothing here yet changes a device.
+
+**The database holds ciphertext only.** `LocalAdminPassword.Ciphertext` is RSA-OAEP (SHA-256) to the KMS key's public half,
+which the agent encrypts to with plain RSA, so AWS KMS or Azure Key Vault would decrypt the same bytes: only
+`GcpKmsLapsKeyService` (Infrastructure, `Google.Cloud.Kms.V1`, application default credentials, i.e. workload identity) is
+Google-specific, behind `ILapsKeyService`. A plaintext column like `ScriptSecret.Value` was rejected on purpose: a database backup
+would then be every device's admin password. **Each reveal is a KMS decrypt**, which Cloud Audit Logs records (the Terraform is
+`terraform/laps-kms.tf` in kintsugi-deploy, admin-applied). Under `docker compose` there is no KMS: saving a key version fails
+with "No Cloud KMS credentials are available", and saving Mode Off with no key still works. Tests use a fake `ILapsKeyService`
+holding a throwaway RSA key; none calls KMS.
+
+**The policy an agent acts on is signed.** `LapsSettings` (a singleton) holds the account name, the retire list,
+`AllowRetire` (default false), the KMS key version and its public key, and `PolicySignature`, re-made by the artifact signing
+key on every save over `LapsSettings.CanonicalTextFor`:
+`"kintsugi-laps-v1\n" + account + "\n" + ("1"|"0") + "\n" + retire names lower-cased, sorted, joined "," + "\n" + keyVersion + "\n" + publicKeyPem`
+(CRLF becomes LF, trailing line breaks are dropped). Without that a database edit could swap in an attacker's public key and
+receive every future password, or name a person's account for deletion. The vectors are in `LapsTests.CanonicalText_*`: slices
+2 and 3 copy them into the agents' tests. The public key is fetched from KMS when the key version changes (any algorithm but
+RSA-OAEP 3072/4096 SHA-256 is refused), not on every save. Mode cannot leave Off unless the account name, key version, public key
+and signature are all set, and the error names the missing ones.
+
+**Two agent routes, both in nginx's exact-match regex and `[RequireAgentIdentity]`:** `POST /api/local-admin` (the report; its
+answer says whether this host is enabled, carries the signed policy, `rotateNow`, and `confirmedGenerationId`) and
+`POST /api/local-admin-escrow` (one ciphertext, stored **Pending** before the agent sets the password). A refused escrow is a 409
+(host not enabled or reported not-eligible, key version or account differs from the settings, or already 3 Pending), and the agent
+then does not rotate. A new escrow never deletes a Pending: it may be live if the agent crashed between setting it and reporting it.
+**The report is the only confirmation:** when `lastSetGenerationId` matches a Pending row it becomes Current, the old Current
+becomes Previous, and older Previous and Pending rows are deleted (`ReportLocalAdminCommandHandler`), with a
+`LocalAdminPasswordRotated` event. So a host has at most the Current, the Previous and whatever is Pending.
+
+**Reveal** (`POST /api/admin/local-admin/{hostId}/reveal`, `[RequireAdminSession]`, any admin): needs a reason of 5 to 500
+characters and a generation (`current`, `previous` or `pending:<id>`); the name is the session's (`DescribeRequester`), never the
+body's. It decrypts through KMS (a failure records nothing, since nothing was read), writes a `LocalAdminPasswordRevealed` host event,
+sets the host's `RotateDueUtc = min(existing, now + RotateAfterRevealHours)`, posts "<admin> revealed the local admin password for
+<host>: <reason>" to the device-investigation chat webhook (never the password, and a failed post does not fail the reveal:
+`Announced` says whether it went out), and answers with `Cache-Control: no-store`. **Rotate now** sets `RotateDueUtc = now`;
+`rotateNow` in the next answer is "due time reached", cleared when a generation is confirmed after it.
+
+**The four `HostEventKind`s are never pruned** (`HostEvent.NeverPruned`, applied in `HostEventRepository.Prunable`): who read a
+break-glass password is kept for good. They still go with the host's row when the host is removed. A separate reveal table like
+BitLocker's `bitlocker_key_reveals` was not built; add one if the record must outlive the host.
+
+**The fleet list is never a list of passwords.** `HostLocalAdminDto` has no ciphertext, and the generations on the host card are
+tokens, not values. A host is **overdue** when its last rotation is older than `RotateAfterDays + 3` or it has not reported for 7 days.
+
 ## Device health: a device that is failing, noticed early
 
 `POST /api/host-health-events` (`HostHealthController`, `[RequireAgentIdentity]`, inside nginx's agent

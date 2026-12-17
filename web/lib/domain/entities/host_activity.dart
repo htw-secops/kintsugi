@@ -39,7 +39,20 @@ enum HostEventKind {
   bitLockerKeyRevealed,
 
   /// A revealed BitLocker recovery password was replaced on the device (IP-1160). The detail is the old key ID.
-  bitLockerKeyRotated;
+  bitLockerKeyRotated,
+
+  /// An administrator pressed Rotate now on a device's local administrator password (IP-1272). Never pruned.
+  localAdminRotateRequested,
+
+  /// An administrator revealed a device's local administrator password (IP-1272). The detail is the generation and their
+  /// reason, never the password.
+  localAdminPasswordRevealed,
+
+  /// The agent set a new local administrator password and the server confirmed it holds it (IP-1272).
+  localAdminPasswordRotated,
+
+  /// The Windows agent deleted a legacy shared administrator account (IP-1272).
+  localAdminAccountRetired;
 
   /// The filter tab it falls under.
   HostEventGroup get group => switch (this) {
@@ -122,6 +135,10 @@ class HostEvent extends Equatable {
       HostEventKind.serverPatchRunRequested => 'Do now requested',
       HostEventKind.bitLockerKeyRevealed => 'BitLocker recovery key revealed',
       HostEventKind.bitLockerKeyRotated => 'Revealed BitLocker recovery key replaced',
+      HostEventKind.localAdminRotateRequested => 'Local administrator password rotation requested',
+      HostEventKind.localAdminPasswordRevealed => 'Local administrator password revealed',
+      HostEventKind.localAdminPasswordRotated => 'Local administrator password rotated',
+      HostEventKind.localAdminAccountRetired => 'Retired the old local administrator $subject',
     };
   }
 
@@ -223,6 +240,9 @@ class HostActivity extends Equatable {
   int get failedTries => openFailures.fold(0, (sum, f) => sum + f.failureCount);
 
   bool get isWindows => operatingSystem?.toLowerCase().contains('windows') ?? false;
+
+  /// macOS keeps Jamf LAPS for its local administrator, so the host page shows no local-admin card there (IP-1272).
+  bool get isMac => operatingSystem?.toLowerCase().contains('mac') ?? false;
 
   @override
   List<Object?> get props => [

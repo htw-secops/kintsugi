@@ -26,6 +26,16 @@ public class HostEvent : BaseEntity
     /// megabytes; the start and the end are the useful parts.</summary>
     public const int MaxDetailLength = 4000;
 
+    /// <summary>Kinds the activity retention never deletes (IP-1272): who read or rotated a break-glass local administrator
+    /// password is kept for good. They still go with the host's row when the host is removed.</summary>
+    public static readonly IReadOnlyList<HostEventKind> NeverPruned =
+    [
+        HostEventKind.LocalAdminRotateRequested,
+        HostEventKind.LocalAdminPasswordRevealed,
+        HostEventKind.LocalAdminPasswordRotated,
+        HostEventKind.LocalAdminAccountRetired,
+    ];
+
     public Guid HostId { get; private set; }
 
     public DateTimeOffset OccurredUtc { get; private set; }

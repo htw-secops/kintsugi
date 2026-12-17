@@ -19,6 +19,7 @@ import '../entities/autonomy.dart';
 import '../entities/device_report.dart';
 import '../entities/baseline.dart';
 import '../entities/bitlocker_key.dart';
+import '../entities/laps.dart';
 import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
 import '../entities/location.dart';
@@ -857,4 +858,22 @@ abstract interface class LocationRepository {
 
   /// Null for either field means "use the fleet setting".
   Future<HostLocationSummary> setOverride(String hostId, {bool? enabled, int? intervalMinutes});
+}
+
+/// Local administrator password rotation and escrow (IP-1272). The lists never carry a password; [reveal] is the only call
+/// that does.
+abstract interface class LapsRepository {
+  Future<LapsSettings> readSettings();
+
+  Future<LapsSettings> updateSettings(LapsSettings settings);
+
+  Future<List<HostLocalAdmin>> fleet();
+
+  /// Null until the host has reported.
+  Future<HostLocalAdmin?> forHost(String hostId);
+
+  Future<void> rotateNow(String hostId);
+
+  /// [generation] is `current`, `previous` or `pending:<id>`.
+  Future<RevealedLocalAdminPassword> reveal(String hostId, String generation, String reason);
 }

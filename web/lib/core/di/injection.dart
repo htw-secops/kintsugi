@@ -19,6 +19,7 @@ import '../../data/repositories/update_history_repository_impl.dart';
 import '../../data/repositories/patch_failure_repository_impl.dart';
 import '../../data/repositories/printer_repository_impl.dart';
 import '../../data/repositories/bitlocker_key_repository_impl.dart';
+import '../../data/repositories/laps_repository_impl.dart';
 import '../../data/repositories/remote_control_repository_impl.dart';
 import '../../data/repositories/server_info_repository_impl.dart';
 import '../../data/repositories/server_patching_repository_impl.dart';
@@ -45,6 +46,7 @@ import '../../domain/usecases/host_activity_usecases.dart';
 import '../../domain/usecases/patch_failure_usecases.dart';
 import '../../domain/usecases/printer_usecases.dart';
 import '../../domain/usecases/bitlocker_key_usecases.dart';
+import '../../domain/usecases/laps_usecases.dart';
 import '../../domain/usecases/remote_control_usecases.dart';
 import '../../domain/usecases/server_info_usecases.dart';
 import '../../domain/usecases/whats_new_usecases.dart';
@@ -138,6 +140,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<SoftwareRepository>(SoftwareRepositoryImpl(api))
     ..registerSingleton<PrinterRepository>(PrinterRepositoryImpl(api))
     ..registerSingleton<BitLockerKeyRepository>(BitLockerKeyRepositoryImpl(api))
+    ..registerSingleton<LapsRepository>(LapsRepositoryImpl(api))
     ..registerSingleton<UpgradePathRepository>(UpgradePathRepositoryImpl(api))
     ..registerSingleton<AgentPackageRepository>(AgentPackageRepositoryImpl(api))
     ..registerSingleton<WindowsRepairMediaRepository>(WindowsRepairMediaRepositoryImpl(api))
@@ -183,6 +186,7 @@ void _registerUseCases() {
   final software = locator<SoftwareRepository>();
   final printers = locator<PrinterRepository>();
   final bitLockerKeys = locator<BitLockerKeyRepository>();
+  final laps = locator<LapsRepository>();
   final packages = locator<AgentPackageRepository>();
   final repairMedia = locator<WindowsRepairMediaRepository>();
   final scripts = locator<UpgradeScriptRepository>();
@@ -274,6 +278,12 @@ void _registerUseCases() {
     ..registerSingleton(GetHostBitLockerKeys(bitLockerKeys))
     ..registerSingleton(FindBitLockerKeys(bitLockerKeys))
     ..registerSingleton(RevealBitLockerKey(bitLockerKeys))
+    ..registerSingleton(GetLapsSettings(laps))
+    ..registerSingleton(UpdateLapsSettings(laps))
+    ..registerSingleton(GetLocalAdminFleet(laps))
+    ..registerSingleton(GetHostLocalAdmin(laps))
+    ..registerSingleton(RotateLocalAdminNow(laps))
+    ..registerSingleton(RevealLocalAdminPassword(laps))
     ..registerSingleton(UploadPrinterDriverPackage(printers))
     ..registerSingleton(DeletePrinterDriverPackage(printers))
     ..registerSingleton(SaveOfficeAddresses(printers))

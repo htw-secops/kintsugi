@@ -334,3 +334,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against `bitlocker::parse_data` and `METHODS` in the Windows agent, held by `BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules`,
   and against `BitLockerItemData` in `web/lib/domain/entities/baseline.dart`, which nothing cross-checks. A method the
   server adds is refused by an older agent, which reports the item as an error rather than guessing.
+
+- **The local administrator exchange will be mirrored by hand with both agents** (IP-1272; their `local_admin.rs` are slices 2
+  and 3). `ReportLocalAdminCommand`, `LocalAdminAnswer` and `LocalAdminPolicyDto`, and `EscrowLocalAdminPasswordCommand` and
+  `LocalAdminEscrowAnswer`, in `Kintsugi.Application/Laps/`, camelCase. The policy signature covers
+  `LapsSettings.CanonicalTextFor`; its two vectors in `LapsTests.CanonicalText_*` are copied into each agent's tests, and the
+  password alphabet is test-pinned identically in both agents. The web's `laps_mapper.dart` reads `LapsSettingsDto`,
+  `HostLocalAdminDto` and `RevealedLocalAdminPasswordDto` (`LapsMode` an ordinal, `LocalAdminPasswordStatus` a name).

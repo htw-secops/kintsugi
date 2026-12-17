@@ -24,6 +24,7 @@ import '../patch_health/patch_health_model.dart';
 import '../patch_health/patch_now_dialog.dart';
 import '../hosts/host_hardware_panel.dart';
 import '../bitlocker/host_bitlocker_keys_panel.dart';
+import '../laps/host_local_admin_panel.dart';
 import '../printers/host_printers_panel.dart';
 import 'install_software_dialog.dart';
 import 'os_failure_card.dart';
@@ -452,6 +453,11 @@ class _Overview extends StatelessWidget {
             hostId: data.hostId,
             notEscrowed: data.recoveryKeyNotEscrowed,
           ),
+        ],
+        // The managed local administrator (IP-1272): Windows and Linux only, macOS keeps Jamf LAPS.
+        if (!data.isMac && HostLocalAdminPanel.available) ...[
+          const SizedBox(height: 16),
+          HostLocalAdminPanel(key: ValueKey('local-admin-${data.hostId}'), hostId: data.hostId),
         ],
       ],
     );

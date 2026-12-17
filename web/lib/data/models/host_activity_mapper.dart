@@ -24,6 +24,10 @@ const _kindNames = [
   'ServerPatchRunRequested',
   'BitLockerKeyRevealed',
   'BitLockerKeyRotated',
+  'LocalAdminRotateRequested',
+  'LocalAdminPasswordRevealed',
+  'LocalAdminPasswordRotated',
+  'LocalAdminAccountRetired',
 ];
 
 HostEventKind hostEventKindFromJson(Object? raw) =>

@@ -50,4 +50,17 @@ public interface IHostEventRecorder
     /// <summary>A revealed BitLocker recovery password was replaced on the host (IP-1160). <paramref name="detail"/> names the
     /// old key ID, never a password. No actor: the agent did it, because a reveal asked.</summary>
     Task BitLockerKeyRotatedAsync(Guid hostId, string detail, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>An administrator pressed Rotate now on the host's local administrator password (IP-1272).</summary>
+    Task LocalAdminRotateRequestedAsync(Guid hostId, string actor, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>An administrator revealed the host's local administrator password (IP-1272). <paramref name="detail"/> is the
+    /// generation and the reason, never the password.</summary>
+    Task LocalAdminPasswordRevealedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>The agent set a new local administrator password and the server confirmed it (IP-1272). No actor.</summary>
+    Task LocalAdminPasswordRotatedAsync(Guid hostId, string detail, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>The agent deleted a legacy shared administrator account (IP-1272). <paramref name="account"/> is its name.</summary>
+    Task LocalAdminAccountRetiredAsync(Guid hostId, string account, DateTimeOffset at, CancellationToken cancellationToken);
 }
