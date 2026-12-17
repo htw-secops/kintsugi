@@ -47,6 +47,8 @@ public record AiProviderSettings(AiProvider Provider, string? ApiKey, string? Ba
         AiFeature.FailureClassification => [AiFeature.FailureClassification, AiFeature.ScriptRepair, AiFeature.ScriptResearch],
         AiFeature.DeviceInvestigation => [AiFeature.DeviceInvestigation, AiFeature.ScriptRepair, AiFeature.ScriptResearch],
         AiFeature.CpeSuggestion => [AiFeature.CpeSuggestion, AiFeature.ScriptRepair, AiFeature.ScriptResearch],
+        // Containment advice reads the vendor's advisory, so it needs the web-search route research has, not repair's.
+        AiFeature.ContainmentAdvice => [AiFeature.ContainmentAdvice, AiFeature.ScriptResearch],
         AiFeature.ScriptRepair => [AiFeature.ScriptRepair, AiFeature.ScriptResearch],
         _ => [AiFeature.ScriptResearch],
     };

@@ -21,6 +21,7 @@ public static class DependencyInjection
         services.AddScoped<Location.HostLocationPruner>();
         services.AddScoped<BitLockerKeys.BitLockerKeyPruner>();
         services.AddScoped<PatchFailures.PatchFailureReconciler>();
+        services.AddScoped<Vulnerabilities.CveRemediationPlanner>();
         services.AddSingleton<PatchFailures.FailureClassificationCache>();
         services.AddScoped<PatchFailures.AiFailureClassifier>();
         services.AddSingleton<PatchFailures.Commands.DraftPatchFailureRepairs.RepairDraftAttempts>();

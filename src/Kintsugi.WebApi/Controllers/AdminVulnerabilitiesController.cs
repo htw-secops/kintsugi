@@ -6,10 +6,12 @@ using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.MarkCveNotAffected;
 using Kintsugi.Application.Vulnerabilities.Commands.RemoveCveNotAffected;
+using Kintsugi.Application.Vulnerabilities.Commands.RequestCvePatchNow;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.SetCpeMappingNotApplicable;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCpeMappings;
+using Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
 using Kintsugi.Application.Vulnerabilities.Queries.GetExposedApplications;
 using Kintsugi.Application.Vulnerabilities.Queries.GetVulnerabilityOverview;
 using Kintsugi.WebApi.Filters;
@@ -123,6 +125,24 @@ public class AdminVulnerabilitiesController : ControllerBase
         Ok(await _sender.Send(new GetExposedApplicationsQuery(), cancellationToken));
 
     /// <summary>The CPE mapping queue — every subject the fleet has, and how far each has got.</summary>
+    /// <summary>What Kintsugi is doing about one CVE, per affected application or operating system and per host status,
+    /// and, for what it cannot fix, the steps to contain it. Computed when asked, so opening a row is what costs.</summary>
+    [HttpGet("{cveId}/remediation")]
+    [ProducesResponseType(typeof(CveRemediationDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CveRemediationDto>> GetRemediation(string cveId, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetCveRemediationQuery(cveId), cancellationToken));
+
+    /// <summary>Patch now on every host with a signed update waiting for an application or operating system this CVE
+    /// affects. The name on each host's timeline comes from the session, never the body.</summary>
+    [HttpPost("{cveId}/patch-now")]
+    [ProducesResponseType(typeof(CvePatchNowResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CvePatchNowResultDto>> PatchNow(string cveId, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new RequestCvePatchNowCommand(cveId, AdminRemoteControlController.DescribeRequester(User)), cancellationToken));
+
     [HttpGet("mappings")]
     [ProducesResponseType(typeof(IReadOnlyList<CpeMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<CpeMappingDto>>> GetMappings(CancellationToken cancellationToken) =>
