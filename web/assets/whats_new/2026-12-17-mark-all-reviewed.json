@@ -1,0 +1,1 @@
+{"changes": [{"kind": "new", "text": "When you review a script's changes before signing it, a new \"Mark all reviewed\" button ticks every change in one click, so a script with dozens of changes no longer needs one click each. You can still mark changes one by one, and Sign is still a separate step."}]}

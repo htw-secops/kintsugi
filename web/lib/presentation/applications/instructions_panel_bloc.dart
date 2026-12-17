@@ -98,6 +98,11 @@ final class ChangeReviewToggled extends InstructionsPanelEvent {
   List<Object?> get props => [key];
 }
 
+/// The reviewer has read every change and marks them all at once. Signing is still its own event.
+final class AllChangesReviewed extends InstructionsPanelEvent {
+  const AllChangesReviewed();
+}
+
 final class ScriptSaveRequested extends InstructionsPanelEvent {
   const ScriptSaveRequested(this.editorText);
 
@@ -340,6 +345,7 @@ class InstructionsPanelBloc extends Bloc<InstructionsPanelEvent, InstructionsPan
               ? ({...state.reviewed}..remove(event.key))
               : {...state.reviewed, event.key},
         )));
+    on<AllChangesReviewed>((_, emit) => emit(state.copyWith(reviewed: {...state.reviewed, ...state.changeKeys})));
     on<ScriptSaveRequested>(_onSave);
     on<ScriptSignRequested>(_onSign);
   }

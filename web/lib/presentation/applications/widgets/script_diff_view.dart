@@ -19,6 +19,7 @@ class ScriptDiffView extends StatefulWidget {
     required this.reviewed,
     required this.reviewRequired,
     required this.onToggleReviewed,
+    required this.onMarkAllReviewed,
   });
 
   final ScriptDiff diff;
@@ -31,6 +32,10 @@ class ScriptDiffView extends StatefulWidget {
   final bool reviewRequired;
 
   final ValueChanged<String> onToggleReviewed;
+
+  /// Marks every change as read in one click, for the reviewer who has already read them all. Signing
+  /// is still its own button, so this only ticks the list; it does not approve anything.
+  final VoidCallback onMarkAllReviewed;
 
   @override
   State<ScriptDiffView> createState() => _ScriptDiffViewState();
@@ -106,6 +111,12 @@ class _ScriptDiffViewState extends State<ScriptDiffView> {
               onSelect: (i) => setState(() => _sideBySide = i == 1),
             ),
             if (changes.length > 1) _TextButton(label: 'Next change ↓', onTap: _goToNext),
+            if (widget.reviewRequired && reviewedCount < changes.length)
+              _TextButton(
+                label: 'Mark all ${changes.length - reviewedCount} reviewed',
+                onTap: widget.onMarkAllReviewed,
+                highlight: true,
+              ),
           ],
         ),
         const SizedBox(height: 10),
