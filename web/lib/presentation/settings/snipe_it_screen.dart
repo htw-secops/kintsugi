@@ -648,6 +648,35 @@ class SnipeItLastRun extends StatelessWidget {
               ],
             ),
           ],
+          if (report.statusCounts.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            const SubHeadingTight('Snipe-IT status of the matched PCs'),
+            const HintText('Read only: nothing is removed because of a status. Use it to decide which statuses mean a PC is '
+                'finished with.'),
+            for (final status in (report.statusCounts.entries.toList()..sort((a, b) => b.value.compareTo(a.value))))
+              Text('${status.key}: ${status.value}'),
+          ],
+          if (report.statusHosts.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            SubHeadingTight('Not in use according to Snipe-IT (${report.statusHosts.length})'),
+            const HintText('Retired, lost, pending disposal or wipe, defective. A PC here that still checks in is worth a look.'),
+            KintsugiTable(
+              minWidth: 600,
+              columns: const [
+                TableColumnSpec(label: 'Host', width: FlexColumnWidth(1.2)),
+                TableColumnSpec(label: 'Snipe-IT status', width: FlexColumnWidth(1.4)),
+                TableColumnSpec(label: 'Last check-in', width: FlexColumnWidth(1)),
+              ],
+              rows: [
+                for (final pc in report.statusHosts)
+                  KintsugiTableRow(cells: [
+                    Text(pc.hostname, overflow: TextOverflow.ellipsis),
+                    Text(pc.status, overflow: TextOverflow.ellipsis),
+                    LocalTimestamp(pc.lastSeenUtc),
+                  ]),
+              ],
+            ),
+          ],
           if (report.skipped.isNotEmpty) ...[
             const SizedBox(height: 16),
             SubHeadingTight('Skipped (${report.skipped.length})'),
