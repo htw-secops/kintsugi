@@ -78,4 +78,22 @@ public class RemediationTasksTests
         var slack = tasks.Single(t => t.Key == "app:slack");
         Assert.Equal(("done", "Update Slack"), (slack.Group, slack.Title));
     }
+
+    [Fact]
+    public void DoneTodayIsTheSydneyDay_NotTheUtcDay()
+    {
+        // 18 Dec, 02:00 in Sydney (15:00 UTC on the 17th).
+        var now = new DateTimeOffset(2026, 12, 17, 15, 0, 0, TimeSpan.Zero);
+        var lateYesterday = RemediationTaskState.Create("app:zoom", "Update Zoom", "cve");
+        lateYesterday.MarkDone("Roman", new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.Zero));   // 21:00 on the 17th in Sydney
+        var earlyToday = RemediationTaskState.Create("app:7-zip", "Update 7-Zip", "cve");
+        earlyToday.MarkDone("Roman", new DateTimeOffset(2026, 12, 17, 13, 30, 0, TimeSpan.Zero));     // 00:30 on the 18th in Sydney
+
+        var tasks = RemediationTasks.Build(
+            Input(apps: [App("Zoom", false, ExposureCriticality.High), App("7-Zip", false, ExposureCriticality.Low)]),
+            [lateYesterday, earlyToday], now);
+
+        Assert.True(tasks.Single(t => t.Key == "app:zoom").Reopened);
+        Assert.Equal("done", tasks.Single(t => t.Key == "app:7-zip").Status);
+    }
 }

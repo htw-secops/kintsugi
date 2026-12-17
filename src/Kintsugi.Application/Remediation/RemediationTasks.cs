@@ -20,6 +20,11 @@ public record RemediationInputs(
 /// </summary>
 public static class RemediationTasks
 {
+    // "Done today" is the administrators' day, which is Sydney's, not the UTC day (that turns over at 11:00 or 10:00 there).
+    private static readonly TimeZoneInfo Sydney = TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney");
+
+    private static DateTime Day(DateTimeOffset moment) => TimeZoneInfo.ConvertTime(moment, Sydney).Date;
+
     public static IReadOnlyList<RemediationTaskDto> Build(
         RemediationInputs input,
         IReadOnlyList<RemediationTaskState> states,
@@ -82,7 +87,7 @@ public static class RemediationTasks
         }
 
         var byKey = states.ToDictionary(s => s.Key, StringComparer.Ordinal);
-        var today = now.UtcDateTime.Date;
+        var today = Day(now);
         var result = new List<RemediationTaskDto>();
 
         foreach (var c in candidates)
@@ -91,7 +96,7 @@ public static class RemediationTasks
             {
                 result.Add(c);
             }
-            else if (s.Status == RemediationStatus.Done && s.DoneUtc?.UtcDateTime.Date == today)
+            else if (s.Status == RemediationStatus.Done && s.DoneUtc is { } d && Day(d) == today)
             {
                 result.Add(c with { Group = "done", Status = "done", Owner = s.Owner, StartedUtc = s.StartedUtc, DoneUtc = s.DoneUtc });
             }
@@ -107,7 +112,7 @@ public static class RemediationTasks
         }
 
         // Done today and the problem has gone, so nothing produces the task any more: keep it, as done.
-        foreach (var s in byKey.Values.Where(s => s.Status == RemediationStatus.Done && s.DoneUtc?.UtcDateTime.Date == today))
+        foreach (var s in byKey.Values.Where(s => s.Status == RemediationStatus.Done && s.DoneUtc is { } d && Day(d) == today))
         {
             result.Add(new RemediationTaskDto(s.Key, "done", s.Kind, s.Title, "", "", "", "", "done", s.Owner, s.StartedUtc, s.DoneUtc, false));
         }
