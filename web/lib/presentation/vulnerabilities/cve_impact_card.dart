@@ -292,7 +292,13 @@ class _Explanation extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Text(
-                  '• ${fix.name} ${fix.version}: ${fix.hostCount} host(s). Update it to a fixed version.',
+                  switch (fix.updateState) {
+                    ImpactUpdateState.none =>
+                      '• ${fix.name} ${fix.version}: ${fix.hostCount} host(s). Kintsugi knows of no newer version, so there is nothing '
+                          'to install yet. Mitigate it as the required action below says.',
+                    ImpactUpdateState.available => '• ${fix.name} ${fix.version}: ${fix.hostCount} host(s). A newer version is available. Update it.',
+                    ImpactUpdateState.unknown => '• ${fix.name} ${fix.version}: ${fix.hostCount} host(s). Update it to a fixed version.',
+                  },
                 ),
               ),
           if (impact.requiredAction != null) ...[

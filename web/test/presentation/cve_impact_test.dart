@@ -87,6 +87,23 @@ void main() {
       expect(impact.knownExploited, isTrue);
     });
 
+    test('a fix says whether a newer version is known, and anything else reads as unknown', () {
+      final json = _json()
+        ..['fixes'] = [
+          {'name': 'A', 'version': '1', 'hostCount': 1, 'updateState': 'none'},
+          {'name': 'B', 'version': '1', 'hostCount': 1, 'updateState': 'available'},
+          {'name': 'C', 'version': '1', 'hostCount': 1, 'updateState': 'something new'},
+          {'name': 'D', 'version': '1', 'hostCount': 1},
+        ];
+
+      expect(cveImpactFromJson(json).fixes.map((f) => f.updateState), [
+        ImpactUpdateState.none,
+        ImpactUpdateState.available,
+        ImpactUpdateState.unknown,
+        ImpactUpdateState.unknown,
+      ]);
+    });
+
     test('a no is only believed with the checked basis', () {
       // A newer server, or a bad reply, must never turn into a calmer answer than the server gave.
       expect(
@@ -151,6 +168,24 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('NOT VISIBLE'), findsOneWidget);
+    });
+
+    testWidgets('a fix with no newer version says to mitigate, not to update', (tester) async {
+      final json = _json(basis: 'confirmed')
+        ..['fixes'] = [
+          {'name': 'Acme Web', 'version': '1.2', 'hostCount': 3, 'updateState': 'none'},
+          {'name': 'Other', 'version': '2', 'hostCount': 1, 'updateState': 'available'},
+        ];
+      await pump(tester, json);
+
+      await tester.enterText(find.byType(TextField), 'CVE-2026-142748');
+      await tester.tap(find.text('Check'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('IMPACTED'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Acme Web 1.2: 3 host(s). Kintsugi knows of no newer version'), findsOneWidget);
+      expect(find.textContaining('Other 2: 1 host(s). A newer version is available. Update it.'), findsOneWidget);
     });
 
     testWidgets('shows NOT IMPACTED only for a checked no', (tester) async {

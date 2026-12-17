@@ -25,13 +25,15 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
 
     private readonly IVulnerabilityRepository _vulnerabilities;
     private readonly IKevFindingRepository _falconFindings;
+    private readonly IUpgradePathRepository _paths;
     private readonly ISender _sender;
 
     public GetCveImpactQueryHandler(
-        IVulnerabilityRepository vulnerabilities, IKevFindingRepository falconFindings, ISender sender)
+        IVulnerabilityRepository vulnerabilities, IKevFindingRepository falconFindings, IUpgradePathRepository paths, ISender sender)
     {
         _vulnerabilities = vulnerabilities;
         _falconFindings = falconFindings;
+        _paths = paths;
         _sender = sender;
     }
 
@@ -125,8 +127,14 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
                 || (e.Source == "Applications and operating system" && e.Result != ImpactEvidenceResult.Found));
         }
 
+        // Only an installed application can say whether a newer version exists: the operating system and a Linux package
+        // carry their own update flags that this answer does not read, so they stay unknown rather than guessed.
+        var statuses = subjects.Any(s => s.SubjectKind == VulnerabilitySubjectKind.Application && s.SubjectKey.Length > 0)
+            ? (await _paths.GetInstallationPatchStatusesAsync(cancellationToken)).ToLookup(p => (p.ApplicationName.ToLowerInvariant(), p.Version))
+            : null;
         var fixes = subjects.Select(s => new ImpactFixDto(
-            s.DisplayName, s.Version, s.HostCount, s.SubjectKind == VulnerabilitySubjectKind.OperatingSystemPackage ? "package" : "application")).ToList();
+            s.DisplayName, s.Version, s.HostCount, s.SubjectKind == VulnerabilitySubjectKind.OperatingSystemPackage ? "package" : "application",
+            UpdateStateOf(s, statuses))).ToList();
         var action = vuln?.KevRequiredAction;
 
         if (outcome.Basis == CveImpactBasis.Confirmed)
@@ -147,5 +155,23 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
         return new(cveId, false, CveImpactBasis.Checked,
             $"Not impacted. {name} is tracked, NVD has scored the CVE, the product was assessed after it appeared, and no host runs an affected version.",
             Array.Empty<string>(), evidence, fixes, action, facts);
+    }
+
+    /// <summary>"Nothing to install" only when every installation of this application at this version was checked and is
+    /// current. One that is behind is <c>available</c>; one nobody researched (a null flag) leaves it <c>unknown</c>.</summary>
+    private static string UpdateStateOf(AffectedSubjectDto subject, ILookup<(string, string), InstallationPatchStatus>? statuses)
+    {
+        if (subject.SubjectKind != VulnerabilitySubjectKind.Application || statuses is null || subject.SubjectKey.Length == 0)
+        {
+            return ImpactUpdateState.Unknown;
+        }
+
+        var installs = statuses[(subject.SubjectKey.ToLowerInvariant(), subject.Version)].ToList();
+        if (installs.Any(p => p.UpdateAvailable == true))
+        {
+            return ImpactUpdateState.Available;
+        }
+
+        return installs.Count > 0 && installs.All(p => p.UpdateAvailable == false) ? ImpactUpdateState.None : ImpactUpdateState.Unknown;
     }
 }
