@@ -24,3 +24,7 @@ paths:
 - GitHub's `/tarball/{ref}` nests everything under a `{owner}-{repo}-{shortsha}/` directory.
   `ReadArchiveFiles` strips that first segment; without it nothing matches `approved-scripts/` and
   the result is indistinguishable from an empty corpus.
+- **The "Waiting for review on GitHub" list recognises an approval pull request by its branch**,
+  `ScriptApprovalBranch.Prefix` + `<sha256 first 12>-<signer first 12>`, which the publisher names and
+  `GitHubScriptApprovalSourceClient.ParseOpenPullRequests` reads. Change the branch name on one side only
+  and every open approval silently drops off that list, so a signed script reads as unreviewed again.

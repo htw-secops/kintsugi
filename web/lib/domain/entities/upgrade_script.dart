@@ -48,6 +48,8 @@ class UpgradeScriptsOverview extends Equatable {
     required this.approved,
     required this.localScripts,
     required this.adoptionCandidates,
+    this.pendingApprovals = const [],
+    this.pendingApprovalsUnavailableReason,
   });
 
   final String repository;
@@ -78,6 +80,13 @@ class UpgradeScriptsOverview extends Equatable {
 
   final List<LocalScript> localScripts;
   final List<AdoptionCandidate> adoptionCandidates;
+
+  /// Approval pull requests that are open on GitHub: signed here or on another server, not yet merged.
+  /// Listed so nobody reviews or signs the same script twice.
+  final List<PendingApproval> pendingApprovals;
+
+  /// Why the open pull requests could not be read, or null.
+  final String? pendingApprovalsUnavailableReason;
 
   /// Scripts no agent will run until a human signs them — the only number here that represents
   /// work outstanding. An application with an unsigned script is not patching at all.
@@ -118,6 +127,8 @@ class LocalScript extends Equatable {
     required this.signed,
     required this.approvedUpstream,
     required this.newerServerScriptAvailable,
+    this.pendingPullRequestNumber,
+    this.pendingPullRequestUrl,
   });
 
   /// The application, for an AI-researched script; the manager's label ("Homebrew (any managed
@@ -136,9 +147,48 @@ class LocalScript extends Equatable {
   /// fleet's agents execute — so this is what says one exists.
   final bool newerServerScriptAvailable;
 
+  /// The open approval pull request for these exact bytes, when one is waiting for a reviewer on GitHub.
+  final int? pendingPullRequestNumber;
+  final String? pendingPullRequestUrl;
+
   @override
-  List<Object?> get props =>
-      [applicationName, platform, sha256, applications, signed, approvedUpstream, newerServerScriptAvailable];
+  List<Object?> get props => [
+        applicationName,
+        platform,
+        sha256,
+        applications,
+        signed,
+        approvedUpstream,
+        newerServerScriptAvailable,
+        pendingPullRequestNumber,
+        pendingPullRequestUrl,
+      ];
+}
+
+/// Mirrors `PendingApprovalDto`: an approval pull request that is open.
+class PendingApproval extends Equatable {
+  const PendingApproval({
+    required this.number,
+    required this.url,
+    required this.title,
+    required this.sha256Prefix,
+    required this.openedUtc,
+    required this.applications,
+  });
+
+  final int number;
+  final String url;
+  final String title;
+
+  /// The first 12 characters of the script's SHA-256 — all the branch name carries.
+  final String sha256Prefix;
+  final DateTime openedUtc;
+
+  /// How many local rows hold this script; 0 when it was signed on another server.
+  final int applications;
+
+  @override
+  List<Object?> get props => [number, url, title, sha256Prefix, openedUtc, applications];
 }
 
 /// Mirrors `ApprovedScriptDto`.
