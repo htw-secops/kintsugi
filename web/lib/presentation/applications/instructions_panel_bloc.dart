@@ -99,8 +99,17 @@ final class ChangeReviewToggled extends InstructionsPanelEvent {
 }
 
 /// The reviewer has read every change and marks them all at once. Signing is still its own event.
+///
+/// [keys] are the changes the diff on screen shows, not `state.changeKeys`: that list is only filled
+/// by a save, while the Changes tab already diffs unsaved edits, and marking nothing there would look
+/// like a broken button.
 final class AllChangesReviewed extends InstructionsPanelEvent {
-  const AllChangesReviewed();
+  const AllChangesReviewed(this.keys);
+
+  final List<String> keys;
+
+  @override
+  List<Object?> get props => [keys];
 }
 
 final class ScriptSaveRequested extends InstructionsPanelEvent {
@@ -345,7 +354,7 @@ class InstructionsPanelBloc extends Bloc<InstructionsPanelEvent, InstructionsPan
               ? ({...state.reviewed}..remove(event.key))
               : {...state.reviewed, event.key},
         )));
-    on<AllChangesReviewed>((_, emit) => emit(state.copyWith(reviewed: {...state.reviewed, ...state.changeKeys})));
+    on<AllChangesReviewed>((event, emit) => emit(state.copyWith(reviewed: {...state.reviewed, ...event.keys})));
     on<ScriptSaveRequested>(_onSave);
     on<ScriptSignRequested>(_onSign);
   }
