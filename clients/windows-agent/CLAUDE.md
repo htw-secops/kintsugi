@@ -677,8 +677,18 @@ decision (1 Dec 2026).
   does not depend on the SPValidateMigratedServices line, which the second run never wrote. **Evidence (one PC, one run each):**
   with the ISO dismounted and no reseal failure, the run that left CSBoot.sys out of NewOS rolled back with
   0xC1900101-0x20017, and the run in which CSBoot.sys was copied into NewOS by hand after staging completed (`InstallDate`
-  changed). Setup creates `drivers` but not the vendor sub-folder, so the copy failed with "path not found". The Falcon skip on
-  the ISO upgrade is unchanged: lifting it waits for the fleet results (IP-1133).
+  changed). Setup creates `drivers` but not the vendor sub-folder, so the copy failed with "path not found".
+  **Only a vendor folder's drivers are carried (IP-1154, K4).** A driver in a folder *below* `System32\drivers`
+  (`Test-InVendorFolder`: `drivers\CrowdStrike\CSBoot.sys`) is copied; one directly in `drivers` is `skipped` ("in the drivers
+  folder itself, which setup carries or leaves out on purpose"), and so is one signed by exactly `Microsoft Windows` (signer
+  common name, `Test-WindowsComponent`: Windows' own components, such as Defender's `drivers\wd`; a vendor's ELAM driver carries a
+  different Microsoft publisher name and is still copied). Setup excludes WESP (`wesp.sys`, `wesp_elam.sys`, "a system
+  object") deliberately: a run that copied them as well rolled back (two PCs), and with only CSBoot.sys copied the repair
+  completed. **A CSBoot rollback is retried once by this agent** (`State::give_back_csboot_rollback`, run in `State::load`
+  beside the unexplained give-back): when `tried_because` names `CSBoot.sys`, the last medium comes off `tried`, the note says
+  it is tried again with the same ISO, and `boot_driver_rule_retry` stays true, so a second CSBoot rollback is final. Never for
+  a medium setup refused, nor when the last run was an upgrade (`purpose`: its medium never touches `tried_because`). The Falcon skip on the ISO upgrade is unchanged: lifting it waits for a real PC completing with this
+  rule and for the fleet results (IP-1133).
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
