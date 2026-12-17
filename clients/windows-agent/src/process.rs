@@ -27,7 +27,8 @@ pub fn same_live_process(still_active: bool, created_epoch: Option<u64>, request
 
 /// Whether `pid` is still the process that wrote a request at `requested_epoch`. Errs towards alive: only a process
 /// that provably has gone (no such pid, an exit code, or a creation time after the request) is reported as gone, so a
-/// failed read can never make the service drop a living tray's request.
+/// failed read can never make the service drop a living tray's request. Pid 0 and any other pid `OpenProcess` refuses
+/// as invalid also come back as `ERROR_INVALID_PARAMETER`, so a request naming one is dropped, which is intended.
 #[cfg(windows)]
 pub fn alive_since(pid: u32, requested_epoch: u64) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, STILL_ACTIVE};

@@ -13,12 +13,19 @@
 //! for, and the repair ladder already refuses to run on a low one (`update_repair::repair_blocked`). Skipping the guard is not
 //! skipping the install, and neither is a request that cannot be made: both are logged and the install goes on without it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Power::{PowerClearRequest, PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest};
 use windows_sys::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
 
 /// What `powercfg /requests` shows against Kintsugi's SYSTEM request.
 const REASON: &str = "Kintsugi is installing updates";
+
+/// Set once the battery skip is logged, cleared back on mains. The guard is taken on every 60 s poll while the service's
+/// claim gate is open (`service.rs`, before the fetch) and again per application in `patch_application`, so logging every
+/// skip wrote up to 1,440 lines a day on a laptop left on battery (Roman's review of #430).
+static BATTERY_SKIP_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Holds a "system required" power request until dropped. Hold it in a local (`let _awake = ...`), not `let _ = ...`,
 /// which would drop it at once.
@@ -35,9 +42,12 @@ fn may_hold(battery: Option<(bool, u8)>) -> bool {
 impl KeepAwake {
     pub fn acquire() -> Self {
         if !may_hold(crate::update_download::battery()) {
-            crate::logging::info("the PC is on battery, so Windows is not asked to stay awake for this install");
+            if !BATTERY_SKIP_LOGGED.swap(true, Ordering::Relaxed) {
+                crate::logging::info("the PC is on battery, so Windows is not asked to stay awake while Kintsugi installs (logged once until it is back on mains)");
+            }
             return Self { request: None };
         }
+        BATTERY_SKIP_LOGGED.store(false, Ordering::Relaxed);
         let mut reason = crate::win32::wide(REASON);
         let context = REASON_CONTEXT {
             Version: 0,
