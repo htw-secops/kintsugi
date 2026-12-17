@@ -2567,7 +2567,7 @@ run until an administrator switches dry run off**.
   `StatusType` come from Snipe's `status_label`; `SnipeItRunReport.StatusCounts` counts matched PCs per label and
   `StatusHosts` lists those whose type is anything but `deployable` (at HTW: Retired - Awaiting Certificate and Missing - Lost
   or Stolen are `undeployable`; Pending Disposal, Defective and Pending Wipe are `pending`), capped at 500. **Snipe's
-  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`; 2640 of 3388 at HTW), so
+  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`), so
   `ListArchivedAssetsAsync` reads them separately, for this report only: merging them into the sync's list would make a
   re-provisioned PC's serial look ambiguous and skip it. A PC whose only asset is archived is listed here, not under "Not
   in Snipe-IT". If that read fails the run only warns.
