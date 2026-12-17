@@ -29,7 +29,9 @@
 //! suspends BitLocker for two restarts (decided 11 Dec 2026), and both go in the stage note and any rollback reason. Only
 //! lines stamped from the run's start on are read ([`lines_since`]), since those logs outlive a run. Once the restart has
 //! settled the outcome, BitLocker goes back on if this run suspended it and it is still off ([`bitlocker_after_restart`]).
-//! A copy or dismount that fails [`MAX_COPY_FAILURES`] times in a row stops the hourly retries.
+//! A copy or dismount that fails [`MAX_COPY_FAILURES`] times in a row stops the hourly retries. **The copy stays until the
+//! restart has settled the outcome** (`remove_media`): setup's SafeOS step applies the image from `setup-media` after the
+//! restart, and the HP rolled back with 0x8007000D-0x2000C when the agent had deleted it at staging (18 Dec 2026).
 //!
 //! **The same install, as an upgrade (IP-1125).** `feature_repair` asks for one with [`request_upgrade`] for a PC on a
 //! build Microsoft no longer services whose Windows Update will not offer the target release. Everything above is the
@@ -1130,7 +1132,8 @@ fn finish(result: Result<Outcome>) {
             state.stage = Stage::Staged { sha256, started, install_date_before };
             state.note = Some(staged_note("an in-place repair install is staged and waiting for a restart", &suspects));
             state.suspects = suspects;
-            remove_media();
+            // The media stay while staged: setup applies the image from `setup-media` after the restart. `tick` removes
+            // them once the restart has settled the outcome (IP-1154, K5).
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
@@ -1175,7 +1178,7 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
             state.stage = Stage::Staged { sha256, started, install_date_before };
             state.upgrade_note = say(staged_note("the in-place upgrade from Kintsugi's Windows ISO is staged; a restart finishes it", &suspects));
             state.suspects = suspects;
-            remove_media();
+            // Kept while staged, as for a repair: `tick` removes the media once the restart has settled the outcome.
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO failed: {reason}"));
@@ -1552,9 +1555,12 @@ pub(crate) fn sha256_of(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Deletes the ISO, a partial download and the copy setup ran from, once what setup did is settled (staged, refused,
-/// called off, or after the restart). Setup has its own copy in `$WINDOWS.~BT` by the time it stages, as it must: a
-/// mounted ISO does not survive the restart either. `setup-logs` stays for whoever looks into a rollback.
+/// Deletes the ISO, a partial download and the copy setup ran from, once what setup did is settled: after the restart (`tick`
+/// completes or rolls the install back), or when it is refused, called off or its copy failed. **Not when it stages.** Setup
+/// does not keep its own copy of the image in `$WINDOWS.~BT`: after the restart its SafeOS "Apply image" step opens
+/// `setup-media\Sources\Install.wim` where it lies. The HP's run of 18 Dec 2026 deleted it at staging and rolled back with
+/// 0x8007000D-0x2000C (`CApplyWIM`: could not open that file, 0x80070003) (IP-1154). `setup-logs` stays for whoever looks into
+/// a rollback.
 fn remove_media() {
     remove_media_in(&config::repair_media_dir());
 }
@@ -2316,6 +2322,53 @@ mod tests {
             .collect();
         let _ = fs::remove_dir_all(&folder);
         assert_eq!(left, vec![false, false, false, true]);
+    }
+
+    /// IP-1154 K5: staging keeps the ISO's copy (setup applies the image from it after the restart); an abandoned staging and a
+    /// settled outcome remove it. Points `ProgramData` at a temp folder for the call, so the lock keeps other such tests out.
+    #[test]
+    fn staging_keeps_the_media_and_a_settled_or_abandoned_run_removes_them() {
+        use std::sync::Mutex;
+        static ENV: Mutex<()> = Mutex::new(());
+        let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("kintsugi-repair-staged-media-test-{}", std::process::id()));
+        let previous = std::env::var_os("ProgramData");
+        let _ = fs::remove_dir_all(&root);
+        let media = root.join(r"Kintsugi\kintsugi-agent\repair-media");
+        let fill = || {
+            let _ = fs::remove_dir_all(&media);
+            fs::create_dir_all(media.join(r"setup-media\sources")).unwrap();
+            fs::create_dir_all(media.join("setup-logs")).unwrap();
+            for file in ["windows-26300-en-GB-1a2b3c4d5e6f.iso", r"setup-media\sources\install.wim", r"setup-logs\boot-drivers.json"] {
+                fs::write(media.join(file), "x").unwrap();
+            }
+        };
+        let present = || ["windows-26300-en-GB-1a2b3c4d5e6f.iso", r"setup-media\sources\install.wim", r"setup-logs\boot-drivers.json"].map(|f| media.join(f).exists());
+        let staged = || Outcome::Staged { sha256: "a".into(), started: 1, install_date_before: 2, suspects: Suspects::default() };
+        std::env::set_var("ProgramData", &root);
+
+        fill();
+        finish(Ok(staged()));
+        let repair_staged = present();
+        fill();
+        finish_upgrade(&mut State { purpose: Purpose::Upgrade, ..State::default() }, Ok(staged()));
+        let upgrade_staged = present();
+        fill();
+        finish(Ok(Outcome::CopyFailed("could not copy the ISO".into())));
+        let abandoned = present();
+        fill();
+        remove_media();
+        let settled = present();
+
+        match previous {
+            Some(value) => std::env::set_var("ProgramData", value),
+            None => std::env::remove_var("ProgramData"),
+        }
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(repair_staged, [true, true, true], "a staged repair keeps the ISO's copy");
+        assert_eq!(upgrade_staged, [true, true, true], "a staged upgrade keeps it too");
+        assert_eq!(abandoned, [false, false, true], "an abandoned staging removes the media, keeps the logs");
+        assert_eq!(settled, [false, false, true], "a settled outcome removes the media, keeps the logs");
     }
 
     /// A run that started at 09:30 on 11 Dec, and the lines its setup wrote, none of them a reseal failure.
