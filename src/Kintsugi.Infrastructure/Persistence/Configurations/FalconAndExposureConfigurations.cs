@@ -4,39 +4,13 @@ using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Infrastructure.Persistence.Configurations;
 
-public class HostKevFindingConfiguration : IEntityTypeConfiguration<HostKevFinding>
-{
-    public void Configure(EntityTypeBuilder<HostKevFinding> builder)
-    {
-        builder.ToTable("host_kev_findings");
-        builder.HasKey(f => f.Id);
-        builder.Property(f => f.Source).HasMaxLength(HostKevFinding.MaxFieldLength).IsRequired();
-        builder.Property(f => f.FindingId).HasMaxLength(HostKevFinding.MaxFieldLength).IsRequired();
-        builder.Property(f => f.Cve).HasMaxLength(HostKevFinding.MaxFieldLength).IsRequired();
-        builder.Property(f => f.Kb).HasMaxLength(16);
-        builder.Property(f => f.Remediation).HasMaxLength(HostKevFinding.MaxTextLength);
-        builder.Property(f => f.DeviceId).HasMaxLength(HostKevFinding.MaxFieldLength);
-        builder.Property(f => f.SourceHostname).HasMaxLength(HostKevFinding.MaxFieldLength);
-        builder.Property(f => f.FoundUtc);
-        builder.Property(f => f.Product).HasMaxLength(HostKevFinding.MaxFieldLength);
-        builder.Property(f => f.InstalledVersion).HasMaxLength(64);
-        builder.Property(f => f.FixedVersion).HasMaxLength(64);
-        builder.Property(f => f.AppKey).HasMaxLength(16);
-        builder.Property(f => f.ExprtRating).HasMaxLength(16);
-        builder.Property(f => f.State).HasConversion<string>().HasMaxLength(16).IsRequired();
-        builder.HasIndex(f => new { f.Source, f.FindingId }).IsUnique();
-        builder.HasIndex(f => f.HostId);
-        builder.HasOne<Host>().WithMany().HasForeignKey(f => f.HostId).OnDelete(DeleteBehavior.Cascade);
-    }
-}
-
 public class HostKevExposureConfiguration : IEntityTypeConfiguration<HostKevExposure>
 {
     public void Configure(EntityTypeBuilder<HostKevExposure> builder)
     {
         builder.ToTable("host_kev_exposures");
         builder.HasKey(e => e.Id);
-        builder.Property(e => e.Cve).HasMaxLength(HostKevFinding.MaxFieldLength).IsRequired();
+        builder.Property(e => e.Cve).HasMaxLength(128).IsRequired();
         builder.HasIndex(e => new { e.HostId, e.Cve }).IsUnique();
         builder.HasOne<Host>().WithMany().HasForeignKey(e => e.HostId).OnDelete(DeleteBehavior.Cascade);
     }

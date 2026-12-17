@@ -913,9 +913,7 @@ US keyboard controlling a French host types the wrong letters.
 
 ## The Vulnerabilities screens
 
-**Four screens under one menu: CVE Reporting, CVE Mapping, Exposed Applications and CrowdStrike.** CrowdStrike (`/vulnerabilities/falcon`)
-is a read-only summary of what the last Falcon sync holds (`FalconSummary`, mirrored in `kev_findings_mapper.dart`); it never asks Falcon,
-and a never-synced or failed sync says the numbers are not known rather than showing zeros as good news.
+**Three screens under one menu: CVE Reporting, CVE Mapping and Exposed Applications.** The CrowdStrike page that used to be a fourth is gone: Kintsugi no longer reads CrowdStrike's findings. A device's own known-exploited CVEs are on its page (`HostExploited`, mirrored in `host_exploited_mapper.dart`).
 
 (The rest of this section was written for three screens.) `/vulnerabilities` is CVE
 Reporting and `/vulnerabilities/mapping` is the queue, the same shape `/applications` and

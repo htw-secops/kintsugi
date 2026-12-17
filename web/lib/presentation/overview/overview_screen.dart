@@ -71,8 +71,7 @@ class OverviewScreen extends StatelessWidget {
       'CVEs matched to your fleet, exploited ones first.',
       'CVE Reporting starts with what attackers are using now: CISA\'s list, checked every hour. '
           'CVE Mapping lists the applications Kintsugi could not match yet, so you know what it '
-          'cannot see. Exposed Applications lists what Kintsugi cannot patch itself, and CrowdStrike '
-          'shows what the last sync found.',
+          'cannot see. Exposed Applications lists what Kintsugi cannot patch itself.',
       'CVE Reporting',
       Routes.vulnerabilities,
     ),

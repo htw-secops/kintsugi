@@ -18,7 +18,6 @@ using Kintsugi.Infrastructure.AssetRegister;
 using Kintsugi.Infrastructure.OutlookSignatures;
 using Kintsugi.Infrastructure.Vanta;
 using Kintsugi.Infrastructure.Vulnerabilities;
-using Kintsugi.Infrastructure.VulnerabilitySources;
 using Kintsugi.Infrastructure.FalconTagging;
 using Kintsugi.Infrastructure.SecurityAgentInstall;
 using Kintsugi.Application.SecurityAgentInstall;
@@ -51,16 +50,9 @@ public static class DependencyInjection
         services.AddSingleton<IBitLockerKeyProtector, Kintsugi.Infrastructure.Security.DataProtectionBitLockerKeyProtector>();
         services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();
         services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
-        // Known-exploited findings from vulnerability sources (CrowdStrike Falcon first). A second source is one more
-        // AddScoped<IVulnerabilitySource, ...> line; the sync and the queue read the interface only.
         services.TryAddSingleton(TimeProvider.System);
-        services.AddScoped<IKevFindingRepository, KevFindingRepository>();
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
         services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
-        services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
-            .RedactLoggedHeaders(_ => true);
-        services.AddScoped<IVulnerabilitySource>(sp => sp.GetRequiredService<FalconVulnerabilitySource>());
         // Installing a missing security agent. Another tool is one more AddScoped<ISecurityAgentInstallProvider, ...> line.
         services.AddScoped<ISecurityAgentInstallRepository, SecurityAgentInstallRepository>();
         services.AddScoped<SecurityAgentInstallPlanner>();

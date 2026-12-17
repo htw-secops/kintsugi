@@ -15,7 +15,7 @@ public static class ImpactRule
     /// <param name="Known">Kintsugi holds a row for the CVE.</param>
     /// <param name="Scored">NVD has scored it, so its affected products are published.</param>
     /// <param name="FirstSeenUtc">When Kintsugi first saw it (the row's creation time).</param>
-    /// <param name="Matched">Something real matched: an installed product, a package or an open CrowdStrike finding.</param>
+    /// <param name="Matched">Something real matched: an installed product, the operating system or a package.</param>
     public record Input(bool Known, bool Scored, string? Vendor, string? Product, DateTimeOffset? FirstSeenUtc, bool Matched);
 
     public record Outcome(bool Impacted, string Basis, IReadOnlyList<string> Reasons, bool ProductNamed, bool Tracked);

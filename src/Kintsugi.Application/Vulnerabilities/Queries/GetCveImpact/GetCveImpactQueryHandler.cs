@@ -7,8 +7,7 @@ using Kintsugi.Domain.Enums;
 namespace Kintsugi.Application.Vulnerabilities.Queries.GetCveImpact;
 
 /// <summary>
-/// The one rule for "are we impacted". A real match (an installed application, the operating system, a package, or an open
-/// CrowdStrike finding) is a confirmed yes. With no match, the answer is still yes unless every condition below holds, because
+/// The one rule for "are we impacted". A real match (an installed application, the operating system or a package) is a confirmed yes. With no match, the answer is still yes unless every condition below holds, because
 /// "nothing matched" is only evidence when Kintsugi was able to look:
 /// <list type="number">
 /// <item>The CVE row exists and NVD has scored it, so its affected products are published.</item>
@@ -24,15 +23,13 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
     private static readonly Regex CveShape = new(@"^CVE-\d{4}-\d{4,}$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private readonly IVulnerabilityRepository _vulnerabilities;
-    private readonly IKevFindingRepository _falconFindings;
     private readonly IUpgradePathRepository _paths;
     private readonly ISender _sender;
 
     public GetCveImpactQueryHandler(
-        IVulnerabilityRepository vulnerabilities, IKevFindingRepository falconFindings, IUpgradePathRepository paths, ISender sender)
+        IVulnerabilityRepository vulnerabilities, IUpgradePathRepository paths, ISender sender)
     {
         _vulnerabilities = vulnerabilities;
-        _falconFindings = falconFindings;
         _paths = paths;
         _sender = sender;
     }
@@ -54,12 +51,6 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
             cancellationToken);
         var finding = overview.Findings.FirstOrDefault(f => string.Equals(f.CveId, cveId, StringComparison.OrdinalIgnoreCase));
 
-        var falconDevices = (await _falconFindings.GetAllReadOnlyAsync(cancellationToken))
-            .Where(f => f.State != KevFindingState.StaleDuplicate && string.Equals(f.Cve, cveId, StringComparison.OrdinalIgnoreCase))
-            .Select(f => f.HostId?.ToString() ?? f.DeviceId ?? f.SourceHostname ?? f.FindingId)
-            .Distinct()
-            .Count();
-
         var evidence = new List<ImpactEvidenceDto>();
         var facts = new CveImpactFactsDto(
             vuln?.CvssBaseScore, vuln?.CvssSeverity, vuln?.KnownExploited ?? false, vuln?.KevDateAddedUtc,
@@ -68,7 +59,7 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
 
         var scored = vuln?.CvssBaseScore is not null;
         var matchedLocal = finding is not null;
-        var matched = matchedLocal || falconDevices > 0;
+        var matched = matchedLocal;
         var outcome = ImpactRule.Assess(
             new ImpactRule.Input(vuln is not null, scored, vuln?.KevVendorProject ?? vuln?.VulnCheckVendorProject, vuln?.KevProduct ?? vuln?.VulnCheckProduct, vuln?.CreatedAtUtc, matched),
             await _vulnerabilities.GetMappingsAsync(cancellationToken),
@@ -116,11 +107,7 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
         evidence.Add(packages.Count > 0
             ? new("Linux packages", ImpactEvidenceResult.Found, $"{packages.Sum(s => s.HostCount)} installation(s) across {packages.Count} package version(s).")
             : new("Linux packages", ImpactEvidenceResult.Clear, "No installed package matches this CVE."));
-        evidence.Add(falconDevices > 0
-            ? new("CrowdStrike", ImpactEvidenceResult.Found, $"{falconDevices} device(s) with an open finding.")
-            : new("CrowdStrike", ImpactEvidenceResult.Clear, "No open finding in the last sync. Nothing here if CrowdStrike is not connected."));
-
-        if (finding is not null || falconDevices > 0)
+        if (finding is not null)
         {
             // A real match settles the verdict, so "we do not track this product" is no longer evidence worth showing.
             evidence.RemoveAll(e => e.Source == "Product"
@@ -139,10 +126,7 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
 
         if (outcome.Basis == CveImpactBasis.Confirmed)
         {
-            var hosts = finding?.HostCount ?? 0;
-            var headline = hosts > 0
-                ? $"Impacted. {hosts} host(s) run an affected version."
-                : $"Impacted. CrowdStrike reports an open finding on {falconDevices} device(s).";
+            var headline = $"Impacted. {finding?.HostCount ?? 0} host(s) run an affected version.";
             return new(cveId, true, CveImpactBasis.Confirmed, headline, Array.Empty<string>(), evidence, fixes, action, facts);
         }
 

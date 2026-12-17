@@ -15,12 +15,10 @@ public class GetCveImpactQueryHandlerTests
     private static readonly DateTimeOffset Later = DateTimeOffset.UtcNow.AddHours(1);
 
     private readonly Mock<IVulnerabilityRepository> _vulnerabilities = new() { DefaultValue = DefaultValue.Empty };
-    private readonly Mock<IKevFindingRepository> _falcon = new() { DefaultValue = DefaultValue.Empty };
     private readonly Mock<ISender> _sender = new();
     private readonly Dictionary<string, Vulnerability> _rows = new();
     private readonly List<CpeMapping> _mappings = new();
     private readonly Dictionary<Guid, AssessmentSummary> _summaries = new();
-    private readonly List<HostKevFinding> _falconFindings = new();
     private VulnerabilityFindingDto? _finding;
     private readonly Mock<IUpgradePathRepository> _paths = new();
     private readonly List<InstallationPatchStatus> _installs = new();
@@ -31,7 +29,6 @@ public class GetCveImpactQueryHandlerTests
             .ReturnsAsync(() => _rows);
         _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _mappings);
         _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _summaries);
-        _falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _falconFindings);
         _paths.Setup(r => r.GetInstallationPatchStatusesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _installs);
         _sender.Setup(s => s.Send(It.IsAny<GetVulnerabilityOverviewQuery>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new VulnerabilityOverviewDto(
@@ -41,7 +38,7 @@ public class GetCveImpactQueryHandlerTests
     }
 
     private Task<CveImpactDto> Run(string id = Cve) =>
-        new GetCveImpactQueryHandler(_vulnerabilities.Object, _falcon.Object, _paths.Object, _sender.Object)
+        new GetCveImpactQueryHandler(_vulnerabilities.Object, _paths.Object, _sender.Object)
             .Handle(new GetCveImpactQuery(id), CancellationToken.None);
 
     private void Listed(double? score, string vendor = "Microsoft", string product = "IIS")
@@ -112,32 +109,6 @@ public class GetCveImpactQueryHandlerTests
         _installs.Clear();
         _installs.Add(new InstallationPatchStatus(Guid.NewGuid(), "Another App", "1.2", false));
         Assert.Equal(ImpactUpdateState.Unknown, Assert.Single((await Run()).Fixes).UpdateState);
-    }
-
-    [Fact]
-    public async Task AnOpenCrowdStrikeFinding_IsAConfirmedYes_EvenWithNoLocalMatch()
-    {
-        Listed(9.8);
-        var f = HostKevFinding.Create("crowdstrike_falcon", "f-1", DateTimeOffset.UtcNow);
-        f.Refresh(null, KevFindingState.Unmatched, Cve, null, null, "dev-1", "PC", DateTimeOffset.UtcNow);
-        _falconFindings.Add(f);
-
-        var result = await Run();
-
-        Assert.Equal(CveImpactBasis.Confirmed, result.Basis);
-        Assert.Contains(result.Evidence, e => e.Source == "CrowdStrike" && e.Result == ImpactEvidenceResult.Found);
-    }
-
-    [Fact]
-    public async Task AStaleDuplicateFinding_DoesNotCount()
-    {
-        Listed(9.8);
-        Track("microsoft", "internet_information_services");
-        var f = HostKevFinding.Create("crowdstrike_falcon", "f-1", DateTimeOffset.UtcNow);
-        f.Refresh(null, KevFindingState.StaleDuplicate, Cve, null, null, "dev-1", "PC", DateTimeOffset.UtcNow);
-        _falconFindings.Add(f);
-
-        Assert.True((await Run()).Impacted);
     }
 
     [Fact]
@@ -243,14 +214,12 @@ public class GetCveImpactListQueryHandlerTests
 
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
     private readonly Mock<IVulnerabilityRepository> _vulnerabilities = new() { DefaultValue = DefaultValue.Empty };
-    private readonly Mock<IKevFindingRepository> _falcon = new() { DefaultValue = DefaultValue.Empty };
 
     public GetCveImpactListQueryHandlerTests()
     {
         _vulnerabilities.Setup(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<FleetCveSource>());
         _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<CpeMapping>());
         _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new Dictionary<Guid, AssessmentSummary>());
-        _falcon.Setup(r => r.GetAllReadOnlyAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<HostKevFinding>());
     }
 
     private static KevAlertRow Row(string cve, double? score, string vendor = "Acme", string product = "Widget", int daysAgo = 1) =>
@@ -260,7 +229,7 @@ public class GetCveImpactListQueryHandlerTests
     {
         _vulnerabilities.Setup(r => r.GetKevAlertsAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(rows);
-        return new GetCveImpactListQueryHandler(_vulnerabilities.Object, _falcon.Object, new FixedTime(Now))
+        return new GetCveImpactListQueryHandler(_vulnerabilities.Object, new FixedTime(Now))
             .Handle(new GetCveImpactListQuery(), CancellationToken.None);
     }
 

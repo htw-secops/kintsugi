@@ -1,20 +1,17 @@
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
-using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Horizon.Queries.GetVendorCveAlerts;
 
 public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlertsQuery, VendorCveAlertsResponse>
 {
     private readonly IVulnerabilityRepository _vulnerabilities;
-    private readonly IKevFindingRepository _falconFindings;
     private readonly TimeProvider _time;
 
     public GetVendorCveAlertsQueryHandler(
-        IVulnerabilityRepository vulnerabilities, IKevFindingRepository falconFindings, TimeProvider time)
+        IVulnerabilityRepository vulnerabilities, TimeProvider time)
     {
         _vulnerabilities = vulnerabilities;
-        _falconFindings = falconFindings;
         _time = time;
     }
 
@@ -30,7 +27,7 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
         }
 
         // Where each CVE was found on this fleet: one read narrowed to the alerts' own CVE ids (not to CISA's flag, so a CVE only
-        // VulnCheck lists is found too), plus the open CrowdStrike findings.
+        // VulnCheck lists is found too).
         var sources = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
         void Found(string cve, string source)
         {
@@ -45,22 +42,6 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
         foreach (var match in await _vulnerabilities.GetFleetCveSourcesAsync(rows.Select(r => r.CveId).ToList(), cancellationToken))
         {
             Found(match.CveId, match.Source);
-        }
-
-        var exprt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var finding in await _falconFindings.GetAllReadOnlyAsync(cancellationToken))
-        {
-            // Not a stale duplicate (an old record of a reinstalled device). An unmatched device still counts: CrowdStrike
-            // sees it, Kintsugi does not manage it, and it is real exposure.
-            if (finding.State != KevFindingState.StaleDuplicate)
-            {
-                Found(finding.Cve, finding.Source);
-                if (finding.ExprtRating is { } rating
-                    && (!exprt.TryGetValue(finding.Cve, out var best) || ExprtRank(rating) > ExprtRank(best)))
-                {
-                    exprt[finding.Cve] = rating;
-                }
-            }
         }
 
         var alerts = rows.Select(row =>
@@ -82,7 +63,7 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
             return new VendorCveAlert(
                 row.CveId, row.Vendor, VendorKey(row.Vendor), row.Product, row.Name, added, row.DueDateUtc,
                 row.KnownRansomwareUse, row.ShortDescription, row.RequiredAction, row.CvssBaseScore, row.CvssSeverity,
-                row.FirstSeenUtc, found.Count > 0, found, priority, reason, exprt.GetValueOrDefault(row.CveId),
+                row.FirstSeenUtc, found.Count > 0, found, priority, reason, null,
                 listedBy, row.CisaAddedUtc, row.VulnCheckAddedUtc, row.VulnCheckEvidence);
         }).ToList();
 
@@ -119,15 +100,6 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
         _ => row.VulnCheckEvidence == "canary"
             ? "On VulnCheck's exploited list (seen by its honeypots, not yet on CISA's)"
             : "On VulnCheck's exploited list (reported, not yet on CISA's)",
-    };
-
-    private static int ExprtRank(string rating) => rating.ToUpperInvariant() switch
-    {
-        "CRITICAL" => 4,
-        "HIGH" => 3,
-        "MEDIUM" => 2,
-        "LOW" => 1,
-        _ => 0,
     };
 
     /// <summary>Letters and digits only, lower-cased. Null when nothing is left, so "no vendor" is never the empty string.</summary>
