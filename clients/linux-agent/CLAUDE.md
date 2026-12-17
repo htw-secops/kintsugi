@@ -241,6 +241,36 @@ side, and reading "2712" as a version told every Pi 4 it needed a restart that n
 restarted) and straight after an install (`ReportOsPatchResultRequest`, so a new kernel shows at once).
 The agent only reports it; it does not restart the host.
 
+## Wi-Fi (`wifi.rs`, 0.34)
+
+Networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1270), replacing the NinjaOne "Linux WIFI HTW Device
+profile creation" script. What the three agents share is in `clients/CLAUDE.md`, "Wi-Fi networks"; everything above
+`// ---- Linux ----` in `wifi.rs` is the Windows file's, byte for byte. It runs in the root unit's `register_and_report`, on
+the timer check-in with an identity and a policy, just before `upgrade::act_on_assigned`. State is `wifi.json` in the state
+directory (`config::wifi_state_path`), set to `0600` after every save.
+
+- **A keyfile per network, so the passphrase is never on argv.** `nmcli connection add ... wifi-sec.psk <x>` would put it in
+  `ps`. Instead the agent writes `/etc/NetworkManager/system-connections/kintsugi-<network id>.nmconnection` and runs
+  `nmcli connection load <path>`. `nmcli` is never given a passphrase.
+- **Permissions.** NetworkManager ignores a keyfile that is not root-owned `0600`, silently. The file is written to a temp
+  file in the same directory (`O_CREAT|O_EXCL|O_NOFOLLOW`, `0600`, the pid in its name so a crashed run's leftover never
+  blocks the next) and renamed over the target, so a reader never sees half a file and a planted symlink is refused.
+- **The SSID is a byte list** (`ssid=65;98;`), so no character in it can be misread; `id=` carries the readable name.
+  GKeyFile escaping is `\` and every space `\s`. `Wpa2Wpa3Personal` is `wpa-psk`, which a transition-mode access point
+  accepts. `cloned-mac-address=permanent` keeps the real MAC address for the office usage tracker (IP-1236).
+- **Adoption.** After a successful load, every other Wi-Fi connection with the same SSID (ignoring case) and a different UUID
+  is deleted, unless it belongs to another served network. That is the Ninja-made one. The Ninja script did this on every run;
+  here it happens once, on the run that first writes the network. If the device was joined through the old connection,
+  NetworkManager joins ours within seconds.
+- **Never `nmcli connection up`.** It would pull a laptop off the network it is on; autoconnect (priority 10) does the joining.
+- **`present`** is the keyfile existing *and* the id in `nmcli -t -f UUID connection show`; a list that cannot be read counts as
+  present, so not knowing never rewrites a current connection.
+- **`NotApplicable`, quietly:** no `nmcli` ("NetworkManager is not installed"), NetworkManager not running (nmcli exit 8),
+  or no `wifi` device in `nmcli -t -f TYPE device` ("no Wi-Fi device"). Servers are skipped before any of this.
+- **Live test**, `live_wifi_keyfile_round_trip` (`#[ignore]`, needs root and a Wi-Fi device): writes a made-up network, reads
+  the SSID back through `nmcli -g` (proves the byte list), rewrites it, adopts a duplicate, removes it, and asserts the
+  device's other connections are unchanged. Status: see IP-1270's log for the result on a real device.
+
 ## Couplings nothing enforces
 
 - `x11rb`'s `randr` feature is what `describe_displays` needs for `GetMonitors`. It is pure Rust like
