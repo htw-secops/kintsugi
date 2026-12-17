@@ -56,15 +56,33 @@ class LapsSettings extends Equatable {
       ];
 }
 
-/// One generation of a host's password that a reveal can name. Never the password.
-class LocalAdminGeneration extends Equatable {
-  const LocalAdminGeneration({required this.generation, required this.status, required this.createdUtc, required this.accountName});
+/// One escrowed password as a list shows it, mirroring `LocalAdminPasswordDto` (IP-1272): which machine, which generation,
+/// its status. **No password and no ciphertext**: [id] is what the reveal route takes, for a linked host and a removed one.
+class LocalAdminPassword extends Equatable {
+  const LocalAdminPassword({
+    required this.id,
+    required this.generationId,
+    required this.hostId,
+    required this.hostname,
+    required this.serialNumber,
+    required this.accountName,
+    required this.status,
+    required this.createdUtc,
+    required this.hostRemoved,
+  });
 
-  /// What the reveal route takes: `current`, `previous` or `pending:<id>`.
-  final String generation;
+  /// The escrow row's id.
+  final String id;
+  final String generationId;
+
+  /// Null once the host's record was deleted; the password is kept (a laptop that comes back is relinked by serial).
+  final String? hostId;
+  final String hostname;
+  final String serialNumber;
+  final String accountName;
   final LocalAdminGenerationStatus status;
   final DateTime? createdUtc;
-  final String accountName;
+  final bool hostRemoved;
 
   String get label => switch (status) {
         LocalAdminGenerationStatus.current => 'Current',
@@ -73,7 +91,7 @@ class LocalAdminGeneration extends Equatable {
       };
 
   @override
-  List<Object?> get props => [generation, status, createdUtc, accountName];
+  List<Object?> get props => [id, generationId, hostId, hostname, serialNumber, accountName, status, createdUtc, hostRemoved];
 }
 
 /// One host's local-administrator row and card, mirroring `HostLocalAdminDto`. **No password.**
@@ -118,7 +136,7 @@ class HostLocalAdmin extends Equatable {
   final DateTime? lastReportUtc;
   final String? lastError;
   final bool overdue;
-  final List<LocalAdminGeneration> generations;
+  final List<LocalAdminPassword> generations;
 
   /// Local admins that are not the managed account: what the screen highlights.
   List<String> get otherAdmins => [
@@ -139,22 +157,24 @@ class RevealedLocalAdminPassword extends Equatable {
   const RevealedLocalAdminPassword({
     required this.password,
     required this.account,
-    required this.generation,
+    required this.generationId,
     required this.rotatesBy,
     required this.announced,
   });
 
   final String password;
   final String account;
-  final String generation;
+  final String generationId;
+
+  /// Null for a removed host: nothing could be scheduled, and the relink rule rotates it when the machine returns.
   final DateTime? rotatesBy;
 
   /// Whether the chat post went out. The reveal is recorded either way.
   final bool announced;
 
   @override
-  List<Object?> get props => [password, account, generation, rotatesBy, announced];
+  List<Object?> get props => [password, account, generationId, rotatesBy, announced];
 
   @override
-  String toString() => 'RevealedLocalAdminPassword($account, $generation, [redacted])';
+  String toString() => 'RevealedLocalAdminPassword($account, $generationId, [redacted])';
 }

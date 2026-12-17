@@ -33,15 +33,26 @@ HostLocalAdmin _card({bool overdue = false}) => HostLocalAdmin(
       lastReportUtc: DateTime.utc(2026, 12, 17),
       lastError: null,
       overdue: overdue,
-      generations: [
-        LocalAdminGeneration(generation: 'current', status: LocalAdminGenerationStatus.current, createdUtc: DateTime.utc(2026, 12, 1), accountName: 'ith-admin'),
-        LocalAdminGeneration(generation: 'previous', status: LocalAdminGenerationStatus.previous, createdUtc: DateTime.utc(2026, 11, 1), accountName: 'ith-admin'),
-      ],
+      generations: [_password_('p-current', LocalAdminGenerationStatus.current), _password_('p-previous', LocalAdminGenerationStatus.previous)],
+    );
+
+LocalAdminPassword _password_(String id, LocalAdminGenerationStatus status, {bool removed = false}) => LocalAdminPassword(
+      id: id,
+      generationId: 'g-$id',
+      hostId: removed ? null : 'h1',
+      hostname: 'pc-1',
+      serialNumber: 'SERIAL-1',
+      accountName: 'ith-admin',
+      status: status,
+      createdUtc: DateTime.utc(2026, 12, 1),
+      hostRemoved: removed,
     );
 
 class _FakeRepository implements LapsRepository {
   Object? revealError;
-  final reveals = <(String, String, String)>[];
+  final reveals = <(String, String)>[];
+  bool announced = true;
+  final searches = <String>[];
   var rotations = 0;
 
   @override
@@ -60,15 +71,21 @@ class _FakeRepository implements LapsRepository {
   Future<void> rotateNow(String hostId) async => rotations++;
 
   @override
-  Future<RevealedLocalAdminPassword> reveal(String hostId, String generation, String reason) async {
+  Future<List<LocalAdminPassword>> find(String search) async {
+    searches.add(search);
+    return [_password_('p-removed', LocalAdminGenerationStatus.current, removed: true)];
+  }
+
+  @override
+  Future<RevealedLocalAdminPassword> reveal(String passwordId, String reason) async {
     if (revealError case final error?) throw error;
-    reveals.add((hostId, generation, reason));
+    reveals.add((passwordId, reason));
     return RevealedLocalAdminPassword(
       password: _password,
       account: 'ith-admin',
-      generation: generation,
+      generationId: 'g-$passwordId',
       rotatesBy: DateTime.utc(2026, 12, 19),
-      announced: true,
+      announced: announced,
     );
   }
 }
@@ -87,7 +104,7 @@ void main() {
   group('LocalAdminRevealCubit', () {
     blocTest<LocalAdminRevealCubit, LocalAdminRevealState>(
       'reveals once with the trimmed reason',
-      build: () => LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'h1', 'current'),
+      build: () => LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'p-current'),
       act: (cubit) async {
         await cubit.reveal('  Ticket 42  ');
         await cubit.reveal('Ticket 43');
@@ -97,12 +114,12 @@ void main() {
         isA<LocalAdminRevealState>().having((s) => s.revealed?.password, 'password', _password),
         const LocalAdminRevealState(),
       ],
-      verify: (_) => expect(repository.reveals, [('h1', 'current', 'Ticket 42')]),
+      verify: (_) => expect(repository.reveals, [('p-current', 'Ticket 42')]),
     );
 
     blocTest<LocalAdminRevealCubit, LocalAdminRevealState>(
       'asks nothing of the server without a reason',
-      build: () => LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'h1', 'current'),
+      build: () => LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'p-current'),
       act: (cubit) => cubit.reveal(' ok '),
       expect: () => <LocalAdminRevealState>[],
       verify: (_) => expect(repository.reveals, isEmpty),
@@ -112,14 +129,14 @@ void main() {
       "shows the server's refusal",
       build: () {
         repository.revealError = const ApiException('Cloud KMS refused the request.', statusCode: 502);
-        return LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'h1', 'current');
+        return LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'p-current');
       },
       act: (cubit) => cubit.reveal('Ticket 42'),
       expect: () => [const LocalAdminRevealState(busy: true), const LocalAdminRevealState(error: 'Cloud KMS refused the request.')],
     );
 
     test('drops the password when the dialog closes, and never prints it', () async {
-      final cubit = LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'h1', 'current');
+      final cubit = LocalAdminRevealCubit(RevealLocalAdminPassword(repository), 'p-current');
       final states = <LocalAdminRevealState>[];
       final sub = cubit.stream.listen(states.add);
       await cubit.reveal('Ticket 42');
@@ -160,7 +177,7 @@ void main() {
     await tester.tap(find.byKey(const Key('laps-reveal')));
     await tester.pumpAndSettle();
 
-    expect(repository.reveals, [('h1', 'current', 'Locked out of the laptop')]);
+    expect(repository.reveals, [('p-current', 'Locked out of the laptop')]);
     expect(find.textContaining(_password), findsNothing, reason: 'masked until Show');
     await tester.tap(find.byKey(const Key('laps-show')));
     await tester.pump();
@@ -186,7 +203,9 @@ void main() {
   });
 
   testWidgets('the fleet screen lists a host, marks it overdue, and highlights an admin that is not the managed one', (tester) async {
-    locator.registerSingleton(GetLocalAdminFleet(repository));
+    locator
+      ..registerSingleton(GetLocalAdminFleet(repository))
+      ..registerSingleton(FindLocalAdminPasswords(repository));
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -199,6 +218,44 @@ void main() {
     expect(find.text('bob'), findsOneWidget);
     expect(find.text('itadmin'), findsOneWidget);
     expect(find.textContaining(_password), findsNothing);
+  });
+
+  testWidgets('the lookup finds a removed host\'s password and reveals it, saying when chat was not told', (tester) async {
+    repository.announced = false;
+    locator
+      ..registerSingleton(GetLocalAdminFleet(repository))
+      ..registerSingleton(FindLocalAdminPasswords(repository))
+      ..registerSingleton(RevealLocalAdminPassword(repository));
+    tester.view.physicalSize = const Size(1600, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: LapsScreen())));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('laps-search')), 'SERIAL-1');
+    await tester.tap(find.byKey(const Key('laps-search-go')));
+    await tester.pumpAndSettle();
+    expect(repository.searches, ['SERIAL-1']);
+    expect(find.text('SERIAL-1 · removed'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('laps-reveal-p-removed')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('laps-reason')), 'Laptop came back');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('laps-reveal')));
+    await tester.pumpAndSettle();
+
+    expect(repository.reveals, [('p-removed', 'Laptop came back')]);
+    expect(find.textContaining('Not posted to chat'), findsOneWidget);
+    expect(find.textContaining(_password), findsNothing);
+  });
+
+  test('the lookup refuses a search that is too short', () async {
+    final cubit = LocalAdminLookupCubit(FindLocalAdminPasswords(repository));
+    await cubit.search('ab');
+    expect(cubit.state.error, contains('at least 3'));
+    expect(repository.searches, isEmpty);
+    await cubit.close();
   });
 
   test('the panel is available only when its use case is registered', () {

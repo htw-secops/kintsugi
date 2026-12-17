@@ -340,4 +340,4 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `LocalAdminEscrowAnswer`, in `Kintsugi.Application/Laps/`, camelCase. The policy signature covers
   `LapsSettings.CanonicalTextFor`; its two vectors in `LapsTests.CanonicalText_*` are copied into each agent's tests, and the
   password alphabet is test-pinned identically in both agents. The web's `laps_mapper.dart` reads `LapsSettingsDto`,
-  `HostLocalAdminDto` and `RevealedLocalAdminPasswordDto` (`LapsMode` an ordinal, `LocalAdminPasswordStatus` a name).
+  `HostLocalAdminDto`, `LocalAdminPasswordDto` and `RevealedLocalAdminPasswordDto` (`LapsMode` an ordinal, `LocalAdminPasswordStatus` a name).

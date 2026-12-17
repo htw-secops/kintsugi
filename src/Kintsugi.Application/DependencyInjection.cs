@@ -20,6 +20,7 @@ public static class DependencyInjection
         services.AddScoped<LogCollections.LogCollectionPruner>();
         services.AddScoped<Location.HostLocationPruner>();
         services.AddScoped<BitLockerKeys.BitLockerKeyPruner>();
+        services.AddScoped<Laps.LocalAdminPasswordPruner>();
         services.AddScoped<PatchFailures.PatchFailureReconciler>();
         services.AddSingleton<PatchFailures.FailureClassificationCache>();
         services.AddScoped<PatchFailures.AiFailureClassifier>();

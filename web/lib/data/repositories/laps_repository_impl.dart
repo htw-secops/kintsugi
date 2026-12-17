@@ -31,11 +31,13 @@ class LapsRepositoryImpl implements LapsRepository {
     await _api.postJson('$_base/${Uri.encodeComponent(hostId)}/rotate');
   }
 
+  @override
+  Future<List<LocalAdminPassword>> find(String search) async =>
+      localAdminPasswordsFromJson(await _api.getJson('$_base/passwords', query: {'search': search}));
+
   /// A POST although it returns data: it writes the reveal's records, and a GET could be fired by a cross-site navigation.
   @override
-  Future<RevealedLocalAdminPassword> reveal(String hostId, String generation, String reason) async =>
-      revealedLocalAdminPasswordFromJson(
-        await _api.postJson('$_base/${Uri.encodeComponent(hostId)}/reveal', body: {'generation': generation, 'reason': reason})
-            as Map<String, dynamic>,
+  Future<RevealedLocalAdminPassword> reveal(String passwordId, String reason) async => revealedLocalAdminPasswordFromJson(
+        await _api.postJson('$_base/passwords/${Uri.encodeComponent(passwordId)}/reveal', body: {'reason': reason}) as Map<String, dynamic>,
       );
 }

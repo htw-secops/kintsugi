@@ -30,17 +30,20 @@ void main() {
       'account': 'ith-admin',
       'localAdmins': ['ith-admin', 'bob'],
       'generations': [
-        {'generation': 'current', 'status': 'Current', 'createdUtc': '2026-12-01T00:00:00Z', 'accountName': 'ith-admin'},
-        {'generation': 'pending:abc', 'status': 'Pending', 'createdUtc': '2026-12-02T00:00:00Z', 'accountName': 'ith-admin'},
+        {'id': 'p1', 'generationId': 'g1', 'hostId': 'h1', 'hostname': 'pc-1', 'serialNumber': 'S1', 'status': 'Current', 'createdUtc': '2026-12-01T00:00:00Z', 'accountName': 'ith-admin', 'hostRemoved': false},
+        {'id': 'p2', 'generationId': 'g2', 'hostId': null, 'hostname': 'pc-1', 'serialNumber': 'S1', 'status': 'Pending', 'createdUtc': '2026-12-02T00:00:00Z', 'accountName': 'ith-admin', 'hostRemoved': true},
       ],
     });
     expect(row.generations.map((g) => g.status), [LocalAdminGenerationStatus.current, LocalAdminGenerationStatus.pending]);
+    expect(row.generations.map((g) => g.id), ['p1', 'p2']);
+    expect(row.generations.last.hostId, isNull);
+    expect(row.generations.last.hostRemoved, isTrue);
     expect(row.otherAdmins, ['bob']);
     expect(row.overdue, isFalse);
   });
 
   test('a reveal is redacted when printed', () {
-    final revealed = revealedLocalAdminPasswordFromJson({'password': 'Zx7-fake-password', 'account': 'ith-admin', 'generation': 'current', 'announced': true});
+    final revealed = revealedLocalAdminPasswordFromJson({'password': 'Zx7-fake-password', 'account': 'ith-admin', 'generationId': 'g1', 'announced': true});
     expect(revealed.password, 'Zx7-fake-password');
     expect('$revealed', isNot(contains('Zx7')));
   });

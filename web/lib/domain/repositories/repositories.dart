@@ -874,6 +874,9 @@ abstract interface class LapsRepository {
 
   Future<void> rotateNow(String hostId);
 
-  /// [generation] is `current`, `previous` or `pending:<id>`.
-  Future<RevealedLocalAdminPassword> reveal(String hostId, String generation, String reason);
+  /// By serial number or hostname, removed hosts included. Never a password.
+  Future<List<LocalAdminPassword>> find(String search);
+
+  /// By escrow row, so a removed host's password is revealed the same way as a linked one's.
+  Future<RevealedLocalAdminPassword> reveal(String passwordId, String reason);
 }

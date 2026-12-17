@@ -64,7 +64,7 @@ class _HostLocalAdminPanelState extends State<HostLocalAdminPanel> {
           _card = card;
           _loaded = true;
           _error = null;
-          final names = [for (final g in card?.generations ?? const <LocalAdminGeneration>[]) g.generation];
+          final names = [for (final g in card?.generations ?? const <LocalAdminPassword>[]) g.id];
           if (!names.contains(_generation)) _generation = names.isEmpty ? null : names.first;
         });
       }
@@ -76,9 +76,9 @@ class _HostLocalAdminPanelState extends State<HostLocalAdminPanel> {
   }
 
   Future<void> _reveal(HostLocalAdmin card) async {
-    final generation = card.generations.where((g) => g.generation == _generation).firstOrNull;
+    final generation = card.generations.where((g) => g.id == _generation).firstOrNull;
     if (generation == null) return;
-    if (await showLocalAdminRevealDialog(context, card, generation)) await _load();
+    if (await showLocalAdminRevealDialog(context, generation)) await _load();
   }
 
   Future<void> _rotate(HostLocalAdmin card) async {
@@ -151,9 +151,9 @@ class _HostLocalAdminPanelState extends State<HostLocalAdminPanel> {
                   SizedBox(
                     width: 280,
                     child: KintsugiDropdown<String>(
-                      value: _generation ?? card.generations.first.generation,
-                      items: [for (final g in card.generations) g.generation],
-                      labelOf: (id) => card.generations.firstWhere((g) => g.generation == id).label,
+                      value: _generation ?? card.generations.first.id,
+                      items: [for (final g in card.generations) g.id],
+                      labelOf: (id) => card.generations.firstWhere((g) => g.id == id).label,
                       onChanged: (next) => setState(() => _generation = next),
                     ),
                   ),

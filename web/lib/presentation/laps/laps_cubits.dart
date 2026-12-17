@@ -40,13 +40,11 @@ class LocalAdminRevealState extends Equatable {
 }
 
 class LocalAdminRevealCubit extends Cubit<LocalAdminRevealState> {
-  LocalAdminRevealCubit(this._reveal, this.hostId, this.generation) : super(const LocalAdminRevealState());
+  LocalAdminRevealCubit(this._reveal, this.passwordId) : super(const LocalAdminRevealState());
 
   final RevealLocalAdminPassword _reveal;
-  final String hostId;
-
-  /// `current`, `previous` or `pending:<id>`.
-  final String generation;
+  /// The escrow row (`LocalAdminPasswordDto.Id`).
+  final String passwordId;
 
   static bool reasonIsEnough(String reason) =>
       reason.trim().length >= lapsMinReasonLength && reason.trim().length <= lapsMaxReasonLength;
@@ -55,7 +53,7 @@ class LocalAdminRevealCubit extends Cubit<LocalAdminRevealState> {
     if (state.busy || state.revealed != null || !reasonIsEnough(reason)) return;
     emit(const LocalAdminRevealState(busy: true));
     try {
-      final revealed = await _reveal(hostId, generation, reason.trim());
+      final revealed = await _reveal(passwordId, reason.trim());
       if (!isClosed) emit(LocalAdminRevealState(revealed: revealed));
     } on ApiException catch (error) {
       if (!isClosed) emit(LocalAdminRevealState(error: error.message));
@@ -156,4 +154,44 @@ class HideTimer {
   }
 
   void cancel() => _timer?.cancel();
+}
+
+/// The lookup's state: the last search and what it found. Rows, never passwords.
+class LocalAdminLookupState extends Equatable {
+  const LocalAdminLookupState({this.busy = false, this.search, this.results, this.error});
+
+  final bool busy;
+  final String? search;
+  final List<LocalAdminPassword>? results;
+  final String? error;
+
+  @override
+  List<Object?> get props => [busy, search, results, error];
+}
+
+/// Finds escrowed passwords by serial number or hostname, removed hosts' too (the server's floor is
+/// `LapsRules.MinSearchLength`).
+class LocalAdminLookupCubit extends Cubit<LocalAdminLookupState> {
+  LocalAdminLookupCubit(this._find) : super(const LocalAdminLookupState());
+
+  final FindLocalAdminPasswords _find;
+
+  static const minSearchLength = 3;
+
+  Future<void> search(String text) async {
+    final search = text.trim();
+    if (search.length < minSearchLength) {
+      emit(const LocalAdminLookupState(error: 'Type at least $minSearchLength characters of a serial number or hostname.'));
+      return;
+    }
+    emit(LocalAdminLookupState(busy: true, search: search, results: state.results));
+    try {
+      final results = await _find(search);
+      if (!isClosed) emit(LocalAdminLookupState(search: search, results: results));
+    } on ApiException catch (error) {
+      if (!isClosed) emit(LocalAdminLookupState(search: search, error: error.message));
+    } catch (_) {
+      if (!isClosed) emit(LocalAdminLookupState(search: search, error: _unreadable));
+    }
+  }
 }

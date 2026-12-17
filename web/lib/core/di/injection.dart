@@ -283,6 +283,7 @@ void _registerUseCases() {
     ..registerSingleton(GetLocalAdminFleet(laps))
     ..registerSingleton(GetHostLocalAdmin(laps))
     ..registerSingleton(RotateLocalAdminNow(laps))
+    ..registerSingleton(FindLocalAdminPasswords(laps))
     ..registerSingleton(RevealLocalAdminPassword(laps))
     ..registerSingleton(UploadPrinterDriverPackage(printers))
     ..registerSingleton(DeletePrinterDriverPackage(printers))
