@@ -418,6 +418,17 @@ final class CpeMappingsBulkConfirmed extends CpeMappingsEvent {
   const CpeMappingsBulkConfirmed();
 }
 
+/// Confirms every one of [ids] at once: the applications a group of rows shares one pair across.
+/// The ids are the group's own, not the ticked rows, so it does not disturb a selection.
+final class CpeMappingsGroupConfirmed extends CpeMappingsEvent {
+  const CpeMappingsGroupConfirmed(this.ids);
+
+  final List<String> ids;
+
+  @override
+  List<Object?> get props => [ids];
+}
+
 final class CpeMappingsBulkReset extends CpeMappingsEvent {
   const CpeMappingsBulkReset();
 }
@@ -662,6 +673,8 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
     on<CpeMappingExpansionToggled>(_onExpansionToggled);
     on<CpeMappingsBulkConfirmed>(_onBulkConfirm);
     on<CpeMappingsBulkReset>(_onBulkReset);
+    on<CpeMappingsGroupConfirmed>(
+        (event, emit) => _bulk(emit, _confirmMappings.call, only: event.ids));
     on<CpeMappingsBulkResultDismissed>(_onBulkResultDismissed);
   }
 
@@ -741,9 +754,10 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
   /// button again, which is how the same decision gets made twice.
   Future<void> _bulk(
     Emitter<CpeMappingsState> emit,
-    Future<BulkMappingResult> Function(List<String> ids) action,
-  ) async {
-    final ids = state.actionableIds;
+    Future<BulkMappingResult> Function(List<String> ids) action, {
+    List<String>? only,
+  }) async {
+    final ids = only ?? state.actionableIds;
     if (ids.isEmpty) return;
 
     emit(state.copyWith(bulkBusy: true, clearError: true, clearBulkResult: true));
@@ -753,7 +767,7 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
         mappings: await _getMappings(),
         bulkBusy: false,
         bulkResult: result,
-        selectedIds: const {},
+        selectedIds: only == null ? const {} : state.selectedIds,
       ));
     } on ApiException catch (error) {
       emit(state.copyWith(bulkBusy: false, error: error.message, selectedIds: const {}));

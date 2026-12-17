@@ -155,6 +155,61 @@ void main() {
     expect(repository.confirmed, ['firefox:mozilla:firefox']);
   });
 
+  group('rows that share a pair', () {
+    CpeMapping vc(String id, String name, {CpeMappingStatus status = CpeMappingStatus.suggested}) =>
+        _mapping(
+          id: id,
+          displayName: name,
+          status: status,
+          hostCount: 4,
+          vendor: 'microsoft',
+          product: 'visual_c++',
+          confidence: CpeConfidence.medium,
+        );
+
+    test('two or more become one group, at the first member, and lone rows stay as they are', () {
+      final rows = [
+        _mapping(id: 'z', displayName: 'Zoom', status: CpeMappingStatus.suggested, hostCount: 1, vendor: 'zoom', product: 'zoom'),
+        vc('a', 'Visual C++ 2008'),
+        _mapping(id: 's', displayName: 'Slack', status: CpeMappingStatus.unmapped, hostCount: 1),
+        vc('b', 'Visual C++ 2010'),
+        vc('c', 'Visual C++ 2012', status: CpeMappingStatus.notApplicable),
+      ];
+
+      final entries = groupMappingsByPair(rows);
+
+      expect(entries.length, 4);
+      expect((entries[0] as CpeMapping).id, 'z');
+      final group = entries[1] as MappingGroup;
+      expect(group.mappings.map((m) => m.id), ['a', 'b']); // the not-applicable one has no pair to share
+      expect(group.unconfirmedIds, ['a', 'b']);
+      expect((entries[2] as CpeMapping).id, 's');
+      expect((entries[3] as CpeMapping).id, 'c'); // marked not applicable: stands alone
+    });
+
+    testWidgets('one line decides all of them, and opening it lists the applications', (tester) async {
+      repository
+        ..add(vc('vc1', 'Visual C++ 2008'))
+        ..add(vc('vc2', 'Visual C++ 2010'));
+      await pumpQueue(tester);
+
+      expect(find.text('2 applications, one pair'), findsOneWidget);
+      expect(find.text('Visual C++ 2008'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('open-group-microsoft:visual_c++')));
+      await tester.pumpAndSettle();
+      expect(find.text('Visual C++ 2008'), findsOneWidget);
+      expect(find.text('Visual C++ 2010'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(PrimaryButton, 'Confirm all 2'));
+      await tester.pumpAndSettle();
+
+      // Only the group's own rows: Zoom and Firefox were not ticked and are not touched.
+      expect(repository.bulkConfirmed.single.toSet(), {'vc1', 'vc2'});
+      expect(find.text('2 subjects updated.'), findsOneWidget);
+    });
+  });
+
   testWidgets('each column filters the rows under it', (tester) async {
     await pumpQueue(tester);
 
@@ -351,6 +406,9 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
   _FakeVulnerabilityRepository(this._mappings);
 
   List<CpeMapping> _mappings;
+
+  void add(CpeMapping mapping) => _mappings = [..._mappings, mapping];
+
   final List<String> confirmed = [];
   final List<List<String>> bulkConfirmed = [];
   final List<List<String>> bulkReset = [];

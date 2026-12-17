@@ -123,10 +123,68 @@ class _BulkResultAlert extends StatelessWidget {
   static String _subjects(int count) => count == 1 ? 'subject' : 'subjects';
 }
 
-class _MappingsTable extends StatelessWidget {
+/// Rows that carry the same vendor and product, shown as one line the reviewer decides once.
+/// Eleven "Microsoft Visual C++ 20xx" entries are one NVD product, and confirming them one by one
+/// is eleven identical decisions.
+class MappingGroup {
+  const MappingGroup(this.key, this.mappings);
+
+  final String key;
+  final List<CpeMapping> mappings;
+
+  String get vendor => mappings.first.vendor!;
+  String get product => mappings.first.product!;
+
+  /// What a "Confirm all" would send: the members with a pair that are not confirmed yet.
+  List<String> get unconfirmedIds => [
+        for (final m in mappings)
+          if (m.status != CpeMappingStatus.confirmed) m.id,
+      ];
+}
+
+/// Turns the visible rows into a list of [CpeMapping] (stands alone) and [MappingGroup] (two or
+/// more sharing a pair), in the order the rows came, a group at its first member's place. A row
+/// with nothing proposed, or marked not applicable, is never grouped: it has no pair to share.
+List<Object> groupMappingsByPair(List<CpeMapping> rows) {
+  String? keyOf(CpeMapping m) => m.vendor == null ||
+          m.product == null ||
+          m.status == CpeMappingStatus.notApplicable
+      ? null
+      : '${m.vendor}:${m.product}';
+
+  final byKey = <String, List<CpeMapping>>{};
+  for (final m in rows) {
+    final k = keyOf(m);
+    if (k != null) (byKey[k] ??= []).add(m);
+  }
+
+  final emitted = <String>{};
+  final out = <Object>[];
+  for (final m in rows) {
+    final k = keyOf(m);
+    if (k == null || byKey[k]!.length < 2) {
+      out.add(m);
+    } else if (emitted.add(k)) {
+      out.add(MappingGroup(k, byKey[k]!));
+    }
+  }
+  return out;
+}
+
+class _MappingsTable extends StatefulWidget {
   const _MappingsTable({required this.state});
 
   final CpeMappingsState state;
+
+  @override
+  State<_MappingsTable> createState() => _MappingsTableState();
+}
+
+class _MappingsTableState extends State<_MappingsTable> {
+  CpeMappingsState get state => widget.state;
+
+  /// Which groups are open, by pair. Local to the screen: it is a view choice, not data.
+  final Set<String> _openGroups = {};
 
   @override
   Widget build(BuildContext context) {
@@ -245,21 +303,103 @@ class _MappingsTable extends StatelessWidget {
               HintText('No subject matches these filters.'),
             ],
           ),
-        for (final mapping in visible)
-          KintsugiTableRow(
-            // Keyed by the mapping, because this list re-sorts under the reader:
-            // GetCpeMappingsQueryHandler puts suggested rows first, so confirming one moves it
-            // down the queue. Unkeyed, the open detail panel's [State] — and with it the search,
-            // vendor and product fields — would stay at the position rather than follow the row,
-            // leaving another mapping's text under the row that had just moved.
-            key: ValueKey(mapping.id),
-            cells: _cells(context, mapping),
-            expanded: state.expandedId == mapping.id
-                ? _MappingDetail(mapping: mapping, state: state)
-                : null,
-          ),
+        ..._rows(context, visible),
       ],
     );
+  }
+
+  List<KintsugiTableRow> _rows(BuildContext context, List<CpeMapping> visible) {
+    final out = <KintsugiTableRow>[];
+    for (final entry in groupMappingsByPair(visible)) {
+      if (entry is CpeMapping) {
+        out.add(_mappingRow(context, entry));
+        continue;
+      }
+      final group = entry as MappingGroup;
+      final open = _openGroups.contains(group.key);
+      out.add(KintsugiTableRow(
+        key: ValueKey('group-${group.key}'),
+        cells: _groupCells(context, group, open),
+        expanded: open ? _GroupPanel(group: group, bulkBusy: state.bulkBusy) : null,
+      ));
+      if (open) {
+        for (final child in group.mappings) {
+          out.add(_mappingRow(context, child, isChild: true));
+        }
+      }
+    }
+    return out;
+  }
+
+  KintsugiTableRow _mappingRow(BuildContext context, CpeMapping mapping, {bool isChild = false}) =>
+      KintsugiTableRow(
+        // Keyed by the mapping, because this list re-sorts under the reader:
+        // GetCpeMappingsQueryHandler puts suggested rows first, so confirming one moves it
+        // down the queue. Unkeyed, the open detail panel's [State] — and with it the search,
+        // vendor and product fields — would stay at the position rather than follow the row,
+        // leaving another mapping's text under the row that had just moved.
+        key: ValueKey(mapping.id),
+        isChild: isChild,
+        cells: _cells(context, mapping),
+        expanded: state.expandedId == mapping.id
+            ? _MappingDetail(mapping: mapping, state: state)
+            : null,
+      );
+
+  List<Widget> _groupCells(BuildContext context, MappingGroup group, bool open) {
+    final bloc = context.read<CpeMappingsBloc>();
+    final members = group.mappings;
+    final selected = members.where((m) => state.selectedIds.contains(m.id)).length;
+    final statuses = members.map((m) => m.status).toSet();
+    final confidences = members.map((m) => m.confidence).toSet();
+
+    return [
+      Checkbox(
+        tristate: true,
+        value: selected == members.length ? true : (selected == 0 ? false : null),
+        onChanged: (_) {
+          // Ticks them all, or clears them all when they already are: the same meaning as the
+          // header's checkbox, for this group's rows only.
+          for (final m in members) {
+            if ((selected == members.length) == state.selectedIds.contains(m.id)) {
+              bloc.add(CpeMappingSelectionToggled(m.id));
+            }
+          }
+        },
+      ),
+      InkWell(
+        key: ValueKey('open-group-${group.key}'),
+        onTap: () => setState(() => open ? _openGroups.remove(group.key) : _openGroups.add(group.key)),
+        child: Row(
+          children: [
+            Icon(open ? Icons.expand_less : Icons.expand_more, size: 18, color: context.palette.muted),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                '${members.length} applications, one pair',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      ),
+      members.first.cpeName != null ? _Ellipsised(members.first.cpeName!) : const NoValue(),
+      _Ellipsised(group.vendor),
+      _Ellipsised(group.product),
+      confidences.length == 1 && members.first.confidence != CpeConfidence.none
+          ? StatusChip(members.first.confidence.label, statusKey: members.first.confidence.statusKey)
+          : const NoValue(),
+      statuses.length == 1
+          ? StatusChip(members.first.status.label, statusKey: _statusKey(members.first.status))
+          : const StatusChip.neutral('Mixed'),
+      const NoValue(),
+      CountBadge(
+        members.fold<int>(0, (sum, m) => sum + m.matchCount),
+        alert: members.any((m) => m.knownExploitedCount > 0),
+      ),
+    ];
   }
 
   List<Widget> _cells(BuildContext context, CpeMapping mapping) {
@@ -341,6 +481,43 @@ class _MappingsTable extends StatelessWidget {
         CpeMappingStatus.unmapped => 'mapping-unmapped',
         CpeMappingStatus.notApplicable => 'mapping-not-applicable',
       };
+}
+
+/// What a group's opened line says, and the one button that decides all of it.
+class _GroupPanel extends StatelessWidget {
+  const _GroupPanel({required this.group, required this.bulkBusy});
+
+  final MappingGroup group;
+  final bool bulkBusy;
+
+  @override
+  Widget build(BuildContext context) {
+    final ids = group.unconfirmedIds;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          HintText(
+            'These ${group.mappings.length} applications all carry ${group.vendor}:${group.product}, '
+            'so one decision covers them. NVD decides which versions are affected. Open any one '
+            'below to see its versions and evidence.',
+          ),
+          if (ids.isNotEmpty)
+            PrimaryButton(
+              label: 'Confirm all ${ids.length}',
+              busy: bulkBusy,
+              onPressed: () => context.read<CpeMappingsBloc>().add(CpeMappingsGroupConfirmed(ids)),
+            )
+          else
+            const HintText('All of them are confirmed.'),
+        ],
+      ),
+    );
+  }
 }
 
 /// A one-line cell that shortens rather than wraps — every row is one line high, and a long CPE
