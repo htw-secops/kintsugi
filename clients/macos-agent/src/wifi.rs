@@ -1209,6 +1209,19 @@ mod macos_tests {
         let before = mac.list().expect("list");
         assert!(!before.iter().any(|n| same_ssid(n, name)), "the test network is already on this Mac");
 
+        // Removes the test network however this test ends, a failed assert included, so a half-run never leaves it on the
+        // Mac (the next run would stop at the check above). Made only after that check, so it never removes a network that
+        // was there before the test.
+        struct Cleanup<'a>(&'a Mac, &'static str);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if let Err(why) = self.0.delete(self.1) {
+                    println!("CLEANUP FAILED, remove it by hand: networksetup -removepreferredwirelessnetwork {} '{}' ({why})", self.0.device, self.1);
+                }
+            }
+        }
+        let _cleanup = Cleanup(&mac, name);
+
         let connections = Connections::read(&mac.device);
         println!("joined (source is in the log line above if logging goes to stdout): {:?}", connections.ssid);
 

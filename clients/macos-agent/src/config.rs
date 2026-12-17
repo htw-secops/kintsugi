@@ -88,10 +88,10 @@ const CHECKIN_SCHEDULE_PATH: &str = "/Library/Application Support/kintsugi-agent
 /// The self-service offers the root daemon writes for the menu bar popup's "Install software" list —
 /// see `self_service`. Beside `checkin-schedule.json`, and readable by the per-user process for the
 /// same reason.
+const SELF_SERVICE_PATH: &str = "/Library/Application Support/kintsugi-agent/self-service.json";
 /// The Wi-Fi networks this agent wrote or adopted (`wifi::WifiState`), the only entries it may ever remove. Root's, mode
 /// 0600, and it holds no passphrase.
 const WIFI_STATE_PATH: &str = "/Library/Application Support/kintsugi-agent/wifi.json";
-const SELF_SERVICE_PATH: &str = "/Library/Application Support/kintsugi-agent/self-service.json";
 
 /// Where the root LaunchDaemon's own job definition lives — `checkin_schedule` rewrites this file
 /// in place (and reloads it with launchd) whenever this host's assigned check-in minute changes,
