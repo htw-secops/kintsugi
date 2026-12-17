@@ -240,6 +240,8 @@ void _registerUseCases() {
     ..registerSingleton(GetAutonomyCauseDevices(autonomy))
     ..registerSingleton(GetKevBacklog(autonomy))
     ..registerSingleton(GetExposureReport(autonomy))
+    ..registerSingleton(SetCveTreatment(autonomy))
+    ..registerSingleton(ClearCveTreatment(autonomy))
     ..registerSingleton(PatchAutonomyCause(autonomy))
     ..registerSingleton(GetDeviceReport(deviceReport))
     ..registerSingleton(GetLatestLogCollection(deviceReport))

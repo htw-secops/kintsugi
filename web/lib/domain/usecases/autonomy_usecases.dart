@@ -28,6 +28,24 @@ class GetExposureReport {
   Future<ExposureReport> call() => _repository.exposureReport();
 }
 
+/// Records or clears who answers for an exploited CVE, by when, and what protects devices until then.
+class SetCveTreatment {
+  const SetCveTreatment(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<void> call(String cveId, {required String owner, DateTime? targetDate, String? interimControl}) =>
+      _repository.setCveTreatment(cveId, owner: owner, targetDate: targetDate, interimControl: interimControl);
+}
+
+class ClearCveTreatment {
+  const ClearCveTreatment(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<void> call(String cveId) => _repository.clearCveTreatment(cveId);
+}
+
 /// A page of the devices held up by one cause, so a fleet of any size is read a page at a time.
 class GetAutonomyCauseDevices {
   const GetAutonomyCauseDevices(this._repository);

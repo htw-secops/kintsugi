@@ -184,6 +184,8 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
       newestFirstSeenUtc: _optDate(j['newestFirstSeenUtc']),
       ageBands: [for (final b in (j['ageBands'] as List<dynamic>? ?? const [])) _band(b as Map<String, dynamic>)],
       severityBands: [for (final b in (j['severityBands'] as List<dynamic>? ?? const [])) _band(b as Map<String, dynamic>)],
+      cvesWithoutOwner: _int(j['cvesWithoutOwner']),
+      cvesPastTarget: _int(j['cvesPastTarget']),
       zeroByUtc: _optDate(j['zeroByUtc']),
       zeroByNote: j['zeroByNote'] as String? ?? '',
       rows: [
@@ -196,6 +198,9 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
             dueUtc: _optDate(r['dueUtc']),
             devices: _int(r['devices']),
             firstSeenUtc: _optDate(r['firstSeenUtc']),
+            owner: r['owner'] as String?,
+            targetDate: _optDate(r['targetDate']),
+            interimControl: r['interimControl'] as String?,
           ),
       ],
     );

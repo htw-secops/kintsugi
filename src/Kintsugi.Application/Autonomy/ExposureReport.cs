@@ -8,6 +8,9 @@ namespace Kintsugi.Application.Autonomy;
 /// <param name="ListedUtc">The day CISA added it to its list. Null when the CVE row has no date.</param>
 /// <param name="DueUtc">CISA's own due date for it (differs per entry), null when unknown.</param>
 /// <param name="FirstSeenUtc">The earliest day Kintsugi saw it open on any device.</param>
+/// <param name="Owner">Who is accountable, from <c>CveTreatment</c>. Null when nobody has been named.</param>
+/// <param name="TargetDate">The day it should be fixed by, null when none has been agreed.</param>
+/// <param name="InterimControl">What protects devices until then, null when none was stated.</param>
 public record ExposureReportRowDto(
     string CveId,
     double? CvssScore,
@@ -15,7 +18,10 @@ public record ExposureReportRowDto(
     DateTimeOffset? ListedUtc,
     DateTimeOffset? DueUtc,
     int Devices,
-    DateTimeOffset? FirstSeenUtc);
+    DateTimeOffset? FirstSeenUtc,
+    string? Owner = null,
+    DateOnly? TargetDate = null,
+    string? InterimControl = null);
 
 public record ExposureBandDto(string Label, int Count);
 
@@ -26,6 +32,8 @@ public record ExposureBandDto(string Label, int Count);
 /// </summary>
 /// <param name="AgeBands">Device-and-CVE pairs by days since CISA listed the CVE.</param>
 /// <param name="SeverityBands">CVEs by CVSS band (NVD's, or one computed from the vector).</param>
+/// <param name="CvesWithoutOwner">CVEs open with nobody named as accountable.</param>
+/// <param name="CvesPastTarget">CVEs open whose agreed target date has passed.</param>
 /// <param name="ZeroByUtc">An estimate from the recent trend of devices open. Null when the trend is not falling or there is too little history.</param>
 public record ExposureReportDto(
     DateTimeOffset AsOfUtc,
@@ -39,6 +47,8 @@ public record ExposureReportDto(
     DateTimeOffset? NewestFirstSeenUtc,
     IReadOnlyList<ExposureBandDto> AgeBands,
     IReadOnlyList<ExposureBandDto> SeverityBands,
+    int CvesWithoutOwner,
+    int CvesPastTarget,
     DateTimeOffset? ZeroByUtc,
     string ZeroByNote,
     IReadOnlyList<ExposureReportRowDto> Rows);
@@ -68,7 +78,8 @@ public static class ExposureReport
         IReadOnlyDictionary<Guid, HashSet<string>> openByHost,
         IReadOnlyDictionary<string, Vulnerability> cves,
         IReadOnlyDictionary<(Guid HostId, string Cve), DateTimeOffset> firstSeen,
-        IReadOnlyList<(DateTimeOffset DayUtc, int DevicesOpen)> history)
+        IReadOnlyList<(DateTimeOffset DayUtc, int DevicesOpen)> history,
+        IReadOnlyDictionary<string, CveTreatment>? treatments = null)
     {
         var today = now.UtcDateTime.Date;
         var pairs = new List<(Guid HostId, string Cve, Vulnerability Row)>();
@@ -108,7 +119,10 @@ public static class ExposureReport
                     row.KevDateAddedUtc,
                     row.KevDueDateUtc,
                     g.Select(p => p.HostId).Distinct().Count(),
-                    seen == default ? null : seen);
+                    seen == default ? null : seen,
+                    treatments?.GetValueOrDefault(g.Key)?.Owner,
+                    treatments?.GetValueOrDefault(g.Key)?.TargetDate,
+                    treatments?.GetValueOrDefault(g.Key)?.InterimControl);
             })
             .OrderByDescending(r => r.Devices).ThenBy(r => r.ListedUtc ?? DateTimeOffset.MaxValue).ThenBy(r => r.CveId, StringComparer.Ordinal)
             .ToList();
@@ -130,6 +144,8 @@ public static class ExposureReport
             seenDates.Count == 0 ? null : seenDates.Max(),
             AgeBands(pairs.Select(p => p.Row.KevDateAddedUtc), today),
             SeverityBands(rows),
+            rows.Count(r => r.Owner is null),
+            rows.Count(r => r.TargetDate is { } t && t < DateOnly.FromDateTime(today)),
             zeroBy,
             note,
             rows);
@@ -228,13 +244,14 @@ public static class ExposureReport
     }
 
     /// <summary>
-    /// The rows as CSV. Every cell is a CVE id, a number, a band or a date the server wrote, never text from outside, so
-    /// nothing starts with = + - or @ and no cell needs quoting.
+    /// The rows as CSV. Owner and interim control are typed by an administrator, so a cell is quoted when it holds a comma,
+    /// quote or line break, and one that starts with = + - @ (or a tab or return) gets a leading apostrophe, so a
+    /// spreadsheet reads it as text and never as a formula.
     /// </summary>
     public static string ToCsv(ExposureReportDto report)
     {
         var sb = new StringBuilder();
-        sb.Append("cve,cvss_score,severity,cisa_listed,cisa_due,devices_open,kintsugi_first_seen\n");
+        sb.Append("cve,cvss_score,severity,cisa_listed,cisa_due,devices_open,kintsugi_first_seen,owner,target_date,interim_control\n");
         foreach (var r in report.Rows)
         {
             sb.Append(r.CveId).Append(',')
@@ -243,10 +260,28 @@ public static class ExposureReport
               .Append(Day(r.ListedUtc)).Append(',')
               .Append(Day(r.DueUtc)).Append(',')
               .Append(r.Devices.ToString(CultureInfo.InvariantCulture)).Append(',')
-              .Append(Day(r.FirstSeenUtc)).Append('\n');
+              .Append(Day(r.FirstSeenUtc)).Append(',')
+              .Append(Cell(r.Owner)).Append(',')
+              .Append(r.TargetDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).Append(',')
+              .Append(Cell(r.InterimControl)).Append('\n');
         }
 
         return sb.ToString();
+    }
+
+    public static string Cell(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return "";
+        }
+
+        if (value[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+        {
+            value = "'" + value;
+        }
+
+        return value.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;
     }
 
     private static string Day(DateTimeOffset? value) => value?.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";

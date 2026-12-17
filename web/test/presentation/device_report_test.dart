@@ -293,6 +293,12 @@ class _AutonomyRepo implements AutonomyRepository {
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 
   @override
+  Future<void> setCveTreatment(String cveId, {required String owner, DateTime? targetDate, String? interimControl}) async {}
+
+  @override
+  Future<void> clearCveTreatment(String cveId) async {}
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) =>
       throw UnimplementedError();
 }

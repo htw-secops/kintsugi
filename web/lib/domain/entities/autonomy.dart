@@ -424,6 +424,9 @@ class ExposureRow extends Equatable {
     required this.dueUtc,
     required this.devices,
     required this.firstSeenUtc,
+    this.owner,
+    this.targetDate,
+    this.interimControl,
   });
 
   final String cveId;
@@ -434,8 +437,13 @@ class ExposureRow extends Equatable {
   final int devices;
   final DateTime? firstSeenUtc;
 
+  /// Who is accountable, the day it should be fixed by and what protects devices until then. Null when not set.
+  final String? owner;
+  final DateTime? targetDate;
+  final String? interimControl;
+
   @override
-  List<Object?> get props => [cveId, cvssScore, severity, listedUtc, dueUtc, devices, firstSeenUtc];
+  List<Object?> get props => [cveId, cvssScore, severity, listedUtc, dueUtc, devices, firstSeenUtc, owner, targetDate, interimControl];
 }
 
 /// The outstanding exploited CVEs, how old they are and an estimate of when they reach zero. Mirrors `ExposureReportDto`.
@@ -453,6 +461,8 @@ class ExposureReport extends Equatable {
     required this.newestFirstSeenUtc,
     required this.ageBands,
     required this.severityBands,
+    this.cvesWithoutOwner = 0,
+    this.cvesPastTarget = 0,
     required this.zeroByUtc,
     required this.zeroByNote,
     required this.rows,
@@ -469,11 +479,13 @@ class ExposureReport extends Equatable {
   final DateTime? newestFirstSeenUtc;
   final List<ExposureBand> ageBands;
   final List<ExposureBand> severityBands;
+  final int cvesWithoutOwner;
+  final int cvesPastTarget;
   final DateTime? zeroByUtc;
   final String zeroByNote;
   final List<ExposureRow> rows;
 
   @override
   List<Object?> get props => [asOfUtc, devicesOpen, devicesPastTarget, cvesOpen, deviceCvePairs, oldestListedUtc, newestListedUtc,
-        oldestFirstSeenUtc, newestFirstSeenUtc, ageBands, severityBands, zeroByUtc, zeroByNote, rows];
+        oldestFirstSeenUtc, newestFirstSeenUtc, ageBands, severityBands, cvesWithoutOwner, cvesPastTarget, zeroByUtc, zeroByNote, rows];
 }

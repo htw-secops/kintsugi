@@ -17,6 +17,7 @@ public class GetExposureReportQueryHandler : IRequestHandler<GetExposureReportQu
     private readonly IInstalledPackageRepository _installedPackages;
     private readonly IKevBacklogSnapshotRepository _snapshots;
     private readonly IKevExposureRepository _exposures;
+    private readonly ICveTreatmentRepository _treatments;
 
     public GetExposureReportQueryHandler(
         IHostRepository hosts,
@@ -24,7 +25,8 @@ public class GetExposureReportQueryHandler : IRequestHandler<GetExposureReportQu
         IVulnerabilityRepository vulnerabilities,
         IInstalledPackageRepository installedPackages,
         IKevBacklogSnapshotRepository snapshots,
-        IKevExposureRepository exposures)
+        IKevExposureRepository exposures,
+        ICveTreatmentRepository treatments)
     {
         _hosts = hosts;
         _upgradePaths = upgradePaths;
@@ -32,6 +34,7 @@ public class GetExposureReportQueryHandler : IRequestHandler<GetExposureReportQu
         _installedPackages = installedPackages;
         _snapshots = snapshots;
         _exposures = exposures;
+        _treatments = treatments;
     }
 
     public async Task<ExposureReportDto> Handle(GetExposureReportQuery request, CancellationToken cancellationToken)
@@ -49,6 +52,8 @@ public class GetExposureReportQueryHandler : IRequestHandler<GetExposureReportQu
             .Select(s => (s.SnapshotDateUtc, s.DevicesOpen))
             .ToList();
 
-        return ExposureReport.Build(now, hosts, open, cves, firstSeen, history);
+        var treatments = (await _treatments.GetAllReadOnlyAsync(cancellationToken)).ToDictionary(t => t.CveId, StringComparer.OrdinalIgnoreCase);
+
+        return ExposureReport.Build(now, hosts, open, cves, firstSeen, history, treatments);
     }
 }

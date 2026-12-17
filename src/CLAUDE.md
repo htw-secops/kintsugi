@@ -2801,7 +2801,13 @@ disagree with the chart. It carries two ages and says whose each is: `OldestList
 first recorded the CVE on a device, so it is later than the real age for anything open before recording began. Its "zero by" date is a straight line through the last 30 recorded
 days of devices open (`ExposureReport.ZeroBy`): null with a stated reason when there are fewer than 7 points, the line is flat or rising, or zero is over a year away, because patching
 is not linear and new listings raise the count. It covers exploited CVEs matched through a confirmed CPE mapping, a Windows build with an update revision, and Linux packages; it does
-not cover network devices or anything unmapped, and the screen says so. The CSV holds only ids, numbers, bands and dates the server wrote, so no cell needs quoting.
+not cover network devices or anything unmapped, and the screen says so. **Who answers for each CVE is a record of its own, `CveTreatment`** (`cve_treatments`, one row per CVE, set from the report's Edit button through
+`PUT`/`DELETE /api/admin/vulnerabilities/cve-treatments/{cveId}`): an owner (required, a name or a role), a target date and an interim control (both optional), and who changed it
+and when, from the session and never the body. It is per CVE, not per device, because the owner and the control are decisions about the vulnerability and the devices it reaches change
+with every inventory report. It changes nothing about patching or the counts: a CVE stays open until its match goes away, whatever its owner or control says. The report carries each
+row's owner, target date and control, and counts the CVEs with no owner and the ones past their target date (a missing date is not late). Only a CVE Kintsugi holds a row for can be
+given one. **The CSV now holds text an administrator typed**, so `ExposureReport.Cell` quotes a cell that has a comma, quote or line break and puts an apostrophe in front of one that
+starts with `=`, `+`, `-`, `@`, a tab or a return, so a spreadsheet reads it as text and never as a formula.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a

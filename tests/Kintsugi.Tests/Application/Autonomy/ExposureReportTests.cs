@@ -136,7 +136,59 @@ public class ExposureReportTests
 
         var lines = ExposureReport.ToCsv(r).TrimEnd('\n').Split('\n');
 
-        Assert.Equal("cve,cvss_score,severity,cisa_listed,cisa_due,devices_open,kintsugi_first_seen", lines[0]);
-        Assert.Equal("CVE-1,7.5,High,2026-12-07,2026-12-28,1,", lines[1]);
+        Assert.Equal("cve,cvss_score,severity,cisa_listed,cisa_due,devices_open,kintsugi_first_seen,owner,target_date,interim_control", lines[0]);
+        Assert.Equal("CVE-1,7.5,High,2026-12-07,2026-12-28,1,,,,", lines[1]);
+    }
+
+    [Fact]
+    public void Build_CarriesTheOwnerTargetAndControl_AndCountsWhatIsMissingOrLate()
+    {
+        var a = Pc("a");
+        var cves = new Dictionary<string, Vulnerability> { ["CVE-2026-1001"] = Kev("CVE-2026-1001", 30), ["CVE-2026-1002"] = Kev("CVE-2026-1002", 30), ["CVE-2026-1003"] = Kev("CVE-2026-1003", 30) };
+        var open = new Dictionary<Guid, HashSet<string>> { [a.Id] = ["CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003"] };
+        var treatments = new Dictionary<string, CveTreatment>
+        {
+            ["CVE-2026-1001"] = CveTreatment.Record("CVE-2026-1001", "Platform team", new DateOnly(2026, 12, 10), "Blocked at the proxy", "sara", Now),   // late
+            ["CVE-2026-1002"] = CveTreatment.Record("CVE-2026-1002", "Desktop team", new DateOnly(2026, 12, 31), null, "sara", Now),                      // on time
+        };
+
+        var r = ExposureReport.Build(Now, [a], open, cves, NoSeen, [], treatments);
+
+        Assert.Equal(1, r.CvesWithoutOwner);   // CVE-3
+        Assert.Equal(1, r.CvesPastTarget);     // CVE-1 only; a missing date is not late
+        var one = r.Rows.Single(x => x.CveId == "CVE-2026-1001");
+        Assert.Equal("Platform team", one.Owner);
+        Assert.Equal(new DateOnly(2026, 12, 10), one.TargetDate);
+        Assert.Equal("Blocked at the proxy", one.InterimControl);
+        Assert.Null(r.Rows.Single(x => x.CveId == "CVE-2026-1003").Owner);
+    }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("plain", "plain")]
+    [InlineData("a, b", "\"a, b\"")]
+    [InlineData("say \"hi\"", "\"say \"\"hi\"\"\"")]
+    [InlineData("=HYPERLINK(\"x\")", "\"'=HYPERLINK(\"\"x\"\")\"")]
+    [InlineData("-1+2", "'-1+2")]
+    [InlineData("@SUM(A1)", "'@SUM(A1)")]
+    [InlineData("two\nlines", "\"two\nlines\"")]
+    public void Cell_QuotesWhatNeedsIt_AndNeutralisesAFormula(string? input, string expected) =>
+        Assert.Equal(expected, ExposureReport.Cell(input));
+
+    [Fact]
+    public void ToCsv_WritesTheTreatmentColumns()
+    {
+        var a = Pc("a");
+        var treatments = new Dictionary<string, CveTreatment>
+        {
+            ["CVE-2026-1001"] = CveTreatment.Record("CVE-2026-1001", "Platform, EMEA", new DateOnly(2026, 12, 31), "=cmd", "sara", Now),
+        };
+        var r = ExposureReport.Build(
+            Now, [a], new Dictionary<Guid, HashSet<string>> { [a.Id] = ["CVE-2026-1001"] },
+            new Dictionary<string, Vulnerability> { ["CVE-2026-1001"] = Kev("CVE-2026-1001", 10, 7.5) }, NoSeen, [], treatments);
+
+        var line = ExposureReport.ToCsv(r).TrimEnd('\n').Split('\n')[1];
+
+        Assert.EndsWith(",\"Platform, EMEA\",2026-12-31,'=cmd", line);
     }
 }

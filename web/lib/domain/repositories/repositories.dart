@@ -275,6 +275,11 @@ abstract interface class AutonomyRepository {
 
   Future<ExposureReport> exposureReport();
 
+  /// Sets who is accountable for an exploited CVE, the day it should be fixed by and what protects devices until then.
+  Future<void> setCveTreatment(String cveId, {required String owner, DateTime? targetDate, String? interimControl});
+
+  Future<void> clearCveTreatment(String cveId);
+
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }
 

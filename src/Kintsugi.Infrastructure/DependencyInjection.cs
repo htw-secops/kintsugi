@@ -56,6 +56,7 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IKevFindingRepository, KevFindingRepository>();
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
+        services.AddScoped<ICveTreatmentRepository, CveTreatmentRepository>();
         services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
         services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
