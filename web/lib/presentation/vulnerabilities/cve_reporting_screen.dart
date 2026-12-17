@@ -84,7 +84,7 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
 
   // Null until loaded, and again if the load failed: the tab then shows no number rather than 0.
   List<ExposedApplication>? _applications;
-  List<ExposedDevice>? _devices;
+  MostExposedDevices? _devices;
 
   @override
   void initState() {
@@ -134,7 +134,7 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                   view: _view,
                   onView: (view) => setState(() => _view = view),
                   applicationCount: _applications?.length,
-                  deviceCount: _devices?.length,
+                  deviceCount: _devices?.totalDevices,
                   knownExploitedOnly: state.knownExploitedOnly,
                   totalCveCount: overview.summary.totalCveCount,
                   knownExploitedCount: overview.summary.knownExploitedCount,
@@ -145,7 +145,7 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                       ? const EmptyPanel('Loading…')
                       : AffectedApplicationsTable(applications: _applications!)
                 else if (_view == _View.devices)
-                  _devices == null ? const EmptyPanel('Loading…') : AffectedDevicesTable(devices: _devices!)
+                  _devices == null ? const EmptyPanel('Loading…') : AffectedDevicesTable(devices: _devices!.devices, total: _devices!.totalDevices)
                 else if (state.loading)
                   const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator())
                 // A fleet with nothing assessed has no table to show. Anything else keeps one,

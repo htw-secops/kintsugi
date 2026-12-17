@@ -76,7 +76,8 @@ void main() {
       ],
       'totalDevices': 1,
     });
-    expect(devices, const [ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 3)]);
+    expect(devices.devices, const [ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 3)]);
+    expect(devices.totalDevices, 1);
   });
 }
 
@@ -103,5 +104,25 @@ void dailyTests() {
     ));
     await tester.tap(find.byKey(const Key('most-exposed-installed-Google Chrome')));
     expect(opened, ['/applications?search=Google+Chrome']);
+  });
+
+  test('keeps the total when the server cut the list', () {
+    final devices = exposedDevicesFromJson({
+      'devices': [
+        {'hostId': 'h1', 'hostname': 'pc-1', 'exploitedCveCount': 3},
+      ],
+      'totalDevices': 812,
+    });
+    expect(devices.devices.length, 1);
+    expect(devices.totalDevices, 812);
+  });
+
+  test('an answer with no total counts the list', () {
+    final devices = exposedDevicesFromJson({
+      'devices': [
+        {'hostId': 'h1', 'hostname': 'pc-1', 'exploitedCveCount': 3},
+      ],
+    });
+    expect(devices.totalDevices, 1);
   });
 }

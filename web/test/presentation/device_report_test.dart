@@ -290,7 +290,8 @@ class _AutonomyRepo implements AutonomyRepository {
   Future<KevBacklog> kevBacklog({int days = 60}) async => throw const ApiException('no KEV backlog');
 
   @override
-  Future<List<ExposedDevice>> mostExposedDevices({int take = 5}) async => const [];
+  Future<MostExposedDevices> mostExposedDevices({int take = 5}) async =>
+      const MostExposedDevices(devices: [], totalDevices: 0);
   @override
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 

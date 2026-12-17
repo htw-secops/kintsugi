@@ -274,7 +274,7 @@ abstract interface class AutonomyRepository {
 
   Future<KevBacklog> kevBacklog({int days = 60});
 
-  Future<List<ExposedDevice>> mostExposedDevices({int take = 5});
+  Future<MostExposedDevices> mostExposedDevices({int take = 5});
 
   /// The outstanding exploited CVEs, their ages and a zero-by estimate.
   Future<ExposureReport> exposureReport();

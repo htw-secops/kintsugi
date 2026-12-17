@@ -121,7 +121,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     if (locator.isRegistered<GetMostExposedDevices>()) {
       try {
         final devices = await locator<GetMostExposedDevices>()();
-        if (mounted) setState(() => _exposedDevices = devices);
+        if (mounted) setState(() => _exposedDevices = devices.devices);
       } on ApiException {
         if (mounted) setState(() => _exposedDevices = null);
       }

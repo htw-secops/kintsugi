@@ -109,9 +109,12 @@ class AffectedApplicationsTable extends StatelessWidget {
 
 /// Every device with an exploited CVE open, with how many.
 class AffectedDevicesTable extends StatelessWidget {
-  const AffectedDevicesTable({super.key, required this.devices});
+  const AffectedDevicesTable({super.key, required this.devices, required this.total});
 
   final List<ExposedDevice> devices;
+
+  /// How many devices have an exploited CVE open. More than [devices] holds when the server cut the list.
+  final int total;
 
   @override
   Widget build(BuildContext context) {
@@ -120,7 +123,9 @@ class AffectedDevicesTable extends StatelessWidget {
       minWidth: 500,
       toolbar: _Toolbar(
         what: 'devices',
-        hint: 'Every device with an exploited CVE open, worst first. Press a name to open its report.',
+        hint: total > devices.length
+            ? 'The first ${devices.length} of $total devices with an exploited CVE open, worst first. Copy list holds these ${devices.length}. Press a name to open its report.'
+            : 'Every device with an exploited CVE open, worst first. Press a name to open its report.',
         text: affectedDevicesText(devices),
       ),
       columns: const [

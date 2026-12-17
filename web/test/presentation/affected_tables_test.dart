@@ -45,7 +45,34 @@ void main() {
   });
 
   testWidgets('an empty devices tab says so', (tester) async {
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: AffectedDevicesTable(devices: []))));
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: AffectedDevicesTable(devices: [], total: 0))));
     expect(find.text('No device has an exploited CVE open.'), findsOneWidget);
+  });
+
+  testWidgets('a devices list the server cut says how many there are, and what Copy list holds', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: const Scaffold(
+        body: AffectedDevicesTable(
+          devices: [
+            ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 3),
+            ExposedDevice(hostId: 'h2', hostname: 'pc-2', exploitedCveCount: 2),
+          ],
+          total: 7,
+        ),
+      ),
+    ));
+    expect(find.textContaining('The first 2 of 7 devices'), findsOneWidget);
+    expect(find.textContaining('Every device with an exploited CVE open'), findsNothing);
+  });
+
+  testWidgets('a devices list that is all of them says every device', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: const Scaffold(
+        body: AffectedDevicesTable(devices: [ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 3)], total: 1),
+      ),
+    ));
+    expect(find.textContaining('Every device with an exploited CVE open'), findsOneWidget);
   });
 }

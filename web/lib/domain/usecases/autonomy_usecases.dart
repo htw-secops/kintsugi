@@ -16,7 +16,7 @@ class GetMostExposedDevices {
 
   final AutonomyRepository _repository;
 
-  Future<List<ExposedDevice>> call({int take = 5}) => _repository.mostExposedDevices(take: take);
+  Future<MostExposedDevices> call({int take = 5}) => _repository.mostExposedDevices(take: take);
 }
 
 /// Devices with an exploited CVE open, per day, and how many are past the 14-day target.
