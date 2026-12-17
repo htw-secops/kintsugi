@@ -12,7 +12,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
         {
             // More applications that another tool owns (see SeedDefaultManagedApplications, same rules): two
             // endpoint agents and Windows' own cumulative updates, which no upgrade script can or should handle.
-            // They failed "Could not generate an upgrade script" and were retried for weeks. A name an administrator
+            // They failed "Could not generate an upgrade script" on every host that has them. A name an administrator
             // already marked keeps its owner.
             migrationBuilder.Sql(@"
                 INSERT INTO patching.managed_owners (""Id"", ""Name"", ""NormalizedName"", ""CreatedAtUtc"")
