@@ -2962,7 +2962,7 @@ public class UpgradeScriptTests
     }
 
     /// <summary>IP-1264, 1: a per-user MSI is found through Windows Installer's own API and removed as its owner through a
-    /// one-shot S4U task, never from a user-hive value and never as SYSTEM.</summary>
+    /// one-shot Interactive task (S4U was refused on the HP), never from a user-hive value and never as SYSTEM.</summary>
     [Fact]
     public void WingetScript_UninstallRemovesAPerUserMsiAsItsOwner_FoundThroughWindowsInstaller()
     {
@@ -2974,7 +2974,8 @@ public class UpgradeScriptTests
         Assert.Contains("'InstalledProductName'", block);
         Assert.Contains(@"'^S-1-(5-21|12-1)(-\d+)+$'", block);
         Assert.Contains("ConvertTo-PackedProductCode $product.ProductCode", block);
-        Assert.Contains("-LogonType S4U -RunLevel Limited", block);
+        Assert.Contains("-LogonType Interactive -RunLevel Limited", block);
+        Assert.Contains("who is not signed in; it is removed the next time they are", block);
         Assert.Contains("(Join-Path $env:SystemRoot 'System32\\msiexec.exe')", block);
         Assert.Contains("-Argument \"/x $ProductCode /qn /norestart\"", block);
         Assert.Contains("$taskPath = '\\Kintsugi\\'", block);
@@ -3015,6 +3016,7 @@ public class UpgradeScriptTests
             $AppName = 'Kintsugi Test App'
             $script:ran = @()
             function Get-PerUserMsiProducts { return , @([pscustomobject]@{ ProductCode = '{{code}}'; UserSid = '{{sid}}' }) }
+            function Test-UserSignedIn { param([string] $Sid) return $true }
             function Invoke-MsiexecAsOwner { param([string] $ProductCode, [string] $Sid) $script:ran += "RUN $ProductCode $Sid"; return [int64] {{msiexecExit}} }
             Remove-PerUserMsiProducts *>&1 | ForEach-Object { "$_" }
             "ran=$(if ($script:ran.Count -eq 0) { 'NOTHING' } else { $script:ran -join ',' })"
@@ -3116,6 +3118,7 @@ public class UpgradeScriptTests
             $$"""
             $script:present = $true
             $script:registered = 1
+            function Test-UserSignedIn { param([string] $Sid) return $true }
             function Get-PerUserMsiProducts { if ($script:registered -gt 0) { return , @([pscustomobject]@{ ProductCode = '{39F7F98F-3A8C-43B4-B6C3-778FB442B040}'; UserSid = 'S-1-5-21-1-2-3-1001' }) } return , @() }
             function Invoke-MsiexecAsOwner { param([string] $ProductCode, [string] $Sid) if ({{msiexecExit}} -eq 0) { $script:present = $false; $script:registered = {{leftBehind}} } return [int64] {{msiexecExit}} }
             """,
@@ -3127,6 +3130,28 @@ public class UpgradeScriptTests
 
         Assert.Equal(succeeds ? 0 : 1, result.Value.ExitCode);
         Assert.Equal(msiexecExit == 0, result.Value.Output.Contains("removed Kintsugi Test App Nobody Installed, installed for one person (S-1-5-21-1-2-3-1001)", StringComparison.Ordinal));
+    }
+
+    /// <summary>The person who owns a per-user product is not signed in: nothing is run, the reason is said, and the run fails.</summary>
+    [Fact]
+    public void WingetScript_PerUserRemoval_LeavesAProductWhoseOwnerIsNotSignedIn()
+    {
+        var result = WingetFunctions("""
+            $AppName = 'Kintsugi Test App'
+            $script:ran = @()
+            function Get-PerUserMsiProducts { return , @([pscustomobject]@{ ProductCode = '{39F7F98F-3A8C-43B4-B6C3-778FB442B040}'; UserSid = 'S-1-5-21-1-2-3-1001' }) }
+            function Test-UserSignedIn { param([string] $Sid) return $false }
+            function Invoke-MsiexecAsOwner { param([string] $ProductCode, [string] $Sid) $script:ran += 'RUN'; return [int64] 0 }
+            Remove-PerUserMsiProducts *>&1 | ForEach-Object { "$_" }
+            "ran=$($script:ran.Count)"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains("Kintsugi Test App is installed for one person (S-1-5-21-1-2-3-1001), who is not signed in; it is removed the next time they are", result.Value.Output);
+        Assert.Contains("ran=0", result.Value.Output);
     }
 
     /// <summary>A Windows Installer that is still busy at the ten-minute deadline is waited for 40 times and left alone: the

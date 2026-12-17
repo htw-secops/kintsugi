@@ -1501,8 +1501,10 @@ public static class WingetUpgradeScript
                         }
                     }
                     # The per-user Windows Installer registrations named exactly $AppName, from Windows Installer's own API
-                    # (ProductsEx, context 2: installed for one user, unmanaged), which reads HKLM Installer\UserData, a key a
-                    # standard user cannot write. Never a value from a user's hive: IP-1165. Every COM object is released.
+                    # (ProductsEx, context 2: installed for one user, unmanaged). The HP test of IP-1264 showed the name is kept in
+                    # HKLM Installer\UserData and also in that user's own hive, so the answer is not a trusted value; what makes it
+                    # safe is that the uninstall runs as that person with Limited rights, never SYSTEM, and the SID and code are
+                    # validated. Never read or run a value from a user's hive here: IP-1165. Every COM object is released.
                     function Get-PerUserMsiProducts {
                         $installer = $null; $products = $null; $found = @(); $held = @()
                         try {
@@ -1531,16 +1533,18 @@ public static class WingetUpgradeScript
                     }
 
                     # msiexec /x for one per-user product, run as the person it is installed for through a one-shot task in
-                    # \Kintsugi\ (S4U: no password, no profile load, RunLevel Limited, so that person's own rights and no
-                    # elevation; nothing runs as SYSTEM from it). Always unregistered. Returns msiexec's exit code, or a
-                    # string saying why it did not run.
+                    # \Kintsugi\ (Interactive logon, RunLevel Limited, so that person's own rights and no elevation; nothing runs as
+                    # SYSTEM from it). Always unregistered. Returns msiexec's exit code, or a string saying why it did not run.
+                    # Interactive, not S4U: on the HP test of IP-1264 SYSTEM's registering a task for an S4U principal named
+                    # for a user was refused (Access is denied), and an Interactive one was accepted. It runs in that person's
+                    # session, so Remove-PerUserMsiProducts leaves it until they are signed in.
                     function Invoke-MsiexecAsOwner {
                         param([string] $ProductCode, [string] $Sid)
                         $taskPath = '\Kintsugi\'
                         $taskName = "Remove $(ConvertTo-PackedProductCode $ProductCode) for $Sid"
                         try {
                             $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\msiexec.exe') -Argument "/x $ProductCode /qn /norestart"
-                            $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType S4U -RunLevel Limited
+                            $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType Interactive -RunLevel Limited
                             $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
                             [void] (Register-ScheduledTask -TaskPath $taskPath -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force)
                             $started = Get-Date
@@ -1564,8 +1568,18 @@ public static class WingetUpgradeScript
                     # A per-user MSI belongs to its user's Windows Installer context: msiexec /x as SYSTEM gets 1605
                     # (ERROR_UNKNOWN_PRODUCT), and the leftover-entry block above never fires because it reads HKLM only
                     # (IP-1264: Windows PC Health Check, 8 PCs, hourly; IP-1165 forbids trusting a user-hive value as SYSTEM).
-                    # So each registration Windows Installer itself lists is removed as the person it belongs to. S4U was
-                    # chosen as the logon type; the HP test of IP-1264 decides whether it holds.
+                    # So each registration Windows Installer itself lists is removed as the person it belongs to, while they are
+                    # signed in (an explorer.exe owned by their SID).
+                    function Test-UserSignedIn {
+                        param([string] $Sid)
+                        try {
+                            foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop)) {
+                                if ("$((Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop).Sid)" -ieq $Sid) { return $true }
+                            }
+                        } catch { }
+                        return $false
+                    }
+
                     function Remove-PerUserMsiProducts {
                         $products = Get-PerUserMsiProducts
                         if ($null -eq $products) { return }
@@ -1575,6 +1589,7 @@ public static class WingetUpgradeScript
                             $sid = "$($product.UserSid)".Trim().ToUpperInvariant()
                             if (-not (ConvertTo-PackedProductCode $product.ProductCode)) { [Console]::Error.WriteLine("the per-user product $($product.ProductCode) of $AppName is not a product code, so it was skipped"); continue }
                             if ($sid -notmatch '^S-1-(5-21|12-1)(-\d+)+$') { [Console]::Error.WriteLine("the per-user product $($product.ProductCode) of $AppName names '$sid', which is not a user account SID, so it was skipped"); continue }
+                            if (-not (Test-UserSignedIn -Sid $sid)) { [Console]::Error.WriteLine("$AppName is installed for one person ($sid), who is not signed in; it is removed the next time they are"); continue }
                             $result = Invoke-MsiexecAsOwner -ProductCode $product.ProductCode -Sid $sid
                             if ($result -is [int64] -and $result -eq 1605) {
                                 [Console]::Out.WriteLine("Windows Installer did not find $AppName for that person ($sid) (msiexec exited 1605)")

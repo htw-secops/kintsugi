@@ -3225,10 +3225,13 @@ entry left and the package unlisted, the run exits 0; otherwise winget's failure
 Health Check on 8 PCs failed hourly with 1605: a per-user MSI belongs to its user's Windows Installer context, so
 `msiexec /x` as SYSTEM never finds it, and the leftover-entry block above reads HKLM only. After the leftover block, still
 only in `--uninstall`, `Get-PerUserMsiProducts` asks Windows Installer itself (`ProductsEx('', 's-1-1-0', 2)`, the
-user-unmanaged context, read from HKLM `Installer\UserData`, which a standard user cannot write) for the products named
+user-unmanaged context; the name is kept in HKLM `Installer\UserData` and also in the user's own hive, so safety rests on
+the uninstall running as that user with Limited rights, never SYSTEM, not on the registration being unwritable) for the products named
 exactly `$AppName`, and `Remove-PerUserMsiProducts` runs `msiexec /x {code} /qn /norestart` for each **as the person it
-belongs to**: a one-shot task `\Kintsugi\Remove <packed code> for <SID>` with that SID as principal, S4U, RunLevel
-Limited, 20 minute limit, unregistered in a `finally`. The code must pass `ConvertTo-PackedProductCode` and the SID
+belongs to**: a one-shot task `\Kintsugi\Remove <packed code> for <SID>` with that SID as principal, Interactive logon,
+RunLevel Limited, 20 minute limit, unregistered in a `finally`, and only while that person is signed in (`Test-UserSignedIn`: an
+explorer.exe owned by the SID; otherwise stderr says they are not signed in and the agent retries). S4U was tried first and
+SYSTEM's `Register-ScheduledTask` for an S4U principal named for a user was refused (Access is denied) on the HP test. The code must pass `ConvertTo-PackedProductCode` and the SID
 `^S-1-(5-21|12-1)(-\d+)+$`, or it is skipped with a stderr line. 0, 3010, 1641 and 1605 are success. **Never a value from
 a user hive** (IP-1165: SYSTEM must not trust anything a user can write), and nothing runs as SYSTEM from it. The run
 exits 0 only when no per-user registration, no HKLM entry of that name and no winget listing remains. Separately
