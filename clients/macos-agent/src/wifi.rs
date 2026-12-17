@@ -1133,8 +1133,8 @@ mod macos_tests {
 
     #[test]
     fn the_preferred_list_drops_its_header_and_keeps_names_with_spaces() {
-        let text = "Preferred networks on en0:\n\tHTW Device\n\tCafe  Guest Net\n\tHome\n";
-        assert_eq!(parse_preferred(text), vec!["HTW Device", "Cafe  Guest Net", "Home"]);
+        let text = "Preferred networks on en0:\n\tExample Corp Wi-Fi\n\tCafe  Guest Net\n\tHome\n";
+        assert_eq!(parse_preferred(text), vec!["Example Corp Wi-Fi", "Cafe  Guest Net", "Home"]);
         assert!(parse_preferred("Preferred networks on en0:\n").is_empty());
         assert!(parse_preferred("").is_empty());
     }

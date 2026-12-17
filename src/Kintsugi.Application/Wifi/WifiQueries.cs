@@ -83,7 +83,9 @@ internal static class WifiNetworkListBuilder
                 switch (state.State)
                 {
                     case WifiInstallState.Installed:
-                        t[state.Revision >= network.Revision ? 1 : 2]++;
+                        // Only the current revision counts as current: a report claiming a future one is not "up to date", and is not older either.
+                        if (state.Revision == network.Revision) t[1]++;
+                        else if (state.Revision < network.Revision) t[2]++;
                         t[7]++;
                         break;
                     case WifiInstallState.Failed:

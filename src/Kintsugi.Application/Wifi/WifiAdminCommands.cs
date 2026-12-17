@@ -116,7 +116,18 @@ public class SaveWifiNetworkCommandHandler : IRequestHandler<SaveWifiNetworkComm
 
         // Re-signed on every save: the revision, and so the text, may have moved.
         network.SetSignature(_signing.Sign(network.CanonicalText()));
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (_unitOfWork.IsUniqueViolation(ex))
+        {
+            // Two saves of one SSID at the same moment both pass the lookup above; the lower(ssid) index is what stops the
+            // second, and it is the same clash, so it is the same 409 rather than a 500.
+            _unitOfWork.DiscardChanges();
+            throw new ConflictException($"There is already a network called '{request.Ssid}' (names are compared ignoring case).");
+        }
+
         return await _sender.Send(new GetWifiNetworkQuery(network.Id), cancellationToken);
     }
 

@@ -103,6 +103,34 @@ public class WifiHandlerTests
     }
 
     [Fact]
+    public async Task ARaceOnTheUniqueIndex_IsAConflictToo_NotA500()
+    {
+        // Both saves passed the lookup; the lower(ssid) index refused the second. The handler turns that into the same 409.
+        var unitOfWork = new Mock<IUnitOfWork>();
+        var clash = new InvalidOperationException("duplicate key");
+        unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ThrowsAsync(clash);
+        unitOfWork.Setup(u => u.IsUniqueViolation(clash)).Returns(true);
+
+        var handler = new SaveWifiNetworkCommandHandler(Networks, Hosts, _signing.Object, unitOfWork.Object, _sender.Object);
+        await Assert.ThrowsAsync<ConflictException>(() => handler.Handle(
+            new SaveWifiNetworkCommand(null, "Example Corp Wi-Fi", WifiSecurity.Wpa2Personal, Key, false, true, true, true, false, [], [], "a"), default));
+        unitOfWork.Verify(u => u.DiscardChanges(), Times.Once);
+    }
+
+    [Fact]
+    public async Task AReportOfAFutureRevision_IsNeitherCurrentNorOlder()
+    {
+        var pc = AddHost("PC-1");
+        var saved = await Save(everyone: true);
+        await Report(pc, new WifiResultInput(saved.Id, "Installed", 9, true, null));
+
+        var row = Assert.Single(await List());
+        Assert.Equal(0, row.Current);
+        Assert.Equal(0, row.Older);
+        Assert.Equal(1, row.Served);
+    }
+
+    [Fact]
     public async Task ResavingTheSameNetworkUnderItsOwnNameInOtherCase_IsNotAConflict()
     {
         var saved = await Save();

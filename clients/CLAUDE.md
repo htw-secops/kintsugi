@@ -935,7 +935,7 @@ would hide working hosts.
 ## Wi-Fi networks: what the three agents share
 
 Networks from the admin UI's Wi-Fi screen (IP-1266: IP-1268 Windows, IP-1269 macOS, IP-1270 Linux), replacing the
-NinjaOne HTW Device scripts. The server's half is "Wi-Fi networks" in `src/CLAUDE.md`; each agent's own `CLAUDE.md` says
+NinjaOne Wi-Fi scripts. The server's half is "Wi-Fi networks" in `src/CLAUDE.md`; each agent's own `CLAUDE.md` says
 what its platform forced.
 
 - **Timer check-in only, in the privileged half** (the Windows service, the macOS root daemon, the Linux root unit), after

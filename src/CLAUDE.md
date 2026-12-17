@@ -3087,7 +3087,7 @@ multipart body limit (128 MB by default) to just over nginx's 200 MB ceiling.
 ## Wi-Fi networks: pushed to every platform (IP-1266)
 
 The Wi-Fi screen (`AdminWifiNetworksController`, `Kintsugi.Application/Wifi/`) keeps Wi-Fi networks on Windows, macOS and
-Linux devices, replacing the three NinjaOne "HTW Device" scripts. A `WifiNetwork` is an SSID, its security and passphrase,
+Linux devices, replacing the three NinjaOne Wi-Fi scripts. A `WifiNetwork` is an SSID, its security and passphrase,
 a hidden flag, three platform flags, who gets it (`Everyone`, or the pilot list `AssignedHostIds`) and the SSIDs it
 `Replaces`. Each agent fetches its networks at the hourly timer check-in (`GET /api/wifi-networks`), writes, adopts or
 corrects the profile, and reports (`POST /api/wifi-results`). The agents' halves are in `clients/windows-agent/CLAUDE.md`,
