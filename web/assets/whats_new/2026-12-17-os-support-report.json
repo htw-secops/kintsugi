@@ -1,0 +1,1 @@
+{"changes": [{"kind": "new", "text": "Autonomy has an OS support button. It lists which devices run an operating system its vendor no longer fixes, or will stop fixing within 90 days, with the end date for each, and a CSV to download. A device it cannot match shows as Unknown, never as supported."}]}

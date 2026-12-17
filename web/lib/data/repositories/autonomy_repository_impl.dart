@@ -36,6 +36,10 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
   }
 
   @override
+  Future<EndOfLifeReport> endOfLifeReport() async =>
+      endOfLifeReportFromJson(await _api.getJson('$_base/end-of-life-report') as Map<String, dynamic>);
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     final json = await _api.postJson(
       '$_base/causes/${Uri.encodeComponent(key)}/patch-now',

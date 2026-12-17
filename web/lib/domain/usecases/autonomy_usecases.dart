@@ -19,6 +19,15 @@ class GetKevBacklog {
   Future<KevBacklog> call({int days = 60}) => _repository.kevBacklog(days: days);
 }
 
+/// Which devices run an operating system its vendor no longer fixes.
+class GetEndOfLifeReport {
+  const GetEndOfLifeReport(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<EndOfLifeReport> call() => _repository.endOfLifeReport();
+}
+
 /// A page of the devices held up by one cause, so a fleet of any size is read a page at a time.
 class GetAutonomyCauseDevices {
   const GetAutonomyCauseDevices(this._repository);

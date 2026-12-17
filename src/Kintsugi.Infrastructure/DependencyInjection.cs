@@ -56,6 +56,8 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IKevFindingRepository, KevFindingRepository>();
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
+        services.AddHttpClient(Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog.ClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
+        services.AddSingleton<IEndOfLifeCatalog, Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog>();
         services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
         services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })

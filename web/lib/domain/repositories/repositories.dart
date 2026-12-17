@@ -273,6 +273,9 @@ abstract interface class AutonomyRepository {
 
   Future<KevBacklog> kevBacklog({int days = 60});
 
+  /// Which devices run an operating system its vendor no longer fixes, from endoflife.date.
+  Future<EndOfLifeReport> endOfLifeReport();
+
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }
 

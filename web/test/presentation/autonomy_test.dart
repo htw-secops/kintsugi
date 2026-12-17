@@ -159,6 +159,9 @@ class _Repo implements AutonomyRepository {
   Future<KevBacklog> kevBacklog({int days = 60}) async => throw const ApiException('no KEV backlog');
 
   @override
+  Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     if (patchError != null) throw patchError!;
     patched.add((key, expectedConnected, includeOffline));
