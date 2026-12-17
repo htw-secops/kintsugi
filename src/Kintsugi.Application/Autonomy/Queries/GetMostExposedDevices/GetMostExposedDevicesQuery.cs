@@ -3,7 +3,7 @@ using MediatR;
 namespace Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
 
 /// <summary>The devices with the most exploited (KEV) CVEs open, worst first. Servers and workstations alike: every device Kintsugi tracks.</summary>
-/// <param name="Take">How many to return, 1 to 20; 5 when outside that.</param>
+/// <param name="Take">How many to return, 1 to 500; 5 when outside that.</param>
 public record GetMostExposedDevicesQuery(int Take = 5) : IRequest<MostExposedDevicesDto>;
 
 public record MostExposedDeviceDto(Guid HostId, string Hostname, int ExploitedCveCount);

@@ -52,7 +52,7 @@ public class AdminAutonomyController : ControllerBase
         Ok(await _sender.Send(new GetKevBacklogQuery(days), cancellationToken));
 
     /// <summary>The devices with the most exploited (KEV) CVEs open, worst first, for the Autonomy page's "Most exposed" card.</summary>
-    /// <param name="take">1 to 20; 5 when outside that.</param>
+    /// <param name="take">1 to 500; 5 when outside that.</param>
     [HttpGet("most-exposed-devices")]
     [ProducesResponseType(typeof(MostExposedDevicesDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<MostExposedDevicesDto>> MostExposedDevices([FromQuery] int take = 5, CancellationToken cancellationToken = default) =>

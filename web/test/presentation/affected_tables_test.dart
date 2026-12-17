@@ -1,0 +1,51 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/domain/entities/autonomy.dart';
+import 'package:kintsugi_web/domain/entities/exposed_application.dart';
+import 'package:kintsugi_web/presentation/vulnerabilities/affected_tables.dart';
+
+const _chrome = ExposedApplication(
+  applicationName: 'Google Chrome',
+  route: ExposureRoute.managedElsewhere,
+  owner: 'NinjaOne',
+  ownerIsAuto: false,
+  criticality: ExposureCriticality.critical,
+  worstCvssScore: 9.8,
+  worstCveId: 'CVE-2026-2441',
+  cveCount: 14,
+  knownExploited: true,
+  knownRansomwareUse: false,
+  hostCount: 6,
+);
+
+void main() {
+  test('the copied lists are plain tab-separated text with a header', () {
+    expect(
+      affectedApplicationsText([_chrome]),
+      'Application\tWorst CVE\tCVSS\tCVEs\tExploited\tDevices\nGoogle Chrome\tCVE-2026-2441\t9.8\t14\tyes\t6',
+    );
+    expect(
+      affectedDevicesText(const [ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 3)]),
+      'Device\tExploited CVEs\npc-1\t3',
+    );
+  });
+
+  testWidgets('the applications table shows each application with its numbers and who fixes it', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: const Scaffold(body: SingleChildScrollView(child: AffectedApplicationsTable(applications: [_chrome]))),
+    ));
+    expect(find.text('Google Chrome'), findsOneWidget);
+    expect(find.text('CVE-2026-2441'), findsOneWidget);
+    expect(find.text('14'), findsOneWidget);
+    expect(find.text('6'), findsOneWidget);
+    expect(find.text('Managed elsewhere: NinjaOne'), findsOneWidget);
+    expect(find.byKey(const Key('copy-applications')), findsOneWidget);
+  });
+
+  testWidgets('an empty devices tab says so', (tester) async {
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: AffectedDevicesTable(devices: []))));
+    expect(find.text('No device has an exploited CVE open.'), findsOneWidget);
+  });
+}
