@@ -12,6 +12,8 @@ namespace Kintsugi.Application.AssetRegister;
 /// caller is not one by being on the other. Empty refuses everyone.</param>
 /// <param name="KevCallers">Caller emails allowed to read the known-exploited findings feed. A list of its own, the same way.
 /// Empty refuses everyone.</param>
+/// <param name="RemovalCallers">Caller emails allowed to ask for a host's removal by serial (IP-1257). A list of its own;
+/// each one can make Kintsugi uninstall its agent from an end-user device. Empty refuses everyone.</param>
 /// <param name="HeldCount">How many asset records this server holds now.</param>
 public record AssetRegisterSettingsDto(
     bool Enabled,
@@ -20,6 +22,7 @@ public record AssetRegisterSettingsDto(
     IReadOnlyList<string> HealthCallers,
     IReadOnlyList<string> HorizonCallers,
     IReadOnlyList<string> KevCallers,
+    IReadOnlyList<string> RemovalCallers,
     DateTimeOffset? LastPullUtc,
     string? LastPullStatus,
     int? LastPullCount,

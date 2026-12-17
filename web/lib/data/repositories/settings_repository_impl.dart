@@ -376,6 +376,7 @@ class AssetRegisterRepositoryImpl implements AssetRegisterRepository {
     required List<String> healthCallers,
     required List<String> horizonCallers,
     required List<String> kevCallers,
+    required List<String> removalCallers,
   }) async =>
       assetRegisterSettingsFromJson(
         await _api.putJson(_path, body: {
@@ -385,6 +386,7 @@ class AssetRegisterRepositoryImpl implements AssetRegisterRepository {
           'healthCallers': healthCallers,
           'horizonCallers': horizonCallers,
           'kevCallers': kevCallers,
+          'removalCallers': removalCallers,
         }) as Map<String, dynamic>,
       );
 
