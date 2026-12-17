@@ -3084,6 +3084,58 @@ library. A package is immutable: a newer driver is a new package, and pointing p
 cannot be deleted, and the foreign key says the same. The upload route raises both `RequestSizeLimit` and the
 multipart body limit (128 MB by default) to just over nginx's 200 MB ceiling.
 
+## Wi-Fi networks: pushed to every platform (IP-1266)
+
+The Wi-Fi screen (`AdminWifiNetworksController`, `Kintsugi.Application/Wifi/`) keeps Wi-Fi networks on Windows, macOS and
+Linux devices, replacing the three NinjaOne "HTW Device" scripts. A `WifiNetwork` is an SSID, its security and passphrase,
+a hidden flag, three platform flags, who gets it (`Everyone`, or the pilot list `AssignedHostIds`) and the SSIDs it
+`Replaces`. Each agent fetches its networks at the hourly timer check-in (`GET /api/wifi-networks`), writes, adopts or
+corrects the profile, and reports (`POST /api/wifi-results`). The agents' halves are in `clients/windows-agent/CLAUDE.md`,
+`clients/macos-agent/CLAUDE.md` and `clients/linux-agent/CLAUDE.md`, and what the three share is in `clients/CLAUDE.md`.
+It is the Printers design again (above), so only what differs is written here. Real SSIDs and keys are entered through the
+screen and live in the database only: this repository is public, so tests use `Example Corp Wi-Fi` and the like.
+
+**What the agent acts on is signed at save, and who gets it is not.** `WifiNetwork.Signature` covers
+`WifiNetwork.CanonicalTextFor` (`kintsugi-wifi-v1`, the id, the revision, SSID, security word, **passphrase**, hidden or
+broadcast, and the sorted replaces), made by `SaveWifiNetworkCommand` on every save and never when served. The agent
+rebuilds the text and checks it with the key it pinned at enrolment, so a database edit cannot plant a rogue SSID or key on
+the fleet. The passphrase is inside the text on purpose: it is what an attacker would most like to change. The id and the
+revision are inside it so a signed network cannot be replayed as another, or rolled back to an older revision.
+`WifiNetworkTests.TheSignedTextIsFixed` and each agent's `the_signed_text_is_the_servers` pin the same two vectors. The
+platform flags, `Everyone` and the pilot list are not signed: the worst an edit there does is put an approved network on
+another device. `Revision` rises by one exactly when the SSID, security, passphrase, hidden flag or replaces set changes,
+because that is what an agent rewrites a profile for; rewriting the network a laptop is joined to can drop it.
+
+**One function says who gets a network, and the report is trusted only for what it says.** `WifiAssignment.ServedTo`
+(not removed, not Windows Server, the platform bucket's flag on, signed, and `Everyone` or on the pilot list) is read by the
+agent's fetch, the screen's counts, the per-network device list and the host panel, so they cannot disagree. Unlike
+printers there is no "kept" rule: taking a device off the list while `Everyone` is off removes the network from it.
+`ReportWifiResultsCommandHandler` records a result only for a network that device is served at that moment, and deletes its
+rows for networks it is not, so an agent cannot record a network onto itself; the agent reports on every run, even with
+nothing served, which is how those rows clear. `joined` is `true`, `false` or `null` (could not tell): only `true` stamps
+`LastJoinedUtc` and `LastJoinedRevision`, and the others leave them, which is what "joined on this version" counts. A device
+reports only whether it is joined to a managed network, never the name of any other network it can see.
+
+**The passphrase is write-only and a plaintext column.** The database is not a secret store here (`ScriptSecret`,
+`GitHubSettings`). No admin DTO has a passphrase property (`NoAdminDto_HasAPassphrase` serialises each); the one DTO that
+carries it, `AgentWifiNetworkDto`, reaches an agent's own fetch over mutual TLS. On an update a blank passphrase keeps the
+stored one, which is why the dialog's password boxes start blank. The command, the request and the agent DTO write their
+own `ToString`, because a record's generated one prints every property. Nothing here logs a request or response body:
+`ExceptionHandlingMiddleware` logs only the method and path, validation messages never quote a value, and nginx's
+`access_log` has no body format. Keep it that way; a new logging middleware must skip `/api/wifi-networks` and
+`/api/admin/wifi-networks`. An agent replaces the passphrase with `[passphrase]` in anything it keeps or reports.
+
+**Open and enterprise networks are not offered, and the security type crosses as a word.** `WifiSecurity` is the PSK
+family only: `Wpa2Personal`, `Wpa3Personal`, `Wpa2Wpa3Personal`. Open is refused outright, because a managed laptop that
+auto-joins an open SSID can be lured onto a lookalike network. 802.1X waits for a design of its own (a per-device EAP-TLS
+certificate and a RADIUS server) and cannot be tested while HTW's only 802.1X network has no RADIUS. The enum crosses by
+member name, as `PrinterInstallState` does, so an agent that does not know a word fails only that network and a later
+Enterprise member breaks no older agent. A Mac without MDM cannot join a WPA3-only network, which the dialog says.
+
+**An SSID is unique ignoring case, and that is a `lower(ssid)` index.** A Windows profile is named by its SSID and those
+names ignore case. EF's fluent API cannot express an expression index, so the `AddWifiNetworks` migration creates it with
+SQL and the model snapshot does not list it; `FindBySsidAsync` is what turns a clash into a 409 before the index can.
+
 ## Verifying a server-written upgrade script
 
 **Verifying it actually works.** `dotnet test` only asserts the shape

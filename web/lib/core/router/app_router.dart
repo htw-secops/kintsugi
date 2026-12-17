@@ -19,6 +19,7 @@ import '../../presentation/baselines/baseline_people_screen.dart';
 import '../../presentation/baselines/baseline_screen.dart';
 import '../../presentation/baselines/baselines_screen.dart';
 import '../../presentation/printers/printers_screen.dart';
+import '../../presentation/wifi/wifi_screen.dart';
 import '../../presentation/host_activity/host_activity_screen.dart';
 import '../../presentation/overview/overview_screen.dart';
 import '../../presentation/patch_health/patch_health_screen.dart';
@@ -175,6 +176,9 @@ abstract final class Routes {
 
   /// Office printers on Windows PCs, their driver library and the NinjaOne import (IP-1089).
   static const printers = '/printers';
+
+  /// Wi-Fi networks on Windows, macOS and Linux devices (IP-1266).
+  static const wifi = '/wifi';
 
   /// The Vulnerabilities menu's two screens. Top-level rather than under Applications: the
   /// question they answer is about the fleet, not about one application's update state.
@@ -391,6 +395,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             builder: (_, state) => BaselinesScreen(role: hostRoleFromQuery(state.uri.queryParameters)),
           ),
           GoRoute(path: Routes.printers, builder: (_, _) => const PrintersScreen()),
+          GoRoute(path: Routes.wifi, builder: (_, _) => const WifiScreen()),
           GoRoute(
             path: '/baselines/:baselineId',
             builder: (context, state) => BaselineScreen(baselineId: state.pathParameters['baselineId']!),
