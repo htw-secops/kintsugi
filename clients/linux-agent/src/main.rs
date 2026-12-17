@@ -43,6 +43,7 @@ mod status;
 mod system_info;
 mod tray_menu;
 mod upgrade;
+mod wifi;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -640,6 +641,8 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // check-in that left no policy behind, which is safe only because nothing long runs without one.
     match (trigger, agent_identity.as_ref(), patching_policy.as_ref()) {
         (CheckInTrigger::Timer, Some(identity), Some(_)) => {
+            // Wi-Fi networks from the admin UI (IP-1266), under the same gates as the software-title pass below.
+            wifi::run(&client, config, Some(identity), &serial_number);
             upgrade::act_on_assigned(&client, config, &serial_number, identity, &config::self_service_path(), &mut || {
                 report_inventory(&client, config, &serial_number);
             });
