@@ -4,14 +4,16 @@ using Microsoft.AspNetCore.RateLimiting;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationHostHealth;
 using Kintsugi.Application.Horizon.Queries.GetHorizonCompliance;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
+using Kintsugi.Application.Hosts.Commands.RemoveHostBySerial;
 using Kintsugi.WebApi.Filters;
 using Kintsugi.WebApi.Security;
 
 namespace Kintsugi.WebApi.Controllers;
 
 /// <summary>
-/// Routes another system calls with its own Google-signed ID token (IP-1011). Two today: host health, read by the
-/// asset register, and the Horizon compliance feed, read by Horizon.
+/// Routes another system calls with its own Google-signed ID token (IP-1011). Four today: host health, read by the
+/// asset register; the Horizon compliance feed, read by Horizon; known-exploited findings; and host removal by serial
+/// (IP-1257), the one that changes anything, called by GW Tools' device decommission.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,7 +22,7 @@ namespace Kintsugi.WebApi.Controllers;
 /// <c>ControllerRouteGateTests</c> fails on an ungated route.
 /// </para>
 /// <para>
-/// nginx gives this route an exact <c>=</c> location of its own, GET only, cookies dropped, both agent-certificate
+/// nginx gives this route an exact <c>=</c> location of its own, GET only (POST for host-removal), cookies dropped, both agent-certificate
 /// headers cleared, and answers every other spelling under <c>/api/integration</c> with 404 — so a new route here
 /// also needs a deliberate nginx location before it is reachable at all. See <c>nginx/default.conf</c>.
 /// </para>
@@ -31,10 +33,12 @@ namespace Kintsugi.WebApi.Controllers;
 public class IntegrationController : ControllerBase
 {
     private readonly ISender _sender;
+    private readonly ILogger<IntegrationController> _logger;
 
-    public IntegrationController(ISender sender)
+    public IntegrationController(ISender sender, ILogger<IntegrationController> logger)
     {
         _sender = sender;
+        _logger = logger;
     }
 
     /// <summary>Every host's agent and OS-update state, keyed by serial, with a deep link to each.</summary>
@@ -72,4 +76,32 @@ public class IntegrationController : ControllerBase
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<IntegrationKevFindingsResponse>> KevFindings(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetIntegrationKevFindingsQuery(), cancellationToken));
+
+    /// <summary>
+    /// Asks Kintsugi to remove one device by serial (IP-1257), for GW Tools' decommission: the same soft delete as the Hosts
+    /// screen's delete, so a still-running agent uninstalls itself. Always 200 once the caller is accepted, with
+    /// <c>result</c> one of <c>removal_requested</c>, <c>already_removed</c>, <c>not_found</c>, <c>server_refused</c>: nginx
+    /// answers every unknown path under <c>/api/integration</c> with 404, so a 404 could not tell "no such host" from "route
+    /// not deployed". Its own caller list, the most sensitive of them: being allowed to read does not allow this.
+    /// </summary>
+    [HttpPost("host-removal")]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HostRemoval)]
+    [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
+    [ProducesResponseType(typeof(HostRemovalResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<HostRemovalResponse>> HostRemoval([FromBody] HostRemovalRequest request, CancellationToken cancellationToken)
+    {
+        // The serial is nullable here on purpose: a missing one must reach the caller gate first (401) and the validator
+        // second (400), not be answered by MVC's own model validation before the gate runs.
+        var outcome = await _sender.Send(new RemoveHostBySerialCommand(request.Serial), cancellationToken);
+
+        // One audit line beside the attribute's own (event 1011): what was asked and what became of it. No person, no token.
+        _logger.LogInformation("Host removal by serial: {Serial} -> {Result}, host {HostId}", outcome.Serial, outcome.Result, outcome.HostId?.ToString() ?? "(none)");
+        return Ok(outcome.ToResponse());
+    }
 }
+
+/// <summary>The body of <c>POST /api/integration/v1/host-removal</c>.</summary>
+public sealed record HostRemovalRequest(string? Serial);

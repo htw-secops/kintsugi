@@ -42,6 +42,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     private const string HorizonPath = "/api/integration/v1/horizon-compliance";
     private const string KevPath = "/api/integration/v1/kev-findings";
     public const string KevCaller = "kev-reader@project.iam.gserviceaccount.com";
+    public const string RemovalCaller = "decommission@project.iam.gserviceaccount.com";
+    private const string RemovalPath = "/api/integration/v1/host-removal";
 
     private readonly Factory _factory;
 
@@ -127,6 +129,30 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.Equal(HttpStatusCode.Unauthorized, (await Get(Path, Factory.Token(email: KevCaller))).StatusCode);
     }
 
+    /// <summary>The removal route changes data, so it is the one that must stay shut to every other list, and the others to it.
+    /// Each refusal is checked with a body that would otherwise remove a host.</summary>
+    [Fact]
+    public async Task TheRemovalList_IsSeparateFromEveryOther_BothWays()
+    {
+        async Task<HttpStatusCode> Remove(string email)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, RemovalPath)
+            {
+                Content = new StringContent("{\"serial\":\"5CG4123ABC\"}", System.Text.Encoding.UTF8, "application/json"),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Factory.Token(email: email));
+            return (await _factory.CreateClient().SendAsync(request)).StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, await Remove(Caller));
+        Assert.Equal(HttpStatusCode.Unauthorized, await Remove(HorizonCaller));
+        Assert.Equal(HttpStatusCode.Unauthorized, await Remove(KevCaller));
+        // ...and a removal caller gains none of the reads.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(Path, Factory.Token(email: RemovalCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(HorizonPath, Factory.Token(email: RemovalCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(KevPath, Factory.Token(email: RemovalCaller))).StatusCode);
+    }
+
     [Theory]
     [InlineData("no token", null)]
     [InlineData("garbage", "not-a-token")]
@@ -176,6 +202,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     [InlineData("POST", "/api/upgrade-paths/sign-script")]
     [InlineData("POST", "/api/upgrade-paths/save")]
     [InlineData("POST", "/api/admin/software")]
+    [InlineData("DELETE", "/api/hosts/00000000-0000-0000-0000-000000000001")]
     [InlineData("POST", "/api/admin/remote-control/sessions")]
     [InlineData("POST", "/api/agent-packages")]
     [InlineData("POST", "/api/host")]
@@ -249,11 +276,12 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             .ToList();
 
         Assert.Equal(
-            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/kev-findings"],
+            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/host-removal", "api/integration/v1/kev-findings"],
             endpoints.Select(e => e.RoutePattern.RawText!).Order().ToArray());
         foreach (var only in endpoints)
         {
-            Assert.Equal(["GET"], only.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
+            // Reads are GET; host removal is the one that changes anything, and is POST.
+            Assert.Equal([only.RoutePattern.RawText!.EndsWith("host-removal") ? "POST" : "GET"], only.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods);
             Assert.Equal(IntegrationRateLimit.PolicyName, only.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
             Assert.Null(only.Metadata.GetMetadata<RequireAdminSessionAttribute>());
         }
@@ -263,6 +291,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     [InlineData("host-health")]
     [InlineData("horizon-compliance")]
     [InlineData("kev-findings")]
+    [InlineData("host-removal")]
     public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest(string route)
     {
         var config = NginxConfig.Read();
@@ -270,7 +299,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.True(start >= 0, "the route needs its own = location in nginx/default.conf");
         var block = config[start..config.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
 
-        Assert.Contains("limit_except GET", block);
+        Assert.Contains(route == "host-removal" ? "limit_except POST" : "limit_except GET", block);
         Assert.Contains("proxy_set_header Cookie \"\";", block);
         Assert.Contains("proxy_set_header X-Agent-Cert-Cn \"\";", block);
         Assert.Contains("proxy_set_header X-Agent-Cert-Verified \"\";", block);
@@ -344,7 +373,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 db.AuthenticationSettings.Add(
                     AuthenticationSettings.Create(AuthProvider.GoogleWorkspace, "client-id", "secret", null, null, null, true, ["admin@example.com"]));
-                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [HorizonCaller], [KevCaller]));
+                db.AssetRegisterSettings.Add(AssetRegisterSettings.Create(false, null, Audience, [Caller.ToUpperInvariant()], [HorizonCaller], [KevCaller], [RemovalCaller]));
                 var pc = new Kintsugi.Domain.Entities.Host("PC-1", " 5cg4123abc ", "Windows 11 Pro", agentVersion: "0.44.0");
                 pc.RecordHeartbeat(HostStatus.Online);
                 pc.RecordDiskEncryption("on", DateTimeOffset.UtcNow);

@@ -2449,6 +2449,24 @@ Falcon's last sync is current **or** an own row was refreshed within 12 hours; a
 off and nothing open `source_ok` is false. Falcon rows are unchanged and still appear when it is configured, so a caller reads
 the `source` it trusts. The backlog page's 14-day rule is not changed by this.
 
+**Host removal by serial** (`POST /api/integration/v1/host-removal`, body `{"serial": "..."}`, IP-1257), called by GW Tools' device decommission so a
+retired PC does not linger on the Hosts list. It is the one integration route that **changes** something, so it is POST-only in nginx (`limit_except POST`)
+and has **its own caller list**, the most sensitive of them (`AssetRegisterSettings.RemovalCallers`, `IsRemovalCaller`, `MaxRemovalCallers` 20,
+`RequireIntegrationCaller(CallerList.HostRemoval)`, shown on Settings > Asset Register as "May remove hosts (device decommission)"): each listed caller
+can make Kintsugi uninstall its agent from any end-user device by serial. The list ships empty, which refuses everyone; a host-health, Horizon or KEV caller cannot call
+it and a removal caller cannot read the others (`IntegrationCallerRouteTests`, both ways). `RemoveHostBySerialCommand` trims and upper-cases the serial (empty or over 100
+characters is a 400, after the caller gate), looks the row up with `IHostRepository.GetBySerialNumberIncludingRemovedAsync` (trimmed, case-insensitive, soft-deleted
+rows included, a live row preferred; the exact-case `GetBySerialNumberAsync` is untouched) and answers **200 with `{"serial", "result"}`**, `result` being one of:
+`removal_requested` (a live end-user device: the handler sends `RequestHostRemovalCommand` through MediatR, the Hosts screen's own delete, so there is one removal path:
+same soft delete, same `RemovalRequested` flag, same BitLocker-key clock); `already_removed` (the row has `DeletedAtUtc`; nothing changes, which is what a second call
+gets); `not_found` (no row; nothing changes); `server_refused` (`Role` is `HostRole.Server`; nothing changes, because a helpdesk tool must never uninstall the agent from
+a server, and an administrator removes those on the Hosts screen). **It is a 200 rather than a 404 for "not found"** because nginx answers every unknown path under
+`/api/integration` with 404, so a 404 could not tell "no such host" from "route not deployed"; the caller treats anything but a 200 with one of the four as a failure. The
+attribute audits every call under event 1011 and the controller adds one line (`Host removal by serial`) with the serial, the result and the host id, never a person or a
+token (the Application project carries no logger, so the handler returns the id and the controller writes the line). **Known limit:** a soft-deleted row still matches its
+serial at check-in, so a decommissioned laptop later re-imaged and re-issued under the same serial is told to uninstall until that row is hard-deleted; the Hosts
+screen's delete has the same behaviour today.
+
 **The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
 caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
 fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never

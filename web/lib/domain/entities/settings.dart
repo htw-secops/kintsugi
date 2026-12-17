@@ -756,6 +756,7 @@ class AssetRegisterSettings extends Equatable {
     this.healthCallers = const [],
     this.horizonCallers = const [],
     this.kevCallers = const [],
+    this.removalCallers = const [],
     this.lastPullUtc,
     this.lastPullStatus,
     this.lastPullCount,
@@ -781,6 +782,10 @@ class AssetRegisterSettings extends Equatable {
   /// is not one by being on the other. Empty refuses everyone.
   final List<String> kevCallers;
 
+  /// Service-account emails allowed to ask Kintsugi to remove a host by serial (device decommission, IP-1257). A list of
+  /// its own, and the most sensitive: each one can make Kintsugi uninstall its agent from an end-user device. Empty refuses everyone.
+  final List<String> removalCallers;
+
   /// Null until the first pull has run.
   final DateTime? lastPullUtc;
 
@@ -800,6 +805,7 @@ class AssetRegisterSettings extends Equatable {
         healthCallers,
         horizonCallers,
         kevCallers,
+        removalCallers,
         lastPullUtc,
         lastPullStatus,
         lastPullCount,
