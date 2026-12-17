@@ -32,6 +32,6 @@ public interface IHostEventRepository
     /// <summary>When the oldest event still kept happened, or null when there are none.</summary>
     Task<DateTimeOffset?> GetOldestEventUtcAsync(CancellationToken cancellationToken);
 
-    /// <summary>Removes every event older than <paramref name="cutoffUtc"/>; returns how many.</summary>
+    /// <summary>Removes every event older than <paramref name="cutoffUtc"/>, except the kinds in <c>HostEvent.NeverPruned</c>; returns how many.</summary>
     Task<int> DeleteOlderThanAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken);
 }

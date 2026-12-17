@@ -207,6 +207,9 @@ class _Sidebar extends StatelessWidget {
                 // Where the devices are (IP-1218): about hosts, so it sits next to them.
                 _NavLink(label: 'Locations', path: Routes.locations, selected: location == Routes.locations),
                 const SizedBox(height: 8),
+                // The managed local administrator on each PC (IP-1272): about hosts, so it sits with them.
+                _NavLink(label: 'Local admin', path: Routes.localAdmin, selected: location == Routes.localAdmin),
+                const SizedBox(height: 8),
                 // Beside Hosts rather than under Applications: it answers "which machines are in
                 // trouble", which spans operating system and application failures alike.
                 _NavLink(
@@ -368,6 +371,11 @@ class _Sidebar extends StatelessWidget {
                       label: 'GitHub',
                       path: Routes.settingsGitHub,
                       selected: location == Routes.settingsGitHub,
+                    ),
+                    _SubNavLink(
+                      label: 'Local admin',
+                      path: Routes.settingsLocalAdmin,
+                      selected: location == Routes.settingsLocalAdmin,
                     ),
                     _SubNavLink(
                       label: 'Location',

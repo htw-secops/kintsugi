@@ -79,4 +79,21 @@ public enum HostEventKind
     /// one, the server confirmed it holds it, and the old one is gone from the volume. <c>Detail</c> is the old key ID.
     /// Appended, never reordered: the admin UI reads this enum by name.</summary>
     BitLockerKeyRotated,
+
+    /// <summary>An administrator pressed Rotate now on a device's local administrator password (IP-1272). <c>Actor</c> is who.
+    /// Appended, never reordered: the admin UI reads this enum by name. This kind and the three after it are never pruned
+    /// (<c>IHostEventRepository.DeleteOlderThanAsync</c>): who read a break-glass password is kept for good.</summary>
+    LocalAdminRotateRequested,
+
+    /// <summary>An administrator revealed a device's local administrator password (IP-1272). <c>Actor</c> is who and
+    /// <c>Detail</c> the generation and their reason, never the password.</summary>
+    LocalAdminPasswordRevealed,
+
+    /// <summary>The agent set a new local administrator password and the server confirmed it holds it (IP-1272).
+    /// <c>Detail</c> names the account and the generation id, never the password.</summary>
+    LocalAdminPasswordRotated,
+
+    /// <summary>The Windows agent deleted a legacy shared administrator account (IP-1272, slice 4). <c>Subject</c> is the
+    /// account name.</summary>
+    LocalAdminAccountRetired,
 }

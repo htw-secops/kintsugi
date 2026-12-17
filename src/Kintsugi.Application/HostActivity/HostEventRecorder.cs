@@ -85,6 +85,21 @@ public class HostEventRecorder : IHostEventRecorder
     public Task BitLockerKeyRotatedAsync(Guid hostId, string detail, DateTimeOffset at, CancellationToken cancellationToken) =>
         Add(HostEvent.Record(hostId, HostEventKind.BitLockerKeyRotated, BitLockerSubject, at, detail: detail), cancellationToken);
 
+    /// <summary>The subject of every local-administrator event on the timeline.</summary>
+    public const string LocalAdminSubject = "Local administrator";
+
+    public Task LocalAdminRotateRequestedAsync(Guid hostId, string actor, DateTimeOffset at, CancellationToken cancellationToken) =>
+        Add(HostEvent.Record(hostId, HostEventKind.LocalAdminRotateRequested, LocalAdminSubject, at, actor: actor), cancellationToken);
+
+    public Task LocalAdminPasswordRevealedAsync(Guid hostId, string actor, string detail, DateTimeOffset at, CancellationToken cancellationToken) =>
+        Add(HostEvent.Record(hostId, HostEventKind.LocalAdminPasswordRevealed, LocalAdminSubject, at, actor: actor, detail: detail), cancellationToken);
+
+    public Task LocalAdminPasswordRotatedAsync(Guid hostId, string detail, DateTimeOffset at, CancellationToken cancellationToken) =>
+        Add(HostEvent.Record(hostId, HostEventKind.LocalAdminPasswordRotated, LocalAdminSubject, at, detail: detail), cancellationToken);
+
+    public Task LocalAdminAccountRetiredAsync(Guid hostId, string account, DateTimeOffset at, CancellationToken cancellationToken) =>
+        Add(HostEvent.Record(hostId, HostEventKind.LocalAdminAccountRetired, account, at), cancellationToken);
+
     /// <summary>The subject every log-collection event carries, so they read as one thread on the timeline.</summary>
     public const string LogsSubject = "Device logs";
 

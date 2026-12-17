@@ -109,5 +109,13 @@ public class HostEventRepository : IHostEventRepository
             .FirstOrDefaultAsync(cancellationToken);
 
     public Task<int> DeleteOlderThanAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken) =>
-        _context.HostEvents.Where(e => e.OccurredUtc < cutoffUtc).ExecuteDeleteAsync(cancellationToken);
+        // The local-administrator kinds are exempt (IP-1272): the audit of who read a break-glass password is not retention-bound.
+        Prunable(_context.HostEvents, cutoffUtc).ExecuteDeleteAsync(cancellationToken);
+
+    /// <summary>The events retention may delete: older than the cutoff and not one of <see cref="HostEvent.NeverPruned"/>.
+    /// Public so a test can run the filter, which an InMemory database cannot do through <c>ExecuteDelete</c>.</summary>
+    public static IQueryable<HostEvent> Prunable(IQueryable<HostEvent> events, DateTimeOffset cutoffUtc) =>
+        events.Where(e => e.OccurredUtc < cutoffUtc && !NeverPrunedKinds.Contains(e.Kind));
+
+    private static readonly HostEventKind[] NeverPrunedKinds = [.. HostEvent.NeverPruned];
 }

@@ -86,6 +86,9 @@ public static class DependencyInjection
         services.AddScoped<IRestartPolicyRepository, RestartPolicyRepository>();
         services.AddScoped<IRestartReportRepository, RestartReportRepository>();
         services.AddScoped<ILocationSettingsRepository, LocationSettingsRepository>();
+        services.AddScoped<ILapsRepository, LapsRepository>();
+        // Singleton: the KMS client is built once, from application default credentials (workload identity), on first use.
+        services.AddSingleton<ILapsKeyService, Kintsugi.Infrastructure.Laps.GcpKmsLapsKeyService>();
         services.AddScoped<IHostLocationRepository, HostLocationRepository>();
         services.AddScoped<IAgentPackageRepository, AgentPackageRepository>();
         services.AddScoped<IApprovedScriptRepository, ApprovedScriptRepository>();

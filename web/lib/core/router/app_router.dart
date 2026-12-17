@@ -41,7 +41,9 @@ import '../../presentation/settings/outlook_signatures_screen.dart';
 import '../../presentation/settings/patching_policy_screen.dart';
 import '../../presentation/settings/location_settings_screen.dart';
 import '../../presentation/settings/restart_policy_screen.dart';
+import '../../presentation/laps/laps_screen.dart';
 import '../../presentation/locations/locations_screen.dart';
+import '../../presentation/settings/laps_settings_screen.dart';
 import '../../presentation/settings/falcon_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
@@ -69,6 +71,9 @@ abstract final class Routes {
 
   /// The device-location map (IP-1218), beside Hosts. `/locations?host=<id>` opens straight into that host's history.
   static const locations = '/locations';
+
+  /// The fleet's managed local administrators (IP-1272), beside Hosts and Locations.
+  static const localAdmin = '/local-admin';
 
   static String locationsFor(String hostId) => Uri(path: locations, queryParameters: {'host': hostId}).toString();
 
@@ -211,6 +216,7 @@ abstract final class Routes {
   static const settingsDeviceInvestigation = '/settings/device-investigation';
   static const settingsGitHub = '/settings/github';
   static const settingsLocation = '/settings/location';
+  static const settingsLocalAdmin = '/settings/local-admin';
   static const settingsOutlookSignatures = '/settings/outlook-signatures';
   static const settingsPatchingPolicy = '/settings/patching-policy';
   static const settingsRestartPolicy = '/settings/restart-policy';
@@ -467,6 +473,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
               initialHostId: state.uri.queryParameters['host'],
             ),
           ),
+          GoRoute(path: Routes.localAdmin, builder: (_, _) => const LapsScreen()),
           GoRoute(path: Routes.clients, builder: (_, _) => const ClientsScreen()),
           GoRoute(path: Routes.upgradeScripts, builder: (_, _) => const UpgradeScriptsScreen()),
           GoRoute(
@@ -500,6 +507,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             builder: (_, _) => const PatchingPolicySettingsScreen(),
           ),
           GoRoute(path: Routes.settingsLocation, builder: (_, _) => const LocationSettingsScreen()),
+          GoRoute(path: Routes.settingsLocalAdmin, builder: (_, _) => const LapsSettingsScreen()),
           GoRoute(
             path: Routes.settingsRestartPolicy,
             builder: (_, _) => const RestartPolicySettingsScreen(),
