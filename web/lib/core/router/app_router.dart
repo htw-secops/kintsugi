@@ -45,6 +45,7 @@ import '../../presentation/locations/locations_screen.dart';
 import '../../presentation/settings/falcon_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
+import '../../presentation/remediation/remediation_screen.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
 import '../../presentation/settings/snipe_it_screen.dart';
 import '../../presentation/settings/warranty_screen.dart';
@@ -74,6 +75,7 @@ abstract final class Routes {
 
   static const patchHealth = '/patch-health';
   static const autonomy = '/autonomy';
+  static const remediation = '/remediation';
 
   /// One device's report, opened from Autonomy's Device health. A real path so a support call can be
   /// sent straight to it, and under `/autonomy` so the sidebar keeps Autonomy highlighted.
@@ -385,6 +387,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           ),
           GoRoute(path: Routes.patchHealth, builder: (_, _) => const PatchHealthScreen()),
           GoRoute(path: Routes.autonomy, builder: (_, _) => const AutonomyScreen()),
+          GoRoute(path: Routes.remediation, builder: (_, _) => const RemediationScreen()),
           // Unkeyed, so a change of `role` alone reuses the screen and its bloc; the screen follows the new role itself.
           GoRoute(
             path: Routes.baselines,

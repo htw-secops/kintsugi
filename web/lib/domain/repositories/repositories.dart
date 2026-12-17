@@ -21,6 +21,7 @@ import '../entities/baseline.dart';
 import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/exposed_application.dart';
+import '../entities/remediation.dart';
 import '../entities/location.dart';
 import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
@@ -670,6 +671,13 @@ abstract interface class DeviceInvestigationSettingsRepository {
 
   /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.
   Future<void> sendTestAlert();
+}
+
+/// The Remediation screen: what to fix first, and who started or finished each task.
+abstract interface class RemediationRepository {
+  Future<List<RemediationTask>> read();
+
+  Future<void> setStatus(RemediationTask task, String action);
 }
 
 /// Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.

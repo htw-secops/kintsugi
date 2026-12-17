@@ -195,6 +195,9 @@ class _Sidebar extends StatelessWidget {
                   selected: location == Routes.autonomy || location.startsWith('${Routes.autonomy}/'),
                 ),
                 const SizedBox(height: 8),
+                // What to fix first: it is the list Autonomy's numbers lead to, so it sits right under it.
+                _NavLink(label: 'Remediation', path: Routes.remediation, selected: location == Routes.remediation),
+                const SizedBox(height: 8),
                 // startsWith, not equality, because /hosts/{id}/remote is a Hosts route: a remote
                 // control session leaving nothing highlighted in the sidebar reads as having
                 // navigated out of the app.

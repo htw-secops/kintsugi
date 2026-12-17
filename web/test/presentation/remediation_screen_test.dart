@@ -1,0 +1,121 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kintsugi_web/core/di/locator.dart';
+import 'package:kintsugi_web/core/platform/page_navigator.dart';
+import 'package:kintsugi_web/core/router/app_router.dart';
+import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/domain/entities/remediation.dart';
+import 'package:kintsugi_web/domain/repositories/repositories.dart';
+import 'package:kintsugi_web/domain/usecases/remediation_usecases.dart';
+import 'package:kintsugi_web/presentation/remediation/remediation_screen.dart';
+
+RemediationTask _t(String key, String group, String kind, String title, {String status = 'open', String fixKind = 'patch'}) => RemediationTask(
+      key: key, group: group, kind: kind, title: title, why: 'Why $title', affects: '4 devices', fix: 'Patch now', fixKind: fixKind, status: status);
+
+class _Repo implements RemediationRepository {
+  _Repo(this.tasks);
+
+  List<RemediationTask> tasks;
+  final calls = <String>[];
+
+  @override
+  Future<List<RemediationTask>> read() async => tasks;
+
+  @override
+  Future<void> setStatus(RemediationTask task, String action) async {
+    calls.add('$action ${task.key}');
+    tasks = [
+      for (final t in tasks)
+        if (t.key == task.key)
+          RemediationTask(
+            key: t.key, group: action == 'done' ? 'done' : t.group, kind: t.kind, title: t.title, why: t.why, affects: t.affects, fix: t.fix,
+            fixKind: t.fixKind, status: action == 'done' ? 'done' : 'inProgress', owner: 'Roman')
+        else
+          t,
+    ];
+  }
+}
+
+class _Nav implements PageNavigator {
+  final opened = <String>[];
+
+  @override
+  void openAppRouteInNewTab(String route) => opened.add(route);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+void main() {
+  late _Repo repo;
+  late _Nav nav;
+
+  setUp(() {
+    repo = _Repo([
+      _t('app:chrome', 'now', 'kev', 'Update Chrome'),
+      _t('app:zoom', 'next', 'cve', 'Update Zoom'),
+      _t('scripts:unsigned', 'next', 'script', 'Review and sign 2 scripts', fixKind: 'sign'),
+      _t('cause:disconnected', 'blocked', 'patching', 'Wait for 42 devices', status: 'blocked', fixKind: 'queue'),
+    ]);
+    nav = _Nav();
+    locator
+      ..registerSingleton(GetRemediation(repo))
+      ..registerSingleton(SetRemediationStatus(repo))
+      ..registerSingleton<PageNavigator>(nav);
+  });
+  tearDown(() => locator.reset());
+
+  Future<void> pump(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1600, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: RemediationScreen())));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('groups the tasks under Now, Next and Blocked, worst first', (tester) async {
+    await pump(tester);
+    expect(find.text('Now'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
+    expect(find.text('Blocked'), findsWidgets);
+    expect(find.text('Update Chrome'), findsOneWidget);
+    expect(find.text('Review and sign 2 scripts'), findsOneWidget);
+  });
+
+  testWidgets('a view shows only its kind of task', (tester) async {
+    await pump(tester);
+    await tester.tap(find.text('Exploited (KEV)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Update Chrome'), findsOneWidget);
+    expect(find.text('Update Zoom'), findsNothing);
+  });
+
+  testWidgets('Start records it and opens where the fix is, in a new tab', (tester) async {
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('start-scripts:unsigned')));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['start scripts:unsigned']);
+    expect(nav.opened, [Routes.upgradeScripts]);
+    expect(find.text('In progress · Roman'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('start-scripts:unsigned')), matching: find.text('Open')), findsOneWidget);
+  });
+
+  testWidgets('ticking Done moves a task to Done today', (tester) async {
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('done-app:zoom')));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['done app:zoom']);
+    expect(find.text('Update Zoom'), findsNothing);   // gone from All
+    await tester.tap(find.text('Done today'));
+    await tester.pumpAndSettle();
+    expect(find.text('Update Zoom'), findsOneWidget);
+    expect(find.text('Done by Roman'), findsOneWidget);
+  });
+
+  test('each fix kind has a screen', () {
+    expect(remediationFixRoute('sign'), Routes.upgradeScripts);
+    expect(remediationFixRoute('vendor'), Routes.vulnerabilities);
+    expect(remediationFixRoute('repair'), Routes.applicationsFailed);
+    expect(remediationFixRoute('mapping'), contains('status=suggested'));
+  });
+}
