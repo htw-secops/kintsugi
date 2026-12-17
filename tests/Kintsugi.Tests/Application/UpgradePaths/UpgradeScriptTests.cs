@@ -510,7 +510,9 @@ public class UpgradeScriptTests
 
         // App Installer's files come from the agent's own server, and each file is hash-checked. The only other
         // download is a retired MSI from its vendor's address (Save-RetiredMsiFromKintsugi), which refuses GitHub.
-        Assert.Equal(2, script.Split("Invoke-WebRequest", StringSplitOptions.None).Length - 1);
+        // A third reads winget-pkgs' folder page for its version names when the API is rate limited: text, saved nowhere.
+        Assert.Equal(3, script.Split("Invoke-WebRequest", StringSplitOptions.None).Length - 1);
+        Assert.Contains("https://github.com/microsoft/winget-pkgs/tree/master/$path", script);
         Assert.Contains("Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri $fields.url -OutFile $target", script);
         Assert.Contains("which this host never downloads from", script);
         Assert.Contains("Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri \"$server/api/agent-packages/app-installer/files/", script);
@@ -2533,6 +2535,41 @@ public class UpgradeScriptTests
         Assert.Equal(blocked ? "True" : "False", result.Value.Output.Trim());
     }
 
+    [Fact]
+    public void WingetScript_LatestVersion_SkipsAPreRelease_ButKeepsOneWhenItIsAllThereIs()
+    {
+        var result = WingetFunctions(
+            "function Invoke-RestMethod { [CmdletBinding()] param($Method, $Headers, $Uri) @([pscustomobject]@{ type = 'dir'; name = '2.0.0-rc1' }, [pscustomobject]@{ type = 'dir'; name = '2.0.0' }, [pscustomobject]@{ type = 'dir'; name = '1.9.0' }) }\n"
+            + "$AppName = 'Some App'\n\"stable=$(Get-LatestVersion -AppId 'Some.App')\"\n"
+            + "function Invoke-RestMethod { [CmdletBinding()] param($Method, $Headers, $Uri) @([pscustomobject]@{ type = 'dir'; name = '3.0.0-beta' }) }\n\"only=$(Get-LatestVersion -AppId 'Some.App')\"");
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains("stable=2.0.0", result.Value.Output);
+        Assert.Contains("only=3.0.0-beta", result.Value.Output);
+    }
+
+    [Fact]
+    public void WingetScript_LatestVersion_WhenTheGitHubApiIsRateLimited_ReadsTheRepositoryPage()
+    {
+        var result = WingetFunctions(
+            "function Invoke-RestMethod { throw 'Response status code does not indicate success: 403 (rate limit exceeded).' }\n"
+            + "function Invoke-WebRequest { [CmdletBinding()] param([switch] $UseBasicParsing, $Headers, $Uri) [pscustomobject]@{ Content = '<a href=\"/microsoft/winget-pkgs/tree/master/manifests/s/Some/App/9.0\">9.0</a><a href=\"/microsoft/winget-pkgs/tree/master/manifests/s/Some/App/10.1\">10.1</a><a href=\"/microsoft/winget-pkgs/tree/master/manifests/s/Some/App/10.1/Some.App.yaml\">y</a>' } }\n"
+            + "$AppName = 'Some App'\n\"latest=$(Get-LatestVersion -AppId 'Some.App')\"\n"
+            + "function Invoke-WebRequest { throw 'page down' }\n"
+            + "try { Get-LatestVersion -AppId 'Some.App' } catch { \"error=$($_.Exception.Message)\" }");
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains("latest=10.1", result.Value.Output);
+        // Both sources failing reports the API's error, the first one, not the page's.
+        Assert.Contains("error=Response status code does not indicate success: 403", result.Value.Output);
+    }
+
     [Theory]
     // package version, winget version, expected text in the failure
     [InlineData("", "1.10.390", "App Installer is not installed")]
@@ -2666,6 +2703,18 @@ public class UpgradeScriptTests
         // for it any more — the same script with a different --appId is the whole self-update.
         Assert.DoesNotContain("'chocolatey'", script);
         Assert.DoesNotContain("_itself", script);
+    }
+
+    [Fact]
+    public void ChocolateyScript_AfterAnExitZeroUpgrade_ChecksTheInstalledVersionAgainstTheFeed()
+    {
+        var script = ChocolateyUpgradeScript.Build();
+
+        // An exit 0 that left the package behind (pinned, or an installer that did nothing) must be a failure
+        // with the reason, not a silent success; and what choco printed must reach stderr when it fails.
+        Assert.Contains("$installedVersion -lt $latestVersion", script);
+        Assert.Contains(".nuspec", script);
+        Assert.Contains("Select-Object -Last 8", script);
     }
 
     /// <summary>

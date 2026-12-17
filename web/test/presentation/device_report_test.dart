@@ -291,6 +291,8 @@ class _AutonomyRepo implements AutonomyRepository {
 
   @override
   Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
+  @override
+  Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 
   @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) =>

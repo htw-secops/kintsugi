@@ -2567,7 +2567,7 @@ run until an administrator switches dry run off**.
   `StatusType` come from Snipe's `status_label`; `SnipeItRunReport.StatusCounts` counts matched PCs per label and
   `StatusHosts` lists those whose type is anything but `deployable` (at HTW: Retired - Awaiting Certificate and Missing - Lost
   or Stolen are `undeployable`; Pending Disposal, Defective and Pending Wipe are `pending`), capped at 500. **Snipe's
-  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`; 2640 of 3388 at HTW), so
+  default `hardware` list leaves archived assets out** (Retired - Disposed, type `archived`), so
   `ListArchivedAssetsAsync` reads them separately, for this report only: merging them into the sync's list would make a
   re-provisioned PC's serial look ambiguous and skip it. A PC whose only asset is archived is listed here, not under "Not
   in Snipe-IT". If that read fails the run only warns.
@@ -2803,6 +2803,14 @@ Enterprise and Education), so a Windows 11 device whose edition is not in its OS
 `IEndOfLifeCatalog` (`EndOfLifeCatalog`, a singleton) fetches one anonymous GET per product from a fixed address, keeps each for a day in memory (nothing in the database, so a restart asks again) and keeps an
 old copy when a fetch fails. `WindowsPatchCompliance.Windows11_24H2HomeProEndUtc` is a separate hard-coded date for the Hosts list and is not read from here. Operating systems only: applications, firmware and
 network devices are not covered, and the report says so. The CSV holds text agents reported (the OS name), so `EndOfLifeReport.Cell` quotes it and neutralises a leading `=`, `+`, `-` or `@`.
+
+**The exposure report answers "what is outstanding, how old, when zero" from the same data as the KEV chart.** `GET /api/admin/autonomy/exposure-report`
+(and `.csv`) is `GetExposureReportQuery`, built by the pure `ExposureReport.Build` from `HostCveExposure.LoadOpenExploitedAsync`, the CVE rows and `HostKevExposure`, so it cannot
+disagree with the chart. It carries two ages and says whose each is: `OldestListedUtc` is CISA's date added (the age that counts), and `OldestFirstSeenUtc` is only when Kintsugi
+first recorded the CVE on a device, so it is later than the real age for anything open before recording began. Its "zero by" date is a straight line through the last 30 recorded
+days of devices open (`ExposureReport.ZeroBy`): null with a stated reason when there are fewer than 7 points, the line is flat or rising, or zero is over a year away, because patching
+is not linear and new listings raise the count. It covers exploited CVEs matched through a confirmed CPE mapping, a Windows build with an update revision, and Linux packages; it does
+not cover network devices or anything unmapped, and the screen says so. The CSV holds only ids, numbers, bands and dates the server wrote, so no cell needs quoting.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a

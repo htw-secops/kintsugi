@@ -275,6 +275,7 @@ abstract interface class AutonomyRepository {
 
   /// Which devices run an operating system its vendor no longer fixes, from endoflife.date.
   Future<EndOfLifeReport> endOfLifeReport();
+  Future<ExposureReport> exposureReport();
 
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }
