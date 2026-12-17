@@ -2684,6 +2684,18 @@ public class UpgradeScriptTests
         Assert.DoesNotContain("_itself", script);
     }
 
+    [Fact]
+    public void ChocolateyScript_AfterAnExitZeroUpgrade_ChecksTheInstalledVersionAgainstTheFeed()
+    {
+        var script = ChocolateyUpgradeScript.Build();
+
+        // An exit 0 that left the package behind (pinned, or an installer that did nothing) must be a failure
+        // with the reason, not a silent success; and what choco printed must reach stderr when it fails.
+        Assert.Contains("$installedVersion -lt $latestVersion", script);
+        Assert.Contains(".nuspec", script);
+        Assert.Contains("Select-Object -Last 8", script);
+    }
+
     /// <summary>
     /// A regression guard for a bug that shipped and stayed invisible: `%{redirect_url}` reports the
     /// redirect curl did <em>not</em> follow, so combining it with `-L` makes curl follow the
