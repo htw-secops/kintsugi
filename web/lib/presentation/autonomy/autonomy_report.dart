@@ -14,6 +14,12 @@ class ReportOptions {
     this.faster = true,
     this.trends = true,
     this.chart = true,
+    this.exposure = false,
+    this.exposureCves = false,
+    this.ownership = false,
+    this.ownershipDetail = false,
+    this.osSupport = false,
+    this.osSupportRows = false,
     this.commentary = '',
   });
 
@@ -24,9 +30,33 @@ class ReportOptions {
   final bool faster;
   final bool trends;
   final bool chart;
+
+  /// The three sections added for a customer's questionnaire. All start off, and so does the detail inside each: a
+  /// section that lists CVEs, names people or lists operating systems is something a person chooses to hand over.
+  final bool exposure;
+  final bool exposureCves;
+  final bool ownership;
+  final bool ownershipDetail;
+  final bool osSupport;
+  final bool osSupportRows;
   final String commentary;
 
-  ReportOptions copyWith({bool? summary, bool? kpis, bool? causes, bool? health, bool? faster, bool? trends, bool? chart, String? commentary}) =>
+  ReportOptions copyWith({
+    bool? summary,
+    bool? kpis,
+    bool? causes,
+    bool? health,
+    bool? faster,
+    bool? trends,
+    bool? chart,
+    bool? exposure,
+    bool? exposureCves,
+    bool? ownership,
+    bool? ownershipDetail,
+    bool? osSupport,
+    bool? osSupportRows,
+    String? commentary,
+  }) =>
       ReportOptions(
         summary: summary ?? this.summary,
         kpis: kpis ?? this.kpis,
@@ -35,6 +65,12 @@ class ReportOptions {
         faster: faster ?? this.faster,
         trends: trends ?? this.trends,
         chart: chart ?? this.chart,
+        exposure: exposure ?? this.exposure,
+        exposureCves: exposureCves ?? this.exposureCves,
+        ownership: ownership ?? this.ownership,
+        ownershipDetail: ownershipDetail ?? this.ownershipDetail,
+        osSupport: osSupport ?? this.osSupport,
+        osSupportRows: osSupportRows ?? this.osSupportRows,
         commentary: commentary ?? this.commentary,
       );
 }
@@ -140,7 +176,13 @@ class ReportDocument {
 
 /// Turns the Autonomy data into the general report: why patching is slow and what to do about it, with
 /// no list of devices. Pure, so it is tested without a screen or a browser.
-ReportDocument buildAutonomyReport(Autonomy data, ReportOptions options, DateTime now) {
+ReportDocument buildAutonomyReport(
+  Autonomy data,
+  ReportOptions options,
+  DateTime now, {
+  ExposureReport? exposure,
+  EndOfLifeReport? endOfLife,
+}) {
   final period = data.period == AutonomyPeriod.month && data.month != null ? monthLabel(data.month!) : data.period.label;
   final sections = <ReportSection>[];
   final measured = data.causes.where((c) => c.measured && c.devices > 0).toList()
@@ -350,6 +392,10 @@ ReportDocument buildAutonomyReport(Autonomy data, ReportOptions options, DateTim
     ]));
   }
 
+  if (options.exposure) sections.add(_exposureSection(exposure, options.exposureCves));
+  if (options.ownership) sections.add(_ownershipSection(exposure, options.ownershipDetail));
+  if (options.osSupport) sections.add(_osSupportSection(endOfLife, options.osSupportRows));
+
   if (options.commentary.trim().isNotEmpty) {
     sections.add(ReportSection('Commentary', [ReportText(options.commentary.trim())]));
   }
@@ -359,4 +405,111 @@ ReportDocument buildAutonomyReport(Autonomy data, ReportOptions options, DateTim
     subtitle: '$period · prepared ${DateFormat('yyyy-MM-dd').format(now)} · general',
     sections: sections,
   );
+}
+
+/// The most CVE or operating-system rows a report lists. The full list is on the CSV downloads; a questionnaire answer
+/// that runs to pages is not one a person reads.
+const reportDetailLimit = 100;
+
+String _day(DateTime? d, [String none = 'not set']) => d == null ? none : DateFormat('d MMM yyyy').format(d.toLocal());
+
+ReportSection _unavailable(String title) => ReportSection(title, [
+      const ReportText('This could not be read from the server just now, so nothing is reported here. Try again.', muted: true),
+    ]);
+
+/// Outstanding exploited CVEs: how many, how old, and when they reach zero. The CVE list is a separate choice.
+ReportSection _exposureSection(ExposureReport? r, bool listCves) {
+  const title = 'Outstanding exploited vulnerabilities';
+  if (r == null) return _unavailable(title);
+  final rows = r.rows.take(reportDetailLimit).toList();
+
+  return ReportSection(title, [
+    ReportStats([
+      ('${r.cvesOpen}', 'exploited CVEs open'),
+      ('${r.devicesOpen}', 'devices affected'),
+      ('${r.devicesPastTarget}', 'devices past the 14-day target'),
+    ]),
+    ReportText(
+      'Oldest listed by CISA: ${_day(r.oldestListedUtc, 'none')}. Newest: ${_day(r.newestListedUtc, 'none')}. '
+      'First seen on a device here: ${_day(r.oldestFirstSeenUtc, 'none recorded')} to ${_day(r.newestFirstSeenUtc, 'none recorded')}.',
+    ),
+    ReportText(
+      r.zeroByUtc == null
+          ? 'Estimated date to reach zero: none. ${r.zeroByNote}'
+          : 'Estimated date to reach zero: ${_day(r.zeroByUtc, 'none')}. ${r.zeroByNote}',
+    ),
+    if (r.ageBands.isNotEmpty) ReportBars('Open CVEs by age', [for (final b in r.ageBands) (b.label, b.count.toDouble())]),
+    if (r.severityBands.isNotEmpty) ReportBars('Open CVEs by severity', [for (final b in r.severityBands) (b.label, b.count.toDouble())]),
+    if (listCves && rows.isNotEmpty)
+      ReportTable(
+        const ['CVE', 'Severity', 'CVSS', 'Listed by CISA', 'Devices'],
+        [
+          for (final x in rows) [x.cveId, x.severity, x.cvssScore?.toStringAsFixed(1) ?? '—', _day(x.listedUtc), '${x.devices}'],
+        ],
+        weights: const [2, 1.2, 0.8, 1.6, 0.8],
+      ),
+    if (listCves && r.rows.length > rows.length)
+      ReportText('Showing ${rows.length} of ${r.rows.length} CVEs.', muted: true),
+  ]);
+}
+
+/// Who answers for each exploited CVE. Counts by default; the names, dates and controls only when chosen.
+ReportSection _ownershipSection(ExposureReport? r, bool detail) {
+  const title = 'Who answers for each exploited CVE';
+  if (r == null) return _unavailable(title);
+  final rows = r.rows.take(reportDetailLimit).toList();
+
+  return ReportSection(title, [
+    ReportStats([
+      ('${r.cvesOpen - r.cvesWithoutOwner}', 'with an owner'),
+      ('${r.cvesWithoutOwner}', 'without an owner'),
+      ('${r.cvesPastTarget}', 'past their target date'),
+    ]),
+    if (detail && rows.isNotEmpty)
+      ReportTable(
+        const ['CVE', 'Owner', 'Target date', 'Protection until fixed'],
+        [
+          for (final x in rows) [x.cveId, x.owner ?? 'not set', _day(x.targetDate), x.interimControl ?? 'not set'],
+        ],
+        weights: const [2, 2, 1.5, 5],
+      ),
+    if (detail && r.rows.length > rows.length) ReportText('Showing ${rows.length} of ${r.rows.length} CVEs.', muted: true),
+  ]);
+}
+
+/// Operating systems the vendor still fixes. Counts by default; one line per release only when chosen.
+ReportSection _osSupportSection(EndOfLifeReport? r, bool listRows) {
+  const title = 'Operating system support';
+  if (r == null) return _unavailable(title);
+  final rows = r.rows.take(reportDetailLimit).toList();
+
+  return ReportSection(title, [
+    ReportStats([
+      ('${r.devicesChecked}', 'devices checked'),
+      ('${r.devicesEndOfLife}', 'support ended'),
+      ('${r.devicesEndingSoon}', 'ends within 90 days'),
+      ('${r.devicesUnknown}', 'unknown'),
+    ]),
+    ReportText(r.sourceNote, muted: true),
+    if (listRows && rows.isNotEmpty)
+      ReportTable(
+        const ['Operating system', 'Devices', 'Support', 'Ends'],
+        [
+          for (final x in rows)
+            [
+              x.operatingSystem,
+              '${x.devices}',
+              switch (x.status) {
+                'EndOfLife' => 'Ended',
+                'EndsSoon' => 'Ends soon',
+                'Supported' => 'Supported',
+                _ => 'Unknown',
+              },
+              x.status == 'Unknown' ? '—' : _day(x.endOfLife, 'none published'),
+            ],
+        ],
+        weights: const [4, 1, 1.5, 1.5],
+      ),
+    if (listRows && r.rows.length > rows.length) ReportText('Showing ${rows.length} of ${r.rows.length} releases.', muted: true),
+  ]);
 }
