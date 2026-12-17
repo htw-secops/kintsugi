@@ -965,18 +965,6 @@ public static class WingetUpgradeScript
                 return $exitCode
             }
 
-            # Whether Windows Installer is busy with another installation: its global mutex exists while one runs.
-            # A mutex that exists but cannot be opened is busy too.
-            function Test-InstallerBusy {
-                $mutex = $null
-                try {
-                    if ([System.Threading.Mutex]::TryOpenExisting('Global\_MSIExecute', [ref] $mutex)) { $mutex.Dispose(); return $true }
-                    return $false
-                } catch {
-                    return $true
-                }
-            }
-
             # Whether $AppName is installed as an MSIX package: an AppX package of that name for any user, or winget's
             # manifest naming an msix installer. Claude and the new Teams (MSTeams) failed 0x80070057 ("the parameter is
             # incorrect") on every run in Dec 2026: an MSIX is registered per user, and winget as SYSTEM, the only way
@@ -1400,6 +1388,37 @@ public static class WingetUpgradeScript
         // The installer evidence helpers, composed before the action modes (IP-1223) as well as the upgrade path,
         // which both read $script:WingetOutput and $installerLog when they are called.
         const string installerEvidence = """
+            # Whether Windows Installer is busy with another installation: its global mutex exists while one runs.
+            # A mutex that exists but cannot be opened is busy too.
+            function Test-InstallerBusy {
+                $mutex = $null
+                try {
+                    if ([System.Threading.Mutex]::TryOpenExisting('Global\_MSIExecute', [ref] $mutex)) { $mutex.Dispose(); return $true }
+                    return $false
+                } catch {
+                    return $true
+                }
+            }
+
+            # Waits for Windows Installer to be free: 15 s polls, ten minutes at most (the --uninstall mode as well as the upgrade,
+            # IP-1264: HP Support Assistant's removal met its own vendor's msiexec, 1618). True once it is free. At the deadline
+            # one stderr line per running msiexec.exe (PID, minutes run, command line cut to 200 characters) says what held it.
+            # Nothing is stopped or killed.
+            function Wait-InstallerFree {
+                $deadline = (Get-Date).AddMinutes(10)
+                while ((Test-InstallerBusy) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 15 }
+                if (-not (Test-InstallerBusy)) { return $true }
+                try {
+                    foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'msiexec.exe'" -ErrorAction Stop)) {
+                        $minutes = if ($p.CreationDate) { [int] ((Get-Date) - $p.CreationDate).TotalMinutes } else { 0 }
+                        $commandLine = "$($p.CommandLine)"
+                        if ($commandLine.Length -gt 200) { $commandLine = $commandLine.Substring(0, 200) }
+                        [Console]::Error.WriteLine("Windows Installer is still busy after 10 minutes: msiexec.exe PID $($p.ProcessId), running $minutes minutes: $commandLine")
+                    }
+                } catch { }
+                return $false
+            }
+
             # The installer's own exit code as winget last printed it, or $null.
             function Get-InstallerExitCode {
                 $found = $null
@@ -1414,9 +1433,10 @@ public static class WingetUpgradeScript
             function Get-InstallerEvidence {
                 $evidence = @(@($script:WingetOutput) | Where-Object { "$_" -match '(?i)exit code|failed|error|abandoned|in use|restart' } | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4)
                 $evidence += @(Select-InstallerLogErrors -Path $installerLog)
-                # Evidence only (IP-1212). 1603 from a Visual C++ bundle writes its MSI errors to its own dd_ log, not to --log.
+                # Evidence only (IP-1212). 1603 from a Visual C++ bundle writes its MSI errors to its own dd_ log, not to --log. SYSTEM's temp
+                # folder is C:\Windows\SystemTemp from Windows 11 24H2 (GetTempPath2), so both are read (IP-1264).
                 if ((Get-InstallerExitCode) -eq 1603 -and $env:WINDIR) {
-                    $bundleLog = @(Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Temp') -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^dd_(vcredist|wcf)_.*\.log$' -and $_.LastWriteTime -gt (Get-Date).AddHours(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+                    $bundleLog = @(@('Temp', 'SystemTemp') | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $env:WINDIR $_) -File -ErrorAction SilentlyContinue } | Where-Object { $_.Name -match '^dd_(vcredist|wcf)_.*\.log$' -and $_.LastWriteTime -gt (Get-Date).AddHours(-2) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
                     if ($bundleLog.Count -gt 0) { $evidence += @(Select-InstallerLogErrors -Path $bundleLog[0].FullName -Count 10) }
                 }
                 # 1646 is a patch that cannot be removed: the lines of the log that name a patch or its removal.
@@ -1480,6 +1500,90 @@ public static class WingetUpgradeScript
                             }
                         }
                     }
+                    # The per-user Windows Installer registrations named exactly $AppName, from Windows Installer's own API
+                    # (ProductsEx, context 2: installed for one user, unmanaged), which reads HKLM Installer\UserData, a key a
+                    # standard user cannot write. Never a value from a user's hive: IP-1165. Every COM object is released.
+                    function Get-PerUserMsiProducts {
+                        $installer = $null; $products = $null; $found = @(); $held = @()
+                        try {
+                            $installer = New-Object -ComObject WindowsInstaller.Installer
+                            $products = $installer.GetType().InvokeMember('ProductsEx', 'GetProperty', $null, $installer, @('', 's-1-1-0', 2))
+                            foreach ($product in $products) {
+                                $held += $product
+                                $name = ''
+                                foreach ($property in @('ProductName', 'InstalledProductName')) {
+                                    try { $name = "$($product.GetType().InvokeMember('InstallProperty', 'GetProperty', $null, $product, @($property)))".Trim() } catch { $name = '' }
+                                    if ($name) { break }
+                                }
+                                if ($name -ine $AppName.Trim()) { continue }
+                                $found += [pscustomobject]@{
+                                    ProductCode = "$($product.GetType().InvokeMember('ProductCode', 'GetProperty', $null, $product, $null))"
+                                    UserSid = "$($product.GetType().InvokeMember('UserSid', 'GetProperty', $null, $product, $null))"
+                                }
+                            }
+                        } catch {
+                            [Console]::Error.WriteLine("could not ask Windows Installer for the per-user installations of ${AppName}: $($_.Exception.Message)")
+                            return $null
+                        } finally {
+                            foreach ($com in @($held) + @($products, $installer)) { if ($com -is [System.__ComObject]) { [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($com) } }
+                        }
+                        return , @($found)
+                    }
+
+                    # msiexec /x for one per-user product, run as the person it is installed for through a one-shot task in
+                    # \Kintsugi\ (S4U: no password, no profile load, RunLevel Limited, so that person's own rights and no
+                    # elevation; nothing runs as SYSTEM from it). Always unregistered. Returns msiexec's exit code, or a
+                    # string saying why it did not run.
+                    function Invoke-MsiexecAsOwner {
+                        param([string] $ProductCode, [string] $Sid)
+                        $taskPath = '\Kintsugi\'
+                        $taskName = "Remove $(ConvertTo-PackedProductCode $ProductCode) for $Sid"
+                        try {
+                            $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\msiexec.exe') -Argument "/x $ProductCode /qn /norestart"
+                            $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType S4U -RunLevel Limited
+                            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+                            [void] (Register-ScheduledTask -TaskPath $taskPath -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force)
+                            $started = Get-Date
+                            Start-ScheduledTask -TaskPath $taskPath -TaskName $taskName
+                            $deadline = $started.AddMinutes(20)
+                            while ((Get-Date) -lt $deadline) {
+                                Start-Sleep -Seconds 5
+                                $state = (Get-ScheduledTask -TaskPath $taskPath -TaskName $taskName).State
+                                $info = Get-ScheduledTaskInfo -TaskPath $taskPath -TaskName $taskName
+                                if ("$state" -ne 'Running' -and $info.LastRunTime -ge $started.AddSeconds(-5) -and $info.LastTaskResult -ne 267009 -and $info.LastTaskResult -ne 267011) { return [int64] $info.LastTaskResult }
+                            }
+                            return 'msiexec was still running after 20 minutes'
+                        } catch {
+                            return "the task could not be run: $($_.Exception.Message)"
+                        } finally {
+                            try { Stop-ScheduledTask -TaskPath $taskPath -TaskName $taskName -ErrorAction SilentlyContinue } catch { }
+                            try { Unregister-ScheduledTask -TaskPath $taskPath -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+                        }
+                    }
+
+                    # A per-user MSI belongs to its user's Windows Installer context: msiexec /x as SYSTEM gets 1605
+                    # (ERROR_UNKNOWN_PRODUCT), and the leftover-entry block above never fires because it reads HKLM only
+                    # (IP-1264: Windows PC Health Check, 8 PCs, hourly; IP-1165 forbids trusting a user-hive value as SYSTEM).
+                    # So each registration Windows Installer itself lists is removed as the person it belongs to. S4U was
+                    # chosen as the logon type; the HP test of IP-1264 decides whether it holds.
+                    function Remove-PerUserMsiProducts {
+                        $products = Get-PerUserMsiProducts
+                        if ($null -eq $products) { return }
+                        foreach ($product in $products) {
+                            $sid = "$($product.UserSid)".Trim().ToUpperInvariant()
+                            if (-not (ConvertTo-PackedProductCode $product.ProductCode)) { [Console]::Error.WriteLine("the per-user product $($product.ProductCode) of $AppName is not a product code, so it was skipped"); continue }
+                            if ($sid -notmatch '^S-1-(5-21|12-1)(-\d+)+$') { [Console]::Error.WriteLine("the per-user product $($product.ProductCode) of $AppName names '$sid', which is not a user account SID, so it was skipped"); continue }
+                            $result = Invoke-MsiexecAsOwner -ProductCode $product.ProductCode -Sid $sid
+                            if ($result -is [int64] -and @(0, 3010, 1641, 1605) -contains $result) {
+                                [Console]::Out.WriteLine("removed $AppName, installed for one person ($sid), by running its uninstall as that person: msiexec exited $result")
+                            } elseif ($result -is [int64]) {
+                                [Console]::Error.WriteLine("could not remove $AppName, installed for one person ($sid): msiexec exit $result")
+                            } else {
+                                [Console]::Error.WriteLine("could not remove $AppName, installed for one person ($sid): $result")
+                            }
+                        }
+                    }
+
                     $ranSilent = $false
                     foreach ($entry in @(Get-NamedUninstallEntries)) {
                         $exe = if ($entry.UninstallString -match '^"([^"]+)"') { $Matches[1] } elseif ($entry.UninstallString -match '(?i)^(.+?\.exe)(?=\s|$)') { $Matches[1] } else { '' }
@@ -1495,11 +1599,26 @@ public static class WingetUpgradeScript
                             [Console]::Error.WriteLine("$(Split-Path -Leaf $exe) was still running after 20 minutes and was stopped")
                         }
                     }
-                    if ($ranSilent -and -not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
-                    $lines = @(& $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity --log $installerLog)
-                    $wingetExit = $LASTEXITCODE
-                    foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
-                    $script:WingetOutput += $lines
+                    # A silent uninstaller may hand off to msiexec and return before it ends (IP-1264), so wait for Windows Installer first.
+                    if ($ranSilent) {
+                        [void] (Wait-InstallerFree)
+                        if (-not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
+                    }
+                    function Invoke-WingetUninstall {
+                        $lines = @(& $winget uninstall --exact --id $AppId --silent --accept-source-agreements --disable-interactivity --log $installerLog)
+                        $exitCode = $LASTEXITCODE
+                        foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
+                        $script:WingetOutput += $lines
+                        return $exitCode
+                    }
+                    $wingetExit = Invoke-WingetUninstall
+                    # 0x8A150102, or the installer's own 1618 (ERROR_INSTALL_ALREADY_RUNNING): another installation was running
+                    # (HP Support Assistant, 40 failures, IP-1264). Waited out, then the same uninstall once more, as the upgrade does.
+                    if ($wingetExit -eq -1978334974 -or (@($script:WingetOutput) | Where-Object { "$_" -match '(?i)\b(?:uninstall|installer) failed with exit code:?\s*1618\b' })) {
+                        [void] (Wait-InstallerFree)
+                        [Console]::Out.WriteLine('another installation was running; the uninstall is run once more now that Windows Installer is free')
+                        $wingetExit = Invoke-WingetUninstall
+                    }
                     $global:LASTEXITCODE = $wingetExit
                     $okCodes = @(0, -1978335212, -1978334967)
                     # A leftover Windows Installer entry (IP-1211): winget's 1605 (ERROR_UNKNOWN_PRODUCT) is Windows Installer
@@ -1527,6 +1646,9 @@ public static class WingetUpgradeScript
                             [Console]::Out.WriteLine("removed a leftover uninstall entry for $($entry.KeyName): Windows Installer does not know the product")
                         }
                         if (@(Get-NamedUninstallEntries).Count -eq 0 -and -not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
+                        Remove-PerUserMsiProducts
+                        $remaining = Get-PerUserMsiProducts
+                        if ($null -ne $remaining -and @($remaining).Count -eq 0 -and @(Get-NamedUninstallEntries).Count -eq 0 -and -not (Test-WingetListed)) { Remove-Item -LiteralPath $installerLog -Force -ErrorAction SilentlyContinue; exit 0 }
                         $LASTEXITCODE = $wingetCode
                     }
                 }
