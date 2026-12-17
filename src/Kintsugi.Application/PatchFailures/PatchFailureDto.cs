@@ -72,8 +72,9 @@ public record PatchFailureDto(
     public string? DisplayName => OperatingSystemUpdateFailure.DisplayName(ApplicationName);
 
     // An operating-system failure always has a cause; an application one only when its output says why.
+    // A removal or install keeps retrying, so the per-user cause (an update no longer served) is false for it (IP-1264).
     private OperatingSystemUpdateFailure.Cause? Cause =>
-        OperatingSystemUpdateFailure.Explain(ApplicationName, Details) ?? ApplicationUpdateFailure.Explain(ApplicationName, Details, InstalledPerUserOnly);
+        OperatingSystemUpdateFailure.Explain(ApplicationName, Details) ?? ApplicationUpdateFailure.Explain(ApplicationName, Details, InstalledPerUserOnly && !PatchFailureReconciler.IsActionFailure(AttemptedVersion));
 
     /// <summary>Why the update failed, in a few words. Null for an application whose output says nothing clear.</summary>
     public string? CauseTitle => Cause?.Title;

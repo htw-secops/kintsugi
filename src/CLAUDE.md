@@ -3221,6 +3221,26 @@ mode, never one Windows Installer reports installed, after `reg.exe export` to
 `C:\ProgramData\Kintsugi\removed-uninstall-entries\<code>-<yyyyMMddHHmmss>.reg` (a failed backup keeps the key). With no
 entry left and the package unlisted, the run exits 0; otherwise winget's failure stands.
 
+**`--uninstall` removes a per-user MSI as its owner, and waits out a busy Windows Installer (IP-1264).** Windows PC
+Health Check on 8 PCs failed hourly with 1605: a per-user MSI belongs to its user's Windows Installer context, so
+`msiexec /x` as SYSTEM never finds it, and the leftover-entry block above reads HKLM only. After the leftover block, still
+only in `--uninstall`, `Get-PerUserMsiProducts` asks Windows Installer itself (`ProductsEx('', 's-1-1-0', 2)`, the
+user-unmanaged context; the name is kept in HKLM `Installer\UserData` and also in the user's own hive, so safety rests on
+the uninstall running as that user with Limited rights, never SYSTEM, not on the registration being unwritable) for the products named
+exactly `$AppName`, and `Remove-PerUserMsiProducts` runs `msiexec /x {code} /qn /norestart` for each **as the person it
+belongs to**: a one-shot task `\Kintsugi\Remove <packed code> for <SID>` with that SID as principal, Interactive logon,
+RunLevel Limited, 20 minute limit, unregistered in a `finally`, and only while that person is signed in (`Test-UserSignedIn`: an
+explorer.exe owned by the SID; otherwise stderr says they are not signed in and the agent retries). S4U was tried first and
+SYSTEM's `Register-ScheduledTask` for an S4U principal named for a user was refused (Access is denied) on the HP test. The code must pass `ConvertTo-PackedProductCode` and the SID
+`^S-1-(5-21|12-1)(-\d+)+$`, or it is skipped with a stderr line. 0, 3010, 1641 and 1605 are success. **Never a value from
+a user hive** (IP-1165: SYSTEM must not trust anything a user can write), and nothing runs as SYSTEM from it. The run
+exits 0 only when no per-user registration, no HKLM entry of that name and no winget listing remains. Separately
+`Wait-InstallerFree` (15 s polls, 10 minutes; `Test-InstallerBusy` is shared with the upgrade path, one definition in
+`installerEvidence`) runs after a silent uninstaller and, when winget's uninstall returned 0x8A150102 or printed
+"Uninstall/Installer failed with exit code: 1618", before one rerun of the same `winget uninstall`. At the deadline it
+names each running msiexec.exe on stderr and stops nothing. `Get-InstallerEvidence` reads a VC++ bundle's `dd_` log from
+`%WINDIR%\Temp` and `%WINDIR%\SystemTemp` (SYSTEM's temp folder since Windows 11 24H2).
+
 **The action modes report the installer's own exit code and log errors (IP-1223).** `--install` and `--uninstall` used
 to let winget's output go and report only their own last line, so a Prohibited Windows PC Health Check failing hourly
 read just "winget uninstall exited with 0x8A150030" (the app's own uninstaller ran and failed) and the cause could not
