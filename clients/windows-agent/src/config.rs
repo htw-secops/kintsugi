@@ -196,6 +196,16 @@ impl Config {
         format!("{}/api/printers", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// This PC's Wi-Fi networks — see `wifi::run` and Kintsugi.WebApi/Controllers/WifiNetworksController.cs.
+    pub fn wifi_networks_url(&self) -> String {
+        format!("{}/api/wifi-networks", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// What the agent did with each Wi-Fi network it was served — see `wifi::report`.
+    pub fn wifi_results_url(&self) -> String {
+        format!("{}/api/wifi-results", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Where this PC posts its location readings — see `location::post` and
     /// Kintsugi.WebApi/Controllers/HostLocationController.cs.
     pub fn host_location_url(&self) -> String {
@@ -567,6 +577,12 @@ pub fn maker_bios_dir() -> PathBuf {
 /// service only.
 pub fn printers_state_path() -> PathBuf {
     program_data_root().join("printers.json")
+}
+
+/// The Wi-Fi networks this agent wrote or adopted (`wifi::WifiState`), the only profiles it may ever remove. Written by
+/// the service only. It holds no passphrase.
+pub fn wifi_state_path() -> PathBuf {
+    program_data_root().join("wifi.json")
 }
 
 /// The queue the tray makes each signed-in person's default once per sign-in (`printers::DefaultPrinter`). Written by the
