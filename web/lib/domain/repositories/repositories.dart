@@ -273,6 +273,8 @@ abstract interface class AutonomyRepository {
 
   Future<KevBacklog> kevBacklog({int days = 60});
 
+  Future<ExposureReport> exposureReport();
+
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }
 
