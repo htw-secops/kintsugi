@@ -758,6 +758,8 @@ impl Agent {
         // Installer Client removal row runs in the same check-in. Never on Windows Server; best-effort.
         if trigger == CheckInTrigger::Timer {
             crate::printers::run(&self.client, &self.config, self.identity.as_ref(), &self.serial_number);
+            // This PC's Wi-Fi networks, written when needed and reported — see `wifi`. Same gates as the printers.
+            crate::wifi::run(&self.client, &self.config, self.identity.as_ref(), &self.serial_number);
         }
 
         // Another try at deleting a `.exe.old` the startup cleanup could not (an antivirus scanner
