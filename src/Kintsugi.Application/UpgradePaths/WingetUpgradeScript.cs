@@ -67,13 +67,26 @@ public static class WingetUpgradeScript
                 # split on '.'>/, where each subdirectory name is a published version.
                 $segments = $AppId -split '\.'
                 $path = 'manifests/' + $AppId.Substring(0, 1).ToLowerInvariant() + '/' + ($segments -join '/')
-                $listing = Invoke-RestMethod -Method Get -ErrorAction Stop `
-                    -Headers @{ 'User-Agent' = 'kintsugi-agent'; 'Accept' = 'application/vnd.github+json' } `
-                    -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path"
+                try {
+                    $listing = Invoke-RestMethod -Method Get -ErrorAction Stop `
+                        -Headers @{ 'User-Agent' = 'kintsugi-agent'; 'Accept' = 'application/vnd.github+json' } `
+                        -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path"
 
-                # Directories only, and only ones that look like a version: the tree also carries
-                # non-version entries (a '.validation' directory, the odd stray file).
-                $versions = @($listing | Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d' } | ForEach-Object { $_.name })
+                    # Directories only, and only ones that look like a version: the tree also carries
+                    # non-version entries (a '.validation' directory, the odd stray file).
+                    $versions = @($listing | Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d' } | ForEach-Object { $_.name })
+                } catch {
+                    # The API allows 60 requests an hour per address, which a large fleet scan reaches (403). The
+                    # repository's own web page lists the same folders and has no such limit, so it is read instead.
+                    # A package that does not exist fails there too, and the first error is the one reported.
+                    $apiError = $_
+                    try {
+                        $page = [string] (Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Headers @{ 'User-Agent' = 'kintsugi-agent' } -Uri "https://github.com/microsoft/winget-pkgs/tree/master/$path").Content
+                    } catch {
+                        throw $apiError
+                    }
+                    $versions = @([regex]::Matches($page, [regex]::Escape($path) + '/(\d[^"/<>\s]*)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+                }
                 if ($versions.Count -eq 0) { throw "no published versions found for $AppId" }
                 # A pre-release (2.0.0-rc1) sorts above its release (2.0.0) below, so it is left out whenever a
                 # plain numeric version exists, or the row would offer a version winget never installs.

@@ -510,7 +510,9 @@ public class UpgradeScriptTests
 
         // App Installer's files come from the agent's own server, and each file is hash-checked. The only other
         // download is a retired MSI from its vendor's address (Save-RetiredMsiFromKintsugi), which refuses GitHub.
-        Assert.Equal(2, script.Split("Invoke-WebRequest", StringSplitOptions.None).Length - 1);
+        // A third reads winget-pkgs' folder page for its version names when the API is rate limited: text, saved nowhere.
+        Assert.Equal(3, script.Split("Invoke-WebRequest", StringSplitOptions.None).Length - 1);
+        Assert.Contains("https://github.com/microsoft/winget-pkgs/tree/master/$path", script);
         Assert.Contains("Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri $fields.url -OutFile $target", script);
         Assert.Contains("which this host never downloads from", script);
         Assert.Contains("Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri \"$server/api/agent-packages/app-installer/files/", script);
@@ -2547,6 +2549,25 @@ public class UpgradeScriptTests
 
         Assert.Contains("stable=2.0.0", result.Value.Output);
         Assert.Contains("only=3.0.0-beta", result.Value.Output);
+    }
+
+    [Fact]
+    public void WingetScript_LatestVersion_WhenTheGitHubApiIsRateLimited_ReadsTheRepositoryPage()
+    {
+        var result = WingetFunctions(
+            "function Invoke-RestMethod { throw 'Response status code does not indicate success: 403 (rate limit exceeded).' }\n"
+            + "function Invoke-WebRequest { [CmdletBinding()] param([switch] $UseBasicParsing, $Headers, $Uri) [pscustomobject]@{ Content = '<a href=\"/microsoft/winget-pkgs/tree/master/manifests/s/Some/App/9.0\">9.0</a><a href=\"/microsoft/winget-pkgs/tree/master/manifests/s/Some/App/10.1\">10.1</a><a href=\"/microsoft/winget-pkgs/tree/master/manifests/s/Some/App/10.1/Some.App.yaml\">y</a>' } }\n"
+            + "$AppName = 'Some App'\n\"latest=$(Get-LatestVersion -AppId 'Some.App')\"\n"
+            + "function Invoke-WebRequest { throw 'page down' }\n"
+            + "try { Get-LatestVersion -AppId 'Some.App' } catch { \"error=$($_.Exception.Message)\" }");
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains("latest=10.1", result.Value.Output);
+        // Both sources failing reports the API's error, the first one, not the page's.
+        Assert.Contains("error=Response status code does not indicate success: 403", result.Value.Output);
     }
 
     [Theory]
