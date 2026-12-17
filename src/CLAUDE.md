@@ -1012,6 +1012,10 @@ label values named there (`/api/v2/logs` with `DD-API-KEY`, `/loki/api/v1/push` 
 operator granting a credential from those steps is entitled to have arrive. Change one and change
 the instructions with it.
 
+**What a shipper must send includes local administrator password reveals, from their own table** (IP-1272):
+`local_admin_password_reveals` holds who, when, why and which generation of which serial, with no foreign keys and nothing
+deleting from it, for the reason below. Rotate requests and retirements stay host events only. See "Local administrator passwords".
+
 **What a shipper must send includes BitLocker reveals, from their own table** (IP-1158). A reveal of a recovery password
 is the event an auditor most wants and the one whose host may already be gone, so it is not left to the host timeline
 (which cascades with the host and is pruned): `bitlocker_key_reveals` holds who, when, why and which key of which serial,
@@ -1861,17 +1865,35 @@ then does not rotate. A new escrow never deletes a Pending: it may be live if th
 becomes Previous, and older Previous and Pending rows are deleted (`ReportLocalAdminCommandHandler`), with a
 `LocalAdminPasswordRotated` event. So a host has at most the Current, the Previous and whatever is Pending.
 
-**Reveal** (`POST /api/admin/local-admin/{hostId}/reveal`, `[RequireAdminSession]`, any admin): needs a reason of 5 to 500
-characters and a generation (`current`, `previous` or `pending:<id>`); the name is the session's (`DescribeRequester`), never the
-body's. It decrypts through KMS (a failure records nothing, since nothing was read), writes a `LocalAdminPasswordRevealed` host event,
-sets the host's `RotateDueUtc = min(existing, now + RotateAfterRevealHours)`, posts "<admin> revealed the local admin password for
-<host>: <reason>" to the device-investigation chat webhook (never the password, and a failed post does not fail the reveal:
-`Announced` says whether it went out), and answers with `Cache-Control: no-store`. **Rotate now** sets `RotateDueUtc = now`;
-`rotateNow` in the next answer is "due time reached", cleared when a generation is confirmed after it.
+**Escrowed passwords outlive their host, as BitLocker keys do.** `local_admin_passwords.HostId` is `ON DELETE SET NULL`; each
+row copies the serial number and hostname, and `RequestHostRemovalCommandHandler` stamps `HostRemovedUtc`.
+`LocalAdminPasswordPruner` deletes a removed host's rows 12 months on (the same constant as `BitLockerKeyPruner`, which says 12
+is a pick, not the owner's decision), plus an orphan with no stamp (a name claim deletes the host with no removal request) untouched
+for as long. **Rows are matched by serial** (the certificate CN `[RequireAgentIdentity]` has checked), and so is the
+more-than-3-Pending limit. **Relink:** a report or escrow for a serial whose rows have a null or different `HostId` points them at
+the host now reporting and sets that host's `RotateDueUtc = now` (`LocalAdminRelinker`), so a returning laptop always gets a fresh
+password, which also covers one revealed while the host was removed.
 
-**The four `HostEventKind`s are never pruned** (`HostEvent.NeverPruned`, applied in `HostEventRepository.Prunable`): who read a
-break-glass password is kept for good. They still go with the host's row when the host is removed. A separate reveal table like
-BitLocker's `bitlocker_key_reveals` was not built; add one if the record must outlive the host.
+**Reveal** (`POST /api/admin/local-admin/passwords/{passwordId}/reveal`, `[RequireAdminSession]`, any admin) is by **escrow row**, so a
+removed host's password is revealed the same way; the host card gets the row ids, and `GET /api/admin/local-admin/passwords?search=`
+finds rows by serial or hostname, removed hosts included, at most 50. It needs a reason of 5 to 500 characters; the name is the
+session's (`DescribeRequester`), never the body's. It decrypts through KMS (a failure records nothing, since nothing was read), appends
+a **`local_admin_password_reveals`** row (who, why, when, serial, hostname, account, row id, generation id, the row's status then: no
+foreign keys, nothing deletes from it, because host events cascade with the host and the escrow row is pruned, and KMS's own audit
+names only the server's service account), writes a `LocalAdminPasswordRevealed` host event while the host exists (detail: status,
+full generation id, reason), and for a linked host sets its `RotateDueUtc = min(existing, now + RotateAfterRevealHours)` (a removed
+host has none: the relink rule covers it). It posts "<admin> revealed the local admin password for <host>: <reason>" to the
+device-investigation chat webhook (never the password; a failed or missing webhook does not fail the reveal, and `Announced` says
+whether it went out), and answers with `Cache-Control: no-store`. The controller logs each reveal (administrator, serial, generation
+id) without the password or the reason. **Rotate now** sets `RotateDueUtc = now`; `rotateNow` in the next answer is "due time
+reached", cleared when a generation is confirmed after it.
+
+**Settings saves re-verify before reusing the stored key.** With the key version unchanged the stored public key is reused only if
+`PolicySignature` still verifies over the stored canonical text; otherwise it is fetched from KMS again and a warning is logged.
+Without that check a database edit that swapped the PEM would be signed by the next routine save.
+
+**The four `HostEventKind`s are never pruned** (`HostEvent.NeverPruned`, applied in `HostEventRepository.Prunable`), but they still
+go with the host's row; the lasting record of a reveal is the table above.
 
 **The fleet list is never a list of passwords.** `HostLocalAdminDto` has no ciphertext, and the generations on the host card are
 tokens, not values. A host is **overdue** when its last rotation is older than `RotateAfterDays + 3` or it has not reported for 7 days.

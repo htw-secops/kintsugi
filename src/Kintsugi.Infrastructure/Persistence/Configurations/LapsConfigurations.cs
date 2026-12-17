@@ -47,9 +47,31 @@ public class LocalAdminPasswordConfiguration : IEntityTypeConfiguration<LocalAdm
         builder.Property(p => p.KeyVersion).HasMaxLength(LapsSettings.MaxKmsKeyVersionLength).IsRequired();
         builder.Property(p => p.Ciphertext).HasMaxLength(LocalAdminPassword.MaxCiphertextLength).IsRequired();
         builder.Property(p => p.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
-        // A retry of one escrow is one row.
-        builder.HasIndex(p => new { p.HostId, p.GenerationId }).IsUnique();
-        // A host's passwords go with the host: ciphertext of a removed host's account is no use, and the reveal audit is the host event.
-        builder.HasOne<Host>().WithMany().HasForeignKey(p => p.HostId).OnDelete(DeleteBehavior.Cascade);
+        builder.Property(p => p.SerialNumber).HasMaxLength(LocalAdminPassword.MaxSerialNumberLength).IsRequired();
+        builder.Property(p => p.Hostname).HasMaxLength(LocalAdminPassword.MaxHostnameLength).IsRequired();
+        // A retry of one escrow is one row. By serial, which is how an agent's rows are found.
+        builder.HasIndex(p => new { p.SerialNumber, p.GenerationId }).IsUnique();
+        builder.HasIndex(p => p.HostId);
+        // Like BitLocker's keys, a removed host's passwords stay (a laptop that comes back is relinked by serial, and the
+        // retention is 12 months from HostRemovedUtc): the host row's delete only clears the link.
+        builder.HasOne<Host>().WithMany().HasForeignKey(p => p.HostId).OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class LocalAdminPasswordRevealConfiguration : IEntityTypeConfiguration<LocalAdminPasswordReveal>
+{
+    public void Configure(EntityTypeBuilder<LocalAdminPasswordReveal> builder)
+    {
+        builder.ToTable("local_admin_password_reveals");
+        builder.HasKey(r => r.Id);
+        builder.Property(r => r.SerialNumber).HasMaxLength(LocalAdminPassword.MaxSerialNumberLength).IsRequired();
+        builder.Property(r => r.Hostname).HasMaxLength(LocalAdminPassword.MaxHostnameLength).IsRequired();
+        builder.Property(r => r.AccountName).HasMaxLength(HostLocalAdmin.MaxAccountLength).IsRequired();
+        builder.Property(r => r.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+        builder.Property(r => r.RevealedBy).HasMaxLength(LocalAdminPasswordReveal.MaxActorLength).IsRequired();
+        builder.Property(r => r.Reason).HasMaxLength(LocalAdminPasswordReveal.MaxReasonLength).IsRequired();
+        builder.HasIndex(r => r.PasswordId);
+        builder.HasIndex(r => r.RevealedUtc);
+        // No foreign keys on purpose: this is the record that outlives both the host and the escrow row, and nothing deletes from it.
     }
 }

@@ -14,25 +14,24 @@ import '../../domain/entities/laps.dart';
 import '../../domain/usecases/laps_usecases.dart';
 import 'laps_cubits.dart';
 
-/// Asks why, reveals one generation of [host]'s local administrator password once, and shows it masked with Show and Copy
+/// Asks why, reveals one escrowed local administrator [password] once, and shows it masked with Show and Copy
 /// (IP-1272). The cubit holding the password is created here and closed with the dialog, and the password is hidden again
 /// after [lapsPasswordVisibleFor], so nothing outlives it. Answers true when a password was revealed, so the caller can
 /// reload the card (the reveal schedules a rotation).
-Future<bool> showLocalAdminRevealDialog(BuildContext context, HostLocalAdmin host, LocalAdminGeneration generation) async =>
+Future<bool> showLocalAdminRevealDialog(BuildContext context, LocalAdminPassword password) async =>
     await showDialog<bool>(
       context: context,
       builder: (_) => BlocProvider(
-        create: (_) => LocalAdminRevealCubit(locator<RevealLocalAdminPassword>(), host.hostId, generation.generation),
-        child: _RevealDialog(host: host, generation: generation),
+        create: (_) => LocalAdminRevealCubit(locator<RevealLocalAdminPassword>(), password.id),
+        child: _RevealDialog(password: password),
       ),
     ) ??
     false;
 
 class _RevealDialog extends StatefulWidget {
-  const _RevealDialog({required this.host, required this.generation});
+  const _RevealDialog({required this.password});
 
-  final HostLocalAdmin host;
-  final LocalAdminGeneration generation;
+  final LocalAdminPassword password;
 
   @override
   State<_RevealDialog> createState() => _RevealDialogState();
@@ -75,7 +74,7 @@ class _RevealDialogState extends State<_RevealDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final host = widget.host;
+    final password = widget.password;
     final palette = context.palette;
     return BlocBuilder<LocalAdminRevealCubit, LocalAdminRevealState>(
       builder: (context, state) {
@@ -90,9 +89,9 @@ class _RevealDialogState extends State<_RevealDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${host.hostname} (${host.serialNumber})'),
+                Text('${password.hostname} (${password.serialNumber})${password.hostRemoved ? ' · removed' : ''}'),
                 const SizedBox(height: 4),
-                Text('Account ${widget.generation.accountName} · ${widget.generation.label}', style: AppTheme.mono(color: palette.text, size: 13)),
+                Text('Account ${password.accountName} · ${password.label}', style: AppTheme.mono(color: palette.text, size: 13)),
                 const SizedBox(height: 16),
                 if (revealed == null) ...[
                   KintsugiTextField(
@@ -104,11 +103,13 @@ class _RevealDialogState extends State<_RevealDialog> {
                   ),
                   const SizedBox(height: 8),
                   const HintText(
-                    "The reveal is recorded with your name and this reason on the host's activity timeline, and posted in chat "
+                    'The reveal is recorded with your name and this reason, kept for good even after the host is removed, and posted in chat '
                     '(the reason, never the password).',
                   ),
                   const SizedBox(height: 4),
-                  const HintText('A revealed password is a used one: the PC replaces it at its next check-in after the delay in the settings.'),
+                  HintText(password.hostRemoved
+                        ? 'This PC is removed. Nothing is scheduled; it gets a new password when it comes back.'
+                        : 'A revealed password is a used one: the PC replaces it at its next check-in after the delay in the settings.'),
                 ] else ...[
                   Container(
                     key: const Key('laps-password'),
@@ -146,7 +147,7 @@ class _RevealDialogState extends State<_RevealDialog> {
                   ),
                   if (!revealed.announced) ...[
                     const SizedBox(height: 8),
-                    const AlertBox.info('The chat post did not go out. The reveal is on the host timeline.'),
+                    const AlertBox.info('Not posted to chat: no webhook is set, or the post failed. The reveal is recorded either way.'),
                   ],
                 ],
                 if (state.error case final error?) ...[const SizedBox(height: 12), AlertBox.error(error)],

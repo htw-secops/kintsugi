@@ -68,9 +68,33 @@ public record LocalAdminAnswer(
         && settings.PolicySignature.Length > 0;
 }
 
-/// <summary>One revealable generation on the host card. Never the password.</summary>
-/// <param name="Generation">The token the reveal route takes: <c>current</c>, <c>previous</c> or <c>pending:&lt;id&gt;</c>.</param>
-public record LocalAdminGenerationDto(string Generation, LocalAdminPasswordStatus Status, DateTimeOffset CreatedUtc, string AccountName);
+/// <summary>
+/// One escrowed password as a list shows it (IP-1272): which machine, which generation, its status. <b>No password and no
+/// ciphertext</b>; the id is what the reveal route takes. Found by serial or hostname, removed hosts included.
+/// </summary>
+public record LocalAdminPasswordDto(
+    Guid Id,
+    Guid GenerationId,
+    Guid? HostId,
+    string Hostname,
+    string SerialNumber,
+    string AccountName,
+    LocalAdminPasswordStatus Status,
+    DateTimeOffset CreatedUtc,
+    DateTimeOffset? ConfirmedUtc,
+    bool HostRemoved)
+{
+    public static LocalAdminPasswordDto From(LocalAdminPassword p) => new(
+        p.Id, p.GenerationId, p.HostId, p.Hostname, p.SerialNumber, p.AccountName, p.Status, p.CreatedAtUtc, p.ConfirmedUtc,
+        p.HostId is null || p.HostRemovedUtc is not null);
+
+    /// <summary>Current first, then Previous, then Pending newest first: the order a card offers them.</summary>
+    public static IReadOnlyList<LocalAdminPasswordDto> Ordered(IEnumerable<LocalAdminPassword> rows) => rows
+        .OrderBy(p => p.Status == LocalAdminPasswordStatus.Current ? 0 : p.Status == LocalAdminPasswordStatus.Previous ? 1 : 2)
+        .ThenByDescending(p => p.CreatedAtUtc)
+        .Select(From)
+        .ToList();
+}
 
 /// <summary>One host's row on the LAPS screen, and the host page's card. Never a password.</summary>
 public record HostLocalAdminDto(
@@ -91,32 +115,24 @@ public record HostLocalAdminDto(
     DateTimeOffset? LastReportUtc,
     string? LastError,
     bool Overdue,
-    IReadOnlyList<LocalAdminGenerationDto> Generations)
+    IReadOnlyList<LocalAdminPasswordDto> Generations)
 {
     public static HostLocalAdminDto From(
         Host host, HostLocalAdmin row, LapsSettings settings, IReadOnlyList<LocalAdminPassword> passwords, DateTimeOffset now) => new(
         host.Id, host.Hostname, host.SerialNumber, LocalAdminAnswer.IsEnabledFor(settings, host.Id), row.Eligible, row.State, row.Account,
         row.LastRotatedUtc, row.NextRotationUtc(settings.RotateAfterDays), row.RotateDueUtc is not null, row.Proof, row.ConsolePath,
         row.LocalAdmins, row.LegacyPresent, row.LastReportUtc, row.LastError, row.IsOverdue(settings.RotateAfterDays, now),
-        passwords
-            .OrderByDescending(p => p.CreatedAtUtc)
-            .Select(p => new LocalAdminGenerationDto(GenerationToken(p), p.Status, p.ConfirmedUtc ?? p.CreatedAtUtc, p.AccountName))
-            .ToList());
-
-    public static string GenerationToken(LocalAdminPassword p) => p.Status switch
-    {
-        LocalAdminPasswordStatus.Current => "current",
-        LocalAdminPasswordStatus.Previous => "previous",
-        _ => "pending:" + p.GenerationId,
-    };
+        LocalAdminPasswordDto.Ordered(passwords));
 }
 
 /// <summary>The password, once. <c>ToString</c> is written by hand so nothing printing the record prints it.</summary>
-/// <param name="Announced">Whether the chat post went out. The reveal does not wait on chat: it is on the timeline either way.</param>
-public record RevealedLocalAdminPasswordDto(string Password, string Account, string Generation, DateTimeOffset? RotatesBy, bool Announced)
+/// <param name="RotatesBy">When the host will replace it, or null for a removed host (the relink rule rotates it when the machine returns).</param>
+/// <param name="Announced">Whether the chat post went out. The reveal does not wait on chat: it is recorded either way.</param>
+public record RevealedLocalAdminPasswordDto(
+    string Password, string Account, string SerialNumber, Guid GenerationId, DateTimeOffset? RotatesBy, bool Announced)
 {
     public override string ToString() =>
-        $"RevealedLocalAdminPasswordDto {{ Account = {Account}, Generation = {Generation}, Password = [redacted] }}";
+        $"RevealedLocalAdminPasswordDto {{ Account = {Account}, SerialNumber = {SerialNumber}, GenerationId = {GenerationId}, Password = [redacted] }}";
 }
 
 /// <summary>The escrow answer: the generation echoed back, which the agent waits for before it sets the password.</summary>

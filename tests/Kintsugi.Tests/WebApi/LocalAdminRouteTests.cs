@@ -71,7 +71,8 @@ public class LocalAdminRouteTests : IClassFixture<ControllerRouteGateTests.Route
                      ("GET", "api/admin/local-admin/settings"),
                      ("PUT", "api/admin/local-admin/settings"),
                      ("POST", "api/admin/local-admin/{hostId:guid}/rotate"),
-                     ("POST", "api/admin/local-admin/{hostId:guid}/reveal"),
+                     ("GET", "api/admin/local-admin/passwords"),
+                     ("POST", "api/admin/local-admin/passwords/{passwordId:guid}/reveal"),
                  })
         {
             Assert.NotNull(Endpoint(method, pattern).Metadata.GetMetadata<RequireAdminSessionAttribute>());
@@ -118,18 +119,18 @@ public class LocalAdminRouteTests : IClassFixture<ControllerRouteGateTests.Route
         var sender = new Mock<ISender>();
         sender.Setup(s => s.Send(It.IsAny<RevealLocalAdminPasswordCommand>(), It.IsAny<CancellationToken>()))
             .Callback((IRequest<RevealedLocalAdminPasswordDto> c, CancellationToken _) => sent = (RevealLocalAdminPasswordCommand)c)
-            .ReturnsAsync(new RevealedLocalAdminPasswordDto("fake-password", "ith-admin", "current", DateTimeOffset.UtcNow, true));
+            .ReturnsAsync(new RevealedLocalAdminPasswordDto("fake-password", "ith-admin", "SERIAL-1", Guid.NewGuid(), DateTimeOffset.UtcNow, true));
         var controller = ControllerFor(sender);
 
-        await controller.Reveal(hostId, new RevealLocalAdminPasswordRequest("current", "Locked out"), CancellationToken.None);
+        await controller.Reveal(hostId, new RevealLocalAdminPasswordRequest("Locked out"), CancellationToken.None);
 
         Assert.NotNull(sent);
-        Assert.Equal(hostId, sent!.HostId);
+        Assert.Equal(hostId, sent!.PasswordId);
         Assert.Equal("Locked out", sent.Reason);
         Assert.Equal(AdminRemoteControlController.DescribeRequester(controller.User), sent.Actor);
         Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
         // The body has nowhere to put a name.
-        Assert.Equal(["Generation", "Reason"], typeof(RevealLocalAdminPasswordRequest).GetProperties().Select(p => p.Name));
+        Assert.Equal(["Reason"], typeof(RevealLocalAdminPasswordRequest).GetProperties().Select(p => p.Name));
         Assert.DoesNotContain("Actor", typeof(UpdateLapsSettingsRequest).GetProperties().Select(p => p.Name));
     }
 

@@ -8,12 +8,14 @@ public class RequestHostRemovalCommandHandler : IRequestHandler<RequestHostRemov
 {
     private readonly IHostRepository _hostRepository;
     private readonly IBitLockerKeyRepository _bitLockerKeys;
+    private readonly ILapsRepository _laps;
     private readonly IUnitOfWork _unitOfWork;
 
-    public RequestHostRemovalCommandHandler(IHostRepository hostRepository, IBitLockerKeyRepository bitLockerKeys, IUnitOfWork unitOfWork)
+    public RequestHostRemovalCommandHandler(IHostRepository hostRepository, IBitLockerKeyRepository bitLockerKeys, ILapsRepository laps, IUnitOfWork unitOfWork)
     {
         _hostRepository = hostRepository;
         _bitLockerKeys = bitLockerKeys;
+        _laps = laps;
         _unitOfWork = unitOfWork;
     }
 
@@ -28,6 +30,13 @@ public class RequestHostRemovalCommandHandler : IRequestHandler<RequestHostRemov
         foreach (var key in await _bitLockerKeys.GetTrackedForHostAsync(host.Id, cancellationToken) ?? [])
         {
             key.HostRemoved(DateTimeOffset.UtcNow);
+        }
+
+        // The host's escrowed local administrator passwords stay too (IP-1272), on the same 12 months: a returning laptop is
+        // relinked by serial, and an administrator may still need to reveal one.
+        foreach (var password in await _laps.GetTrackedPasswordsForHostAsync(host.Id, cancellationToken) ?? [])
+        {
+            password.HostRemoved(DateTimeOffset.UtcNow);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);

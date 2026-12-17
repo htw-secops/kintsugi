@@ -311,7 +311,7 @@ public class BitLockerKeyTests
     {
         await EscrowBoth();
 
-        await new RequestHostRemovalCommandHandler(new HostRepository(_db), Keys, _db).Handle(new RequestHostRemovalCommand(_host.Id), CancellationToken.None);
+        await new RequestHostRemovalCommandHandler(new HostRepository(_db), Keys, new LapsRepository(_db), _db).Handle(new RequestHostRemovalCommand(_host.Id), CancellationToken.None);
         Assert.All(await _db.BitLockerRecoveryKeys.ToListAsync(), k => Assert.NotNull(k.HostRemovedUtc));
 
         // The agent confirms, and the row is hard-deleted: the keys stay, unlinked.
@@ -362,7 +362,7 @@ public class BitLockerKeyTests
         Assert.Equal(IdA, (await _db.BitLockerRecoveryKeys.SingleAsync()).ProtectorId);
 
         // A removed host's current key goes 12 months after the removal, not before.
-        await new RequestHostRemovalCommandHandler(new HostRepository(_db), Keys, _db).Handle(new RequestHostRemovalCommand(_host.Id), CancellationToken.None);
+        await new RequestHostRemovalCommandHandler(new HostRepository(_db), Keys, new LapsRepository(_db), _db).Handle(new RequestHostRemovalCommand(_host.Id), CancellationToken.None);
         Assert.Equal(0, await pruner.PruneAsync(DateTimeOffset.UtcNow.AddMonths(11), CancellationToken.None));
         Assert.Equal(1, await pruner.PruneAsync(DateTimeOffset.UtcNow.AddMonths(12).AddDays(1), CancellationToken.None));
         Assert.Single(await _db.BitLockerKeyReveals.ToListAsync());

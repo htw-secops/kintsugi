@@ -36,8 +36,14 @@ Map<String, Object?> lapsSettingsToJson(LapsSettings settings) => {
       'kmsKeyVersion': settings.kmsKeyVersion,
     };
 
-LocalAdminGeneration _generationFromJson(Map<String, dynamic> json) => LocalAdminGeneration(
-      generation: json['generation'] as String? ?? '',
+LocalAdminPassword localAdminPasswordFromJson(Map<String, dynamic> json) => LocalAdminPassword(
+      id: json['id']?.toString() ?? '',
+      generationId: json['generationId']?.toString() ?? '',
+      hostId: json['hostId']?.toString(),
+      hostname: json['hostname'] as String? ?? '',
+      serialNumber: json['serialNumber'] as String? ?? '',
+      accountName: json['accountName'] as String? ?? '',
+      // Absent reads as previous, the quieter claim.
       status: enumFromJson(
         json['status'],
         LocalAdminGenerationStatus.values,
@@ -45,8 +51,10 @@ LocalAdminGeneration _generationFromJson(Map<String, dynamic> json) => LocalAdmi
         LocalAdminGenerationStatus.previous,
       ),
       createdUtc: dateTimeFromJson(json['createdUtc']),
-      accountName: json['accountName'] as String? ?? '',
+      hostRemoved: json['hostRemoved'] as bool? ?? false,
     );
+
+List<LocalAdminPassword> localAdminPasswordsFromJson(Object? raw) => listFromJson(raw, localAdminPasswordFromJson);
 
 HostLocalAdmin hostLocalAdminFromJson(Map<String, dynamic> json) => HostLocalAdmin(
       hostId: json['hostId']?.toString() ?? '',
@@ -66,7 +74,7 @@ HostLocalAdmin hostLocalAdminFromJson(Map<String, dynamic> json) => HostLocalAdm
       lastReportUtc: dateTimeFromJson(json['lastReportUtc']),
       lastError: json['lastError'] as String?,
       overdue: json['overdue'] as bool? ?? false,
-      generations: listFromJson(json['generations'], _generationFromJson),
+      generations: localAdminPasswordsFromJson(json['generations']),
     );
 
 List<HostLocalAdmin> hostLocalAdminsFromJson(Object? raw) => listFromJson(raw, hostLocalAdminFromJson);
@@ -74,7 +82,7 @@ List<HostLocalAdmin> hostLocalAdminsFromJson(Object? raw) => listFromJson(raw, h
 RevealedLocalAdminPassword revealedLocalAdminPasswordFromJson(Map<String, dynamic> json) => RevealedLocalAdminPassword(
       password: json['password'] as String? ?? '',
       account: json['account'] as String? ?? '',
-      generation: json['generation'] as String? ?? '',
+      generationId: json['generationId']?.toString() ?? '',
       rotatesBy: dateTimeFromJson(json['rotatesBy']),
       announced: json['announced'] as bool? ?? false,
     );

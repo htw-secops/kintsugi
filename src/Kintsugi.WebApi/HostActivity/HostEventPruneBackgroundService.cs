@@ -86,6 +86,27 @@ public class HostEventPruneBackgroundService : BackgroundService
                 _logger.LogError(ex, "BitLocker recovery key cleanup failed");
             }
 
+            // A removed host's escrowed local administrator passwords, 12 months on (IP-1272). Their reveals are kept. A try of
+            // its own for the same reason as the keys'.
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var passwords = scope.ServiceProvider.GetRequiredService<Kintsugi.Application.Laps.LocalAdminPasswordPruner>();
+                var removedPasswords = await passwords.PruneAsync(DateTimeOffset.UtcNow, stoppingToken);
+                if (removedPasswords > 0)
+                {
+                    _logger.LogInformation("Removed {Count} escrowed local administrator passwords past their 12 months", removedPasswords);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Local administrator password cleanup failed");
+            }
+
             try
             {
                 await Task.Delay(Interval, stoppingToken);

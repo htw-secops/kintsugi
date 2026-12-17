@@ -1,9 +1,11 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Moq;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Hosts.Commands.RequestHostRemoval;
 using Kintsugi.Application.HostActivity;
 using Kintsugi.Application.Laps;
 using Kintsugi.Domain.Entities;
@@ -35,6 +37,7 @@ public class LapsTests
     private readonly Mock<IArtifactSigningService> _signing = new();
     private readonly Host _host = new("pc-1", "SERIAL-1", "Windows 11 Pro");
     private readonly List<string> _posts = [];
+    private readonly Mock<ILogger<UpdateLapsSettingsCommandHandler>> _logger = new();
 
     public LapsTests()
     {
@@ -42,6 +45,8 @@ public class LapsTests
         _db.SaveChanges();
         // The signature is a stand-in that depends on the text, so a changed policy changes it.
         _signing.Setup(s => s.Sign(It.IsAny<string>())).Returns((string t) => "sig-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t)))[..16]);
+        _signing.Setup(s => s.Verify(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string t, string sig) => sig == "sig-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t)))[..16]);
         _chat.Setup(c => c.PostAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Callback((string _, string text, CancellationToken _) => _posts.Add(text)).Returns(Task.CompletedTask);
         _chatSettings.Setup(s => s.GetSettingsAsync(It.IsAny<CancellationToken>()))
@@ -55,7 +60,7 @@ public class LapsTests
     private Task<LapsSettingsDto> Save(
         LapsMode mode = LapsMode.All, string account = "ith-admin", string key = KeyVersion, bool allowRetire = false,
         IReadOnlyList<string>? retire = null, IReadOnlyList<Guid>? pilot = null) =>
-        new UpdateLapsSettingsCommandHandler(Laps, _keys, _signing.Object, _db).Handle(
+        new UpdateLapsSettingsCommandHandler(Laps, _keys, _signing.Object, _db, _logger.Object).Handle(
             new UpdateLapsSettingsCommand(mode, pilot ?? [], account, retire ?? [], allowRetire, 30, 24, key, "admin@example.com"), CancellationToken.None);
 
     private Task<LocalAdminAnswer> Report(Guid? lastSet = null, string state = "ok", params string[] retired) =>
@@ -67,9 +72,22 @@ public class LapsTests
         new EscrowLocalAdminPasswordCommandHandler(new HostRepository(_db), Laps, _db).Handle(
             new EscrowLocalAdminPasswordCommand("SERIAL-1", generation, account, key, ciphertext ?? _keys.Encrypt("Zx7-fake-password")), CancellationToken.None);
 
-    private Task<RevealedLocalAdminPasswordDto> Reveal(string generation = "current", string reason = "Locked out of the laptop", string actor = "admin@example.com") =>
+    /// <summary>Reveals by escrow row, as the route does. <paramref name="generation"/> picks the row: current, previous or pending:&lt;id&gt;.</summary>
+    private async Task<RevealedLocalAdminPasswordDto> Reveal(string generation = "current", string reason = "Locked out of the laptop", string actor = "admin@example.com")
+    {
+        var rows = await _db.LocalAdminPasswords.AsNoTracking().ToListAsync();
+        var row = generation switch
+        {
+            "current" => rows.FirstOrDefault(r => r.Status == LocalAdminPasswordStatus.Current),
+            "previous" => rows.FirstOrDefault(r => r.Status == LocalAdminPasswordStatus.Previous),
+            _ => rows.FirstOrDefault(r => r.GenerationId == Guid.Parse(generation["pending:".Length..])),
+        };
+        return await RevealRow(row?.Id ?? Guid.NewGuid(), reason, actor);
+    }
+
+    private Task<RevealedLocalAdminPasswordDto> RevealRow(Guid passwordId, string reason = "Locked out of the laptop", string actor = "admin@example.com") =>
         new RevealLocalAdminPasswordCommandHandler(Laps, new HostRepository(_db), _keys, Events, _chatSettings.Object, _chat.Object, _db)
-            .Handle(new RevealLocalAdminPasswordCommand(_host.Id, generation, reason, actor), CancellationToken.None);
+            .Handle(new RevealLocalAdminPasswordCommand(passwordId, reason, actor), CancellationToken.None);
 
     private async Task<Guid> Rotate(string password = "Zx7-fake-password")
     {
@@ -335,6 +353,7 @@ public class LapsTests
         var evt = await _db.HostEvents.SingleAsync(e => e.Kind == HostEventKind.LocalAdminPasswordRevealed);
         Assert.Equal("admin@example.com", evt.Actor);
         Assert.Contains("Locked out of the laptop", evt.Detail);
+        Assert.Contains((await _db.LocalAdminPasswords.SingleAsync(p => p.Status == LocalAdminPasswordStatus.Current)).GenerationId.ToString(), evt.Detail);
         Assert.DoesNotContain("Zx7-fake-password", evt.Detail);
 
         var post = Assert.Single(_posts);
@@ -424,15 +443,7 @@ public class LapsTests
     [InlineData("abc")]
     public void TheValidatorRefusesAShortReason(string reason) =>
         Assert.False(new RevealLocalAdminPasswordCommandValidator()
-            .Validate(new RevealLocalAdminPasswordCommand(Guid.NewGuid(), "current", reason, "admin@example.com")).IsValid);
-
-    [Theory]
-    [InlineData("whatever")]
-    [InlineData("pending:not-a-guid")]
-    [InlineData("pending:")]
-    public void TheValidatorRefusesAnUnknownGeneration(string generation) =>
-        Assert.False(new RevealLocalAdminPasswordCommandValidator()
-            .Validate(new RevealLocalAdminPasswordCommand(Guid.NewGuid(), generation, "a good reason", "admin@example.com")).IsValid);
+            .Validate(new RevealLocalAdminPasswordCommand(Guid.NewGuid(), reason, "admin@example.com")).IsValid);
 
     [Fact]
     public async Task NoListShapeCarriesCiphertextOrAPassword()
@@ -496,6 +507,254 @@ public class LapsTests
         Assert.False(row.IsOverdue(30, now));
         Assert.True(row.IsOverdue(30, now.AddDays(2)));
         Assert.True(row.IsOverdue(365, now.AddDays(8)));
+    }
+
+    // ---- Fix run: reveal record, surviving passwords, relink, prune, tampered policy ----
+
+    /// <summary>What the database does when a removed host's agent confirms: the row goes, the passwords stay unlinked.</summary>
+    private async Task RemoveHostForGood()
+    {
+        await new RequestHostRemovalCommandHandler(new HostRepository(_db), Mock.Of<IBitLockerKeyRepository>(), Laps, _db)
+            .Handle(new RequestHostRemovalCommand(_host.Id), CancellationToken.None);
+        _ = await _db.LocalAdminPasswords.ToListAsync(); // tracked, so the in-memory provider applies SET NULL as Postgres does
+        _db.Hosts.Remove(_host);
+        await _db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task EveryReveal_AppendsARecordWithNoLinks_ThatSurvivesTheHostAndThePassword()
+    {
+        await Save();
+        var generation = await Rotate("Zx7-fake-password");
+
+        await Reveal(reason: "Locked out of the laptop", actor: "admin@example.com");
+        await RemoveHostForGood();
+
+        var reveal = await _db.LocalAdminPasswordReveals.SingleAsync();
+        Assert.Equal("admin@example.com", reveal.RevealedBy);
+        Assert.Equal("Locked out of the laptop", reveal.Reason);
+        Assert.Equal("SERIAL-1", reveal.SerialNumber);
+        Assert.Equal("pc-1", reveal.Hostname);
+        Assert.Equal("ith-admin", reveal.AccountName);
+        Assert.Equal(generation, reveal.GenerationId);
+        Assert.Equal(LocalAdminPasswordStatus.Current, reveal.Status);
+        Assert.Equal(_host.Id, reveal.HostId);
+        Assert.Empty(await _db.HostEvents.ToListAsync()); // the timeline went with the host; the record did not
+
+        // Retention of the escrow row never touches it.
+        await new LocalAdminPasswordPruner(Laps, _db).PruneAsync(DateTimeOffset.UtcNow.AddYears(5), CancellationToken.None);
+        Assert.Empty(await _db.LocalAdminPasswords.ToListAsync());
+        Assert.Equal(1, await _db.LocalAdminPasswordReveals.CountAsync());
+    }
+
+    [Fact]
+    public void TheRevealTable_HasNoForeignKeys()
+    {
+        var reveals = _db.Model.FindEntityType(typeof(LocalAdminPasswordReveal))!;
+        Assert.Empty(reveals.GetForeignKeys());
+        Assert.False(typeof(LocalAdminPasswordReveal).GetProperties().Any(p => p.PropertyType == typeof(LocalAdminPassword) || p.PropertyType == typeof(Host)));
+    }
+
+    [Fact]
+    public async Task ARevealOfARemovedHostsPassword_Works_AndSchedulesNothing()
+    {
+        await Save();
+        await Rotate("Zx7-fake-password");
+        await RemoveHostForGood();
+
+        var row = await _db.LocalAdminPasswords.SingleAsync();
+        Assert.Null(row.HostId);
+        Assert.NotNull(row.HostRemovedUtc);
+        Assert.Equal("SERIAL-1", row.SerialNumber);
+
+        var revealed = await RevealRow(row.Id);
+
+        Assert.Equal("Zx7-fake-password", revealed.Password);
+        Assert.Null(revealed.RotatesBy);
+        Assert.Single(await _db.LocalAdminPasswordReveals.ToListAsync());
+        Assert.Contains("pc-1", Assert.Single(_posts));
+    }
+
+    [Fact]
+    public async Task AReturningMachine_RelinksItsPasswordsBySerial_AndIsDueARotation()
+    {
+        await Save();
+        await Rotate("Zx7-fake-password");
+        await RemoveHostForGood();
+
+        // The same machine enrols again: a new host row, the same serial.
+        var again = new Host("pc-1b", "SERIAL-1", "Windows 11 Pro");
+        _db.Hosts.Add(again);
+        await _db.SaveChangesAsync();
+        var answer = await new ReportLocalAdminCommandHandler(new HostRepository(_db), Laps, Events, _db).Handle(
+            new ReportLocalAdminCommand("SERIAL-1", true, "ok", "ith-admin", null, "logon", "local-ok", [], [], [], null, null), CancellationToken.None);
+
+        var row = await _db.LocalAdminPasswords.SingleAsync();
+        Assert.Equal(again.Id, row.HostId);
+        Assert.Equal("pc-1b", row.Hostname);
+        Assert.Null(row.HostRemovedUtc);
+        Assert.True(answer.RotateNow, "a returning laptop always gets a fresh password");
+    }
+
+    [Fact]
+    public async Task AReturningMachinesEscrow_RelinksAndCreatesTheRowItIsOwed()
+    {
+        await Save();
+        await Rotate();
+        await RemoveHostForGood();
+        var again = new Host("pc-1b", "SERIAL-1", "Windows 11 Pro");
+        _db.Hosts.Add(again);
+        await _db.SaveChangesAsync();
+
+        await new EscrowLocalAdminPasswordCommandHandler(new HostRepository(_db), Laps, _db).Handle(
+            new EscrowLocalAdminPasswordCommand("SERIAL-1", Guid.NewGuid(), "ith-admin", KeyVersion, _keys.Encrypt("another")), CancellationToken.None);
+
+        Assert.All(await _db.LocalAdminPasswords.ToListAsync(), p => Assert.Equal(again.Id, p.HostId));
+        Assert.True((await _db.HostLocalAdmins.SingleAsync(h => h.HostId == again.Id)).RotateNow(DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task ThePendingLimit_IsPerSerial_NotPerHostRecord()
+    {
+        await Save();
+        for (var i = 0; i < LocalAdminPassword.MaxPendingPerHost; i++)
+        {
+            await Escrow(Guid.NewGuid());
+        }
+
+        await RemoveHostForGood();
+        var again = new Host("pc-1b", "SERIAL-1", "Windows 11 Pro");
+        _db.Hosts.Add(again);
+        await _db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<ConflictException>(() => Escrow(Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task RemovalStampsTheClock_AndThePrunerDeletesTwelveMonthsOn_AndNotBefore()
+    {
+        await Save();
+        await Rotate();
+        await RemoveHostForGood();
+
+        Assert.Equal(0, await new LocalAdminPasswordPruner(Laps, _db).PruneAsync(DateTimeOffset.UtcNow.AddMonths(11), CancellationToken.None));
+        Assert.Equal(1, await new LocalAdminPasswordPruner(Laps, _db).PruneAsync(DateTimeOffset.UtcNow.AddMonths(13), CancellationToken.None));
+        Assert.Equal(12, LocalAdminPasswordPruner.RetentionMonths);
+        Assert.Equal(Kintsugi.Application.BitLockerKeys.BitLockerKeyPruner.RetentionMonths, LocalAdminPasswordPruner.RetentionMonths);
+    }
+
+    [Fact]
+    public async Task APasswordOfALiveHost_IsNeverPruned()
+    {
+        await Save();
+        await Rotate();
+
+        Assert.Equal(0, await new LocalAdminPasswordPruner(Laps, _db).PruneAsync(DateTimeOffset.UtcNow.AddYears(10), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TheLookup_FindsBySerialOrHostname_RemovedHostsToo_WithNoPassword()
+    {
+        await Save();
+        await Rotate("Zx7-fake-password");
+        await RemoveHostForGood();
+        var handler = new FindLocalAdminPasswordsQueryHandler(Laps);
+
+        var bySerial = await handler.Handle(new FindLocalAdminPasswordsQuery("serial-1"), CancellationToken.None);
+        var byName = await handler.Handle(new FindLocalAdminPasswordsQuery("PC-"), CancellationToken.None);
+
+        Assert.Single(bySerial);
+        Assert.Single(byName);
+        Assert.True(bySerial[0].HostRemoved);
+        Assert.Empty(await handler.Handle(new FindLocalAdminPasswordsQuery("nothing"), CancellationToken.None));
+        Assert.False(new FindLocalAdminPasswordsQueryValidator().Validate(new FindLocalAdminPasswordsQuery("ab")).IsValid);
+    }
+
+    [Fact]
+    public async Task ATamperedStoredKey_IsNotReSigned_ItIsFetchedFromKmsAgain()
+    {
+        await Save();
+        var row = await _db.LapsSettings.SingleAsync();
+        var genuine = row.PublicKeyPem;
+        _db.Entry(row).Property(x => x.PublicKeyPem).CurrentValue = "-----BEGIN PUBLIC KEY-----\nQVRUQUNLRVI=\n-----END PUBLIC KEY-----";
+        await _db.SaveChangesAsync();
+        Assert.Equal(1, _keys.PublicKeyCalls);
+
+        await Save(retire: ["itadmin"]);
+
+        Assert.Equal(2, _keys.PublicKeyCalls);
+        var healed = await _db.LapsSettings.SingleAsync();
+        Assert.Equal(genuine, healed.PublicKeyPem);
+        Assert.True(_signing.Object.Verify(healed.CanonicalText(), healed.PolicySignature));
+        _logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), null, It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AnUnsignedStoredPolicy_IsFetchedAgainToo()
+    {
+        await Save();
+        var row = await _db.LapsSettings.SingleAsync();
+        _db.Entry(row).Property(x => x.PolicySignature).CurrentValue = string.Empty;
+        await _db.SaveChangesAsync();
+
+        await Save();
+
+        Assert.Equal(2, _keys.PublicKeyCalls);
+    }
+
+    [Fact]
+    public async Task AnUntamperedPolicy_IsNotFetchedAgain()
+    {
+        await Save();
+        await Save(retire: ["itadmin"]);
+
+        Assert.Equal(1, _keys.PublicKeyCalls);
+        _logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), null, It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task APendingRevealKeepsItsFullGenerationInTheEvent()
+    {
+        await Save();
+        await Rotate();
+        var pending = Guid.NewGuid();
+        await Escrow(pending, ciphertext: _keys.Encrypt("pending-password"));
+
+        await Reveal($"pending:{pending}");
+
+        var detail = (await _db.HostEvents.SingleAsync(e => e.Kind == HostEventKind.LocalAdminPasswordRevealed)).Detail;
+        Assert.Contains(pending.ToString(), detail);
+        Assert.StartsWith("Pending ", detail);
+        Assert.Equal(LocalAdminPasswordStatus.Pending, (await _db.LocalAdminPasswordReveals.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task EveryListShape_SerialisesWithNoPasswordOrCiphertext()
+    {
+        await Save();
+        await Rotate("Zx7-fake-password");
+        var ciphertext = (await _db.LocalAdminPasswords.SingleAsync()).Ciphertext;
+        var found = await new FindLocalAdminPasswordsQueryHandler(Laps).Handle(new FindLocalAdminPasswordsQuery("SERIAL"), CancellationToken.None);
+        var card = await new GetHostLocalAdminQueryHandler(Laps, new HostRepository(_db)).Handle(new GetHostLocalAdminQuery(_host.Id), CancellationToken.None);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(new object?[] { found, card });
+
+        Assert.DoesNotContain("Zx7-fake-password", json);
+        Assert.DoesNotContain(ciphertext, json);
+        Assert.DoesNotContain("password\"", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ciphertext", json, StringComparison.OrdinalIgnoreCase);
+        foreach (var type in new[] { typeof(LocalAdminPasswordDto), typeof(HostLocalAdminDto), typeof(LocalAdminAnswer), typeof(LocalAdminPolicyDto) })
+        {
+            Assert.DoesNotContain(type.GetProperties(), p => p.Name.Contains("Password", StringComparison.OrdinalIgnoreCase) || p.Name.Contains("Ciphertext", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
+    public void TheRevealedDto_NeverPrintsThePassword()
+    {
+        var dto = new RevealedLocalAdminPasswordDto("Zx7-fake-password", "ith-admin", "SERIAL-1", Guid.NewGuid(), null, true);
+        Assert.DoesNotContain("Zx7", dto.ToString());
+        Assert.DoesNotContain("Zx7", new EscrowLocalAdminPasswordCommand("S", Guid.NewGuid(), "a", "k", "Zx7").ToString());
     }
 
     /// <summary>KMS as a RSA key held in memory. The agent's side is plain RSA-OAEP with SHA-256, so the fake encrypts that way.</summary>

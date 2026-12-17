@@ -13,6 +13,7 @@ public class RemoveHostBySerialTests
 {
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IBitLockerKeyRepository> _keys = new();
+    private readonly Mock<ILapsRepository> _laps = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ISender> _sender = new();
 
@@ -21,7 +22,7 @@ public class RemoveHostBySerialTests
         // The real removal handler behind the mocked sender, so "removal_requested" is seen to soft-delete the row.
         _sender.Setup(s => s.Send(It.IsAny<RequestHostRemovalCommand>(), It.IsAny<CancellationToken>()))
             .Returns((RequestHostRemovalCommand c, CancellationToken t) =>
-                new RequestHostRemovalCommandHandler(_hosts.Object, _keys.Object, _unitOfWork.Object).Handle(c, t));
+                new RequestHostRemovalCommandHandler(_hosts.Object, _keys.Object, _laps.Object, _unitOfWork.Object).Handle(c, t));
     }
 
     private RemoveHostBySerialCommandHandler Handler() => new(_hosts.Object, _sender.Object);

@@ -61,7 +61,7 @@ public class GetHostLocalAdminQueryHandler : IRequestHandler<GetHostLocalAdminQu
         }
 
         var settings = await _laps.GetSettingsAsync(cancellationToken) ?? LapsSettings.Defaults();
-        return HostLocalAdminDto.From(host, row, settings, await _laps.GetPasswordsAsync(host.Id, cancellationToken), DateTimeOffset.UtcNow);
+        return HostLocalAdminDto.From(host, row, settings, await _laps.GetPasswordsForSerialAsync(host.SerialNumber, cancellationToken), DateTimeOffset.UtcNow);
     }
 }
 
@@ -102,17 +102,41 @@ public class RequestLocalAdminRotationCommandHandler : IRequestHandler<RequestLo
     }
 }
 
-/// <param name="Generation"><c>current</c>, <c>previous</c> or <c>pending:&lt;id&gt;</c>.</param>
+/// <summary>
+/// The lookup (IP-1272), as BitLocker's: by serial number or hostname, removed hosts included, because a removed laptop's
+/// password can still be wanted. At most <see cref="LapsRules.MaxSearchResults"/>. Never a password.
+/// </summary>
+public record FindLocalAdminPasswordsQuery(string Search) : IRequest<IReadOnlyList<LocalAdminPasswordDto>>;
+
+public class FindLocalAdminPasswordsQueryValidator : AbstractValidator<FindLocalAdminPasswordsQuery>
+{
+    public FindLocalAdminPasswordsQueryValidator()
+    {
+        RuleFor(x => x.Search).Must(s => (s?.Trim().Length ?? 0) >= LapsRules.MinSearchLength)
+            .WithMessage($"Type at least {LapsRules.MinSearchLength} characters of a serial number or hostname.");
+        RuleFor(x => x.Search).MaximumLength(LapsRules.MaxSearchLength);
+    }
+}
+
+public class FindLocalAdminPasswordsQueryHandler : IRequestHandler<FindLocalAdminPasswordsQuery, IReadOnlyList<LocalAdminPasswordDto>>
+{
+    private readonly ILapsRepository _laps;
+
+    public FindLocalAdminPasswordsQueryHandler(ILapsRepository laps) => _laps = laps;
+
+    public async Task<IReadOnlyList<LocalAdminPasswordDto>> Handle(FindLocalAdminPasswordsQuery request, CancellationToken cancellationToken) =>
+        LocalAdminPasswordDto.Ordered(await _laps.SearchPasswordsAsync(request.Search.Trim(), LapsRules.MaxSearchResults, cancellationToken));
+}
+
+/// <param name="PasswordId">The escrow row, from the host card or the lookup: one reveal route for linked and removed hosts alike.</param>
 /// <param name="Reason">Why, as the administrator typed it. Required.</param>
 /// <param name="Actor">The signed-in administrator, set by the controller from the session and never read from the body.</param>
-public record RevealLocalAdminPasswordCommand(Guid HostId, string Generation, string Reason, string Actor) : IRequest<RevealedLocalAdminPasswordDto>;
+public record RevealLocalAdminPasswordCommand(Guid PasswordId, string Reason, string Actor) : IRequest<RevealedLocalAdminPasswordDto>;
 
 public class RevealLocalAdminPasswordCommandValidator : AbstractValidator<RevealLocalAdminPasswordCommand>
 {
     public RevealLocalAdminPasswordCommandValidator()
     {
-        RuleFor(x => x.Generation).Must(g => LapsRules.TryParseGeneration(g, out _, out _))
-            .WithMessage("The generation is current, previous or pending:<id>.");
         RuleFor(x => x.Reason).Must(r => (r?.Trim().Length ?? 0) >= LapsRules.MinReasonLength)
             .WithMessage($"Say why the password is needed, in at least {LapsRules.MinReasonLength} characters.");
         RuleFor(x => x.Reason).MaximumLength(LapsRules.MaxReasonLength).WithMessage($"Keep the reason under {LapsRules.MaxReasonLength} characters.");
@@ -145,30 +169,33 @@ public class RevealLocalAdminPasswordCommandHandler : IRequestHandler<RevealLoca
 
     public async Task<RevealedLocalAdminPasswordDto> Handle(RevealLocalAdminPasswordCommand request, CancellationToken cancellationToken)
     {
-        var host = await _hosts.GetByIdAsync(request.HostId, cancellationToken)
-            ?? throw new NotFoundException($"No host with id '{request.HostId}'.");
-        var row = await _laps.GetHostAdminAsync(host.Id, cancellationToken)
-            ?? throw new NotFoundException("This host has not reported its local administrator yet.");
+        var chosen = await _laps.GetPasswordAsync(request.PasswordId, cancellationToken)
+            ?? throw new NotFoundException($"No local administrator password is escrowed with id '{request.PasswordId}'.");
 
-        LapsRules.TryParseGeneration(request.Generation, out var kind, out var pendingId);
-        var passwords = await _laps.GetPasswordsAsync(host.Id, cancellationToken);
-        var chosen = kind switch
-        {
-            "current" => passwords.FirstOrDefault(p => p.Status == LocalAdminPasswordStatus.Current),
-            "previous" => passwords.FirstOrDefault(p => p.Status == LocalAdminPasswordStatus.Previous),
-            _ => passwords.FirstOrDefault(p => p.Status == LocalAdminPasswordStatus.Pending && p.GenerationId == pendingId),
-        } ?? throw new NotFoundException("This host has no password stored for that generation.");
-
-        // The decrypt is the read, and it is recorded by Cloud Audit Logs as well. If it fails, nothing was read, so nothing
-        // is recorded here (as for a BitLocker key that cannot be decrypted).
+        // The decrypt is the read, and it is recorded by Cloud Audit Logs as well. If it fails, nothing was read, so nothing is
+        // recorded here (as for a BitLocker key that cannot be decrypted).
         var password = await _keys.DecryptAsync(chosen.KeyVersion, Convert.FromBase64String(chosen.Ciphertext), cancellationToken);
 
         var settings = await _laps.GetSettingsAsync(cancellationToken) ?? LapsSettings.Defaults();
         var now = DateTimeOffset.UtcNow;
         var reason = request.Reason.Trim();
-        // A revealed password has been read by a person: it rotates within the configured hours, or sooner if already due.
-        row.RequestRotation(now.AddHours(settings.RotateAfterRevealHours));
-        await _events.LocalAdminPasswordRevealedAsync(host.Id, request.Actor, $"{request.Generation.Split(':')[0]}: {reason}", now, cancellationToken);
+        var host = chosen.HostId is { } hostId ? await _hosts.GetByIdAsync(hostId, cancellationToken) : null;
+
+        // The lasting record first, in the same unit of work as the timeline event: no foreign keys, nothing deletes from it.
+        await _laps.AddRevealAsync(LocalAdminPasswordReveal.Record(chosen, request.Actor, reason, now), cancellationToken);
+
+        DateTimeOffset? rotatesBy = null;
+        if (host is not null)
+        {
+            // A revealed password has been read by a person: it rotates within the configured hours, or sooner if already due.
+            // A removed host's has no host to schedule it on; the relink rule rotates it when the machine returns.
+            var row = await _laps.GetHostAdminAsync(host.Id, cancellationToken);
+            row?.RequestRotation(now.AddHours(settings.RotateAfterRevealHours));
+            rotatesBy = row?.RotateDueUtc;
+            await _events.LocalAdminPasswordRevealedAsync(
+                host.Id, request.Actor, $"{chosen.Status} {chosen.GenerationId}: {reason}", now, cancellationToken);
+        }
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         // Announced after the save and never allowed to fail the reveal: the record exists either way. Never the password.
@@ -177,7 +204,7 @@ public class RevealLocalAdminPasswordCommandHandler : IRequestHandler<RevealLoca
         {
             if ((await _chatSettings.GetSettingsAsync(cancellationToken))?.SlackWebhookUrl is { } webhook)
             {
-                await _chat.PostAsync(webhook, $"{request.Actor} revealed the local admin password for {host.Hostname}: {reason}", cancellationToken);
+                await _chat.PostAsync(webhook, $"{request.Actor} revealed the local admin password for {chosen.Hostname}: {reason}", cancellationToken);
                 announced = true;
             }
         }
@@ -186,6 +213,6 @@ public class RevealLocalAdminPasswordCommandHandler : IRequestHandler<RevealLoca
             // Only the type goes back to the controller's log: the message can carry the webhook address.
         }
 
-        return new RevealedLocalAdminPasswordDto(password, chosen.AccountName, request.Generation, row.RotateDueUtc, announced);
+        return new RevealedLocalAdminPasswordDto(password, chosen.AccountName, chosen.SerialNumber, chosen.GenerationId, rotatesBy, announced);
     }
 }

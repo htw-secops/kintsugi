@@ -62,6 +62,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<LapsSettings> LapsSettings => Set<LapsSettings>();
     public DbSet<HostLocalAdmin> HostLocalAdmins => Set<HostLocalAdmin>();
     public DbSet<LocalAdminPassword> LocalAdminPasswords => Set<LocalAdminPassword>();
+    public DbSet<LocalAdminPasswordReveal> LocalAdminPasswordReveals => Set<LocalAdminPasswordReveal>();
     public DbSet<HostLocation> HostLocations => Set<HostLocation>();
     public DbSet<AgentPackage> AgentPackages => Set<AgentPackage>();
     public DbSet<AuthenticationSettings> AuthenticationSettings => Set<AuthenticationSettings>();

@@ -86,9 +86,13 @@ public class ReportLocalAdminCommandHandler : IRequestHandler<ReportLocalAdminCo
             request.Eligible, request.State, request.AccountName, request.LastRotatedUtc, request.Proof, request.ConsolePath,
             request.LocalAdmins, request.LegacyPresent, request.Error, now);
 
+        // By serial, not host id: a machine removed and enrolled again is a new host row with the same certificate CN, and its
+        // escrowed passwords are still its passwords.
+        var passwords = await _laps.GetPasswordsForSerialAsync(host.SerialNumber, cancellationToken);
+        LocalAdminRelinker.Relink(passwords, host, row, now);
+
         if (request.LastSetGenerationId is { } generationId)
         {
-            var passwords = await _laps.GetPasswordsAsync(host.Id, cancellationToken);
             var pending = passwords.FirstOrDefault(p => p.GenerationId == generationId && p.Status == LocalAdminPasswordStatus.Pending);
             if (pending is not null)
             {
@@ -190,7 +194,16 @@ public class EscrowLocalAdminPasswordCommandHandler : IRequestHandler<EscrowLoca
             throw new ConflictException("The account name is not the one in the server's settings. The agent's policy is out of date.");
         }
 
-        var passwords = await _laps.GetPasswordsAsync(host.Id, cancellationToken);
+        // By serial (see the report), and so is the Pending limit: a machine that was removed and came back keeps its count.
+        var passwords = await _laps.GetPasswordsForSerialAsync(host.SerialNumber, cancellationToken);
+        if (LocalAdminRelinker.Relink(passwords, host, row, DateTimeOffset.UtcNow) && row is null)
+        {
+            // A machine with no report row yet (a new host record for a returning laptop): the rotation it is owed needs one.
+            row = HostLocalAdmin.For(host.Id);
+            row.RequestRotationNow(DateTimeOffset.UtcNow);
+            await _laps.AddHostAdminAsync(row, cancellationToken);
+        }
+
         // A retry of an escrow the server already holds, after a response that was lost: answered the same, stored once.
         if (passwords.Any(p => p.GenerationId == request.GenerationId))
         {
@@ -204,8 +217,34 @@ public class EscrowLocalAdminPasswordCommandHandler : IRequestHandler<EscrowLoca
         }
 
         await _laps.AddPasswordAsync(
-            LocalAdminPassword.Escrow(host.Id, request.GenerationId, request.AccountName, request.KeyVersion, request.Ciphertext), cancellationToken);
+            LocalAdminPassword.Escrow(host.Id, host.SerialNumber, host.Hostname, request.GenerationId, request.AccountName, request.KeyVersion, request.Ciphertext),
+            cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return new LocalAdminEscrowAnswer(request.GenerationId);
+    }
+}
+
+/// <summary>
+/// The relink rule (IP-1272): an agent's report or escrow for a serial whose stored passwords have a null or different host id
+/// points them at the host now reporting, and makes that host due a rotation immediately. A returning laptop always gets a
+/// fresh password, which also covers one revealed while the host was removed (no rotation could be scheduled then).
+/// </summary>
+internal static class LocalAdminRelinker
+{
+    /// <returns>Whether any row was relinked.</returns>
+    public static bool Relink(IEnumerable<LocalAdminPassword> passwords, Host host, HostLocalAdmin? row, DateTimeOffset now)
+    {
+        var stale = passwords.Where(p => p.HostId != host.Id).ToList();
+        foreach (var p in stale)
+        {
+            p.Relink(host.Id, host.Hostname);
+        }
+
+        if (stale.Count > 0)
+        {
+            row?.RequestRotationNow(now);
+        }
+
+        return stale.Count > 0;
     }
 }

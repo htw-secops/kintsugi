@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
+import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/kintsugi_table.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/status_chip.dart';
@@ -15,6 +16,7 @@ import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/laps.dart';
 import '../../domain/usecases/laps_usecases.dart';
 import 'laps_cubits.dart';
+import 'laps_reveal_dialog.dart';
 
 /// The fleet's local administrators (IP-1272): one row per host that has reported, with its state, when it was last
 /// rotated and when it next will be, how the new password was proved, and any other local administrators found. Reveal and
@@ -23,8 +25,11 @@ class LapsScreen extends StatelessWidget {
   const LapsScreen({super.key});
 
   @override
-  Widget build(BuildContext context) => BlocProvider(
-        create: (_) => LocalAdminFleetCubit(locator<GetLocalAdminFleet>())..load(),
+  Widget build(BuildContext context) => MultiBlocProvider(
+        providers: [
+          BlocProvider(create: (_) => LocalAdminFleetCubit(locator<GetLocalAdminFleet>())..load()),
+          BlocProvider(create: (_) => LocalAdminLookupCubit(locator<FindLocalAdminPasswords>())),
+        ],
         child: const _LapsView(),
       );
 }
@@ -102,6 +107,8 @@ class _LapsView extends StatelessWidget {
                 const SizedBox(height: 8),
                 const HintText('Other local administrators than the managed account are highlighted. Open a PC from Hosts to reveal or rotate its password.'),
               ],
+              const SizedBox(height: 32),
+              const _Lookup(),
             ],
           );
         },
@@ -120,4 +127,83 @@ class _LapsView extends StatelessWidget {
         ),
     ]);
   }
+}
+
+/// Finds an escrowed password by serial number or hostname, removed hosts included, so a removed laptop's password can still
+/// be revealed. Rows only: Reveal opens the same dialog as the host card.
+class _Lookup extends StatefulWidget {
+  const _Lookup();
+
+  @override
+  State<_Lookup> createState() => _LookupState();
+}
+
+class _LookupState extends State<_Lookup> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _go() => context.read<LocalAdminLookupCubit>().search(_search.text);
+
+  @override
+  Widget build(BuildContext context) => BlocBuilder<LocalAdminLookupCubit, LocalAdminLookupState>(
+        builder: (context, state) {
+          final results = state.results;
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Find a password', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            const HintText('By serial number or hostname. Removed PCs are found too: their passwords are kept for 12 months.'),
+            const SizedBox(height: 8),
+            Row(children: [
+              SizedBox(
+                width: 320,
+                child: KintsugiTextField(key: const Key('laps-search'), controller: _search, hintText: 'Serial number or hostname'),
+              ),
+              const SizedBox(width: 12),
+              PrimaryButton(key: const Key('laps-search-go'), label: 'Find', busy: state.busy, onPressed: _go),
+            ]),
+            if (state.error case final error?) ...[const SizedBox(height: 12), AlertBox.error(error)],
+            if (results != null && state.error == null) ...[
+              const SizedBox(height: 12),
+              if (results.isEmpty)
+                const HintText('No escrowed password matches.')
+              else
+                KintsugiTable(
+                  minWidth: 900,
+                  columns: const [
+                    TableColumnSpec(label: 'Host', width: FlexColumnWidth(1.4)),
+                    TableColumnSpec(label: 'Account', width: FlexColumnWidth(1)),
+                    TableColumnSpec(label: 'Generation', width: FlexColumnWidth(1.4)),
+                    TableColumnSpec(label: 'Escrowed', width: FixedColumnWidth(140)),
+                    TableColumnSpec(label: 'Actions', width: FixedColumnWidth(110)),
+                  ],
+                  rows: [
+                    for (final password in results)
+                      KintsugiTableRow(
+                        key: ValueKey('laps-password-${password.id}'),
+                        cells: [
+                          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(password.hostname),
+                            HintText(password.hostRemoved ? '${password.serialNumber} · removed' : password.serialNumber),
+                          ]),
+                          Text(password.accountName),
+                          Text(password.label),
+                          LocalTimestamp(password.createdUtc),
+                          SecondaryButton(
+                            key: Key('laps-reveal-${password.id}'),
+                            label: 'Reveal',
+                            onPressed: () => showLocalAdminRevealDialog(context, password),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+            ],
+          ]);
+        },
+      );
 }

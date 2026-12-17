@@ -1,5 +1,6 @@
 using FluentValidation;
 using MediatR;
+using Microsoft.Extensions.Logging;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Domain.Entities;
@@ -52,9 +53,13 @@ public class UpdateLapsSettingsCommandHandler : IRequestHandler<UpdateLapsSettin
     private readonly ILapsKeyService _keys;
     private readonly IArtifactSigningService _signing;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ILogger<UpdateLapsSettingsCommandHandler> _logger;
 
-    public UpdateLapsSettingsCommandHandler(ILapsRepository repository, ILapsKeyService keys, IArtifactSigningService signing, IUnitOfWork unitOfWork)
+    public UpdateLapsSettingsCommandHandler(
+        ILapsRepository repository, ILapsKeyService keys, IArtifactSigningService signing, IUnitOfWork unitOfWork,
+        ILogger<UpdateLapsSettingsCommandHandler> logger)
     {
+        _logger = logger;
         _repository = repository;
         _keys = keys;
         _signing = signing;
@@ -78,7 +83,17 @@ public class UpdateLapsSettingsCommandHandler : IRequestHandler<UpdateLapsSettin
         var algorithm = string.Empty;
         if (version.Length > 0)
         {
-            if (version == settings.KmsKeyVersion && settings.PublicKeyPem.Length > 0)
+            // Reused only when the stored policy still verifies. A database edit that swapped the PEM leaves a signature over the
+            // old text, so without this check the next routine save would sign the attacker's key: the laundering the signature
+            // exists to stop. A policy that fails (or was never signed) fetches the key from KMS again.
+            var storedVerifies = version == settings.KmsKeyVersion && settings.PublicKeyPem.Length > 0
+                && settings.PolicySignature.Length > 0 && _signing.Verify(settings.CanonicalText(), settings.PolicySignature);
+            if (version == settings.KmsKeyVersion && settings.PublicKeyPem.Length > 0 && !storedVerifies)
+            {
+                _logger.LogWarning("The stored local admin policy failed signature verification; fetching the public key from KMS again");
+            }
+
+            if (storedVerifies)
             {
                 pem = settings.PublicKeyPem;
                 algorithm = settings.KeyAlgorithm;

@@ -43,12 +43,20 @@ class RotateLocalAdminNow {
   Future<void> call(String hostId) => _repository.rotateNow(hostId);
 }
 
-/// Reads one password, recorded on the server with the administrator's name and [reason], and announced in chat.
+/// The lookup by serial number or hostname, removed hosts included.
+class FindLocalAdminPasswords {
+  const FindLocalAdminPasswords(this._repository);
+
+  final LapsRepository _repository;
+
+  Future<List<LocalAdminPassword>> call(String search) => _repository.find(search);
+}
+
+/// Reads one escrowed password, recorded on the server with the administrator's name and [reason], and announced in chat.
 class RevealLocalAdminPassword {
   const RevealLocalAdminPassword(this._repository);
 
   final LapsRepository _repository;
 
-  Future<RevealedLocalAdminPassword> call(String hostId, String generation, String reason) =>
-      _repository.reveal(hostId, generation, reason);
+  Future<RevealedLocalAdminPassword> call(String passwordId, String reason) => _repository.reveal(passwordId, reason);
 }

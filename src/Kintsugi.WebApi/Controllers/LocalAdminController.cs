@@ -7,7 +7,7 @@ using Kintsugi.WebApi.Filters;
 namespace Kintsugi.WebApi.Controllers;
 
 /// <summary>A reveal's body. The name of who asked comes from the session, and there is nowhere in the body to put one.</summary>
-public record RevealLocalAdminPasswordRequest(string? Generation, string? Reason);
+public record RevealLocalAdminPasswordRequest(string? Reason);
 
 /// <summary>The settings form's body. <c>UpdatedBy</c> comes from the session.</summary>
 public record UpdateLapsSettingsRequest(
@@ -118,27 +118,39 @@ public class LocalAdminController : ControllerBase
         return NoContent();
     }
 
+    /// <summary>The lookup by serial number or hostname, removed hosts included, at most 50. Never a password.</summary>
+    [HttpGet("/api/admin/local-admin/passwords")]
+    [RequireAdminSession]
+    [ProducesResponseType(typeof(IReadOnlyList<LocalAdminPasswordDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<IReadOnlyList<LocalAdminPasswordDto>>> Find([FromQuery] string? search, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new FindLocalAdminPasswordsQuery(search ?? string.Empty), cancellationToken));
+
     /// <summary>
-    /// The password, once, recorded with the administrator's name and their reason. A POST although it returns data, for the
-    /// BitLocker reveal's reason: it writes records, and a GET could be fired by a cross-site navigation.
+    /// One escrowed password, once, recorded with the administrator's name and their reason. By escrow row, so a removed host's
+    /// password is revealed the same way as a linked one's. A POST although it returns data, for the BitLocker reveal's reason:
+    /// it writes records, and a GET could be fired by a cross-site navigation.
     /// </summary>
-    [HttpPost("/api/admin/local-admin/{hostId:guid}/reveal")]
+    [HttpPost("/api/admin/local-admin/passwords/{passwordId:guid}/reveal")]
     [RequireAdminSession]
     [ProducesResponseType(typeof(RevealedLocalAdminPasswordDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<RevealedLocalAdminPasswordDto>> Reveal(Guid hostId, RevealLocalAdminPasswordRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<RevealedLocalAdminPasswordDto>> Reveal(Guid passwordId, RevealLocalAdminPasswordRequest request, CancellationToken cancellationToken)
     {
         var actor = AdminRemoteControlController.DescribeRequester(User);
-        var revealed = await _sender.Send(
-            new RevealLocalAdminPasswordCommand(hostId, request.Generation ?? string.Empty, request.Reason ?? string.Empty, actor), cancellationToken);
+        var revealed = await _sender.Send(new RevealLocalAdminPasswordCommand(passwordId, request.Reason ?? string.Empty, actor), cancellationToken);
 
         // Neither the browser nor anything between may keep a copy.
         Response.Headers.CacheControl = "no-store";
         Response.Headers.Pragma = "no-cache";
 
-        // Never the password, the reason (free text) or the administrator (personal data): who and why are on the host's timeline.
-        _logger.LogWarning("A local administrator password was revealed for host {HostId} ({Generation}); chat announced: {Announced}", hostId, revealed.Generation, revealed.Announced);
+        // To the server's own log too, for whoever reads that stream, as BitLockerKeysController does. Never the password, and not
+        // the reason, which is free text. The administrator is named: this line is the audit trail until a shipper exists, and
+        // local_admin_password_reveals (which nothing deletes from) holds who, why and when, found by this id.
+        _logger.LogWarning(
+            "A local administrator password was revealed by {Actor}: serial {SerialNumber}, generation {GenerationId}, escrow row {PasswordId}; chat announced: {Announced}",
+            actor, revealed.SerialNumber, revealed.GenerationId, passwordId, revealed.Announced);
         return Ok(revealed);
     }
 }
