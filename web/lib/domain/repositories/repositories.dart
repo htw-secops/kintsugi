@@ -276,6 +276,9 @@ abstract interface class AutonomyRepository {
 
   Future<List<ExposedDevice>> mostExposedDevices({int take = 5});
 
+  /// The outstanding exploited CVEs, their ages and a zero-by estimate.
+  Future<ExposureReport> exposureReport();
+
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }
 

@@ -176,3 +176,36 @@ KevBacklog kevBacklogFromJson(Map<String, dynamic> j) => KevBacklog(
       today: _kevPoint(j['today'] as Map<String, dynamic>? ?? const {}),
       target: j['target'] as String? ?? '',
     );
+
+DateTime? _optDate(Object? v) => v is String ? DateTime.tryParse(v)?.toUtc() : null;
+
+ExposureBand _band(Map<String, dynamic> j) => ExposureBand(label: j['label'] as String? ?? '', count: _int(j['count']));
+
+/// Reads an `ExposureReportDto`.
+ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
+      asOfUtc: _optDate(j['asOfUtc']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      devicesOpen: _int(j['devicesOpen']),
+      devicesPastTarget: _int(j['devicesPastTarget']),
+      cvesOpen: _int(j['cvesOpen']),
+      deviceCvePairs: _int(j['deviceCvePairs']),
+      oldestListedUtc: _optDate(j['oldestListedUtc']),
+      newestListedUtc: _optDate(j['newestListedUtc']),
+      oldestFirstSeenUtc: _optDate(j['oldestFirstSeenUtc']),
+      newestFirstSeenUtc: _optDate(j['newestFirstSeenUtc']),
+      ageBands: [for (final b in (j['ageBands'] as List<dynamic>? ?? const [])) _band(b as Map<String, dynamic>)],
+      severityBands: [for (final b in (j['severityBands'] as List<dynamic>? ?? const [])) _band(b as Map<String, dynamic>)],
+      zeroByUtc: _optDate(j['zeroByUtc']),
+      zeroByNote: j['zeroByNote'] as String? ?? '',
+      rows: [
+        for (final r in (j['rows'] as List<dynamic>? ?? const []))
+          ExposureRow(
+            cveId: (r as Map<String, dynamic>)['cveId'] as String? ?? '',
+            cvssScore: (r['cvssScore'] as num?)?.toDouble(),
+            severity: r['severity'] as String? ?? '',
+            listedUtc: _optDate(r['listedUtc']),
+            dueUtc: _optDate(r['dueUtc']),
+            devices: _int(r['devices']),
+            firstSeenUtc: _optDate(r['firstSeenUtc']),
+          ),
+      ],
+    );

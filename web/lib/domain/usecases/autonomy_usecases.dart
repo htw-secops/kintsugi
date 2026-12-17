@@ -28,6 +28,15 @@ class GetKevBacklog {
   Future<KevBacklog> call({int days = 60}) => _repository.kevBacklog(days: days);
 }
 
+/// The outstanding exploited CVEs with their ages, for the report behind the KEV chart.
+class GetExposureReport {
+  const GetExposureReport(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<ExposureReport> call() => _repository.exposureReport();
+}
+
 /// A page of the devices held up by one cause, so a fleet of any size is read a page at a time.
 class GetAutonomyCauseDevices {
   const GetAutonomyCauseDevices(this._repository);

@@ -160,6 +160,8 @@ class _Repo implements AutonomyRepository {
 
   @override
   Future<List<ExposedDevice>> mostExposedDevices({int take = 5}) async => const [];
+  @override
+  Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 
   @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {

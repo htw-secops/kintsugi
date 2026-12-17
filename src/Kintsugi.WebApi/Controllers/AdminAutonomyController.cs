@@ -4,6 +4,7 @@ using Kintsugi.Application.Autonomy;
 using Kintsugi.Application.Autonomy.Commands.RequestAutonomyPatchNow;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomy;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomyCauseDevices;
+using Kintsugi.Application.Autonomy.Queries.GetExposureReport;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
 using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
 using Kintsugi.WebApi.Filters;
@@ -57,6 +58,23 @@ public class AdminAutonomyController : ControllerBase
     [ProducesResponseType(typeof(MostExposedDevicesDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<MostExposedDevicesDto>> MostExposedDevices([FromQuery] int take = 5, CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetMostExposedDevicesQuery(take), cancellationToken));
+
+    /// <summary>The known-exploited CVEs still open on a device: how many, how old (CISA's listing date and Kintsugi's own
+    /// first-seen date), by severity, and an estimate of when devices open reaches zero. The same figures as the KEV chart.</summary>
+    [HttpGet("exposure-report")]
+    [ProducesResponseType(typeof(ExposureReportDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ExposureReportDto>> GetExposureReport(CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetExposureReportQuery(), cancellationToken));
+
+    /// <summary>The same report's CVE rows as a CSV file.</summary>
+    [HttpGet("exposure-report.csv")]
+    [Produces("text/csv")]
+    public async Task<IActionResult> ExposureReportCsv(CancellationToken cancellationToken = default)
+    {
+        var report = await _sender.Send(new GetExposureReportQuery(), cancellationToken);
+        return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.ExposureReport.ToCsv(report)), "text/csv",
+            $"exploited-cves-{report.AsOfUtc:yyyy-MM-dd}.csv");
+    }
 
     /// <summary>A page of the devices held up by one cause, optionally filtered by name.</summary>
     [HttpGet("causes/{key}/devices")]
