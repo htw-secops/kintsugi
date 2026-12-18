@@ -388,13 +388,16 @@ class _MonthPanel extends StatelessWidget {
 /// One colour per AI feature, from the HTW chart series, so a feature's cost can be followed across
 /// the chart and the lists. htw-style checks every pair of those series apart, deuteranopes included,
 /// which the status colours (amber, green) were never chosen for.
-Color aiFeatureColor(KintsugiPalette palette, AiUsageFeature feature) => palette.chart[switch (feature) {
-      AiUsageFeature.scriptResearch => 0,
-      AiUsageFeature.scriptRepair => 1,
-      AiUsageFeature.cpeSuggestion => 2,
-      AiUsageFeature.failureClassification => 3,
-      AiUsageFeature.deviceInvestigation => 4,
-    }];
+Color aiFeatureColor(KintsugiPalette palette, AiUsageFeature feature) => switch (feature) {
+      AiUsageFeature.scriptResearch => palette.chart[0],
+      AiUsageFeature.scriptRepair => palette.chart[1],
+      AiUsageFeature.cpeSuggestion => palette.chart[2],
+      AiUsageFeature.failureClassification => palette.chart[3],
+      AiUsageFeature.deviceInvestigation => palette.chart[4],
+      // The htw-style chart has five series and no sixth that is checked apart from them, so the feature after those
+      // five takes the muted grey rather than repeating one of them.
+      AiUsageFeature.containmentAdvice => palette.muted,
+    };
 
 /// The segments of one day's bar, bottom first: (feature, share of the day's cost 0..1). Empty when
 /// the server sent no split (an older server) or the day cost nothing, and the bar is then one block.

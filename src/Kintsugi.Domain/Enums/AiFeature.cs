@@ -31,4 +31,9 @@ public enum AiFeature
     /// (<c>DeviceInvestigationWriter</c>). No search, no tools. Falls back to <see cref="ScriptRepair"/>, then
     /// <see cref="ScriptResearch"/>. Append-only, like the others.</summary>
     DeviceInvestigation,
+
+    /// <summary>Drafting CVE-specific workarounds, cited from the vendor's or CISA's advisory, for a known-exploited or
+    /// Critical CVE Kintsugi cannot patch (<c>DraftContainmentAdviceCommand</c>). Needs web search, so it falls back to
+    /// <see cref="ScriptResearch"/> alone, not to <see cref="ScriptRepair"/>. Append-only, like the others.</summary>
+    ContainmentAdvice,
 }
