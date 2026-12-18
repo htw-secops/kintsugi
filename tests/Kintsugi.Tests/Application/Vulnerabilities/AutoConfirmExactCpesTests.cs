@@ -47,6 +47,8 @@ public class AutoConfirmExactCpesTests
             .ReturnsAsync(Array.Empty<HostOperatingSystemFacts>());
         repository.Setup(r => r.GetInstalledVersionsBySubjectAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<string, IReadOnlyList<string>>());
+        repository.Setup(r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Vulnerability>());
         repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<CpeAssessment>());
 
@@ -67,6 +69,7 @@ public class AutoConfirmExactCpesTests
             new Mock<IVulnerabilitySettingsRepository>().Object,
             repository.Object,
             kev.Object,
+            new Mock<IVulnCheckKevClient>().Object,
             nvd.Object,
             new Mock<IOsvClient>() { DefaultValue = DefaultValue.Empty }.Object,
             new Mock<IInstalledPackageRepository>() { DefaultValue = DefaultValue.Empty }.Object,

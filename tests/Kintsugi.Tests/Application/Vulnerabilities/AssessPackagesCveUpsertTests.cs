@@ -64,6 +64,9 @@ public class AssessPackagesCveUpsertTests
         // The three stages that run before the package one, answered with nothing so this test is
         // only about the fourth.
         _repository
+            .Setup(r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Vulnerability>());
+        _repository
             .Setup(r => r.GetKnownExploitedAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<Vulnerability>());
         _repository
@@ -108,6 +111,7 @@ public class AssessPackagesCveUpsertTests
         _settingsRepository.Object,
         _repository.Object,
         _kevCatalogClient.Object,
+        new Mock<IVulnCheckKevClient>().Object,
         _nvdClient.Object,
         _osvClient.Object,
         _packageRepository.Object,

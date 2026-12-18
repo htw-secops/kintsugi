@@ -128,6 +128,12 @@ class _DraftSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SubHeading('${failure.displayName ?? failure.applicationName} (${failure.platform})'),
+        if (failure.exploitedCves.isNotEmpty)
+          HintText(
+            'Signing it lets Kintsugi patch ${failure.exploitedCves.take(5).join(', ')}'
+            '${failure.exploitedCves.length > 5 ? ' and ${failure.exploitedCves.length - 5} more' : ''}, '
+            'which attackers are exploiting.',
+          ),
         HintText(
           'Failing on $hosts host${hosts == 1 ? '' : 's'}. What ${failure.hostname} reported, '
           '${failure.failureCount} attempt${failure.failureCount == 1 ? '' : 's'}:',

@@ -78,6 +78,8 @@ class DeviceInvestigationCubit extends Cubit<DeviceInvestigationState> {
     bool reinstallWindows = true,
     bool installMakerBios = false,
     bool clearSlackWebhook = false,
+    String? cveAlertWebhookUrl,
+    bool clearCveAlertWebhook = false,
   }) async {
     emit(state.copyWith(
       settings: state.settings.copyWith(saving: true, saved: false, clearError: true, fieldErrors: const {}),
@@ -95,6 +97,8 @@ class DeviceInvestigationCubit extends Cubit<DeviceInvestigationState> {
         repairSystemFiles: repairSystemFiles,
         reinstallWindows: reinstallWindows,
         installMakerBios: installMakerBios,
+        cveAlertWebhookUrl: cveAlertWebhookUrl,
+        clearCveAlertWebhook: clearCveAlertWebhook,
       );
       emit(state.copyWith(settings: state.settings.copyWith(value: saved, saving: false, saved: true)));
     } on ApiException catch (error) {
@@ -110,10 +114,11 @@ class DeviceInvestigationCubit extends Cubit<DeviceInvestigationState> {
 
   void edited() => emit(state.copyWith(settings: state.settings.copyWith(saved: false, clearError: true, fieldErrors: const {})));
 
-  Future<void> sendTest() async {
+  /// [cve] tests the CVE alert's webhook instead of the main one.
+  Future<void> sendTest({bool cve = false}) async {
     emit(state.copyWith(testing: true, testSent: false, clearTestError: true));
     try {
-      await _sendTest();
+      await _sendTest(cve: cve);
       emit(state.copyWith(testing: false, testSent: true));
     } on ApiException catch (error) {
       emit(state.copyWith(testing: false, testError: error.message));

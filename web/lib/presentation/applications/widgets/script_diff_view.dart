@@ -19,6 +19,7 @@ class ScriptDiffView extends StatefulWidget {
     required this.reviewed,
     required this.reviewRequired,
     required this.onToggleReviewed,
+    required this.onMarkAllReviewed,
   });
 
   final ScriptDiff diff;
@@ -31,6 +32,11 @@ class ScriptDiffView extends StatefulWidget {
   final bool reviewRequired;
 
   final ValueChanged<String> onToggleReviewed;
+
+  /// Marks the unflagged changes as read in one click, for the reviewer who has already read them. A
+  /// flagged change (see `ScriptChange.flags`) keeps its own tick. Signing is still its own button, so
+  /// this only ticks the list; it does not approve anything.
+  final VoidCallback onMarkAllReviewed;
 
   @override
   State<ScriptDiffView> createState() => _ScriptDiffViewState();
@@ -70,6 +76,8 @@ class _ScriptDiffViewState extends State<ScriptDiffView> {
     final changes = diff.changes;
     final reviewedCount = changes.where((c) => widget.reviewed.contains(c.key)).length;
     final lookTwice = changes.where((c) => c.flags.isNotEmpty).length;
+    // Mark all skips the flagged changes, so what it offers to tick is only the unflagged ones still open.
+    final unflaggedLeft = changes.where((c) => c.flags.isEmpty && !widget.reviewed.contains(c.key)).length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -106,6 +114,12 @@ class _ScriptDiffViewState extends State<ScriptDiffView> {
               onSelect: (i) => setState(() => _sideBySide = i == 1),
             ),
             if (changes.length > 1) _TextButton(label: 'Next change ↓', onTap: _goToNext),
+            if (widget.reviewRequired && unflaggedLeft > 0)
+              _TextButton(
+                label: lookTwice == 0 ? 'Mark all $unflaggedLeft reviewed' : 'Mark $unflaggedLeft unflagged reviewed',
+                onTap: widget.onMarkAllReviewed,
+                highlight: true,
+              ),
           ],
         ),
         const SizedBox(height: 10),

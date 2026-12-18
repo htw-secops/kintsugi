@@ -541,6 +541,14 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
     // Gated like the software-title pass above: the hourly firing or the boot one, never a request.
     if served.is_empty() && !queue::has_pending_request(&config::queue_dir()) {
         install_updates_without_restart();
+        if let Some(identity) = agent_identity.as_ref() {
+            if running_apps::nobody_signed_in() {
+                logging::info("nobody is signed in, so patching the applications that run as root without asking");
+                patch_applications_at_login_window(&client, config, &serial_number, identity);
+            } else {
+                logging::info("somebody is signed in (or it could not be told), so the login-window pass is left to their agent");
+            }
+        }
     }
 
     Ok(CheckInOutcome::Completed {
@@ -609,6 +617,79 @@ fn install_updates_without_restart() {
         attempts.save(&attempts_path);
         if let Err(err) = os_update::install_without_restart(&update.label) {
             logging::warn(&format!("could not install '{}' without asking; the next patch cycle's prompt has it: {err:#}", update.label));
+        }
+    }
+}
+
+/// The rows the login-window pass may run: AI-researched applications (`package_manager` is `None`)
+/// that root may run and that pass `patchable` (`upgrade::is_patchable`, the signature check
+/// `plan_applications` uses). Software titles are `act_on_assigned`'s. Homebrew rows are left out
+/// because Homebrew refuses to run as root, and App Store rows because their script does
+/// `launchctl asuser` and needs a signed-in user's store session; both wait for the per-user pass,
+/// within the hour after somebody signs in. Pure, with the signature check as a closure, so it is testable.
+fn login_window_rows(statuses: Vec<upgrade::UpgradeStatus>, patchable: impl Fn(&upgrade::UpgradeStatus) -> bool) -> Vec<upgrade::UpgradeStatus> {
+    statuses
+        .into_iter()
+        .filter(|status| !status.is_action() && status.package_manager.is_none() && upgrade::runs_as_root(status) && patchable(status))
+        .collect()
+}
+
+/// The daemon's own silent pass, for a Mac nobody is signed in to: patches each AI-researched
+/// application nobody has open, which until now waited for somebody to sign in because the silent
+/// pass (`patch_cycle::run_silent`) lives in the per-user `--agent` process. Gated by the caller on
+/// `running_apps::nobody_signed_in`; see "The login-window pass" in `clients/macos-agent/CLAUDE.md`.
+///
+/// Each row is tried once per `(version, signature)` (`config::login_window_attempts_path`, recorded
+/// and saved before it runs). Before every row the whole pass stops if a request is queued or somebody
+/// has signed in meanwhile, since their agent takes over. A row is run only when
+/// `running_apps::Probe` says it is shut. Outcomes are reported as `DaemonRequestHandler::patch_application`
+/// does, and the inventory is re-reported once if anything was attempted, so the server's rows move now.
+fn patch_applications_at_login_window(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, identity: &identity::AgentIdentity) {
+    let statuses = match upgrade::fetch_upgrade_statuses(client, config, serial_number) {
+        Ok(statuses) => statuses,
+        Err(err) => {
+            logging::warn(&format!("could not fetch the upgrade paths for the login-window pass: {err:#}"));
+            return;
+        }
+    };
+    let rows = login_window_rows(statuses, |status| upgrade::is_patchable(status, identity));
+    let attempts_path = config::login_window_attempts_path();
+    let mut attempts = running_apps::SilentAttempts::load(&attempts_path);
+    attempts.retain_pending(rows.iter().map(|row| (row.application_name.as_str(), row.latest_version.as_deref())));
+    attempts.save(&attempts_path);
+    let probe = running_apps::Probe::new(&rows);
+    let mut attempted = false;
+    for row in &rows {
+        if attempts.already_tried(&row.application_name, row.latest_version.as_deref(), row.run_signature(), schedule::now_epoch()) {
+            logging::info(&format!("login-window pass: already tried {}, so it is skipped", row.application_name));
+            continue;
+        }
+        if queue::has_pending_request(&config::queue_dir()) {
+            logging::info("login-window pass: stopping, somebody is waiting on a queued request");
+            break;
+        }
+        if !running_apps::nobody_signed_in() {
+            logging::info("login-window pass: stopping, somebody has signed in and their agent takes over");
+            break;
+        }
+        if probe.is_open(row) != Some(false) {
+            logging::info(&format!("login-window pass: skipping {}, it is open or could not be checked", row.application_name));
+            continue;
+        }
+        logging::info(&format!("login-window pass: patching {} as root", row.application_name));
+        attempts.record(&row.application_name, row.latest_version.as_deref(), row.run_signature(), schedule::now_epoch());
+        attempts.save(&attempts_path);
+        attempted = true;
+        let outcome = upgrade::patch_one(row, identity);
+        match &outcome {
+            Ok(()) => logging::info(&format!("login-window pass: patched {}", row.application_name)),
+            Err(err) => logging::warn(&format!("login-window pass: could not patch {}: {err:#}", row.application_name)),
+        }
+        upgrade::report_outcome(client, config, serial_number, row, &outcome);
+    }
+    if attempted {
+        if let Err(err) = report_inventory(client, config, serial_number) {
+            logging::warn(&format!("could not re-report the inventory after the login-window pass: {err:#}"));
         }
     }
 }
@@ -1768,6 +1849,42 @@ fn post_with_attempts<T: Serialize, R: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn upgrade_row(name: &str, package_manager: Option<&str>, action: Option<&str>) -> upgrade::UpgradeStatus {
+        upgrade::UpgradeStatus {
+            application_name: name.to_string(),
+            installed_version: "1.0".to_string(),
+            latest_version: Some("2.0".to_string()),
+            update_available: true,
+            method: upgrade::UpgradeMethod::Script,
+            application_identifier: Some("com.example.app".to_string()),
+            command: None,
+            notes: None,
+            script: Some("#!/bin/bash\n".to_string()),
+            script_signature: Some("sig".to_string()),
+            command_signature: None,
+            package_manager: package_manager.map(str::to_string),
+            action: action.map(str::to_string),
+            self_service: false,
+            action_signature: None,
+            secrets: Vec::new(),
+        }
+    }
+
+    /// Only an AI-researched, signed row runs at the login window: Homebrew refuses root, App Store needs a
+    /// user's store session, software titles are `act_on_assigned`'s, and an unverified row never runs.
+    #[test]
+    fn the_login_window_pass_keeps_only_signed_ai_researched_rows() {
+        let rows = vec![
+            upgrade_row("Ollama", None, None),
+            upgrade_row("Firefox", Some("Homebrew"), None),
+            upgrade_row("Slack", Some("App Store"), None),
+            upgrade_row("Zoom", None, Some("Install")),
+            upgrade_row("Unsigned", None, None),
+        ];
+        let kept = login_window_rows(rows, |status| status.application_name != "Unsigned");
+        assert_eq!(kept.iter().map(|row| row.application_name.as_str()).collect::<Vec<_>>(), ["Ollama"]);
+    }
 
     fn parse(args: &[&str]) -> std::result::Result<Mode, String> {
         parse_mode(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())

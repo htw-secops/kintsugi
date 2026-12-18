@@ -16,13 +16,15 @@ public static class FakeGitHubSettings
         string? agentPackageRepository = null,
         string? scriptApprovalRepository = null,
         string? apiToken = null,
-        string? scriptApprovalToken = null)
+        string? scriptApprovalToken = null,
+        string? approvalPullRequestsToken = null)
     {
         var snapshot = new GitHubSettingsSnapshot(
             agentPackageRepository ?? DefaultRepository,
             scriptApprovalRepository ?? DefaultRepository,
             apiToken,
-            scriptApprovalToken);
+            scriptApprovalToken,
+            approvalPullRequestsToken);
 
         var provider = new Mock<IGitHubSettingsProvider>();
         provider.Setup(p => p.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(snapshot);

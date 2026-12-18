@@ -92,4 +92,15 @@ class SoftwareRepositoryImpl implements SoftwareRepository {
 
   @override
   Future<SoftwareOverview> deleteSecret(String name) async => _overviewOr(await _api.deleteJson(_secret(name)));
+
+  @override
+  Future<ProhibitPreview> prohibitPreview(String applicationName) async => prohibitPreviewFromJson(
+        await _api.getJson('$_base/prohibit-preview?applicationName=${Uri.encodeQueryComponent(applicationName)}')
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<SoftwareOverview> prohibit(String applicationName, String operatingSystem) async => _overviewOr(
+        await _api.postJson('$_base/prohibit', body: {'applicationName': applicationName, 'operatingSystem': operatingSystem}),
+      );
 }

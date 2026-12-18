@@ -158,17 +158,23 @@ internal static class HostCveExposure
         IUpgradePathRepository upgradePaths,
         IVulnerabilityRepository vulnerabilities,
         IInstalledPackageRepository installedPackages,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeVulnCheck = false)
     {
         var unpatched = new Dictionary<Guid, HashSet<string>>();
         var patched = new Dictionary<Guid, HashSet<string>>();
 
-        AddApplicationCveCounts(
-            await upgradePaths.GetInstallationPatchStatusesAsync(cancellationToken),
-            await vulnerabilities.GetKnownExploitedApplicationCveMatchesAsync(cancellationToken),
-            unpatched,
-            patched);
-        AddOperatingSystemCveCounts(hosts, await vulnerabilities.GetKnownExploitedOperatingSystemCveMatchesAsync(cancellationToken), unpatched, patched);
+        var applicationMatches = await vulnerabilities.GetKnownExploitedApplicationCveMatchesAsync(cancellationToken);
+        var osMatches = await vulnerabilities.GetKnownExploitedOperatingSystemCveMatchesAsync(cancellationToken);
+        if (includeVulnCheck)
+        {
+            // Only VulnCheck lists some of these. A package match has no VulnCheck read, so Linux packages stay CISA-only.
+            applicationMatches = [.. applicationMatches, .. await vulnerabilities.GetVulnCheckListedApplicationCveMatchesAsync(cancellationToken)];
+            osMatches = [.. osMatches, .. await vulnerabilities.GetVulnCheckListedOperatingSystemCveMatchesAsync(cancellationToken)];
+        }
+
+        AddApplicationCveCounts(await upgradePaths.GetInstallationPatchStatusesAsync(cancellationToken), applicationMatches, unpatched, patched);
+        AddOperatingSystemCveCounts(hosts, osMatches, unpatched, patched);
         await AddPackageCveCountsAsync(installedPackages, hosts, await vulnerabilities.GetKnownExploitedPackageCveMatchesAsync(cancellationToken), unpatched, patched, cancellationToken);
 
         foreach (var (hostId, cveIds) in patched)

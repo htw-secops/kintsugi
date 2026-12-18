@@ -13,6 +13,7 @@ using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.SetCpeMappingNotApplicable;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCpeMappings;
+using Kintsugi.Application.Vulnerabilities.Queries.GetCveImpact;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
 using Kintsugi.Application.Vulnerabilities.Queries.GetExposedApplications;
 using Kintsugi.Application.Vulnerabilities.Queries.GetVulnerabilityOverview;
@@ -118,6 +119,31 @@ public class AdminVulnerabilitiesController : ControllerBase
                 subjectSearch,
                 cveExact),
             cancellationToken));
+
+    /// <summary>Every CVE CISA listed lately, each with the same yes or no as the single check. Worst first.</summary>
+    /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>
+    [HttpGet("impact")]
+    [ProducesResponseType(typeof(CveImpactListDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<CveImpactListDto>> GetImpactList(
+        [FromQuery] int days = GetCveImpactListQuery.DefaultDays, CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetCveImpactListQuery(days), cancellationToken));
+
+    /// <summary>"Are we impacted by this CVE?" A yes or no with the evidence behind it. Any doubt is a yes.</summary>
+    /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>
+    [HttpGet("impact/{cveId}")]
+    [ProducesResponseType(typeof(CveImpactDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<CveImpactDto>> GetImpact(string cveId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await _sender.Send(new GetCveImpactQuery(cveId), cancellationToken));
+        }
+        catch (ArgumentException)
+        {
+            return BadRequest("Enter a CVE id, such as CVE-2026-12345.");
+        }
+    }
 
     /// <summary>Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.</summary>
     /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>

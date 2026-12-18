@@ -1,7 +1,7 @@
 import '../entities/enums.dart';
 import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
-import '../entities/kev_findings.dart';
+import '../entities/host_exploited.dart';
 import '../entities/security_agent_install.dart';
 import '../repositories/repositories.dart';
 
@@ -97,22 +97,13 @@ class ImportHostProfiles {
   Future<HostProfileImportResult> call(List<HostProfileImportRow> rows) => _repository.importProfiles(rows);
 }
 
-/// A device's open known-exploited findings, the fixing KB and the mismatch status. A read, so the panel loads it on open.
-class GetHostKevFindings {
-  const GetHostKevFindings(this._repository);
+/// A device's open known-exploited CVEs from CISA's list and VulnCheck's. A read, so the panel loads it on open.
+class GetHostExploited {
+  const GetHostExploited(this._repository);
 
-  final KevFindingRepository _repository;
+  final HostExploitedRepository _repository;
 
-  Future<HostKevFindings> call(String hostId) => _repository.forHost(hostId);
-}
-
-/// The Falcon summary screen's read: the last sync and what the held findings add up to.
-class GetFalconSummary {
-  const GetFalconSummary(this._repository);
-
-  final KevFindingRepository _repository;
-
-  Future<FalconSummary> call() => _repository.summary();
+  Future<HostExploited> call(String hostId) => _repository.forHost(hostId);
 }
 
 /// A device's security agent install attempts. A read, so the panel loads it on open.

@@ -17,6 +17,8 @@ namespace Kintsugi.Application.PatchFailures;
 /// <param name="RepairDraftedUtc">When Kintsugi drafted a repair for this path's script in the
 /// background, waiting for a human to sign it; null when none is waiting. The draft itself is read by
 /// <c>GET /api/admin/patch-failures/{id}/repair-draft</c> when the row is opened.</param>
+/// <param name="ExploitedCves">The exploited CVEs (CISA or VulnCheck-listed) this application is hit by, set only on rows with a
+/// repair draft waiting: signing that draft is what lets Kintsugi patch them. Null on every other row.</param>
 /// <param name="InstalledPerUserOnly">The host's inventory has this application for one person only, so Kintsugi
 /// serves it no upgrade and the cause says so (<see cref="ApplicationUpdateFailure.PerUserOnly"/>).</param>
 /// <remarks>
@@ -46,7 +48,8 @@ public record PatchFailureDto(
     string? FailureSignature = null,
     int SameFailureCount = 1,
     DateTimeOffset? RepairDraftedUtc = null,
-    bool InstalledPerUserOnly = false)
+    bool InstalledPerUserOnly = false,
+    IReadOnlyList<string>? ExploitedCves = null)
 {
     /// <summary>
     /// Whether the screen can offer this row the fix flow at all — an AI repair or a hand edit both

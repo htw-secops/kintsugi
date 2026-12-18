@@ -189,6 +189,35 @@ void main() {
       await bloc.close();
     });
 
+    test('Mark all reviewed ticks every change at once, and signing is still a separate step', () async {
+      final bloc = await open(_Repo(stored: result(script: '1\n2\n3\n4\n5\n6', scriptSigned: true)));
+
+      bloc.add(const ScriptSaveRequested('one\n2\n3\n4\n5\nsix'));
+      await _settle();
+      expect(bloc.state.changeKeys, hasLength(2));
+      expect(bloc.state.canSign, isFalse);
+
+      bloc.add(AllChangesReviewed(bloc.state.changeKeys));
+      await _settle();
+
+      expect(bloc.state.unreviewedCount, 0);
+      expect(bloc.state.canSign, isTrue);
+      expect(bloc.state.result!.isSignable, isTrue, reason: 'nothing was signed by marking');
+      await bloc.close();
+    });
+
+    test('Mark all reviewed also marks changes in text that is not saved yet', () async {
+      final bloc = await open(_Repo(stored: result(script: _signed, scriptSigned: true)));
+      final unsaved = diffScripts(_signed, '$_signed\necho one\n');
+      expect(bloc.state.changeKeys, isEmpty, reason: 'nothing saved, so the bloc has no keys of its own');
+
+      bloc.add(AllChangesReviewed([for (final change in unsaved.changes) change.key]));
+      await _settle();
+
+      expect(bloc.state.reviewed, unsaved.changes.map((c) => c.key).toSet());
+      await bloc.close();
+    });
+
     test('lets a mark be taken back', () async {
       final bloc = await open(_Repo(stored: result(script: _signed, scriptSigned: true)));
       bloc.add(const ScriptSaveRequested('#!/bin/bash\necho edited'));

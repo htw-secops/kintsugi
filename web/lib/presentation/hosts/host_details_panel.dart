@@ -11,7 +11,7 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/host.dart';
-import '../../domain/entities/kev_findings.dart';
+import '../../domain/entities/host_exploited.dart';
 import '../../domain/entities/security_agent_install.dart';
 import '../../domain/usecases/host_usecases.dart';
 import 'host_location_section.dart';
@@ -773,9 +773,9 @@ class _MaintenanceDialogState extends State<_MaintenanceDialog> {
   }
 }
 
-/// The device's open known-exploited vulnerabilities as CrowdStrike reports them, the KB that fixes each, and whether
-/// Kintsugi and CrowdStrike disagree (FALCON_MISMATCH). A read-only look: it loads when the panel opens and changes
-/// nothing. Shows nothing when the app has no such source wired in, and says so quietly when the load fails.
+/// The known-exploited CVEs that CISA's list or VulnCheck's names and that Kintsugi finds open on this device: the installed
+/// application or operating system version is in the affected range. A read-only look: it loads when the panel opens and
+/// changes nothing. Shows nothing when the app has no such source wired in, and says so quietly when the load fails.
 class _KevSection extends StatefulWidget {
   const _KevSection({required this.hostId});
 
@@ -786,13 +786,13 @@ class _KevSection extends StatefulWidget {
 }
 
 class _KevSectionState extends State<_KevSection> {
-  Future<HostKevFindings>? _load;
+  Future<HostExploited>? _load;
 
   @override
   void initState() {
     super.initState();
-    if (locator.isRegistered<GetHostKevFindings>()) {
-      _load = locator<GetHostKevFindings>()(widget.hostId);
+    if (locator.isRegistered<GetHostExploited>()) {
+      _load = locator<GetHostExploited>()(widget.hostId);
     }
   }
 
@@ -800,14 +800,13 @@ class _KevSectionState extends State<_KevSection> {
   Widget build(BuildContext context) {
     final load = _load;
     if (load == null) return const SizedBox.shrink();
-    final palette = Theme.of(context).extension<KintsugiPalette>()!;
-    return FutureBuilder<HostKevFindings>(
+    return FutureBuilder<HostExploited>(
       future: load,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return const _Section(
             title: 'Known-exploited vulnerabilities',
-            children: [HintText('Could not load the CrowdStrike findings for this device.')],
+            children: [HintText('Could not load the known-exploited vulnerabilities for this device.')],
           );
         }
         final data = snapshot.data;
@@ -816,46 +815,19 @@ class _KevSectionState extends State<_KevSection> {
         }
         return _Section(
           title: 'Known-exploited vulnerabilities',
-          badge: data.falconMismatch
-              ? const StatusChip('FALCON_MISMATCH', statusKey: 'patch-failed')
-              : (data.open.isEmpty ? null : StatusChip('${data.open.length} open', statusKey: 'update-available')),
+          badge: data.items.isEmpty ? null : StatusChip('${data.items.length} open', statusKey: 'update-available'),
           children: [
-            if (data.open.isEmpty)
-              HintText(switch (data.falconState) {
-                'not_set_up' => 'Nothing is known yet: CrowdStrike is not set up. Add its API client in Settings > CrowdStrike.',
-                'not_synced_yet' => 'Nothing is known yet: CrowdStrike has not been synced yet. The first sync runs within the hour.',
-                'failed' => 'Nothing is known yet: the last CrowdStrike sync failed'
-                    '${data.falconLastSyncUtc == null ? '' : ' ${hostRelativeAgo(data.falconLastSyncUtc)}'}'
-                    '${data.falconError == null ? '' : ' (${data.falconError})'}. Check Settings > CrowdStrike.',
-                _ => 'CrowdStrike reports no open known-exploited vulnerabilities for this device.',
-              }),
-            for (final finding in data.open)
+            if (data.items.isEmpty)
+              const HintText('CISA and VulnCheck list no exploited vulnerability that matches what is installed on this device.'),
+            for (final item in data.items)
               _Fact(
-                label: finding.cve,
+                label: item.cve,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      _kevHeadline(finding),
-                      style: TextStyle(color: finding.mismatch ? palette.red : null),
-                    ),
-                    if (finding.kb == null && finding.product != null) HintText(_kevHandling(finding)),
-                    if (finding.mismatch)
-                      HintText(
-                        'Kintsugi says this device is COMPLIANT, but CrowdStrike still has this open more than '
-                        '${data.graceHours} hours later. Either an update was missed or CrowdStrike has a stale record.',
-                      ),
-                    // The raw wording stays even when a version was read from it: the read can be wrong, and the reader should see what it came from.
-                    if (finding.kb == null && finding.remediation != null) HintText(finding.remediation!),
+                    Text(_exploitedHeadline(item)),
+                    HintText(_exploitedListing(item)),
                   ],
-                ),
-              ),
-            if (data.staleDuplicates.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: HintText(
-                  '${data.staleDuplicates.length} more on an old CrowdStrike record of this device (it was reinstalled). '
-                  'Not counted against it.',
                 ),
               ),
           ],
@@ -865,23 +837,19 @@ class _KevSectionState extends State<_KevSection> {
   }
 }
 
-/// One line for a finding: the fixing KB for an operating system finding, otherwise the product, the version found and
-/// the version that fixes it.
-String _kevHeadline(KevFinding finding) {
-  if (finding.kb != null) return 'Fixed by ${finding.kb}';
-  final product = finding.product;
-  if (product == null) return 'No Windows update named';
-  final found = finding.installedVersion == null ? '' : ' ${finding.installedVersion}';
-  final fix = finding.fixedVersion == null ? 'no fixed version named' : 'fixed in ${finding.fixedVersion}';
-  return '$product$found, $fix';
+/// One line for a CVE: the product the list names, else its name, else a plain note.
+String _exploitedHeadline(HostExploitedItem item) {
+  final product = [item.vendor, item.product].whereType<String>().where((p) => p.isNotEmpty).join(' ');
+  if (product.isNotEmpty) return product;
+  return item.name ?? 'Product not named';
 }
 
-/// What Kintsugi does about it, so nobody wonders whether an application finding is being worked on.
-String _kevHandling(KevFinding finding) => switch (finding.handling) {
-      'browser' => 'Kintsugi updates this browser with its own updater and asks the person to relaunch it '
-          '(tabs are restored).',
-      _ => 'Reported only: Kintsugi takes no action on this application.',
-    };
+/// Who listed it and when, so nobody wonders where an entry came from.
+String _exploitedListing(HostExploitedItem item) {
+  final who = item.listedBy.map((l) => l == 'cisa' ? 'CISA' : 'VulnCheck').join(' and ');
+  final when = item.listedUtc == null ? '' : ' on ${DateFormat('d MMM yyyy').format(item.listedUtc!.toLocal())}';
+  return who.isEmpty ? 'Listed as exploited.' : 'Listed by $who$when.';
+}
 
 const _installHeadlines = {
   'queued': 'Waiting to install',
