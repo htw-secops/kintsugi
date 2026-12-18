@@ -155,7 +155,10 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
                 else if (Channels.All(builds.ContainsKey)) fixes.Add(id, new(date, builds));
             }
         }
-        if (fixes.Count == 0) throw new InvalidDataException("Missing Office security fixes.");
+        // Successfully parsed advisories can leave no usable fixes after corrections,
+        // duplicates or missing channel evidence. Publish that empty set to withdraw
+        // superseded proof. Throwing would keep the previous release in the cache.
+        if (seen.Count == 0) throw new InvalidDataException("Missing Office security advisories.");
         return fixes;
     }
 }

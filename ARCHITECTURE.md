@@ -721,7 +721,9 @@ sequenceDiagram
   the exact Windows subscription build and evidence of the fix on every possible channel.
   Microsoft's [cumulative update policy](https://learn.microsoft.com/en-us/microsoft-365-apps/updates/overview-update-channels)
   applies within a channel. Missing records, previews and conflicting version evidence
-  cannot prove closure. These releases cannot start a detection or authorise an update.
+  cannot prove closure. A correction or a repeated advisory withdraws the previous
+  fix evidence even if no usable fixes remain. A failed download keeps the original
+  expiry. These releases cannot start a detection or authorise an update.
 - **A device counts once from its oldest open detection.** It becomes overdue after 48
   elapsed hours. The integration feed includes its generation, expiry, assessment version
   and coverage. A partial reading can report positives. A zero requires complete evidence.

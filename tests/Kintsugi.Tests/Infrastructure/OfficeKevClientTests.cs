@@ -1,9 +1,12 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Infrastructure.Vulnerabilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Kintsugi.Tests.Infrastructure;
 
@@ -83,7 +86,7 @@ public sealed class OfficeKevClientTests
         }
     }
 
-    internal static async Task<OfficeKevEvidence> Read(string condition = "", string id = Cve)
+    internal static HttpClient Source(string condition, string id)
     {
         var notes = Notes.Replace(Cve, id);
         notes = condition switch
@@ -91,13 +94,23 @@ public sealed class OfficeKevClientTests
             "stale" => notes.Replace("2026", "2025"),
             "bad-link" => notes.Replace("advisory/" + id, "advisory/" + Other),
             "correction" => notes.Replace("advisory/" + id + ")", "advisory/" + id + ") (Fix was updated for this CVE)"),
+            "last-correction" => notes.Split("## November")[0].TrimEnd() + " (Fix was updated for this CVE)",
+            "last-repeat" => notes.Replace(Other, id),
+            "no-advisories" => notes.Split("### Outlook")[0] + "### Outlook",
             "repeat" => notes.Replace("### Word", "### Word\n- [" + id + "](https://msrc.microsoft.com/security-guidance/advisory/" + id + ")"),
             "undated" => notes.Replace("December 8, 2026", "unavailable"),
             "missing-fix" => notes.Replace("Semi-Annual Enterprise Channel (receives Monthly Enterprise Channel builds)", "Other"),
             _ => notes
         };
-        using var http = new HttpClient(new Responses(Releases(condition), notes, condition));
-        return await new OfficeKevClient(http, new ReleaseClock()).ReadAsync(default);
+        return new HttpClient(new Responses(Releases(condition), notes, condition));
+    }
+
+    internal static OfficeKevClient Client(HttpClient http) => new(http, new ReleaseClock());
+
+    internal static async Task<OfficeKevEvidence> Read(string condition = "", string id = Cve)
+    {
+        using var http = Source(condition, id);
+        return await Client(http).ReadAsync(default);
     }
 
     [Fact]
@@ -124,6 +137,7 @@ public sealed class OfficeKevClientTests
     [InlineData("missing")]
     [InlineData("undated")]
     [InlineData("bad-link")]
+    [InlineData("no-advisories")]
     [InlineData("stale")]
     public async Task InvalidDocumentsCannotReplaceValidatedEvidence(string condition) =>
         await Assert.ThrowsAsync<InvalidDataException>(() => Read(condition));
@@ -150,6 +164,8 @@ public partial class KevExposureRepositoryTests
     [InlineData("conflicting-index", 1)]
     [InlineData("conflicting-query", 1)]
     [InlineData("second-copy", 1)]
+    [InlineData("last-correction", 1)]
+    [InlineData("last-repeat", 1)]
     public async Task OfficeFixNeedsCurrentCorroboratedInventoryAndNeverCreatesAnExposure(string reason, int held)
     {
         await using var db = Context();
@@ -178,11 +194,34 @@ public partial class KevExposureRepositoryTests
         if (reason == "conflicting-query") db.Add(Proven(a, v));
         var store = Evidence(clock, v, (product, _) =>
             reason == "conflicting-index" && product.Product == "365_apps" ? true : null);
-        var office = await OfficeKevClientTests.Read(reason, v.CveId);
+        var withdrawal = reason is "last-correction" or "last-repeat";
+        var office = await OfficeKevClientTests.Read(withdrawal ? "" : reason, v.CveId);
         store.Publish(store.Current with
         {
             Office = office, OfficeUtc = reason == "expired-evidence" ? clock.Now.AddHours(-4) : clock.Now
         });
+        if (withdrawal)
+        {
+            await db.SaveChangesAsync();
+            var previous = clock.Now.AddHours(-1);
+            store.Publish(store.Current with
+            {
+                OfficeUtc = previous, Windows = new WindowsKevEvidence([], []), WindowsUtc = clock.Now
+            });
+            Assert.Contains(v.CveId, office.FixedIn(name, version));
+            foreach (var refresh in new[] { "partial", reason })
+            {
+                using var http = OfficeKevClientTests.Source(refresh, v.CveId);
+                await using var services = new ServiceCollection().AddSingleton(db)
+                    .AddSingleton(OfficeKevClientTests.Client(http)).BuildServiceProvider();
+                using var worker = new KevEvidenceBackgroundService(services.GetRequiredService<IServiceScopeFactory>(),
+                    store, clock, NullLogger<KevEvidenceBackgroundService>.Instance);
+                await worker.RefreshAsync(services, Ct);
+                // A failed download keeps its original deadline. A valid withdrawal replaces it immediately.
+                Assert.Equal(refresh == "partial" ? previous : clock.Now, store.Current.OfficeUtc);
+                Assert.Equal(refresh == "partial", store.Current.Office!.FixedIn(name, version).Contains(v.CveId));
+            }
+        }
         var result = await Refresh(db, clock, store);
         Assert.Empty(result.Findings);
         Assert.Equal(held, result.Refresh.Coverage!.HeldFindings);
