@@ -366,6 +366,39 @@ public class KevExposureRepositoryTests
 
     [PostgreSqlFact]
     [Trait("Category", "KevPostgreSql")]
+    public async Task PendingPackagesComeFirstAndLongAdvisoriesSurviveTheUpgrade()
+    {
+        await using var db = new ApplicationDbContext(PostgreSqlOptions().Options);
+        await db.Database.MigrateAsync("20261218003309_NativeKevDetectionClock");
+        var previous = OsvAdvisory.Create("fixture-small", ["CVE-2024-1234"]);
+        var dated = PackageAssessment.Queue("Debian:12", "existing", "1");
+        dated.RecordAssessment(0, 0);
+        var pending = PackageAssessment.Queue("Debian:12", "new", "2");
+        db.AddRange(previous, dated, pending);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await db.Database.MigrateAsync();
+
+        var repository = new VulnerabilityRepository(db);
+        var next = Assert.Single(await repository.GetPackageAssessmentsDueAsync(1, Ct));
+        Assert.Equal(pending.Id, next.Id);
+        var ids = Enumerable.Range(1000, 160).Select(i => $"CVE-2025-{i}").ToArray();
+        var advisory = OsvAdvisory.Create("fixture-large", ids);
+        Assert.True(advisory.CveIds.Length > 1024);
+        await repository.AddOsvAdvisoryAsync(advisory, Ct);
+        next.RecordAssessment(ids.Length, 1);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var saved = await repository.GetOsvAdvisoriesAsync([previous.OsvId, advisory.OsvId], Ct);
+        Assert.Equal(previous.CveIds, saved[previous.OsvId].CveIds);
+        Assert.Equal(ids, saved[advisory.OsvId].Cves.ToArray());
+        Assert.Equal(ids.Length, (await db.PackageAssessments.SingleAsync(a => a.Id == pending.Id)).MatchCount);
+        Assert.Equal(0, await repository.CountPackageAssessmentsDueAsync(DateTimeOffset.UtcNow.AddHours(-1), Ct));
+    }
+
+    [PostgreSqlFact]
+    [Trait("Category", "KevPostgreSql")]
     public async Task AConcurrentMappingResetDoesNotClearTheFleetOrRestartTheClock()
     {
         var options = PostgreSqlOptions();

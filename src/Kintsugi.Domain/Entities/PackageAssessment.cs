@@ -98,7 +98,11 @@ public class PackageAssessment : BaseEntity
     /// park itself at the head of the queue and starve everything behind it.</summary>
     public void RecordFailure(string error)
     {
-        LastError = string.IsNullOrWhiteSpace(error) ? "The assessment failed." : error.Trim();
+        // A diagnostic must fit the 1024-character column even when an upstream
+        // exception is verbose. Avoid splitting a UTF-16 surrogate pair.
+        var message = string.IsNullOrWhiteSpace(error) ? "The assessment failed." : error.Trim();
+        LastError = message.Length <= 1024 ? message
+            : message[..(char.IsHighSurrogate(message[1022]) ? 1022 : 1023)] + "…";
         LastAssessedUtc = DateTimeOffset.UtcNow;
         MarkUpdated();
     }

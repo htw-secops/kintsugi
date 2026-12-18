@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Linux package checks now prioritise versions that have never been assessed. Large advisories keep every CVE, and the assessment total counts only results that were saved."
+    }
+  ]
+}

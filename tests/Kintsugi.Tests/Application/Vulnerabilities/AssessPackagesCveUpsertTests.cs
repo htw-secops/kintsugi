@@ -196,6 +196,33 @@ public class AssessPackagesCveUpsertTests
     }
 
     [Fact]
+    public async Task A_partial_batch_does_not_publish_new_counts_or_replace_earlier_matches()
+    {
+        var first = PackageAssessment.Queue("Debian:12", "first", "1");
+        first.RecordAssessment(3, 1);
+        var second = PackageAssessment.Queue("Debian:12", "second", "1");
+        var ct = CancellationToken.None;
+        _repository.Setup(r => r.GetPackageAssessmentsDueAsync(It.IsAny<int>(), ct)).ReturnsAsync([first, second]);
+        _osvClient.Setup(c => c.QueryBatchAsync(It.IsAny<IReadOnlyList<OsvPackageQuery>>(), ct))
+            .ReturnsAsync((IReadOnlyList<OsvPackageQuery> queries, CancellationToken _) =>
+                queries.Select(q => new OsvQueryResult(q, [])).ToList());
+        var diagnostic = new string('x', 1022);
+        _repository.Setup(r => r.ReplacePackageMatchesAsync(second.Id, It.IsAny<IReadOnlyCollection<Guid>>(), ct))
+            .ThrowsAsync(new InvalidOperationException(diagnostic + "\U0001F6A7 simulated match error"));
+
+        var result = await Handler().Handle(new(), ct);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(2, result.AssessmentsFailed);
+        Assert.Equal(0, result.AssessmentsCompleted);
+        Assert.Equal(3, first.MatchCount);
+        Assert.Equal(1, first.KnownExploitedCount);
+        Assert.Equal(diagnostic + "…", first.LastError);
+        Assert.Equal(first.LastError, second.LastError);
+        _repository.Verify(r => r.DetachAssessedVulnerabilities(), Times.AtLeastOnce);
+    }
+
+    [Fact]
     public async Task A_failed_batch_save_detaches_that_batch()
     {
         var assessment = PackageAssessment.Queue("Ubuntu:22.04", "openssl", "3.0.2-0ubuntu1.15");
@@ -237,5 +264,8 @@ public class AssessPackagesCveUpsertTests
         // And the reported problem carries what the database said, not just the wrapper's fixed
         // sentence — this string is the only account of a failed run anybody gets.
         Assert.Contains("IX_vulnerabilities_CveId", result.Message);
+        Assert.False(result.Succeeded);
+        Assert.Equal(0, result.AssessmentsCompleted);
+        Assert.Equal(1, result.AssessmentsFailed);
     }
 }

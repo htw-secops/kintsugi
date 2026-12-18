@@ -2661,8 +2661,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("CveIds")
                         .IsRequired()
-                        .HasMaxLength(1024)
-                        .HasColumnType("character varying(1024)");
+                        .HasColumnType("text");
 
                     b.Property<string>("CvssVector")
                         .HasMaxLength(255)
