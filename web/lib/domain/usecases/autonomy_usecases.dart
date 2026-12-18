@@ -46,6 +46,15 @@ class GetExposureReport {
   Future<ExposureReport> call() => _repository.exposureReport();
 }
 
+/// How many Windows PCs have the newest monthly update, and which do not.
+class GetWindowsUpdateStatus {
+  const GetWindowsUpdateStatus(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<WindowsUpdateStatus> call() => _repository.windowsUpdates();
+}
+
 /// A page of the devices held up by one cause, so a fleet of any size is read a page at a time.
 class GetAutonomyCauseDevices {
   const GetAutonomyCauseDevices(this._repository);
