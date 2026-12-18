@@ -52,7 +52,7 @@ void main() {
     for (final basis in [null, 'catalogue-14-days']) {
       final point = {'dateUtc': '2026-11-27T00:00:00Z', 'devicesOpen': 3, 'overdue': 1, 'withinTarget': 2, 'dueWithin24Hours': 0};
       final reading = kevBacklogFromJson({
-        if (basis != null) 'basis': basis,
+        'basis': ?basis,
         'syncedAtUtc': '2026-11-27T00:00:00Z',
         'validUntilUtc': '2026-11-27T00:15:00Z',
         'today': point,
