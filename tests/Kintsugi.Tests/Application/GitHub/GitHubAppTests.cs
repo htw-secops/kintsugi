@@ -170,8 +170,10 @@ internal sealed class FakeTokenEndpoint : HttpMessageHandler
         }
 
         using var parsed = JsonDocument.Parse(body);
+        var onlyPullRequestsRead = parsed.RootElement.TryGetProperty("permissions", out var permissions)
+            && permissions.TryGetProperty("pull_requests", out var pulls) && pulls.GetString() == "read";
         var token = parsed.RootElement.TryGetProperty("repositories", out var repos)
-            ? "write-token-for-" + string.Join(",", repos.EnumerateArray().Select(r => r.GetString()))
+            ? (onlyPullRequestsRead ? "pulls-token-for-" : "write-token-for-") + string.Join(",", repos.EnumerateArray().Select(r => r.GetString()))
             : "read-token";
 
         return new HttpResponseMessage(HttpStatusCode.Created)
@@ -270,6 +272,36 @@ public class GitHubSettingsProviderAppModeTests
         // Restricted to the approval repository by name; the owner is implied by the installation.
         Assert.Equal("write-token-for-scripts", snapshot.ScriptApprovalToken);
         Assert.True(snapshot.CanPublishScriptApprovals);
+        // The "Waiting for review" list has its own token: pull_requests:read on the approval repository only.
+        Assert.Equal("pulls-token-for-scripts", snapshot.ApprovalPullRequestsToken);
+    }
+
+    [Fact]
+    public async Task ThePullRequestListToken_IsReadOnlyAndForTheApprovalRepositoryAlone()
+    {
+        var endpoint = new FakeTokenEndpoint();
+        var provider = new GitHubAppTokenProvider(endpoint.Factory());
+
+        await provider.GetAsync(1, TestAppKey.Pem, 100, GitHubTokenScope.ApprovalPullRequestsRead("scripts"), CancellationToken.None);
+
+        using var body = JsonDocument.Parse(endpoint.Requests.Single().Body);
+        var permissions = body.RootElement.GetProperty("permissions");
+        Assert.Equal("read", permissions.GetProperty("pull_requests").GetString());
+        Assert.All(permissions.EnumerateObject(), p => Assert.Equal("read", p.Value.GetString()));
+        Assert.Equal(new[] { "scripts" }, body.RootElement.GetProperty("repositories").EnumerateArray().Select(r => r.GetString()));
+    }
+
+    [Fact]
+    public async Task TheReadOnlyToken_NeverCarriesPullRequests()
+    {
+        var endpoint = new FakeTokenEndpoint();
+        var provider = new GitHubAppTokenProvider(endpoint.Factory());
+
+        await provider.GetAsync(1, TestAppKey.Pem, 100, GitHubTokenScope.ReadOnly, CancellationToken.None);
+
+        // The AI research and agent-package clients hold this one; pull_requests:read goes only to the approval list.
+        using var body = JsonDocument.Parse(endpoint.Requests.Single().Body);
+        Assert.False(body.RootElement.GetProperty("permissions").TryGetProperty("pull_requests", out _));
     }
 
     [Fact]
@@ -281,6 +313,8 @@ public class GitHubSettingsProviderAppModeTests
 
         Assert.Equal("personal-api", snapshot.ApiToken);
         Assert.Equal("personal-approval", snapshot.ScriptApprovalToken);
+        // Stored tokens: the list is read with the API token, which then needs "Pull requests: read" on a private repository.
+        Assert.Equal("personal-api", snapshot.ApprovalPullRequestsToken);
         Assert.Empty(_endpoint.Requests);
     }
 
@@ -296,6 +330,7 @@ public class GitHubSettingsProviderAppModeTests
         // was still saved — and must not throw, or the settings page needed to fix it goes down too.
         Assert.Null(snapshot.ApiToken);
         Assert.Null(snapshot.ScriptApprovalToken);
+        Assert.Null(snapshot.ApprovalPullRequestsToken);
         Assert.False(snapshot.CanPublishScriptApprovals);
     }
 }

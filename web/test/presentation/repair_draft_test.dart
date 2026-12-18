@@ -47,9 +47,10 @@ final _draftJson = {
 };
 
 class _Repository implements PatchFailureRepository {
-  _Repository(this.failures);
+  _Repository(this.failures, {Map<String, dynamic>? draft}) : _draft = draft ?? _draftJson;
 
   final List<PatchFailure> failures;
+  final Map<String, dynamic> _draft;
   final signed = <({String application, String platform, String sha256, String failureId})>[];
   ApiException? signError;
 
@@ -57,7 +58,7 @@ class _Repository implements PatchFailureRepository {
   Future<List<PatchFailure>> list() async => failures;
 
   @override
-  Future<PatchFailureRepairDraft> repairDraft(String id) async => patchFailureRepairDraftFromJson(_draftJson);
+  Future<PatchFailureRepairDraft> repairDraft(String id) async => patchFailureRepairDraftFromJson(_draft);
 
   @override
   Future<UpgradePathResult> signRepairDraft({
@@ -153,6 +154,44 @@ void main() {
       expect(cubit.state.canSign, isTrue);
     });
 
+    test('Mark all reviewed ticks every change but signs nothing', () async {
+      await cubit.load();
+
+      cubit.markAllReviewed();
+
+      expect(cubit.state.unreviewedCount, 0);
+      expect(cubit.state.canSign, isTrue);
+      expect(cubit.state.signed, isNull);
+      expect(repository.signed, isEmpty);
+    });
+
+    test('Mark all reviewed leaves a flagged change for its own tick', () async {
+      // Two changes far apart: a plain edit, and an added download, which the diff flags.
+      const current = 'one\nkeep\nkeep\nkeep\nkeep\nkeep\nend\n';
+      const candidate = 'ONE\nkeep\nkeep\nkeep\nkeep\nkeep\nInvoke-WebRequest https://example.invalid/x\nend\n';
+      final flaggedRepository = _Repository(
+        const [],
+        draft: {..._draftJson, 'currentScript': current, 'candidateScript': candidate},
+      );
+      final flaggedCubit = RepairDraftCubit(
+        failureId: 'f1',
+        getDraft: GetPatchFailureRepairDraft(flaggedRepository),
+        signDraft: SignPatchFailureRepairDraft(flaggedRepository),
+      );
+      addTearDown(flaggedCubit.close);
+      await flaggedCubit.load();
+      final changes = flaggedCubit.state.diff!.changes;
+      expect(changes, hasLength(2));
+      expect(changes.where((c) => c.flags.isNotEmpty), hasLength(1));
+
+      flaggedCubit.markAllReviewed();
+
+      expect(flaggedCubit.state.unreviewedCount, 1, reason: 'the flagged change is still open');
+      expect(flaggedCubit.state.canSign, isFalse);
+      flaggedCubit.toggleReviewed(changes.firstWhere((c) => c.flags.isNotEmpty).key);
+      expect(flaggedCubit.state.canSign, isTrue);
+    });
+
     test('signs the hash of the draft it showed, as a repair of this failure', () async {
       await cubit.load();
       cubit.toggleReviewed(cubit.state.diff!.changes.single.key);
@@ -229,6 +268,22 @@ void main() {
 
       expect(repository.signed, hasLength(1));
       expect(outcome?.clearedPatchFailures, 3);
+    });
+
+    testWidgets('the Mark all reviewed button enables Sign Repair in one tap', (tester) async {
+      wide(tester);
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(body: SingleChildScrollView(child: RepairDraftPanel(failureId: 'f1', onSigned: (_) {}))),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('MARK ALL 1 REVIEWED'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('left to read'), findsNothing);
+      expect(find.text('MARK ALL 1 REVIEWED'), findsNothing);
+      expect(repository.signed, isEmpty);
     });
 
     testWidgets('Repair Drafts shows a script failing on two hosts once, and signs it from there', (tester) async {
