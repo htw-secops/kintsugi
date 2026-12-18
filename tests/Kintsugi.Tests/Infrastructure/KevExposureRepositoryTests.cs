@@ -423,13 +423,18 @@ public class KevExposureRepositoryTests
         await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
         var first = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(-4).ToUnixTimeSeconds());
         var legacy = new Host("old", "serial-2");
-        db.Add(legacy);
         if (db.Database.IsNpgsql())
         {
             // Start before the separate retirement of scanner rows. The native table has
             // no product or installed version yet, but its first detection must survive.
             await db.Database.MigrateAsync("20261215191625_AddDeviceLocation");
-            await db.SaveChangesAsync();
+            // Plain SQL with only the columns that schema has: saving the Host entity writes every column
+            // of today's model, and a column added to hosts since then does not exist yet at this point.
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO patching.hosts
+                    ("Id", "CreatedAtUtc", "Hostname", "SerialNumber", "Status", "Role", "PatchMode", "RemovalRequested")
+                VALUES ({legacy.Id}, {first}, {legacy.Hostname}, {legacy.SerialNumber}, 'Unknown', 'EndUserDevice', 'Manual', false)
+                """);
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO patching.host_kev_exposures
                     ("Id", "HostId", "Cve", "FirstSeenUtc", "LastSeenUtc", "CreatedAtUtc")
@@ -457,7 +462,11 @@ public class KevExposureRepositoryTests
             Assert.Equal(11, await db.Database.SqlQueryRaw<int>(
                 """SELECT "DevicesOpen" AS "Value" FROM patching.kev_backlog_snapshots""").SingleAsync());
         }
-        else db.Add(HostKevExposure.Create(legacy.Id, "CVE-2011-0609", first));
+        else
+        {
+            db.Add(legacy);
+            db.Add(HostKevExposure.Create(legacy.Id, "CVE-2011-0609", first));
+        }
 
         var (modern, v) = Seed(db);
         var a = Assess(db, "acrobat", "26.003.22210");
