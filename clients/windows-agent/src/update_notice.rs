@@ -7,6 +7,7 @@
 //! missing or unreadable is "no record", never an error, and a failed write is logged while the install carries on.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -202,21 +203,27 @@ fn started_at(path: &Path, kind: Kind, now: u64, before: Option<Release>) {
     crate::logging::info(&format!("update card: the {} is installing", name(kind)));
 }
 
-fn finished_at(path: &Path, kind: Kind, phase: Phase, now: u64) {
+/// True when it acted on the record.
+fn finished_at(path: &Path, kind: Kind, phase: Phase, now: u64) -> bool {
     let _guard = lock();
-    let Some(mut record) = load(path) else { return };
+    let Some(mut record) = load(path) else { return false };
     if finish(&mut record, kind, phase, now) {
         save(path, &record);
         crate::logging::info(&format!("update card: the {} ended as {phase:?}", name(kind)));
+        return true;
     }
+    false
 }
 
-fn cancel_at(path: &Path, kind: Kind) {
+/// True when it acted on the record.
+fn cancel_at(path: &Path, kind: Kind) -> bool {
     let _guard = lock();
     if load(path).is_some_and(|record| record.kind == kind && record.phase == Phase::Installing) {
         remove(path);
         crate::logging::info(&format!("update card: the {} never started, so there is no card", name(kind)));
+        return true;
     }
+    false
 }
 
 fn settle_at(path: &Path, kind: Kind, phase: Phase, now: u64) {
@@ -231,18 +238,25 @@ fn settle_at(path: &Path, kind: Kind, phase: Phase, now: u64) {
 /// Starts a record: an install of `kind` is about to run. Call it while the install's own running flag is already set.
 pub fn started(kind: Kind) {
     let before = if kind == Kind::FeatureUpgrade { crate::feature_update::current_release() } else { None };
-    started_at(&crate::config::update_notice_path(), kind, crate::schedule::now_epoch(), before);
+    let now = crate::schedule::now_epoch();
+    started_at(&crate::config::update_notice_path(), kind, now, before);
+    // After the write: this process now owns the record's run, which `live` asks for.
+    LIVE_RUN.store(now, Ordering::SeqCst);
 }
 
 /// The install of `kind` ended as `phase` (`RestartNeeded`, `Completed` or `NotFinished`). Does nothing unless the record is
 /// that kind and still installing.
 pub fn finished(kind: Kind, phase: Phase) {
-    finished_at(&crate::config::update_notice_path(), kind, phase, crate::schedule::now_epoch());
+    if finished_at(&crate::config::update_notice_path(), kind, phase, crate::schedule::now_epoch()) {
+        LIVE_RUN.store(0, Ordering::SeqCst);
+    }
 }
 
 /// Removes an installing record of `kind`: an install that never started.
 pub fn cancel(kind: Kind) {
-    cancel_at(&crate::config::update_notice_path(), kind);
+    if cancel_at(&crate::config::update_notice_path(), kind) {
+        LIVE_RUN.store(0, Ordering::SeqCst);
+    }
 }
 
 /// Whether the PC has restarted since a `kind` install that needed one: the check-in's search is due to settle it.
@@ -271,10 +285,21 @@ pub fn settle_feature_upgrade() {
     }
 }
 
-/// Whether the install of `kind` is running in this service now.
-fn live(kind: Kind) -> bool {
-    match kind {
-        Kind::Updates => crate::os_update::install_running(),
+/// The `run` of the record this service process wrote in [`started`] and has not yet finished or cancelled; 0 is none. In
+/// memory only, so a stopped service, a power cut or a panic that skipped `finished` leaves no run for a later process to claim.
+static LIVE_RUN: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the install `record` is about is running in this service now.
+///
+/// - Updates: the install flag **and** this process's own run. `os_update::install_running` is also set by the hourly silent
+///   pass and the driver installs (`install_marked`), which never show a card, so the flag alone would put "Updating Windows"
+///   up for a record a stopped service left `Installing`. The flag still matters: it clears on a panic (`InstallRunning`'s Drop).
+/// - FeatureUpgrade: `feature_update::running`, a flag only that install holds.
+/// - Repair: `repair_install::busy`, which only a repair holds, and which stays true across a service restart (setup.exe
+///   outlives it), where the card should keep showing.
+fn live(record: &Record) -> bool {
+    match record.kind {
+        Kind::Updates => crate::os_update::install_running() && LIVE_RUN.load(Ordering::SeqCst) == record.run,
         Kind::FeatureUpgrade => crate::feature_update::running(),
         Kind::Repair => crate::repair_install::busy(),
     }
@@ -283,7 +308,7 @@ fn live(kind: Kind) -> bool {
 /// What the tray's card should say now: asked on every poll.
 pub fn notice() -> Option<Notice> {
     let record = load(&crate::config::update_notice_path())?;
-    current(&record, crate::schedule::now_epoch(), crate::repair_install::boot_epoch(), live(record.kind))
+    current(&record, crate::schedule::now_epoch(), crate::repair_install::boot_epoch(), live(&record))
 }
 
 #[cfg(test)]
@@ -459,6 +484,28 @@ mod tests {
         cancel_at(&path, Kind::Updates);
         assert!(load(&path).is_some(), "a finished record stays");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A stopped service leaves an `Updates` record `Installing`; the next silent pass sets the same install flag without ever
+    /// writing a record. That must not read as the record's install running.
+    #[test]
+    fn an_updates_record_is_live_only_for_the_run_this_process_started() {
+        let _guard = crate::os_update::MARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let left_behind = record(Kind::Updates, Phase::Installing, 100);
+        let running = crate::os_update::InstallRunning::start();
+
+        LIVE_RUN.store(0, Ordering::SeqCst);
+        assert!(!live(&left_behind), "the flag is set by somebody else's install and this process started no run");
+        assert_eq!(current(&left_behind, 200, 0, live(&left_behind)), None);
+        LIVE_RUN.store(99, Ordering::SeqCst);
+        assert!(!live(&left_behind), "another run");
+        LIVE_RUN.store(100, Ordering::SeqCst);
+        assert!(live(&left_behind), "this process's run, with the flag set");
+        assert_eq!(current(&left_behind, 200, 0, live(&left_behind)).map(|notice| notice.phase), Some(Phase::Installing));
+
+        drop(running);
+        assert!(!live(&left_behind), "the flag clearing ends it, as a panic through InstallRunning's Drop does");
+        LIVE_RUN.store(0, Ordering::SeqCst);
     }
 
     #[test]

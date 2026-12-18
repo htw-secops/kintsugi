@@ -632,8 +632,11 @@ no toolkit for a window it can pin (zenity and kdialog only, and Wayland lets no
   is "no record", never an error, and a failed write is logged while the install carries on. `started` writes a fresh record;
   `finished`, `settle` and `cancel` act only on the right kind and phase, so one install's end cannot touch another's card.
   The hooks sit inside each install's own running flag, so a poll never sees a gap. `current` is pure: an installing record
-  shows only while the install is live in this service (`os_update::install_running`, `feature_update::running`,
-  `repair_install::busy`), so a service that restarted mid-install leaves no card; a record waiting for a restart that has
+  shows only while the install is live in this service, so a service that stopped mid-install leaves no card. Updates:
+  `os_update::install_running` **and** the run this process itself started (`update_notice::LIVE_RUN`, in memory, set by
+  `started` and cleared by `finished` and `cancel`), because the hourly silent pass and the driver installs set the same flag
+  and never write a record (Roman's review of #470). Feature upgrade: `feature_update::running`. Repair:
+  `repair_install::busy`, which a repair's setup.exe keeps true across a service restart, where its card keeps showing; a record waiting for a restart that has
   happened since (`repair_install::boot_epoch() > at`) shows as "finishing" for two hours after the boot; every finished phase
   shows for 30 minutes after it was reached, by `abs_diff` so a clock set back cannot hold it. The record is kept after that,
   so a later restart still turns a "restart needed" into "finishing".
