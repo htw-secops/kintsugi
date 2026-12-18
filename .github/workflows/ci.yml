@@ -71,13 +71,13 @@ jobs:
 
       # pg_virtualenv starts and removes an isolated cluster on the Ubuntu runner. Exercise the
       # upgrade and the actual PostgreSQL queries in addition to the in-memory regression tests.
-      - name: Verify the KEV upgrade on PostgreSQL
+      - name: Verify the KEV upgrade and concurrent refresh on PostgreSQL
         env:
           KINTSUGI_TEST_KEV_POSTGRES: '1'
         run: >-
           pg_virtualenv -t dotnet test tests/Kintsugi.Tests/Kintsugi.Tests.csproj
           --configuration Release --no-build
-          --filter FullyQualifiedName~KevExposureRepositoryTests.RecheckClosesOnlyTheWrongVersionAndPreservesEarlierDetections
+          --filter Category=KevPostgreSql
 
   web-tests:
     name: Admin UI tests

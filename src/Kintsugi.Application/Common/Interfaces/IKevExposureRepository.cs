@@ -28,7 +28,10 @@ public interface IKevExposureRepository
 {
     Task<KevInventory?> LoadInventoryAsync(DateTimeOffset now, CancellationToken cancellationToken);
     Task<KevReading?> ReadAsync(CancellationToken cancellationToken);
-    Task<KevExposureRefresh> GetOrCreateRefreshAsync(CancellationToken cancellationToken);
+    /// <summary>Read the marker, inventory and held detections, then save their reconciliation
+    /// against one database snapshot. Return a timestamp only after the transaction commits.</summary>
+    Task<DateTimeOffset?> WithRefreshSnapshotAsync(
+        Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>> reconcile, CancellationToken cancellationToken);
     Task<IReadOnlyList<HostKevExposure>> GetAllAsync(CancellationToken cancellationToken);
     Task AddAsync(HostKevExposure exposure, CancellationToken cancellationToken);
     void Remove(HostKevExposure exposure);

@@ -2506,13 +2506,17 @@ exposure. The product, installed version, CVSS vector, asset status and last che
 CISA's due date is reference information. Reserved scanner fields stay null or false for wire compatibility.
 
 `KevExposureBackgroundService` reconciles current installations against stored assessments every five
-minutes. `RecordKevExposuresCommand` updates the exposure rows and their generation marker in one save.
+minutes. `RecordKevExposuresCommand` reads the generation marker, coverage, matches and held detections
+in one PostgreSQL repeatable-read transaction. A concurrent mapping reset is visible either to every
+query or to the next refresh. The worker publishes only after committing the rows and marker together.
 Continuous detections keep their clocks. A verified closure ends an episode, so a recurrence starts a new
 one. A missing, failed or stale assessment of a confirmed installed version blocks a closure on that
 host, even when another version has a healthy result. This includes supported OSV package triples.
 Resetting a confirmed mapping keeps installed copies pending through re-suggestion, until a reviewer
 excludes the title or a replacement assessment completes. Never-mapped titles remain outside coverage.
-The worker withholds a zero while an assessment is pending. A failed version write discards the tracked
+The worker withholds a zero while an assessment is pending. For a blocking application KEV match,
+the warning gives an assessment ID and reason without device names or raw upstream errors.
+A failed version write discards the tracked
 assessment and its matches together. A successful zero has a marker too. Check `source_ok`, `synced_at` and `valid_until` before
 using a reading. It expires after 15 minutes or when the catalogue reaches three hours, whichever is sooner.
 When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishes a refresh hint after
@@ -2911,8 +2915,10 @@ after 48 hours. The clock starts when Kintsugi first records the affected device
 bound for exposures that predate collection. Catalogue dates and third-party findings never set that clock.
 `KevBacklog.Compute` is shared by the live point, daily snapshot and exposure report.
 
-The daily record in `kev_backlog_snapshots` keeps the split measured that day. Historical rows under the
-previous policy stay stored separately by basis and are excluded from the new trend. There is no backfill.
+The daily record in `native_kev_backlog_snapshots` is unique per policy and UTC date. The worker checks
+the clock after reading the detections, including a second day check if the read crossed midnight.
+The legacy `kev_backlog_snapshots` table is unchanged. An older API can still read its own history
+after a rollback, and both policies can record a point on the day of the switch. There is no backfill.
 Today's point is calculated at read time and is unavailable while the reading is stale or incomplete.
 The Autonomy screen refreshes the backlog every minute and hides the point at `validUntilUtc`
 even if a request is in flight or offline.

@@ -2375,6 +2375,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("Basis")
+                        .IsRequired()
                         .HasMaxLength(48)
                         .HasColumnType("character varying(48)");
 
@@ -2382,9 +2383,6 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("DevicesDueWithin24Hours")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("DevicesDueWithin7Days")
                         .HasColumnType("integer");
 
                     b.Property<int>("DevicesOpen")
@@ -2414,10 +2412,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("SnapshotDateUtc")
+                    b.HasIndex("Basis", "SnapshotDateUtc")
                         .IsUnique();
 
-                    b.ToTable("kev_backlog_snapshots", "patching");
+                    b.ToTable("native_kev_backlog_snapshots", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.KevExposureRefresh", b =>

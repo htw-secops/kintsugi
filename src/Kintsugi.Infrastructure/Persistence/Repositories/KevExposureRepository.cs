@@ -1,4 +1,6 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
@@ -7,16 +9,41 @@ using Kintsugi.Domain.Enums;
 namespace Kintsugi.Infrastructure.Persistence.Repositories;
 
 public sealed class KevExposureRepository(
-    ApplicationDbContext db, IVulnerabilityRepository vulnerabilities, IInstalledPackageRepository packages)
+    ApplicationDbContext db, IVulnerabilityRepository vulnerabilities, IInstalledPackageRepository packages,
+    ILogger<KevExposureRepository>? logger = null)
     : IKevExposureRepository
 {
-    public async Task<KevExposureRefresh> GetOrCreateRefreshAsync(CancellationToken cancellationToken)
+    public async Task<DateTimeOffset?> WithRefreshSnapshotAsync(
+        Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>> reconcile, CancellationToken cancellationToken)
     {
-        var stamp = await db.KevExposureRefreshes.SingleOrDefaultAsync(cancellationToken);
-        if (stamp != null) return stamp;
-        var first = new KevExposureRefresh();
-        db.KevExposureRefreshes.Add(first);
-        return first;
+        // PostgreSQL's default READ COMMITTED takes a new snapshot per statement. A mapping
+        // reset between coverage and match queries could otherwise turn a positive into a zero.
+        // All three repositories and the unit of work share this scoped context. Only the
+        // in-memory test provider lacks transactions.
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
+            : null;
+        try
+        {
+            var existing = await db.KevExposureRefreshes.SingleOrDefaultAsync(cancellationToken);
+            var stamp = existing ?? new KevExposureRefresh();
+            if (existing == null) db.KevExposureRefreshes.Add(stamp);
+            var committed = await reconcile(stamp, cancellationToken);
+            if (committed == null)
+            {
+                // An unavailable first reading must leave no marker for a later save.
+                if (existing == null) db.Entry(stamp).State = EntityState.Detached;
+                return null;
+            }
+            if (transaction != null) await transaction.CommitAsync(cancellationToken);
+            return committed;
+        }
+        catch
+        {
+            // A competing refresh can win the write. Never reuse the losing generation.
+            db.DiscardChanges();
+            throw;
+        }
     }
 
     public async Task<KevReading?> ReadAsync(CancellationToken cancellationToken)
@@ -99,11 +126,22 @@ public sealed class KevExposureRepository(
             join a in db.CpeAssessments on m.CpeAssessmentId equals a.Id
             join app in applications on new { MappingId = a.CpeMappingId, a.Version } equals new { app.MappingId, app.Version }
             where v.KnownExploited && app.Status == CpeMappingStatus.Confirmed
-            select new { app.HostId, v.CveId, app.Name, app.Version, a.ApplicabilityCheckedUtc,
+            select new { app.HostId, v.CveId, app.Name, app.Version, AssessmentId = a.Id, a.ApplicabilityCheckedUtc,
                 a.LastAssessedUtc, a.LastError })
             .Distinct().ToListAsync(cancellationToken);
-        if (appMatches.Any(m => m.ApplicabilityCheckedUtc != m.LastAssessedUtc || m.LastError != null ||
-            m.LastAssessedUtc is not { } at || at < cutoff || at > now)) return null;
+        var blocked = appMatches.FirstOrDefault(m => m.ApplicabilityCheckedUtc != m.LastAssessedUtc || m.LastError != null ||
+            m.LastAssessedUtc is not { } at || at < cutoff || at > now);
+        if (blocked != null)
+        {
+            // One assessment can affect many devices. Log its key once and keep inventory,
+            // device identifiers and upstream error text out of the diagnostic.
+            var reason = blocked.LastError != null ? "failed" :
+                blocked.ApplicabilityCheckedUtc == null || blocked.ApplicabilityCheckedUtc != blocked.LastAssessedUtc
+                    ? "version check pending" : "outside freshness window";
+            logger?.LogWarning("Native KEV refresh waiting for application assessment {AssessmentId} ({Reason})",
+                blocked.AssessmentId, reason);
+            return null;
+        }
         var matches = appMatches.Select(m => new KevMatch(m.HostId, m.CveId, m.Name, m.Version)).ToList();
 
         var osMappings = tracked.Where(m => m.SubjectKind == CpeSubjectKind.OperatingSystem);

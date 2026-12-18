@@ -11,21 +11,37 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<string>(
-                name: "Basis",
+            // Keep the old table and its date-only index untouched. Older releases read every
+            // row there as a legacy snapshot and cannot filter a new policy during rollback.
+            migrationBuilder.CreateTable(
+                name: "native_kev_backlog_snapshots",
                 schema: "patching",
-                table: "kev_backlog_snapshots",
-                type: "character varying(48)",
-                maxLength: 48,
-                nullable: true);
+                columns: table => new
+                {
+                    Id = table.Column<Guid>(type: "uuid", nullable: false),
+                    SnapshotDateUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                    Basis = table.Column<string>(type: "character varying(48)", maxLength: 48, nullable: false),
+                    DevicesOpen = table.Column<int>(type: "integer", nullable: false),
+                    DevicesWithinTarget = table.Column<int>(type: "integer", nullable: false),
+                    DevicesOverdue = table.Column<int>(type: "integer", nullable: false),
+                    DevicesDueWithin24Hours = table.Column<int>(type: "integer", nullable: false),
+                    OverdueNotSeen7Days = table.Column<int>(type: "integer", nullable: false),
+                    TopCveId = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: true),
+                    TopCveDevices = table.Column<int>(type: "integer", nullable: false),
+                    CreatedAtUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                    UpdatedAtUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_native_kev_backlog_snapshots", x => x.Id);
+                });
 
-            migrationBuilder.AddColumn<int>(
-                name: "DevicesDueWithin24Hours",
+            migrationBuilder.CreateIndex(
+                name: "IX_native_kev_backlog_snapshots_Basis_SnapshotDateUtc",
                 schema: "patching",
-                table: "kev_backlog_snapshots",
-                type: "integer",
-                nullable: false,
-                defaultValue: 0);
+                table: "native_kev_backlog_snapshots",
+                columns: new[] { "Basis", "SnapshotDateUtc" },
+                unique: true);
 
             migrationBuilder.AddColumn<string>(
                 name: "InstalledVersion",
@@ -81,15 +97,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 name: "kev_exposure_refresh",
                 schema: "patching");
 
-            migrationBuilder.DropColumn(
-                name: "Basis",
-                schema: "patching",
-                table: "kev_backlog_snapshots");
-
-            migrationBuilder.DropColumn(
-                name: "DevicesDueWithin24Hours",
-                schema: "patching",
-                table: "kev_backlog_snapshots");
+            migrationBuilder.DropTable(
+                name: "native_kev_backlog_snapshots",
+                schema: "patching");
 
             migrationBuilder.DropColumn(
                 name: "InstalledVersion",

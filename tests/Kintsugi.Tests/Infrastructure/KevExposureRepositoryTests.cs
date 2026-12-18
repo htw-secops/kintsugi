@@ -1,7 +1,10 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
 using Kintsugi.Application.Autonomy.Commands.RecordKevExposures;
+using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMapping;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 using Kintsugi.Infrastructure.Persistence;
@@ -22,9 +25,18 @@ public class KevExposureRepositoryTests
         new(new DbContextOptionsBuilder<ApplicationDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 
-    private static ApplicationDbContext RecheckContext()
+    private static bool RunPostgreSql => Environment.GetEnvironmentVariable("KINTSUGI_TEST_KEV_POSTGRES") == "1";
+
+    private sealed class PostgreSqlFactAttribute : FactAttribute
     {
-        if (Environment.GetEnvironmentVariable("KINTSUGI_TEST_KEV_POSTGRES") != "1") return Context();
+        public PostgreSqlFactAttribute()
+        {
+            if (!RunPostgreSql) Skip = "Runs in the isolated PostgreSQL CI step.";
+        }
+    }
+
+    private static DbContextOptionsBuilder<ApplicationDbContext> PostgreSqlOptions()
+    {
         // Only the disposable cluster started by pg_virtualenv. Never read the application's connection string.
         var connection = new NpgsqlConnectionStringBuilder
         {
@@ -35,8 +47,8 @@ public class KevExposureRepositoryTests
             Database = $"kev_test_{Guid.NewGuid():N}",
             Pooling = false
         };
-        return new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseNpgsql(connection.ConnectionString, pg => pg.MigrationsHistoryTable("__ef_migrations_history", "patching")).Options);
+        return new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(connection.ConnectionString, pg => pg.MigrationsHistoryTable("__ef_migrations_history", "patching"));
     }
 
     private static KevExposureRepository Repo(ApplicationDbContext db) =>
@@ -328,12 +340,88 @@ public class KevExposureRepositoryTests
         Assert.NotNull(vendorOnly.VulnCheckAddedUtc);
     }
 
+    // Run the real reset handler on a second connection after coverage has been read,
+    // immediately before PostgreSQL reads application matches. No timing or sleeps involved.
+    private sealed class ResetBeforeMatches(Func<CancellationToken, Task> reset) : DbCommandInterceptor
+    {
+        private bool _coverageRead;
+        public bool Committed { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Committed || !command.CommandText.Contains("installed_applications")) return result;
+            if (!command.CommandText.Contains("vulnerability_matches"))
+            {
+                _coverageRead = command.CommandText.Contains("cpe_assessments");
+                return result;
+            }
+            Assert.True(_coverageRead);
+            await reset(cancellationToken);
+            Committed = true;
+            return result;
+        }
+    }
+
+    [PostgreSqlFact]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task AConcurrentMappingResetDoesNotClearTheFleetOrRestartTheClock()
+    {
+        var options = PostgreSqlOptions();
+        await using var admin = new ApplicationDbContext(options.Options);
+        await admin.Database.MigrateAsync();
+        var (host, cve) = Seed(admin);
+        var affected = Assess(admin, "app", "1");
+        Assess(admin, "other", "2");
+        var first = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(-4).ToUnixTimeSeconds());
+        admin.AddRange(new InstalledApplication(host.Id, "App", "1"), new InstalledApplication(host.Id, "Other", "2"),
+            VulnerabilityMatch.Create(affected.Id, cve.Id), HostKevExposure.Create(host.Id, cve.CveId, first));
+        await admin.SaveChangesAsync();
+        admin.ChangeTracker.Clear();
+
+        var reset = new ResetCpeMappingCommandHandler(new VulnerabilityRepository(admin), admin);
+        var between = new ResetBeforeMatches(ct => reset.Handle(new(affected.CpeMappingId), ct));
+        await using var db = new ApplicationDbContext(options.AddInterceptors(between).Options);
+        var clock = new Clock();
+        var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
+        var feed = new GetIntegrationKevFindingsQueryHandler(Repo(db), clock);
+        var committed = await record.Handle(new(), Ct);
+        Assert.True(between.Committed);
+        Assert.NotNull(committed);
+        Assert.False(await admin.VulnerabilityMatches.AnyAsync());
+        var concurrent = await feed.Handle(new(), Ct);
+        Assert.True(concurrent.SourceOk);
+        Assert.Equal(committed, concurrent.SyncedAt);
+        Assert.Equal(first, Assert.Single(concurrent.Findings).FoundAt);
+
+        // The next refresh sees the reset. It cannot renew that reading or close the pair.
+        db.ChangeTracker.Clear();
+        clock.Now = clock.Now.AddMinutes(16);
+        Assert.Null(await record.Handle(new(), Ct));
+        var expired = await feed.Handle(new(), Ct);
+        Assert.False(expired.SourceOk);
+        Assert.Equal(committed, expired.SyncedAt);
+        Assert.Equal(first, (await admin.HostKevExposures.SingleAsync()).FirstSeenUtc);
+
+        var mapping = await admin.CpeMappings.SingleAsync(m => m.Id == affected.CpeMappingId);
+        mapping.Confirm("example", "corrected", CpeSuggestionSource.Manual);
+        var reassessed = CpeAssessment.Queue(mapping.Id, "1");
+        reassessed.RecordAssessment(1, 1);
+        admin.AddRange(reassessed, VulnerabilityMatch.Create(reassessed.Id, cve.Id));
+        await admin.SaveChangesAsync();
+        Assert.NotNull(await record.Handle(new(), Ct));
+        var restored = await feed.Handle(new(), Ct);
+        Assert.True(restored.SourceOk);
+        Assert.Equal(first, Assert.Single(restored.Findings).FoundAt);
+    }
+
     [Fact]
+    [Trait("Category", "KevPostgreSql")]
     public async Task RecheckClosesOnlyTheWrongVersionAndPreservesEarlierDetections()
     {
-        await using var db = RecheckContext();
-        var clock = new Clock();
-        var first = clock.Now.AddDays(-4).AddTicks(-(clock.Now.Ticks % TimeSpan.TicksPerMicrosecond));
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        var first = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(-4).ToUnixTimeSeconds());
         var legacy = new Host("old", "serial-2");
         db.Add(legacy);
         if (db.Database.IsNpgsql())
@@ -347,9 +435,27 @@ public class KevExposureRepositoryTests
                     ("Id", "HostId", "Cve", "FirstSeenUtc", "LastSeenUtc", "CreatedAtUtc")
                 VALUES (gen_random_uuid(), {legacy.Id}, 'CVE-2011-0609', {first}, {first}, {first})
                 """);
+            var day = new DateTimeOffset(first.UtcDateTime.Date, TimeSpan.Zero);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO patching.kev_backlog_snapshots
+                    ("Id", "SnapshotDateUtc", "DevicesOpen", "DevicesWithinTarget", "DevicesOverdue",
+                     "DevicesDueWithin7Days", "OverdueNotSeen7Days", "TopCveDevices", "CreatedAtUtc")
+                VALUES (gen_random_uuid(), {day}, 11, 8, 3, 2, 0, 0, {first})
+                """);
             await db.Database.MigrateAsync();
             Assert.Equal(first, (await db.HostKevExposures.SingleAsync()).FirstSeenUtc);
             Assert.Null(await Repo(db).ReadAsync(Ct));
+
+            // A deployment-day legacy point must neither block the new policy nor be
+            // overwritten. A rolled-back API still reads only its own count.
+            var history = new KevBacklogSnapshotRepository(db);
+            Assert.False(await history.ExistsForDateAsync(first, Ct));
+            await history.AddAsync(KevBacklogSnapshot.Record(first, 2, 1, 1, 0, 0, null, 0), Ct);
+            await db.SaveChangesAsync();
+            Assert.True(await history.ExistsForDateAsync(first, Ct));
+            Assert.Equal(2, Assert.Single(await history.GetSinceAsync(day, Ct)).DevicesOpen);
+            Assert.Equal(11, await db.Database.SqlQueryRaw<int>(
+                """SELECT "DevicesOpen" AS "Value" FROM patching.kev_backlog_snapshots""").SingleAsync());
         }
         else db.Add(HostKevExposure.Create(legacy.Id, "CVE-2011-0609", first));
 
@@ -367,6 +473,8 @@ public class KevExposureRepositoryTests
         db.Entry(a).Property(x => x.ApplicabilityCheckedUtc).CurrentValue = null;
         await db.SaveChangesAsync();
 
+        // Only start evaluating freshness once migrations and fixture writes have finished.
+        var clock = new Clock();
         var vr = new VulnerabilityRepository(db);
         Assert.Equal(a.Id, Assert.Single(await vr.GetAssessmentsDueAsync(1, Ct)).Id);
         Assert.Equal(2, await vr.CountAssessmentsDueAsync(clock.Now.AddDays(-1), Ct));

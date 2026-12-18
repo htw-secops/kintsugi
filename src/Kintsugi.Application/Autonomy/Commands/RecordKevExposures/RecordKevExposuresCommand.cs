@@ -12,9 +12,11 @@ public sealed class RecordKevExposuresCommandHandler(
     IKevExposureRepository exposures, IUnitOfWork unitOfWork, TimeProvider time)
     : IRequestHandler<RecordKevExposuresCommand, DateTimeOffset?>
 {
-    public async Task<DateTimeOffset?> Handle(RecordKevExposuresCommand request, CancellationToken cancellationToken)
+    public Task<DateTimeOffset?> Handle(RecordKevExposuresCommand request, CancellationToken cancellationToken) =>
+        exposures.WithRefreshSnapshotAsync(ReconcileAsync, cancellationToken);
+
+    private async Task<DateTimeOffset?> ReconcileAsync(KevExposureRefresh stamp, CancellationToken cancellationToken)
     {
-        var stamp = await exposures.GetOrCreateRefreshAsync(cancellationToken);
         var now = time.GetUtcNow();
         if (now - stamp.SyncedAtUtc < KevExposureRefresh.Interval) return null;
 

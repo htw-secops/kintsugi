@@ -66,7 +66,7 @@ public class KevBacklogTests
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();
         var previous = KevBacklogSnapshot.Record(Now.AddDays(-1), 8, 5, 3, 3, 0, null, 0);
         var legacy = KevBacklogSnapshot.Record(Now.AddDays(-2), 300, 40, 260, 0, 1, null, 0);
-        typeof(KevBacklogSnapshot).GetProperty(nameof(KevBacklogSnapshot.Basis))!.SetValue(legacy, null);
+        typeof(KevBacklogSnapshot).GetProperty(nameof(KevBacklogSnapshot.Basis))!.SetValue(legacy, "previous-policy");
         snapshots.Setup(s => s.GetSinceAsync(It.IsAny<DateTimeOffset>(), Ct))
             .ReturnsAsync([legacy, previous, KevBacklogSnapshot.Record(Now, 12, 9, 3, 1, 0, null, 0)]);
         var result = await new GetKevBacklogQueryHandler(snapshots.Object, repo.Object, new Clock()).Handle(new(), Ct);
@@ -115,6 +115,60 @@ public class KevBacklogTests
     }
 
     [Fact]
+    public async Task AZeroExpiringDuringTheReadCannotBeSaved()
+    {
+        var clock = new Clock();
+        var reading = Reading();
+        var repo = new Mock<IKevExposureRepository>();
+        repo.Setup(r => r.ReadAsync(Ct)).Callback(() => clock.NowUtc = reading.Refresh.ValidUntilUtc.AddTicks(1))
+            .ReturnsAsync(reading);
+        var snapshots = new Mock<IKevBacklogSnapshotRepository>();
+        var unit = new Mock<IUnitOfWork>();
+        var save = new RecordKevBacklogSnapshotCommandHandler(snapshots.Object, repo.Object, unit.Object, clock);
+        Assert.False(await save.Handle(new(), Ct));
+        snapshots.Verify(s => s.AddAsync(It.IsAny<KevBacklogSnapshot>(), Ct), Times.Never);
+        unit.Verify(u => u.SaveChangesAsync(Ct), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AReadAcrossMidnightChecksTheNewDayAndUsesTheCompletedReadTime(bool alreadyRecorded)
+    {
+        var midnight = new DateTimeOffset(Now.UtcDateTime.Date, TimeSpan.Zero).AddDays(1);
+        var clock = new Clock { NowUtc = midnight.AddSeconds(-1) };
+        var reading = Reading(Finding("A", "CVE-2026-1111", midnight.AddHours(-48)));
+        reading.Refresh.Record(clock.NowUtc, clock.NowUtc, 1);
+        var repo = new Mock<IKevExposureRepository>();
+        repo.Setup(r => r.ReadAsync(Ct)).Callback(() => clock.NowUtc = midnight.AddSeconds(1)).ReturnsAsync(reading);
+        var snapshots = new Mock<IKevBacklogSnapshotRepository>();
+        snapshots.Setup(s => s.ExistsForDateAsync(midnight.AddSeconds(1), Ct)).ReturnsAsync(alreadyRecorded);
+        var save = new RecordKevBacklogSnapshotCommandHandler(snapshots.Object, repo.Object, Mock.Of<IUnitOfWork>(), clock);
+        Assert.Equal(!alreadyRecorded, await save.Handle(new(), Ct));
+        snapshots.Verify(s => s.ExistsForDateAsync(midnight.AddSeconds(1), Ct), Times.Once);
+        if (alreadyRecorded) snapshots.Verify(s => s.AddAsync(It.IsAny<KevBacklogSnapshot>(), Ct), Times.Never);
+        else snapshots.Verify(s => s.AddAsync(It.Is<KevBacklogSnapshot>(p =>
+            p.SnapshotDateUtc == midnight && p.DevicesOverdue == 1), Ct), Times.Once);
+    }
+
+    [Fact]
+    public async Task AConcurrentDailyWriterKeepsTheWinningPoint()
+    {
+        var repo = new Mock<IKevExposureRepository>();
+        repo.Setup(r => r.ReadAsync(Ct)).ReturnsAsync(Reading());
+        var snapshots = new Mock<IKevBacklogSnapshotRepository>();
+        snapshots.SetupSequence(s => s.ExistsForDateAsync(Now, Ct)).ReturnsAsync(false).ReturnsAsync(true);
+        var unit = new Mock<IUnitOfWork>();
+        var duplicate = new InvalidOperationException("duplicate day and policy");
+        unit.Setup(u => u.SaveChangesAsync(Ct)).ThrowsAsync(duplicate);
+        unit.Setup(u => u.IsUniqueViolation(duplicate)).Returns(true);
+        var save = new RecordKevBacklogSnapshotCommandHandler(snapshots.Object, repo.Object, unit.Object, new Clock());
+        Assert.False(await save.Handle(new(), Ct));
+        unit.Verify(u => u.DiscardChanges(), Times.Once);
+        snapshots.Verify(s => s.ExistsForDateAsync(Now, Ct), Times.Exactly(2));
+    }
+
+    [Fact]
     public async Task SuccessfulEmptyRecordIsValidAndOnlyRecordedOnce()
     {
         var repo = new Mock<IKevExposureRepository>();
@@ -138,7 +192,9 @@ public class KevBacklogTests
         var stamp = new KevExposureRefresh();
         var held = new List<HostKevExposure>();
         var repo = new Mock<IKevExposureRepository>();
-        repo.Setup(r => r.GetOrCreateRefreshAsync(Ct)).ReturnsAsync(stamp);
+        repo.Setup(r => r.WithRefreshSnapshotAsync(
+                It.IsAny<Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>>>(), Ct))
+            .Returns((Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>> run, CancellationToken ct) => run(stamp, ct));
         repo.Setup(r => r.GetAllAsync(Ct)).ReturnsAsync(held);
         repo.Setup(r => r.AddAsync(It.IsAny<HostKevExposure>(), Ct)).Callback<HostKevExposure, CancellationToken>((e, _) => held.Add(e));
         repo.Setup(r => r.Remove(It.IsAny<HostKevExposure>())).Callback<HostKevExposure>(e => held.Remove(e));
