@@ -996,6 +996,8 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
             }
             state.stage = Stage::Staged { sha256, started, install_date_before };
             state.save();
+            // The install is staged, which is "safe to restart" on the update card, and the restart turns it into "finishing".
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::RestartNeeded);
         }
         Stage::Running { .. } => {}
         Stage::Staged { sha256, started, install_date_before } => {
@@ -1004,6 +1006,11 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
             }
             let install_date = install_date().unwrap_or(0);
             let upgrade = state.purpose == Purpose::Upgrade;
+            // The update card's last word on this install (IP-1278), once the restart has settled it.
+            crate::update_notice::settle(
+                crate::update_notice::Kind::Repair,
+                if install_date > install_date_before { crate::update_notice::Phase::Completed } else { crate::update_notice::Phase::RolledBack },
+            );
             if install_date > install_date_before {
                 if upgrade {
                     crate::logging::info("the in-place upgrade from Kintsugi's Windows ISO finished");
@@ -1130,6 +1137,7 @@ fn finish(result: Result<Outcome>) {
         Ok(Outcome::Staged { sha256, started, install_date_before, suspects }) => {
             crate::logging::info("the in-place repair install is staged; a restart finishes it");
             state.stage = Stage::Staged { sha256, started, install_date_before };
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::RestartNeeded);
             state.note = Some(staged_note("an in-place repair install is staged and waiting for a restart", &suspects));
             state.suspects = suspects;
             // The media stay while staged: setup applies the image from `setup-media` after the restart. `tick` removes
@@ -1137,6 +1145,7 @@ fn finish(result: Result<Outcome>) {
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::NotFinished);
             state.refuse(sha256, reason);
             remove_media();
         }
@@ -1146,6 +1155,7 @@ fn finish(result: Result<Outcome>) {
         Ok(Outcome::CopyFailed(said)) => {
             let words = copy_failed_words(&said);
             crate::logging::warn(&format!("the in-place repair install stopped: {words}"));
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::NotFinished);
             state.stage = Stage::Idle;
             state.note = Some(format!(
                 "an in-place repair install stopped: {words}. A broken-servicing failure in another boot, or the repair ladder, asks for it again"
@@ -1154,6 +1164,7 @@ fn finish(result: Result<Outcome>) {
         }
         Err(err) => {
             crate::logging::warn(&format!("could not prepare the in-place repair install; the next check-in tries again: {err:#}"));
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::NotFinished);
             state.note = Some(format!("an in-place repair install is scheduled; preparing it failed and is retried hourly: {err:#}"));
         }
     }
@@ -1176,12 +1187,14 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
         }
         Ok(Outcome::Staged { sha256, started, install_date_before, suspects }) => {
             state.stage = Stage::Staged { sha256, started, install_date_before };
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::RestartNeeded);
             state.upgrade_note = say(staged_note("the in-place upgrade from Kintsugi's Windows ISO is staged; a restart finishes it", &suspects));
             state.suspects = suspects;
             // Kept while staged, as for a repair: `tick` removes the media once the restart has settled the outcome.
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO failed: {reason}"));
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::NotFinished);
             state.stage = Stage::Idle;
             state.purpose = Purpose::Repair;
             state.mark_tried(sha256.clone());
@@ -1201,10 +1214,14 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
             // Back to Idle, like Spent: `feature_repair` asks again in three days.
             state.stage = Stage::Idle;
             state.purpose = Purpose::Repair;
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::NotFinished);
             state.upgrade_note = say(format!("the in-place upgrade from Kintsugi's Windows ISO stopped: {}", copy_failed_words(&said)));
             remove_media();
         }
-        Err(err) => state.upgrade_note = say(format!("could not prepare the in-place upgrade from Kintsugi's Windows ISO; the next check-in tries again: {err:#}")),
+        Err(err) => {
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::NotFinished);
+            state.upgrade_note = say(format!("could not prepare the in-place upgrade from Kintsugi's Windows ISO; the next check-in tries again: {err:#}"));
+        }
     }
 }
 
@@ -1318,6 +1335,8 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
         Purpose::Upgrade => state.upgrade_note = Some(format!("an in-place upgrade to build {} from Kintsugi's Windows ISO is running", medium.build)),
     }
     state.save();
+    // The tray's update card (IP-1278): from the moment setup is marked running, for a repair and an ISO upgrade alike.
+    crate::update_notice::started(crate::update_notice::Kind::Repair);
 
     let logs = folder.join("setup-logs");
     // Emptied first, so `rollback_reason` never reads an earlier run's logs as this one's.

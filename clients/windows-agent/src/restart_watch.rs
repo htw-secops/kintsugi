@@ -650,17 +650,17 @@ pub fn answer_with(
     local_minute_of_day: u32,
     restart: &mut dyn FnMut() -> String,
 ) -> Reply {
-    let nothing = Reply { view: PromptView::None, message: None, notice: None, installing: false };
+    let nothing = Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None };
     if !saved.state.as_ref().is_some_and(|state| state.outcome.is_none()) {
         return nothing;
     }
 
     match command {
-        Command::Poll => Reply { view: collect_view(saved, now), message: None, notice: None, installing: false },
+        Command::Poll => Reply { view: collect_view(saved, now), message: None, notice: None, installing: false, update: None },
         Command::RestartNow => {
             logging::info("restart policy: the person chose Restart now");
             saved.view = None;
-            Reply { view: PromptView::None, message: Some(restart()), notice: None, installing: false }
+            Reply { view: PromptView::None, message: Some(restart()), notice: None, installing: false, update: None }
         }
         Command::Snooze(choice) => {
             let state = saved.state.as_mut().expect("a cycle is open (checked above)");
@@ -672,7 +672,7 @@ pub fn answer_with(
                 crate::restart_policy::Snooze::FourHours => "in 4 hours",
                 crate::restart_policy::Snooze::Tonight => "tonight",
             };
-            Reply { view: PromptView::None, message: Some(format!("OK. We will remind you {when}.")), notice: None, installing: false }
+            Reply { view: PromptView::None, message: Some(format!("OK. We will remind you {when}.")), notice: None, installing: false, update: None }
         }
         // Handled by `answer` before it gets here.
         Command::NoticeAnswered => nothing,
@@ -689,7 +689,7 @@ pub fn answer_with(
                     "The extra time has already been used, or it is too late to ask for it.".to_string()
                 }
             };
-            Reply { view: PromptView::None, message: Some(message), notice: None, installing: false }
+            Reply { view: PromptView::None, message: Some(message), notice: None, installing: false, update: None }
         }
     }
 }
@@ -725,14 +725,14 @@ fn restart_now() -> String {
 /// Anything unreadable, or any request while the prompts are off, gets "nothing".
 pub fn answer(body: &str) -> String {
     let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false }).unwrap_or_default();
+    let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None }).unwrap_or_default();
     let Some((command, presenting)) = restart_prompt::parse_request(body) else { return nothing() };
     // Not a restart choice: the person answered the Downloads warning's card, whatever the restart prompts are doing.
     if command == Command::NoticeAnswered {
         crate::disk_cleanup::note_answered();
         return nothing();
     }
-    let mut reply = Reply { view: PromptView::None, message: None, notice: None, installing: false };
+    let mut reply = Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None };
     if prompts_enabled() {
         let now = now_epoch();
         PRESENTING_UNTIL.store(if presenting { now + PRESENTING_VALID_SECS } else { 0 }, Ordering::SeqCst);
@@ -749,6 +749,8 @@ pub fn answer(body: &str) -> String {
     }
     // Whatever the prompts are doing too: the tray warns anybody who shuts down under an install.
     reply.installing = installing_windows();
+    // And the card that says so, and then how it ended (IP-1278).
+    reply.update = crate::update_notice::notice();
     serde_json::to_string(&reply).unwrap_or_else(|_| nothing())
 }
 
@@ -1410,7 +1412,7 @@ mod tests {
         let mut saved = Saved::default();
         for command in [Command::Poll, Command::RestartNow, Command::Busy, Command::Snooze(crate::restart_policy::Snooze::OneHour)] {
             let reply = answer_with(&policy(), &mut saved, command, START, DAYTIME, &mut || panic!("must not restart"));
-            assert_eq!(reply, Reply { view: PromptView::None, message: None, notice: None, installing: false });
+            assert_eq!(reply, Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None });
         }
         assert_eq!(saved, Saved::default());
     }
@@ -1467,7 +1469,7 @@ mod tests {
         assert!(PRESENTING_UNTIL.load(Ordering::SeqCst) > START);
         PRESENTING_UNTIL.store(0, Ordering::SeqCst);
         assert!(!(PRESENTING_UNTIL.load(Ordering::SeqCst) > START));
-        assert_eq!(answer("restart-now; shutdown /s"), serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false }).unwrap());
+        assert_eq!(answer("restart-now; shutdown /s"), serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None }).unwrap());
     }
 
     // ---- enforcement
