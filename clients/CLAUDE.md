@@ -91,7 +91,7 @@ original — then the others for what each platform forced to differ. The differ
 | Inventory | `/Applications` bundles + Homebrew + App Store (by receipt) | uninstall registry (3 views) + winget + Chocolatey + third-party MSIX packages (`msix_inventory.rs`) | Flatpak + Snap as *applications*; dpkg/rpm reported separately as packages (see below) |
 | OS updates | `softwareupdate` | Windows Update Agent COM API, via PowerShell | apt / dnf / yum / zypper / pacman / apk |
 | Host identity | hardware serial, always present | SMBIOS serial, **often a placeholder** | DMI serial, **often a placeholder** |
-| Nobody logged in | nothing patches | the service's silent pass patches applications nobody has open, installs the waiting Windows update itself (not on Windows Server, not in maintenance) and runs "Patch now" itself; no prompted cycle | root service patches unattended — see below — except on a server |
+| Nobody logged in | the root daemon's login-window pass patches AI-researched applications nobody has open, only when no `loginwindow` belongs to a user (not Homebrew or App Store rows, not restart updates) — see the macOS `CLAUDE.md` | the service's silent pass patches applications nobody has open, installs the waiting Windows update itself (not on Windows Server, not in maintenance) and runs "Patch now" itself; no prompted cycle | root service patches unattended — see below — except on a server |
 | On a server (IP-1128) | never one: sends no `isServer` | `ProductType` is not 1: the tray starts no cycle and greys "Install updates now", the silent pass and the browser update pass do nothing; forced runs, and the server patch run below | default target is not `graphical.target`, or it is but no `display-manager.service` exists (headless Ubuntu Server): no unattended cycle, no retries, no silent pass, no browser update pass; forced runs, and the server patch run below |
 | Server patch run (IP-1131) | none | when the check-in answer says `serverPatching.patchNow`: Windows quality updates, every pending application, then `shutdown /r /t 60` only if `reboot_pending()`, and never twice for one need (`server_patch::restart_decision`: a flag that outlives the reboot would otherwise restart the server every hour) | the same, with the package manager's upgrade, then `systemctl reboot` only if `restart_state()` says so, with the same guard |
 | Silent pass (see "Patching what nobody has open") | per-user process, `SILENT_PASS_DELAY` after each predicted check-in | the service's hourly loop, after `check_in` | the timer's `run_daemon`, after `check_in`, under the lock |
@@ -328,12 +328,15 @@ override, and the queue's own property (a request names a thing, the privileged 
 verifies it) is the same one.
 
 
-**Only the Linux agent runs a whole cycle with nobody logged in, and only on a desktop.** (The Windows
-service's silent pass also patches with nobody logged on, but only applications, and only ones
+**Only the Linux agent runs a whole cycle with nobody logged in, and only on a desktop.** (The macOS daemon and the Windows
+service's silent pass patch applications with nobody logged on, but only those, and only ones
 nothing is running from — see "Patching what nobody has open". So does its unattended "Patch now",
 but only what an administrator named — see "Patch now with nobody logged on" in the Windows
 `CLAUDE.md`. And since 0.73.0 it installs the waiting Windows update itself after the hourly check-in, which is
 the operating-system half of a cycle and nothing else: see "The Windows update with nobody logged on" there.)
+The macOS agent's root daemon patches applications with nobody signed in too (the login-window pass, only
+AI-researched rows it can run as root; the OS update and Homebrew and App Store rows still wait for a user) —
+see "The login-window pass" in the macOS `CLAUDE.md`. Neither it nor the Windows service runs the prompted cycle, though.
 Both other agents put the
 patching schedule in the per-user process, which costs nothing when every managed host is somebody's
 desktop. A Linux desktop can sit with nobody logged in for weeks, so the same design would leave it
