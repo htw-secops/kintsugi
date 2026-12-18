@@ -473,6 +473,12 @@ struct RegisterApplicationsRequest {
     #[serde(rename = "serialNumber")]
     serial_number: String,
     applications: Vec<InstalledApp>,
+    #[serde(rename = "additionalApplicationVersions")]
+    additional_versions: Vec<system_info::ObservedVersion>,
+    #[serde(rename = "applicationInventoryComplete")]
+    inventory_complete: bool,
+    #[serde(rename = "allUserProfilesScanned")]
+    all_profiles_scanned: bool,
 }
 
 /// What started a check-in — which decides whether it acts on software titles.
@@ -1415,11 +1421,15 @@ fn install_windows_updates_without_restart(no_restart: &[(String, String)]) {
 /// `Agent::report_inventory`, free of `&self` so the action pass's callback can call it while
 /// `check_in` holds `self` borrowed.
 fn report_inventory(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) -> Result<()> {
-    let applications = collect_installed_applications();
+    let report = collect_application_inventory();
+    let applications = report.apps;
     logging::info(&format!("reporting {} installed application(s)", applications.len()));
 
     let applications_request = RegisterApplicationsRequest {
         serial_number: serial_number.to_string(),
+        additional_versions: system_info::additional_versions(&applications, report.observations),
+        inventory_complete: report.complete,
+        all_profiles_scanned: report.all_profiles_scanned,
         applications,
     };
     let _: serde_json::Value =
@@ -1598,19 +1608,24 @@ impl RequestHandler for Agent {
 /// Structurally identical to the macOS agent's `collect_installed_applications`, with winget and
 /// Chocolatey in Homebrew's place.
 pub fn collect_installed_applications() -> Vec<InstalledApp> {
+    collect_application_inventory().apps
+}
+
+fn collect_application_inventory() -> system_info::ProgramInventory {
     use std::collections::HashSet;
 
     let managers = system_info::scan_package_managers();
 
     let mut seen = HashSet::new();
-    let mut apps: Vec<InstalledApp> = system_info::scan_installed_programs(&managers.managed_keys)
-        .into_iter()
+    let mut report = system_info::scan_program_inventory(&managers.managed_keys);
+    let mut apps: Vec<InstalledApp> = report.apps.into_iter()
         .chain(managers.apps)
         .chain(system_info::scan_microsoft_store())
         .filter(|app| seen.insert(app.clone()))
         .collect();
     apps.extend(msix_rows_not_already_reported(&apps, msix_inventory::scan()));
-    apps
+    report.apps = apps;
+    report
 }
 
 /// The MSIX rows (`msix_inventory`, IP-1179) whose name no other source has already reported, ignoring case. The
