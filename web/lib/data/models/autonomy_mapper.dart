@@ -1,3 +1,4 @@
+import '../../core/network/api_exception.dart';
 import '../../core/network/json_reader.dart';
 import '../../domain/entities/autonomy.dart';
 
@@ -160,16 +161,26 @@ KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
       topCveDevices: _int(j['topCveDevices']),
     );
 
-/// Reads a `KevBacklogDto`.
-KevBacklog kevBacklogFromJson(Map<String, dynamic> j) => KevBacklog(
-      series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
-      today: _optDate(j['validUntilUtc']) != null && j['today'] is Map<String, dynamic> && (j['today'] as Map).containsKey('dueWithin24Hours')
-          ? _kevPoint(j['today'] as Map<String, dynamic>)
-          : null,
-      syncedAtUtc: _optDate(j['syncedAtUtc']),
-      validUntilUtc: _optDate(j['validUntilUtc']),
-      target: j['target'] as String? ?? '',
-    );
+// Mirrors KevBacklogSnapshot.NativeBasis. Older figures used a different clock and target.
+const _kevBasis = 'kintsugi-detection-48h-v1';
+
+/// Reads a `KevBacklogDto`. Never mix two policies in one chart.
+KevBacklog kevBacklogFromJson(Map<String, dynamic> j) {
+  if (j['basis'] != _kevBasis) return const KevBacklog(series: [], today: null, target: '');
+  final today = j['today'];
+  final synced = _optDate(j['syncedAtUtc']);
+  final expiry = _optDate(j['validUntilUtc']);
+  final complete = synced != null && expiry != null && expiry.isAfter(synced) &&
+      today is Map<String, dynamic> && _optDate(today['dateUtc']) != null &&
+      today['devicesOpen'] is int && today['overdue'] is int && today['withinTarget'] is int && today['dueWithin24Hours'] is int;
+  return KevBacklog(
+    series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
+    today: complete ? _kevPoint(today) : null,
+    syncedAtUtc: synced,
+    validUntilUtc: expiry,
+    target: j['target'] as String? ?? '',
+  );
+}
 
 DateTime? _eolDate(Object? v) => v is String ? DateTime.tryParse(v) : null;
 
@@ -199,8 +210,14 @@ DateTime? _optDate(Object? v) => v is String ? DateTime.tryParse(v)?.toUtc() : n
 ExposureBand _band(Map<String, dynamic> j) => ExposureBand(label: j['label'] as String? ?? '', count: _int(j['count']));
 
 /// Reads an `ExposureReportDto`.
-ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
-      asOfUtc: _optDate(j['asOfUtc']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+ExposureReport exposureReportFromJson(Map<String, dynamic> j) {
+  if (j['basis'] != _kevBasis) throw const ApiException('The KEV policy has changed. Reload the dashboard.');
+  final asOf = _optDate(j['asOfUtc']);
+  if (asOf == null || j['devicesOpen'] is! int || j['devicesPastTarget'] is! int || j['cvesOpen'] is! int || j['deviceCvePairs'] is! int) {
+    throw const ApiException('The KEV report is incomplete.');
+  }
+  return ExposureReport(
+      asOfUtc: asOf,
       devicesOpen: _int(j['devicesOpen']),
       devicesPastTarget: _int(j['devicesPastTarget']),
       cvesOpen: _int(j['cvesOpen']),
@@ -226,3 +243,4 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
           ),
       ],
     );
+}

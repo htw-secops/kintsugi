@@ -14,8 +14,12 @@ public class NativeKevDetectionClockMigrationTests
         var migration = new NativeKevDetectionClock();
         Assert.All(migration.UpOperations, op => Assert.True(op is AddColumnOperation or CreateTableOperation));
         var columns = migration.UpOperations.OfType<AddColumnOperation>().ToList();
-        var applied = Assert.Single(columns, c => c.Table == "cpe_assessments" && c.Name == "ApplicabilityChecked");
-        Assert.False(Assert.IsType<bool>(applied.DefaultValue));
+        var applied = Assert.Single(columns, c => c.Table == "cpe_assessments" && c.Name == "ApplicabilityCheckedUtc");
+        Assert.True(applied.IsNullable);
+        Assert.Null(applied.DefaultValue);
+        Assert.Equal("timestamp with time zone", applied.ColumnType);
+        var pending = Assert.Single(columns, c => c.Table == "cpe_mappings" && c.Name == "ReconfirmationPending");
+        Assert.False(Assert.IsType<bool>(pending.DefaultValue));
         Assert.True(Assert.Single(columns, c => c.Table == "kev_backlog_snapshots" && c.Name == "Basis").IsNullable);
         Assert.Equal("kev_exposure_refresh", Assert.Single(migration.UpOperations.OfType<CreateTableOperation>()).Name);
 

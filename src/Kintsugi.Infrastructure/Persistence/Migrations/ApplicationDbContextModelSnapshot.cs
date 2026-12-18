@@ -916,8 +916,8 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<bool>("ApplicabilityChecked")
-                        .HasColumnType("boolean");
+                    b.Property<DateTimeOffset?>("ApplicabilityCheckedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("CpeMappingId")
                         .HasColumnType("uuid");
@@ -976,6 +976,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<string>("Product")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<bool>("ReconfirmationPending")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Status")
                         .IsRequired()

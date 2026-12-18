@@ -78,6 +78,9 @@ public class KevBacklogTests
         Assert.Equal(0, result.Today.DueWithin24Hours);
         Assert.Contains("48 hours", result.Target);
         var report = ExposureReport.Build(Now, reading, new Dictionary<string, Vulnerability>(), []);
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        Assert.Equal("kintsugi-detection-48h-v1", JsonSerializer.SerializeToElement(result, web).GetProperty("basis").GetString());
+        Assert.Equal(result.Basis, JsonSerializer.SerializeToElement(report, web).GetProperty("basis").GetString());
         Assert.Equal(result.Today.Overdue, report.DevicesPastTarget);
         Assert.Equal(result.Today.DevicesOpen, report.DevicesOpen);
         Assert.Equal(3, report.DeviceCvePairs);

@@ -43,10 +43,17 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 maxLength: 512,
                 nullable: true);
 
-            migrationBuilder.AddColumn<bool>(
-                name: "ApplicabilityChecked",
+            migrationBuilder.AddColumn<DateTimeOffset>(
+                name: "ApplicabilityCheckedUtc",
                 schema: "patching",
                 table: "cpe_assessments",
+                type: "timestamp with time zone",
+                nullable: true);
+
+            migrationBuilder.AddColumn<bool>(
+                name: "ReconfirmationPending",
+                schema: "patching",
+                table: "cpe_mappings",
                 type: "boolean",
                 nullable: false,
                 defaultValue: false);
@@ -95,9 +102,14 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 table: "host_kev_exposures");
 
             migrationBuilder.DropColumn(
-                name: "ApplicabilityChecked",
+                name: "ApplicabilityCheckedUtc",
                 schema: "patching",
                 table: "cpe_assessments");
+
+            migrationBuilder.DropColumn(
+                name: "ReconfirmationPending",
+                schema: "patching",
+                table: "cpe_mappings");
         }
     }
 }

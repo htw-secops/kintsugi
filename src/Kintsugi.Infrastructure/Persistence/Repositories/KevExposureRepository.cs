@@ -24,6 +24,12 @@ public sealed class KevExposureRepository(
         var stamp = await db.KevExposureRefreshes.AsNoTracking().SingleOrDefaultAsync(cancellationToken);
         if (stamp == null) return null;
 
+        // A zero has no rows to pin. Confirm the marker and the empty table in one statement
+        // so a concurrent positive refresh cannot look like an all-clear.
+        if (stamp.Findings == 0)
+            return await db.KevExposureRefreshes.AnyAsync(r => r.SyncedAtUtc == stamp.SyncedAtUtc &&
+                !db.HostKevExposures.Any(), cancellationToken) ? new KevReading(stamp, []) : null;
+
         // Pin the rows to the committed generation. A concurrent refresh or removal can only cause
         // an incomplete generation (rejected by IsCurrent), never a fabricated all-clear.
         var rows = await (
@@ -60,23 +66,27 @@ public sealed class KevExposureRepository(
         if (hosts.Count == 0 || !await db.Vulnerabilities.AnyAsync(v => v.KnownExploited, cancellationToken)) return null;
 
         // An orphaned assessment cannot certify that the current fleet has been scanned.
-        // Join only active installations and confirmed mappings. The hourly catalogue
-        // refresh is separate and does not renew the assessment clock.
+        // A reset removes the old assessment before a reviewer has decided what replaces it.
+        // Keep that installation pending. Never-mapped and deliberately excluded titles are
+        // outside coverage and must not prevent a refresh.
         var cutoff = now.AddHours(-2 * settings.SyncIntervalHours);
-        var confirmed = db.CpeMappings.AsNoTracking().Where(m => m.Status == CpeMappingStatus.Confirmed);
-        var current = db.CpeAssessments.AsNoTracking().Where(a => a.ApplicabilityChecked &&
+        var tracked = db.CpeMappings.AsNoTracking().Where(m => m.Status == CpeMappingStatus.Confirmed ||
+            (m.ReconfirmationPending && (m.Status == CpeMappingStatus.Unmapped || m.Status == CpeMappingStatus.Suggested)));
+        var current = db.CpeAssessments.AsNoTracking().Where(a =>
+            a.ApplicabilityCheckedUtc != null && a.ApplicabilityCheckedUtc == a.LastAssessedUtc &&
             a.LastAssessedUtc >= cutoff && a.LastAssessedUtc <= now && a.LastError == null);
         // Start from installations so a newly installed version without even a queue row is pending.
         // A positive on one subject cannot establish that a different subject tested negative.
-        var applications = from m in confirmed
+        var applications = from m in tracked
                            join app in db.InstalledApplications on m.SubjectKey equals app.Name.ToLower()
                            join h in db.Hosts on app.HostId equals h.Id
                            where m.SubjectKind == CpeSubjectKind.Application && h.DeletedAtUtc == null
-                           select new { MappingId = m.Id, app.HostId, app.Name, app.Version };
+                           select new { MappingId = m.Id, m.Status, app.HostId, app.Name, app.Version };
         var coverage = await applications.Select(i => new
         {
             i.HostId,
-            Ready = current.Any(a => a.CpeMappingId == i.MappingId && a.Version == i.Version)
+            Ready = i.Status == CpeMappingStatus.Confirmed &&
+                current.Any(a => a.CpeMappingId == i.MappingId && a.Version == i.Version)
         }).Distinct().ToListAsync(cancellationToken);
         var pending = coverage.Where(i => !i.Ready).Select(i => i.HostId).ToHashSet();
         var healthy = coverage.Any(i => i.Ready);
@@ -88,20 +98,21 @@ public sealed class KevExposureRepository(
             join v in db.Vulnerabilities on m.VulnerabilityId equals v.Id
             join a in db.CpeAssessments on m.CpeAssessmentId equals a.Id
             join app in applications on new { MappingId = a.CpeMappingId, a.Version } equals new { app.MappingId, app.Version }
-            where v.KnownExploited
-            select new { app.HostId, v.CveId, app.Name, app.Version, a.ApplicabilityChecked,
+            where v.KnownExploited && app.Status == CpeMappingStatus.Confirmed
+            select new { app.HostId, v.CveId, app.Name, app.Version, a.ApplicabilityCheckedUtc,
                 a.LastAssessedUtc, a.LastError })
             .Distinct().ToListAsync(cancellationToken);
-        if (appMatches.Any(m => !m.ApplicabilityChecked || m.LastError != null ||
+        if (appMatches.Any(m => m.ApplicabilityCheckedUtc != m.LastAssessedUtc || m.LastError != null ||
             m.LastAssessedUtc is not { } at || at < cutoff || at > now)) return null;
         var matches = appMatches.Select(m => new KevMatch(m.HostId, m.CveId, m.Name, m.Version)).ToList();
 
-        var osMappings = confirmed.Where(m => m.SubjectKind == CpeSubjectKind.OperatingSystem);
+        var osMappings = tracked.Where(m => m.SubjectKind == CpeSubjectKind.OperatingSystem);
         var osKeys = (await osMappings.Select(m => m.SubjectKey).ToListAsync(cancellationToken)).ToHashSet();
         if (osKeys.Count > 0)
         {
             var ready = (await (from a in current
                                join m in osMappings on a.CpeMappingId equals m.Id
+                               where m.Status == CpeMappingStatus.Confirmed
                                select new { m.SubjectKey, a.Version }).ToListAsync(cancellationToken))
                 .Select(a => (a.SubjectKey, a.Version)).ToHashSet();
             var osMatches = (await vulnerabilities.GetKnownExploitedOperatingSystemCveMatchesAsync(cancellationToken))

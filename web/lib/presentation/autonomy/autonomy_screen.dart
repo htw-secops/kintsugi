@@ -74,8 +74,8 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   /// How many CVEs the fleet has in all: more than [_cves] holds when the page limit cut it.
   int? _cveTotal;
 
-  /// The KEV backlog for the chart beside the calendar, and how much of the fleet CVE mapping has assessed. Null until read,
-  /// and left null if it cannot be, so the calendar is then drawn alone.
+  /// The KEV chart appears beside the calendar after the first request. A failed initial read
+  /// shows an unavailable state, and later reads can recover without reloading the screen.
   KevBacklog? _kev;
   Timer? _kevPoll;
   bool _readingKev = false;
@@ -112,9 +112,12 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     try {
       final kev = await locator<GetKevBacklog>()();
       if (mounted && kev != _kev) setState(() => _kev = kev);
-    } on ApiException {
-      // A transient request failure cannot extend the displayed reading's own expiry.
-      // The next poll can recover without reloading the screen.
+    } on ApiException catch (error) {
+      // An older API has no native route. Drop the point immediately on rollback.
+      // A transient request failure cannot extend a previous reading's own expiry.
+      if (mounted && (error.statusCode == 404 || _kev == null)) {
+        setState(() => _kev = const KevBacklog(series: [], today: null, target: ''));
+      }
     } finally {
       _readingKev = false;
     }

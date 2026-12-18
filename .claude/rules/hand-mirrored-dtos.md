@@ -61,7 +61,13 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   (`EndpointUrl`, `HealthAudience`, `HealthCallers[n]`, `HorizonCallers[n]`, `KevCallers[n]`, `RemovalCallers[n]`) are what put a field error under its box.
 - **`HostRemovalResponse` (`POST /api/integration/v1/host-removal`, IP-1257) is mirrored by hand by GW Tools' decommission** (IP-1258), snake_case, pinned per property: `serial` (normalised) and `result`, a closed set of four words (`removal_requested`, `already_removed`, `not_found`, `server_refused`). The caller treats anything but a 200 with one of them as a failure, so a new word is a contract change on both cards.
 - **`IntegrationKevFindingsResponse` (`GET /api/integration/v1/kev-findings`) is mirrored by hand by the caller's collector**, snake_case, pinned
-  per property like host health. `state` is a closed set of words (`open`, `stale_duplicate`, `unmatched`) `found_at` may be null, and so may `exprt_rating` (the source's own risk word, upper-cased: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) and `kev_due_date` (CISA's due date as a plain date like `2026-11-22`, from the CVE row; null when vulnerability assessment is off, since that writes the row). They are facts as received, not a fix-by date: the caller works that out, and null means unknown, never "not overdue".
+  per property like host health. Only accept `source: kintsugi`, `source_ok: true` and a current `synced_at` through `valid_until` window,
+  including for an empty `findings` list. An unavailable reading cannot certify a zero. Rows are open native CISA KEV detections.
+  `found_at` and `first_seen_at` give the earliest open detection for a serial and CVE. Exclude rows without a serial from device totals.
+  `kev_due_date` is optional catalogue metadata. Legacy scanner fields are null or false. Pub/Sub messages only prompt a fresh authenticated GET.
+- **`KevBacklogDto` and `ExposureReportDto`** on `/api/admin/autonomy/v2/` mirror `web/lib/data/models/autonomy_mapper.dart`.
+  Both require `basis` equal to `KevBacklogSnapshot.NativeBasis` for the 48-hour detection policy. A null `today` or expired
+  `validUntilUtc` means unavailable. Keep the versioned CSV, API and browser paths in step. Older tabs used a different clock.
 - **`RegisterHostRequest.isServer` (IP-1128) is sent by Windows and Linux, never macOS**, mirrored by
   `CreateHostCommand.IsServer` (`bool?`) and kept as `Host.Role`. Each agent sends `true` or `false` when it could read the
   answer and **omits the field when it could not** (`Option<bool>` with `skip_serializing_if`, from

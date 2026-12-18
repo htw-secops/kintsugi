@@ -42,7 +42,10 @@ public record ExposureReportDto(
     IReadOnlyList<ExposureBandDto> SeverityBands,
     DateTimeOffset? ZeroByUtc,
     string ZeroByNote,
-    IReadOnlyList<ExposureReportRowDto> Rows);
+    IReadOnlyList<ExposureReportRowDto> Rows)
+{
+    public string Basis => KevBacklogSnapshot.NativeBasis;
+}
 
 /// <summary>
 /// Builds <see cref="ExposureReportDto"/> from what the KEV backlog already reads, so this report and the Autonomy

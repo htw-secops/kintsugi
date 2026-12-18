@@ -30,6 +30,8 @@ KevBacklog _backlog({int recorded = 0, KevBacklogPoint? today}) => KevBacklog(
 void main() {
   test('the mapper reads the server\'s answer, and is happy with a day nobody recorded yet', () {
     final kev = kevBacklogFromJson({
+      'basis': 'kintsugi-detection-48h-v1',
+      'syncedAtUtc': '2026-11-27T00:00:00Z',
       'series': [
         {'dateUtc': '2026-11-26T00:00:00+00:00', 'devicesOpen': 5, 'withinTarget': 3, 'overdue': 2, 'dueWithin24Hours': 1, 'overdueNotSeen7Days': 1, 'topCveId': 'CVE-2026-0001', 'topCveDevices': 4},
       ],
@@ -44,6 +46,21 @@ void main() {
     expect(kev.today!.overdue, 3);
     expect(kev.today!.topCveId, isNull);
     expect(kevBacklogFromJson({'today': <String, dynamic>{}}).series, isEmpty);
+  });
+
+  test('a missing or different policy discards the whole series, including a plausible current point', () {
+    for (final basis in [null, 'catalogue-14-days']) {
+      final point = {'dateUtc': '2026-11-27T00:00:00Z', 'devicesOpen': 3, 'overdue': 1, 'withinTarget': 2, 'dueWithin24Hours': 0};
+      final reading = kevBacklogFromJson({
+        if (basis != null) 'basis': basis,
+        'syncedAtUtc': '2026-11-27T00:00:00Z',
+        'validUntilUtc': '2026-11-27T00:15:00Z',
+        'today': point,
+        'series': [point],
+      });
+      expect(reading.today, isNull);
+      expect(reading.series, isEmpty);
+    }
   });
 
   group('Patch Tuesday', () {
@@ -112,7 +129,7 @@ void main() {
 
     testWidgets('a stale or legacy reading is unavailable and never zero', (tester) async {
       for (final raw in [null, {'devicesOpen': 41, 'dueWithin7Days': 3}, {'devicesOpen': 0, 'dueWithin24Hours': 0}]) {
-        await pump(tester, kevBacklogFromJson({'today': raw}));
+        await pump(tester, kevBacklogFromJson({'basis': 'kintsugi-detection-48h-v1', 'today': raw}));
         expect(find.byKey(const Key('kev-unavailable')), findsOneWidget);
         expect(find.byKey(const Key('kev-overdue')), findsNothing);
       }

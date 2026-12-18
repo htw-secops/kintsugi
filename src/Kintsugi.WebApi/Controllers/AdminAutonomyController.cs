@@ -47,7 +47,10 @@ public class AdminAutonomyController : ControllerBase
     /// <summary>Devices with an exploited (KEV) CVE open, per day, and how many are overdue (over 48 hours since first detection). The
     /// series starts the day it was first recorded; nothing before it is invented.</summary>
     /// <param name="days">7 to 365; 60 when outside that.</param>
-    [HttpGet("kev-backlog")]
+    // Separate admin paths so an open, older tab cannot read a missing point as zero
+    // or label a 48-hour count with its former 14-day policy during a rolling deploy.
+    [HttpGet("v2/kev-backlog")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(KevBacklogDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<KevBacklogDto>> KevBacklog([FromQuery] int days = 60, CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetKevBacklogQuery(days), cancellationToken));
@@ -71,13 +74,15 @@ public class AdminAutonomyController : ControllerBase
 
     /// <summary>The known-exploited CVEs still open on a device: how many, how old (CISA's listing date and Kintsugi's own
     /// first-seen date), by severity, and an estimate of when devices open reaches zero. The same figures as the KEV chart.</summary>
-    [HttpGet("exposure-report")]
+    [HttpGet("v2/exposure-report")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(ExposureReportDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ExposureReportDto>> GetExposureReport(CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetExposureReportQuery(), cancellationToken));
 
     /// <summary>The same report's CVE rows as a CSV file.</summary>
-    [HttpGet("exposure-report.csv")]
+    [HttpGet("v2/exposure-report.csv")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [Produces("text/csv")]
     public async Task<IActionResult> ExposureReportCsv(CancellationToken cancellationToken = default)
     {

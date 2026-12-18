@@ -46,8 +46,11 @@ public class CpeAssessment : BaseEntity
     /// the Vulnerabilities screen leads with.</summary>
     public int KnownExploitedCount { get; private set; }
 
-    /// <summary>Older assessments predate local checks of NVD version ranges. Reassess their KEVs first.</summary>
-    public bool ApplicabilityChecked { get; private set; }
+    /// <summary>The exact assessment whose NVD version ranges were checked. If an older server
+    /// replaces the matches during a rollback it advances only LastAssessedUtc, invalidating this proof.</summary>
+    public DateTimeOffset? ApplicabilityCheckedUtc { get; private set; }
+
+    public bool ApplicabilityChecked => ApplicabilityCheckedUtc != null && ApplicabilityCheckedUtc == LastAssessedUtc;
 
     /// <summary>Why the last attempt failed, when it did. Kept so a pair that NVD rejects — an
     /// unescapable version, a product withdrawn from the dictionary — surfaces on the screen
@@ -78,10 +81,10 @@ public class CpeAssessment : BaseEntity
     /// replaces the match rows.</summary>
     public void RecordAssessment(int matchCount, int knownExploitedCount)
     {
-        ApplicabilityChecked = true;
         MatchCount = matchCount;
         KnownExploitedCount = knownExploitedCount;
         LastAssessedUtc = DateTimeOffset.UtcNow;
+        ApplicabilityCheckedUtc = LastAssessedUtc;
         LastError = null;
         MarkUpdated();
     }

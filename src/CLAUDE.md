@@ -746,8 +746,9 @@ vulnerable entry for the same CPE part, vendor and product rules out the install
 It checks exact versions and inclusive and exclusive bounds across alternatives. Environmental requirements
 do not define affected releases. Missing evidence, negations, unknown version syntax and plausible
 alternatives keep the candidate. A partial page fails the assessment and preserves the previous matches.
-The assessment queue prioritises cached KEV matches from before this check was introduced. Match changes
-commit with the counts so an interrupted refresh cannot appear to close a detection.
+The assessment queue prioritises unchecked KEV matches. Match changes, counts and `ApplicabilityCheckedUtc`
+commit together. The check belongs only to the matching `LastAssessedUtc`. If a rolled-back writer replaces
+the matches, the timestamps diverge and the next version-aware run rechecks them before publication.
 
 **An administrator's "not affected" applies to the whole product.** Only use this for a decision that
 holds across all releases. Version-specific exclusions belong in the assessment. `CveNotAffected`
@@ -2508,8 +2509,10 @@ CISA's due date is reference information. Reserved scanner fields stay null or f
 minutes. `RecordKevExposuresCommand` updates the exposure rows and their generation marker in one save.
 Continuous detections keep their clocks. A verified closure ends an episode, so a recurrence starts a new
 one. A missing, failed or stale assessment of a confirmed installed version blocks a closure on that
-host, even when another version has a healthy result. This includes supported OSV package triples. The
-worker withholds a zero while an assessment is pending. A failed version write discards the tracked
+host, even when another version has a healthy result. This includes supported OSV package triples.
+Resetting a confirmed mapping keeps installed copies pending through re-suggestion, until a reviewer
+excludes the title or a replacement assessment completes. Never-mapped titles remain outside coverage.
+The worker withholds a zero while an assessment is pending. A failed version write discards the tracked
 assessment and its matches together. A successful zero has a marker too. Check `source_ok`, `synced_at` and `valid_until` before
 using a reading. It expires after 15 minutes or when the catalogue reaches three hours, whichever is sooner.
 When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishes a refresh hint after
@@ -2902,7 +2905,7 @@ old copy when a fetch fails. `WindowsPatchCompliance.Windows11_24H2HomeProEndUtc
 network devices are not covered, and the report says so. The CSV holds text agents reported (the OS name), so `EndOfLifeReport.Cell` quotes it and neutralises a leading `=`, `+`, `-` or `@`.
 
 **The exposure report and KEV backlog share the same committed native detections.**
-`GET /api/admin/autonomy/kev-backlog?days=` counts each managed serial once. Its oldest open detection
+`GET /api/admin/autonomy/v2/kev-backlog?days=` counts each managed serial once. Its oldest open detection
 sets its age. From 24 through 48 elapsed hours the device is due within a day. It becomes overdue only
 after 48 hours. The clock starts when Kintsugi first records the affected device and CVE, so age is a lower
 bound for exposures that predate collection. Catalogue dates and third-party findings never set that clock.
@@ -2913,7 +2916,9 @@ previous policy stay stored separately by basis and are excluded from the new tr
 Today's point is calculated at read time and is unavailable while the reading is stale or incomplete.
 The Autonomy screen refreshes the backlog every minute and hides the point at `validUntilUtc`
 even if a request is in flight or offline.
-`GET /api/admin/autonomy/exposure-report` and its CSV provide CVE detail. Age bands count serial and
+`GET /api/admin/autonomy/v2/exposure-report` and its CSV provide CVE detail. Both JSON responses identify
+the policy with `basis`. The versioned admin paths keep older dashboards from labelling these readings with
+the former policy. Reload already-open tabs when switching releases. Age bands count serial and
 CVE pairs, severity bands count CVEs and the headline counts unique serials. `ExposureReport.ZeroBy`
 requires at least seven comparable points over the last 30 days and a falling trend. Coverage depends
 on confirmed mappings, identifiable operating system versions and supported package ecosystems.

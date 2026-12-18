@@ -68,6 +68,10 @@ public class CpeMapping : BaseEntity
     /// <summary>When a human accepted the vendor and product. Null in every other state.</summary>
     public DateTimeOffset? ConfirmedAtUtc { get; private set; }
 
+    /// <summary>A reset discards a confirmed mapping's assessments. Until the reviewer decides
+    /// again, their absence is not evidence that the installed product has been fixed.</summary>
+    public bool ReconfirmationPending { get; private set; }
+
     private CpeMapping()
     {
     }
@@ -170,6 +174,7 @@ public class CpeMapping : BaseEntity
         SuggestionSource = source;
         Status = CpeMappingStatus.Confirmed;
         ConfirmedAtUtc = DateTimeOffset.UtcNow;
+        ReconfirmationPending = false;
         MarkUpdated();
     }
 
@@ -189,6 +194,7 @@ public class CpeMapping : BaseEntity
         Vendor = null;
         Product = null;
         Status = CpeMappingStatus.NotApplicable;
+        ReconfirmationPending = false;
         SuggestionSource = CpeSuggestionSource.None;
         SuggestionNotes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim();
         ConfirmedAtUtc = null;
@@ -199,6 +205,7 @@ public class CpeMapping : BaseEntity
     /// suggestion a reviewer rejected without having a better one to hand.</summary>
     public void Reset()
     {
+        ReconfirmationPending |= Status == CpeMappingStatus.Confirmed;
         Vendor = null;
         Product = null;
         Status = CpeMappingStatus.Unmapped;

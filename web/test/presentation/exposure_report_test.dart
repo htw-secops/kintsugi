@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
 import 'package:kintsugi_web/presentation/autonomy/exposure_report_dialog.dart';
 
 Map<String, dynamic> _json({String? zeroBy}) => {
+      'basis': 'kintsugi-detection-48h-v1',
       'asOfUtc': '2026-12-17T12:00:00Z',
       'devicesOpen': 4,
       'devicesPastTarget': 3,
@@ -28,6 +30,13 @@ Map<String, dynamic> _json({String? zeroBy}) => {
     };
 
 void main() {
+  test('a previous policy or a missing count cannot be labelled as a current 48-hour report', () {
+    for (final data in [_json()..remove('basis'), _json()..['basis'] = 'catalogue-14-days', _json()..remove('devicesPastTarget')]) {
+      expect(() => exposureReportFromJson(data), throwsA(isA<ApiException>()));
+    }
+    expect(exposureReportCsvUrl, '/api/admin/autonomy/v2/exposure-report.csv');
+  });
+
   test('the mapper reads dates, bands and rows, and keeps nulls as null', () {
     final r = exposureReportFromJson(_json());
     expect(r.devicesOpen, 4);

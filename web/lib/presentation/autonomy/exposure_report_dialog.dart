@@ -7,7 +7,7 @@ import '../../domain/entities/autonomy.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 
 /// Where the CSV of the same report is served. A plain GET with the session cookie, answered as an attachment.
-const exposureReportCsvUrl = '/api/admin/autonomy/exposure-report.csv';
+const exposureReportCsvUrl = '/api/admin/autonomy/v2/exposure-report.csv';
 
 String _day(DateTime? d) => d == null ? 'unknown' : DateFormat('d MMM yyyy').format(d.toLocal());
 
@@ -82,8 +82,8 @@ class ExposureReportBody extends StatelessWidget {
         Text('When this may reach zero', style: bold),
         Text(report.zeroByUtc == null ? 'No date. ${report.zeroByNote}' : '${_day(report.zeroByUtc)}. ${report.zeroByNote}', key: const Key('exposure-zero')),
         const SizedBox(height: 12),
-        const Text('Only applications and operating systems with a confirmed CPE mapping are checked, and network devices are not. '
-            'These numbers are a floor, not the whole estate.', key: Key('exposure-floor')),
+        const Text('Coverage includes mapped applications and operating systems, plus supported Linux packages. '
+            'Unmapped software and network devices can leave gaps in these counts.', key: Key('exposure-floor')),
       ]),
     );
   }
