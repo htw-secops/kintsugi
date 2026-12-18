@@ -97,6 +97,14 @@ public class NvdClient : INvdClient
         return records;
     }
 
+    public async Task<NvdCveRecord?> GetCveAsync(string cveId, string? apiKey, CancellationToken cancellationToken)
+    {
+        var url = $"{CveEndpoint}?cveId={Uri.EscapeDataString(cveId)}";
+        var response = await GetAsync<CveResponse>(url, apiKey, cancellationToken);
+        var item = response?.Vulnerabilities?.FirstOrDefault();
+        return item is null ? null : ToRecord(item.Cve);
+    }
+
     public async Task<bool> CpeExistsAsync(string cpeMatchString, string? apiKey, CancellationToken cancellationToken)
     {
         var url = $"{CpeEndpoint}?cpeMatchString={Uri.EscapeDataString(cpeMatchString)}&resultsPerPage=1";

@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Known-exploited vulnerabilities now come from CISA's and VulnCheck's lists only. Kintsugi no longer reads CrowdStrike's findings, so the CrowdStrike page under Vulnerabilities is gone."
+    },
+    {
+      "kind": "improved",
+      "text": "A device's page lists the exploited CVEs open on it, with who listed each one (CISA, VulnCheck or both) and when. The KEV backlog on the Autonomy page now counts its 14 days from the day CISA listed the CVE, so the overdue number can step up once."
+    },
+    {
+      "kind": "improved",
+      "text": "Chrome and Edge are updated when a listed exploited CVE matches the installed version and the browser is behind the newest version Kintsugi knows. Settings > CrowdStrike keeps the API client and the browser choice; the grace period and last-sync parts are gone."
+    }
+  ]
+}

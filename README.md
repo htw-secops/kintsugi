@@ -380,25 +380,16 @@ could ask the vendor's API instead.
   in #33.
 * `/swagger` is reachable without signing in — route disclosure only, but worth knowing.
 
-## CrowdStrike known-exploited findings (patch priority)
+## Known-exploited vulnerabilities (CISA and VulnCheck)
 
-Kintsugi can ask CrowdStrike Falcon which known-exploited vulnerabilities (CISA KEV) are open on each device and which
-Windows update (KB) fixes each one. Updates that close a KEV are downloaded and installed **first**; nothing else about
-patching changes, and nothing is installed outside the normal approval rings. If a device is COMPLIANT in Kintsugi but
-CrowdStrike still has the KEV open after a grace period (48 hours by default), the device page shows `FALCON_MISMATCH`
-with the CVE and the KB.
+Kintsugi reads CISA's known-exploited list (KEV) hourly and, when a VulnCheck community token is set, VulnCheck's every 15 minutes.
+It matches each listed CVE to the applications and operating systems installed on your devices. A device's page lists the exploited
+CVEs open on it, and the Autonomy page charts how many devices still have one open past 14 days from CISA's listing date. A
+Chrome or Edge on a device that has a listed CVE and is behind the newest known version can be updated automatically, if an
+administrator opted in to that browser in Settings > CrowdStrike.
 
-To turn it on (someone with Falcon console access creates the API client):
-
-1. In Falcon, create an API client with **read-only** scopes: Vulnerabilities (Spotlight) Read and Hosts Read. No write scope.
-2. As an administrator, save it: `PUT /api/admin/falcon-settings` with `enabled`, `clientId`, `clientSecret`, and optionally
-   `apiBaseUrl` (default `https://api.crowdstrike.com`) and `graceHours`. The secret is never shown again. A blank secret keeps the stored one.
-3. The server pulls hourly. `GET /api/admin/falcon-settings` shows the last sync: findings, stale duplicates, unmatched, and the last error.
-
-Findings are matched to devices by the CrowdStrike device ID the agent reports (see the security agent provider section),
-then serial number, then hostname. A finding on an old device ID is shown as a stale duplicate and not counted. If
-Falcon is unreachable, patching carries on in the normal order. Another scanner can be added by implementing
-`IVulnerabilitySource`.
+Kintsugi no longer reads CrowdStrike's vulnerability findings. The Falcon API client in Settings > CrowdStrike is still used to
+tag hosts and to download the sensor installer.
 
 ## Installing a missing security agent (CrowdStrike Falcon first)
 

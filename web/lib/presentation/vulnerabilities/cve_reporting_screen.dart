@@ -23,7 +23,9 @@ import 'cve_remediation_panel.dart';
 import 'cve_statement.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
+import 'cve_impact_card.dart';
 import 'finding_in_words.dart';
+import 'recent_cves_panel.dart';
 import 'vulnerabilities_bloc.dart';
 import 'vulnerability_sources.dart';
 
@@ -63,8 +65,8 @@ class CveReportingScreen extends StatelessWidget {
       );
 }
 
-/// What the table under the tabs shows: the CVEs themselves, or who they hit.
-enum _View { cves, applications, devices }
+/// What the table under the tabs shows: the CVEs themselves, what was listed lately, or who they hit.
+enum _View { cves, applications, devices, recent }
 
 /// The most devices the Devices affected tab lists: the server's own limit.
 const _devicesListed = 500;
@@ -79,15 +81,19 @@ class _VulnerabilitiesView extends StatefulWidget {
 }
 
 class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
+  // "Recently listed" is a view over a different list, kept here rather than in the bloc: the bloc's query (filters,
+  // sort, page) means nothing to it.
   late _View _view = switch (widget.initialView) {
     'applications' => _View.applications,
     'devices' => _View.devices,
+    'recent' => _View.recent,
     _ => _View.cves,
   };
 
   // Null until loaded, and again if the load failed: the tab then shows no number rather than 0.
   List<ExposedApplication>? _applications;
   MostExposedDevices? _devices;
+  final _card = GlobalKey<CveImpactCardState>();
 
   @override
   void initState() {
@@ -127,6 +133,8 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                 'exploited in the wild.',
             children: [
               if (state.error != null) AlertBox.error(state.error!),
+              CveImpactCard(key: _card),
+              const SizedBox(height: 20),
               if (overview != null) ...[
                 _SummaryPanel(summary: overview.summary),
                 const SizedBox(height: 12),
@@ -143,7 +151,9 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                   knownExploitedCount: overview.summary.knownExploitedCount,
                 ),
                 const SizedBox(height: 12),
-                if (_view == _View.applications)
+                if (_view == _View.recent)
+                  RecentCvesPanel(onOpen: (id) => _card.currentState?.openFor(id))
+                else if (_view == _View.applications)
                   _applications == null
                       ? const EmptyPanel('Loading…')
                       : AffectedApplicationsTable(applications: _applications!)
@@ -162,7 +172,7 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                   _FindingsTable(findings: overview.findings, state: state),
                   _Paginator(overview: overview),
                 ],
-                if (overview.notAffected.isNotEmpty) _NotAffectedList(decisions: overview.notAffected),
+                if (_view != _View.recent && overview.notAffected.isNotEmpty) _NotAffectedList(decisions: overview.notAffected),
               ] else if (state.loading)
                 const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator()),
             ],
@@ -367,6 +377,7 @@ class _FilterBar extends StatelessWidget {
             segments: [
               ButtonSegment(value: 'exploited', label: Text('Known exploited ($knownExploitedCount)')),
               ButtonSegment(value: 'all', label: Text('All matched CVEs ($totalCveCount)')),
+              const ButtonSegment(value: 'recent', label: Text('Recently listed')),
               ButtonSegment(value: 'applications', label: Text('Applications affected${applicationCount == null ? '' : ' ($applicationCount)'}')),
               ButtonSegment(value: 'devices', label: Text('Devices affected${deviceCount == null ? '' : ' ($deviceCount)'}')),
             ],
@@ -374,6 +385,7 @@ class _FilterBar extends StatelessWidget {
               switch (view) {
                 _View.applications => 'applications',
                 _View.devices => 'devices',
+                _View.recent => 'recent',
                 _View.cves => knownExploitedOnly ? 'exploited' : 'all',
               },
             },
@@ -383,6 +395,7 @@ class _FilterBar extends StatelessWidget {
               onView(switch (value) {
                 'applications' => _View.applications,
                 'devices' => _View.devices,
+                'recent' => _View.recent,
                 _ => _View.cves,
               });
               if (value == 'exploited' || value == 'all') {

@@ -3,6 +3,7 @@ using Moq;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.PatchFailures;
+using Kintsugi.Application.PatchFailures.Commands.PostRepairWaitingAlert;
 using Kintsugi.Application.PatchFailures.Commands.DraftPatchFailureRepairs;
 using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Application.UpgradePaths.Commands.RefreshUpgradePath;
@@ -21,6 +22,7 @@ public class DraftPatchFailureRepairsCommandHandlerTests
     private readonly Mock<ISender> _sender = new();
     private readonly Mock<IVulnerabilityRepository> _vulnerabilities = new();
     private readonly List<ApplicationCveMatch> _exploited = [];
+    private readonly List<ApplicationCveMatch> _vulnCheckListed = [];
     private readonly RepairDraftAttempts _attempts = new();
     private readonly List<PatchFailure> _outstanding = [];
     private readonly Dictionary<string, UpgradePath> _pathsByName = new(StringComparer.OrdinalIgnoreCase);
@@ -29,6 +31,7 @@ public class DraftPatchFailureRepairsCommandHandlerTests
     {
         _failures.Setup(f => f.GetAllOutstandingAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _outstanding);
         _vulnerabilities.Setup(v => v.GetKnownExploitedApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _exploited);
+        _vulnerabilities.Setup(v => v.GetVulnCheckListedApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _vulnCheckListed);
         _paths.Setup(p => p.GetAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string name, string platform, CancellationToken _) =>
                 _pathsByName.TryGetValue(name, out var path) && path.Platform == platform ? path : null);
@@ -254,5 +257,34 @@ public class DraftPatchFailureRepairsCommandHandlerTests
         await Create().Handle(new DraftPatchFailureRepairsCommand(), CancellationToken.None);
 
         VerifyRefreshed("7-Zip", Times.Once());
+    }
+
+    [Fact]
+    public async Task ADraftForAnApplicationVulnCheckListsAnExploitedCveFor_IsAnnouncedAsWaitingToBeSigned()
+    {
+        _vulnCheckListed.Add(new ApplicationCveMatch("7-zip", "23.01", "CVE-2026-0002"));
+        Path("7-Zip");
+        Failure("7-Zip");
+
+        var result = await Create().Handle(new DraftPatchFailureRepairsCommand(), CancellationToken.None);
+
+        Assert.Equal(1, result.Drafted);
+        Assert.Equal("7-Zip (Windows): signing the repair lets Kintsugi fix CVE-2026-0002", Assert.Single(result.WaitingToSign!));
+        _sender.Verify(s => s.Send(
+            It.Is<PostRepairWaitingAlertCommand>(c => c.Repairs.Single().CveIds.Single() == "CVE-2026-0002"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ADraftForAnApplicationNoListNames_IsNotAnnounced()
+    {
+        Path("7-Zip");
+        Failure("7-Zip");
+        Failure("7-Zip");
+
+        var result = await Create().Handle(new DraftPatchFailureRepairsCommand(), CancellationToken.None);
+
+        Assert.Equal(1, result.Drafted);
+        Assert.Empty(result.WaitingToSign!);
+        _sender.Verify(s => s.Send(It.IsAny<PostRepairWaitingAlertCommand>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

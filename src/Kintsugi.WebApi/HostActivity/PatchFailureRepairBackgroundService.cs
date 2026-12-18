@@ -34,6 +34,11 @@ public class PatchFailureRepairBackgroundService : BackgroundService
                     _logger.LogInformation("Drafted {Count} script repairs for failing patches; they wait for a human to sign them", result.Drafted);
                 }
 
+                foreach (var line in result.WaitingToSign ?? Array.Empty<string>())
+                {
+                    _logger.LogWarning("Waiting for a signature: {Line}", line);
+                }
+
                 foreach (var note in result.Notes)
                 {
                     _logger.LogInformation("No repair drafted: {Note}", note);

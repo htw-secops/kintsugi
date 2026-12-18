@@ -82,6 +82,9 @@ services:
       # blank means the page falls back to the address it was reached on and says so. See
       # IAgentApiOptions.
       AGENT_API_BASE_URL: ${AGENT_API_BASE_URL:-}
+      # Optional. A VulnCheck Community token (free): lets the hourly refresh add VulnCheck's list of exploited CVEs, which
+      # often names them before CISA does. Blank means CISA's list only. A secret: set it in .env, never in a tracked file.
+      VULNCHECK_API_TOKEN: ${VULNCHECK_API_TOKEN:-}
     volumes:
       # CaService's persistent home for the agent fleet's CA keypair (generated on first run if
       # missing). agent-ca-private holds both ca.crt and ca.key; only the api service ever mounts

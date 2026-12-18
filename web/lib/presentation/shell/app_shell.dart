@@ -272,11 +272,6 @@ class _Sidebar extends StatelessWidget {
                 if (inVulnerabilities) _SubNav(
                   children: [
                     _SubNavLink(
-                      label: 'CrowdStrike',
-                      path: Routes.vulnerabilitiesFalcon,
-                      selected: location == Routes.vulnerabilitiesFalcon,
-                    ),
-                    _SubNavLink(
                       label: 'CVE Mapping',
                       path: Routes.vulnerabilitiesMapping,
                       selected: location == Routes.vulnerabilitiesMapping,

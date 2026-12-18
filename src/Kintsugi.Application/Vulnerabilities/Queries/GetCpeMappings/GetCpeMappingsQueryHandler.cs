@@ -67,6 +67,9 @@ public class GetCpeMappingsQueryHandler : IRequestHandler<GetCpeMappingsQuery, I
             }
         }
 
+        // CISA's own vendor and product names, for "CISA lists N exploited CVEs for this" — see KevNameMatch.
+        var kevNames = await _repository.GetKevProductNamesAsync(cancellationToken);
+
         var result = new List<CpeMappingDto>(mappings.Count);
 
         foreach (var mapping in mappings)
@@ -103,7 +106,8 @@ public class GetCpeMappingsQueryHandler : IRequestHandler<GetCpeMappingsQuery, I
                 summary?.LastError,
                 isOs ? osReasons.GetValueOrDefault(mapping.SubjectKey) : null,
                 confidence.Level,
-                confidence.Reason));
+                confidence.Reason,
+                KevNameMatch.CountFor(mapping.Vendor, mapping.Product, kevNames)));
         }
 
         // Suggested first, then a mapping that already puts devices on an exploited CVE (a wrong one shows up as
