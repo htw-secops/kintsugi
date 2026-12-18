@@ -151,7 +151,11 @@ public partial class KevExposureRepositoryTests
         var (host, v) = Seed(db);
         if (variant != "other-platform") WindowsHost(db, host);
         var clock = new Clock();
-        var old = clock.Now.AddDays(-5);
+        // A held clock came from PostgreSQL, whose precision is microseconds.
+        // Exercise a finer .NET system clock on every runner, including macOS.
+        var observed = DateTimeOffset.FromUnixTimeSeconds(clock.Now.ToUnixTimeSeconds()).AddMicroseconds(290_005);
+        var old = observed.AddDays(-5);
+        clock.Now = observed.AddTicks(9);
         var parent = host.Id;
         if (variant == "other-host")
         {
@@ -170,6 +174,7 @@ public partial class KevExposureRepositoryTests
         db.AddRange(manager, app, Earlier(host, v, old, app.Name, "nvd-kev-auto"));
         var store = await WithApplications(clock, RuleFor(v.CveId, "microsoft:app_installer"));
         var reading = await Refresh(db, clock, store);
+        Assert.Equal(observed, reading.Refresh.SyncedAtUtc);
         var coverage = reading.Refresh.Coverage!;
         Assert.Equal(expected, coverage.ApplicationsWithoutRule);
         Assert.Equal(expected, coverage.Applications - coverage.UnidentifiedApplications);
