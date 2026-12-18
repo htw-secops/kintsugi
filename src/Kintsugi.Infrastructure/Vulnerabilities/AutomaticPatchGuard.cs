@@ -156,7 +156,7 @@ public sealed class AutomaticPatchGuard(ApplicationDbContext db, IUpgradePathRep
         var proofs = await (
             from m in db.VulnerabilityMatches.AsNoTracking()
             join a in db.CpeAssessments on m.CpeAssessmentId equals a.Id
-            join mapping in db.CpeMappings on a.CpeMappingId equals mapping.Id
+            join mapping in db.CpeMappings.WithoutComponentConflicts() on a.CpeMappingId equals mapping.Id
             join v in db.Vulnerabilities on m.VulnerabilityId equals v.Id
             where mapping.Status == CpeMappingStatus.Confirmed && a.LastError == null &&
                 (host == null || mapping.SubjectKind == CpeSubjectKind.OperatingSystem ||

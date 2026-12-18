@@ -14,6 +14,7 @@ public static partial class KevProductIdentity
     public static KevProduct? Resolve(CpeSubjectKind kind, string subject, CpeMapping? mapping)
     {
         if (mapping is { ReconfirmationPending: true } or { Status: CpeMappingStatus.NotApplicable }) return null;
+        if (mapping is { Status: CpeMappingStatus.Confirmed, IsAssessable: false }) return null;
         if (mapping is { IsAssessable: true })
             return new(mapping.Part, mapping.Vendor!, mapping.Product!);
         if (kind == CpeSubjectKind.OperatingSystem)

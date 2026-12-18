@@ -35,6 +35,7 @@ internal sealed class KevInventoryBuilder
     private readonly IReadOnlySet<string> _microsoft;
     private readonly INvdKevIndex? _nvd;
     private readonly WindowsKevEvidence? _windows;
+    private readonly OfficeKevEvidence? _office;
     private readonly DateTimeOffset? _advisoryUtc;
     private readonly IReadOnlyDictionary<Guid, string> _devices;
     private readonly ILookup<Guid, KevPrior> _prior;
@@ -87,6 +88,12 @@ internal sealed class KevInventoryBuilder
             Limit(evidence.WindowsUtc!.Value + KevEvidence.MaximumAge);
             if (evidence.WindowsUtc < _advisoryUtc) _advisoryUtc = evidence.WindowsUtc;
         }
+        if (Usable(evidence.OfficeUtc) && evidence.Office != null)
+        {
+            _office = evidence.Office;
+            Limit(evidence.OfficeUtc!.Value + KevEvidence.MaximumAge);
+            if (evidence.OfficeUtc < _advisoryUtc) _advisoryUtc = evidence.OfficeUtc;
+        }
         foreach (var id in catalogue)
             if (_nvd == null || !_nvd.Published.ContainsKey(id) || _nvd.Unresolved.Contains(id)) _unresolved.Add(id);
         foreach (var host in hosts)
@@ -131,10 +138,11 @@ internal sealed class KevInventoryBuilder
         return true;
     }
 
-    public void Application(KevHost host, string name, string version, bool perUser = false, bool additional = false)
+    public void Application(KevHost host, string name, string version, bool perUser = false, bool additional = false,
+        DateTimeOffset? observed = null)
     {
         _apps++;
-        Subject(host, CpeSubjectKind.Application, CpeMapping.Normalize(name), name, version, perUser, additional);
+        Subject(host, CpeSubjectKind.Application, CpeMapping.Normalize(name), name, version, perUser, additional, observed);
     }
 
     public void OperatingSystem(KevHost host)
@@ -146,7 +154,7 @@ internal sealed class KevInventoryBuilder
     }
 
     private void Subject(KevHost host, CpeSubjectKind kind, string subject, string display, string version,
-        bool perUser = false, bool additional = false)
+        bool perUser = false, bool additional = false, DateTimeOffset? observed = null)
     {
         var os = kind == CpeSubjectKind.OperatingSystem;
         var mapping = _mappings.GetValueOrDefault((kind, subject));
@@ -178,7 +186,11 @@ internal sealed class KevInventoryBuilder
             _pending.Add(id);
             return;
         }
-        if (!current) return;
+        // Before receipts, a full application report replaced each row, so an untouched
+        // row dates that installation alone. Never use a heartbeat to refresh it, or
+        // override a failed scan, a changed system or an incomplete profile inventory.
+        if (!current && (os || host.Receipt != null || perUser || additional || observed == null ||
+            observed > _now || observed + InventoryMaxAge <= _now + KevExposureRefresh.Interval)) return;
         if (string.IsNullOrWhiteSpace(version) || !version.Split('.').All(p =>
                 uint.TryParse(p, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)))
         {
@@ -193,6 +205,41 @@ internal sealed class KevInventoryBuilder
             _versions.Add(key, decisions = _nvd?.Evaluate(key.Item1, version, platform) ??
                 System.Collections.Frozen.FrozenDictionary<string, bool?>.Empty);
 
+        if (!current)
+        {
+            // Only explicit product/version decisions count. Even a clean version cannot
+            // disprove a previous finding on a second copy. No mapping id for enforcement.
+            var checkedVersion = false;
+            foreach (var (cve, affected) in decisions)
+            {
+                if (!_catalogue.Contains(cve) || (mapping != null && Excluded(mapping, version, cve))) continue;
+                if (affected == null)
+                {
+                    _uncertain.Add((id, cve));
+                    _pending.Add(id);
+                    continue;
+                }
+                checkedVersion = true;
+                if (affected == true)
+                    _matches.Add(new(id, cve, display, version, "nvd-kev-observed", SubjectKey: subject));
+            }
+            if (checkedVersion)
+            {
+                Limit(observed!.Value + InventoryMaxAge);
+                _assessed.Add(id);
+                _appsReady++;
+            }
+            return;
+        }
+
+        // A generic suite CPE can include optional components. Only Microsoft can establish
+        // that a security fix shipped in this exact release. A conflicting positive stays
+        // unresolved. An unknown channel or an older build never creates a positive here.
+        var office = _nvd != null && !os && !perUser && !additional && platform == "windows" &&
+            mapping is { IsAssessable: true, Vendor: "microsoft", Product: "365_apps" }
+            ? _office?.FixedIn(subject, version) : null;
+        bool Fixed(string cve) => office?.Contains(cve) == true && _microsoft.Contains(cve);
+
         // A confirmed CPE query can supply a positive before the bulk catalogue catches up.
         // Its absence cannot certify closure, and a specific index decision always wins.
         var assessment = mapping == null ? null : _assessments.GetValueOrDefault((mapping.Id, version));
@@ -203,7 +250,17 @@ internal sealed class KevInventoryBuilder
         {
             foreach (var proof in _proofs[(mapping.Id, version)])
             {
-                if (decisions.ContainsKey(proof.Cve) || Excluded(mapping, version, proof.Cve)) continue;
+                if (Excluded(mapping, version, proof.Cve)) continue;
+                if (Fixed(proof.Cve))
+                {
+                    if (proof.ProvenAt != null && proof.ProvenAt == assessment!.Assessed)
+                    {
+                        _uncertain.Add((id, proof.Cve));
+                        _pending.Add(id);
+                    }
+                    continue;
+                }
+                if (decisions.ContainsKey(proof.Cve)) continue;
                 if (proof.ProvenAt == null || proof.ProvenAt != assessment!.Assessed)
                 {
                     _uncertain.Add((id, proof.Cve));
@@ -230,6 +287,15 @@ internal sealed class KevInventoryBuilder
         foreach (var (cve, affected) in decisions)
         {
             if (!_catalogue.Contains(cve) || (mapping != null && Excluded(mapping, version, cve))) continue;
+            if (Fixed(cve))
+            {
+                if (affected == true)
+                {
+                    _uncertain.Add((id, cve));
+                    _pending.Add(id);
+                }
+                continue;
+            }
             if (affected == true) _matches.Add(new(id, cve, display, version, "nvd-kev",
                 SubjectKey: subject, MappingId: !additional && !perUser && mapping is { IsAssessable: true } ? mapping.Id : null,
                 OperatingSystem: os, PerUser: perUser));
@@ -241,7 +307,9 @@ internal sealed class KevInventoryBuilder
         }
         foreach (var prior in Previous())
         {
-            if ((mapping != null && Excluded(mapping, version, prior.Cve)) ||
+            if (Fixed(prior.Cve) && _uncertain.Contains((id, prior.Cve)))
+                _inconclusive.Add(prior);
+            else if (Fixed(prior.Cve) || (mapping != null && Excluded(mapping, version, prior.Cve)) ||
                 (decisions.TryGetValue(prior.Cve, out var affected) && affected == false))
                 _verified.Add(prior);
             else if (!decisions.TryGetValue(prior.Cve, out var decision) || decision == null)
@@ -347,7 +415,7 @@ internal sealed class KevInventoryBuilder
             .Select(g => g.Key).ToHashSet();
         var current = _matches.ToLookup(m => (m.HostId, m.Cve));
         var held = previous.Where(g => blocked.Contains(g.Key.HostId) && current.Contains(g.Key))
-            .SelectMany(g => g.Where(p => p.Evidence != null && !_verified.Contains(p) &&
+            .SelectMany(g => g.Where(p => p.Evidence != null && (!_verified.Contains(p) || _uncertain.Contains(g.Key)) &&
                 !current[g.Key].Any(m => Same(m.Product, p.Product!) && m.PerUser == p.Evidence.PerUser &&
                     m.OperatingSystem == p.Evidence.OperatingSystem && (m.EvidenceSource == "osv") == (p.Source == "osv"))))
             .ToLookup(p => (p.HostId, p.Cve), p => p.Evidence! with { Held = true });

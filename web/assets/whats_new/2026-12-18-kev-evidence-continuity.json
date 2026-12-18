@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "The KEV backlog waits briefly for security advisories after a restart. Recent application reports can still identify affected versions while the next full inventory is pending."
+    },
+    {
+      "kind": "fixed",
+      "text": "CVE Mapping flags known cases where an updater, add-in or client was mistaken for its parent product. These mappings no longer produce findings or trigger automatic updates."
+    },
+    {
+      "kind": "improved",
+      "text": "Kintsugi checks Microsoft 365 Apps builds against Microsoft's security releases. If a fix cannot be verified across the possible update channels, the finding stays under review."
+    }
+  ]
+}

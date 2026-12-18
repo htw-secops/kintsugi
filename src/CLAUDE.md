@@ -756,11 +756,24 @@ The worker checks every five minutes and normally refreshes hourly. Publisher ev
 after three hours. A failed refresh keeps the original timestamp. Microsoft documents are limited
 to 16 new months per pass, 32 MiB per response, 20 seconds apiece and two minutes in total.
 An incomplete first pass continues on later cycles. Missing records and pre-CVRF releases remain
-unknown. The process cache is cold after a restart.
+unknown. The process cache is cold after a restart. The ledger waits up to two minutes
+for the first pass to finish. A timeout permits independent evidence to proceed.
+Never renew the prior generation's deadline during startup.
+
+`OfficeKevClient` reads the production channel list and security release notes on a
+separate hourly refresh. Both documents are bounded to 1 MiB each with a combined
+20-second timeout. The result can corroborate an included fix for an exact Windows
+Microsoft 365 Apps release. It cannot infer installation of an optional component,
+create a finding, or authorise an update. A conflicting positive needs review.
 
 **Mapping decisions and exceptions have a scope.** General CVE discovery requires a confirmed
 mapping. Native reporting additionally recognises the exact names in `KevProductIdentity`.
 Those aliases cannot create or confirm a mapping, override a reset or authorise a forced run.
+`CpeComponentIdentity` rejects known parent-product mismatches on confirmation and
+filters existing conflicts out of assessment queries, matching and enforcement. Keep
+the original mapping available for review. Unmodified, pre-receipt application rows
+can support explicit NVD decisions under their original 24-hour deadline. They never
+supply a mapping ID for patching or proof of closure. A receipt always takes precedence.
 `CveNotAffected` binds a decision to the reviewed vendor, product, CVE and matched installed
 versions. A new version or a repointed mapping does not inherit it. A legacy unbound decision
 needs review. Undo queues reassessment. A reviewer still supplies a reason and the session

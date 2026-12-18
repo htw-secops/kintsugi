@@ -1,3 +1,4 @@
+using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Vulnerabilities;
@@ -53,6 +54,9 @@ public static class CpeConfidence
         {
             return new CpeConfidenceAssessment(CpeConfidenceLevel.None, null);
         }
+
+        if (CpeComponentIdentity.IsConflict(CpeSubjectKind.Application, displayName, vendor, product))
+            return new CpeConfidenceAssessment(CpeConfidenceLevel.Low, CpeComponentIdentity.ReviewReason);
 
         if (status == CpeMappingStatus.Confirmed)
         {

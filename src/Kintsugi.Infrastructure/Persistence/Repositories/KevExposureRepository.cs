@@ -146,9 +146,10 @@ public sealed class KevExposureRepository(
         var apps = from app in db.InstalledApplications.AsNoTracking()
                    join h in db.Hosts on app.HostId equals h.Id
                    where h.DeletedAtUtc == null
-                   select new { app.HostId, app.Name, app.Version, app.PerUserOnly };
+                   select new { app.HostId, app.Name, app.Version, app.PerUserOnly,
+                       Observed = app.UpdatedAtUtc == null ? (DateTimeOffset?)app.CreatedAtUtc : null };
         await foreach (var app in apps.AsAsyncEnumerable().WithCancellation(cancellationToken))
-            inventory.Application(byId[app.HostId], app.Name, app.Version, app.PerUserOnly);
+            inventory.Application(byId[app.HostId], app.Name, app.Version, app.PerUserOnly, observed: app.Observed);
 
         // Aggregate the package cross-product in SQL, including missing queue rows. Fetch individual
         // installations only for KEVs and the previous products whose closure needs proof.
