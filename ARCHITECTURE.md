@@ -605,7 +605,8 @@ sequenceDiagram
     rect rgba(128, 128, 128, 0.12)
     Note over Bg,Kev: Stage 1 — KEV refresh
     Bg->>Kev: fetch the Known Exploited Vulnerabilities catalogue
-    Bg->>Db: ApplyKevEntry on each CVE, withdraw flags CISA no longer lists
+    Bg->>Bg: validate release, count, unique CVEs and allowable withdrawals
+    Bg->>Db: apply only a validated catalogue and commit its freshness marker
     Note over Bg,Db: A failed fetch withdraws nothing —<br/>the download failed is not the same fact as CISA delisted this.
     Bg->>Db: commit
     end
@@ -637,11 +638,11 @@ sequenceDiagram
     Note over Bg,Nvd: Stage 4 — application and OS assessment
     Bg->>Db: take the least recently assessed pairs, up to AssessmentsPerRun
     loop each (confirmed mapping, version)
-        Bg->>Nvd: virtualMatchString = the CPE name carrying that concrete version
-        Note over Nvd: NVD evaluates the version ranges.<br/>Nothing here parses versionStartIncluding.
-        Nvd-->>Bg: the CVEs whose configurations cover it
-        Bg->>Db: upsert vulnerabilities, replace this assessment's matches
-        Bg->>Db: stamp LastAssessedUtc — EVEN ON FAILURE, so a rejected pair<br/>cannot park at the head of the queue
+        Bg->>Nvd: query cpeName with the installed version and isVulnerable
+        Nvd-->>Bg: all pages of candidate CVEs and configurations
+        Bg->>Bg: check product, version bounds and prerequisites
+        Bg->>Db: save candidates and separate proof of applicability
+        Note over Bg,Db: A failed check leaves the preceding matches pending.
         Bg->>Db: commit this pair
     end
     end
@@ -653,8 +654,8 @@ sequenceDiagram
         Bg->>Osv: query by {name, ecosystem}, never by purl
         Note over Osv: An unrecognized ecosystem fails the WHOLE batch with 400,<br/>which is why batches are not mixed.
         Osv-->>Bg: advisories
-        Bg->>Bg: resolve USN-/RLSA- style ids to CVEs, cached forever, the no-CVE answer included
-        Bg->>Db: upsert, replace matches, commit
+        Bg->>Bg: follow continuations and revalidate advisory revisions
+        Bg->>Db: replace complete matches, keep incomplete packages pending
     end
     end
 
@@ -667,8 +668,9 @@ sequenceDiagram
 
 ### The human step in the middle
 
-Nothing is assessed until a person confirms the mapping. The queue lives on the Vulnerabilities
-screen because that is where an empty one gets fixed.
+The general CVE queue needs confirmed CPE mappings. Native KEV reporting also recognises
+a small set of exact product identities and uses Microsoft and distribution advisories.
+A reporting identity cannot confirm a mapping or authorise a patch.
 
 ```mermaid
 sequenceDiagram
@@ -698,28 +700,30 @@ sequenceDiagram
 
 ### Facts the diagrams above depend on
 
-- **NVD evaluates the version ranges.** Handing `virtualMatchString` a CPE name carrying a concrete
-  version returns only the CVEs whose configurations cover it. Re-implementing that matching locally
-  would be a second, divergent opinion about which versions a CVE affects.
-- **Linux distribution packages go to OSV, never to NVD's CPE ranges.** Distributions backport
-  security fixes without changing the upstream version, so a CPE match on a dpkg version reports
-  CVEs fixed months ago. The name queried is the **source** package (`openssl`, not `libssl3`).
-- **A package needs no mapping queue.** "slack" could be Slackware; a distribution's own source
-  package name is unambiguous, so packages produce findings the moment they are reported. A
-  Linux-only fleet therefore has real coverage with zero confirmed mappings.
-- **A KEV entry cannot tell you whether you are affected** — CISA's catalogue has no version ranges
-  at all, so `KnownExploited` is only ever an overlay on a match NVD's ranges already produced.
+- **A CISA listing identifies the CVE.** Kintsugi compares installed versions with NVD
+  configurations, Windows builds with Microsoft's release documents and Linux source packages
+  with the distribution's OSV advisories. Unknown versions, ambiguous prerequisites and
+  incomplete responses contribute to the coverage gap.
+- **Detection and coverage are recorded together.** A five-minute worker reconciles open
+  detections in one repeatable-read transaction. It keeps an unresolved earlier detection
+  out of current counts while retaining its clock. A re-enrolled serial keeps the earliest
+  open detection per CVE. Only a verified closure or withdrawal ends that episode while managed.
+- **A device counts once from its oldest open detection.** It becomes overdue after 48
+  elapsed hours. The integration feed includes its generation, expiry, assessment version
+  and coverage. A partial reading can report positives. A zero requires complete evidence.
+  Subscribers receive only a timestamp and event type, then fetch the authenticated reading.
+- **The release needs fresh inventory.** Inventory timestamps belong to successful reports,
+  separately from heartbeats. The next Windows and Linux agents also describe inventory gaps.
+  Missing profiles, unsupported platforms, unknown versions and unavailable public evidence
+  remain explicit until resolved.
+
 - **`NvdRateLimiter` is a singleton because the limit belongs to the server**, not to a component.
   NVD counts per source address and answers an overrun with a 403, which reads like an auth failure.
-- **Coverage this feature does not have is a first-class number.** `UnmappedSubjectCount` and
-  `UnassessableHostCount` ride beside the findings, and an empty table distinguishes "nothing found"
-  from "nothing looked at". Windows refuses to assess without the update revision rather than
-  assuming `.0`, because `10.0.22631.4317` answers 1355 CVEs where `.6000` answers 793.
-- **Fixing and containing is computed on read, not by this run.** Opening a CVE row asks
-  `GET /api/admin/vulnerabilities/{cveId}/remediation`, which works out each host's status from current state
-  (`CveRemediationPlanner`); the only stored part is the AI's cited containment draft, written by an hourly pass
-  (`ContainmentAdviceBackgroundService`), and the hourly `PatchKnownExploitedCommand` forces known-exploited and
-  Critical CVEs. See "Fixing and containing a finding" in `src/CLAUDE.md`.
+- **A verified match and a verified fix are separate checks.** The CVE remediation panel
+  and the hourly pass require a current host and version, confirmed product mapping and
+  a known safe target before offering a KEV update. Automatic requests are checked again at
+  agent pickup. Reporting-only matches remain available for investigation. See
+  "Fixing and containing a finding" in `src/CLAUDE.md`.
 
 ---
 
