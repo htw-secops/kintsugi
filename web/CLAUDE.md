@@ -1140,6 +1140,17 @@ never inserted. `test/data/vulnerability_mapper_test.dart` pins the ordinal *pos
 just a round trip, because nothing in CI compares the two sides and a member inserted on either one
 silently re-maps every value.
 
+**The remediation panel** (IP-1263). The detail panel under `FindingInWords` shows `CveRemediationPanel`: "Fixing it"
+(whether Kintsugi forces this CVE, a Patch now button with a confirm dialog naming the host count and the
+five-minute warning, and per subject one line per status) and, only when `needsContainment`, "Containing it" (the
+rule steps with their basis, NVD's https links, and the AI draft labelled as a draft with its sources, or a line
+saying one is coming within the hour). `VulnerabilitiesBloc` loads it when a row expands
+(`VulnerabilityRemediationRequested`), keyed by CVE id like the panel, and `_load` drops it with the expanded CVE.
+`RemediationStatus` and `ContainmentBasis` go on the wire by name; an unknown status reads as `noFixYet` (the louder
+one) and an unknown basis as `kintsugi`. Every status has one fixed phrase in a Dart switch (`statusWords`), so a new
+status fails to compile instead of rendering blank. Server-derived and AI text is shown as plain `Text`, never
+rendered as markdown or HTML, and a link is opened (`PageNavigator.openInNewTab`) only when it is https.
+
 ## The Hosts page, organised: tiles, bars, filters, sort, details
 
 `presentation/hosts/`. The page is a summary (tiles), a "Where it fails" stacked bar per group, a filter bar with chips, and the table. The rules that are easy to break:

@@ -1,3 +1,4 @@
+using Kintsugi.Domain.Entities;
 namespace Kintsugi.Application.Common.Interfaces;
 
 /// <summary>
@@ -64,6 +65,8 @@ public interface INvdClient
 /// <param name="CvssVersion">Which CVSS revision <paramref name="CvssBaseScore"/> came from. NVD
 /// publishes several per CVE; an implementation should prefer the newest available, and record
 /// which it took, because scores are not comparable across revisions.</param>
+/// <param name="References">NVD's links worth acting on, already filtered (https, Mitigation / Vendor Advisory / Patch,
+/// at most ten). Null from a source that has none.</param>
 public record NvdCveRecord(
     string CveId,
     string? Description,
@@ -72,7 +75,8 @@ public record NvdCveRecord(
     string? CvssSeverity,
     string? CvssVersion,
     DateTimeOffset? PublishedUtc,
-    DateTimeOffset? LastModifiedUtc);
+    DateTimeOffset? LastModifiedUtc,
+    IReadOnlyList<NvdReference>? References = null);
 
 /// <param name="TitleHint">A human-readable title from one of the dictionary entries, when NVD
 /// carries one — what lets a reviewer tell <c>a:apple:safari</c> apart from a product whose vendor

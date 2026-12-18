@@ -29,7 +29,9 @@
 //! suspends BitLocker for two restarts (decided 11 Dec 2026), and both go in the stage note and any rollback reason. Only
 //! lines stamped from the run's start on are read ([`lines_since`]), since those logs outlive a run. Once the restart has
 //! settled the outcome, BitLocker goes back on if this run suspended it and it is still off ([`bitlocker_after_restart`]).
-//! A copy or dismount that fails [`MAX_COPY_FAILURES`] times in a row stops the hourly retries.
+//! A copy or dismount that fails [`MAX_COPY_FAILURES`] times in a row stops the hourly retries. **The copy stays until the
+//! restart has settled the outcome** (`remove_media`): setup's SafeOS step applies the image from `setup-media` after the
+//! restart, and the HP rolled back with 0x8007000D-0x2000C when the agent had deleted it at staging (18 Dec 2026).
 //!
 //! **The same install, as an upgrade (IP-1125).** `feature_repair` asks for one with [`request_upgrade`] for a PC on a
 //! build Microsoft no longer services whose Windows Update will not offer the target release. Everything above is the
@@ -123,6 +125,10 @@ struct State {
     /// suspend BitLocker nor be named as this run's. None in a state saved before it was kept: then every line is read.
     #[serde(default)]
     setup_started_at: Option<String>,
+    /// Whether the one retry for a CSBoot.sys rollback has been given ([`State::give_back_csboot_rollback`], IP-1154). Stays true:
+    /// a second CSBoot rollback is final.
+    #[serde(default)]
+    boot_driver_rule_retry: bool,
     /// Goes in a row whose copy or dismount failed (the script's exit 3); [`MAX_COPY_FAILURES`] of them stop the retries.
     #[serde(default)]
     copy_failures: u32,
@@ -367,7 +373,9 @@ impl State {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         // Saved only when something changed, so an ordinary read writes nothing.
-        if state.give_back_unexplained(now_epoch()) {
+        let unexplained = state.give_back_unexplained(now_epoch());
+        let csboot = state.give_back_csboot_rollback();
+        if unexplained || csboot {
             state.save();
         }
         state
@@ -421,6 +429,38 @@ impl State {
         self.tried_because = None;
         // The note says it "is not tried again with the same ISO", which is no longer true until the retry has run.
         self.note = None;
+        true
+    }
+
+    /// A repair install that rolled back on CrowdStrike's boot driver (`tried_because` names `CSBoot.sys`) is tried once more
+    /// with the same ISO (IP-1154): this agent now copies a vendor folder's boot drivers into the new Windows
+    /// (`BOOT_DRIVERS_PS`), which the agent that rolled back did not. Once only (`boot_driver_rule_retry`, which stays true):
+    /// a second CSBoot rollback is final. Never for a medium setup refused (`retried` holds it), and `has_named_cause` keeps
+    /// the unexplained give-back off these. Gives the last medium back by taking it off `tried` (and `retried`). True when
+    /// the state changed and should be saved.
+    fn give_back_csboot_rollback(&mut self) -> bool {
+        if self.boot_driver_rule_retry {
+            return false;
+        }
+        let Some(last) = self.tried.last().cloned() else { return false };
+        let Some(because) = self.tried_because.as_deref() else { return false };
+        // A refusal is on `retried` with setup's own reason, which has none of `has_named_cause`'s words; a rollback does,
+        // even when the unexplained give-back already used its one retry on the same medium.
+        let refused = self.retried.contains(&last) && !has_named_cause(because);
+        // An upgrade's refusal or rollback pushes onto `tried` but never touches `tried_because`, which may belong to an older
+        // medium: only a medium tried by a repair install is judged by it.
+        if !because.to_ascii_lowercase().contains("csboot.sys") || refused || self.purpose != Purpose::Repair {
+            return false;
+        }
+        crate::logging::info(&format!("the in-place repair install rolled back on CrowdStrike's boot driver ({because}); that ISO is tried once more"));
+        self.tried.pop();
+        self.retried.retain(|sha| *sha != last);
+        self.tried_because = None;
+        self.boot_driver_rule_retry = true;
+        self.note = Some(
+            "the in-place repair install is tried again with the same ISO: it rolled back on CrowdStrike's boot driver, which this agent now carries into the new Windows"
+                .into(),
+        );
         true
     }
 
@@ -1092,7 +1132,8 @@ fn finish(result: Result<Outcome>) {
             state.stage = Stage::Staged { sha256, started, install_date_before };
             state.note = Some(staged_note("an in-place repair install is staged and waiting for a restart", &suspects));
             state.suspects = suspects;
-            remove_media();
+            // The media stay while staged: setup applies the image from `setup-media` after the restart. `tick` removes
+            // them once the restart has settled the outcome (IP-1154, K5).
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place repair install failed: {reason}"));
@@ -1137,7 +1178,7 @@ fn finish_upgrade(state: &mut State, result: Result<Outcome>) {
             state.stage = Stage::Staged { sha256, started, install_date_before };
             state.upgrade_note = say(staged_note("the in-place upgrade from Kintsugi's Windows ISO is staged; a restart finishes it", &suspects));
             state.suspects = suspects;
-            remove_media();
+            // Kept while staged, as for a repair: `tick` removes the media once the restart has settled the outcome.
         }
         Ok(Outcome::Refused { sha256, reason }) => {
             crate::logging::warn(&format!("the in-place upgrade from Kintsugi's Windows ISO failed: {reason}"));
@@ -1408,12 +1449,30 @@ const RESOLVE_DRIVER_PATH_PS: &str = r#"function Get-DriverRelativePath([string]
     else { return $null }
     if ($rel.Length -le 'System32\drivers\'.Length -or -not $rel.StartsWith('System32\drivers\', $ignore) -or $rel.Contains('..')) { return $null }
     return $rel
+}
+
+function Test-InVendorFolder([string]$rel) {
+    if (-not $rel) { return $false }
+    $prefix = 'System32\drivers\'
+    if (-not $rel.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    return $rel.Substring($prefix.Length).Contains('\')
+}
+
+# The signer certificate's common name, as `GetNameInfo('SimpleName')` gives it. Exactly `Microsoft Windows` is a Windows
+# component; a vendor's early-launch driver (CSBoot.sys) carries Microsoft's ELAM or hardware publisher signature instead.
+function Test-WindowsComponent([string]$signerName) {
+    return $signerName -ceq 'Microsoft Windows'
 }"#;
 
 /// PowerShell, run after setup exits 0 or 3 and before the repair is reported staged (IP-1154): every boot-start
-/// (`Start` 0) kernel or file-system driver of the live Windows that setup left out of `$WINDOWS.~BT\NewOS` is copied in.
-/// On the one PC tried, setup made `drivers` but not `drivers\CrowdStrike`, so Falcon's boot driver CSBoot.sys was
-/// missing and the first boot into the new Windows failed (0xC1900101-0x20017); with the file copied in it completed.
+/// (`Start` 0) kernel or file-system driver of the live Windows that setup left out of `$WINDOWS.~BT\NewOS` is copied in,
+/// but only when it sits in a vendor folder below `System32\drivers` (`Test-InVendorFolder`).
+/// Evidence: setup makes `drivers` but not `drivers\CrowdStrike`, so Falcon's boot driver CSBoot.sys was missing and the
+/// first boot into the new Windows failed (0xC1900101-0x20017); with only that file copied in, it completed.
+/// Setup leaves WESP (`drivers\wesp.sys`, `wesp_elam.sys`) out on purpose ("excluded from migration because it is a system
+/// object"); a run that copied them as well rolled back (IP-1154, 15 and 17 Dec 2026), so drivers directly in `drivers` stay.
+/// A driver signed as `Microsoft Windows` (exact common name; Windows' own components, as WESP is, including Defender's
+/// `drivers\wd`) is skipped too, so a Microsoft sub-folder setup leaves out is not copied in either.
 /// Only Start 0: drivers that start later may have been dropped on purpose. A file is never overwritten, and only a
 /// validly signed live file is copied, then checked by SHA-256. The result goes to `boot-drivers.json` ([`read_boot_drivers`]).
 /// A failure inside the step is output and never ends the run: setup has already staged.
@@ -1430,9 +1489,11 @@ const BOOT_DRIVERS_PS: &str = r#"        try {
                         if (-not $rel) { continue }
                         $live = Join-Path $env:SystemRoot $rel
                         $target = Join-Path $newOs $rel
+                        if (-not (Test-InVendorFolder $rel)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'in the drivers folder itself, which setup carries or leaves out on purpose' }); continue }
                         if (-not (Test-Path -LiteralPath $live -PathType Leaf)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'the live file does not exist' }); continue }
                         $driverSignature = Get-AuthenticodeSignature -LiteralPath $live
                         if ($driverSignature.Status -ne 'Valid') { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = "the live file's signature is $($driverSignature.Status)" }); continue }
+                        if (Test-WindowsComponent $driverSignature.SignerCertificate.GetNameInfo('SimpleName', $false)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'a Windows component, which setup carries or leaves out on purpose' }); continue }
                         if (Test-Path -LiteralPath $target) { [void]$results.Add([ordered]@{ file = $rel; result = 'present'; reason = '' }); continue }
                         $folder = Split-Path -Parent $target
                         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
@@ -1494,9 +1555,12 @@ pub(crate) fn sha256_of(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Deletes the ISO, a partial download and the copy setup ran from, once what setup did is settled (staged, refused,
-/// called off, or after the restart). Setup has its own copy in `$WINDOWS.~BT` by the time it stages, as it must: a
-/// mounted ISO does not survive the restart either. `setup-logs` stays for whoever looks into a rollback.
+/// Deletes the ISO, a partial download and the copy setup ran from, once what setup did is settled: after the restart (`tick`
+/// completes or rolls the install back), or when it is refused, called off or its copy failed. **Not when it stages.** Setup
+/// does not keep its own copy of the image in `$WINDOWS.~BT`: after the restart its SafeOS "Apply image" step opens
+/// `setup-media\Sources\Install.wim` where it lies. The HP's run of 18 Dec 2026 deleted it at staging and rolled back with
+/// 0x8007000D-0x2000C (`CApplyWIM`: could not open that file, 0x80070003) (IP-1154). `setup-logs` stays for whoever looks into
+/// a rollback.
 fn remove_media() {
     remove_media_in(&config::repair_media_dir());
 }
@@ -1941,11 +2005,15 @@ mod tests {
             suspects: Suspects { reseal_failed: Some("0x80310030".into()), uncopied: vec![r"CrowdStrike\CSBoot.sys".into()], bitlocker: Some("b".into()), boot_drivers: vec![BootDriver { file: r"System32\drivers\CrowdStrike\CSBoot.sys".into(), result: "copied".into(), reason: Some("r".into()) }] },
             setup_started_at: Some("2026-12-11 09:30:00".into()),
             copy_failures: 2,
+            boot_driver_rule_retry: true,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert!(text.contains(r#""kind":"staged""#), "{text}");
         assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
+        // A state saved by the agent before the CSBoot retry existed loads with the field false.
+        let before: State = serde_json::from_str(r#"{"tried":["x"],"triedBecause":"could not copy CrowdStrike\\CSBoot.sys"}"#).unwrap();
+        assert!(!before.boot_driver_rule_retry);
         // A staged run saved before the start and the copy count were kept: it loads, and every line is read for it.
         let older: State = serde_json::from_str(r#"{"stage":{"kind":"staged","sha256":"abc","started":3,"install_date_before":4},"suspects":{"resealFailed":"0x80310030"}}"#).unwrap();
         assert_eq!((older.setup_started_at, older.copy_failures, older.suspects.reseal_failed.as_deref()), (None, 0, Some("0x80310030")));
@@ -2090,6 +2158,48 @@ mod tests {
         }
 
         #[test]
+        fn the_vendor_folder_test_passes_csboot_and_skips_wesp() {
+            let run = |rel: &str| {
+                let script = format!("{RESOLVE_DRIVER_PATH_PS}\nTest-InVendorFolder '{rel}'");
+                let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            };
+            assert_eq!(run(r"System32\drivers\CrowdStrike\CSBoot.sys"), "True");
+            assert_eq!(run(r"system32\DRIVERS\Vendor\a.sys"), "True");
+            assert_eq!(run(r"System32\drivers\wesp.sys"), "False");
+            assert_eq!(run(r"System32\drivers\wesp_elam.sys"), "False");
+            assert_eq!(run(""), "False");
+        }
+
+        #[test]
+        fn only_the_exact_microsoft_windows_signer_is_a_windows_component() {
+            let run = |name: &str| {
+                let script = format!("{RESOLVE_DRIVER_PATH_PS}\nTest-WindowsComponent '{name}'");
+                let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            };
+            assert_eq!(run("Microsoft Windows"), "True");
+            for other in ["Microsoft Windows Hardware Compatibility Publisher", "Microsoft Windows Early Launch Anti-malware Publisher", "Microsoft Windows Publisher", "microsoft windows", "CrowdStrike, Inc.", ""] {
+                assert_eq!(run(other), "False", "{other}");
+            }
+        }
+
+        /// The live wesp.sys, where CI's Windows image has one: its signer reads as a Windows component through the same call the step makes.
+        #[test]
+        fn the_live_wesp_driver_is_a_windows_component_when_present() {
+            let wesp = std::path::Path::new(r"C:\Windows\System32\drivers\wesp.sys");
+            if !wesp.exists() {
+                return;
+            }
+            let script = format!(
+                "{RESOLVE_DRIVER_PATH_PS}\n$s = Get-AuthenticodeSignature -LiteralPath '{}'\nTest-WindowsComponent $s.SignerCertificate.GetNameInfo('SimpleName', $false)",
+                wesp.display()
+            );
+            let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
+        }
+
+        #[test]
         fn the_three_image_path_forms_resolve_and_anything_else_is_skipped() {
             let want = r"System32\drivers\CrowdStrike\CSBoot.sys";
             assert_eq!(resolve(r"\SystemRoot\System32\drivers\CrowdStrike\CSBoot.sys"), want);
@@ -2212,6 +2322,53 @@ mod tests {
             .collect();
         let _ = fs::remove_dir_all(&folder);
         assert_eq!(left, vec![false, false, false, true]);
+    }
+
+    /// IP-1154 K5: staging keeps the ISO's copy (setup applies the image from it after the restart); an abandoned staging and a
+    /// settled outcome remove it. Points `ProgramData` at a temp folder for the call, so the lock keeps other such tests out.
+    #[test]
+    fn staging_keeps_the_media_and_a_settled_or_abandoned_run_removes_them() {
+        use std::sync::Mutex;
+        static ENV: Mutex<()> = Mutex::new(());
+        let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("kintsugi-repair-staged-media-test-{}", std::process::id()));
+        let previous = std::env::var_os("ProgramData");
+        let _ = fs::remove_dir_all(&root);
+        let media = root.join(r"Kintsugi\kintsugi-agent\repair-media");
+        let fill = || {
+            let _ = fs::remove_dir_all(&media);
+            fs::create_dir_all(media.join(r"setup-media\sources")).unwrap();
+            fs::create_dir_all(media.join("setup-logs")).unwrap();
+            for file in ["windows-26300-en-GB-1a2b3c4d5e6f.iso", r"setup-media\sources\install.wim", r"setup-logs\boot-drivers.json"] {
+                fs::write(media.join(file), "x").unwrap();
+            }
+        };
+        let present = || ["windows-26300-en-GB-1a2b3c4d5e6f.iso", r"setup-media\sources\install.wim", r"setup-logs\boot-drivers.json"].map(|f| media.join(f).exists());
+        let staged = || Outcome::Staged { sha256: "a".into(), started: 1, install_date_before: 2, suspects: Suspects::default() };
+        std::env::set_var("ProgramData", &root);
+
+        fill();
+        finish(Ok(staged()));
+        let repair_staged = present();
+        fill();
+        finish_upgrade(&mut State { purpose: Purpose::Upgrade, ..State::default() }, Ok(staged()));
+        let upgrade_staged = present();
+        fill();
+        finish(Ok(Outcome::CopyFailed("could not copy the ISO".into())));
+        let abandoned = present();
+        fill();
+        remove_media();
+        let settled = present();
+
+        match previous {
+            Some(value) => std::env::set_var("ProgramData", value),
+            None => std::env::remove_var("ProgramData"),
+        }
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(repair_staged, [true, true, true], "a staged repair keeps the ISO's copy");
+        assert_eq!(upgrade_staged, [true, true, true], "a staged upgrade keeps it too");
+        assert_eq!(abandoned, [false, false, true], "an abandoned staging removes the media, keeps the logs");
+        assert_eq!(settled, [false, false, true], "a settled outcome removes the media, keeps the logs");
     }
 
     /// A run that started at 09:30 on 11 Dec, and the lines its setup wrote, none of them a reseal failure.
@@ -2359,6 +2516,81 @@ mod tests {
         // Already back on, by Windows' own count of restarts: nothing to say.
         assert_eq!(bitlocker_after_restart(&suspended, || Ok(false)), None);
         assert!(bitlocker_after_restart(&suspended, || anyhow::bail!("access denied")).unwrap().contains("could not be turned back on after the restart: access denied"));
+    }
+
+    /// IP-1154: only a driver in a vendor folder below `System32\drivers` is carried into the new Windows. Asserts the script
+    /// text; `real_windows::the_vendor_folder_test_passes_csboot_and_skips_wesp` runs the function for real.
+    #[test]
+    fn the_boot_driver_step_copies_only_from_a_vendor_folder() {
+        assert!(BOOT_DRIVERS_PS.contains("Test-InVendorFolder $rel"));
+        assert!(BOOT_DRIVERS_PS.contains("in the drivers folder itself, which setup carries or leaves out on purpose"));
+        let folder_test = BOOT_DRIVERS_PS.find("Test-InVendorFolder $rel").unwrap();
+        assert!(folder_test < BOOT_DRIVERS_PS.find("Copy-Item").unwrap(), "decided before anything is copied");
+        assert!(RESOLVE_DRIVER_PATH_PS.contains("function Test-InVendorFolder"));
+        assert!(!BOOT_DRIVERS_PS.contains("-Force"));
+        // A Windows component is skipped after the signature is read and before anything is copied.
+        let component = BOOT_DRIVERS_PS.find("Test-WindowsComponent $driverSignature").unwrap();
+        assert!(BOOT_DRIVERS_PS.find("$driverSignature = Get-AuthenticodeSignature").unwrap() < component);
+        assert!(component < BOOT_DRIVERS_PS.find("Copy-Item").unwrap());
+        assert!(BOOT_DRIVERS_PS.contains("a Windows component, which setup carries or leaves out on purpose"));
+    }
+
+    /// Review of IP-1154 K4: a medium an upgrade tried never takes the CSBoot give-back, whatever `tried_because` holds from an
+    /// older repair install.
+    #[test]
+    fn an_upgrade_medium_is_not_given_back_for_an_older_repair_installs_csboot_reason() {
+        // tried = [A: repair, CSBoot rollback; B: upgrade, refused]; the reason is still A's.
+        let mut state = tried_once(Some(CSBOOT_ROLLBACK), Some(START));
+        state.tried.push("iso-b".into());
+        state.retried.push("iso-b".into());
+        state.purpose = Purpose::Upgrade;
+        assert!(!state.give_back_csboot_rollback());
+        assert_eq!(state.tried, vec!["iso-a".to_string(), "iso-b".to_string()]);
+        assert!(!state.boot_driver_rule_retry);
+        // The same state as a repair install's is given back.
+        state.purpose = Purpose::Repair;
+        state.retried.clear();
+        assert!(state.give_back_csboot_rollback());
+    }
+
+    const CSBOOT_ROLLBACK: &str = r"Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and setup could not copy CrowdStrike\CSBoot.sys into the new Windows (setup's logs: C:\state)";
+
+    /// IP-1154: the CSBoot rollbacks get their ISO back once.
+    #[test]
+    fn a_csboot_rollback_is_given_its_iso_back_once() {
+        let mut state = tried_once(Some(CSBOOT_ROLLBACK), Some(START));
+        assert!(state.give_back_csboot_rollback());
+        assert!(state.tried.is_empty(), "choose offers it again");
+        assert_eq!(state.tried_because, None);
+        assert!(state.boot_driver_rule_retry);
+        assert!(state.note.as_deref().unwrap().starts_with("the in-place repair install is tried again with the same ISO: it rolled back on CrowdStrike's boot driver"));
+        // The unexplained give-back must not take a named cause.
+        assert!(!tried_once(Some(CSBOOT_ROLLBACK), Some(START)).give_back_unexplained(START + 10 * WEEK));
+
+        // It rolled back on CSBoot again: final, as before.
+        state.tried.push("iso-a".into());
+        state.tried_because = Some(CSBOOT_ROLLBACK.into());
+        assert!(!state.give_back_csboot_rollback());
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+    }
+
+    #[test]
+    fn only_a_csboot_rollback_that_was_not_refused_is_given_back() {
+        let mut other = tried_once(Some("Windows rolled it back after the restart, setup result 0xC1900101-0x20017"), Some(START));
+        assert!(!other.give_back_csboot_rollback(), "a reason that names no CSBoot");
+        assert!(!other.boot_driver_rule_retry);
+        assert!(!State::default().give_back_csboot_rollback(), "nothing tried");
+        let mut none = tried_once(None, Some(START));
+        assert!(!none.give_back_csboot_rollback());
+        let mut refused = tried_once(None, Some(START));
+        refused.refuse("iso-r".into(), "setup exit code 0xC1900208, CSBoot.sys in its words".into());
+        assert!(!refused.give_back_csboot_rollback(), "a refused medium");
+        assert_eq!(refused.tried.last().map(String::as_str), Some("iso-r"));
+        // Case-insensitive; and a medium the unexplained give-back already retried is given back too (it is a named cause).
+        let mut lower = tried_once(Some(CSBOOT_ROLLBACK.to_lowercase().as_str()), Some(START));
+        lower.retried.push("iso-a".into());
+        assert!(lower.give_back_csboot_rollback());
+        assert!(lower.retried.is_empty());
     }
 
     const WEEK: u64 = UNEXPLAINED_RETRY_SECS;
