@@ -25,7 +25,7 @@ public class GetSystemUpdateStatusQueryHandler : IRequestHandler<GetSystemUpdate
             .Where(f => f.ApplicationName == request.System)
             .Select(f => f.HostId)
             .ToHashSet();
-        // shortcut: the newest 50000 events of the day, all kinds, as the Windows card reads them; a busier fleet would need a query by kind.
+        // The newest 50000 events of the day, all kinds, as the Windows card reads them. A busier fleet needs a query by event kind.
         var updated = (await _events.GetEventsSinceAsync(now.AddHours(-24), 50000, cancellationToken))
             .Where(e => e.Kind == HostEventKind.OperatingSystemPatched)
             .Select(e => e.HostId)
