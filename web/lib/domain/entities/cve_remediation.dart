@@ -18,7 +18,8 @@ enum RemediationStatus {
   perUserInstall,
   serverWindow,
   diskFull,
-  noFixYet;
+  noFixYet,
+  reviewFix;
 
   /// A Kintsugi fix is on its way. Everything else needs containment (`CveRemediationPlanner.IsPatchable`).
   bool get isPatchable =>
@@ -51,13 +52,17 @@ class CveRemediation extends Equatable {
     required this.references,
     required this.draft,
     required this.draftExpected,
+    this.usesDetectionClock = false,
+    this.coverageIncomplete = false,
   });
 
   final String cveId;
 
-  /// Known-exploited or Critical: the hourly pass raises Patch now.
+  /// Eligibility still requires current evidence and a verified fix.
   final bool automaticallyForced;
   final DateTime? forcedFromUtc;
+  final bool usesDetectionClock;
+  final bool coverageIncomplete;
   final List<SubjectRemediation> subjects;
 
   /// Hosts a Patch now would act on.
@@ -75,6 +80,8 @@ class CveRemediation extends Equatable {
         cveId,
         automaticallyForced,
         forcedFromUtc,
+        usesDetectionClock,
+        coverageIncomplete,
         subjects,
         patchNowHostCount,
         needsContainment,

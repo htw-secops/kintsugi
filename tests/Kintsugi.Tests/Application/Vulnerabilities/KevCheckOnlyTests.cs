@@ -31,9 +31,7 @@ public class KevCheckOnlyTests
             // AutoSuggestCpes off, so nothing but the package stage does any work here.
             .ReturnsAsync(new VulnerabilitySettingsSnapshot(true, null, 24, 250, 4000, false, null, null));
 
-        _kevCatalogClient
-            .Setup(c => c.GetCatalogAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new KevCatalog(null, null, Array.Empty<KevEntry>()));
+        CatalogLists();
 
         // The database's answer, which is what the handler sees: rows added in this batch and not
         // yet saved are invisible to it, exactly as a real query is.
@@ -116,10 +114,75 @@ public class KevCheckOnlyTests
 
     private void CatalogLists(params KevEntry[] entries) => _kevCatalogClient
         .Setup(c => c.GetCatalogAsync(It.IsAny<CancellationToken>()))
-        .ReturnsAsync(new KevCatalog(null, null, entries));
+        .ReturnsAsync(new KevCatalog("2026.12.15", new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero),
+            entries.Length > 0 ? entries : [Entry("CVE-2026-9999", "Unrelated", "Product")]));
 
     private static KevEntry Entry(string cve, string vendor, string product) =>
         new(cve, vendor, product, null, DateTimeOffset.UtcNow, null, false, null, null);
+
+    [Theory]
+    [InlineData("2026.12.14", "2026-12-14", "CVE-2026-1002", "CVE-2026-1003")] // older version
+    [InlineData("2026.12.16", "2026-12-14", "CVE-2026-1002", "CVE-2026-1003")] // old release
+    [InlineData("2026.12.15", "2026-12-15", "CVE-2026-1002", "CVE-2026-1004")] // same version lost a row
+    [InlineData("2026.12.16", "2026-12-16", "CVE-2026-1004", "CVE-2026-1005")] // two additions hide two losses
+    [InlineData("2026.12.16", "2026-12-16", "CVE-2026-1002", "CVE-2026-1002")]
+    [InlineData("2026.12.16", "2026-12-16", "CVE-2026-1002", "CVE-2026-3")]
+    public async Task SuspiciousCatalogKeepsPreviousFlagsMetadataAndRefreshTime(
+        string version, string release, string second, string third)
+    {
+        var settings = VulnerabilitySettings.Create(true, null, null, null, false);
+        settings.RecordKevRefresh("2026.12.15");
+        var refreshed = settings.KevRefreshedUtc;
+        var ct = CancellationToken.None;
+        var previous = new[] { Listed("CVE-2026-1001"), Listed("CVE-2026-1002"), Listed("CVE-2026-1003") };
+        _settingsRepository.Setup(s => s.GetAsync(ct)).ReturnsAsync(settings);
+        _repository.Setup(r => r.GetKnownExploitedAsync(ct)).ReturnsAsync(previous);
+        _repository.Setup(r => r.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), ct))
+            .ReturnsAsync(previous.ToDictionary(v => v.CveId));
+        _kevCatalogClient.Setup(c => c.GetCatalogAsync(ct)).ReturnsAsync(new KevCatalog(
+            version, DateTimeOffset.Parse(release + "T00:00:00Z"),
+            [Entry(previous[0].CveId, "Changed", "Product"), Entry(second, "A", "B"), Entry(third, "A", "B")]));
+
+        var result = await Handler().Handle(new(KevCheckOnly: true), ct);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(0, result.KevEntries);
+        Assert.Equal(refreshed, settings.KevRefreshedUtc);
+        Assert.Equal("2026.12.15", settings.KevCatalogVersion);
+        Assert.Empty(_added);
+        Assert.All(previous, v =>
+        {
+            Assert.True(v.KnownExploited);
+            Assert.Equal("Microsoft", v.KevVendorProject);
+        });
+    }
+
+    [Fact]
+    public async Task NewerCatalogCanWithdrawOneListingAndTheSameReleaseCanRefreshAgain()
+    {
+        var settings = VulnerabilitySettings.Create(true, null, null, null, false);
+        settings.RecordKevRefresh("2026.12.15.2");
+        var ct = CancellationToken.None;
+        var retained = Listed("CVE-2026-1001");
+        var withdrawn = Listed("CVE-2026-1002");
+        _settingsRepository.Setup(s => s.GetAsync(ct)).ReturnsAsync(settings);
+        _repository.Setup(r => r.GetKnownExploitedAsync(ct)).ReturnsAsync([retained, withdrawn]);
+        _repository.Setup(r => r.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), ct))
+            .ReturnsAsync(new Dictionary<string, Vulnerability> { [retained.CveId] = retained });
+        _kevCatalogClient.Setup(c => c.GetCatalogAsync(ct)).ReturnsAsync(new KevCatalog(
+            "2026.12.15.10", new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero),
+            [Entry(retained.CveId, "Updated", "Product")]));
+
+        var handler = Handler();
+        Assert.True((await handler.Handle(new(KevCheckOnly: true), ct)).Succeeded);
+        Assert.True(retained.KnownExploited);
+        Assert.Equal("Updated", retained.KevVendorProject);
+        Assert.False(withdrawn.KnownExploited);
+        Assert.Equal("2026.12.15.10", settings.KevCatalogVersion);
+
+        _repository.Setup(r => r.GetKnownExploitedAsync(ct)).ReturnsAsync([retained]);
+        Assert.True((await handler.Handle(new(KevCheckOnly: true), ct)).Succeeded);
+    }
 
     [Fact]
     public async Task ANewlyListedCve_QueuesTheProductItNames_AndNothingElse()
@@ -129,7 +192,7 @@ public class KevCheckOnlyTests
         _repository.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Mapping, slack.Mapping });
         _repository.Setup(r => r.GetAssessmentsForMappingAsync(chrome.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Assessment });
         _repository.Setup(r => r.GetAssessmentsForMappingAsync(slack.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { slack.Assessment });
-        CatalogLists(Entry("CVE-2026-1", "Google", "Chrome"));
+        CatalogLists(Entry("CVE-2026-0001", "Google", "Chrome"));
 
         await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
 
@@ -142,14 +205,14 @@ public class KevCheckOnlyTests
     public async Task ACveAlreadyListed_QueuesNothing()
     {
         var chrome = Confirmed("google", "chrome");
-        var known = Vulnerability.Create("CVE-2026-1");
+        var known = Vulnerability.Create("CVE-2026-0001");
         known.ApplyKevEntry(DateTimeOffset.UtcNow, null, false, null, null);
         _repository.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Mapping });
         _repository.Setup(r => r.GetAssessmentsForMappingAsync(chrome.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { chrome.Assessment });
         _repository
             .Setup(r => r.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<string, Vulnerability>(StringComparer.OrdinalIgnoreCase) { ["CVE-2026-1"] = known });
-        CatalogLists(Entry("CVE-2026-1", "Google", "Chrome"));
+            .ReturnsAsync(new Dictionary<string, Vulnerability>(StringComparer.OrdinalIgnoreCase) { ["CVE-2026-0001"] = known });
+        CatalogLists(Entry("CVE-2026-0001", "Google", "Chrome"));
 
         await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
 
@@ -162,7 +225,7 @@ public class KevCheckOnlyTests
         var office = Confirmed("microsoft", "office");
         _repository.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { office.Mapping });
         _repository.Setup(r => r.GetAssessmentsForMappingAsync(office.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { office.Assessment });
-        CatalogLists(Entry("CVE-2026-1", "Microsoft", "Office Word"));
+        CatalogLists(Entry("CVE-2026-0001", "Microsoft", "Office Word"));
 
         await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
 
@@ -179,7 +242,7 @@ public class KevCheckOnlyTests
         _repository.Setup(r => r.GetAssessmentsForMappingAsync(slack.Mapping.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { slack.Assessment });
         // The daily queue's head is a pair the new CVE does not name. The hourly pass must not touch it.
         _repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { slack.Assessment });
-        CatalogLists(Entry("CVE-2026-1", "Google", "Chrome"));
+        CatalogLists(Entry("CVE-2026-0001", "Google", "Chrome"));
 
         await Handler().Handle(new RunVulnerabilityAssessmentCommand(KevCheckOnly: true), CancellationToken.None);
 

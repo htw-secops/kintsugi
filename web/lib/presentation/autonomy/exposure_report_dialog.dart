@@ -5,6 +5,7 @@ import '../../core/di/locator.dart';
 import '../../core/platform/page_navigator.dart';
 import '../../domain/entities/autonomy.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
+import '../vulnerabilities/kev_coverage_notice.dart';
 
 /// Where the CSV of the same report is served. A plain GET with the session cookie, answered as an attachment.
 const exposureReportCsvUrl = '/api/admin/autonomy/v2/exposure-report.csv';
@@ -27,28 +28,36 @@ class _ExposureReportDialogState extends State<ExposureReportDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Outstanding exploited vulnerabilities'),
-        content: SizedBox(
-          width: 640,
-          child: FutureBuilder<ExposureReport>(
-            future: _report,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) return Text('The report could not be read: ${snapshot.error}', key: const Key('exposure-error'));
-              final report = snapshot.data;
-              if (report == null) return const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()));
-              return ExposureReportBody(report: report);
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            key: const Key('exposure-csv'),
-            onPressed: () => locator<PageNavigator>().go(exposureReportCsvUrl),
-            child: const Text('Download CSV'),
-          ),
-          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
-        ],
-      );
+    title: const Text('KEV exposure report'),
+    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+    content: SizedBox(
+      width: 640,
+      child: FutureBuilder<ExposureReport>(
+        future: _report,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Text('KEV report unavailable. ${snapshot.error}', key: const Key('exposure-error'));
+          }
+          final report = snapshot.data;
+          if (report == null) {
+            return const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          return ExposureReportBody(report: report);
+        },
+      ),
+    ),
+    actions: [
+      TextButton(
+        key: const Key('exposure-csv'),
+        onPressed: () => locator<PageNavigator>().go(exposureReportCsvUrl),
+        child: const Text('Download CSV'),
+      ),
+      TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
+    ],
+  );
 }
 
 class ExposureReportBody extends StatelessWidget {
@@ -59,32 +68,65 @@ class ExposureReportBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bold = Theme.of(context).textTheme.titleSmall;
-    final listed = report.oldestListedUtc == null ? 'none' : '${_day(report.oldestListedUtc)} to ${_day(report.newestListedUtc)}';
-    final seen = report.oldestFirstSeenUtc == null ? 'none recorded' : '${_day(report.oldestFirstSeenUtc)} to ${_day(report.newestFirstSeenUtc)}';
+    final hasDetections = report.devicesOpen > 0;
+    final detected = kevDetections(report.devicesOpen);
+    final pairs = report.deviceCvePairs;
+    final cves = report.cvesOpen;
+    final listed = report.oldestListedUtc == null
+        ? 'none'
+        : '${_day(report.oldestListedUtc)} to ${_day(report.newestListedUtc)}';
+    final seen = report.oldestFirstSeenUtc == null
+        ? 'none recorded'
+        : '${_day(report.oldestFirstSeenUtc)} to ${_day(report.newestFirstSeenUtc)}';
     return SingleChildScrollView(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        Text('As of ${_day(report.asOfUtc)}', style: Theme.of(context).textTheme.bodySmall),
-        const SizedBox(height: 8),
-        Text('Devices with an exploited CVE open: ${report.devicesOpen} (${report.devicesPastTarget} past the 48-hour target). '
-            'Different CVEs: ${report.cvesOpen}. Device-and-CVE pairs: ${report.deviceCvePairs}.',
-            key: const Key('exposure-summary')),
-        const SizedBox(height: 8),
-        Text('Listed by CISA: $listed', key: const Key('exposure-listed')),
-        Text('First seen by Kintsugi: $seen', key: const Key('exposure-seen')),
-        const Text('Overdue after 48 hours from the first open Kintsugi detection on each device. CISA dates are for reference.'),
-        const SizedBox(height: 12),
-        Text('Time since Kintsugi detection (device and CVE pairs)', style: bold),
-        for (final b in report.ageBands) Text('${b.label}: ${b.count}'),
-        const SizedBox(height: 12),
-        Text('By severity (CVEs)', style: bold),
-        for (final b in report.severityBands) Text('${b.label}: ${b.count}'),
-        const SizedBox(height: 12),
-        Text('When this may reach zero', style: bold),
-        Text(report.zeroByUtc == null ? 'No date. ${report.zeroByNote}' : '${_day(report.zeroByUtc)}. ${report.zeroByNote}', key: const Key('exposure-zero')),
-        const SizedBox(height: 12),
-        const Text('Coverage includes mapped applications and operating systems, plus supported Linux packages. '
-            'Unmapped software and network devices can leave gaps in these counts.', key: Key('exposure-floor')),
-      ]),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('As of ${_day(report.asOfUtc)}', style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          Text(
+            hasDetections
+                ? '$detected ${report.devicesPastTarget} past the 48-hour target. '
+                      '$cves distinct ${cves == 1 ? 'CVE' : 'CVEs'} · $pairs device and CVE ${pairs == 1 ? 'pair' : 'pairs'}.'
+                : detected,
+            key: const Key('exposure-summary'),
+          ),
+          const SizedBox(height: 8),
+          KevCoverageNotice(key: const Key('exposure-coverage'), coverage: report.coverage),
+          if (hasDetections) ...[
+            const SizedBox(height: 12),
+            Text('Listed by CISA: $listed', key: const Key('exposure-listed')),
+            Text('First seen by Kintsugi: $seen', key: const Key('exposure-seen')),
+            const Text(
+              'Overdue after 48 hours from the first open Kintsugi detection on each device. CISA dates are for reference.',
+            ),
+            if (report.ageBands.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text('Time since Kintsugi detection (device and CVE pairs)', style: bold),
+              for (final b in report.ageBands) Text('${b.label}: ${b.count}'),
+            ],
+            if (report.severityBands.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text('By severity (CVEs)', style: bold),
+              for (final b in report.severityBands) Text('${b.label}: ${b.count}'),
+            ],
+          ],
+          if (report.coverage?.partial != false) ...[
+            const SizedBox(height: 12),
+            const Text('A forecast needs complete KEV coverage.', key: Key('exposure-floor')),
+          ] else if (hasDetections) ...[
+            const SizedBox(height: 12),
+            Text('When this may reach zero', style: bold),
+            Text(
+              report.zeroByUtc == null
+                  ? 'No date. ${report.zeroByNote}'
+                  : '${_day(report.zeroByUtc)}. ${report.zeroByNote}',
+              key: const Key('exposure-zero'),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

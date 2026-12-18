@@ -22,8 +22,15 @@ public sealed class GetExposureReportQueryHandler(
         var today = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
         var history = (await snapshots.GetSinceAsync(today.AddDays(-ExposureReport.TrendDays), cancellationToken))
             .Where(s => s.Basis == KevBacklogSnapshot.NativeBasis && s.SnapshotDateUtc < today)
+            .OrderByDescending(s => s.SnapshotDateUtc)
+            .TakeWhile((s, i) => s.Coverage is { Partial: false } &&
+                s.Coverage.AssessmentVersion == reading.Refresh.Coverage?.AssessmentVersion &&
+                s.SnapshotDateUtc == today.AddDays(-1 - i))
             .Select(s => (s.SnapshotDateUtc, s.DevicesOpen))
-            .ToList();
+            .Reverse().ToList();
+        now = time.GetUtcNow();
+        if (!reading.IsCurrent(now) || now.UtcDateTime.Date != today.UtcDateTime.Date)
+            throw new ExternalServiceException("The KEV assessment expired while preparing the report.");
         return ExposureReport.Build(now, reading, cves, history);
     }
 }

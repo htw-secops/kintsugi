@@ -10,6 +10,8 @@ public class KevBacklogSnapshot : BaseEntity
 
     /// <summary>Devices with at least one exploited CVE open: within target plus overdue.</summary>
     public int DevicesOpen { get; private set; }
+    public KevCoverage? Coverage { get; private set; }
+    public DateTimeOffset? SourceSyncedAtUtc { get; private set; }
 
     public int DevicesWithinTarget { get; private set; }
 
@@ -41,11 +43,13 @@ public class KevBacklogSnapshot : BaseEntity
         int devicesDueWithin24Hours,
         int overdueNotSeen7Days,
         string? topCveId,
-        int topCveDevices) =>
+        int topCveDevices, KevCoverage? coverage = null, DateTimeOffset? sourceSyncedAtUtc = null) =>
         new()
         {
             SnapshotDateUtc = new DateTimeOffset(dateUtc.UtcDateTime.Date, TimeSpan.Zero),
             DevicesOpen = devicesOpen,
+            Coverage = coverage,
+            SourceSyncedAtUtc = sourceSyncedAtUtc,
             DevicesWithinTarget = devicesWithinTarget,
             DevicesOverdue = devicesOverdue,
             DevicesDueWithin24Hours = devicesDueWithin24Hours,

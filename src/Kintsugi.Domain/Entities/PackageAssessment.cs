@@ -47,6 +47,15 @@ public class PackageAssessment : BaseEntity
     /// which is what the background service takes first.</summary>
     public DateTimeOffset? LastAssessedUtc { get; private set; }
 
+    /// <summary>Only complete OSV resolutions can stamp the current cursor. An older writer
+    /// advancing LastAssessedUtc cannot renew this proof.</summary>
+    public DateTimeOffset? ResolutionCheckedUtc { get; private set; }
+
+    /// <summary>Independent, positive evidence from a structurally complete version query
+    /// whose other advisories could not all be resolved. Never used as negative evidence.</summary>
+    public string[]? PartialCveIds { get; private set; }
+    public DateTimeOffset? PartialEvidenceUtc { get; private set; }
+
     public int MatchCount { get; private set; }
 
     public int KnownExploitedCount { get; private set; }
@@ -89,6 +98,9 @@ public class PackageAssessment : BaseEntity
         MatchCount = matchCount;
         KnownExploitedCount = knownExploitedCount;
         LastAssessedUtc = DateTimeOffset.UtcNow;
+        ResolutionCheckedUtc = LastAssessedUtc;
+        PartialEvidenceUtc = null;
+        PartialCveIds = null;
         LastError = null;
         MarkUpdated();
     }
@@ -96,7 +108,7 @@ public class PackageAssessment : BaseEntity
     /// <summary>Records a failure, stamping the cursor anyway — for the reason
     /// <see cref="CpeAssessment.RecordFailure"/> gives: a triple that fails every time must not
     /// park itself at the head of the queue and starve everything behind it.</summary>
-    public void RecordFailure(string error)
+    public void RecordFailure(string error, IReadOnlyList<string>? independentCves = null)
     {
         // A diagnostic must fit the 1024-character column even when an upstream
         // exception is verbose. Avoid splitting a UTF-16 surrogate pair.
@@ -104,6 +116,10 @@ public class PackageAssessment : BaseEntity
         LastError = message.Length <= 1024 ? message
             : message[..(char.IsHighSurrogate(message[1022]) ? 1022 : 1023)] + "…";
         LastAssessedUtc = DateTimeOffset.UtcNow;
+        PartialCveIds = independentCves is { Count: > 0 } && independentCves.All(OsvAdvisory.IsCveId)
+            ? independentCves.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+            : null;
+        PartialEvidenceUtc = PartialCveIds == null ? null : LastAssessedUtc;
         MarkUpdated();
     }
 }

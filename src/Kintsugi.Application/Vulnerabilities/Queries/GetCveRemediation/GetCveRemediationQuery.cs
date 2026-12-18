@@ -42,15 +42,14 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
         }
 
         var now = DateTimeOffset.UtcNow;
-        var plan = (await _planner.PlanAsync([cveId], now, cancellationToken)).GetValueOrDefault(cveId) ?? CvePlan.Empty;
+        var plan = (await _planner.PlanAsync([vulnerability], now, cancellationToken)).GetValueOrDefault(cveId) ?? CvePlan.Empty;
 
         var automatic = vulnerability.KnownExploited
             || (vulnerability.CvssBaseScore is { } score && score >= Commands.PatchKnownExploited.PatchKnownExploitedCommand.CriticalScore);
-        // Known-exploited counts from CISA's date, Critical from NVD's publication date: the same clocks the hourly pass reads.
-        var from = !automatic ? null
-            : (vulnerability.KnownExploited ? vulnerability.KevDateAddedUtc : vulnerability.PublishedUtc) is { } start
-                ? start + Commands.PatchKnownExploited.PatchKnownExploitedCommand.ScheduleFirst
-                : (DateTimeOffset?)null;
+        // A KEV has one clock per device, so there is no fleet-wide start date.
+        var from = automatic && !vulnerability.KnownExploited && vulnerability.PublishedUtc is { } start
+            ? start + Commands.PatchKnownExploited.PatchKnownExploitedCommand.ScheduleFirst
+            : (DateTimeOffset?)null;
 
         var needsContainment = plan.NeedsContainment;
         var draft = await _drafts.GetAsync(cveId, cancellationToken);
@@ -68,6 +67,8 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
             needsContainment ? ContainmentRules.Steps(vulnerability, plan.Subjects) : [],
             vulnerability.NvdReferences.Select(r => new CveReferenceDto(r.Url, r.Tags)).ToList(),
             shown,
-            automatic && needsContainment && shown is null);
+            automatic && needsContainment && shown is null,
+            UsesDetectionClock: vulnerability.KnownExploited,
+            CoverageIncomplete: plan.CoverageIncomplete);
     }
 }

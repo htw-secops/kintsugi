@@ -99,6 +99,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.True(body.RootElement.GetProperty("valid_until").GetDateTimeOffset() >
                     body.RootElement.GetProperty("synced_at").GetDateTimeOffset());
         Assert.True(body.RootElement.GetProperty("source_ok").GetBoolean());
+        Assert.True(body.RootElement.GetProperty("partial").GetBoolean());
+        Assert.Equal(KevCoverage.Version, body.RootElement.GetProperty("assessment_version").GetString());
+        Assert.Equal(1, body.RootElement.GetProperty("coverage").GetProperty("pending_devices").GetInt32());
     }
 
     [Fact]
@@ -420,7 +423,14 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 var exposure = HostKevExposure.Create(pc.Id, "CVE-2099-0001", OwnFirstSeen);
                 var refreshed = scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow();
                 var stamp = new KevExposureRefresh();
-                stamp.Record(refreshed, refreshed, 1);
+                var settings = VulnerabilitySettings.Create(true, null, null, null, null);
+                settings.RecordKevRefresh("sample");
+                db.VulnerabilitySettings.Add(settings);
+                stamp.Record(refreshed, refreshed, 1, new KevCoverage
+                {
+                    CatalogueUtc = refreshed, ManagedDevices = 1, AssessedDevices = 1,
+                    PendingDevices = 1, OperatingSystems = 1
+                });
                 db.KevExposureRefreshes.Add(stamp);
                 exposure.Seen(refreshed, "Native product", "2.0");
                 db.HostKevExposures.Add(exposure);

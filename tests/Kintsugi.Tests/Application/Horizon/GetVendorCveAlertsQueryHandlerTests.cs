@@ -29,9 +29,35 @@ public class GetVendorCveAlertsQueryHandlerTests
             .ReturnsAsync(() => _fleet);
     }
 
-    private Task<VendorCveAlertsResponse> Run(DateTimeOffset? since = null) =>
-        new GetVendorCveAlertsQueryHandler(_vulnerabilities.Object, new FixedTime(Now))
+    private Task<VendorCveAlertsResponse> Run(DateTimeOffset? since = null, bool expired = false)
+    {
+        var exposures = new Mock<IKevExposureRepository>();
+        var when = expired ? Now.AddHours(-1) : Now;
+        var matches = _fleet.Where(m => _rows.Any(r => r.IsCisa && r.CveId.Equals(m.CveId, StringComparison.OrdinalIgnoreCase)))
+            .Select(m => new KevDetection(Guid.NewGuid(), "S1", "host", when, m.CveId, when, "Product", "1",
+                Products: [new("Product", "1", m.Source == "package" ? "osv" : "nvd-kev",
+                    null, null, m.Source == "operating_system", null, null)])).ToList();
+        var stamp = new KevExposureRefresh();
+        stamp.Record(when, when, matches.Count, new KevCoverage { ManagedDevices = 1, AssessedDevices = 1,
+            AdvisoryUtc = when, CatalogueUtc = when });
+        exposures.Setup(r => r.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new KevReading(stamp, matches));
+        return new GetVendorCveAlertsQueryHandler(_vulnerabilities.Object, new FixedTime(Now), exposures.Object)
             .Handle(new GetVendorCveAlertsQuery(since), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ExpiredCisaReadingCannotFallBackToOldMatchesEvenIfListingDateIsMissing()
+    {
+        _rows.Add(Row("CVE-2026-1111") with { CisaAddedUtc = null, CisaListed = true, VulnCheckAddedUtc = Now });
+        _fleet.Add(new("CVE-2026-1111", "package"));
+        var response = await Run(expired: true);
+        Assert.True(response.Partial);
+        var alert = Assert.Single(response.Alerts);
+        Assert.False(alert.AffectsFleet);
+        Assert.Contains("cisa", alert.Sources);
+        _vulnerabilities.Verify(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
 
     private static KevAlertRow Row(string cve, string? vendor = "Microsoft", double? score = null) =>
         new(cve, vendor, "IIS", "IIS Remote Code Execution", Now.AddDays(-1), null, null, Now.AddDays(20), false, "Short.", "Patch it.",

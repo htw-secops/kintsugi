@@ -16,7 +16,8 @@ public static class ImpactRule
     /// <param name="Scored">NVD has scored it, so its affected products are published.</param>
     /// <param name="FirstSeenUtc">When Kintsugi first saw it (the row's creation time).</param>
     /// <param name="Matched">Something real matched: an installed product, the operating system or a package.</param>
-    public record Input(bool Known, bool Scored, string? Vendor, string? Product, DateTimeOffset? FirstSeenUtc, bool Matched);
+    public record Input(bool Known, bool Scored, string? Vendor, string? Product, DateTimeOffset? FirstSeenUtc, bool Matched,
+        bool CoverageComplete);
 
     public record Outcome(bool Impacted, string Basis, IReadOnlyList<string> Reasons, bool ProductNamed, bool Tracked);
 
@@ -43,13 +44,14 @@ public static class ImpactRule
         }
         else
         {
-            tracked = mappings
-                .Where(m => m.Status == CpeMappingStatus.Confirmed && SameProduct(m.Vendor, m.Product, vendorKey, productKey))
-                .Any(m => summaries.TryGetValue(m.Id, out var s)
-                    && s.LastError is null && s.LastAssessedUtc is { } at && input.FirstSeenUtc is { } seen && at >= seen);
+            var products = mappings.Where(m => m.Status == CpeMappingStatus.Confirmed &&
+                SameProduct(m.Vendor, m.Product, vendorKey, productKey)).ToList();
+            tracked = input.CoverageComplete && products.Count > 0 &&
+                products.All(m => summaries.TryGetValue(m.Id, out var s) && s.LastError == null &&
+                    s.AllInstalledSinceUtc is { } at && input.FirstSeenUtc is { } seen && at >= seen);
             if (!tracked)
             {
-                reasons.Add($"Kintsugi does not track {input.Vendor} {input.Product} (no confirmed match, or it was not assessed since this CVE appeared), so it cannot say whether any host has it.");
+                reasons.Add($"Kintsugi cannot verify every installed version of {input.Vendor} {input.Product} with current evidence collected since this CVE appeared.");
             }
         }
 
@@ -67,17 +69,7 @@ public static class ImpactRule
     internal static string Key(string? value) =>
         new string((value ?? string.Empty).Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
 
-    /// <summary>Same vendor, and the same product or one that begins with the other (CISA's "Acrobat" and the CPE's
-    /// "acrobat_dc"). A short name must match exactly, so "IIS" never matches a longer word that starts with it.</summary>
-    internal static bool SameProduct(string? vendor, string? product, string vendorKey, string productKey)
-    {
-        if (Key(vendor) != vendorKey)
-        {
-            return false;
-        }
-
-        var p = Key(product);
-        return p.Length > 0 && (p == productKey
-            || (productKey.Length >= 4 && p.Length >= 4 && (p.StartsWith(productKey, StringComparison.Ordinal) || productKey.StartsWith(p, StringComparison.Ordinal))));
-    }
+    /// <summary>A similar name is insufficient evidence for an unaffected verdict.</summary>
+    internal static bool SameProduct(string? vendor, string? product, string vendorKey, string productKey) =>
+        Key(vendor) == vendorKey && Key(product) == productKey;
 }

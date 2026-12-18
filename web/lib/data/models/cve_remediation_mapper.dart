@@ -8,6 +8,8 @@ CveRemediation cveRemediationFromJson(Map<String, dynamic> json) => CveRemediati
       cveId: json['cveId'] as String? ?? '',
       automaticallyForced: json['automaticallyForced'] as bool? ?? false,
       forcedFromUtc: dateTimeFromJson(json['forcedFromUtc']),
+      usesDetectionClock: json['usesDetectionClock'] == true,
+      coverageIncomplete: json['coverageIncomplete'] == true,
       subjects: listFromJson(
         json['subjects'],
         (s) => SubjectRemediation(
@@ -64,6 +66,7 @@ const _statusNames = [
   'ServerWindow',
   'DiskFull',
   'NoFixYet',
+  'ReviewFix',
 ];
 
 RemediationStatus _status(Object? raw) =>

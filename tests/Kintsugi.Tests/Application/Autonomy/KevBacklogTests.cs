@@ -27,7 +27,11 @@ public class KevBacklogTests
     private static KevReading Reading(params KevDetection[] findings)
     {
         var stamp = new KevExposureRefresh();
-        stamp.Record(Now, Now.AddMinutes(-6), findings.Length);
+        stamp.Record(Now, Now.AddMinutes(-6), findings.Length, new KevCoverage
+        {
+            ManagedDevices = 3, AssessedDevices = 3, OperatingSystems = 3, AssessedOperatingSystems = 3,
+            CatalogueUtc = Now.AddMinutes(-6), AdvisoryUtc = Now
+        });
         return new(stamp, findings);
     }
 
@@ -122,7 +126,7 @@ public class KevBacklogTests
         var clock = new Clock();
         var reading = Reading();
         var repo = new Mock<IKevExposureRepository>();
-        repo.Setup(r => r.ReadAsync(Ct)).Callback(() => clock.NowUtc = reading.Refresh.ValidUntilUtc.AddTicks(1))
+        repo.Setup(r => r.ReadAsync(Ct)).Callback(() => clock.NowUtc = reading.Refresh.ValidUntilUtc)
             .ReturnsAsync(reading);
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();
         var unit = new Mock<IUnitOfWork>();
@@ -140,7 +144,7 @@ public class KevBacklogTests
         var midnight = new DateTimeOffset(Now.UtcDateTime.Date, TimeSpan.Zero).AddDays(1);
         var clock = new Clock { NowUtc = midnight.AddSeconds(-1) };
         var reading = Reading(Finding("A", "CVE-2026-1111", midnight.AddHours(-48)));
-        reading.Refresh.Record(clock.NowUtc, clock.NowUtc, 1);
+        reading.Refresh.Record(clock.NowUtc, clock.NowUtc, 1, reading.Refresh.Coverage);
         var repo = new Mock<IKevExposureRepository>();
         repo.Setup(r => r.ReadAsync(Ct)).Callback(() => clock.NowUtc = midnight.AddSeconds(1)).ReturnsAsync(reading);
         var snapshots = new Mock<IKevBacklogSnapshotRepository>();

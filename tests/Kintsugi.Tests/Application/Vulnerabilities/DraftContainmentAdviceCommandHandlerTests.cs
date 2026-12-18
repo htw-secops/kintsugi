@@ -19,6 +19,8 @@ public class DraftContainmentAdviceCommandHandlerTests
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IForcedPatchRunRepository> _runs = new();
     private readonly Mock<IInstalledPackageRepository> _packages = new();
+    private readonly Mock<IKevExposureRepository> _exposures = new();
+    private readonly Mock<IAutomaticPatchGuard> _guard = new();
     private readonly Mock<ICveContainmentDraftRepository> _drafts = new();
     private readonly Mock<IContainmentAdviceClient> _client = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
@@ -35,6 +37,16 @@ public class DraftContainmentAdviceCommandHandlerTests
     public DraftContainmentAdviceCommandHandlerTests()
     {
         _pc.RecordHeartbeat(HostStatus.Online);
+        _exposures.Setup(e => e.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() =>
+        {
+            var stamp = new KevExposureRefresh();
+            var now = DateTimeOffset.UtcNow;
+            stamp.Record(now, now, _detections.Count, new KevCoverage { CatalogueUtc = now, AdvisoryUtc = now });
+            return new KevReading(stamp, _detections);
+        });
+        _guard.Setup(g => g.HasVerifiedFixAsync(It.IsAny<Host>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<InstallationPatchStatus>(), It.IsAny<string>(), It.IsAny<KevReading>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
         _settings.Setup(s => s.ResolveAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AiProviderSettings(AiProvider.Anthropic, "k", null, "m"));
         _vulnerabilities.Setup(v => v.GetKnownExploitedAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _kev);
@@ -81,6 +93,9 @@ public class DraftContainmentAdviceCommandHandlerTests
             var host = i == 0 ? _pc : new Host($"h{i}", $"S{id}{i}", "Windows 11");
             host.RecordHeartbeat(HostStatus.Online);
             _installations.Add(new InstallationPatchStatus(host.Id, app, "1.0", true, "pm:winget", Signed: false));
+            if (kev)
+                _detections.Add(new(host.Id, host.SerialNumber, host.Hostname, host.LastSeenUtc, id, DateTimeOffset.UtcNow.AddDays(-3),
+                    app, "1.0", Products: [new(app, "1.0", "nvd-kev", app.ToLowerInvariant(), Guid.NewGuid(), false, null, null)]));
             if (i > 0)
             {
                 _extraHosts.Add(host);
@@ -92,11 +107,13 @@ public class DraftContainmentAdviceCommandHandlerTests
     }
 
     private readonly List<Host> _extraHosts = [];
+    private readonly List<KevDetection> _detections = [];
 
     private Task<DraftContainmentAdviceResult> Run() =>
         new DraftContainmentAdviceCommandHandler(
             _settings.Object, _vulnerabilities.Object,
-            new CveRemediationPlanner(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object),
+            new CveRemediationPlanner(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object,
+            _exposures.Object, _guard.Object, TimeProvider.System),
             _drafts.Object, _client.Object, _unitOfWork.Object)
             .Handle(new DraftContainmentAdviceCommand(), CancellationToken.None);
 

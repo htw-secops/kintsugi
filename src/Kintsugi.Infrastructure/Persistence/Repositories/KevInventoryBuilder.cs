@@ -1,0 +1,367 @@
+using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Vulnerabilities;
+using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
+using Kintsugi.Infrastructure.Vulnerabilities;
+
+namespace Kintsugi.Infrastructure.Persistence.Repositories;
+
+internal sealed record KevPrior(Guid HostId, string Cve, string? Product, string? Source, KevProductEvidence? Evidence = null)
+{
+    public bool IsApp => Source is not ("osv" or "msrc") && Evidence?.OperatingSystem != true;
+}
+internal sealed record KevAssessment(Guid MappingId, string Version, DateTimeOffset? Assessed,
+    DateTimeOffset? Checked, bool Failed);
+internal sealed record KevProof(Guid MappingId, string Version, string Cve, DateTimeOffset? ProvenAt);
+internal sealed record KevHost(Guid Id, string Serial, string? Os, string? OsId, string? OsVersion, SoftwareInventoryReceipt? Receipt)
+{
+    public string? Ecosystem => OsvEcosystem.For(OsId, OsVersion);
+    public string? Platform => (!string.IsNullOrWhiteSpace(OsId) ? "linux" :
+        Kintsugi.Application.UpgradePaths.PlatformBucket.From(Os).ToLowerInvariant()) switch
+    {
+        "windows" => "windows", "linux" => "linux", "macos" => "macos", _ => null
+    };
+}
+
+/// <summary>One database snapshot and one immutable publisher generation. Never use application
+/// counts as device counts, and never let an unrelated clean product clear an unknown one.</summary>
+internal sealed class KevInventoryBuilder
+{
+    private readonly DateTimeOffset _now;
+    private readonly DateTimeOffset _cutoff;
+    private readonly DateTimeOffset _catalogueUtc;
+    private readonly string? _catalogueVersion;
+    private readonly IReadOnlySet<string> _catalogue;
+    private readonly IReadOnlySet<string> _microsoft;
+    private readonly INvdKevIndex? _nvd;
+    private readonly WindowsKevEvidence? _windows;
+    private readonly DateTimeOffset? _advisoryUtc;
+    private readonly IReadOnlyDictionary<Guid, string> _devices;
+    private readonly ILookup<Guid, KevPrior> _prior;
+    private readonly Dictionary<(CpeSubjectKind, string), CpeMapping> _mappings;
+    private readonly Dictionary<(Guid, string), CveNotAffected> _overrides;
+    private readonly Dictionary<(Guid, string), KevAssessment> _assessments;
+    private readonly ILookup<(Guid, string), KevProof> _proofs;
+    private readonly Dictionary<(KevProduct, string, string?), IReadOnlyDictionary<string, bool?>> _versions = [];
+    private readonly Dictionary<(string, string), IReadOnlyList<WindowsKevDecision>> _builds = [];
+    private readonly HashSet<Guid> _assessed = [], _missing = [], _pending = [], _stale = [], _failed = [], _unsupported = [];
+    private readonly HashSet<Guid> _appsCurrent = [], _osCurrent = [];
+    private readonly HashSet<string> _unmapped = [], _suggested = [], _unresolved = [];
+    private readonly HashSet<(Guid, string)> _uncertain = [];
+    private readonly HashSet<KevPrior> _verified = [], _inconclusive = [];
+    private readonly List<KevMatch> _matches = [];
+    private readonly int _unidentified;
+    private int _apps, _appsReady, _os, _osReady, _packages, _packagesReady, _excluded;
+    private DateTimeOffset? _expires;
+    internal readonly HashSet<Guid> PackagesCurrent = [];
+    public static readonly TimeSpan InventoryMaxAge = TimeSpan.FromHours(24);
+
+    public KevInventoryBuilder(DateTimeOffset now, DateTimeOffset cutoff, DateTimeOffset catalogueUtc,
+        string? catalogueVersion, IReadOnlySet<string> catalogue, IReadOnlySet<string> microsoft,
+        IReadOnlyList<KevHost> hosts, IReadOnlyList<KevPrior> prior, IReadOnlyList<CpeMapping> mappings,
+        IReadOnlyList<CveNotAffected> overrides, IReadOnlyList<KevAssessment> assessments,
+        IReadOnlyList<KevProof> proofs, KevEvidence evidence)
+    {
+        _now = now;
+        _cutoff = cutoff;
+        _catalogueUtc = catalogueUtc;
+        _catalogueVersion = catalogueVersion;
+        _catalogue = catalogue;
+        _microsoft = microsoft;
+        _devices = hosts.Where(h => !string.IsNullOrWhiteSpace(h.Serial)).ToDictionary(h => h.Id, h => KevDeviceClock.Key(h.Serial));
+        _unidentified = hosts.Count - _devices.Count;
+        _prior = prior.ToLookup(p => p.HostId);
+        _mappings = mappings.ToDictionary(m => (m.SubjectKind, m.SubjectKey));
+        _overrides = overrides.ToDictionary(o => (o.CpeMappingId, o.CveId));
+        _assessments = assessments.ToDictionary(a => (a.MappingId, a.Version));
+        _proofs = proofs.ToLookup(p => (p.MappingId, p.Version));
+        if (Usable(evidence.NvdUtc) && evidence.Nvd != null)
+        {
+            _nvd = evidence.Nvd;
+            _advisoryUtc = evidence.NvdUtc;
+            Limit(evidence.NvdUtc!.Value + KevEvidence.MaximumAge);
+        }
+        if (hosts.Any(h => h.Platform == "windows") && Usable(evidence.WindowsUtc) && evidence.Windows != null)
+        {
+            _windows = evidence.Windows;
+            Limit(evidence.WindowsUtc!.Value + KevEvidence.MaximumAge);
+            if (evidence.WindowsUtc < _advisoryUtc) _advisoryUtc = evidence.WindowsUtc;
+        }
+        foreach (var id in catalogue)
+            if (_nvd == null || !_nvd.Published.ContainsKey(id) || _nvd.Unresolved.Contains(id)) _unresolved.Add(id);
+        foreach (var host in hosts)
+        {
+            var r = host.Receipt;
+            if (Current(host.Id, r?.ApplicationsUtc, r?.ApplicationsComplete)) _appsCurrent.Add(host.Id);
+            if (Current(host.Id, r?.OperatingSystemUtc, true)) _osCurrent.Add(host.Id);
+            if (host.Platform == "windows" && r?.AllUserProfilesScanned != true)
+            {
+                _missing.Add(host.Id);
+                foreach (var old in _prior[host.Id].Where(p => p.Evidence?.PerUser == true))
+                    _inconclusive.Add(old);
+            }
+            if (host.Platform == "linux")
+            {
+                if (host.Ecosystem == null) _unsupported.Add(host.Id);
+                if (Current(host.Id, r?.PackagesUtc, r?.PackagesComplete) && _osCurrent.Contains(host.Id) && host.Ecosystem != null)
+                    PackagesCurrent.Add(host.Id);
+            }
+        }
+    }
+
+    // Do not let one nearly expired subject invalidate a whole generation in seconds.
+    private bool Usable(DateTimeOffset? received) => KevEvidence.Fresh(received, _now) &&
+        received + KevEvidence.MaximumAge > _now + KevExposureRefresh.Interval;
+
+    private void Limit(DateTimeOffset expires)
+    {
+        if (_expires == null || expires < _expires) _expires = expires;
+    }
+
+    private bool Current(Guid id, DateTimeOffset? at, bool? complete)
+    {
+        if (complete != true || at == null)
+        {
+            _missing.Add(id);
+            if (complete == false) _failed.Add(id);
+            return false;
+        }
+        if (at > _now || at + InventoryMaxAge <= _now + KevExposureRefresh.Interval) { _stale.Add(id); return false; }
+        Limit(at.Value + InventoryMaxAge);
+        return true;
+    }
+
+    public void Application(KevHost host, string name, string version, bool perUser = false, bool additional = false)
+    {
+        _apps++;
+        Subject(host, CpeSubjectKind.Application, CpeMapping.Normalize(name), name, version, perUser, additional);
+    }
+
+    public void OperatingSystem(KevHost host)
+    {
+        _os++;
+        var os = OperatingSystemSubject.Derive(host.Os, host.OsId, host.OsVersion);
+        if (os?.Version == null) { _missing.Add(host.Id); return; }
+        Subject(host, CpeSubjectKind.OperatingSystem, os.SubjectKey, os.DisplayName, os.Version);
+    }
+
+    private void Subject(KevHost host, CpeSubjectKind kind, string subject, string display, string version,
+        bool perUser = false, bool additional = false)
+    {
+        var os = kind == CpeSubjectKind.OperatingSystem;
+        var mapping = _mappings.GetValueOrDefault((kind, subject));
+        var id = host.Id;
+        var current = (os ? _osCurrent : _appsCurrent).Contains(id);
+        // Each previously affected product needs independent evidence. A clean app cannot
+        // clear a package of the same name or a second copy whose version cannot be parsed.
+        IEnumerable<KevPrior> Previous() => _prior[id].Where(p => Same(p.Product, display) &&
+            p.Source != "osv" && (p.Evidence == null || p.Evidence.OperatingSystem == os));
+        if (mapping?.Status == CpeMappingStatus.NotApplicable)
+        {
+            if (!os) _excluded++;
+            else _unsupported.Add(id);
+            if (current)
+                foreach (var prior in Previous()) _verified.Add(prior);
+            return;
+        }
+        if (mapping?.ReconfirmationPending == true) { _pending.Add(id); return; }
+        if (os && host.Platform == "windows")
+        {
+            if (current) Windows(host, subject, display, version, mapping);
+            return;
+        }
+
+        var identity = KevProductIdentity.Resolve(kind, subject, mapping);
+        if (identity == null)
+        {
+            (mapping?.Status == CpeMappingStatus.Suggested ? _suggested : _unmapped).Add($"{kind}/{subject}");
+            _pending.Add(id);
+            return;
+        }
+        if (!current) return;
+        if (string.IsNullOrWhiteSpace(version) || !version.Split('.').All(p =>
+                uint.TryParse(p, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)))
+        {
+            _pending.Add(id);
+            _inconclusive.UnionWith(Previous());
+            return;
+        }
+
+        var platform = _osCurrent.Contains(id) ? host.Platform : null;
+        var key = (identity.Value, version, platform);
+        if (!_versions.TryGetValue(key, out var decisions))
+            _versions.Add(key, decisions = _nvd?.Evaluate(key.Item1, version, platform) ??
+                System.Collections.Frozen.FrozenDictionary<string, bool?>.Empty);
+
+        // A confirmed CPE query can supply a positive before the bulk catalogue catches up.
+        // Its absence cannot certify closure, and a specific index decision always wins.
+        var assessment = mapping == null ? null : _assessments.GetValueOrDefault((mapping.Id, version));
+        var local = assessment is { Failed: false, Assessed: { } at } &&
+            at == assessment.Checked && at > _cutoff + KevExposureRefresh.Interval && at <= _now;
+        var checkedAny = _nvd != null;
+        if (local && mapping != null)
+        {
+            foreach (var proof in _proofs[(mapping.Id, version)])
+            {
+                if (decisions.ContainsKey(proof.Cve) || Excluded(mapping, version, proof.Cve)) continue;
+                if (proof.ProvenAt == null || proof.ProvenAt != assessment!.Assessed)
+                {
+                    _uncertain.Add((id, proof.Cve));
+                    _pending.Add(id);
+                    continue;
+                }
+                checkedAny = true;
+                Limit(proof.ProvenAt.Value + (_now - _cutoff));
+                _matches.Add(new(id, proof.Cve, display, version, "nvd-cpe", SubjectKey: subject,
+                    MappingId: additional || perUser ? null : mapping.Id, OperatingSystem: os, PerUser: perUser));
+            }
+        }
+        if (_nvd == null)
+        {
+            _pending.Add(id);
+            if (assessment?.Failed == true) _failed.Add(id);
+            else if (assessment?.Assessed != null && !local) _stale.Add(id);
+        }
+        if (checkedAny)
+        {
+            _assessed.Add(id);
+            if (os) _osReady++; else _appsReady++;
+        }
+        foreach (var (cve, affected) in decisions)
+        {
+            if (!_catalogue.Contains(cve) || (mapping != null && Excluded(mapping, version, cve))) continue;
+            if (affected == true) _matches.Add(new(id, cve, display, version, "nvd-kev",
+                SubjectKey: subject, MappingId: !additional && !perUser && mapping is { IsAssessable: true } ? mapping.Id : null,
+                OperatingSystem: os, PerUser: perUser));
+            if (affected == null)
+            {
+                _uncertain.Add((id, cve));
+                _pending.Add(id);
+            }
+        }
+        foreach (var prior in Previous())
+        {
+            if ((mapping != null && Excluded(mapping, version, prior.Cve)) ||
+                (decisions.TryGetValue(prior.Cve, out var affected) && affected == false))
+                _verified.Add(prior);
+            else if (!decisions.TryGetValue(prior.Cve, out var decision) || decision == null)
+                _inconclusive.Add(prior);
+        }
+    }
+
+    private bool Excluded(CpeMapping mapping, string version, string cve) =>
+        _overrides.TryGetValue((mapping.Id, cve), out var decision) && decision.AppliesTo(mapping, version);
+
+    private void Windows(KevHost host, string subject, string display, string version, CpeMapping? mapping)
+    {
+        var id = host.Id;
+        if (_windows == null || _microsoft.Count == 0)
+        {
+            _unresolved.UnionWith(_microsoft);
+            _pending.Add(id);
+            return;
+        }
+        if (!_builds.TryGetValue((subject, version), out var decisions))
+            _builds.Add((subject, version), decisions = _windows.Evaluate(subject, version));
+        var covered = false;
+        var previous = _prior[id].Where(p => p.Source == "msrc" || p.Evidence?.OperatingSystem == true ||
+            (p.Evidence == null && p.Source != "osv" && Same(p.Product, display))).ToLookup(p => p.Cve);
+        var requested = new HashSet<string>();
+        foreach (var d in decisions)
+        {
+            if (!_microsoft.Contains(d.Cve)) continue;
+            requested.Add(d.Cve);
+            if (mapping != null && Excluded(mapping, version, d.Cve))
+            {
+                _verified.UnionWith(previous[d.Cve]);
+                continue;
+            }
+            if (d.Affected == null)
+            {
+                _pending.Add(id);
+                if (d.FixedVersion != null || d.Kb != null) _uncertain.Add((id, d.Cve));
+                else _unresolved.Add(d.Cve);
+                continue;
+            }
+            covered |= d.Affected == true || d.FixedVersion != null;
+            if (d.Affected == true)
+                _matches.Add(new(id, d.Cve, display, version, "msrc", d.FixedVersion, d.Kb, subject,
+                    mapping is { IsAssessable: true } ? mapping.Id : null, true));
+            else _verified.UnionWith(previous[d.Cve]);
+        }
+        if (requested.Count != _microsoft.Count)
+        {
+            _pending.Add(id);
+            _unresolved.UnionWith(_microsoft.Except(requested));
+        }
+        if (covered) { _osReady++; _assessed.Add(id); }
+        else _pending.Add(id);
+    }
+
+    private static bool Same(string? prior, string current) =>
+        string.Equals(prior?.Trim(), current.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    public void PackageTotals(Guid id, int count, int ready, int failures, int stale, DateTimeOffset? oldest)
+    {
+        _packages += count;
+        if (!PackagesCurrent.Contains(id)) return;
+        _packagesReady += ready;
+        if (ready > 0)
+        {
+            _assessed.Add(id);
+            if (oldest != null) Limit(oldest.Value + (_now - _cutoff));
+        }
+        if (ready < count) _pending.Add(id);
+        if (failures > 0) _failed.Add(id);
+        if (stale > 0) _stale.Add(id);
+    }
+
+    public void PackageMatch(Guid id, string name, string version, string cve)
+    {
+        if (PackagesCurrent.Contains(id)) _matches.Add(new(id, cve, name, version, "osv"));
+    }
+
+    public void PartialPackageMatch(Guid id, string name, string version, string cve, DateTimeOffset at)
+    {
+        if (!PackagesCurrent.Contains(id)) return;
+        _assessed.Add(id);
+        Limit(at + (_now - _cutoff));
+        PackageMatch(id, name, version, cve);
+    }
+
+    public void PackageChecked(Guid id, string name)
+    {
+        if (!PackagesCurrent.Contains(id)) return;
+        foreach (var prior in _prior[id].Where(p => Same(p.Product, name) && p.Source is null or "osv"))
+            _verified.Add(prior);
+    }
+
+    public KevInventory Build()
+    {
+        int Count(IEnumerable<Guid> ids) => ids.Where(_devices.ContainsKey).Select(id => _devices[id]).Distinct().Count();
+        var blocked = _pending.Concat(_stale).Concat(_missing).Concat(_failed).Concat(_unsupported).ToHashSet();
+        if (_unresolved.Count > 0) blocked.UnionWith(_devices.Keys);
+        _verified.ExceptWith(_inconclusive);
+        var previous = _prior.SelectMany(group => group).ToLookup(p => (p.HostId, p.Cve));
+        var verified = previous.Where(g => !_uncertain.Contains(g.Key) && g.All(_verified.Contains))
+            .Select(g => g.Key).ToHashSet();
+        var current = _matches.ToLookup(m => (m.HostId, m.Cve));
+        var held = previous.Where(g => blocked.Contains(g.Key.HostId) && current.Contains(g.Key))
+            .SelectMany(g => g.Where(p => p.Evidence != null && !_verified.Contains(p) &&
+                !current[g.Key].Any(m => Same(m.Product, p.Product!) && m.PerUser == p.Evidence.PerUser &&
+                    m.OperatingSystem == p.Evidence.OperatingSystem && (m.EvidenceSource == "osv") == (p.Source == "osv"))))
+            .ToLookup(p => (p.HostId, p.Cve), p => p.Evidence! with { Held = true });
+        var coverage = new KevCoverage
+        {
+            CatalogueUtc = _catalogueUtc, CatalogueVersion = _catalogueVersion, AdvisoryUtc = _advisoryUtc,
+            ManagedDevices = _devices.Values.Distinct().Count(), AssessedDevices = Count(_assessed),
+            MissingInventoryDevices = Count(_missing), FailedDevices = Count(_failed), StaleDevices = Count(_stale),
+            PendingDevices = Count(_pending), UnsupportedDevices = Count(_unsupported), UnidentifiedHosts = _unidentified,
+            Applications = _apps, AssessedApplications = _appsReady, OperatingSystems = _os, AssessedOperatingSystems = _osReady,
+            Packages = _packages, AssessedPackages = _packagesReady, UnmappedTitles = _unmapped.Count,
+            SuggestedTitles = _suggested.Count, ExcludedInstallations = _excluded,
+            UncertainFindings = _uncertain.Count, UnresolvedAdvisories = _unresolved.Count
+        };
+        return new(_catalogueUtc, _matches, blocked, coverage, _devices, _catalogue, verified, _expires, held);
+    }
+}

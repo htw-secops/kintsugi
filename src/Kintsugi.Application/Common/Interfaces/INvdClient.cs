@@ -72,7 +72,8 @@ public record NvdCveRecord(
     string? CvssVersion,
     DateTimeOffset? PublishedUtc,
     DateTimeOffset? LastModifiedUtc,
-    IReadOnlyList<NvdReference>? References = null);
+    IReadOnlyList<NvdReference>? References = null,
+    bool VersionProven = false, string? AffectedBeforeVersion = null);
 
 /// <param name="TitleHint">A human-readable title from one of the dictionary entries, when NVD
 /// carries one — what lets a reviewer tell <c>a:apple:safari</c> apart from a product whose vendor

@@ -2,6 +2,10 @@ using Kintsugi.Domain.Common;
 
 namespace Kintsugi.Domain.Entities;
 
+public sealed record KevProductEvidence(string Product, string Version, string? Source,
+    string? SubjectKey, Guid? MappingId, bool OperatingSystem, string? FixedVersion, string? Kb,
+    bool PerUser = false, bool Held = false);
+
 /// <summary>
 /// One known-exploited (CISA KEV) CVE that Kintsugi's own assessment finds open on a device: the NIST-based
 /// mapping, with no third-party scanner. It exists to remember <see cref="FirstSeenUtc"/>, the day Kintsugi first
@@ -16,6 +20,11 @@ public class HostKevExposure : BaseEntity
 
     public string? Product { get; private set; }
     public string? InstalledVersion { get; private set; }
+    public string? EvidenceSource { get; private set; }
+    public string? FixedVersion { get; private set; }
+    public string? Kb { get; private set; }
+    // One clock per host/CVE, retaining all the contributing installations for investigation.
+    public string? ProductsJson { get; private set; }
 
     private HostKevExposure()
     {
@@ -24,9 +33,16 @@ public class HostKevExposure : BaseEntity
     public static HostKevExposure Create(Guid hostId, string cve, DateTimeOffset now) =>
         new() { HostId = hostId, Cve = cve.ToUpperInvariant(), FirstSeenUtc = now, LastSeenUtc = now };
 
-    public void Seen(DateTimeOffset now, string product, string version)
+    public void Seen(DateTimeOffset now, string product, string version, DateTimeOffset? firstSeen = null,
+        string? evidenceSource = null, string? fixedVersion = null, string? kb = null,
+        IReadOnlyList<KevProductEvidence>? products = null)
     {
+        if (firstSeen is { } first && first < FirstSeenUtc) FirstSeenUtc = first;
         LastSeenUtc = now;
+        EvidenceSource = evidenceSource;
+        FixedVersion = fixedVersion;
+        Kb = kb;
+        ProductsJson = products == null ? null : System.Text.Json.JsonSerializer.Serialize(products);
         Product = product;
         InstalledVersion = version;
     }

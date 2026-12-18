@@ -47,7 +47,7 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
 
         var overview = await _sender.Send(
             new GetVulnerabilityOverviewQuery(
-                KnownExploitedOnly: false, Page: 0, PageSize: 1, CveSearch: cveId, CveExact: true),
+                KnownExploitedOnly: vuln?.KnownExploited == true, Page: 0, PageSize: 1, CveSearch: cveId, CveExact: true),
             cancellationToken);
         var finding = overview.Findings.FirstOrDefault(f => string.Equals(f.CveId, cveId, StringComparison.OrdinalIgnoreCase));
 
@@ -58,10 +58,13 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
             vuln?.KevShortDescription ?? vuln?.Description);
 
         var scored = vuln?.CvssBaseScore is not null;
-        var matchedLocal = finding is not null;
-        var matched = matchedLocal;
+        var matched = finding is { HostCount: > 0 } && (vuln?.KnownExploited != true || overview.KevAvailable);
+        if (matched && vuln?.KnownExploited != true)
+            matched = (await _vulnerabilities.GetFleetCveSourcesAsync([cveId], cancellationToken)).Count > 0;
+        if (!matched) finding = null;
+        var complete = overview.KevAvailable && overview.Coverage is { Partial: false };
         var outcome = ImpactRule.Assess(
-            new ImpactRule.Input(vuln is not null, scored, vuln?.KevVendorProject ?? vuln?.VulnCheckVendorProject, vuln?.KevProduct ?? vuln?.VulnCheckProduct, vuln?.CreatedAtUtc, matched),
+            new ImpactRule.Input(vuln is not null, scored, vuln?.KevVendorProject ?? vuln?.VulnCheckVendorProject, vuln?.KevProduct ?? vuln?.VulnCheckProduct, vuln?.CreatedAtUtc, matched, complete),
             await _vulnerabilities.GetMappingsAsync(cancellationToken),
             await _vulnerabilities.GetAssessmentSummariesAsync(cancellationToken));
         var reasons = outcome.Reasons.ToList();
@@ -92,7 +95,7 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
         }
         else
         {
-            evidence.Add(new("Product", ImpactEvidenceResult.NotVisible, $"{name} is not in the confirmed product list, so installed copies would not be found."));
+            evidence.Add(new("Product", ImpactEvidenceResult.NotVisible, $"Current checks cannot account for every installed version of {name}."));
         }
 
         // Real matches.
@@ -106,7 +109,8 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
                 tracked ? "No installed version is in the affected range." : "Not checked for this product."));
         evidence.Add(packages.Count > 0
             ? new("Linux packages", ImpactEvidenceResult.Found, $"{packages.Sum(s => s.HostCount)} installation(s) across {packages.Count} package version(s).")
-            : new("Linux packages", ImpactEvidenceResult.Clear, "No installed package matches this CVE."));
+            : new("Linux packages", complete ? ImpactEvidenceResult.Clear : ImpactEvidenceResult.NotVisible,
+                complete ? "No installed package matches this CVE." : "No verified match. Coverage is incomplete."));
         if (finding is not null)
         {
             // A real match settles the verdict, so "we do not track this product" is no longer evidence worth showing.
@@ -133,7 +137,7 @@ public class GetCveImpactQueryHandler : IRequestHandler<GetCveImpactQuery, CveIm
         if (outcome.Impacted)
         {
             return new(cveId, true, CveImpactBasis.Assumed,
-                "Impacted (assumed). Kintsugi cannot prove that no host is affected.", reasons, evidence, fixes, action, facts);
+                "Impact unknown. Kintsugi cannot rule out an affected device.", reasons, evidence, fixes, action, facts);
         }
 
         return new(cveId, false, CveImpactBasis.Checked,

@@ -31,6 +31,18 @@ public class InstalledPackageRepository : IInstalledPackageRepository
         _context = context;
     }
 
+    public async Task RecordInventoryAsync(Guid hostId, DateTimeOffset now, bool applicationsComplete, bool? packagesComplete,
+        IReadOnlyList<ReportedApplicationVersion> additionalVersions, bool? allUserProfilesScanned, CancellationToken cancellationToken)
+    {
+        var receipt = await _context.SoftwareInventoryReceipts.FindAsync([hostId], cancellationToken);
+        if (receipt == null)
+        {
+            receipt = new SoftwareInventoryReceipt(hostId);
+            _context.SoftwareInventoryReceipts.Add(receipt);
+        }
+        receipt.Record(now, applicationsComplete, packagesComplete, additionalVersions, allUserProfilesScanned);
+    }
+
     public async Task ReplaceForHostAsync(Guid hostId, IEnumerable<InstalledPackage> packages, CancellationToken cancellationToken)
     {
         // The KEV reader must never see an empty inventory between delete and insert. Preserve

@@ -19,20 +19,18 @@ public record GetVendorCveAlertsQuery(DateTimeOffset? SinceUtc = null) : IReques
 public record VendorCveAlertsResponse(
     [property: JsonPropertyName("generated_at")] DateTimeOffset GeneratedAt,
     [property: JsonPropertyName("since")] DateTimeOffset Since,
-    [property: JsonPropertyName("alerts")] IReadOnlyList<VendorCveAlert> Alerts);
+    [property: JsonPropertyName("alerts")] IReadOnlyList<VendorCveAlert> Alerts,
+    [property: JsonPropertyName("partial")] bool Partial = true);
 
 /// <summary>
 /// One CISA-listed CVE. <see cref="Vendor"/> and <see cref="Product"/> are CISA's words, unchanged; <see cref="VendorKey"/>
 /// is the vendor with everything but letters and digits dropped and lower-cased ("Microsoft Corp." becomes
 /// "microsoftcorp"), only to make matching against another list easier: it is never a decision that two names are the
 /// same vendor. <see cref="CvssScore"/> is null for a CVE NVD has not been asked about, which is every CVE that matched
-/// nothing installed here. <see cref="AffectsFleet"/> says Kintsugi found the CVE on something it manages or that CrowdStrike
-/// reports; false means "not found", never "not affected". <see cref="FleetSources"/> names where.
-/// <see cref="Priority"/> is <c>critical</c>, <c>high</c> or <c>normal</c> and <see cref="PriorityReason"/> says why in a
-/// sentence: every listing is already exploited in the wild, so what raises it is exposure, not a score. Critical: found on
-/// this fleet. High: not found here, but used in ransomware or scored CVSS 9.0 or more. Normal: the rest. CVSS only ever
-/// separates a listing that is not on the fleet, because it is often missing for days. <see cref="ExprtRating"/> is
-/// CrowdStrike's own risk word for the CVE (the highest on any device), null when CrowdStrike holds none.
+/// nothing installed here. <see cref="AffectsFleet"/> indicates a verified current match. False
+/// cannot establish that the fleet is unaffected. <see cref="FleetSources"/> names the evidence.
+/// <see cref="Priority"/> is critical for a match and high for ransomware or a score of at least 9.
+/// <see cref="ExprtRating"/> is retained as a null field for compatibility.
 /// <see cref="Sources"/> is <c>cisa</c>, <c>vulncheck</c> or both; <see cref="DateAdded"/> is the earlier of the two dates
 /// beside it. A CVE only VulnCheck lists has no <see cref="DueDate"/>, and <see cref="VulnCheckEvidence"/> says whether
 /// VulnCheck's own honeypots saw it (<c>canary</c>, firsthand) or it rests on someone's report (<c>reported</c>, weaker).

@@ -5,7 +5,7 @@ namespace Kintsugi.Domain.Enums;
 /// Computed on read by <c>CveRemediationPlanner</c> (never stored), in the order its rules are written.
 /// </summary>
 /// <remarks>
-/// Append-only. Goes on the wire by name (like <c>ExposureRoute</c>). Mirrored in <c>web/lib/domain/entities/enums.dart</c> (<c>RemediationStatus</c>), whose mapper reads an
+/// Append-only. Goes on the wire by name (like <c>ExposureRoute</c>). Mirrored in <c>web/lib/domain/entities/cve_remediation.dart</c> (<c>RemediationStatus</c>), whose mapper reads an
 /// unknown value from a newer server as <see cref="NoFixYet"/>, the louder one. The first four are "patchable"
 /// (<c>CveRemediationPlanner.IsPatchable</c>): Kintsugi has a fix on its way. Every other status needs containment.
 /// </remarks>
@@ -53,4 +53,7 @@ public enum RemediationStatus
 
     /// <summary>Nothing is waiting: the newest version Kintsugi knows of is already installed.</summary>
     NoFixYet,
+
+    /// <summary>Confirmed exposure with no verified fix for this host and installed version.</summary>
+    ReviewFix,
 }

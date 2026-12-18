@@ -17,6 +17,8 @@ public class CveRemediationPlannerTests
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IForcedPatchRunRepository> _runs = new();
     private readonly Mock<IInstalledPackageRepository> _packages = new();
+    private readonly Mock<IKevExposureRepository> _exposures = new();
+    private readonly Mock<IAutomaticPatchGuard> _guard = new();
 
     private readonly Host _pc = new("pc", "SERIAL-PC", "Windows 11");
     private readonly List<InstallationPatchStatus> _statuses = [];
@@ -46,9 +48,10 @@ public class CveRemediationPlannerTests
     }
 
     private CveRemediationPlanner Planner() =>
-        new(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object);
+        new(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object,
+            _exposures.Object, _guard.Object, TimeProvider.System);
 
-    private async Task<CvePlan> Plan() => (await Planner().PlanAsync([Cve], _now, CancellationToken.None))[Cve];
+    private async Task<CvePlan> Plan() => (await Planner().PlanAsync([Vulnerability.Create(Cve)], _now, CancellationToken.None))[Cve];
 
     private void Installed(string? platform = "pm:winget", bool? update = true, bool signed = true, bool perUser = false, Host? host = null) =>
         _statuses.Add(new InstallationPatchStatus((host ?? _pc).Id, "7-Zip", "23.01", update, platform, signed, perUser));

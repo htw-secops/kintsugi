@@ -160,17 +160,86 @@ public class RegisterApplicationsCommandHandlerTests
     }
 
     [Fact]
-    public async Task Handle_WithAnEmptyPackagesList_ClearsThem()
+    public async Task Handle_AnExplicitlyCompleteEmptyPackageInventoryClearsIt()
     {
         SetUpHost(_host);
 
         await CreateHandler().Handle(
-            new RegisterApplicationsCommand("SERIAL-1", Array.Empty<ApplicationEntry>(), Array.Empty<PackageEntry>()),
+            new RegisterApplicationsCommand("SERIAL-1", Array.Empty<ApplicationEntry>(), Array.Empty<PackageEntry>(), PackageInventoryComplete: true),
             CancellationToken.None);
 
         _installedPackageRepository.Verify(
             r => r.ReplaceForHostAsync(_host.Id, It.IsAny<IEnumerable<InstalledPackage>>(), It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData(null, 5000)]
+    [InlineData(false, 0)]
+    [InlineData(false, 3)]
+    public async Task FailedOrTruncatedPackageInventoryNeverReplacesEarlierPackages(bool? complete, int count)
+    {
+        SetUpHost(_host);
+        var packages = Enumerable.Repeat(new PackageEntry("pkg", "1", "dpkg"), count).ToList();
+        await CreateHandler().Handle(new("SERIAL-1", [new("Browser", "1")], packages, complete), CancellationToken.None);
+
+        _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(It.IsAny<Guid>(),
+            It.IsAny<IEnumerable<InstalledPackage>>(), It.IsAny<CancellationToken>()), Times.Never);
+        _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
+            true, false, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task HiddenCopiesAreRecordedWithoutChangingThePatchableApplicationOrRenewingPackages()
+    {
+        SetUpHost(_host);
+        var result = await CreateHandler().Handle(new("SERIAL-1",
+            [new("Browser", "150"), new("browser", "145", PerUserOnly: true)],
+            AdditionalApplicationVersions: [new("BROWSER", "145", true), new("Browser", "149"), new("Absent", "1")],
+            ApplicationInventoryComplete: true, AllUserProfilesScanned: false), CancellationToken.None);
+
+        Assert.Equal(1, result.ApplicationCount);
+        _installedApplicationRepository.Verify(r => r.AddRangeAsync(It.Is<IEnumerable<InstalledApplication>>(apps =>
+            apps.Single().Version == "150" && !apps.Single().PerUserOnly), It.IsAny<CancellationToken>()), Times.Once);
+        _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
+            true, null, It.Is<IReadOnlyList<ReportedApplicationVersion>>(items => items.Count == 2 &&
+                items[0].Name == "Browser" && items[0].Version == "145" && items[0].PerUser &&
+                items[1].Version == "149"), false, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task FailedApplicationScanPreservesApplicationsAndCanStillDeliverPackages()
+    {
+        SetUpHost(_host);
+        var result = await CreateHandler().Handle(new("SERIAL-1", [new("Partial", "150")],
+            [new("pkg", "2", "dpkg")], true, ApplicationInventoryComplete: false), CancellationToken.None);
+
+        Assert.Equal(1, result.PackageCount);
+        Assert.Equal(0, result.ApplicationCount);
+        _installedApplicationRepository.Verify(r => r.RemoveRange(It.IsAny<IEnumerable<InstalledApplication>>()), Times.Never);
+        _patchFailureRepository.Verify(r => r.GetOutstandingForHostAsync(_host.Id, It.IsAny<CancellationToken>()), Times.Never);
+        _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
+            false, true, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public void OmittedPackageScanLeavesItsLastCompleteReceiptAlone()
+    {
+        var receipt = new SoftwareInventoryReceipt(_host.Id);
+        var first = DateTimeOffset.UtcNow;
+        receipt.Record(first, true, true, [new("Browser", "1", true)], false);
+        receipt.Record(first.AddHours(1), false, null);
+        Assert.True(receipt.PackagesComplete);
+        Assert.Equal(first, receipt.PackagesUtc);
+        Assert.False(receipt.ApplicationsComplete);
+        Assert.Equal(first, receipt.ApplicationsUtc);
+        Assert.True(Assert.Single(receipt.AdditionalVersions()).PerUser);
+        receipt.Record(first.AddHours(2), true, false, [], true);
+        Assert.False(receipt.PackagesComplete);
+        Assert.Equal(first, receipt.PackagesUtc);
+        Assert.Empty(receipt.AdditionalVersions());
+        Assert.True(receipt.AllUserProfilesScanned);
     }
 
     [Fact]

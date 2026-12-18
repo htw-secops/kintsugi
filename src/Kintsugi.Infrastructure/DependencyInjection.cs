@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.ScriptApproval;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Infrastructure.AgentPackages;
 using Kintsugi.Infrastructure.ScriptApproval;
 using Kintsugi.Infrastructure.Ai;
@@ -246,6 +247,14 @@ public static class DependencyInjection
         // Two components each keeping their own tally would each stay under the limit and together
         // sail past it — and NVD answers that with 403s that read like an authentication failure.
         services.AddHttpClient<INvdClient, NvdClient>();
+        services.AddHttpClient<INvdKevClient, NvdClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        services.AddMemoryCache();
+        services.AddHttpClient<IWindowsKevClient, WindowsKevClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddSingleton<KevEvidenceStore>();
+        services.AddScoped<IAutomaticPatchGuard, AutomaticPatchGuard>();
         services.AddSingleton<NvdRateLimiter>();
         // OSV, for Linux distribution packages. Deliberately not behind NvdRateLimiter: that
         // limiter exists for NVD's per-address window, and OSV publishes no key and no limit.

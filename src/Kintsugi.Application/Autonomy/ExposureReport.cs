@@ -42,7 +42,7 @@ public record ExposureReportDto(
     IReadOnlyList<ExposureBandDto> SeverityBands,
     DateTimeOffset? ZeroByUtc,
     string ZeroByNote,
-    IReadOnlyList<ExposureReportRowDto> Rows)
+    IReadOnlyList<ExposureReportRowDto> Rows, KevCoverage? Coverage = null, DateTimeOffset? SourceSyncedAtUtc = null)
 {
     public string Basis => KevBacklogSnapshot.NativeBasis;
 }
@@ -90,7 +90,9 @@ public static class ExposureReport
         var listed = rows.Where(r => r.ListedUtc is not null).Select(r => r.ListedUtc!.Value).ToList();
         var seenDates = rows.Where(r => r.FirstSeenUtc is not null).Select(r => r.FirstSeenUtc!.Value).ToList();
 
-        var (zeroBy, note) = ZeroBy(today, devices, history);
+        var (zeroBy, note) = reading.Refresh.Coverage is { Partial: false }
+            ? ZeroBy(today, devices, history)
+            : (null, "Coverage is incomplete. A fleet-wide clearance date cannot be estimated.");
 
         return new ExposureReportDto(
             now,
@@ -106,7 +108,7 @@ public static class ExposureReport
             SeverityBands(rows),
             zeroBy,
             note,
-            rows);
+            rows, reading.Refresh.Coverage, reading.Refresh.SyncedAtUtc);
     }
 
     /// <summary>NVD's bands. A CVE with no score is its own band: it is open, and an unscored one must not read as low.</summary>
