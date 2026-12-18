@@ -537,6 +537,12 @@ pub fn windows_update_policy_path() -> PathBuf {
     program_data_root().join("windows-update-policy.json")
 }
 
+/// The last Windows install the tray's update card tells people about (`update_notice::Record`), written by the service
+/// only (IP-1278).
+pub fn update_notice_path() -> PathBuf {
+    program_data_root().join("update-notice.json")
+}
+
 /// The in-place repair install's state (`repair_install::State`), written by the service only.
 pub fn repair_install_path() -> PathBuf {
     program_data_root().join("repair-install.json")

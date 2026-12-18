@@ -136,6 +136,11 @@ pub struct Reply {
     /// restart prompts are on, like `notice`; an older service never sends it, which reads as not installing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub installing: bool,
+    /// The install the update card tells people about (`update_notice::notice`, IP-1278): "Updating Windows, don't restart",
+    /// then how it ended. Answered whether or not the restart prompts are on, like `installing`; an older service sends none,
+    /// which reads as no card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<crate::update_notice::Notice>,
 }
 
 /// A balloon's title and text.
@@ -462,7 +467,7 @@ fn ask(command: Command, presenting: bool) -> anyhow::Result<Reply> {
         anyhow::bail!("the service could not answer the restart prompt request: {}", result.output);
     }
     if result.output.trim().is_empty() {
-        return Ok(Reply { view: PromptView::None, message: None, notice: None, installing: false });
+        return Ok(Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None });
     }
     Ok(serde_json::from_str(&result.output)?)
 }
@@ -562,6 +567,7 @@ fn poll(held: &mut Option<PromptView>, to_ui: &Sender<PromptView>) -> anyhow::Re
     let presenting = presenting_now();
     let mut reply = ask(Command::Poll, presenting)?;
     tray_menu::set_installing(reply.installing);
+    tray_menu::set_update_notice(reply.update.take(), presenting);
     if let Some(notice) = reply.notice.take() {
         logging::info(&format!("showing a notice from the service: {}", notice.title));
         show_notice(notice);
@@ -601,6 +607,8 @@ pub fn spawn_ui() {
                 Err(err) => {
                     // Nothing says an install is still running, so a stopped service leaves no shutdown warning behind.
                     tray_menu::set_installing(false);
+                    // And no update card either: nothing says the install is still running.
+                    tray_menu::set_update_notice(None, false);
                     // Once per outage: a stopped service would otherwise fill the log every 30 seconds.
                     if !failing {
                         failing = true;
@@ -660,6 +668,7 @@ mod tests {
             message: Some("ok".to_string()),
             notice: Some(Notice { title: "t".to_string(), text: "x".to_string(), popup: None }),
             installing: true,
+            update: Some(crate::update_notice::Notice { run: 7, phase: crate::update_notice::Phase::Installing, after_restart: false }),
         };
 
         let json = serde_json::to_string(&reply).unwrap();
@@ -668,6 +677,11 @@ mod tests {
         assert_eq!(serde_json::to_value(PromptView::None).unwrap(), serde_json::json!({ "view": "none" }));
         let from_an_older_service = serde_json::from_str::<Reply>(r#"{"view":{"view":"none"}}"#).unwrap();
         assert_eq!((from_an_older_service.message, from_an_older_service.installing), (None, false));
+        assert_eq!(from_an_older_service.update, None, "an older service's reply is no card");
+        let without = serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None }).unwrap();
+        assert!(!without.contains("update"), "no field when there is no card: {without}");
+        let with = serde_json::from_str::<Reply>(r#"{"view":{"view":"none"},"update":{"run":1,"phase":"finishing","afterRestart":true}}"#).unwrap();
+        assert_eq!(with.update, Some(crate::update_notice::Notice { run: 1, phase: crate::update_notice::Phase::Finishing, after_restart: true }));
     }
 
     #[test]
