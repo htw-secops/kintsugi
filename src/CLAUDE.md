@@ -2863,6 +2863,14 @@ with every inventory report. It changes nothing about patching or the counts: a 
 row's owner, target date and control, and counts the CVEs with no owner and the ones past their target date (a missing date is not late). Only a CVE Kintsugi holds a row for can be
 given one. **The CSV now holds text an administrator typed**, so `ExposureReport.Cell` quotes a cell that has a comma, quote or line break and puts an apostrophe in front of one that
 starts with `=`, `+`, `-`, `@`, a tab or a return, so a spreadsheet reads it as text and never as a formula.
+**The operating system support report says which devices run a system its vendor no longer fixes** (`GET /api/admin/autonomy/end-of-life-report`, and `.csv`; Autonomy's "OS support" button).
+Each device is matched from what its agent reports (`EndOfLifeReport.Resolve`: macOS by major version, Windows by family, release and edition, Linux by os-release `ID` and `VERSION_ID`) to a release on
+endoflife.date, whose `eolFrom` is the day fixes stop. **A device that cannot be matched, or whose dates could not be read, is `Unknown` and counted as such, never supported**: a gap must not read as a clean
+bill of health. Only the distributions in `EndOfLifeReport.LinuxProducts` are matched; adding one means checking its release names against the site. Windows 11 is dated per edition (`-w` Home and Pro, `-e`
+Enterprise and Education), so a Windows 11 device whose edition is not in its OS name is Unknown. Windows 10 Extended Security Updates cannot be seen, so a Windows 10 device reads as ended; the report says so.
+`IEndOfLifeCatalog` (`EndOfLifeCatalog`, a singleton) fetches one anonymous GET per product from a fixed address, keeps each for a day in memory (nothing in the database, so a restart asks again) and keeps an
+old copy when a fetch fails. `WindowsPatchCompliance.Windows11_24H2HomeProEndUtc` is a separate hard-coded date for the Hosts list and is not read from here. Operating systems only: applications, firmware and
+network devices are not covered, and the report says so. The CSV holds text agents reported (the OS name), so `EndOfLifeReport.Cell` quotes it and neutralises a leading `=`, `+`, `-` or `@`.
 
 **The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
 gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a

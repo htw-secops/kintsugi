@@ -211,3 +211,26 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
           ),
       ],
     );
+
+DateTime? _eolDate(Object? v) => v is String ? DateTime.tryParse(v) : null;
+
+EndOfLifeReport endOfLifeReportFromJson(Map<String, dynamic> j) => EndOfLifeReport(
+      asOfUtc: _eolDate(j['asOfUtc'])?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      sourceFetchedUtc: _eolDate(j['sourceFetchedUtc'])?.toUtc(),
+      devicesChecked: _int(j['devicesChecked']),
+      devicesEndOfLife: _int(j['devicesEndOfLife']),
+      devicesEndingSoon: _int(j['devicesEndingSoon']),
+      devicesUnknown: _int(j['devicesUnknown']),
+      sourceNote: j['sourceNote'] as String? ?? '',
+      rows: [
+        for (final r in (j['rows'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>())
+          EndOfLifeRow(
+            operatingSystem: r['operatingSystem'] as String? ?? '',
+            devices: _int(r['devices']),
+            // A word this client does not know reads as Unknown, never as supported.
+            status: const {'EndOfLife', 'EndsSoon', 'Supported'}.contains(r['status']) ? r['status'] as String : 'Unknown',
+            endOfLife: _eolDate(r['endOfLife']),
+            note: r['note'] as String?,
+          ),
+      ],
+    );
