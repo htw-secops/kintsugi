@@ -19,6 +19,7 @@ import '../../domain/entities/autonomy.dart';
 import '../../domain/entities/exposed_application.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import 'affected_tables.dart';
+import 'cve_remediation_panel.dart';
 import 'cve_statement.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
@@ -53,6 +54,8 @@ class CveReportingScreen extends StatelessWidget {
           getOverview: locator<GetVulnerabilityOverview>(),
           markNotAffected: locator<MarkCveNotAffected>(),
           removeNotAffected: locator<RemoveCveNotAffected>(),
+          getRemediation: locator<GetCveRemediation>(),
+          patchCveNow: locator<PatchCveNow>(),
           initialQuery: initialQuery,
         )
           ..add(const VulnerabilitiesRequested()),
@@ -740,6 +743,8 @@ class _FindingDetail extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             FindingInWords(finding: finding),
+            const SizedBox(height: 12),
+            CveRemediationPanel(cveId: finding.cveId),
             if (finding.knownExploited) ...[
               AlertBox.error(
                 finding.kevShortDescription ?? 'CISA lists this vulnerability as actively exploited.',

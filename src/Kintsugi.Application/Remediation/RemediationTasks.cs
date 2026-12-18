@@ -96,11 +96,11 @@ public static class RemediationTasks
             {
                 result.Add(c);
             }
-            else if (s.Status == RemediationStatus.Done && s.DoneUtc is { } d && Day(d) == today)
+            else if (s.Status == RemediationTaskStatus.Done && s.DoneUtc is { } d && Day(d) == today)
             {
                 result.Add(c with { Group = "done", Status = "done", Owner = s.Owner, StartedUtc = s.StartedUtc, DoneUtc = s.DoneUtc });
             }
-            else if (s.Status == RemediationStatus.Done)
+            else if (s.Status == RemediationTaskStatus.Done)
             {
                 // Done on an earlier day and the problem is still here: it comes back, and says so.
                 result.Add(c with { Reopened = true, Owner = s.Owner });
@@ -112,7 +112,7 @@ public static class RemediationTasks
         }
 
         // Done today and the problem has gone, so nothing produces the task any more: keep it, as done.
-        foreach (var s in byKey.Values.Where(s => s.Status == RemediationStatus.Done && s.DoneUtc is { } d && Day(d) == today))
+        foreach (var s in byKey.Values.Where(s => s.Status == RemediationTaskStatus.Done && s.DoneUtc is { } d && Day(d) == today))
         {
             result.Add(new RemediationTaskDto(s.Key, "done", s.Kind, s.Title, "", "", "", "", "done", s.Owner, s.StartedUtc, s.DoneUtc, false));
         }

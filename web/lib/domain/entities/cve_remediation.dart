@@ -1,0 +1,149 @@
+import 'package:equatable/equatable.dart';
+
+import 'enums.dart';
+
+/// Where one host stands on one affected application or operating system. Mirrors `RemediationStatus`, which goes on the
+/// wire by name. An unknown name from a newer server reads as [noFixYet], the louder one.
+enum RemediationStatus {
+  patchNowRaised,
+  patchingOnSchedule,
+  distributionUpdates,
+  offline,
+  inMaintenance,
+  waitingForSignature,
+  scriptFailing,
+  notResearched,
+  noUpgradePath,
+  managedElsewhere,
+  perUserInstall,
+  serverWindow,
+  diskFull,
+  noFixYet;
+
+  /// A Kintsugi fix is on its way. Everything else needs containment (`CveRemediationPlanner.IsPatchable`).
+  bool get isPatchable =>
+      this == patchNowRaised || this == patchingOnSchedule || this == distributionUpdates || this == offline;
+}
+
+/// Where a containment step comes from. Mirrors `ContainmentBasis`; an unknown name reads as [kintsugi].
+enum ContainmentBasis {
+  cisa,
+  cvssVector,
+  kintsugi;
+
+  String get label => switch (this) {
+        ContainmentBasis.cisa => 'CISA',
+        ContainmentBasis.cvssVector => 'From the CVSS score',
+        ContainmentBasis.kintsugi => 'Kintsugi',
+      };
+}
+
+/// What Kintsugi is doing about one CVE and what to do about what it cannot fix. Mirrors `CveRemediationDto`.
+class CveRemediation extends Equatable {
+  const CveRemediation({
+    required this.cveId,
+    required this.automaticallyForced,
+    required this.forcedFromUtc,
+    required this.subjects,
+    required this.patchNowHostCount,
+    required this.needsContainment,
+    required this.steps,
+    required this.references,
+    required this.draft,
+    required this.draftExpected,
+  });
+
+  final String cveId;
+
+  /// Known-exploited or Critical: the hourly pass raises Patch now.
+  final bool automaticallyForced;
+  final DateTime? forcedFromUtc;
+  final List<SubjectRemediation> subjects;
+
+  /// Hosts a Patch now would act on.
+  final int patchNowHostCount;
+  final bool needsContainment;
+  final List<ContainmentStep> steps;
+  final List<CveReference> references;
+
+  /// The AI's cited draft, display-only. Null until the hourly pass has written one.
+  final ContainmentDraft? draft;
+  final bool draftExpected;
+
+  @override
+  List<Object?> get props => [
+        cveId,
+        automaticallyForced,
+        forcedFromUtc,
+        subjects,
+        patchNowHostCount,
+        needsContainment,
+        steps,
+        references,
+        draft,
+        draftExpected,
+      ];
+}
+
+class SubjectRemediation extends Equatable {
+  const SubjectRemediation({
+    required this.subjectKind,
+    required this.displayName,
+    required this.version,
+    required this.statuses,
+  });
+
+  final VulnerabilitySubjectKind subjectKind;
+  final String displayName;
+  final String version;
+  final List<RemediationCount> statuses;
+
+  @override
+  List<Object?> get props => [subjectKind, displayName, version, statuses];
+}
+
+class RemediationCount extends Equatable {
+  const RemediationCount({required this.status, required this.hostCount, required this.owner});
+
+  final RemediationStatus status;
+  final int hostCount;
+
+  /// Only for [RemediationStatus.managedElsewhere].
+  final String? owner;
+
+  @override
+  List<Object?> get props => [status, hostCount, owner];
+}
+
+class ContainmentStep extends Equatable {
+  const ContainmentStep({required this.text, required this.basis});
+
+  final String text;
+  final ContainmentBasis basis;
+
+  @override
+  List<Object?> get props => [text, basis];
+}
+
+class CveReference extends Equatable {
+  const CveReference({required this.url, required this.tags});
+
+  final String url;
+  final List<String> tags;
+
+  @override
+  List<Object?> get props => [url, tags];
+}
+
+/// An AI-written draft: advice to be checked against the sources it cites, never acted on by Kintsugi.
+class ContainmentDraft extends Equatable {
+  const ContainmentDraft({required this.steps, required this.sources, required this.draftedUtc, required this.model});
+
+  final List<String> steps;
+  final List<String> sources;
+  final DateTime draftedUtc;
+  final String? model;
+
+  @override
+  List<Object?> get props => [steps, sources, draftedUtc, model];
+}

@@ -22,7 +22,7 @@ public class RemediationTaskState : BaseEntity
     public string Key { get; private set; } = default!;
     public string Title { get; private set; } = default!;
     public string Kind { get; private set; } = default!;
-    public RemediationStatus Status { get; private set; }
+    public RemediationTaskStatus Status { get; private set; }
     public string? Owner { get; private set; }
     public DateTimeOffset? StartedUtc { get; private set; }
     public DateTimeOffset? DoneUtc { get; private set; }
@@ -36,7 +36,7 @@ public class RemediationTaskState : BaseEntity
 
     public void Start(string? owner, DateTimeOffset now)
     {
-        Status = RemediationStatus.InProgress;
+        Status = RemediationTaskStatus.InProgress;
         Owner = owner is null ? null : Cut(owner, MaxOwnerLength);
         StartedUtc ??= now;
         DoneUtc = null;
@@ -45,7 +45,7 @@ public class RemediationTaskState : BaseEntity
 
     public void MarkDone(string? owner, DateTimeOffset now)
     {
-        Status = RemediationStatus.Done;
+        Status = RemediationTaskStatus.Done;
         Owner = owner is null ? Owner : Cut(owner, MaxOwnerLength);
         StartedUtc ??= now;
         DoneUtc = now;

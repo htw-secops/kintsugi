@@ -10,8 +10,9 @@ void main() {
         ['openAiChatCompletions', 'openAiResponses', 'anthropic', 'google', 'ollama']);
     expect(AiAuthMode.values.map((a) => a.name), ['apiKey', 'none', 'googleCloud']);
     expect(AiFeature.values.map((f) => f.name),
-        ['scriptResearch', 'scriptRepair', 'cpeSuggestion', 'failureClassification', 'deviceInvestigation']);
+        ['scriptResearch', 'scriptRepair', 'cpeSuggestion', 'failureClassification', 'deviceInvestigation', 'containmentAdvice']);
     expect(AiFeature.deviceInvestigation.wireName, 'DeviceInvestigation');
+    expect(AiFeature.containmentAdvice.wireName, 'ContainmentAdvice');
     expect(WebSearchBackend.values.map((b) => b.name), ['none', 'ollamaWeb', 'tavily', 'brave', 'searXng']);
   });
 

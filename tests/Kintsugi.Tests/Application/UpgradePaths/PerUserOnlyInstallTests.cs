@@ -182,6 +182,22 @@ public class PerUserOnlyInstallTests
         Assert.Equal(ApplicationUpdateFailure.PerUserOnly.SuggestedFix, row.SuggestedFix);
     }
 
+    /// IP-1264: a removal or install keeps retrying, so "has stopped trying" is false for it; an update keeps the cause.
+    [Theory]
+    [InlineData("removed", false)]
+    [InlineData("installed", false)]
+    [InlineData("4.99.0", true)]
+    public void ARowOnFailedUpdates_OnlyAnUpdateGetsThePerUserCause(string attempted, bool perUserCause)
+    {
+        var row = new PatchFailureDto(
+            Guid.NewGuid(), Guid.NewGuid(), "pc-1", "SERIAL-1", "Windows PC Health Check", PlatformBucket.Windows, "4.93.0", attempted,
+            "Uninstall failed with exit code: 1605\nwinget uninstall exited with 0x8A150030",
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, 3, PatchFailureResolution.NoLongerApplicable, DateTimeOffset.UtcNow,
+            true, true, UpgradeMethod.Script, InstalledPerUserOnly: true);
+
+        Assert.Equal(perUserCause, row.CauseTitle == "Installed for one person only");
+    }
+
     [Fact]
     public async Task FailedUpdates_ReadsThePerUserFlagFromTheHostsInventory()
     {

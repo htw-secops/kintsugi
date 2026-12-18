@@ -1317,7 +1317,7 @@ public class UpgradeScriptTests
     public void WingetScript_RetryAfterABusyInstaller_KeepsTheAllUsersArgumentOfTheFailedAttempt()
     {
         var script = WingetUpgradeScript.Build();
-        var busy = script.IndexOf("another installation was running", StringComparison.Ordinal);
+        var busy = script.IndexOf("another installation was running; the upgrade is run once more", StringComparison.Ordinal);
         Assert.True(busy >= 0, "the busy-installer retry is missing");
         var retry = script.IndexOf("$code = Invoke-WingetUpgrade", busy, StringComparison.Ordinal);
         Assert.StartsWith("$code = Invoke-WingetUpgrade -Extra $script:WingetLastExtra", script[retry..]);
@@ -1912,7 +1912,8 @@ public class UpgradeScriptTests
             Assert.True(lines[(i - 2)..(i + 1)].Any(l => l.Contains(removal, StringComparison.Ordinal)), $"no log removal before: {lines[i].Trim()}");
         }
 
-        Assert.Equal(4, exits);
+        // the silent uninstaller, the leftover entry, the per-user removal (IP-1264), success, and the failure exit
+        Assert.Equal(5, exits);
     }
 
     /// <summary>
@@ -2951,5 +2952,274 @@ public class UpgradeScriptTests
         Assert.Equal("--install", ScriptContract.ModeFor("Install"));
         Assert.Equal("--uninstall", ScriptContract.ModeFor("Uninstall"));
         Assert.Throws<ArgumentOutOfRangeException>(() => ScriptContract.ModeFor("Upgrade"));
+    }
+
+    private static string UninstallBlock(string script)
+    {
+        var start = script.IndexOf("function Get-PerUserMsiProducts {", StringComparison.Ordinal);
+        var end = script.IndexOf("$ranSilent = $false", start, StringComparison.Ordinal);
+        return script[start..end];
+    }
+
+    /// <summary>IP-1264, 1: a per-user MSI is found through Windows Installer's own API and removed as its owner through a
+    /// one-shot Interactive task (S4U was refused on the HP), never from a user-hive value and never as SYSTEM.</summary>
+    [Fact]
+    public void WingetScript_UninstallRemovesAPerUserMsiAsItsOwner_FoundThroughWindowsInstaller()
+    {
+        var script = WingetUpgradeScript.Build();
+        var block = UninstallBlock(script);
+
+        Assert.Contains("'ProductsEx', 'GetProperty', $null, $installer, @('', 's-1-1-0', 2)", block);
+        Assert.Contains("'InstallProperty', 'GetProperty'", block);
+        Assert.Contains("'InstalledProductName'", block);
+        Assert.Contains(@"'^S-1-(5-21|12-1)(-\d+)+$'", block);
+        Assert.Contains("ConvertTo-PackedProductCode $product.ProductCode", block);
+        Assert.Contains("-LogonType Interactive -RunLevel Limited", block);
+        Assert.Contains("who is not signed in; it is removed the next time they are", block);
+        Assert.Contains("(Join-Path $env:SystemRoot 'System32\\msiexec.exe')", block);
+        Assert.Contains("-Argument \"/x $ProductCode /qn /norestart\"", block);
+        Assert.Contains("$taskPath = '\\Kintsugi\\'", block);
+        Assert.Contains("Remove $(ConvertTo-PackedProductCode $ProductCode) for $Sid", block);
+        Assert.Contains("-ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries", block);
+        Assert.Contains("ReleaseComObject", block);
+        // the unregister is in a finally, after the try that registers and runs the task
+        var register = block.IndexOf("Register-ScheduledTask", StringComparison.Ordinal);
+        var finallyAt = block.IndexOf("} finally {", register, StringComparison.Ordinal);
+        Assert.True(register >= 0 && finallyAt > register && block.IndexOf("Unregister-ScheduledTask", finallyAt, StringComparison.Ordinal) > finallyAt);
+        // never a user hive, never SYSTEM, and only in the uninstall branch, after winget's own uninstall
+        Assert.DoesNotContain("HKEY_USERS", block);
+        Assert.DoesNotContain("HKU:", block);
+        Assert.DoesNotContain("ServiceAccount", block);
+        Assert.Equal(1, CountOf(script, "Register-ScheduledTask"));
+        var call = System.Text.RegularExpressions.Regex.Matches(script, @"^\s*Remove-PerUserMsiProducts\s*$", System.Text.RegularExpressions.RegexOptions.Multiline);
+        Assert.Single(call);
+        Assert.True(call[0].Index > script.IndexOf("$wingetExit = Invoke-WingetUninstall", StringComparison.Ordinal));
+        Assert.True(call[0].Index < script.IndexOf("winget $Mode exited with", StringComparison.Ordinal));
+    }
+
+    // A stub Get-PerUserMsiProducts answers with one product; a stub Invoke-MsiexecAsOwner records who it was asked to run
+    // msiexec for and answers with the given code.
+    [Theory]
+    // 1605 (already gone for that person) and 3010 are successes
+    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-5-21-1-2-3-1001", 1605, "RUN {39F7F98F-3A8C-43B4-B6C3-778FB442B040} S-1-5-21-1-2-3-1001", "Windows Installer did not find Kintsugi Test App for that person (S-1-5-21-1-2-3-1001) (msiexec exited 1605)")]
+    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-12-1-1-2-3-4", 3010, "RUN {39F7F98F-3A8C-43B4-B6C3-778FB442B040} S-1-12-1-1-2-3-4", "msiexec exited 3010")]
+    // any other code is an error line
+    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-5-21-1-2-3-1001", 1603, "RUN {39F7F98F-3A8C-43B4-B6C3-778FB442B040} S-1-5-21-1-2-3-1001", "could not remove Kintsugi Test App, installed for one person (S-1-5-21-1-2-3-1001): msiexec exit 1603")]
+    // a bad SID (SYSTEM, a trailing command) and a bad code are refused with the reason, and nothing is run
+    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-5-18", 0, "NOTHING", "which is not a user account SID, so it was skipped")]
+    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040}", "S-1-5-21-1-2-3-1001; calc", 0, "NOTHING", "which is not a user account SID, so it was skipped")]
+    [InlineData("not-a-code", "S-1-5-21-1-2-3-1001", 0, "NOTHING", "is not a product code, so it was skipped")]
+    [InlineData("{39F7F98F-3A8C-43B4-B6C3-778FB442B040} /x", "S-1-5-21-1-2-3-1001", 0, "NOTHING", "is not a product code, so it was skipped")]
+    public void WingetScript_PerUserRemoval_ValidatesTheCodeAndTheSidBeforeRunningAnything(string code, string sid, int msiexecExit, string ran, string said)
+    {
+        var result = WingetFunctions($$"""
+            $AppName = 'Kintsugi Test App'
+            $script:ran = @()
+            function Get-PerUserMsiProducts { return , @([pscustomobject]@{ ProductCode = '{{code}}'; UserSid = '{{sid}}' }) }
+            function Test-UserSignedIn { param([string] $Sid) return $true }
+            function Invoke-MsiexecAsOwner { param([string] $ProductCode, [string] $Sid) $script:ran += "RUN $ProductCode $Sid"; return [int64] {{msiexecExit}} }
+            Remove-PerUserMsiProducts *>&1 | ForEach-Object { "$_" }
+            "ran=$(if ($script:ran.Count -eq 0) { 'NOTHING' } else { $script:ran -join ',' })"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains($"ran={ran}", result.Value.Output);
+        Assert.Contains(said, result.Value.Output);
+    }
+
+    // The uninstall branch run for real in pwsh against a fake winget that answers from a queue of "printed text|exit code",
+    // Windows Installer busy for busyPolls polls, and no real sleeping (the clock moves instead). The output carries one
+    // "[winget call]" per winget call and one "[slept]" per wait.
+    private static (int ExitCode, string Output)? RunUninstallWithQueue(string[] answers, int busyPolls, string afterDefinitions = "function Get-PerUserMsiProducts { return , @() }", string beforeBlock = "function Test-WingetListed { return $true }")
+    {
+        var dir = Directory.CreateTempSubdirectory("kintsugi-uninstall-queue-");
+        try
+        {
+            var queue = Path.Combine(dir.FullName, "answers.txt");
+            var counter = Path.Combine(dir.FullName, "counter.txt");
+            var fake = Path.Combine(dir.FullName, "fake-winget.ps1");
+            File.WriteAllLines(queue, answers);
+            File.WriteAllText(counter, "0");
+            File.WriteAllText(
+                fake,
+                $$"""
+                $q = @(Get-Content -LiteralPath '{{queue}}')
+                $n = [int] (Get-Content -LiteralPath '{{counter}}')
+                Set-Content -LiteralPath '{{counter}}' -Value ($n + 1)
+                '[winget call]'
+                $row = $q[[Math]::Min($n, $q.Count - 1)] -split '\|'
+                if ($row[0]) { $row[0] }
+                $i = [array]::IndexOf($args, '--log'); if ($i -ge 0) { Set-Content -LiteralPath $args[$i + 1] -Value 'log' }
+                exit ([int] $row[1])
+                """);
+            return WingetFunctions($$"""
+                $Mode = 'uninstall'
+                $AppId = 'Test.App'
+                $AppName = 'Kintsugi Test App Nobody Installed'
+                $winget = '{{fake}}'
+                $script:busy = {{busyPolls}}
+                $script:clock = [datetime] '2026-12-18 10:00:00'
+                function Test-InstallerBusy { return ($script:busy -gt 0) }
+                function Start-Sleep { param([int] $Seconds) $script:busy--; $script:clock = $script:clock.AddSeconds($Seconds); [Console]::Out.WriteLine('[slept]') }
+                function Get-Date { param([string] $Format) return $script:clock }
+                {{beforeBlock}}
+                {{ActionModesText(WingetUpgradeScript.Build()).Replace("$ranSilent = $false", afterDefinitions + "\n$ranSilent = $false", StringComparison.Ordinal)}}
+                """);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    // IP-1264, 2: 1618 from the installer, or 0x8A150102 from winget, is waited out and the same uninstall run once more; no
+    // other code is. Not busy: no wait at all. Busy for 3 polls: three 15 s sleeps.
+    [Theory]
+    [InlineData("Uninstall failed with exit code: 1618|-1978335184,done|0", 0, 0, 2, true)]
+    [InlineData("Installer failed with exit code: 1618|-1978335184,done|0", 0, 0, 2, true)]
+    [InlineData("|-1978334974,done|0", 0, 0, 2, true)]
+    [InlineData("|-1978334974,done|0", 3, 3, 2, true)]
+    // the rerun that fails too is not run a third time
+    [InlineData("Uninstall failed with exit code: 1618|-1978335184,Uninstall failed with exit code: 1618|-1978335184", 0, 0, 2, false)]
+    // any other code runs once
+    [InlineData("Uninstall failed with exit code: 1603|-1978335184,done|0", 0, 0, 1, false)]
+    [InlineData("|1603,done|0", 0, 0, 1, false)]
+    public void WingetScript_UninstallWaitsOutAnInstallerThatIsBusy_AndRunsOnceMore(string queue, int busyPolls, int sleeps, int wingetCalls, bool succeeds)
+    {
+        var result = RunUninstallWithQueue(queue.Split(','), busyPolls);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(wingetCalls, CountOf(result.Value.Output, "[winget call]"));
+        Assert.Equal(sleeps, CountOf(result.Value.Output, "[slept]"));
+        Assert.Equal(succeeds ? 0 : 1, result.Value.ExitCode);
+        Assert.Equal(wingetCalls == 2, result.Value.Output.Contains("another installation was running; the uninstall is run once more now that Windows Installer is free", StringComparison.Ordinal));
+    }
+
+    /// <summary>IP-1264 review, finding 4: the per-user removal's finish path. winget answers 1605; the stubbed Windows
+    /// Installer lists one per-user product, which the stubbed owner-run removes; with nothing left the run exits 0. The stubs are
+    /// put after the block's own function definitions, so they win over the real ones.</summary>
+    [Theory]
+    [InlineData(0, 0, true)]
+    // the product is still registered afterwards: the run fails
+    [InlineData(0, 1, false)]
+    // the removal failed: it fails
+    [InlineData(1603, 0, false)]
+    public void WingetScript_PerUserRemovalThatLeavesNothing_ExitsZero_OtherwiseTheFailureStands(int msiexecExit, int leftBehind, bool succeeds)
+    {
+        var result = RunUninstallWithQueue(
+            ["Uninstall failed with exit code: 1605|-1978335184"],
+            0,
+            $$"""
+            $script:present = $true
+            $script:registered = 1
+            function Test-UserSignedIn { param([string] $Sid) return $true }
+            function Get-PerUserMsiProducts { if ($script:registered -gt 0) { return , @([pscustomobject]@{ ProductCode = '{39F7F98F-3A8C-43B4-B6C3-778FB442B040}'; UserSid = 'S-1-5-21-1-2-3-1001' }) } return , @() }
+            function Invoke-MsiexecAsOwner { param([string] $ProductCode, [string] $Sid) if ({{msiexecExit}} -eq 0) { $script:present = $false; $script:registered = {{leftBehind}} } return [int64] {{msiexecExit}} }
+            """,
+            "function Test-WingetListed { return $script:present }");
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(succeeds ? 0 : 1, result.Value.ExitCode);
+        Assert.Equal(msiexecExit == 0, result.Value.Output.Contains("removed Kintsugi Test App Nobody Installed, installed for one person (S-1-5-21-1-2-3-1001)", StringComparison.Ordinal));
+    }
+
+    /// <summary>The person who owns a per-user product is not signed in: nothing is run, the reason is said, and the run fails.</summary>
+    [Fact]
+    public void WingetScript_PerUserRemoval_LeavesAProductWhoseOwnerIsNotSignedIn()
+    {
+        var result = WingetFunctions("""
+            $AppName = 'Kintsugi Test App'
+            $script:ran = @()
+            function Get-PerUserMsiProducts { return , @([pscustomobject]@{ ProductCode = '{39F7F98F-3A8C-43B4-B6C3-778FB442B040}'; UserSid = 'S-1-5-21-1-2-3-1001' }) }
+            function Test-UserSignedIn { param([string] $Sid) return $false }
+            function Invoke-MsiexecAsOwner { param([string] $ProductCode, [string] $Sid) $script:ran += 'RUN'; return [int64] 0 }
+            Remove-PerUserMsiProducts *>&1 | ForEach-Object { "$_" }
+            "ran=$($script:ran.Count)"
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Contains("Kintsugi Test App is installed for one person (S-1-5-21-1-2-3-1001), who is not signed in; it is removed the next time they are", result.Value.Output);
+        Assert.Contains("ran=0", result.Value.Output);
+    }
+
+    /// <summary>A Windows Installer that is still busy at the ten-minute deadline is waited for 40 times and left alone: the
+    /// running msiexec.exe processes are named (PID, minutes, command line cut to 200 characters) and nothing is stopped.</summary>
+    [Fact]
+    public void WingetScript_UninstallStillBusyAtTheDeadline_NamesTheRunningMsiexecAndKillsNothing()
+    {
+        var script = WingetUpgradeScript.Build();
+        var wait = script[script.IndexOf("function Wait-InstallerFree {", StringComparison.Ordinal)..];
+        wait = wait[..wait.IndexOf("return $false\n}", StringComparison.Ordinal)];
+        Assert.DoesNotContain("Stop-Process", wait);
+        Assert.DoesNotContain("taskkill", wait);
+
+        var result = WingetFunctions($$"""
+            $script:busy = 1000
+            $script:clock = [datetime] '2026-12-18 10:00:00'
+            function Test-InstallerBusy { return $true }
+            function Start-Sleep { param([int] $Seconds) $script:clock = $script:clock.AddSeconds($Seconds); [Console]::Out.WriteLine('[slept]') }
+            function Get-Date { param([string] $Format) return $script:clock }
+            function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) return @([pscustomobject]@{ ProcessId = 4242; CreationDate = [datetime] '2026-12-18 09:55:00'; CommandLine = ('x' * 500) }) }
+            $free = Wait-InstallerFree *>&1 | ForEach-Object { "$_" }
+            $free
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(40, CountOf(result.Value.Output, "[slept]"));
+        Assert.Contains("msiexec.exe PID 4242, running 15 minutes: " + new string('x', 200) + "\n", result.Value.Output.Replace("\r", string.Empty));
+        Assert.DoesNotContain(new string('x', 201), result.Value.Output);
+    }
+
+    [Fact]
+    public void WingetScript_UninstallWaitsForWindowsInstallerAfterASilentUninstallerAndBeforeTheListCheck()
+    {
+        var modes = ActionModesText(WingetUpgradeScript.Build());
+        var loop = modes.IndexOf("$ranSilent = $true", StringComparison.Ordinal);
+        var wait = modes.IndexOf("[void] (Wait-InstallerFree)", loop, StringComparison.Ordinal);
+        var list = modes.IndexOf("if (-not (Test-WingetListed))", wait, StringComparison.Ordinal);
+        Assert.True(loop >= 0 && wait > loop && list > wait);
+        // one definition of the mutex test, composed before the action modes and shared with the upgrade path
+        Assert.Equal(1, CountOf(WingetUpgradeScript.Build(), "function Test-InstallerBusy {"));
+        Assert.True(WingetUpgradeScript.Build().IndexOf("function Test-InstallerBusy {", StringComparison.Ordinal) < WingetUpgradeScript.Build().IndexOf("# --install / --uninstall: idempotent", StringComparison.Ordinal));
+    }
+
+    /// <summary>IP-1264, 3: a Visual C++ bundle's dd_ log is read from SystemTemp as well as Temp (Windows 11 24H2 and later).</summary>
+    [Theory]
+    [InlineData("SystemTemp", true)]
+    [InlineData("Temp", true)]
+    [InlineData("Elsewhere", false)]
+    public void WingetScript_VcRedistEvidence_ReadsTheBundleLogFromTempAndSystemTemp(string folder, bool found)
+    {
+        var result = WingetFunctions($$"""
+            $root = Join-Path ([IO.Path]::GetTempPath()) ('windir-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path (Join-Path $root '{{folder}}') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $root '{{folder}}\dd_vcredist_amd64_20261218.log') -Value 'MSI (s) Error 1603: the bundle failed here'
+            $env:WINDIR = $root
+            $installerLog = Join-Path $root 'none.log'
+            $script:WingetOutput = @('Installer failed with exit code: 1603')
+            @(Get-InstallerEvidence) -join '|'
+            Remove-Item -LiteralPath $root -Recurse -Force
+            """);
+        if (result is null)
+        {
+            return;
+        }
+
+        Assert.Equal(found, result.Value.Output.Contains("the bundle failed here", StringComparison.Ordinal));
     }
 }

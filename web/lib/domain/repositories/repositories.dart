@@ -16,6 +16,7 @@ import '../entities/appearance.dart';
 import '../entities/ai_usage.dart';
 import '../entities/application.dart';
 import '../entities/autonomy.dart';
+import '../entities/cve_remediation.dart';
 import '../entities/device_report.dart';
 import '../entities/baseline.dart';
 import '../entities/bitlocker_key.dart';
@@ -686,6 +687,15 @@ abstract interface class RemediationRepository {
 /// Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.
 abstract interface class ExposedApplicationRepository {
   Future<List<ExposedApplication>> read();
+}
+
+/// What Kintsugi is doing about one CVE (fixing it, or how to contain it) and Patch now for that CVE. Its own interface,
+/// not part of [VulnerabilityRepository]: the detail panel needs only these two calls.
+abstract interface class CveRemediationRepository {
+  Future<CveRemediation> read(String cveId);
+
+  /// Patch now for every host with a signed update waiting for something this CVE affects. Returns how many runs it raised.
+  Future<int> patchNow(String cveId);
 }
 
 /// The Vulnerabilities screen and the CPE mapping queue behind it.

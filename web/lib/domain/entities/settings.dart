@@ -139,6 +139,7 @@ class AiRouting extends Equatable {
       AiFeature.deviceInvestigation => [AiFeature.deviceInvestigation, AiFeature.scriptRepair, AiFeature.scriptResearch],
       AiFeature.failureClassification => [AiFeature.failureClassification, AiFeature.scriptRepair, AiFeature.scriptResearch],
       AiFeature.cpeSuggestion => [AiFeature.cpeSuggestion, AiFeature.scriptRepair, AiFeature.scriptResearch],
+      AiFeature.containmentAdvice => [AiFeature.containmentAdvice, AiFeature.scriptResearch],
       AiFeature.scriptRepair => [AiFeature.scriptRepair, AiFeature.scriptResearch],
       AiFeature.scriptResearch => [AiFeature.scriptResearch],
     };
