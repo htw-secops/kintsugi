@@ -13,7 +13,7 @@ KevBacklogPoint _day(DateTime d, {int open = 40, int within = 25, int overdue = 
       devicesOpen: open,
       withinTarget: within,
       overdue: overdue,
-      dueWithin7Days: due,
+      dueWithin24Hours: due,
       overdueNotSeen7Days: notSeen,
       topCveId: cve,
       topCveDevices: devices,
@@ -31,16 +31,16 @@ void main() {
   test('the mapper reads the server\'s answer, and is happy with a day nobody recorded yet', () {
     final kev = kevBacklogFromJson({
       'series': [
-        {'dateUtc': '2026-11-26T00:00:00+00:00', 'devicesOpen': 5, 'withinTarget': 3, 'overdue': 2, 'dueWithin7Days': 1, 'overdueNotSeen7Days': 1, 'topCveId': 'CVE-2026-0001', 'topCveDevices': 4},
+        {'dateUtc': '2026-11-26T00:00:00+00:00', 'devicesOpen': 5, 'withinTarget': 3, 'overdue': 2, 'dueWithin24Hours': 1, 'overdueNotSeen7Days': 1, 'topCveId': 'CVE-2026-0001', 'topCveDevices': 4},
       ],
-      'today': {'dateUtc': '2026-11-27T00:00:00+00:00', 'devicesOpen': 6, 'withinTarget': 3, 'overdue': 3, 'dueWithin7Days': 0, 'overdueNotSeen7Days': 0, 'topCveId': null, 'topCveDevices': 0},
+      'today': {'dateUtc': '2026-11-27T00:00:00+00:00', 'devicesOpen': 6, 'withinTarget': 3, 'overdue': 3, 'dueWithin24Hours': 0, 'overdueNotSeen7Days': 0, 'topCveId': null, 'topCveDevices': 0},
       'target': 'A device is overdue when…',
     });
 
     expect(kev.points.length, 2);
     expect(kev.series.single.dateUtc, DateTime.utc(2026, 11, 26));
-    expect(kev.today.overdue, 3);
-    expect(kev.today.topCveId, isNull);
+    expect(kev.today!.overdue, 3);
+    expect(kev.today!.topCveId, isNull);
     expect(kevBacklogFromJson({'today': <String, dynamic>{}}).series, isEmpty);
   });
 
@@ -108,6 +108,14 @@ void main() {
       await tester.pump();
     }
 
+    testWidgets('a stale or legacy reading is unavailable and never zero', (tester) async {
+      for (final raw in [null, {'devicesOpen': 41, 'dueWithin7Days': 3}]) {
+        await pump(tester, kevBacklogFromJson({'today': raw}));
+        expect(find.byKey(const Key('kev-unavailable')), findsOneWidget);
+        expect(find.byKey(const Key('kev-overdue')), findsNothing);
+      }
+    });
+
     testWidgets('says it started today when there is only one day, and draws no history', (tester) async {
       await pump(tester, _backlog());
 
@@ -128,7 +136,7 @@ void main() {
 
       expect(find.descendant(of: find.byKey(const Key('kev-within')), matching: find.text('25')), findsOneWidget);
       expect(find.descendant(of: find.byKey(const Key('kev-overdue')), matching: find.text('15')), findsOneWidget);
-      expect(find.text('+6 due'), findsOneWidget);
+      expect(find.text('6 due soon'), findsOneWidget);
       expect(find.text('9 not seen in 7+ days'), findsOneWidget);
     });
 

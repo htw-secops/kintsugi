@@ -66,7 +66,7 @@ public class IntegrationController : ControllerBase
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<IReadOnlyList<HorizonComplianceRow>>> HorizonCompliance(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetHorizonComplianceQuery(), cancellationToken));
-    /// <summary>Every known-exploited finding the vulnerability source holds, one row per device and CVE. Its own caller
+    /// <summary>Kintsugi's native known-exploited findings, one row per managed serial and CVE. Its own caller
     /// list: being allowed host health does not allow this.</summary>
     [HttpGet("kev-findings")]
     [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.KevFindings)]

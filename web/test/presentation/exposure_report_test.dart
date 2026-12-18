@@ -14,8 +14,8 @@ Map<String, dynamic> _json({String? zeroBy}) => {
       'oldestFirstSeenUtc': null,
       'newestFirstSeenUtc': null,
       'ageBands': [
-        {'label': '0-14 days', 'count': 1},
-        {'label': 'Over 90 days', 'count': 4},
+        {'label': 'Under 24 hours', 'count': 1},
+        {'label': 'Over 48 hours', 'count': 4},
       ],
       'severityBands': [
         {'label': 'Critical', 'count': 1},
@@ -43,7 +43,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: ExposureReportBody(report: exposureReportFromJson(_json())))));
 
     expect(find.byKey(const Key('exposure-summary')), findsOneWidget);
-    expect(find.textContaining('Devices with an exploited CVE open: 4 (3 past the 14-day target)'), findsOneWidget);
+    expect(find.textContaining('Devices with an exploited CVE open: 4 (3 past the 48-hour target)'), findsOneWidget);
     expect(find.byKey(const Key('exposure-seen')), findsOneWidget);
     expect(find.textContaining('none recorded'), findsOneWidget);
     expect(find.textContaining('No date. Not enough history'), findsOneWidget);

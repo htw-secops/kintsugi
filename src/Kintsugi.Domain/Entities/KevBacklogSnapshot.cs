@@ -2,16 +2,7 @@ using Kintsugi.Domain.Common;
 
 namespace Kintsugi.Domain.Entities;
 
-/// <summary>
-/// The KEV backlog on one day: how many devices still have an exploited CVE (one on CISA's Known Exploited
-/// Vulnerabilities list) open, and how many of them are past the 14-day target counted from the day CISA added the CVE. Recorded daily because which
-/// devices a CVE affects is worked out when asked and the inventory is rebuilt on every report, so a past day
-/// cannot be reconstructed. It starts on the day it is first recorded and is never back-filled.
-/// </summary>
-/// <remarks>
-/// "Within target" and "overdue" are decided on the day by that 14-day target and stored as
-/// counts, so nothing later can recolour history.
-/// </remarks>
+/// <summary>A frozen daily reading. The pre-detection history keeps its original values and has no basis tag.</summary>
 public class KevBacklogSnapshot : BaseEntity
 {
     /// <summary>Midnight UTC of the day it describes. Unique.</summary>
@@ -24,7 +15,11 @@ public class KevBacklogSnapshot : BaseEntity
 
     public int DevicesOverdue { get; private set; }
 
-    /// <summary>Within target now, with the 14-day target falling in the next 7 days: the ones about to turn overdue.</summary>
+    public const string NativeBasis = "kintsugi-detection-48h-v1";
+    public string? Basis { get; private set; }
+    public int DevicesDueWithin24Hours { get; private set; }
+
+    /// <summary>Legacy daily records only.</summary>
     public int DevicesDueWithin7Days { get; private set; }
 
     /// <summary>Overdue devices not seen for 7 days or more: patching cannot reach them while they are off.</summary>
@@ -46,7 +41,7 @@ public class KevBacklogSnapshot : BaseEntity
         int devicesOpen,
         int devicesWithinTarget,
         int devicesOverdue,
-        int devicesDueWithin7Days,
+        int devicesDueWithin24Hours,
         int overdueNotSeen7Days,
         string? topCveId,
         int topCveDevices) =>
@@ -56,7 +51,8 @@ public class KevBacklogSnapshot : BaseEntity
             DevicesOpen = devicesOpen,
             DevicesWithinTarget = devicesWithinTarget,
             DevicesOverdue = devicesOverdue,
-            DevicesDueWithin7Days = devicesDueWithin7Days,
+            Basis = NativeBasis,
+            DevicesDueWithin24Hours = devicesDueWithin24Hours,
             OverdueNotSeen7Days = overdueNotSeen7Days,
             TopCveId = topCveId is { Length: > MaxCveIdLength } ? topCveId[..MaxCveIdLength] : topCveId,
             TopCveDevices = topCveDevices,

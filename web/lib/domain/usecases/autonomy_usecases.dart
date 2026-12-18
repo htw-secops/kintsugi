@@ -10,7 +10,7 @@ class GetAutonomy {
   Future<Autonomy> call(AutonomyPeriod period, {String? month}) => _repository.get(period, month: month);
 }
 
-/// Devices with an exploited CVE open, per day, and how many are past the 14-day target.
+/// Devices with an exploited CVE open, per day, and how many are past the 48-hour target.
 class GetKevBacklog {
   const GetKevBacklog(this._repository);
 

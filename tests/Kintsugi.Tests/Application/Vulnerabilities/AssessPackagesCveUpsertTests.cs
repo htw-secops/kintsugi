@@ -156,10 +156,7 @@ public class AssessPackagesCveUpsertTests
     /// </summary>
     /// <remarks>
     /// Its <c>RecordAssessment</c> mutations are still tracked as Modified, and
-    /// <c>ReplacePackageMatchesAsync</c> deletes the old match rows with <c>ExecuteDelete</c>,
-    /// which commits outside the unit of work — so a later save would write a match count for rows
-    /// that were deleted and never re-inserted. A count with no findings behind it is the clean
-    /// bill of health this whole feature exists to refuse.
+    /// The failed batch rolled back the replacement, so no later save should commit a new count for it.
     /// </remarks>
     [Fact]
     public async Task A_failed_batch_save_detaches_that_batch()

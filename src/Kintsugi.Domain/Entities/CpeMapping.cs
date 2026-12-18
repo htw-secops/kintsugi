@@ -105,9 +105,8 @@ public class CpeMapping : BaseEntity
 
     /// <summary>
     /// The CPE 2.3 name for this subject at <paramref name="version"/>, in the form NVD's
-    /// <c>virtualMatchString</c> parameter expects. NVD evaluates the configuration ranges against
-    /// the version itself, which is why nothing in this codebase parses
-    /// <c>versionStartIncluding</c>/<c>versionEndExcluding</c>.
+    /// <c>virtualMatchString</c> parameter expects. The NVD client checks version evidence
+    /// in the returned configurations before accepting candidates.
     /// </summary>
     public string ToCpeName(string version)
     {

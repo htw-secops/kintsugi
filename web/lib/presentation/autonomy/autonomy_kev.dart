@@ -52,7 +52,7 @@ int kevIndexAt(double dx, double width, List<DateTime> days) {
 /// Fewer than half of the applications and operating systems have a confirmed CPE, so the counts are a floor.
 bool kevCoverageLow(int assessed, int notAssessed) => notAssessed > assessed;
 
-/// Devices with an exploited (CISA KEV) CVE still open, per day: the ones within the 14-day target stacked on the
+/// Devices with an exploited (CISA KEV) CVE still open, per day: the ones within the 48-hour target stacked on the
 /// overdue ones, with Patch Tuesday marked, today's figures beside the chart and the CVE on the most devices under it.
 /// Sits beside the CVE calendar on the navy panel, in the dark palette's colours like the rings.
 ///
@@ -84,6 +84,16 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
     const dark = KintsugiPalette.dark;
     final points = widget.backlog.points;
     final today = widget.backlog.today;
+    if (today == null) {
+      return Container(
+        key: const Key('kev-unavailable'),
+        padding: const EdgeInsets.all(18),
+        constraints: BoxConstraints(minHeight: widget.minHeight),
+        decoration: BoxDecoration(color: palette.nav, borderRadius: BorderRadius.circular(12)),
+        child: Text('KEV backlog unavailable. Waiting for a current Kintsugi assessment.',
+            style: TextStyle(color: palette.onNav)),
+      );
+    }
     final axis = kevAxis(points.map((p) => p.devicesOpen).fold(0, math.max));
     final tuesdays = patchTuesdays(points.first.dateUtc, points.last.dateUtc);
     final lowCoverage = widget.assessed != null && widget.notAssessed != null && kevCoverageLow(widget.assessed!, widget.notAssessed!);
@@ -119,8 +129,8 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
             ),
           ]),
           Text(
-              'Devices with an exploited CVE still open, per day. '
-              '${widget.backlog.target.isEmpty ? 'Target: fixed within 14 days of CISA adding it.' : widget.backlog.target}',
+              '${today.devicesOpen} open devices. '
+              '${widget.backlog.target.isEmpty ? 'Fix within 48 hours of Kintsugi detection.' : widget.backlog.target}',
               style: TextStyle(color: palette.navMuted, fontSize: 12.5)),
           const SizedBox(height: 10),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -156,10 +166,10 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
               width: 140,
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 _Figure(value: '${today.withinTarget}', words: 'within target', colour: dark.amber, key: const Key('kev-within')),
-                if (today.dueWithin7Days > 0) ...[
+                if (today.dueWithin24Hours > 0) ...[
                   const SizedBox(height: 6),
-                  Text('+${today.dueWithin7Days} due', key: const Key('kev-due'), style: TextStyle(color: dark.red, fontSize: 13, fontWeight: FontWeight.w700)),
-                  Text('turn overdue in the next 7 days', style: label.copyWith(fontSize: 11)),
+                  Text('${today.dueWithin24Hours} due soon', key: const Key('kev-due'), style: TextStyle(color: dark.red, fontSize: 13, fontWeight: FontWeight.w700)),
+                  Text('within 24 hours', style: label.copyWith(fontSize: 11)),
                 ],
                 const SizedBox(height: 6),
                 _Figure(value: '${today.overdue}', words: 'overdue', colour: dark.red, key: const Key('kev-overdue')),
@@ -186,6 +196,8 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
                 ])),
               ),
             ),
+          if (widget.backlog.syncedAtUtc case final at?)
+            Text('Assessed ${DateFormat('d MMM yyyy HH:mm').format(at.toUtc())} UTC', style: label),
           if (lowCoverage)
             Text(
               'Only ${widget.assessed} of ${widget.assessed! + widget.notAssessed!} applications and operating systems have been assessed, so these counts are a floor, not the fleet’s backlog.',
@@ -262,40 +274,50 @@ class _KevPainter extends CustomPainter {
       _text(canvas, v.round().toString(), Offset(_left - 6, y(v) - 6), right: true);
     }
 
-    if (points.length == 1) {
-      final p = points.first, cx = x(p), half = 16.0;
-      canvas.drawRect(Rect.fromLTRB(cx - half, y(p.overdue), cx + half, y(0)), Paint()..color = overdue);
-      canvas.drawRect(Rect.fromLTRB(cx - half, y(p.devicesOpen), cx + half, y(p.overdue)), Paint()..color = within.withValues(alpha: 0.35));
-    } else {
-      final below = Path()..moveTo(x(points.first), y(0));
-      for (final p in points) {
-        below.lineTo(x(p), y(p.overdue));
+    // Gaps in native coverage stay blank, including the transition from the old clock.
+    final runs = <List<KevBacklogPoint>>[];
+    for (final point in points) {
+      if (runs.isEmpty || point.dateUtc.difference(runs.last.last.dateUtc).inDays != 1) {
+        runs.add(<KevBacklogPoint>[]);
       }
-      below
-        ..lineTo(x(points.last), y(0))
-        ..close();
-      final above = Path()..moveTo(x(points.first), y(points.first.overdue));
-      for (final p in points) {
-        above.lineTo(x(p), y(p.devicesOpen));
+      runs.last.add(point);
+    }
+    for (final run in runs) {
+      if (run.length == 1) {
+        final p = run.first, cx = x(p), half = points.length == 1 ? 16.0 : math.min(6.0, w / span / 3);
+        canvas.drawRect(Rect.fromLTRB(cx - half, y(p.overdue), cx + half, y(0)), Paint()..color = overdue);
+        canvas.drawRect(Rect.fromLTRB(cx - half, y(p.devicesOpen), cx + half, y(p.overdue)), Paint()..color = within.withValues(alpha: 0.35));
+      } else {
+        final below = Path()..moveTo(x(run.first), y(0));
+        for (final p in run) {
+          below.lineTo(x(p), y(p.overdue));
+        }
+        below
+          ..lineTo(x(run.last), y(0))
+          ..close();
+        final above = Path()..moveTo(x(run.first), y(run.first.overdue));
+        for (final p in run) {
+          above.lineTo(x(p), y(p.devicesOpen));
+        }
+        for (final p in run.reversed) {
+          above.lineTo(x(p), y(p.overdue));
+        }
+        above.close();
+        canvas.drawPath(above, Paint()..color = within.withValues(alpha: 0.30));
+        canvas.drawPath(below, Paint()..color = overdue);
+        final line = Path()..moveTo(x(run.first), y(run.first.devicesOpen));
+        for (final p in run) {
+          line.lineTo(x(p), y(p.devicesOpen));
+        }
+        canvas.drawPath(
+          line,
+          Paint()
+            ..color = within
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..strokeJoin = StrokeJoin.round,
+        );
       }
-      for (final p in points.reversed) {
-        above.lineTo(x(p), y(p.overdue));
-      }
-      above.close();
-      canvas.drawPath(above, Paint()..color = within.withValues(alpha: 0.30));
-      canvas.drawPath(below, Paint()..color = overdue);
-      final line = Path()..moveTo(x(points.first), y(points.first.devicesOpen));
-      for (final p in points) {
-        line.lineTo(x(p), y(p.devicesOpen));
-      }
-      canvas.drawPath(
-        line,
-        Paint()
-          ..color = within
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..strokeJoin = StrokeJoin.round,
-      );
     }
 
     // Patch Tuesday, dashed; a label only where it clears the one before.

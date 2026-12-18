@@ -31,8 +31,7 @@ public class CpeAssessment : BaseEntity
     public Guid CpeMappingId { get; private set; }
 
     /// <summary>The installed version this assessment asked about, exactly as the agent reported
-    /// it. NVD evaluates its own configuration ranges against this, which is why nothing here
-    /// interprets or normalizes it.</summary>
+    /// it. The NVD client checks the returned applicability bounds against this version.</summary>
     public string Version { get; private set; } = default!;
 
     /// <summary>When NVD last answered for this pair. Null on a row that has been queued by
@@ -46,6 +45,9 @@ public class CpeAssessment : BaseEntity
     /// <summary>How many of <see cref="MatchCount"/> are in CISA's exploited catalog. The number
     /// the Vulnerabilities screen leads with.</summary>
     public int KnownExploitedCount { get; private set; }
+
+    /// <summary>Older assessments predate local checks of NVD version ranges. Reassess their KEVs first.</summary>
+    public bool ApplicabilityChecked { get; private set; }
 
     /// <summary>Why the last attempt failed, when it did. Kept so a pair that NVD rejects — an
     /// unescapable version, a product withdrawn from the dictionary — surfaces on the screen
@@ -76,6 +78,7 @@ public class CpeAssessment : BaseEntity
     /// replaces the match rows.</summary>
     public void RecordAssessment(int matchCount, int knownExploitedCount)
     {
+        ApplicabilityChecked = true;
         MatchCount = matchCount;
         KnownExploitedCount = knownExploitedCount;
         LastAssessedUtc = DateTimeOffset.UtcNow;

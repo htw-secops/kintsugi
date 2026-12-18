@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Vulnerability assessment checks the installed version against the affected releases in NVD. An advisory for an older release can no longer flag a current release when all the version ranges rule it out."
+    },
+    {
+      "kind": "improved",
+      "text": "The KEV backlog counts each affected device once. It warns after 24 hours and marks a device overdue more than 48 hours after Kintsugi first detected an open vulnerability. The trend starts with the new policy."
+    }
+  ]
+}

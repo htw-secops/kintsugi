@@ -362,7 +362,7 @@ class KevBacklogPoint extends Equatable {
     required this.devicesOpen,
     required this.withinTarget,
     required this.overdue,
-    required this.dueWithin7Days,
+    required this.dueWithin24Hours,
     required this.overdueNotSeen7Days,
     required this.topCveId,
     required this.topCveDevices,
@@ -373,8 +373,8 @@ class KevBacklogPoint extends Equatable {
   final int withinTarget;
   final int overdue;
 
-  /// Within target now, but past it within 7 days: the ones about to turn overdue.
-  final int dueWithin7Days;
+  /// Still within target, with at most 24 hours left.
+  final int dueWithin24Hours;
 
   /// Overdue devices not seen for 7 days or more, which patching cannot reach while they are off.
   final int overdueNotSeen7Days;
@@ -384,23 +384,24 @@ class KevBacklogPoint extends Equatable {
   final int topCveDevices;
 
   @override
-  List<Object?> get props => [dateUtc, devicesOpen, withinTarget, overdue, dueWithin7Days, overdueNotSeen7Days, topCveId, topCveDevices];
+  List<Object?> get props => [dateUtc, devicesOpen, withinTarget, overdue, dueWithin24Hours, overdueNotSeen7Days, topCveId, topCveDevices];
 }
 
 /// The KEV backlog over time. Mirrors `KevBacklogDto`. [series] holds the recorded days before today and is empty on
 /// the day recording starts: nothing before it is invented. [today] is worked out live.
 class KevBacklog extends Equatable {
-  const KevBacklog({required this.series, required this.today, required this.target});
+  const KevBacklog({required this.series, required this.today, required this.target, this.syncedAtUtc});
 
   final List<KevBacklogPoint> series;
-  final KevBacklogPoint today;
+  final KevBacklogPoint? today;
+  final DateTime? syncedAtUtc;
   final String target;
 
   /// Every day to draw, oldest first, today last.
-  List<KevBacklogPoint> get points => [...series, today];
+  List<KevBacklogPoint> get points => [...series, ?today];
 
   @override
-  List<Object?> get props => [series, today, target];
+  List<Object?> get props => [series, today, target, syncedAtUtc];
 }
 
 /// A count under a label, for the exposure report's age and severity bands. Mirrors `ExposureBandDto`.

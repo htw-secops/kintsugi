@@ -151,8 +151,8 @@ void main() {
     KevBacklog kevBacklog() {
       final day = DateTime.utc(2026, 11, 26);
       final point = KevBacklogPoint(
-        dateUtc: day, devicesOpen: 6, withinTarget: 3, overdue: 3, dueWithin7Days: 1, overdueNotSeen7Days: 1, topCveId: 'CVE-2026-0001', topCveDevices: 4);
-      return KevBacklog(series: const [], today: point, target: 'Target: fixed within 14 days of CISA adding it.');
+        dateUtc: day, devicesOpen: 6, withinTarget: 3, overdue: 3, dueWithin24Hours: 1, overdueNotSeen7Days: 1, topCveId: 'CVE-2026-0001', topCveDevices: 4);
+      return KevBacklog(series: const [], today: point, target: 'Fix within 48 hours of Kintsugi detection.');
     }
 
     testWidgets('with the KEV chart beside it, the calendar still does not scroll sideways, at 900, 1000 and 1100px', (tester) async {

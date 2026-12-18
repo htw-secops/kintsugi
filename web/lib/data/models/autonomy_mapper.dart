@@ -154,7 +154,7 @@ KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
       devicesOpen: _int(j['devicesOpen']),
       withinTarget: _int(j['withinTarget']),
       overdue: _int(j['overdue']),
-      dueWithin7Days: _int(j['dueWithin7Days']),
+      dueWithin24Hours: _int(j['dueWithin24Hours']),
       overdueNotSeen7Days: _int(j['overdueNotSeen7Days']),
       topCveId: j['topCveId'] as String?,
       topCveDevices: _int(j['topCveDevices']),
@@ -163,7 +163,10 @@ KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
 /// Reads a `KevBacklogDto`.
 KevBacklog kevBacklogFromJson(Map<String, dynamic> j) => KevBacklog(
       series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
-      today: _kevPoint(j['today'] as Map<String, dynamic>? ?? const {}),
+      today: j['today'] is Map<String, dynamic> && (j['today'] as Map).containsKey('dueWithin24Hours')
+          ? _kevPoint(j['today'] as Map<String, dynamic>)
+          : null,
+      syncedAtUtc: _optDate(j['syncedAtUtc']),
       target: j['target'] as String? ?? '',
     );
 

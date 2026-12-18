@@ -36,6 +36,8 @@ public class HostKevExposureConfiguration : IEntityTypeConfiguration<HostKevExpo
     {
         builder.ToTable("host_kev_exposures");
         builder.HasKey(e => e.Id);
+        builder.Property(e => e.Product).HasMaxLength(512);
+        builder.Property(e => e.InstalledVersion).HasMaxLength(512);
         builder.Property(e => e.Cve).HasMaxLength(HostKevFinding.MaxFieldLength).IsRequired();
         builder.HasIndex(e => new { e.HostId, e.Cve }).IsUnique();
         builder.HasOne<Host>().WithMany().HasForeignKey(e => e.HostId).OnDelete(DeleteBehavior.Cascade);
@@ -134,5 +136,16 @@ public class HostFalconTagConfiguration : IEntityTypeConfiguration<HostFalconTag
         builder.HasKey(r => r.Id);
         builder.Property(r => r.TaggedDeviceId).HasMaxLength(HostFalconTag.MaxDeviceIdLength);
         builder.HasIndex(r => r.HostId).IsUnique();
+    }
+}
+
+public sealed class KevExposureRefreshConfiguration : IEntityTypeConfiguration<KevExposureRefresh>
+{
+    public void Configure(EntityTypeBuilder<KevExposureRefresh> builder)
+    {
+        builder.ToTable("kev_exposure_refresh");
+        builder.HasKey(r => r.Id);
+        builder.Property(r => r.Id).ValueGeneratedNever();
+        builder.Property(r => r.SyncedAtUtc).IsConcurrencyToken();
     }
 }

@@ -65,15 +65,15 @@ class ExposureReportBody extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         Text('As of ${_day(report.asOfUtc)}', style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 8),
-        Text('Devices with an exploited CVE open: ${report.devicesOpen} (${report.devicesPastTarget} past the 14-day target). '
+        Text('Devices with an exploited CVE open: ${report.devicesOpen} (${report.devicesPastTarget} past the 48-hour target). '
             'Different CVEs: ${report.cvesOpen}. Device-and-CVE pairs: ${report.deviceCvePairs}.',
             key: const Key('exposure-summary')),
         const SizedBox(height: 8),
         Text('Listed by CISA: $listed', key: const Key('exposure-listed')),
         Text('First seen by Kintsugi: $seen', key: const Key('exposure-seen')),
-        const Text('The CISA date is the age that counts. Kintsugi\'s own date starts when it began recording, so it can be later.'),
+        const Text('Overdue after 48 hours from the first open Kintsugi detection on each device. CISA dates are for reference.'),
         const SizedBox(height: 12),
-        Text('Age since CISA listed it (device and CVE pairs)', style: bold),
+        Text('Time since Kintsugi detection (device and CVE pairs)', style: bold),
         for (final b in report.ageBands) Text('${b.label}: ${b.count}'),
         const SizedBox(height: 12),
         Text('By severity (CVEs)', style: bold),

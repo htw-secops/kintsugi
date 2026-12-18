@@ -111,6 +111,7 @@ builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KnownExploited
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.ContainmentAdviceBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KevCheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KevExposureBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.DeviceInvestigationBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.AppInstaller.AppInstallerMirrorBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.WindowsRepairMedia.WindowsRepairMediaBackgroundService>();
