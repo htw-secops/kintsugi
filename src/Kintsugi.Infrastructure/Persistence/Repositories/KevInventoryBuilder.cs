@@ -173,6 +173,12 @@ internal sealed partial class KevInventoryBuilder
         // clear a package of the same name or a second copy whose version cannot be parsed.
         IEnumerable<KevPrior> Previous() => _prior[id].Where(p => Same(p.Product, display) &&
             !p.IsPackage && p.Source != "msrc-framework" && (p.Evidence == null || p.Evidence.OperatingSystem == os));
+        void NeedsMapping()
+        {
+            Gap(id, "unmapped", display);
+            (mapping?.Status == CpeMappingStatus.Suggested ? _suggested : _unmapped).Add($"{kind}/{subject}");
+            _pending.Add(id);
+        }
         if (mapping?.Status == CpeMappingStatus.NotApplicable)
         {
             if (!os) _excluded++;
@@ -181,19 +187,31 @@ internal sealed partial class KevInventoryBuilder
                 foreach (var prior in Previous()) _verified.Add(prior);
             return;
         }
-        if (mapping?.ReconfirmationPending == true) { _pending.Add(id); Gap(id, "unmapped", display); return; }
+        if (mapping?.ReconfirmationPending == true) { NeedsMapping(); return; }
         if (os && host.Platform == "windows")
         {
             Windows(host, subject, display, version, mapping, current);
             return;
         }
 
+        var platform = _osCurrent.Contains(id) ? host.Platform : null;
         var identity = KevProductIdentity.Resolve(kind, subject, mapping, version);
+        if (!os && current && identity == null && platform == "windows" &&
+            KevProductIdentity.WindowsComponent(subject, version) is { } component)
+        {
+            if (mapping?.Status == CpeMappingStatus.Confirmed)
+            {
+                // A stale confirmation still needs review. A negative for the corrected
+                // component cannot close a held detection under a different product.
+                NeedsMapping();
+                _inconclusive.UnionWith(Previous());
+            }
+            mapping = null;
+            identity = component;
+        }
         if (identity == null)
         {
-            Gap(id, "unmapped", display);
-            (mapping?.Status == CpeMappingStatus.Suggested ? _suggested : _unmapped).Add($"{kind}/{subject}");
-            _pending.Add(id);
+            NeedsMapping();
             return;
         }
         // Before receipts, a full application report replaced each row, so an untouched
@@ -201,7 +219,8 @@ internal sealed partial class KevInventoryBuilder
         // override a failed scan, a changed system or an incomplete profile inventory.
         if (!current && !historical && (os || host.Receipt != null || perUser || additional || observed == null ||
             observed > _now || observed + InventoryMaxAge <= _now + KevExposureRefresh.Interval)) return;
-        if (string.IsNullOrWhiteSpace(version) || !version.Split('.').All(p =>
+        var release = CpeComponentIdentity.ReleaseVersion(subject, identity.Value.Vendor, identity.Value.Product, version);
+        if (string.IsNullOrWhiteSpace(release) || !release.Split('.').All(p =>
                 uint.TryParse(p, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)))
         {
             _pending.Add(id);
@@ -210,10 +229,9 @@ internal sealed partial class KevInventoryBuilder
             return;
         }
 
-        var platform = _osCurrent.Contains(id) ? host.Platform : null;
-        var key = (identity.Value, version, platform);
+        var key = (identity.Value, release, platform);
         if (!_versions.TryGetValue(key, out var decisions))
-            _versions.Add(key, decisions = _nvd?.Evaluate(key.Item1, version, platform) ??
+            _versions.Add(key, decisions = _nvd?.Evaluate(key.Item1, release, platform) ??
                 System.Collections.Frozen.FrozenDictionary<string, bool?>.Empty);
 
         if (!current)
@@ -258,7 +276,8 @@ internal sealed partial class KevInventoryBuilder
         var local = assessment is { Failed: false, Assessed: { } at } &&
             at == assessment.Checked && at > _cutoff + KevExposureRefresh.Interval && at <= _now;
         var checkedAny = _nvd != null;
-        if (local && mapping != null && identity.Value.SoftwareEdition == null)
+        var exactMapping = release == version && identity.Value.SoftwareEdition == null && mapping is { IsAssessable: true };
+        if (local && mapping != null && exactMapping)
         {
             foreach (var proof in _proofs[(mapping.Id, version)])
             {
@@ -309,7 +328,7 @@ internal sealed partial class KevInventoryBuilder
                 continue;
             }
             if (affected == true) _matches.Add(new(id, cve, display, version, "nvd-kev",
-                SubjectKey: subject, MappingId: !additional && !perUser && identity.Value.SoftwareEdition == null && mapping is { IsAssessable: true } ? mapping.Id : null,
+                SubjectKey: subject, MappingId: !additional && !perUser && exactMapping ? mapping?.Id : null,
                 OperatingSystem: os, PerUser: perUser));
             if (affected == null)
             {

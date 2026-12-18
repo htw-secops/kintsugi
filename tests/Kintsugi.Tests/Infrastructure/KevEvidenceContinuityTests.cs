@@ -100,6 +100,10 @@ public partial class KevExposureRepositoryTests
     [InlineData("Microsoft SQL Server VSS Writer", "microsoft", "sql_server")]
     [InlineData("AcrobatNotificationClient", "adobe", "acrobat")]
     [InlineData("Microsoft.MicrosoftOfficeHub", "microsoft", "office")]
+    [InlineData("Microsoft Visual C++ 2008 Redistributable - x64 9.0.1234.1", "microsoft", "visual_c++")]
+    [InlineData("Microsoft Visual C++ v14 Redistributabl…", "microsoft", "visual_c++")]
+    [InlineData("Zoom Workplace (64-bit)", "zoom", "workplace")]
+    [InlineData("Zoom Workplace", "zoom", "workplace")]
     public void ParentVersionsCannotBeAssumedFromComponentNames(string title, string vendor, string product)
     {
         var mapping = CpeMapping.Discover(CpeSubjectKind.Application, title, title);
@@ -110,6 +114,96 @@ public partial class KevExposureRepositoryTests
             CpeConfidence.Assess(title, vendor, product, CpeMappingStatus.Confirmed, CpeSuggestionSource.Ai).Level);
         mapping.Confirm(vendor, "separate_product", CpeSuggestionSource.Manual);
         Assert.True(mapping.IsAssessable);
+    }
+
+    [Theory]
+    [InlineData("Microsoft Visual C++ 2008 Redistributable - x64 9.0.1234.1", "9.0.1234.1", "microsoft", "visual_c++", "visual_c++_redistributable", "9.0.1234.1")]
+    [InlineData("Microsoft Visual C++ v14 Redistributable (x64) - 14.40.33816", "14.40.33816", "microsoft", "visual_c++", "visual_c++_redistributable", "14.40.33816")]
+    [InlineData("Zoom Workplace", "6.2.0 (12345)", "zoom", "workplace", "workplace_desktop", "6.2.0")]
+    [InlineData("Zoom Workplace (64-bit)", "6.1.0", "zoom", "workplace", "workplace_desktop", "6.1.0")]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task DesktopEvidenceCannotInheritConflictingProofOrPatchAuthority(
+        string name, string version, string vendor, string wrong, string correct, string release)
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var assessment = Assess(db, name, version);
+        var mapping = db.CpeMappings.Local.Single();
+        db.Entry(mapping).Property(m => m.Vendor).CurrentValue = vendor;
+        db.Entry(mapping).Property(m => m.Product).CurrentValue = wrong;
+        var clock = new Clock();
+        var first = DateTimeOffset.FromUnixTimeSeconds(clock.Now.AddDays(-3).ToUnixTimeSeconds());
+        db.AddRange(new InstalledApplication(host.Id, name, version), Proven(assessment, v), Earlier(host, v, first, name));
+        var wrongOnly = await Refresh(db, clock, Evidence(clock, v, (product, _) => product.Product == wrong));
+        Assert.Empty(wrongOnly.Managed());
+        Assert.Equal(1, wrongOnly.Refresh.Coverage!.HeldFindings);
+        Assert.Equal(1, wrongOnly.Refresh.Coverage.UnmappedTitles);
+        Assert.Equal(1, wrongOnly.Refresh.Coverage.AssessedApplications);
+        Assert.Empty(await new VulnerabilityRepository(db).GetAssessmentsDueAsync(10, Ct));
+        Assert.Empty(await new VulnerabilityRepository(db).GetKnownExploitedApplicationCveMatchesAsync(Ct));
+
+        var reading = await Refresh(db, clock, Evidence(clock, v,
+            (product, installed) => product.Vendor == vendor && product.Product == correct && installed == release));
+        var finding = Assert.Single(reading.Managed());
+        Assert.Equal(first, finding.FoundAt);
+        Assert.Equal(version, finding.Version);
+        Assert.Null(Assert.Single(finding.Products!).MappingId);
+        Assert.Equal(wrong, (await db.CpeMappings.SingleAsync()).Product);
+        Assert.Contains("unmapped", Assert.Single((await Review(db, clock)).Items).Reasons);
+    }
+
+    [Theory]
+    [InlineData("microsoft visual c++ 2010  x64 redistributable - 10.0.1234", "10.0.1234", true)]
+    [InlineData("microsoft visual c++ 2005 redistributable (x86)", "8.0.1234.0", true)]
+    [InlineData("microsoft visual c++ 2015-2022 redistributable (arm64)", "14.1.0", true)]
+    [InlineData("microsoft visual c++ v14 redistributable (x64) - 14.1.23", "14.1.23.0", true)]
+    [InlineData("microsoft visual c++ v14 redistributable (x64) - 14.1.23", "14.1.23.1", false)]
+    [InlineData("microsoft visual c++ 2008 redistributable - x64 9.0.100.17", "9.0.100.20", false)]
+    [InlineData("microsoft visual c++ 2015 redistributable (x64)", "12.0.1234", false)]
+    [InlineData("microsoft visual c++ v14 redistributable (x64) - 14.0.1234", "14.0.1235", false)]
+    [InlineData("microsoft visual c++ v14 redistributable (x64) - 14.0.1234…", "14.0.1234", false)]
+    [InlineData("microsoft visual c++ v14 redistributable", "14.1.beta", false)]
+    [InlineData("microsoft visual c++ v14 redistributable helper", "14.1.0", false)]
+    [InlineData("microsoft visual c++ v14 x64 redistributable (x86)", "14.1.0", false)]
+    [InlineData("microsoft visual c++ 2010", "10.0.1234", false)]
+    [InlineData("zoom workplace vdi", "6.2.0", false)]
+    [InlineData("zoom workplace", "6", false)]
+    [InlineData("zoom workplace", "6.2.0.12345", false)]
+    [InlineData("zoom workplace", "6.2.0 (beta)", false)]
+    [InlineData("zoom workplace", "6.2.0 (12345)", true)]
+    [InlineData("zoom workplace", "6.2.0", true)]
+    public void DesktopAliasesRequireAnExactProductAndConsistentRuntimeBuild(string title, string version, bool known) =>
+        Assert.Equal(known, KevProductIdentity.WindowsComponent(title, version) != null);
+
+    [Theory]
+    [InlineData("reset")]
+    [InlineData("excluded")]
+    [InlineData("no-os")]
+    [InlineData("no-apps")]
+    [InlineData("other-platform")]
+    [InlineData("other-mapping")]
+    [InlineData("ambiguous-version")]
+    public async Task DesktopInferenceDoesNotOverrideMissingEvidenceOrReviewerChoices(string reason)
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        if (reason != "other-platform") WindowsHost(db, host);
+        var clock = new Clock();
+        var receipt = db.SoftwareInventoryReceipts.Local.Single();
+        if (reason == "no-os") receipt.RecordOperatingSystem(null);
+        if (reason == "no-apps") receipt.Record(clock.Now, false);
+        const string name = "Zoom Workplace";
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, name, name);
+        if (reason is "reset" or "other-mapping") mapping.Confirm("example", "manual", CpeSuggestionSource.Manual);
+        if (reason == "reset") mapping.Reset();
+        if (reason == "excluded") mapping.MarkNotApplicable(null);
+        db.AddRange(mapping, new InstalledApplication(host.Id, name,
+            reason == "ambiguous-version" ? "6.2.0 (beta)" : "6.2.0 (12345)"));
+        var reading = await Refresh(db, clock, Evidence(clock, v, (p, _) => p.Product == "workplace_desktop"));
+        Assert.Empty(reading.Managed());
+        Assert.True(reading.Refresh.Coverage!.Partial);
     }
 
     [Fact]

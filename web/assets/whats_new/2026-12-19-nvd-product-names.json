@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "Vulnerability checks now handle product names containing + or &. CVE Reporting distinguishes Visual C++ Redistributables from the compiler and Zoom Workplace for Windows from the mobile app."
+    }
+  ]
+}

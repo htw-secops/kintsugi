@@ -159,6 +159,23 @@ public sealed class NvdKevIndexTests
     }
 
     [Fact]
+    public async Task QuotedDictionaryProductRoundTripsThroughVersionQueryAndApplicability()
+    {
+        const string prefix = @"cpe:2.3:a:microsoft:visual_c\+\+_redistributable:";
+        var pages = new Pages(new { products = new[] { new { cpe = new { cpeName = prefix + "10.0.0:*:*:*:*:*:*:*", deprecated = false } } } },
+            Page(0, 1, Advisory(ChromeId, One(Match(prefix + "*:*:*:*:*:*:*:*", "10.0.1")))));
+        var client = Client(pages);
+        var candidate = Assert.Single(await client.SearchCpeDictionaryAsync("Visual C++ Redistributable", "key", Ct));
+        Assert.Equal("visual_c++_redistributable", candidate.Product);
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, "runtime", "Runtime");
+        mapping.Confirm(candidate.Vendor, candidate.Product, CpeSuggestionSource.Manual);
+        var record = Assert.Single(await client.GetCvesForCpeAsync(mapping.ToCpeName("10.0.0"), "key", Ct));
+        Assert.Contains("cpeName=" + prefix + "10.0.0:*:*:*:*:*:*:*&isVulnerable", Uri.UnescapeDataString(pages.Requests[1].Query));
+        Assert.True(record.VersionProven);
+        Assert.Equal("10.0.1", record.AffectedBeforeVersion);
+    }
+
+    [Fact]
     public async Task IncompleteDriftingAndDuplicatePagesCannotReplaceAnIndex()
     {
         var record = Advisory(ChromeId, One(Match()));
