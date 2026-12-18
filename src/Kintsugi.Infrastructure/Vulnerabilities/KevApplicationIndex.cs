@@ -1,3 +1,4 @@
+using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -8,7 +9,15 @@ namespace Kintsugi.Infrastructure.Vulnerabilities;
 /// search, or AI call. Only the version evaluator can establish a detection.</summary>
 internal sealed class KevApplicationIndex
 {
-    internal sealed record Result(KevProduct? Product, IReadOnlyCollection<string> Candidates);
+    // A unique package family and an applicable CPE are separate facts. Even
+    // the strongest package identifier cannot establish a vulnerable version.
+    internal sealed record Result(KevProduct? Product, IReadOnlyCollection<string> Candidates,
+        bool Identified = false, bool Independent = false);
+    internal readonly record struct Installation(string? Winget, string? Publisher, string? Family, string? Installer)
+    {
+        public bool ManagesPackages { get; init; }
+        public bool RegisteredInstaller { get; init; }
+    }
     private sealed class Entry
     {
         public readonly HashSet<KevProduct> Qualified = [];
@@ -17,11 +26,13 @@ internal sealed class KevApplicationIndex
     }
 
     private readonly Dictionary<string, Entry> _names = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string, string, string?, string?), Result> _lookups = [];
+    private readonly Dictionary<(string, string, Installation), Result> _lookups = [];
+    private readonly WingetCatalogue? _directory;
 
     public KevApplicationIndex(INvdKevIndex index, IReadOnlySet<string> catalogue,
-        IEnumerable<(string Id, string? Vendor, string? Product)> names)
+        IEnumerable<(string Id, string? Vendor, string? Product)> names, WingetCatalogue? directory = null)
     {
+        _directory = directory;
         Entry Get(string key)
         {
             if (!_names.TryGetValue(key, out var e)) _names.Add(key, e = new());
@@ -95,14 +106,106 @@ internal sealed class KevApplicationIndex
 
     private static readonly string[] LegalSuffixes = [" corporation", " incorporated", " inc", " llc", " ltd", " limited"];
 
-    public Result Search(string subject, string version, string? package, string? publisher)
+    public Result Search(string subject, string version, Installation install)
     {
-        var key = (subject, version, package, publisher);
+        var key = (subject, version, install);
         if (_lookups.TryGetValue(key, out var cached)) return cached;
-        return _lookups[key] = Find(subject, version, package, publisher);
+        return _lookups[key] = Resolve(subject, version, install);
     }
 
     private static readonly Result Unknown = new(null, []);
+
+    private Result Resolve(string subject, string version, Installation app)
+    {
+        var direct = Find(subject, version, app.Winget, app.Publisher);
+        if (app == default) return direct;
+        if (subject.Any(char.IsControl) || subject.Contains('…') ||
+            subject.EndsWith("...", StringComparison.Ordinal)) return Unknown;
+
+        // The manager's own version is read from its CLI. Require its identifier
+        // and a child on this host. A CLI version is not the version of its
+        // installer and cannot establish applicability for the parent product.
+        if (app.ManagesPackages && app.Winget == null && app.Family == null &&
+            string.Equals(app.Installer, subject, StringComparison.OrdinalIgnoreCase) &&
+            PackageManagerCatalog.TryGet(subject, out var manager) && manager.OperatingSystem == PlatformBucket.Windows)
+            return new(null, direct.Candidates, true, true);
+
+        if (app.Family != null && !WindowsPackageFamily.Matches(subject, version, app.Family))
+            return new(null, direct.Candidates);
+        if (app.Winget is { } id && id.StartsWith(@"MSIX\", StringComparison.OrdinalIgnoreCase))
+        {
+            // Older inventories already report the full Windows package name
+            // under a linked WinGet manager. It is not a WinGet catalogue id.
+            var family = WindowsPackageFamily.FromWinget(subject, version, id);
+            if (family == null || (app.Family != null && !app.Family.Equals(family, StringComparison.OrdinalIgnoreCase)))
+                return new(null, direct.Candidates);
+            app = app with { Family = family, Winget = null };
+        }
+
+        var title = Title(subject, version);
+        Guid? code = Guid.TryParseExact(app.Installer, "B", out var msi) && msi != Guid.Empty ? msi : null;
+        var entry = _directory?.Resolve(app.Winget, code, app.Family);
+        var publisher = app.Publisher == null ? null : Publisher(app.Publisher);
+        if (publisher is "" or "unknown" or "n/a" or "none" or "unspecified") publisher = null;
+        if (entry?.Publisher is { } registered && publisher != null &&
+            Publisher(registered).Replace(" ", "") != publisher.Replace(" ", ""))
+            return new(null, direct.Candidates);
+
+        // Only an exact title, a full package id or an OS-verified family can
+        // corroborate a directory entry. A bare MSI GUID is not a product name.
+        var corroborated = entry?.Publisher != null && (app.Family != null ||
+            title == Key(entry.Name) || title == Key(entry.Id));
+        if (app.Family == null && entry != null && !corroborated) return new(null, direct.Candidates);
+        if (app.Family == null && direct.Product != null) return direct;
+        if (corroborated)
+        {
+            var canonical = Key(entry!.Name);
+            var vendor = Publisher(entry.Publisher!);
+            // The package name can identify a candidate when its internal version
+            // differs from the public release number. Never substitute that number.
+            var related = new HashSet<string>(direct.Candidates);
+            void Include(string name)
+            {
+                if (_names.TryGetValue(name, out var known)) related.UnionWith(known.Candidates);
+            }
+            Include(canonical);
+            Include(Qualify(vendor, canonical));
+            Include(Key(entry.Id).Replace('.', ' '));
+            if (app.Family == null && canonical == title)
+            {
+                var exact = Find(subject, version, entry.Id, vendor);
+                if (exact.Product != null) return exact;
+            }
+            return new(null, related, true, true);
+        }
+
+        if (app.Family != null)
+        {
+            // Families also cover built-in components absent from WinGet.
+            // Their publisher hash is an identity, never a CPE vendor.
+            var labels = new HashSet<string>(direct.Candidates);
+            if (_names.TryGetValue(Key(app.Family[..^14]).Replace('.', ' '), out var qualified))
+                labels.UnionWith(qualified.Candidates);
+            return new(null, labels, true, true);
+        }
+
+        // Windows Installer can independently corroborate a machine MSI absent
+        // from the public directory. Neither registry view establishes a CPE.
+        // A conflicting embedded build must stay pending even if both views
+        // contain exactly the same stale display name.
+        if (publisher is { Length: >= 2 } && app.RegisteredInstaller && code != null)
+        {
+            var embeddedBuild = title.Split(' ').Any(word => word.Count(c => c == '.') >= 2 &&
+                word.All(c => char.IsAsciiDigit(c) || c == '.') && word != version);
+            return new(null, direct.Candidates, true, !embeddedBuild);
+        }
+
+        // One registry view identifies a local installation only.
+        if (publisher is { Length: >= 2 } && (code != null ||
+            (app.Installer != null && title == Key(app.Installer) && title.StartsWith(publisher + " ", StringComparison.Ordinal))))
+            return new(null, direct.Candidates, true);
+        return direct;
+    }
 
     private Result Find(string subject, string version, string? package, string? publisher)
     {

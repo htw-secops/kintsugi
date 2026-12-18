@@ -804,6 +804,23 @@ on a complete report. Bind each to its exact name, version and per-user scope, o
 conflicts and discard previous publisher data when a version changes. Keep this evidence
 out of the integration payload and general suggestion requests.
 
+For Windows, the optional WinGet directory refresh downloads a single public
+source package every twelve hours, with hourly retries. It sends no inventory.
+Verify the Microsoft signer through the pinned Marketplace CA, the signed block
+map, manifest and SQLite bytes before opening a private read-only copy. Reject
+rollback, future dates and directories three days old. Do not run anything from
+the package. Use only unique relationships, with matching title or Windows family.
+An outage never renews an older directory and cannot block the other feeds.
+
+Bind the optional Windows package evidence to the application receipt. A complete
+WinGet MSIX identifier must agree on name and exact version. The agent can also
+report Store or System signed package families and machine MSI codes verified in
+the Windows Installer registry. A manager must have its own identifier and a child
+on the same device. Its CLI version cannot stand in for the installer's build.
+Only an explicit product version rule can make a detection. Independent identities
+with no matching rule stay visible under `applications_without_rule` and keep the
+host pending. A disputed name cannot discard the other verified package families.
+
 **Mapping decisions and exceptions have a scope.** General CVE discovery uses confirmed
 mappings. Prioritise untried, widely installed subjects and queue versions after any
 permitted exact confirmations in that pass. The automatic KEV index and the additional
@@ -2555,6 +2572,10 @@ subsets of current checks. A missing rule cannot prove remediation.
 `last_known_applications`, `last_known_operating_systems` and `last_known_packages`
 are separate from the corresponding current checks. Retain the method with every
 historical point so a coverage change cannot appear as remediation.
+Earlier candidates always carry their earlier-inventory label, even with no completed
+version checks. A failed package scan can reuse only the last intact report for
+historical review. A replacement by an older agent breaks that association.
+Pre-receipt Ubuntu rows require matching release evidence even for historical review.
 
 When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishes a refresh hint after
 commit containing only the event type and timestamp. Subscribers still need authenticated API access

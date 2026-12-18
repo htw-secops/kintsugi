@@ -14,6 +14,7 @@ internal sealed partial class KevInventoryBuilder
         public int StoredApplications, StoredSystems, StoredPackages;
         public readonly HashSet<string> StoredCandidates = [];
         public bool HasStoredChecks => StoredApplications + StoredSystems + StoredPackages > 0;
+        public bool HasStoredEvidence => HasStoredChecks || StoredCandidates.Count > 0;
     }
 
     private readonly Dictionary<Guid, Review> _gaps = [];
@@ -46,14 +47,14 @@ internal sealed partial class KevInventoryBuilder
         foreach (var (id, review) in _gaps)
         {
             if (!_assessed.Contains(id)) Gap(id, "no_assessment");
-            if (review.HasStoredChecks) Gap(id, "last_known");
+            if (review.HasStoredEvidence) Gap(id, "last_known");
             if (!_devices.ContainsKey(id)) Gap(id, "missing_serial");
             if (_unresolved.Count > 0 || (_pending.Contains(id) && review.Reasons.Count == 0))
                 Gap(id, "pending_advisories");
             if (review.Reasons.Count == 0) continue;
             result.Add(new(id, review.Reasons.Order(StringComparer.Ordinal).ToArray(),
                 review.Candidates.Order(StringComparer.Ordinal).ToArray(), review.Examples.ToArray(),
-                review.HasStoredChecks ? new(review.StoredApplications, review.StoredSystems, review.StoredPackages,
+                review.HasStoredEvidence ? new(review.StoredApplications, review.StoredSystems, review.StoredPackages,
                     review.StoredCandidates.Order(StringComparer.Ordinal).ToArray()) : null));
         }
         return result;
@@ -157,10 +158,22 @@ internal sealed partial class KevInventoryBuilder
         }
         // The OS can change independently of the package list. A reset or downgrade
         // invalidates the association even for the offline review.
-        if (receipt != null && (receipt.OperatingSystemUtc == null ||
-            (receipt.PackagesUtc == null && receipt.LegacyPackagesUtc == null) ||
-            (receipt.PackagesComplete == null && (!receipt.HasCurrentRegistration() || receipt.LegacyPackagesUtc == null)))) return;
-        if (receipt == null && (!originalDpkg || host.OsId is not ("ubuntu" or "debian"))) return;
+        if (receipt == null)
+        {
+            if (!originalDpkg || !UbuntuRelease(host, markers)) return;
+        }
+        else
+        {
+            if (!receipt.HasCurrentRegistration()) return;
+            var supplied = receipt.PackagesComplete switch
+            {
+                true => receipt.PackagesUtc,
+                false when receipt.RetainedPackagesUtc == receipt.PackagesUtc => receipt.RetainedPackagesUtc,
+                null when originalDpkg && host.OsId is "ubuntu" or "debian" => receipt.LegacyPackagesUtc,
+                _ => null
+            };
+            if (supplied == null || last > supplied) return;
+        }
         _storedPackages.Add(host.Id);
         _gaps[host.Id].StoredPackages = ready;
     }

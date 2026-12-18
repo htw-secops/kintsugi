@@ -12,6 +12,7 @@ public sealed record KevEvidence(INvdKevIndex? Nvd, DateTimeOffset? NvdUtc,
     WindowsKevEvidence? Windows, DateTimeOffset? WindowsUtc,
     OfficeKevEvidence? Office = null, DateTimeOffset? OfficeUtc = null)
 {
+    public WingetCatalogue? Winget { get; init; }
     public static readonly TimeSpan MaximumAge = TimeSpan.FromHours(3);
     public static bool Fresh(DateTimeOffset? at, DateTimeOffset now) =>
         at is { } received && received <= now && now - received < MaximumAge;
@@ -35,6 +36,8 @@ public sealed class KevEvidenceStore
 public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, KevEvidenceStore store,
     TimeProvider time, ILogger<KevEvidenceBackgroundService> logger) : BackgroundService
 {
+    private DateTimeOffset _nextDirectory;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
@@ -53,7 +56,40 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
                 // Even a failed, disabled or empty first pass must unblock independent package evidence.
                 store.FinishInitialRefresh();
             }
+            // The optional package directory cannot delay startup or the first
+            // ledger refresh. Network and extraction both stay outside the ledger.
+            if (time.GetUtcNow() >= _nextDirectory && !stoppingToken.IsCancellationRequested)
+            {
+                using var scope = scopes.CreateScope();
+                await RefreshDirectoryAsync(scope.ServiceProvider, stoppingToken);
+            }
             await Task.Delay(KevExposureRefresh.Interval, time, stoppingToken);
+        }
+    }
+
+    internal async Task RefreshDirectoryAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        if (now < _nextDirectory) return;
+        _nextDirectory = now.AddHours(1);
+        try
+        {
+            var db = services.GetRequiredService<ApplicationDbContext>();
+            if (!await db.VulnerabilitySettings.AsNoTracking().AnyAsync(s => s.Enabled, ct) ||
+                !await db.Hosts.AsNoTracking().AnyAsync(h => h.DeletedAtUtc == null &&
+                    h.OperatingSystem != null && h.OperatingSystem.ToLower().Contains("windows"), ct)) return;
+            var directory = await services.GetRequiredService<WingetCatalogueClient>().ReadAsync(ct);
+            var previous = store.Current;
+            if (previous.Winget != null && directory.PublishedUtc < previous.Winget.PublishedUtc)
+                throw new InvalidDataException("The WinGet catalogue moved backwards.");
+            store.Publish(previous with { Winget = directory });
+            _nextDirectory = now.AddHours(12);
+            logger.LogInformation("Verified {PackageCount} WinGet identities published at {PublishedUtc}",
+                directory.PackageCount, directory.PublishedUtc);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("WinGet identity refresh failed, retaining the previous timestamp ({ErrorType})", ex.GetType().Name);
         }
     }
 

@@ -70,6 +70,13 @@ public sealed class GetKevCoverageGapsQueryHandler(IKevCoverageGapReader reader,
             var checks = stored.Length == 0 ? null : new KevStoredChecks(stored.Sum(s => s.Applications),
                 stored.Sum(s => s.OperatingSystems), stored.Sum(s => s.Packages),
                 stored.SelectMany(s => s.CandidateCves).Except(current).OrderDescending(StringComparer.Ordinal).ToArray());
+            // A partial advisory may be the only stored evidence. A duplicate
+            // host's current finding can supersede that last candidate.
+            if (checks is { Applications: 0, OperatingSystems: 0, Packages: 0, CandidateCves.Length: 0 })
+            {
+                checks = null;
+                reasons.Remove("last_known");
+            }
             var platform = !string.IsNullOrWhiteSpace(latest.OsId) ? PlatformBucket.Linux : PlatformBucket.From(latest.Os);
             rows.Add(new(latest.Id, latest.Hostname, group.Key.Serial, platform, latest.LastSeenUtc,
                 latest.AgentVersion, reasons.Order(StringComparer.Ordinal).ToArray(), held.Length, candidates, examples, checks));

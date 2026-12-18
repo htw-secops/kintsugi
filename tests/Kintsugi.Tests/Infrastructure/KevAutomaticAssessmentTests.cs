@@ -71,12 +71,14 @@ public partial class KevExposureRepositoryTests
         }
     }
 
-    private static object RuleFor(string cve, params string[] names) =>
+    private static object RuleFor(string cve, params string[] names) => RuleBefore(cve, "3.0", names);
+
+    private static object RuleBefore(string cve, string until, params string[] names) =>
         new { cve = new { id = cve, configurations = new[] { new { nodes = new[] { new
         {
             @operator = "OR", cpeMatch = names.Select(n => new
             {
-                vulnerable = true, criteria = $"cpe:2.3:a:{n}:*:*:*:*:*:*:*:*", versionEndExcluding = "3.0"
+                vulnerable = true, criteria = $"cpe:2.3:a:{n}:*:*:*:*:*:*:*:*", versionEndExcluding = until
             })
         } } } } } };
 
@@ -171,6 +173,35 @@ public partial class KevExposureRepositoryTests
             Assert.Equal("1.2", match.Version);
             Assert.False(match.PerUser);
         }
+    }
+
+    [Fact]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task UnrelatedNegativeCannotCloseAnAutomaticFindingWhenItsRuleMovesToAnotherProduct()
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        db.Entry(host).Property(h => h.OperatingSystem).CurrentValue = "macOS 15.1";
+        db.Entry(host).Property(h => h.OperatingSystemId).CurrentValue = null;
+        db.Entry(host).Property(h => h.OperatingSystemVersionId).CurrentValue = null;
+        var clock = new Clock();
+        var other = Vulnerability.Create("CVE-2026-5678");
+        other.ApplyKevEntry(clock.Now.AddDays(-4), null, false, null, null);
+        db.AddRange(other, new InstalledApplication(host.Id, "TestVendor Editor", "2.5"));
+        var rule = RuleBefore(other.CveId, "2.0", "testvendor:editor");
+        var active = await WithApplications(clock, RuleFor(v.CveId, "testvendor:editor"), rule);
+        var first = Assert.Single((await Refresh(db, clock, active)).Managed());
+        var held = await Refresh(db, clock, await WithApplications(clock, RuleFor(v.CveId, "testvendor:other"), rule));
+        Assert.Empty(held.Managed());
+        Assert.Equal(1, held.Refresh.Coverage!.HeldFindings);
+        Assert.Equal(1, held.Refresh.Coverage.PendingDevices);
+        Assert.Equal(first.FoundAt, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+        Assert.Equal(first.FoundAt, Assert.Single((await Refresh(db, clock, active)).Managed()).FoundAt);
+        (await db.InstalledApplications.SingleAsync()).UpdateVersion("3.0");
+        var fixedVersion = await Refresh(db, clock, active);
+        Assert.Empty(fixedVersion.Managed());
+        Assert.Empty(await db.KevDeviceClocks.ToListAsync());
     }
 
     [Theory]

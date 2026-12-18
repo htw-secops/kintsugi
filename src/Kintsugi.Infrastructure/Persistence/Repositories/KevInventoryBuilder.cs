@@ -51,6 +51,8 @@ internal sealed partial class KevInventoryBuilder
     private readonly HashSet<Guid> _assessed = [], _missing = [], _pending = [], _stale = [], _failed = [], _unsupported = [];
     private readonly HashSet<Guid> _appsCurrent = [], _osCurrent = [];
     private readonly HashSet<Guid> _corroborated = [];
+    private readonly Dictionary<(Guid Host, string Name, string Version, bool User), string> _families = [];
+    private readonly HashSet<(Guid Host, Guid Code)> _registeredInstallers = [];
     private readonly HashSet<string> _unmapped = [], _suggested = [], _unresolved = [];
     private readonly HashSet<(Guid, string)> _uncertain = [];
     private readonly HashSet<KevPrior> _verified = [], _inconclusive = [];
@@ -86,7 +88,14 @@ internal sealed partial class KevInventoryBuilder
         if (Usable(evidence.NvdUtc) && evidence.Nvd != null)
         {
             _nvd = evidence.Nvd;
-            _applicationIndex = new(_nvd, catalogue, names);
+            var directory = evidence.Winget;
+            if (directory != null)
+            {
+                var expires = directory.PublishedUtc + WingetCatalogue.MaximumAge;
+                if (directory.PublishedUtc > now || expires <= now + KevExposureRefresh.Interval) directory = null;
+                else Limit(expires);
+            }
+            _applicationIndex = new(_nvd, catalogue, names, directory);
             _advisoryUtc = evidence.NvdUtc;
             Limit(evidence.NvdUtc!.Value + KevEvidence.MaximumAge);
         }
@@ -110,6 +119,21 @@ internal sealed partial class KevInventoryBuilder
             _gaps.Add(host.Id, new());
             if (Current(host.Id, r?.ApplicationsUtc, r?.ApplicationsComplete, "missing_apps")) _appsCurrent.Add(host.Id);
             if (Current(host.Id, r?.OperatingSystemUtc, true, "missing_os")) _osCurrent.Add(host.Id);
+            if (host.Platform == "windows" && r?.WindowsPackages() is { } packages)
+            {
+                if (!packages.Complete)
+                {
+                    _missing.Add(host.Id);
+                    _failed.Add(host.Id);
+                    Gap(host.Id, "missing_store");
+                }
+                foreach (var row in packages.Families)
+                    if (row.PerUser is { } user)
+                        _families[(host.Id, CpeMapping.Normalize(row.Name), row.Version, user)] = row.Family;
+                foreach (var code in packages.InstallerCodes ?? [])
+                    if (Guid.TryParseExact(code, "B", out var guid) && guid != Guid.Empty)
+                        _registeredInstallers.Add((host.Id, guid));
+            }
             // A new OS build does not establish that a Framework fix was installed.
             foreach (var priorOffer in _prior[host.Id].Where(p => p.Source == "msrc-framework" && _catalogue.Contains(p.Cve)))
                 _missingOffers.Add((host.Id, priorOffer.Cve));
@@ -153,13 +177,14 @@ internal sealed partial class KevInventoryBuilder
     }
 
     public void Application(KevHost host, string name, string version, bool perUser = false, bool additional = false,
-        DateTimeOffset? observed = null, string? winget = null, string? publisher = null)
+        DateTimeOffset? observed = null, string? winget = null, string? publisher = null, string? installer = null,
+        bool managesPackages = false)
     {
         var subject = CpeMapping.Normalize(name);
         if (perUser) _liveUserCopies.Add((host.Id, subject, version));
         _apps++;
         Subject(host, CpeSubjectKind.Application, subject, name, version, perUser, additional, observed,
-            winget: winget, publisher: publisher);
+            winget: winget, publisher: publisher, installer: installer, managesPackages: managesPackages);
     }
 
     public void OperatingSystem(KevHost host, IEnumerable<HostUpdateHistoryEntry>? history = null)
@@ -181,15 +206,23 @@ internal sealed partial class KevInventoryBuilder
 
     private void Subject(KevHost host, CpeSubjectKind kind, string subject, string display, string version,
         bool perUser = false, bool additional = false, DateTimeOffset? observed = null, bool historical = false,
-        string? winget = null, string? publisher = null)
+        string? winget = null, string? publisher = null, string? installer = null, bool managesPackages = false)
     {
         var os = kind == CpeSubjectKind.OperatingSystem;
         var mapping = _mappings.GetValueOrDefault((kind, subject));
         var id = host.Id;
         var current = !historical && (os ? _osCurrent : _appsCurrent).Contains(id);
-        var search = os ? null : _applicationIndex?.Search(subject, version,
-            host.Platform == "windows" && !perUser && !additional ? winget : null,
-            host.Platform == "windows" ? publisher : null);
+        var install = !os && !historical && host.Platform == "windows"
+            ? new KevApplicationIndex.Installation(!perUser && !additional ? winget : null, publisher,
+                additional ? null : _families.GetValueOrDefault((id, subject, version, perUser)),
+                additional ? null : installer)
+            {
+                ManagesPackages = !perUser && !additional && managesPackages,
+                RegisteredInstaller = !perUser && !additional && Guid.TryParseExact(installer, "B", out var code) &&
+                    _registeredInstallers.Contains((id, code))
+            }
+            : default;
+        var search = os ? null : _applicationIndex?.Search(subject, version, install);
         if (search != null) _screenedApps++;
         // Each previously affected product needs independent evidence. A clean app cannot
         // clear a package of the same name or a second copy whose version cannot be parsed.
@@ -258,6 +291,31 @@ internal sealed partial class KevInventoryBuilder
         }
         if (identity == null)
         {
+            if (search is { Identified: true } && mapping?.Status != CpeMappingStatus.Confirmed)
+            {
+                // Check independent package identities against the current product index.
+                // They can never clear an exposure, approve a patch or establish a clean
+                // host. A related product, an installer alone or an unknown version is
+                // still waiting for a comparable rule, even with the exact package known.
+                _pending.Add(id);
+                _inconclusive.UnionWith(Previous());
+                _gaps[id].Candidates.UnionWith(search.Candidates);
+                Gap(id, "package_rule", display);
+                if (!search.Independent || search.Candidates.Count != 0 || !version.Contains('.') ||
+                    !version.Split('.').All(p => uint.TryParse(p, System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out _))) return;
+                if (current || paired)
+                {
+                    if (paired) Limit(observed!.Value + InventoryMaxAge);
+                    _appsReady++;
+                    _withoutMapping++;
+                    _appsWithoutRule++;
+                    _assessed.Add(id);
+                }
+                else if (stored && observed <= _now && (host.Receipt == null || host.Receipt.ApplicationsUtc <= _now))
+                    _gaps[id].StoredApplications++;
+                return;
+            }
             if (!os) _unidentifiedApps++;
             NeedsMapping();
             return;
@@ -426,7 +484,16 @@ internal sealed partial class KevInventoryBuilder
                 (decisions.TryGetValue(prior.Cve, out var affected) && affected == false))
                 _verified.Add(prior);
             else if (!decisions.TryGetValue(prior.Cve, out var decision) || decision == null)
+            {
+                // NVD may move one CVE off this product while leaving another
+                // rule intact. Only an explicit negative can retire that pair.
                 _inconclusive.Add(prior);
+                if (_catalogue.Contains(prior.Cve))
+                {
+                    _pending.Add(id);
+                    Gap(id, "pending_advisories", candidate: prior.Cve);
+                }
+            }
         }
     }
 

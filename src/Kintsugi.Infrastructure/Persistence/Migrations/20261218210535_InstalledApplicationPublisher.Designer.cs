@@ -3961,6 +3961,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("LegacyPackagesUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("OperatingSystemEvidenceUtc")
@@ -3971,6 +3972,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool?>("PackagesComplete")
+                        .IsConcurrencyToken()
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("PackagesUtc")
@@ -3978,6 +3980,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("RecentProfilesJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("RetainedPackagesUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("WindowsPackagesJson")
                         .HasColumnType("jsonb");
 
                     b.HasKey("HostId");

@@ -361,7 +361,56 @@ public partial class KevExposureRepositoryTests
         }
         Assert.Empty(reading.Managed());
         Assert.Equal(0, reading.Refresh.Coverage!.ObservedPackages);
+        if (scenario is "wrong-release" or "mixed-release" or "base-only" or "mixed-source")
+        {
+            Assert.Equal(0, reading.Refresh.Coverage.LastKnownPackages);
+            Assert.Null(Assert.Single((await Review(db, clock)).Items).StoredChecks);
+        }
         Assert.Equal(1, reading.Refresh.Coverage.HeldFindings);
         Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task FailedScansOnlyRetainCandidatesFromTheLastAttestedPackageRows(bool replaced)
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        var clock = new Clock();
+        var item = new InstalledPackage(host.Id, "example", "1", "dpkg");
+        var assessment = PackageAssessment.Queue("Debian:12", item.Name, item.Version);
+        assessment.RecordFailure("another advisory is unresolved", [v.CveId]);
+        db.AddRange(item, assessment);
+        var receipt = db.SoftwareInventoryReceipts.Local.Single();
+        receipt.Record(clock.Now.AddSeconds(-20), true, PackageScan.Complete);
+        if (replaced) receipt.Record(clock.Now.AddSeconds(-15), true, PackageScan.Legacy);
+        var store = Evidence(clock, v, (_, _) => false);
+        for (var attempt = 0; attempt < 2; ++attempt)
+        {
+            receipt.Record(clock.Now, true, PackageScan.Incomplete);
+            var reading = await Refresh(db, clock, store);
+            Assert.Empty(reading.Managed());
+            Assert.Equal(0, reading.Refresh.Coverage!.LastKnownOnlyDevices);
+            Assert.Equal(0, reading.Refresh.Coverage.LastKnownPackages);
+            Assert.Empty(await db.KevDeviceClocks.ToListAsync());
+            var row = Assert.Single((await Review(db, clock)).Items);
+            if (replaced)
+            {
+                Assert.Null(row.StoredChecks);
+                Assert.Empty(row.CandidateCves);
+            }
+            else
+            {
+                Assert.Contains("last_known", row.Reasons);
+                Assert.Equal(v.CveId, Assert.Single(row.StoredChecks!.CandidateCves));
+                Assert.Equal(0, row.StoredChecks.Packages);
+            }
+            receipt = await db.SoftwareInventoryReceipts.SingleAsync();
+        }
+        receipt.Record(clock.Now, true, PackageScan.Complete);
+        Assert.Equal(v.CveId, Assert.Single((await Refresh(db, clock, store)).Managed()).Cve);
     }
 }

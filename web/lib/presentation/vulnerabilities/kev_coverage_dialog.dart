@@ -436,8 +436,10 @@ class _GapTable extends StatelessWidget {
         if (steps.isNotEmpty) HintText(steps.join(' ')),
         if (row.storedChecks case final stored?)
           Text(
-            'Earlier inventory · Apps ${stored.applications} · Operating systems ${stored.operatingSystems} · '
-            'Packages ${stored.packages} · ${stored.candidateCves.length} possible KEVs to recheck',
+            stored.applications + stored.operatingSystems + stored.packages == 0
+                ? 'Earlier inventory · Partial checks only · ${stored.candidateCves.join(', ')}'
+                : 'Earlier inventory · Apps ${stored.applications} · Operating systems ${stored.operatingSystems} · '
+                      'Packages ${stored.packages} · ${stored.candidateCves.length} possible KEVs to recheck',
           ),
         if (row.heldFindings > 0)
           Text(
@@ -503,6 +505,8 @@ const _guidance = <String, (String, String)>{
   'missing_os': ('Missing OS inventory', 'Verify the operating system and build.'),
   'missing_apps': ('Missing app inventory', 'Check the application inventory report.'),
   'missing_packages': ('Missing package inventory', 'Check the system package inventory report.'),
+  'missing_store': ('Incomplete Store scan', 'The Windows agent retries the scan automatically.'),
+  'package_rule': ('Package identified', 'Kintsugi checks the package again as new product and version rules arrive.'),
   'missing_profiles': ('Incomplete profile scan', 'Verify inventory for all user profiles.'),
   'recent_profiles': ('Earlier profile data', 'Check current installations in each user profile.'),
   'stale_inventory': (

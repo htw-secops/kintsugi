@@ -293,7 +293,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(It.IsAny<Guid>(),
             It.IsAny<IEnumerable<InstalledPackage>>(), It.IsAny<CancellationToken>()), Times.Never);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
-            true, PackageScan.Incomplete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, It.IsAny<CancellationToken>()), Times.Once);
+            true, PackageScan.Incomplete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -312,7 +312,7 @@ public class RegisterApplicationsCommandHandlerTests
 
         Assert.Equal(expected == PackageScan.Incomplete ? 0 : 1, result.PackageCount);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(host.Id, It.IsAny<DateTimeOffset>(),
-            true, expected, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, It.IsAny<CancellationToken>()), Times.Once);
+            true, expected, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -337,7 +337,7 @@ public class RegisterApplicationsCommandHandlerTests
             rows.Where(a => a.Name != "Editor").All(a => a.Publisher == null)), It.IsAny<CancellationToken>()), Times.Once);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(host.Id, It.IsAny<DateTimeOffset>(),
             true, PackageScan.Omitted, It.Is<IReadOnlyList<ReportedApplicationVersion>>(rows => rows.Count == 2 &&
-                rows[0].Publisher == "Second" && rows[1].Publisher == null), null, null, It.IsAny<CancellationToken>()), Times.Once);
+                rows[0].Publisher == "Second" && rows[1].Publisher == null), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
         var app = new InstalledApplication(host.Id, "Editor", "2", publisher: "Example");
         app.UpdateVersion("3");
         Assert.Null(app.Publisher);
@@ -358,6 +358,119 @@ public class RegisterApplicationsCommandHandlerTests
             rows.Single().Publisher == null), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("store")]
+    [InlineData("wrong-version")]
+    [InlineData("wrong-scope")]
+    [InlineData("wrong-name")]
+    [InlineData("ambiguous")]
+    [InlineData("registry")]
+    [InlineData("invalid-publisher")]
+    [InlineData("incomplete")]
+    [InlineData("legacy")]
+    [InlineData("other-os")]
+    public async Task WindowsPackageEvidenceRequiresAnIndependentExactVersionAndScope(string reason)
+    {
+        var host = new Host("pc", "test", reason == "other-os" ? "macOS 15" : "Windows 11 Pro 24H2 (26100)");
+        SetUpHost(host);
+        var name = reason == "store" ? "Microsoft Store" : "Example.App";
+        var families = new List<WindowsPackageFamily>
+        {
+            new(name, reason == "wrong-version" ? "1.2.3.3" : "1.2.3.4", reason != "wrong-scope", reason switch
+            {
+                "store" => "Microsoft.WindowsStore_8wekyb3d8bbwe",
+                "invalid-publisher" => "Example.App_unsafe/user",
+                "wrong-name" => "Example.Other_1111111111111",
+                _ => "Example.App_1111111111111"
+            })
+        };
+        if (reason == "ambiguous") families.Add(new(name, "1.2.3.4", true, "Example.App_2222222222222"));
+        await CreateHandler().Handle(new("test", [new(name, "1.2.3.4",
+                ApplicationIdentifier: reason == "registry" ? "key" : null, PerUserOnly: true)],
+            ApplicationInventoryComplete: reason switch { "legacy" => null, "incomplete" => false, _ => true },
+            WindowsPackageInventory: new(true, families)), CancellationToken.None);
+        var stored = (WindowsPackageInventory?)_installedPackageRepository.Invocations
+            .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync)).Arguments[7];
+        if (reason is "legacy" or "incomplete" or "other-os") Assert.Null(stored);
+        else if (reason is "valid" or "store")
+        {
+            Assert.True(stored!.Complete);
+            Assert.Equal(families[0].Family.ToLowerInvariant(), Assert.Single(stored.Families).Family);
+            _installedApplicationRepository.Verify(r => r.AddRangeAsync(It.Is<IEnumerable<InstalledApplication>>(rows =>
+                rows.Single().ApplicationIdentifier == null), It.IsAny<CancellationToken>()), Times.Once);
+        }
+        else
+        {
+            Assert.False(stored!.Complete);
+            Assert.Empty(stored.Families);
+        }
+    }
+
+    [Fact]
+    public async Task DisputedStoreTitleKeepsItsSiblingsAndCannotBeReintroducedByAnotherRow()
+    {
+        var host = new Host("workstation", "test", "Windows 11 Pro 24H2 (26100)");
+        SetUpHost(host);
+        WindowsPackageFamily a = new("Example.App", "1.2.3.4", false, "Example.App_1111111111111");
+        WindowsPackageFamily b = new("Example.Other", "1.2.3.4", false, "Example.Other_1111111111111");
+        await CreateHandler().Handle(new("test", [new(a.Name, a.Version), new(b.Name, b.Version)],
+            ApplicationInventoryComplete: true, WindowsPackageInventory: new(true,
+                [a, b, a with { Family = "Example.App_2222222222222" }, a])), CancellationToken.None);
+        var stored = (WindowsPackageInventory?)_installedPackageRepository.Invocations
+            .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync)).Arguments[7];
+        Assert.False(stored!.Complete);
+        Assert.Equal(b.Name, Assert.Single(stored.Families).Name);
+    }
+
+    [Fact]
+    public void EarlierPackageFamiliesCannotBeReusedForNewInventoryOrABuildChange()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var r = new SoftwareInventoryReceipt(Guid.NewGuid());
+        r.RecordOperatingSystem(now);
+        var inventory = new WindowsPackageInventory(true, [new("Example.App", "1.0.0.0", true, "example.app_1111111111111")]);
+        r.Record(now, true, windowsPackages: inventory);
+        Assert.Equal(inventory.Families.Single(), r.WindowsPackages()!.Families.Single());
+        r.Record(now.AddMinutes(1), true);
+        Assert.Null(r.WindowsPackages());
+        r.Record(now.AddMinutes(2), true, windowsPackages: inventory);
+        r.RecordOperatingSystem(now.AddMinutes(3), systemChanged: true);
+        Assert.Null(r.WindowsPackages());
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("wrong-code")]
+    [InlineData("missing-publisher")]
+    [InlineData("wrong-version")]
+    [InlineData("other-scope")]
+    [InlineData("per-user")]
+    [InlineData("shared-code")]
+    [InlineData("managed")]
+    [InlineData("oversize")]
+    [InlineData("absent")]
+    public async Task SecondInstallerReadCanOnlyCorroborateOneExistingMachineProduct(string test)
+    {
+        var host = new Host("workstation", "test", "Windows 11 Pro 24H2 (26100)");
+        SetUpHost(host);
+        var code = Guid.NewGuid().ToString("B");
+        var rows = new List<ApplicationEntry> { new("Editor", "2.0", test == "managed" ? "winget" : null, code,
+            PerUserOnly: test == "per-user") };
+        if (test == "shared-code") rows.Add(new("Reader", "1.0", ApplicationIdentifier: code));
+        var codes = Enumerable.Repeat(test == "wrong-code" ? Guid.NewGuid().ToString("B") : code.ToUpperInvariant(),
+            test == "oversize" ? 513 : 1).ToArray();
+        await CreateHandler().Handle(new("test", rows, ApplicationInventoryComplete: true,
+            ApplicationPublishers: test == "missing-publisher" ? null :
+                [new("Editor", test == "wrong-version" ? "2.1" : "2.0", test is "per-user" or "other-scope", "Example")],
+            WindowsPackageInventory: new(true, [], test == "absent" ? null : codes)), CancellationToken.None);
+        var stored = (WindowsPackageInventory?)_installedPackageRepository.Invocations
+            .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync)).Arguments[7];
+        Assert.True(stored!.Complete);
+        if (test == "exact") Assert.Equal(code, Assert.Single(stored.InstallerCodes!));
+        else Assert.Null(stored.InstallerCodes);
+    }
+
     [Fact]
     public async Task HiddenCopiesAreRecordedWithoutChangingThePatchableApplicationOrRenewingPackages()
     {
@@ -373,7 +486,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
             true, PackageScan.Omitted, It.Is<IReadOnlyList<ReportedApplicationVersion>>(items => items.Count == 2 &&
                 items[0].Name == "Browser" && items[0].Version == "145" && items[0].PerUser &&
-                items[1].Version == "149"), false, null, It.IsAny<CancellationToken>()), Times.Once);
+                items[1].Version == "149"), false, null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -388,7 +501,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedApplicationRepository.Verify(r => r.RemoveRange(It.IsAny<IEnumerable<InstalledApplication>>()), Times.Never);
         _patchFailureRepository.Verify(r => r.GetOutstandingForHostAsync(_host.Id, It.IsAny<CancellationToken>()), Times.Never);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
-            false, PackageScan.Complete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, It.IsAny<CancellationToken>()), Times.Once);
+            false, PackageScan.Complete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

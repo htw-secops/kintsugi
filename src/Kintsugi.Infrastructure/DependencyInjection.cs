@@ -259,6 +259,8 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient<OfficeKevClient>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddHttpClient<WingetCatalogueClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddSingleton<KevEvidenceStore>();
         services.AddScoped<IAutomaticPatchGuard, AutomaticPatchGuard>();
         services.AddSingleton<NvdRateLimiter>();

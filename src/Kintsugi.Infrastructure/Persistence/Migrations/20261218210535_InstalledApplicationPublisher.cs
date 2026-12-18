@@ -17,11 +17,35 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 type: "character varying(128)",
                 maxLength: 128,
                 nullable: true);
+
+            migrationBuilder.AddColumn<System.DateTimeOffset>(
+                name: "RetainedPackagesUtc",
+                schema: "patching",
+                table: "software_inventory_receipts",
+                type: "timestamp with time zone",
+                nullable: true);
+
+            migrationBuilder.AddColumn<string>(
+                name: "WindowsPackagesJson",
+                schema: "patching",
+                table: "software_inventory_receipts",
+                type: "jsonb",
+                nullable: true);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropColumn(
+                name: "WindowsPackagesJson",
+                schema: "patching",
+                table: "software_inventory_receipts");
+
+            migrationBuilder.DropColumn(
+                name: "RetainedPackagesUtc",
+                schema: "patching",
+                table: "software_inventory_receipts");
+
             migrationBuilder.DropColumn(
                 name: "Publisher",
                 schema: "patching",

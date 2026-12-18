@@ -61,6 +61,9 @@ void main() {
     expect(evidence.applications, 8);
     expect(evidence.operatingSystems, 1);
     expect(evidence.candidateCves, ['CVE-2026-12345']);
+    final partial = {...stored, 'applications': 0, 'operatingSystems': 0};
+    expect(read(partial)!.candidateCves, ['CVE-2026-12345']);
+    expect(() => read({...partial, 'candidateCves': <String>[]}), throwsA(isA<ApiException>()));
     expect(() => read({...stored, 'packages': -1}), throwsA(isA<ApiException>()));
     expect(
       () => read({

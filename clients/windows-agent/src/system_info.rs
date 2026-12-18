@@ -636,6 +636,8 @@ pub fn application_publishers(apps: &[InstalledApp], rows: &[ObservedVersion]) -
 pub struct ProgramInventory {
     pub apps: Vec<InstalledApp>,
     pub observations: Vec<ObservedVersion>,
+    pub windows_packages: crate::msix_inventory::WindowsPackageInventory,
+    pub loaded_user: bool,
     pub complete: bool,
     pub all_profiles_scanned: bool,
     pub recent_profiles: Option<RecentUserProfileInventory>,
@@ -894,7 +896,8 @@ pub fn scan_program_inventory(managed_keys: &ManagedKeys, profile_cache: Option<
         let after = if complete && verified { ProfileList::read() } else { None };
         cache.update(before, after, &loaded, &observations, observed_at)
     });
-    ProgramInventory { apps, observations, complete, all_profiles_scanned, recent_profiles }
+    ProgramInventory { apps, observations, windows_packages: Default::default(), loaded_user: !loaded.is_empty(),
+        complete, all_profiles_scanned, recent_profiles }
 }
 
 // Keep the live application's existing best-effort handling of optional values. A failed value
@@ -1331,7 +1334,7 @@ fn is_numeric_component(component: &str) -> bool {
 /// Name reported for winget's own entry, and the `packageManager` value every package it manages
 /// is tagged with. Must match `PackageManagerCatalog.Winget` on the backend exactly — that name is
 /// what the upgrade path's platform bucket is keyed by (see `PlatformBucket.ForPackageManager`).
-const WINGET_NAME: &str = "winget";
+pub(crate) const WINGET_NAME: &str = "winget";
 
 /// As above, for Chocolatey — matching `PackageManagerCatalog.Chocolatey`.
 const CHOCOLATEY_NAME: &str = "Chocolatey";
@@ -1750,6 +1753,44 @@ fn winget_rows(packages: Vec<WingetPackage>, per_user: &HashSet<String>) -> Pack
 /// (`S-1-5-18` for a per-machine install), each holding `Products\<packed product code>`.
 const MSI_USER_DATA_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
+
+/// Read only the machine installation corresponding to each already reported
+/// product code. No SID, cache path or other registry metadata is transmitted.
+/// Avoid Win32_Product, whose enumeration can trigger installer repairs.
+pub fn verified_installer_codes(apps: &[InstalledApp], publishers: &[ApplicationPublisher]) -> Vec<String> {
+    let path = format!(r"{MSI_USER_DATA_KEY}\{LOCAL_SYSTEM_SID}\Products");
+    let Ok(products) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) else {
+        return Vec::new();
+    };
+    corroborated_products(apps, publishers, |packed| {
+        let props = products.open_subkey_with_flags(format!(r"{packed}\InstallProperties"), KEY_READ | KEY_WOW64_64KEY).ok()?;
+        Some((props.get_value("DisplayName").ok()?, props.get_value("DisplayVersion").ok()?, props.get_value("Publisher").ok()?))
+    })
+}
+
+fn corroborated_products(
+    apps: &[InstalledApp],
+    publishers: &[ApplicationPublisher],
+    mut properties: impl FnMut(&str) -> Option<(String, String, String)>,
+) -> Vec<String> {
+    if publishers.is_empty() || publishers.len() > 512 { return Vec::new(); }
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for app in apps {
+        if !seen.insert(app.name.trim().to_lowercase()) || app.per_user_only == Some(true) || app.package_manager.is_some() {
+            continue;
+        }
+        let Some(id) = app.application_identifier.as_deref() else { continue };
+        let Some(packed) = packed_product_code(id) else { continue };
+        let Some(row) = publishers.iter().find(|p| !p.per_user && p.name == app.name && p.version == app.version) else { continue };
+        let Some((name, version, publisher)) = properties(&packed) else { continue };
+        if version.trim() == app.version && publisher.trim().eq_ignore_ascii_case(&row.publisher)
+            && (name.trim() == app.name || display_name_without_version(&name, Some(&version)) == app.name) {
+            result.push(id.to_owned());
+        }
+    }
+    result
+}
 
 /// Lowercased display names of the uninstall entries under HKLM that are Windows Installer products
 /// installed for one user, not for the machine.
@@ -2895,6 +2936,36 @@ mod tests {
         assert_eq!(packed_product_code("{39F7F98F3A8C43B4B6C3778FB442B040}"), None);
         assert_eq!(packed_product_code("{39F7F98F-3A8C-43B4-B6C3-778FB442B04Z}"), None);
         assert_eq!(packed_product_code("{}"), None);
+    }
+
+    #[test]
+    fn installer_registration_must_corroborate_the_machine_copy_and_exact_publisher_and_version() {
+        let id = "{39F7F98F-3A8C-43B4-B6C3-778FB442B040}";
+        let installed = app("Example Editor", "2.1", id);
+        let pubs = [ApplicationPublisher {
+            name: installed.name.clone(), version: installed.version.clone(), per_user: false, publisher: "Example Inc.".into()
+        }];
+        let props = |code: &str| {
+            assert_eq!(code, "F89F7F93C8A34B346B3C77F84B240B04");
+            Some(("Example Editor 2.1".to_owned(), "2.1".to_owned(), "EXAMPLE INC.".to_owned()))
+        };
+        let apps = std::slice::from_ref(&installed);
+        assert_eq!(corroborated_products(apps, &pubs, props), vec![id.to_owned()]);
+        assert!(corroborated_products(apps, &[], |_| panic!("missing publisher")).is_empty());
+        assert!(corroborated_products(apps, &pubs, |_| None).is_empty());
+        for (name, version, publisher) in [
+            ("Example Editor", "2.0", "Example Inc."), ("Example Reader", "2.1", "Example Inc."),
+            ("Example Editor", "2.1", "Other Inc."), ("Example Editor 2.2", "2.1", "Example Inc."),
+        ] {
+            assert!(corroborated_products(apps, &pubs, |_| Some((name.into(), version.into(), publisher.into()))).is_empty());
+        }
+        let mut user = installed.clone();
+        user.per_user_only = Some(true);
+        let mut managed = installed.clone();
+        managed.package_manager = Some(WINGET_NAME.into());
+        for other in [user, managed, app("Example Editor", "2.1", "non-msi")] {
+            assert!(corroborated_products(&[other, installed.clone()], &pubs, |_| panic!("not a machine MSI")).is_empty());
+        }
     }
 
     #[test]

@@ -172,12 +172,16 @@ public sealed class KevExposureRepository(
                    from manager in managers.DefaultIfEmpty()
                    where h.DeletedAtUtc == null
                    select new { app.HostId, app.Name, app.Version, app.PerUserOnly, app.Publisher,
+                       Installer = app.ParentApplicationId == null && app.UpdatedAtUtc == null ? app.ApplicationIdentifier : null,
+                       ManagesPackages = app.ParentApplicationId == null && app.ApplicationIdentifier != null &&
+                           app.ApplicationIdentifier.ToLower() == app.Name.ToLower() &&
+                           db.InstalledApplications.Any(child => child.ParentApplicationId == app.Id && child.HostId == app.HostId),
                        Winget = manager != null && manager.HostId == app.HostId && manager.Name.ToLower() == "winget"
                            ? app.ApplicationIdentifier : null,
                        Observed = app.UpdatedAtUtc == null ? (DateTimeOffset?)app.CreatedAtUtc : null };
         await foreach (var app in apps.AsAsyncEnumerable().WithCancellation(cancellationToken))
             inventory.Application(byId[app.HostId], app.Name, app.Version, app.PerUserOnly, observed: app.Observed,
-                winget: app.Winget, publisher: app.Publisher);
+                winget: app.Winget, publisher: app.Publisher, installer: app.Installer, managesPackages: app.ManagesPackages);
 
         foreach (var host in hosts)
             if (host.Receipt?.RecentProfilesJson != null) inventory.RecentProfiles(host);

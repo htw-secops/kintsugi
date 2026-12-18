@@ -53,7 +53,7 @@ KevCoverageGap _gap(Object? row) {
           'packages': int packages,
           'candidateCves': List ids,
         }
-        when apps >= 0 && systems >= 0 && packages >= 0 && apps + systems + packages > 0) {
+        when apps >= 0 && systems >= 0 && packages >= 0 && (apps + systems + packages > 0 || ids.isNotEmpty)) {
       stored = KevStoredChecks(apps, systems, packages, [
         for (final id in ids)
           if (id is String && candidates.contains(id)) id else throw _incomplete,
