@@ -752,6 +752,13 @@ are distinct. Unknown versions, negated conditions, ambiguous architectures and 
 evidence cannot establish a finding or a safe fix. The Acrobat regression tests keep an affected
 9.4.2 and reject a modern 26.003.22210 for CVE-2011-0609.
 
+After all pages validate, the worker requests up to 100 CISA IDs missing from
+`hasKev` in one `cveIds` request with a 40-second deadline. Try new IDs first,
+newest first within that group, then retry the least recently attempted IDs.
+The process remembers this order across hourly client scopes even on failure.
+Reject a malformed supplement as a unit. Missing records and absent version
+rules remain unresolved. Only the current generation can supply a rule.
+
 The worker checks every five minutes and normally refreshes hourly. Publisher evidence expires
 after three hours. A failed refresh keeps the original timestamp. Microsoft documents are limited
 to 16 new months per pass, 32 MiB per response, 20 seconds apiece and two minutes in total.
@@ -788,9 +795,43 @@ dpkg inventory survives missing APT metadata. Ubuntu notice corroboration uses t
 shared advisory budget. The persistent cache cannot establish per-CVE applicability
 for a different source version or release.
 
-**Mapping decisions and exceptions have a scope.** General CVE discovery requires a confirmed
-mapping. Native reporting additionally recognises the exact names in `KevProductIdentity`.
-Those aliases cannot create or confirm a mapping, override a reset or authorise a forced run.
+**Automatic KEV assessment.** Each five-minute refresh builds `KevApplicationIndex` from
+the current CISA catalogue and NVD's vulnerable application rules. Search every reported
+installation again, including additional copies. The order in which a title and an advisory
+arrive does not matter. A CISA product label alone yields a candidate for review. Require
+an unambiguous vendor and product, a usable version and applicable rule for a detection.
+Bare titles require corroboration from the installer publisher or a matching WinGet
+identifier from the same machine. The Windows agent can include `applicationPublishers`
+on a complete report. Bind each to its exact name, version and per-user scope, omit
+conflicts and discard previous publisher data when a version changes. Ignore installer
+placeholders such as `Unknown` when checking the vendor. Keep this evidence
+out of the integration payload and general suggestion requests.
+
+For Windows, the optional WinGet directory refresh downloads a single public
+source package every twelve hours, with hourly retries. It sends no inventory.
+Verify the Microsoft signer through the pinned Marketplace CA, the signed block
+map, manifest and SQLite bytes before opening a private read-only copy. Reject
+rollback, future dates and directories three days old. Do not run anything from
+the package. Use only unique relationships, with matching title or Windows family.
+An outage never renews an older directory and cannot block the other feeds.
+
+Bind the optional Windows package evidence to the application receipt. A complete
+WinGet MSIX identifier must agree on name and exact version. The agent can also
+report Store or System signed package families and machine MSI codes verified in
+the Windows Installer registry. A manager must have its own identifier and a child
+on the same device. Its CLI version cannot stand in for the installer's build.
+Only an explicit product version rule can make a detection. Independent identities
+with no matching rule stay visible under `applications_without_rule` and keep the
+host pending. A conflicting dotted version in an MSI title cannot establish
+checked coverage. A rejected package family stays disputed for that primary
+title until the next application inventory. Its linked MSIX identifier cannot
+undo the rejection. Other verified package families remain usable.
+
+**Mapping decisions and exceptions have a scope.** General CVE discovery uses confirmed
+mappings. Prioritise untried, widely installed subjects and queue versions after any
+permitted exact confirmations in that pass. The automatic KEV index and the additional
+exact aliases in `KevProductIdentity` operate independently of that queue. Neither
+can create or confirm a mapping, override a reset or authorise a forced run.
 `CpeComponentIdentity` rejects known parent-product mismatches on confirmation and
 filters existing conflicts out of assessment queries, matching and enforcement. Keep
 the original mapping available for review. Unmodified, pre-receipt application rows
@@ -969,9 +1010,9 @@ the distributions both key on source packages. The agent reads `${source:Package
 parses rpm's from `%{SOURCERPM}`. Reporting binary names would under-report nearly everything
 while looking like it worked.
 
-**A package needs no mapping queue, unlike an application.** A CPE has to be confirmed by a human
-because "slack" could be Slackware; a distribution's own source-package name is unambiguous, so
-packages produce findings the moment they are reported. That also means a Linux-only fleet has
+**A package needs no mapping queue.** OSV uses the distribution, source name and exact
+installed version. An independently supported finding can be reported as soon as the
+assessment succeeds. That also means a Linux-only fleet has
 real coverage with zero confirmed `CpeMapping`s — which is why `VulnerabilitySummaryDto` carries
 `AssessedPackageCount` and the screen's "nothing looked at yet" test reads both.
 
@@ -992,7 +1033,10 @@ the next batch. Prioritise never-assessed versions and keep failures visible.
 The next Linux agent differentiates a successful empty scan from failed, malformed or truncated
 inventory. Failed scans keep the last inventory and invalidate its receipt. Older empty or
 limit-sized reports cannot clear packages. Older nonempty lists can populate ordinary package
-inventory but cannot certify KEV results. The package manager must match the distribution.
+inventory but cannot certify its completeness or a removal. A recent individual dpkg
+version with corroborated release evidence can establish a positive. With no dated receipt
+this requires an original, recent Ubuntu report, three agreeing release markers and
+unchanged rows. The package manager must match the distribution.
 The agent reads installed dpkg source versions,
 RPM source versions with epoch and a read-only Alpine inventory. System Flatpak and Snap
 inventory has a separate completeness flag. Missing managers can yield an empty list, while
@@ -2492,8 +2536,15 @@ coverage, detections and device clocks in one PostgreSQL repeatable-read transac
 the generation before publishing. `SoftwareInventoryReceipt` records the last application,
 package and OS reports separately. Heartbeats cannot refresh those timestamps. Inventory
 expires after 24 hours. Older agents without profile evidence cannot certify complete Windows
-inventory. The next Windows agent reports additional versions and whether every user profile
+inventory. Windows agents report additional versions and whether every user profile
 could be inspected. Additional copies are reporting evidence only.
+
+For registrations predating receipts, a successful Windows quality update with the
+same full build, a subsequent boot and a contemporaneous registration can establish
+the observed build. Use the earliest timestamp and reject newer conflicting operations.
+This evidence can support a detection but cannot authorise a patch or verify a closure.
+Expired inventory is checked separately against current advisories. Those candidates
+are visible only for review and cannot change a detection clock.
 
 The normalised serial and CVE identify an open device clock. The database stores a digest
 of the serial on that clock so replacing the host row cannot reset it. A verified closure or
@@ -2503,7 +2554,7 @@ previous evidence for reconciliation without reporting it as a current finding. 
 match for another product does not silently clear that held product.
 
 **Reading the feed.** Check `source_ok`, `synced_at`, `valid_until`, `partial` and the
-`assessment_version` together. The current method is `native-advisories-v2`. The deadline
+`assessment_version` together. The current method is `native-advisories-v3`. The deadline
 is exclusive and no more than 15 minutes after sync. Earlier catalogue, advisory, assessment
 or inventory expiry takes precedence. An expired or unavailable reading never certifies zero.
 An explicitly partial generation with no current managed detections returns `source_ok=false`
@@ -2516,6 +2567,21 @@ and packages with the corresponding assessed installation counts. Device reasons
 Also review unmapped and suggested titles, explicit exclusions, unresolved advisories,
 unidentified hosts, held findings and uncertain findings. The rows contain the installed
 version and evidence source, plus the vendor's fixed version and KB when available.
+
+In v3, `screened_applications` counts automatic catalogue searches including earlier
+inventory. `unidentified_applications` records unresolved product identities.
+`assessed_applications_without_mapping` and `applications_without_rule` are overlapping
+subsets of current checks. A missing rule cannot prove remediation.
+`history_checked_windows_builds` is part of assessed operating systems.
+`observed_packages` is additional to packages from complete reports.
+`last_known_only_devices` excludes devices with any current check.
+`last_known_applications`, `last_known_operating_systems` and `last_known_packages`
+are separate from the corresponding current checks. Retain the method with every
+historical point so a coverage change cannot appear as remediation.
+Earlier candidates always carry their earlier-inventory label, even with no completed
+version checks. A failed package scan can reuse only the last intact report for
+historical review. A replacement by an older agent breaks that association.
+Pre-receipt Ubuntu rows require matching release evidence even for historical review.
 
 When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishes a refresh hint after
 commit containing only the event type and timestamp. Subscribers still need authenticated API access
@@ -2918,7 +2984,13 @@ Each device is ranked by distinct open CISA KEVs. Re-enrolments link to the most
 An unavailable reading returns HTTP 503 for this list. Remediation keeps unrelated tasks available
 and marks its device count unavailable when `devicesValidUntilUtc` is missing or has passed.
 
-The daily record in `native_kev_backlog_snapshots` is unique per policy and UTC date. The worker checks
+The daily record in `native_kev_backlog_snapshots` is unique per policy, assessment method and UTC date.
+The stored series key includes the method from v3 onward. The public `basis` stays the 48-hour policy.
+An upgrade can replace a different method's live marker on its first pass without waiting for the
+five-minute interval. The new timestamp must be strictly later than the old one. Use one active writer
+version during deployment and verify both the live method and the daily point. On rollback the older
+server can wait up to one interval after its evidence loads before it replaces the new marker.
+The worker checks
 the clock after reading the detections, including a second day check if the read crossed midnight.
 The legacy `kev_backlog_snapshots` table is unchanged. An older API can still read its own history
 after a rollback, and both policies can record a point on the day of the switch. There is no backfill.
@@ -2933,7 +3005,7 @@ the policy with `basis`. The versioned admin paths keep older dashboards from la
 the former policy. Reload already-open tabs when switching releases. Age bands count serial and
 CVE pairs, severity bands count CVEs and the headline counts unique serials. `ExposureReport.ZeroBy`
 requires at least seven comparable points over the last 30 days and a falling trend. Coverage depends
-on confirmed mappings, identifiable operating system versions and supported package ecosystems.
+on product evidence, identifiable operating system versions and supported package ecosystems.
 
 **KPI band history (change it here, every time).** A snapshot stores only the value, so changing a band recolours all
 of history: the trend charts (`autonomy_screen.dart`, `autonomy_report.dart`) draw today's green as the target line across

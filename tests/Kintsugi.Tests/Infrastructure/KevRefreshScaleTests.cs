@@ -22,6 +22,8 @@ public partial class KevExposureRepositoryTests
 
     private sealed class ScaleIndex(string first, string second) : INvdKevIndex
     {
+        public IEnumerable<(KevProduct Product, string Cve)> ApplicationRules =>
+            [(new("a", "google", "chrome"), first), (new("a", "google", "chrome"), second)];
         public int Calls { get; set; }
         public IReadOnlyDictionary<string, DateTimeOffset?> Published { get; } =
             new Dictionary<string, DateTimeOffset?> { [first] = null, [second] = null };
@@ -126,6 +128,8 @@ public partial class KevExposureRepositoryTests
             Assert.Equal(sync, response.SyncedAt);
             Assert.Equal(800, response.Coverage!.ManagedDevices);
             Assert.Equal(36000, response.Coverage.AssessedApplications);
+            Assert.Equal(36000, response.Coverage.ScreenedApplications);
+            Assert.Equal(800, response.Coverage.AssessedApplicationsWithoutMapping);
             Assert.Equal(20000, response.Coverage.AssessedPackages);
             Assert.Equal(820, response.Findings.Count);
             Assert.Equal(420, response.Findings.Select(f => f.Serial).Distinct().Count());

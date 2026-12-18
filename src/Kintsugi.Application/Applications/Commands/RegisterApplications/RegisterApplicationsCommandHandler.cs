@@ -45,9 +45,10 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // Older agents cannot attest to an empty scan. Never reconcile patch failures from one.
         var complete = request.ApplicationInventoryComplete ?? request.Applications.Count > 0;
         var additional = new List<ReportedApplicationVersion>();
+        var publishers = Publishers(host, request);
         var applicationCount = complete
             ? await ReplaceApplicationsAsync(host.Id, request.Applications, request.AdditionalApplicationVersions,
-                additional, cancellationToken) : 0;
+                additional, publishers, cancellationToken) : 0;
 
         // Operating-system packages, if the agent sent any. Note what does *not* happen to them:
         // no upgrade path is upserted, no package manager is recognized, nothing is linked as a
@@ -61,10 +62,73 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         var now = DateTimeOffset.UtcNow;
         await _installedPackageRepository.RecordInventoryAsync(host.Id, now, complete,
             packages, additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null,
-            RecentProfiles(host, request, now), cancellationToken);
+            RecentProfiles(host, request, now), WindowsPackages(host, request, publishers), cancellationToken);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return new RegisterApplicationsResult(host.Id, applicationCount, packageCount);
+    }
+
+    private static WindowsPackageInventory? WindowsPackages(Host host, RegisterApplicationsCommand request,
+        Dictionary<(string, string, bool), string?> publishers)
+    {
+        if (request is not { ApplicationInventoryComplete: true, WindowsPackageInventory: { } report } ||
+            !string.IsNullOrWhiteSpace(host.OperatingSystemId) || PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows)
+            return null;
+
+        var primary = request.Applications.DistinctBy(a => CpeMapping.Normalize(a.Name))
+            .ToDictionary(a => CpeMapping.Normalize(a.Name));
+        var byTitle = new Dictionary<string, WindowsPackageFamily>();
+        var rejected = new HashSet<string>();
+        var complete = report.Complete && report.Families is { Count: <= 512 } &&
+            report.DisputedTitles is null or { Count: 0 };
+        // Keep only keys from this inventory. The agent can reject a binding,
+        // never introduce a title, by reporting an ambiguous version or scope.
+        if (report.DisputedTitles is { Count: > 0 and <= 512 } disputes)
+            foreach (var name in disputes)
+                if (name is { Length: > 0 and <= 255 } && primary.TryGetValue(CpeMapping.Normalize(name), out var app))
+                    rejected.Add(CpeMapping.Normalize(app.Name));
+        // An invalid package cannot vouch for another copy with the same
+        // name. Preserve independently verified titles and the separate MSI read.
+        foreach (var row in report.Families is { Count: <= 512 } families ? families : [])
+        {
+            if (row?.Name is not { Length: > 0 and <= 255 }) { complete = false; continue; }
+            var title = CpeMapping.Normalize(row.Name);
+            if (rejected.Contains(title)) continue;
+            if (row.PerUser is not { } perUser || !WindowsPackageFamily.Matches(row.Name, row.Version, row.Family) ||
+                !primary.TryGetValue(title, out var app) || app.Version != row.Version ||
+                (app.PerUserOnly == true) != perUser || (app.ApplicationIdentifier != null &&
+                    !string.Equals(app.PackageManager, "winget", StringComparison.OrdinalIgnoreCase)) ||
+                (app.ApplicationIdentifier is { } id && id.StartsWith(@"MSIX\", StringComparison.OrdinalIgnoreCase) &&
+                    !row.Family.Equals(WindowsPackageFamily.FromWinget(app.Name, app.Version, id), StringComparison.OrdinalIgnoreCase)) ||
+                (byTitle.TryGetValue(title, out var existing) && !row.Family.Equals(existing.Family, StringComparison.OrdinalIgnoreCase)))
+            {
+                complete = false;
+                if (primary.ContainsKey(title)) rejected.Add(title);
+                byTitle.Remove(title);
+                continue;
+            }
+            byTitle[title] = new(app.Name, app.Version, perUser, row.Family.ToLowerInvariant());
+        }
+        // The optional second registry read can only corroborate an existing
+        // machine MSI. No new identifier can be supplied by this extension.
+        var verified = new List<string>();
+        if (report.InstallerCodes is { Count: > 0 and <= 512 } codes)
+        {
+            var claimed = codes.Where(s => s is { Length: 38 }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var installers = request.Applications.Where(a => a.ApplicationIdentifier is { Length: 38 } key && claimed.Contains(key))
+                .GroupBy(a => a.ApplicationIdentifier!, StringComparer.OrdinalIgnoreCase);
+            foreach (var group in installers)
+            {
+                var app = group.First();
+                var title = CpeMapping.Normalize(app.Name);
+                if (group.Count() != 1 || primary[title] != app || app.PerUserOnly == true || app.PackageManager != null ||
+                    !Guid.TryParseExact(group.Key, "B", out var code) || code == Guid.Empty ||
+                    publishers.GetValueOrDefault((title, app.Version, false)) == null) continue;
+                verified.Add(code.ToString("B"));
+            }
+        }
+        return new(complete, byTitle.Values.ToArray(), verified.Count > 0 ? verified : null,
+            rejected.Count > 0 ? rejected.Order(StringComparer.Ordinal).ToArray() : null);
     }
 
     // A signed-out profile can contain an application absent from the live report. Keep
@@ -121,8 +185,34 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         return request.Packages.Count is > 0 and < 5000 ? PackageScan.Legacy : PackageScan.Incomplete;
     }
 
+    // Only attach a publisher to a separately reported installation. This extension
+    // cannot create a version, affect the update path or make an incomplete scan valid.
+    private static Dictionary<(string, string, bool), string?> Publishers(Host host, RegisterApplicationsCommand request)
+    {
+        var result = new Dictionary<(string, string, bool), string?>();
+        if (request is not { ApplicationInventoryComplete: true, ApplicationPublishers: { Count: <= 512 } rows } ||
+            !string.IsNullOrWhiteSpace(host.OperatingSystemId) || PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows)
+            return result;
+
+        foreach (var row in rows)
+        {
+            if (row?.PerUser is not { } perUser || row.Name is not { Length: > 0 and <= 255 } ||
+                row.Version is not { Length: > 0 and <= 64 }) continue;
+            var key = (CpeMapping.Normalize(row.Name), row.Version, perUser);
+            var value = row.Publisher?.Trim();
+            if (string.IsNullOrEmpty(value) || value.Length > 128 || InstalledApplication.IsPlaceholderPublisher(value) ||
+                value.Any(c => char.IsControl(c) || c is '\\' or '/' or '@' or ':') ||
+                value.Contains("S-1-", StringComparison.OrdinalIgnoreCase) ||
+                (result.TryGetValue(key, out var previous) && !string.Equals(value, previous, StringComparison.OrdinalIgnoreCase)))
+                value = null;
+            result[key] = value;
+        }
+        return result;
+    }
+
     private async Task<int> ReplaceApplicationsAsync(Guid hostId, IReadOnlyList<ApplicationEntry> applications,
         IReadOnlyList<ReportedApplicationVersion>? observations, List<ReportedApplicationVersion> additional,
+        Dictionary<(string, string, bool), string?> publishers,
         CancellationToken cancellationToken)
     {
         var previouslyReported = await _installedApplicationRepository.GetByHostIdAsync(hostId, cancellationToken);
@@ -140,7 +230,9 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
                 continue;
             }
 
-            var entity = new InstalledApplication(hostId, entry.Name, entry.Version, entry.ApplicationIdentifier, entry.UpdateAvailable, entry.PerUserOnly == true);
+            var publisher = publishers.GetValueOrDefault((CpeMapping.Normalize(entry.Name), entry.Version, entry.PerUserOnly == true));
+            var entity = new InstalledApplication(hostId, entry.Name, entry.Version, entry.ApplicationIdentifier,
+                entry.UpdateAvailable, entry.PerUserOnly == true, publisher);
             entitiesByName[entry.Name] = entity;
             newlyReported.Add(entity);
         }
@@ -178,7 +270,8 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         {
             if (!entitiesByName.TryGetValue(copy.Name, out var primary) ||
                 (primary.Version == copy.Version && primary.PerUserOnly == copy.PerUser)) continue;
-            var observation = copy with { Name = primary.Name };
+            var observation = copy with { Name = primary.Name,
+                Publisher = publishers.GetValueOrDefault((CpeMapping.Normalize(primary.Name), copy.Version, copy.PerUser)) };
             if (seen.Add(observation)) additional.Add(observation);
         }
 

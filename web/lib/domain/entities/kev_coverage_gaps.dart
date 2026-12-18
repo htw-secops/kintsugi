@@ -34,6 +34,7 @@ class KevCoverageGap extends Equatable {
     required this.heldFindings,
     required this.candidateCves,
     required this.examples,
+    this.storedChecks,
   });
 
   final String? hostId;
@@ -46,6 +47,7 @@ class KevCoverageGap extends Equatable {
   final int heldFindings;
   final List<String> candidateCves;
   final List<String> examples;
+  final KevStoredChecks? storedChecks;
 
   /// A register record without a host is outside the managed fleet.
   bool get registerOnly => hostId == null;
@@ -62,5 +64,18 @@ class KevCoverageGap extends Equatable {
     heldFindings,
     candidateCves,
     examples,
+    storedChecks,
   ];
+}
+
+class KevStoredChecks extends Equatable {
+  const KevStoredChecks(this.applications, this.operatingSystems, this.packages, this.candidateCves);
+
+  final int applications;
+  final int operatingSystems;
+  final int packages;
+  final List<String> candidateCves;
+
+  @override
+  List<Object?> get props => [applications, operatingSystems, packages, candidateCves];
 }

@@ -17,7 +17,12 @@ public sealed class RecordKevExposuresCommandHandler(
     private async Task<DateTimeOffset?> ReconcileAsync(KevExposureRefresh stamp, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
-        if (now - stamp.SyncedAtUtc < KevExposureRefresh.Interval) return null;
+        // The new readers cannot use the previous release's marker. Let the
+        // first refresh after a method change replace it immediately, still
+        // inside the same snapshot and with the same monotonic write guard.
+        var switchingMethod = stamp.Coverage is { AssessmentVersion: not KevCoverage.Version };
+        if (now <= stamp.SyncedAtUtc || (!switchingMethod && now - stamp.SyncedAtUtc < KevExposureRefresh.Interval))
+            return null;
         var inventory = await exposures.LoadInventoryAsync(now, cancellationToken);
         if (inventory == null) return null;
 
@@ -29,6 +34,7 @@ public sealed class RecordKevExposuresCommandHandler(
         if (inventory.CatalogueUtc + KevExposureRefresh.CatalogueMaxAge <= now || inventory.EvidenceExpiresUtc <= now)
             return null;
         now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+        if (now <= stamp.SyncedAtUtc) return null;
 
         // Seed all simultaneous host identities before writing the first row. Deleting the older
         // host later must not move a surviving device's detection into the 48-hour grace period.

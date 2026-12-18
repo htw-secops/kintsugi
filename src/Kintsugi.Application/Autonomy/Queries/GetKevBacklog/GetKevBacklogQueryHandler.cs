@@ -20,7 +20,7 @@ public sealed class GetKevBacklogQueryHandler(
         var now = time.GetUtcNow();
         var today = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
         var series = stored
-            .Where(s => s.Basis == KevBacklogSnapshot.NativeBasis && s.SnapshotDateUtc >= today.AddDays(-days) && s.SnapshotDateUtc < today)
+            .Where(s => s.Basis == KevBacklogSnapshot.CurrentSeries && s.SnapshotDateUtc >= today.AddDays(-days) && s.SnapshotDateUtc < today)
             .Select(s => new KevBacklogPointDto(s.SnapshotDateUtc, s.DevicesOpen, s.DevicesWithinTarget,
                 s.DevicesOverdue, s.DevicesDueWithin24Hours, s.OverdueNotSeen7Days, s.TopCveId, s.TopCveDevices,
                 s.Coverage, s.SourceSyncedAtUtc))

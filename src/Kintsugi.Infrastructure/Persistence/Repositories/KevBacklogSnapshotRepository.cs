@@ -17,13 +17,13 @@ public class KevBacklogSnapshotRepository : IKevBacklogSnapshotRepository
     {
         var day = new DateTimeOffset(dateUtc.UtcDateTime.Date, TimeSpan.Zero);
         return _context.KevBacklogSnapshots.AnyAsync(s =>
-            s.Basis == KevBacklogSnapshot.NativeBasis && s.SnapshotDateUtc == day, cancellationToken);
+            s.Basis == KevBacklogSnapshot.CurrentSeries && s.SnapshotDateUtc == day, cancellationToken);
     }
 
     public async Task<IReadOnlyList<KevBacklogSnapshot>> GetSinceAsync(DateTimeOffset sinceUtc, CancellationToken cancellationToken) =>
         await _context.KevBacklogSnapshots
             .AsNoTracking()
-            .Where(s => s.Basis == KevBacklogSnapshot.NativeBasis && s.SnapshotDateUtc >= sinceUtc)
+            .Where(s => s.Basis == KevBacklogSnapshot.CurrentSeries && s.SnapshotDateUtc >= sinceUtc)
             .OrderBy(s => s.SnapshotDateUtc)
             .ToListAsync(cancellationToken);
 

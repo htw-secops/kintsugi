@@ -11,11 +11,22 @@ internal sealed partial class KevInventoryBuilder
         public readonly HashSet<string> Reasons = [];
         public readonly HashSet<string> Candidates = [];
         public readonly SortedSet<string> Examples = new(StringComparer.Ordinal);
+        public int StoredApplications, StoredSystems, StoredPackages;
+        public readonly HashSet<string> StoredCandidates = [];
+        public bool HasStoredChecks => StoredApplications + StoredSystems + StoredPackages > 0;
+        public bool HasStoredEvidence => HasStoredChecks || StoredCandidates.Count > 0;
     }
 
     private readonly Dictionary<Guid, Review> _gaps = [];
     private readonly HashSet<(Guid HostId, string Name, string Version)> _liveUserCopies = [];
     private readonly HashSet<(Guid HostId, string Cve)> _missingOffers = [];
+
+    private void StoredCandidate(Guid id, string name, string version, string cve)
+    {
+        if (!_catalogue.Contains(cve)) return;
+        _gaps[id].StoredCandidates.Add(cve);
+        Gap(id, "unverified_version", $"{name} {version}", cve);
+    }
 
     private void Gap(Guid id, string reason, string? example = null, string? candidate = null)
     {
@@ -36,12 +47,15 @@ internal sealed partial class KevInventoryBuilder
         foreach (var (id, review) in _gaps)
         {
             if (!_assessed.Contains(id)) Gap(id, "no_assessment");
+            if (review.HasStoredEvidence) Gap(id, "last_known");
             if (!_devices.ContainsKey(id)) Gap(id, "missing_serial");
             if (_unresolved.Count > 0 || (_pending.Contains(id) && review.Reasons.Count == 0))
                 Gap(id, "pending_advisories");
             if (review.Reasons.Count == 0) continue;
             result.Add(new(id, review.Reasons.Order(StringComparer.Ordinal).ToArray(),
-                review.Candidates.Order(StringComparer.Ordinal).ToArray(), review.Examples.ToArray()));
+                review.Candidates.Order(StringComparer.Ordinal).ToArray(), review.Examples.ToArray(),
+                review.HasStoredEvidence ? new(review.StoredApplications, review.StoredSystems, review.StoredPackages,
+                    review.StoredCandidates.Order(StringComparer.Ordinal).ToArray()) : null));
         }
         return result;
     }
@@ -86,7 +100,11 @@ internal sealed partial class KevInventoryBuilder
             if (d.Affected != true || d.Kb == null || !_microsoft.Contains(d.Cve)) continue;
             // A successful install or an ambiguous partial install conflicts with a pending
             // offer. A re-offer may be a repair, so neither side can certify current status.
-            if (!_osCurrent.Contains(host.Id) || !UsableObservation(offer.LastReportedUtc) ||
+            // On a pre-receipt host, require the independently verified build, the
+            // same boot and an offer contemporaneous with that registration.
+            var paired = _corroborated.Contains(host.Id) && host.RegistrationUtc is { } registered &&
+                offer.LastReportedUtc >= host.BootUtc && (offer.LastReportedUtc - registered).Duration() <= Host.OnlineWindow;
+            if ((!_osCurrent.Contains(host.Id) && !paired) || !UsableObservation(offer.LastReportedUtc) ||
                 history.Any(e => e.Operation == UpdateHistoryOperation.Install &&
                     e.Result is UpdateHistoryResult.Succeeded or UpdateHistoryResult.SucceededWithErrors &&
                     (string.Equals(e.UpdateId, offer.UpdateId, StringComparison.OrdinalIgnoreCase) ||
@@ -105,22 +123,89 @@ internal sealed partial class KevInventoryBuilder
         }
     }
 
+    private readonly Dictionary<Guid, DateTimeOffset> _observedDpkg = [];
+    private readonly HashSet<Guid> _storedPackages = [];
+
+    // There is no completeness attestation on a legacy report. A source version can
+    // still be checked independently if we can establish its exact OSV distribution.
+    public void PackageEvidence(KevHost host, int count, int ready, DateTimeOffset? first, DateTimeOffset? last,
+        bool originalDpkg, IEnumerable<(string Name, string Version)> markers)
+    {
+        if (PackagesCurrent.Contains(host.Id) || host.Ecosystem == null || first == null || last == null || last > _now)
+            return;
+        var receipt = host.Receipt;
+        if (receipt?.OperatingSystemUtc > _now || receipt?.PackagesUtc > _now || receipt?.LegacyPackagesUtc > _now) return;
+        if (originalDpkg && count is > 0 and < 5000 &&
+            host.OsId is "ubuntu" or "debian" && receipt?.PackagesComplete == null)
+        {
+            // ReplaceForHostAsync retains unchanged rows. A dated report re-observes
+            // all of them. Without one, require every row and the registration to be
+            // fresh independently and use the earliest of those times. Release markers
+            // must agree across the whole set, including during a distribution upgrade.
+            DateTimeOffset? observed = null;
+            if (receipt?.LegacyPackagesUtc is { } at && receipt.HasCurrentRegistration() &&
+                _osCurrent.Contains(host.Id) && UsableObservation(at) && last <= at)
+                observed = at;
+            else if (receipt == null && host.RegistrationUtc is { } registered && UsableObservation(registered) &&
+                UsableObservation(first.Value) && UbuntuRelease(host, markers))
+                observed = registered < first.Value ? registered : first.Value;
+            if (observed.HasValue)
+            {
+                _observedDpkg.Add(host.Id, observed.Value);
+                Gap(host.Id, "observed_packages");
+                return;
+            }
+        }
+        // The OS can change independently of the package list. A reset or downgrade
+        // invalidates the association even for the offline review.
+        if (receipt == null)
+        {
+            if (!originalDpkg || !UbuntuRelease(host, markers)) return;
+        }
+        else
+        {
+            if (!receipt.HasCurrentRegistration()) return;
+            var supplied = receipt.PackagesComplete switch
+            {
+                true => receipt.PackagesUtc,
+                false when receipt.RetainedPackagesUtc == receipt.PackagesUtc => receipt.RetainedPackagesUtc,
+                null when originalDpkg && host.OsId is "ubuntu" or "debian" => receipt.LegacyPackagesUtc,
+                _ => null
+            };
+            if (supplied == null || last > supplied) return;
+        }
+        _storedPackages.Add(host.Id);
+        _gaps[host.Id].StoredPackages = ready;
+    }
+
+    private static bool UbuntuRelease(KevHost host, IEnumerable<(string Name, string Version)> markers)
+    {
+        if (host.OsId != "ubuntu" || host.OsVersion is not { } release ||
+            !System.Text.RegularExpressions.Regex.IsMatch(release, @"\A[0-9]{2}\.(?:04|10)\z") ||
+            host.Os == null || !(host.Os.StartsWith($"Ubuntu {release}.", StringComparison.Ordinal) ||
+                host.Os.StartsWith($"Ubuntu {release} ", StringComparison.Ordinal))) return false;
+        var rows = markers.ToArray();
+        var exact = System.Text.RegularExpressions.Regex.Escape(release);
+        return rows.Length == 3 &&
+            rows.Any(p => p.Name == "base-files" && System.Text.RegularExpressions.Regex.IsMatch(p.Version,
+                @"\A[0-9]+ubuntu[0-9]+(?:\.[0-9]+)*\z")) &&
+            rows.Any(p => p.Name == "ubuntu-release-upgrader" && System.Text.RegularExpressions.Regex.IsMatch(p.Version,
+                $@"\A1:{exact}\.[0-9]+\z")) &&
+            rows.Any(p => p.Name == "distro-info-data" && System.Text.RegularExpressions.Regex.IsMatch(p.Version,
+                $@"\A[0-9]+(?:\.[0-9]+)*-0ubuntu0\.{exact}\.[0-9]+\z"));
+    }
+
     public void ObservedPackage(KevHost host, string name, string version, string source, string cve,
         DateTimeOffset? observed, DateTimeOffset assessed)
     {
         if (PackagesCurrent.Contains(host.Id)) return;
-        // Older dpkg agents checked installed status and supplied the exact source version.
-        // A row alone cannot establish the distribution used by OSV. Without a matching
-        // recent registration it is only a request for verification.
-        if (source != "dpkg" || host.OsId?.ToLowerInvariant() is not ("debian" or "ubuntu") ||
-            host.Ecosystem == null || host.Receipt?.PackagesComplete != null) return;
-        if (host.Receipt == null && observed is { } created && UsableObservation(created))
+        if (_storedPackages.Contains(host.Id))
         {
-            Gap(host.Id, "unverified_version", name, cve);
+            StoredCandidate(host.Id, name, version, cve);
+            Limit(assessed + (_now - _cutoff));
             return;
         }
-        if (host.Receipt?.LegacyPackagesUtc is not { } at || !host.Receipt.HasCurrentRegistration() ||
-            !UsableObservation(at) || !_osCurrent.Contains(host.Id) || observed > at) return;
+        if (source != "dpkg" || observed == null || !_observedDpkg.TryGetValue(host.Id, out var at)) return;
         Limit(at + InventoryMaxAge);
         Limit(assessed + (_now - _cutoff));
         _assessed.Add(host.Id);

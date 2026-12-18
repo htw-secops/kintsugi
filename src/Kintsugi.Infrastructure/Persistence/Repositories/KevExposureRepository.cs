@@ -110,15 +110,17 @@ public sealed class KevExposureRepository(
             catalogue > now || now - catalogue >= KevExposureRefresh.CatalogueMaxAge) return null;
 
         var entries = await db.Vulnerabilities.AsNoTracking().Where(v => v.KnownExploited)
-            .Select(v => new { v.CveId, v.KevVendorProject }).ToListAsync(cancellationToken);
+            .Select(v => new { v.CveId, v.KevVendorProject, v.KevProduct }).ToListAsync(cancellationToken);
         if (entries.Count == 0) return null;
         var hosts = await (
             from host in db.Hosts.AsNoTracking()
             where host.DeletedAtUtc == null
             join receipt in db.SoftwareInventoryReceipts on host.Id equals receipt.HostId into received
             from receipt in received.DefaultIfEmpty()
+            // On pre-receipt agents the server timestamp of a definite encryption read
+            // was written only by registration. It dates the request, never the build.
             select new KevHost(host.Id, host.SerialNumber, host.OperatingSystem, host.OperatingSystemId,
-                host.OperatingSystemVersionId, receipt)).ToListAsync(cancellationToken);
+                host.OperatingSystemVersionId, receipt, host.DiskEncryptionReadUtc, host.LastBootUtc)).ToListAsync(cancellationToken);
         if (hosts.Count == 0) return null;
         var byId = hosts.ToDictionary(h => h.Id);
         var previous = await db.HostKevExposures.AsNoTracking()
@@ -146,22 +148,40 @@ public sealed class KevExposureRepository(
             catalogueIds,
             entries.Where(e => string.Equals(e.KevVendorProject, "Microsoft", StringComparison.OrdinalIgnoreCase))
                 .Select(e => e.CveId).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            hosts, prior, mappings, overrides, assessments, proofs, evidence.Current);
+            hosts, prior, mappings, overrides, assessments, proofs, evidence.Current,
+            entries.Select(e => (e.CveId, e.KevVendorProject, e.KevProduct)));
+        var observedAfter = now + KevExposureRefresh.Interval - KevInventoryBuilder.InventoryMaxAge;
+        var legacyIds = hosts.Where(h => h.Receipt == null && h.Platform == "windows" &&
+            h.RegistrationUtc > observedAfter && h.RegistrationUtc <= now && h.BootUtc != null)
+            .Select(h => h.Id).ToArray();
+        // Include conflicting operations too. The agent replaces its bounded history as
+        // a unit. One query for the whole cohort, skipped once clients have checked in.
+        var legacyHistory = legacyIds.Length == 0 ? null : (await db.HostUpdateHistory.AsNoTracking()
+            .Where(e => legacyIds.Contains(e.HostId)).ToListAsync(cancellationToken)).ToLookup(e => e.HostId);
         foreach (var host in hosts)
         {
-            inventory.OperatingSystem(host);
+            inventory.OperatingSystem(host, legacyHistory?[host.Id]);
             foreach (var copy in host.Receipt?.AdditionalVersions() ?? [])
-                inventory.Application(host, copy.Name, copy.Version, copy.PerUser, additional: true);
+                inventory.Application(host, copy.Name, copy.Version, copy.PerUser, additional: true, publisher: copy.Publisher);
         }
 
         // Project only the installed facts. Reuse one decision per product/version/platform.
         var apps = from app in db.InstalledApplications.AsNoTracking()
                    join h in db.Hosts on app.HostId equals h.Id
+                   join manager in db.InstalledApplications on app.ParentApplicationId equals manager.Id into managers
+                   from manager in managers.DefaultIfEmpty()
                    where h.DeletedAtUtc == null
-                   select new { app.HostId, app.Name, app.Version, app.PerUserOnly,
+                   select new { app.HostId, app.Name, app.Version, app.PerUserOnly, app.Publisher,
+                       Installer = app.ParentApplicationId == null && app.UpdatedAtUtc == null ? app.ApplicationIdentifier : null,
+                       ManagesPackages = app.ParentApplicationId == null && app.ApplicationIdentifier != null &&
+                           app.ApplicationIdentifier.ToLower() == app.Name.ToLower() &&
+                           db.InstalledApplications.Any(child => child.ParentApplicationId == app.Id && child.HostId == app.HostId),
+                       Winget = manager != null && manager.HostId == app.HostId && manager.Name.ToLower() == "winget"
+                           ? app.ApplicationIdentifier : null,
                        Observed = app.UpdatedAtUtc == null ? (DateTimeOffset?)app.CreatedAtUtc : null };
         await foreach (var app in apps.AsAsyncEnumerable().WithCancellation(cancellationToken))
-            inventory.Application(byId[app.HostId], app.Name, app.Version, app.PerUserOnly, observed: app.Observed);
+            inventory.Application(byId[app.HostId], app.Name, app.Version, app.PerUserOnly, observed: app.Observed,
+                winget: app.Winget, publisher: app.Publisher, installer: app.Installer, managesPackages: app.ManagesPackages);
 
         foreach (var host in hosts)
             if (host.Receipt?.RecentProfilesJson != null) inventory.RecentProfiles(host);
@@ -221,10 +241,23 @@ public sealed class KevExposureRepository(
                 HostId = g.Key, Count = g.Count(), Ready = g.Count(p => p.Ready),
                 Unsupported = g.Count(p => !p.Eligible), Failed = g.Count(p => p.Eligible && p.Failed),
                 Stale = g.Count(p => p.Eligible && (p.Assessed <= readyAfter || p.Assessed > now)),
+                FirstRow = g.Min(p => p.Observed), LastRow = g.Max(p => p.Observed),
+                OriginalDpkg = g.Count(p => p.Observed != null && p.Source == "dpkg"),
                 Oldest = g.Min(p => p.Ready ? p.Assessed : null)
             }).ToListAsync(cancellationToken);
+            var preReceipt = platform.Where(h => h.Receipt == null && h.OsId == "ubuntu")
+                .Select(h => h.Id).ToArray();
+            var markers = preReceipt.Length == 0 ? null : (await installed
+                .Where(p => preReceipt.Contains(p.HostId) && (p.Name == "ubuntu-release-upgrader" ||
+                    p.Name == "distro-info-data" || p.Name == "base-files"))
+                .Select(p => new { p.HostId, p.Name, p.Version }).ToListAsync(cancellationToken))
+                .ToLookup(p => p.HostId, p => (p.Name, p.Version));
             foreach (var t in totals)
+            {
+                inventory.PackageEvidence(byId[t.HostId], t.Count, t.Ready, t.FirstRow, t.LastRow,
+                    t.OriginalDpkg == t.Count, markers?[t.HostId] ?? []);
                 inventory.PackageTotals(t.HostId, t.Count, t.Ready, t.Failed, t.Stale, t.Oldest, t.Unsupported);
+            }
             var matches = await (
                 from p in packages
                 join m in db.PackageVulnerabilityMatches on p.AssessmentId equals m.PackageAssessmentId

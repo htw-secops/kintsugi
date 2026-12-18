@@ -589,11 +589,55 @@ pub struct ObservedVersion {
     name: String,
     version: String,
     per_user: bool,
+    #[serde(skip)]
+    publisher: Option<String>,
+}
+
+/// Reporting evidence only. Neither the uninstall key nor a user identity belongs in this list.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationPublisher {
+    name: String,
+    version: String,
+    per_user: bool,
+    publisher: String,
+}
+
+fn valid_publisher(value: &str) -> bool {
+    let s = value.trim();
+    !s.is_empty() && s.encode_utf16().count() <= 128 &&
+        !s.chars().any(|c| c.is_control() || matches!(c, '@' | '\\' | '/' | ':')) &&
+        !s.to_ascii_uppercase().contains("S-1-")
+}
+
+/// A package manager may own the primary row. Use the original installer's publisher
+/// only if every observed copy at this exact scope and version agrees.
+pub fn application_publishers(apps: &[InstalledApp], rows: &[ObservedVersion]) -> Vec<ApplicationPublisher> {
+    let names: HashMap<_, _> = apps.iter().map(|a| (a.name.trim().to_lowercase(), a.name.as_str())).collect();
+    let mut publishers = BTreeMap::new();
+    for row in rows {
+        let Some(&name) = names.get(&row.name.trim().to_lowercase()) else { continue };
+        let value = row.publisher.as_deref().filter(|s| valid_publisher(s)).map(str::trim);
+        let key = (name, row.version.as_str(), row.per_user);
+        let previous = publishers.entry(key).or_insert(value);
+        if *previous != value {
+            *previous = None;
+        }
+        if publishers.len() > 512 {
+            // Omit the optional evidence as a unit, never a truncated claim of agreement.
+            return Vec::new();
+        }
+    }
+    publishers.into_iter().filter_map(|((name, version, per_user), publisher)| {
+        Some(ApplicationPublisher { name: name.into(), version: version.into(), per_user, publisher: publisher?.into() })
+    }).collect()
 }
 
 pub struct ProgramInventory {
     pub apps: Vec<InstalledApp>,
     pub observations: Vec<ObservedVersion>,
+    pub windows_packages: crate::msix_inventory::WindowsPackageInventory,
+    pub loaded_user: bool,
     pub complete: bool,
     pub all_profiles_scanned: bool,
     pub recent_profiles: Option<RecentUserProfileInventory>,
@@ -852,7 +896,8 @@ pub fn scan_program_inventory(managed_keys: &ManagedKeys, profile_cache: Option<
         let after = if complete && verified { ProfileList::read() } else { None };
         cache.update(before, after, &loaded, &observations, observed_at)
     });
-    ProgramInventory { apps, observations, complete, all_profiles_scanned, recent_profiles }
+    ProgramInventory { apps, observations, windows_packages: Default::default(), loaded_user: !loaded.is_empty(),
+        complete, all_profiles_scanned, recent_profiles }
 }
 
 // Keep the live application's existing best-effort handling of optional values. A failed value
@@ -886,6 +931,7 @@ fn reduce_programs(entries: Vec<UninstallEntry>, managed: &ManagedKeys) -> (Vec<
     for entry in entries {
         observations.push(ObservedVersion {
             name: entry.app.name.clone(), version: entry.app.version.clone(), per_user: entry.per_user,
+            publisher: entry.publisher.clone(),
         });
         let id = entry.app.application_identifier.as_deref().unwrap_or_default();
         if !managed.claims(id, &entry.reported_name) && !managed.claims(id, &entry.app.name) {
@@ -1013,6 +1059,7 @@ fn version_is_lower(candidate: &str, current: &str) -> bool {
 struct UninstallEntry {
     app: InstalledApp,
     reported_name: String,
+    publisher: Option<String>,
     /// Read from HKCU or from a signed-in user's hive rather than from HKLM. See [`keep_one_per_name`].
     per_user: bool,
 }
@@ -1086,6 +1133,8 @@ fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, values_read: &mut bo
     let version = display_version.unwrap_or_else(|| "unknown".to_string());
 
     Some(UninstallEntry {
+        // Optional vendor evidence never determines inventory completeness or patchability.
+        publisher: subkey.get_value::<String, _>("Publisher").ok().filter(|s| valid_publisher(s)),
         app: InstalledApp {
             name,
             version,
@@ -1285,7 +1334,7 @@ fn is_numeric_component(component: &str) -> bool {
 /// Name reported for winget's own entry, and the `packageManager` value every package it manages
 /// is tagged with. Must match `PackageManagerCatalog.Winget` on the backend exactly — that name is
 /// what the upgrade path's platform bucket is keyed by (see `PlatformBucket.ForPackageManager`).
-const WINGET_NAME: &str = "winget";
+pub(crate) const WINGET_NAME: &str = "winget";
 
 /// As above, for Chocolatey — matching `PackageManagerCatalog.Chocolatey`.
 const CHOCOLATEY_NAME: &str = "Chocolatey";
@@ -1705,6 +1754,44 @@ fn winget_rows(packages: Vec<WingetPackage>, per_user: &HashSet<String>) -> Pack
 const MSI_USER_DATA_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
 
+/// Read only the machine installation corresponding to each already reported
+/// product code. No SID, cache path or other registry metadata is transmitted.
+/// Avoid Win32_Product, whose enumeration can trigger installer repairs.
+pub fn verified_installer_codes(apps: &[InstalledApp], publishers: &[ApplicationPublisher]) -> Vec<String> {
+    let path = format!(r"{MSI_USER_DATA_KEY}\{LOCAL_SYSTEM_SID}\Products");
+    let Ok(products) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) else {
+        return Vec::new();
+    };
+    corroborated_products(apps, publishers, |packed| {
+        let props = products.open_subkey_with_flags(format!(r"{packed}\InstallProperties"), KEY_READ | KEY_WOW64_64KEY).ok()?;
+        Some((props.get_value("DisplayName").ok()?, props.get_value("DisplayVersion").ok()?, props.get_value("Publisher").ok()?))
+    })
+}
+
+fn corroborated_products(
+    apps: &[InstalledApp],
+    publishers: &[ApplicationPublisher],
+    mut properties: impl FnMut(&str) -> Option<(String, String, String)>,
+) -> Vec<String> {
+    if publishers.is_empty() || publishers.len() > 512 { return Vec::new(); }
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for app in apps {
+        if !seen.insert(app.name.trim().to_lowercase()) || app.per_user_only == Some(true) || app.package_manager.is_some() {
+            continue;
+        }
+        let Some(id) = app.application_identifier.as_deref() else { continue };
+        let Some(packed) = packed_product_code(id) else { continue };
+        let Some(row) = publishers.iter().find(|p| !p.per_user && p.name == app.name && p.version == app.version) else { continue };
+        let Some((name, version, publisher)) = properties(&packed) else { continue };
+        if version.trim() == app.version && publisher.trim().eq_ignore_ascii_case(&row.publisher)
+            && (name.trim() == app.name || display_name_without_version(&name, Some(&version)) == app.name) {
+            result.push(id.to_owned());
+        }
+    }
+    result
+}
+
 /// Lowercased display names of the uninstall entries under HKLM that are Windows Installer products
 /// installed for one user, not for the machine.
 ///
@@ -2111,7 +2198,33 @@ mod tests {
     }
 
     fn entry(name: &str, version: &str, id: &str, per_user: bool) -> UninstallEntry {
-        UninstallEntry { app: app(name, version, id), reported_name: name.to_string(), per_user }
+        UninstallEntry { app: app(name, version, id), reported_name: name.to_string(), per_user, publisher: None }
+    }
+
+    #[test]
+    fn publishers_are_specific_to_one_version_and_scope_and_omit_conflicts() {
+        let mut machine = entry("Reader", "1.0", "local-key", false);
+        machine.publisher = Some("Example Inc.".into());
+        let mut user = entry("Reader", "1.0", "user-key", true);
+        user.publisher = Some("Another".into());
+        let mut old = entry("Reader", "0.9", "old-key", false);
+        old.publisher = Some("Earlier".into());
+        let (apps, mut observations) = reduce_programs(vec![machine, user, old], &ManagedKeys::default());
+        let rows = application_publishers(&apps, &observations);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(serde_json::to_value(&rows[1]).unwrap(), serde_json::json!({
+            "name": "Reader", "version": "1.0", "perUser": false, "publisher": "Example Inc."
+        }));
+        assert_eq!(rows[2].publisher, "Another");
+        observations.push(ObservedVersion {
+            name: "reader".into(), version: "1.0".into(), per_user: false, publisher: Some("Conflict".into()),
+        });
+        assert_eq!(application_publishers(&apps, &observations).len(), 2);
+        assert!(!serde_json::to_string(&observations).unwrap().contains("publisher"));
+        for bad in ["", "user@example.org", "domain\\user", "S-1-12-1-2", "bad\nkey", "https://example.test"] {
+            assert!(!valid_publisher(bad));
+        }
+        assert!(!valid_publisher(&"a".repeat(129)));
     }
 
     fn profile_list(profiles: &[(&str, u64)]) -> ProfileList {
@@ -2269,7 +2382,7 @@ mod tests {
         let list = profile_list(&[("A", 1), ("B", 2)]);
         let mut cache = ProfileCache::default();
         let mut rows: Vec<_> = (0..=MAX_CACHED_APPLICATIONS).map(|_| ObservedVersion {
-            name: "Reader".into(), version: "1".into(), per_user: true,
+            name: "Reader".into(), version: "1".into(), per_user: true, publisher: None,
         }).collect();
         profile_report(&mut cache, &list, &[("A", 0..MAX_CACHED_APPLICATIONS)], &rows, 100);
         assert_eq!(cache.profiles["A"].applications.len(), MAX_CACHED_APPLICATIONS);
@@ -2826,6 +2939,36 @@ mod tests {
     }
 
     #[test]
+    fn installer_registration_must_corroborate_the_machine_copy_and_exact_publisher_and_version() {
+        let id = "{39F7F98F-3A8C-43B4-B6C3-778FB442B040}";
+        let installed = app("Example Editor", "2.1", id);
+        let pubs = [ApplicationPublisher {
+            name: installed.name.clone(), version: installed.version.clone(), per_user: false, publisher: "Example Inc.".into()
+        }];
+        let props = |code: &str| {
+            assert_eq!(code, "F89F7F93C8A34B346B3C77F84B240B04");
+            Some(("Example Editor 2.1".to_owned(), "2.1".to_owned(), "EXAMPLE INC.".to_owned()))
+        };
+        let apps = std::slice::from_ref(&installed);
+        assert_eq!(corroborated_products(apps, &pubs, props), vec![id.to_owned()]);
+        assert!(corroborated_products(apps, &[], |_| panic!("missing publisher")).is_empty());
+        assert!(corroborated_products(apps, &pubs, |_| None).is_empty());
+        for (name, version, publisher) in [
+            ("Example Editor", "2.0", "Example Inc."), ("Example Reader", "2.1", "Example Inc."),
+            ("Example Editor", "2.1", "Other Inc."), ("Example Editor 2.2", "2.1", "Example Inc."),
+        ] {
+            assert!(corroborated_products(apps, &pubs, |_| Some((name.into(), version.into(), publisher.into()))).is_empty());
+        }
+        let mut user = installed.clone();
+        user.per_user_only = Some(true);
+        let mut managed = installed.clone();
+        managed.package_manager = Some(WINGET_NAME.into());
+        for other in [user, managed, app("Example Editor", "2.1", "non-msi")] {
+            assert!(corroborated_products(&[other, installed.clone()], &pubs, |_| panic!("not a machine MSI")).is_empty());
+        }
+    }
+
+    #[test]
     fn only_a_product_registered_for_users_and_not_for_local_system_is_per_user() {
         assert!(is_installed_for_one_user_only(&["S-1-5-21-1-2-3-1001"]));
         assert!(!is_installed_for_one_user_only(&["S-1-5-18"]));
@@ -3258,6 +3401,7 @@ mod tests {
             },
             reported_name: reported_name.to_string(),
             per_user: false,
+            publisher: None,
         }
     }
 

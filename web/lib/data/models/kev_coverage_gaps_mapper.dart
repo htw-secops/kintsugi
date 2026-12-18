@@ -42,6 +42,26 @@ KevCoverageGap _gap(Object? row) {
     ];
   }
 
+  final candidates = strings('candidateCves');
+  final checks = row['storedChecks'];
+  KevStoredChecks? stored;
+  if (checks != null) {
+    if (checks
+        case {
+          'applications': int apps,
+          'operatingSystems': int systems,
+          'packages': int packages,
+          'candidateCves': List ids,
+        }
+        when apps >= 0 && systems >= 0 && packages >= 0 && (apps + systems + packages > 0 || ids.isNotEmpty)) {
+      stored = KevStoredChecks(apps, systems, packages, [
+        for (final id in ids)
+          if (id is String && candidates.contains(id)) id else throw _incomplete,
+      ]);
+    } else {
+      throw _incomplete;
+    }
+  }
   return KevCoverageGap(
     hostId: optional('hostId'),
     hostname: optional('hostname'),
@@ -51,7 +71,8 @@ KevCoverageGap _gap(Object? row) {
     agentVersion: optional('agentVersion'),
     reasons: strings('reasons'),
     heldFindings: held,
-    candidateCves: strings('candidateCves'),
+    candidateCves: candidates,
     examples: strings('examples'),
+    storedChecks: stored,
   );
 }

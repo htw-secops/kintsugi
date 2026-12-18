@@ -83,6 +83,41 @@ fn retry_delay(consecutive_failures: usize) -> Option<u64> {
     CHECK_IN_RETRY_BACKOFF.get(consecutive_failures.wrapping_sub(1)).copied()
 }
 
+/// A registration can succeed even when an inventory source fails, or before
+/// a user's profile is loaded. Allow one follow-up application scan per check-in.
+/// It never runs the policies, installations or downloads in the hourly pass.
+#[derive(Default)]
+struct InventoryRecovery {
+    registered: u64,
+    build: Option<String>,
+    retry_at: Option<u64>,
+    waiting_for_user: bool,
+}
+
+impl InventoryRecovery {
+    fn registered(now: u64, build: Option<String>) -> Self {
+        Self { registered: now, build, ..Self::default() }
+    }
+
+    fn reported(&mut self, now: u64, complete: bool, waiting_for_user: bool) {
+        self.retry_at = (!complete).then_some(now.saturating_add(5 * 60));
+        self.waiting_for_user = waiting_for_user;
+    }
+
+    fn due(&mut self, now: u64, next_check_in: u64, logged_on: impl FnOnce() -> bool, build: impl FnOnce() -> Option<String>) -> bool {
+        if self.build.is_none() || now < self.registered || now - self.registered >= 60 * 60 ||
+            next_check_in <= now.saturating_add(5 * 60) {
+            return false;
+        }
+        if !self.retry_at.is_some_and(|at| now >= at) && !(self.waiting_for_user && logged_on()) {
+            return false;
+        }
+        // A different or unreadable build requires a fresh registration first.
+        // Consume the attempt before I/O, even if the retry subsequently fails.
+        self.build.take() == build()
+    }
+}
+
 /// Whether the service collects forced patch runs itself: only when nobody at all is logged on.
 /// Anybody logged on, locked or disconnected included, has a tray polling for them, and the tray owns
 /// the five-minute warning. Sessions that cannot be read count as somebody, as they do for a restart.
@@ -475,6 +510,10 @@ struct RegisterApplicationsRequest {
     applications: Vec<InstalledApp>,
     #[serde(rename = "additionalApplicationVersions")]
     additional_versions: Vec<system_info::ObservedVersion>,
+    #[serde(rename = "applicationPublishers", skip_serializing_if = "Vec::is_empty")]
+    publishers: Vec<system_info::ApplicationPublisher>,
+    #[serde(rename = "windowsPackageInventory", skip_serializing_if = "Option::is_none")]
+    windows_packages: Option<msix_inventory::WindowsPackageInventory>,
     #[serde(rename = "applicationInventoryComplete")]
     inventory_complete: bool,
     #[serde(rename = "allUserProfilesScanned")]
@@ -506,6 +545,7 @@ pub struct Agent {
     serial_number: String,
     // Only this service instance can reuse a profile reading. Never persisted or used by upgrade verification.
     profile_cache: system_info::ProfileCache,
+    inventory_recovery: InventoryRecovery,
     /// This host's assigned check-in minute and where it is persisted — owned here rather than by
     /// `run_loop` because a check-in can now also be asked for over the queue ("Check In Now"), and
     /// both callers have to apply the server's answer the same way. See `check_in`.
@@ -559,6 +599,7 @@ impl Agent {
             identity,
             serial_number,
             profile_cache: system_info::ProfileCache::default(),
+            inventory_recovery: InventoryRecovery::default(),
             schedule_path,
             check_in_minute,
             removed: false,
@@ -622,6 +663,7 @@ impl Agent {
     /// service handles the queue continuously in its own loop rather than once per check-in. Run on
     /// the hour by `run_loop`, once by `--check-in`, and on demand by a `RequestKind::CheckIn`.
     pub fn check_in(&mut self, trigger: CheckInTrigger) -> Result<()> {
+        self.inventory_recovery = InventoryRecovery::default();
         self.ensure_identity();
 
         let hostname = system_info::hostname().context("could not determine hostname")?;
@@ -735,6 +777,7 @@ impl Agent {
             return Ok(());
         }
 
+        self.inventory_recovery = InventoryRecovery::registered(now_epoch(), host_request.operating_system_version_id.clone());
         self.report_inventory()?;
 
         // Refreshed here rather than by the tray process, which has no identity of its own to fetch
@@ -781,7 +824,8 @@ impl Agent {
         if trigger == CheckInTrigger::Timer {
             if let Some(identity) = self.identity.as_ref() {
                 upgrade::act_on_assigned(&self.client, &self.config, &self.serial_number, identity, &config::self_service_path(), &mut || {
-                    if let Err(err) = report_inventory(&self.client, &self.config, &self.serial_number, &mut self.profile_cache) {
+                    if let Err(err) = report_inventory(&self.client, &self.config, &self.serial_number, &mut self.profile_cache,
+                        &mut self.inventory_recovery) {
                         logging::warn(&format!("could not re-report the inventory after acting on software titles: {err:#}"));
                     }
                 });
@@ -1231,7 +1275,7 @@ impl Agent {
     /// Scans this machine's applications and reports them — every check-in, and again straight
     /// after a software title was installed or removed (see `upgrade::act_on_assigned`).
     fn report_inventory(&mut self) -> Result<()> {
-        report_inventory(&self.client, &self.config, &self.serial_number, &mut self.profile_cache)
+        report_inventory(&self.client, &self.config, &self.serial_number, &mut self.profile_cache, &mut self.inventory_recovery)
     }
 
     /// This host's upgrade statuses, filtered to what is actually runnable — the same
@@ -1430,14 +1474,25 @@ fn report_inventory(
     config: &Config,
     serial_number: &str,
     profile_cache: &mut system_info::ProfileCache,
+    recovery: &mut InventoryRecovery,
 ) -> Result<()> {
     let report = collect_application_inventory(Some(profile_cache));
+    let complete = report.complete && report.windows_packages.complete;
+    let waiting_for_user = !report.all_profiles_scanned && !report.loaded_user;
     let applications = report.apps;
     logging::info(&format!("reporting {} installed application(s)", applications.len()));
 
+    let mut windows_packages = report.windows_packages;
+    let mut publishers = Vec::new();
+    if report.complete {
+        publishers = system_info::application_publishers(&applications, &report.observations);
+        windows_packages.installer_codes = system_info::verified_installer_codes(&applications, &publishers);
+    }
     let applications_request = RegisterApplicationsRequest {
         serial_number: serial_number.to_string(),
+        publishers,
         additional_versions: system_info::additional_versions(&applications, report.observations),
+        windows_packages: report.complete.then_some(windows_packages),
         inventory_complete: report.complete,
         all_profiles_scanned: report.all_profiles_scanned,
         recent_profiles: report.recent_profiles,
@@ -1445,6 +1500,7 @@ fn report_inventory(
     };
     let _: serde_json::Value =
         post_with_retry(client, &config.register_applications_url(), &applications_request).context("failed to register installed applications")?;
+    recovery.reported(now_epoch(), complete, waiting_for_user);
     Ok(())
 }
 
@@ -1634,7 +1690,11 @@ fn collect_application_inventory(profile_cache: Option<&mut system_info::Profile
         .chain(system_info::scan_microsoft_store())
         .filter(|app| seen.insert(app.clone()))
         .collect();
-    apps.extend(msix_rows_not_already_reported(&apps, msix_inventory::scan()));
+    let (msix, families) = msix_inventory::scan();
+    apps.extend(msix_rows_not_already_reported(&apps, msix));
+    if let Some(families) = families {
+        report.windows_packages = families.bind(&apps);
+    }
     report.apps = apps;
     report
 }
@@ -1879,7 +1939,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                 };
         }
 
-        if now_epoch() >= next_forced_poll_at {
+        let polled = now_epoch() >= next_forced_poll_at;
+        if polled {
             if !agent.was_removed() {
                 agent.run_forced_patch_runs_unattended(&|| !shutdown.load(Ordering::SeqCst));
             }
@@ -1892,6 +1953,16 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         // the hourly tick's own conditions: not while a self-update waits for this service to restart, nor when stopping.
         if !agent.was_removed() && !config::self_update_restart_marker_path().exists() && !shutdown.load(Ordering::SeqCst) {
             agent.tick_feature_update_if_lifted();
+            if polled && !crate::repair_install::busy() && agent.inventory_recovery.due(
+                now_epoch(), next_check_in_at,
+                || crate::presence::logged_on_sessions().is_ok_and(|sessions| !sessions.is_empty()),
+                system_info::operating_system_build,
+            ) {
+                logging::info("rechecking application inventory after a partial scan or sign-in");
+                if let Err(err) = agent.report_inventory() {
+                    logging::warn(&format!("could not refresh the application inventory: {err:#}"));
+                }
+            }
         }
 
         // After the queue rather than only after the hourly check-in: a queue-triggered check-in
@@ -1915,11 +1986,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incomplete_inventory_and_sign_in_recover_once_without_replaying_the_check_in() {
+        let build = || Some("26100.1234".to_owned());
+        let mut partial = InventoryRecovery::registered(10, build());
+        partial.reported(20, false, false);
+        assert!(!partial.due(319, 2000, || false, build));
+        assert!(partial.due(320, 2000, || false, build));
+        partial.reported(350, false, true);
+        assert!(!partial.due(800, 2000, || true, build));
+        let mut signed_out = InventoryRecovery::registered(10, build());
+        signed_out.reported(20, true, true);
+        assert!(!signed_out.due(100, 2000, || false, build));
+        assert!(signed_out.due(160, 2000, || true, build));
+        assert!(!signed_out.due(220, 2000, || true, build));
+    }
+
+    #[test]
+    fn recovery_never_reuses_an_old_registration_or_races_the_next_check_in() {
+        let build = || Some("26100.1234".to_owned());
+        let mut recovery = InventoryRecovery::registered(100, build());
+        recovery.reported(150, false, true);
+        assert!(!recovery.due(90, 4000, || true, build));
+        assert!(!recovery.due(3700, 5000, || true, build));
+        assert!(!recovery.due(460, 750, || true, build));
+        assert!(!recovery.due(500, 4000, || true, || Some("26100.1235".into())));
+        assert!(!recovery.due(560, 4000, || true, build));
+        let mut recovered = InventoryRecovery::registered(100, build());
+        recovered.reported(120, false, true);
+        recovered.reported(140, true, false);
+        assert!(!recovered.due(500, 4000, || panic!(), || panic!()));
+    }
+
+    #[test]
     fn a_cold_inventory_omits_profile_history_without_certifying_signed_out_profiles() {
         let request = RegisterApplicationsRequest {
             serial_number: "test-host".into(),
             applications: Vec::new(),
             additional_versions: Vec::new(),
+            publishers: Vec::new(),
+            windows_packages: None,
             inventory_complete: true,
             all_profiles_scanned: false,
             recent_profiles: None,

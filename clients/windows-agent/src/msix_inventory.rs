@@ -28,8 +28,12 @@
 //! **Best effort, like the Store row.** A query that fails or does not finish reports no MSIX rows that hour, and is
 //! logged; the rest of the inventory is unaffected. A name another source already reported is left to that source
 //! (`service::collect_installed_applications`), so one application never arrives as two rows of one name.
+//!
+//! A separate, reporting-only extension binds already reported versions to Store or System signed
+//! package families. It includes frameworks already reported by winget. No package account, certificate
+//! subject, file path or command is sent. Failure leaves the Store portion explicitly incomplete.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::system_info::InstalledApp;
 
@@ -42,18 +46,30 @@ use crate::system_info::InstalledApp;
 /// cut short and none of it is used. Windows PowerShell 5.1, as SYSTEM.
 pub const MSIX_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+function Write-InstalledFamily($p) {
+    if ($p.IsResourcePackage -or ("$($p.SignatureKind)" -notin @('Store','System'))) { return }
+    if (-not @($p.PackageUserInformation | Where-Object { "$($_.InstallState)" -eq 'Installed' }).Count) { return }
+    Write-Output ("FAMILY`t{0}`t{1}" -f $p.PackageFamilyName, $p.Version)
+}
 foreach ($p in @(Get-AppxPackage -AllUsers -PackageTypeFilter Main)) {
+    Write-InstalledFamily $p
     if ($p.IsFramework -or $p.IsResourcePackage -or ("$($p.SignatureKind)" -eq 'System')) { continue }
     $users = @($p.PackageUserInformation | Where-Object { "$($_.InstallState)" -eq 'Installed' }).Count
     if ($users -eq 0) { continue }
     Write-Output ("INSTALLED`t{0}`t{1}`t{2}" -f $p.Name, $p.Version, $p.PublisherId)
 }
 $notApps = @{}
-foreach ($p in @(Get-AppxPackage -AllUsers -PackageTypeFilter Framework, Resource)) { $notApps[$p.PackageFullName] = $true }
+foreach ($p in @(Get-AppxPackage -AllUsers -PackageTypeFilter Framework, Resource)) {
+    $notApps[$p.PackageFullName] = $true
+    if ($p.IsFramework) { Write-InstalledFamily $p }
+}
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications'
 if (Test-Path -LiteralPath $key) {
     foreach ($k in @(Get-ChildItem -LiteralPath $key)) {
-        if ($notApps.ContainsKey($k.PSChildName)) { continue }
+        if ($notApps.ContainsKey($k.PSChildName)) {
+            Write-Output ("FAMILY_PROVISIONED`t" + $k.PSChildName)
+            continue
+        }
         Write-Output ("PROVISIONED`t" + $k.PSChildName)
     }
 }
@@ -72,35 +88,147 @@ const MICROSOFT_PUBLISHER_IDS: [&str; 2] = ["8wekyb3d8bbwe", "cw5n1h2txyewy"];
 /// It runs inside every inventory collection, so on the hourly check-in and after each patch's version re-read. How long
 /// it took is logged, so a PC where it is slow shows in that PC's own log (Roman's review of #357: on the test PC, warm,
 /// the query and its tests finished in under two seconds).
-pub fn scan() -> Vec<InstalledApp> {
+pub fn scan() -> (Vec<InstalledApp>, Option<Families>) {
     let started = std::time::Instant::now();
     match crate::os_update::run_powershell_within(MSIX_SCRIPT, MSIX_BUDGET) {
-        Ok(output) if output.status.success() => match parse(&String::from_utf8_lossy(&output.stdout)) {
-            Some(apps) => {
-                crate::logging::info(&format!(
-                    "listed {} MSIX application(s) in {:.1}s",
-                    apps.len(),
-                    started.elapsed().as_secs_f64()
-                ));
-                apps
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            match parse(&text) {
+                Some(apps) => {
+                    crate::logging::info(&format!(
+                        "listed {} MSIX application(s) in {:.1}s",
+                        apps.len(),
+                        started.elapsed().as_secs_f64()
+                    ));
+                    (apps, Families::parse(&text))
+                }
+                None => {
+                    crate::logging::warn("could not list the MSIX applications: the query's output was cut short");
+                    (Vec::new(), None)
+                }
             }
-            None => {
-                crate::logging::warn("could not list the MSIX applications: the query's output was cut short");
-                Vec::new()
-            }
-        },
+        }
         Ok(output) => {
             crate::logging::warn(&format!(
                 "could not list the MSIX applications: PowerShell exited with {}: {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
-            Vec::new()
+            (Vec::new(), None)
         }
         Err(err) => {
             crate::logging::warn(&format!("could not run PowerShell to list the MSIX applications: {err:#}"));
-            Vec::new()
+            (Vec::new(), None)
         }
+    }
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct WindowsPackageInventory {
+    pub complete: bool,
+    families: Vec<PackageFamily>,
+    /// A linked WinGet id must not restore evidence rejected for this primary row.
+    #[serde(rename = "disputedTitles", skip_serializing_if = "Vec::is_empty")]
+    disputed_titles: Vec<String>,
+    /// Only product codes already present in this inventory and independently
+    /// matched to the machine's Windows Installer registration.
+    #[serde(rename = "installerCodes", skip_serializing_if = "Vec::is_empty")]
+    pub installer_codes: Vec<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PackageFamily {
+    name: String,
+    version: String,
+    per_user: bool,
+    family: String,
+}
+
+/// Keep the Windows package name and publisher id together. Do not pick one
+/// publisher when two families use the same name, even at different versions.
+#[derive(Default)]
+pub struct Families {
+    // Installed versions start per-user. Only provisioning of that very same
+    // signed family and version can establish machine scope.
+    by_name: BTreeMap<String, Option<(String, HashMap<String, bool>)>>,
+}
+
+impl Families {
+    fn parse(output: &str) -> Option<Self> {
+        if output.lines().last()?.trim() != "DONE" { return None; }
+        let mut result = Self::default();
+        for line in output.lines().filter_map(|line| line.strip_prefix("FAMILY\t")) {
+            let (family, version) = line.split_once('\t')?;
+            let (name, publisher) = family.split_once('_')?;
+            if !(3..=50).contains(&name.len()) ||
+                !name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) ||
+                publisher.len() != 13 ||
+                !publisher.bytes().all(|b| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&b.to_ascii_lowercase())) ||
+                version.split('.').count() != 4 ||
+                !version.split('.').all(|part| part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u16>().is_ok()) {
+                return None;
+            }
+            let key = name.to_ascii_lowercase();
+            let entry = result.by_name.entry(key).or_insert_with(|| Some((family.to_owned(), Default::default())));
+            if let Some((seen, versions)) = entry {
+                if family.eq_ignore_ascii_case(seen) {
+                    versions.insert(version.to_owned(), false);
+                } else {
+                    *entry = None;
+                }
+            }
+        }
+        // Keep framework scope separate from the primary inventory reducer.
+        // Provisioning alone never supplies a signature or an installed copy.
+        for full in output.lines().filter_map(|line| line.strip_prefix("PROVISIONED\t")
+            .or_else(|| line.strip_prefix("FAMILY_PROVISIONED\t"))) {
+            let Some((name, version, publisher)) = split_full_name(full) else { continue };
+            let Some(row) = result.by_name.get_mut(&name.to_ascii_lowercase()) else { continue };
+            if let Some((family, versions)) = row {
+                if !family.eq_ignore_ascii_case(&format!("{name}_{publisher}")) {
+                    *row = None;
+                } else if let Some(provisioned) = versions.get_mut(version) {
+                    *provisioned = true;
+                }
+            }
+        }
+        Some(result)
+    }
+
+    pub fn bind(&self, apps: &[InstalledApp]) -> WindowsPackageInventory {
+        let mut result = WindowsPackageInventory { complete: true, ..Default::default() };
+        let mut primary = std::collections::HashSet::new();
+        for app in apps {
+            // Match the server's first row per name. An additional version cannot
+            // provide evidence about the primary copy, even for the same package.
+            if !primary.insert(app.name.trim().to_lowercase()) { continue; }
+            // Registry programs can share a display name with an unrelated package.
+            if app.application_identifier.is_some() && app.package_manager.as_deref() != Some(crate::system_info::WINGET_NAME) {
+                continue;
+            }
+            let store = app.name == crate::system_info::MICROSOFT_STORE_NAME;
+            let key = if store { "microsoft.windowsstore".to_owned() } else { app.name.to_ascii_lowercase() };
+            let Some(row) = self.by_name.get(&key) else { continue };
+            if result.families.len() + result.disputed_titles.len() == 512 { return WindowsPackageInventory::default(); }
+            let per_user = app.per_user_only.unwrap_or(false);
+            let binding = row.as_ref().filter(|(family, versions)| {
+                versions.get(&app.version).copied() == Some(!per_user) &&
+                    (!store || family.eq_ignore_ascii_case("Microsoft.WindowsStore_8wekyb3d8bbwe"))
+            });
+            let Some((family, _)) = binding else {
+                result.complete = false;
+                result.disputed_titles.push(app.name.clone());
+                continue;
+            };
+            result.families.push(PackageFamily {
+                name: app.name.clone(),
+                version: app.version.clone(),
+                per_user,
+                family: family.clone(),
+            });
+        }
+        result
     }
 }
 
@@ -225,6 +353,92 @@ mod tests {
 
     fn row<'a>(apps: &'a [InstalledApp], name: &str) -> &'a InstalledApp {
         apps.iter().find(|app| app.name == name).unwrap_or_else(|| panic!("no row named {name}"))
+    }
+
+    #[test]
+    fn signed_families_only_describe_the_reported_copy_without_granting_it_an_id() {
+        let text = "INSTALLED\tExample.App\t1.2.3.4\tabcd1234efg56\r\n\
+                    FAMILY\tExample.App_abcd1234efg56\t1.2.3.4\r\n\
+                    FAMILY\tMicrosoft.Runtime_8wekyb3d8bbwe\t2.0.0.0\r\nDONE\r\n";
+        let mut apps = parse(text).unwrap();
+        let families = Families::parse(text).unwrap();
+        let result = families.bind(&apps);
+        assert!(result.complete);
+        assert_eq!(serde_json::to_value(&result).unwrap(), serde_json::json!({
+            "complete":true, "families":[{"name":"Example.App","version":"1.2.3.4","perUser":true,"family":"Example.App_abcd1234efg56"}]
+        }));
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].application_identifier, None);
+        let second = apps[0].clone();
+        apps[0].version = "1.2.3.5".into();
+        apps.push(second);
+        assert!(families.bind(&apps).families.is_empty());
+        apps[0].version = "1.2.3.4".into();
+        apps[0].application_identifier = Some("uninstall-key".into());
+        assert!(families.bind(&apps).families.is_empty());
+    }
+
+    #[test]
+    fn provisioning_must_match_the_signed_version_and_publisher_of_the_primary_copy() {
+        for (provisioned, accepted) in [
+            ("example.app_1.0.0.0_neutral_~_abcd1234efg56", true),
+            ("Example.App_2.0.0.0_x64__abcd1234efg56", false),
+            ("Example.App_1.0.0.0_x64__2222222222222", false),
+        ] {
+            let output = format!("INSTALLED\tExample.App\t1.0.0.0\tabcd1234efg56\n\
+                FAMILY\tExample.App_abcd1234efg56\t1.0.0.0\nPROVISIONED\t{provisioned}\nDONE");
+            let apps = parse(&output).unwrap();
+            assert_eq!(apps[0].version, "1.0.0.0");
+            assert_eq!(apps[0].per_user_only, None, "the ordinary inventory reducer stays unchanged");
+            let bound = Families::parse(&output).unwrap().bind(&apps);
+            assert_eq!(bound.complete, accepted);
+            assert_eq!(bound.families.len(), if accepted { 1 } else { 0 });
+            if accepted {
+                assert!(!bound.families[0].per_user);
+                assert!(bound.disputed_titles.is_empty());
+            } else {
+                assert_eq!(serde_json::to_value(&bound).unwrap(), serde_json::json!({
+                    "complete":false, "families":[], "disputedTitles":["Example.App"]
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn a_framework_can_only_bind_to_the_exact_reported_winget_scope() {
+        let family = "FAMILY\tExample.Runtime_1111111111111\t1.0.0.0\n";
+        let provisioned = "FAMILY_PROVISIONED\tExample.Runtime_1.0.0.0_x64__1111111111111\n";
+        let text = format!("{family}{provisioned}DONE");
+        assert!(parse(&text).unwrap().is_empty(), "no new inventory rows for frameworks");
+        let mut apps = parse("PROVISIONED\tExample.Runtime_1.0.0.0_x64__1111111111111\nDONE").unwrap();
+        apps[0].package_manager = Some(crate::system_info::WINGET_NAME.into());
+        apps[0].application_identifier = Some(r"MSIX\Example.Runtime_1.0.0.0_x64__1111111111111".into());
+        let machine = Families::parse(&text).unwrap();
+        assert_eq!(machine.bind(&apps).families.len(), 1);
+        let user = Families::parse(&format!("{family}DONE")).unwrap();
+        assert!(user.bind(&apps).families.is_empty());
+        apps[0].per_user_only = Some(true);
+        assert!(machine.bind(&apps).families.is_empty());
+        assert!(user.bind(&apps).families[0].per_user);
+    }
+
+    #[test]
+    fn missing_conflicting_and_malformed_family_identity_never_supply_evidence() {
+        let apps = parse("INSTALLED\tExample.App\t1.2.3.4\tabcd1234efg56\nDONE\n").unwrap();
+        let family = "FAMILY\tExample.App_abcd1234efg56\t1.2.3.4\n";
+        assert!(Families::parse(family).is_none());
+        for invalid in ["path\\file", "user@example.org", "test_S-1-5-21", "App_bad", "App_1111111111111\textra"] {
+            assert!(Families::parse(&format!("FAMILY\t{invalid}\t1.2.3.4\nDONE")).is_none());
+        }
+        for invalid in ["1.0", "-1.0.0.0", "1.2.65536.4", "1.2.3.beta"] {
+            assert!(Families::parse(&format!("FAMILY\tExample.App_abcd1234efg56\t{invalid}\nDONE")).is_none());
+        }
+        let text = format!("{family}FAMILY\texample.app_8wekyb3d8bbwe\t1.2.3.5\nDONE");
+        let conflict = Families::parse(&text).unwrap().bind(&apps);
+        assert!(!conflict.complete);
+        assert!(conflict.families.is_empty());
+        assert!(Families::parse("DONE").unwrap().bind(&[]).complete);
+        assert!(!WindowsPackageInventory::default().complete);
     }
 
     #[test]

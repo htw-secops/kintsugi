@@ -7,10 +7,14 @@ import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/core/platform/page_navigator.dart';
 import 'package:kintsugi_web/core/router/app_router.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/data/models/kev_coverage_mapper.dart';
 import 'package:kintsugi_web/domain/entities/kev_coverage_gaps.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/kev_coverage_dialog.dart';
+import 'package:kintsugi_web/presentation/vulnerabilities/kev_coverage_notice.dart';
+
+import '../support/kev_coverage.dart';
 
 class _Repository implements KevCoverageGapsRepository {
   int reads = 0;
@@ -110,6 +114,64 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('shows earlier checks as verification work on a narrow screen', (tester) async {
+    const candidate = 'CVE-2026-12345';
+    repository.respond = () async => _review([
+      const KevCoverageGap(
+        hostId: 'device',
+        hostname: 'Workstation',
+        serial: 'SERIAL',
+        platform: 'Windows',
+        agentVersion: '1.0',
+        lastSeenUtc: null,
+        reasons: ['no_assessment', 'last_known', 'unverified_version'],
+        heldFindings: 0,
+        candidateCves: [candidate],
+        storedChecks: KevStoredChecks(9, 1, 0, [candidate]),
+        examples: ['Example app 1.0'],
+      ),
+    ]);
+    await open(tester, size: const Size(390, 844));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No current assessment'), findsOneWidget);
+    expect(find.textContaining('Earlier inventory · Apps 9 · Operating systems 1'), findsOneWidget);
+    expect(find.textContaining('Candidate CVEs · $candidate'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('summarises earlier checks separately from the live total', (tester) async {
+    final coverage = kevCoverageFromJson({
+      ...kevCoverageJson(),
+      'historyCheckedWindowsBuilds': 3,
+      'applicationsWithoutRule': 5,
+      'screenedApplications': 250,
+      'assessedApplicationsWithoutMapping': 37,
+      'unidentifiedApplications': 42,
+      'lastKnownOnlyDevices': 3,
+      'lastKnownApplications': 10,
+      'lastKnownOperatingSystems': 2,
+      'observedPackages': 9,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SizedBox(width: 310, child: KevCoverageNotice(coverage: coverage)),
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('44 of 48 managed devices'), findsOneWidget);
+    expect(find.textContaining('3 devices with earlier evidence only'), findsOneWidget);
+    expect(find.textContaining('5 apps had no matching rule'), findsOneWidget);
+    expect(find.textContaining('37 apps assessed without a saved mapping'), findsOneWidget);
+    expect(find.textContaining('250 of 250 reported apps'), findsOneWidget);
+    expect(find.textContaining('42 still need product identification'), findsOneWidget);
+    expect(find.textContaining('9 additional packages'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('loads on demand, retries an error and expires a previously current empty review', (tester) async {
     final pending = Completer<KevCoverageGaps>();

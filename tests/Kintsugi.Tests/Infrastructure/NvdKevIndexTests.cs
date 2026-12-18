@@ -4,6 +4,7 @@ using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 using Kintsugi.Infrastructure.Vulnerabilities;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Kintsugi.Tests.Infrastructure;
@@ -18,9 +19,12 @@ public sealed class NvdKevIndexTests
     private sealed class Pages(params object[] pages) : HttpMessageHandler
     {
         public List<Uri> Requests { get; } = [];
+        public Action<int>? OnRequest { get; init; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Requests.Add(request.RequestUri!);
+            OnRequest?.Invoke(Requests.Count);
+            token.ThrowIfCancellationRequested();
             var page = pages[Requests.Count - 1];
             return Task.FromResult(page as HttpResponseMessage ?? new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -42,6 +46,96 @@ public sealed class NvdKevIndexTests
         new { criteria, vulnerable, versionEndExcluding = upper };
 
     private static object One(params object[] cpeMatch) => new { nodes = new[] { new { @operator = "OR", cpeMatch } } };
+
+    [Fact]
+    public async Task NewCisaIdsCanSupplyVersionEvidenceBeforeTheNvdKevFlagAndRetryMissingRules()
+    {
+        const string late = "CVE-2026-1234", pending = "CVE-2026-1235", absent = "CVE-2026-1236";
+        var bulk = Page(0, 1, Advisory(ChromeId, One(Match())));
+        var pages = new Pages(bulk, Page(0, 2, Advisory(late, One(Match(upper: "145"))), Advisory(pending)),
+            bulk, Page(0, 1, Advisory(pending, One(Match(upper: "158")))));
+        var client = Client(pages);
+        var index = await client.ReadKevAsync(null, [ChromeId, late, "private&x=1", late, pending, absent], Ct);
+        Assert.Equal($"?cveIds={late},{pending},{absent}", pages.Requests[1].Query);
+        Assert.True(index.Evaluate(Chrome, "144.0", "windows")[late]);
+        Assert.False(index.Evaluate(Chrome, "145.0", "windows")[late]);
+        Assert.Contains((Chrome, late), index.ApplicationRules);
+        Assert.Contains(pending, index.Unresolved);
+        Assert.DoesNotContain(absent, index.Published.Keys);
+        Assert.DoesNotContain(index.ApplicationRules, r => r.Cve == pending);
+        var next = await client.ReadKevAsync(null, [ChromeId, pending], Ct);
+        Assert.True(next.Evaluate(Chrome, "157.1", "windows")[pending]);
+        Assert.Empty(next.Unresolved);
+    }
+
+    [Fact]
+    public async Task InvalidSupplementsNeverLeakAPartialRuleOrDiscardTheBulkIndex()
+    {
+        const string id = "CVE-2026-7777";
+        var requested = Advisory(id, One(Match()));
+        foreach (var supplement in new object[]
+        {
+            Page(0, 2, requested), Page(1, 1, requested), Page(0, 2, requested, requested),
+            Page(0, 2, requested, Advisory("CVE-2026-8888", One(Match()))),
+            new { totalResults = 1, startIndex = 0, resultsPerPage = 2, vulnerabilities = new[] { requested } },
+            new HttpResponseMessage(HttpStatusCode.TooManyRequests),
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{") }
+        })
+        {
+            var pages = new Pages(Page(0, 1, Advisory(ChromeId, One(Match()))), supplement);
+            var index = await Client(pages).ReadKevAsync(null, [id, "CVE-2026-7778"], Ct);
+            Assert.Equal(ChromeId, Assert.Single(index.Published).Key);
+            Assert.Equal(ChromeId, Assert.Single(index.ApplicationRules).Cve);
+        }
+    }
+
+    [Fact]
+    public async Task SupplementsAreBoundedOptionalAndCancellable()
+    {
+        var bulk = Page(0, 1, Advisory(ChromeId, One(Match())));
+        var ids = Enumerable.Range(1000, 101).Select(i => $"CVE-2026-{i}").ToArray();
+        var pages = new Pages(bulk, Page(0, 0), bulk);
+        var client = Client(pages);
+        await client.ReadKevAsync(null, ids, Ct);
+        Assert.Equal("?cveIds=" + string.Join(',', ids.Take(100)), pages.Requests[1].Query);
+        await client.ReadKevAsync(null, [ChromeId, "CVE-2026-123&", "CVE-2026-" + new string('1', 50)], Ct);
+        Assert.Equal(3, pages.Requests.Count);
+        using var stop = new CancellationTokenSource();
+        var cancelled = new Pages(bulk, Page(0, 0)) { OnRequest = i => { if (i == 2) stop.Cancel(); } };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Client(cancelled).ReadKevAsync(null, ids, stop.Token));
+    }
+
+    [Fact]
+    public async Task MissingAdvisoriesRotateAcrossHourlyClientScopesEvenAfterSuccessOrFailure()
+    {
+        var ids = Enumerable.Range(1000, 201).Select(i => $"CVE-2026-{i}").ToArray();
+        var bulk = Page(0, 1, Advisory(ChromeId, One(Match())));
+        var pages = new Pages(bulk, Page(0, 1, Advisory(ids[0], One(Match()))),
+            bulk, new HttpResponseMessage(HttpStatusCode.TooManyRequests),
+            bulk, Page(0, 1, Advisory(ids[200], One(Match()))),
+            bulk, Page(0, 0));
+        var services = new ServiceCollection().AddSingleton<NvdRateLimiter>().AddSingleton<NvdSupplementRotation>();
+        services.AddHttpClient<INvdKevClient, NvdClient>().ConfigurePrimaryHttpMessageHandler(() => pages);
+        await using var provider = services.BuildServiceProvider();
+        async Task<INvdKevIndex> Read(string[] active)
+        {
+            using var scope = provider.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<INvdKevClient>().ReadKevAsync("key", active, Ct);
+        }
+
+        var active = new[] { ChromeId, ids[0], "invalid" }.Concat(ids).ToArray();
+        Assert.True((await Read(active)).Evaluate(Chrome, "1.0", "windows")[ids[0]]);
+        Assert.Single((await Read(active)).Published);
+        var third = await Read(active);
+        Assert.True(third.Evaluate(Chrome, "1.0", "windows")[ids[200]]);
+        Assert.DoesNotContain(ids[0], third.Published.Keys);
+        await Read([ids[150], "CVE-2026-9000", ChromeId]);
+        Assert.Equal(8, pages.Requests.Count);
+        Assert.Equal("?cveIds=" + string.Join(',', ids.Take(100)), pages.Requests[1].Query);
+        Assert.Equal("?cveIds=" + string.Join(',', ids.Skip(100).Take(100)), pages.Requests[3].Query);
+        Assert.Equal("?cveIds=" + string.Join(',', ids.Take(99).Prepend(ids[200])), pages.Requests[5].Query);
+        Assert.Equal("?cveIds=CVE-2026-9000," + ids[150], pages.Requests[7].Query);
+    }
 
     [Fact]
     public async Task AllPagesOnceAndOnlyLocalVersionChecks()

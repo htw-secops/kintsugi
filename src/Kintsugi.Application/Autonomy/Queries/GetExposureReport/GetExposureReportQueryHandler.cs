@@ -21,7 +21,7 @@ public sealed class GetExposureReportQueryHandler(
             reading.Findings.Select(f => f.Cve).Distinct(StringComparer.Ordinal).ToList(), cancellationToken);
         var today = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
         var history = (await snapshots.GetSinceAsync(today.AddDays(-ExposureReport.TrendDays), cancellationToken))
-            .Where(s => s.Basis == KevBacklogSnapshot.NativeBasis && s.SnapshotDateUtc < today)
+            .Where(s => s.Basis == KevBacklogSnapshot.CurrentSeries && s.SnapshotDateUtc < today)
             .OrderByDescending(s => s.SnapshotDateUtc)
             .TakeWhile((s, i) => s.Coverage is { Partial: false } &&
                 s.Coverage.AssessmentVersion == reading.Refresh.Coverage?.AssessmentVersion &&

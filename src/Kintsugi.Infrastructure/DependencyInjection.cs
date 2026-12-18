@@ -259,9 +259,12 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient<OfficeKevClient>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddHttpClient<WingetCatalogueClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddSingleton<KevEvidenceStore>();
         services.AddScoped<IAutomaticPatchGuard, AutomaticPatchGuard>();
         services.AddSingleton<NvdRateLimiter>();
+        services.AddSingleton<NvdSupplementRotation>();
         // OSV, for Linux distribution packages. Deliberately not behind NvdRateLimiter: that
         // limiter exists for NVD's per-address window, and OSV publishes no key and no limit.
         services.AddHttpClient<IOsvClient, OsvClient>();

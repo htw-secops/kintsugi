@@ -434,6 +434,13 @@ class _GapTable extends StatelessWidget {
           style: Theme.of(context).textTheme.titleSmall,
         ),
         if (steps.isNotEmpty) HintText(steps.join(' ')),
+        if (row.storedChecks case final stored?)
+          Text(
+            stored.applications + stored.operatingSystems + stored.packages == 0
+                ? 'Earlier inventory · Partial checks only · ${stored.candidateCves.join(', ')}'
+                : 'Earlier inventory · Apps ${stored.applications} · Operating systems ${stored.operatingSystems} · '
+                      'Packages ${stored.packages} · ${stored.candidateCves.length} possible KEVs to recheck',
+          ),
         if (row.heldFindings > 0)
           Text(
             '${row.heldFindings} previous ${row.heldFindings == 1 ? 'detection' : 'detections'} held for verification',
@@ -488,10 +495,18 @@ bool _matches(KevCoverageGap item, String query) {
 String _label(String code) => _guidance[code]?.$1 ?? code.replaceAll('_', ' ');
 
 const _guidance = <String, (String, String)>{
-  'no_assessment': ('No assessment', 'Check the latest inventory and assessment status.'),
+  'no_assessment': ('No current assessment', 'Check the latest inventory and assessment status.'),
+  'last_known': ('Earlier inventory checked', 'New inventory is checked automatically when the device reports.'),
+  'windows_history': (
+    'Windows build corroborated',
+    'Update history matches the build. Refresh the direct OS inventory.',
+  ),
+  'observed_packages': ('Individual package checks', 'Collect a complete package inventory to verify removals.'),
   'missing_os': ('Missing OS inventory', 'Verify the operating system and build.'),
   'missing_apps': ('Missing app inventory', 'Check the application inventory report.'),
   'missing_packages': ('Missing package inventory', 'Check the system package inventory report.'),
+  'missing_store': ('Incomplete Store scan', 'The Windows agent retries the scan automatically.'),
+  'package_rule': ('Package identified', 'Kintsugi checks the package again as new product and version rules arrive.'),
   'missing_profiles': ('Incomplete profile scan', 'Verify inventory for all user profiles.'),
   'recent_profiles': ('Earlier profile data', 'Check current installations in each user profile.'),
   'stale_inventory': (
@@ -499,7 +514,7 @@ const _guidance = <String, (String, String)>{
     'Check the last successful inventory report. A check-in alone is insufficient.',
   ),
   'failed_inventory': ('Failed inventory', 'Check agent logs for collection errors.'),
-  'unmapped': ('Unmapped products', 'Check the product identity in CVE Mapping.'),
+  'unmapped': ('Unmapped products', 'Kintsugi retries product matching as inventory and advisory evidence change.'),
   'pending_advisories': ('Pending advisories', 'Check the advisory source and refresh status.'),
   'windows_release': ('Release evidence missing', 'Check the Windows release against the Microsoft advisory.'),
   'windows_component': ('Optional component', 'Verify whether the affected Windows feature is installed.'),

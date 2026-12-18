@@ -57,6 +57,7 @@ public partial class KevExposureRepositoryTests
 
     private sealed class AdvisoryIndex(string cve, Func<KevProduct, string, bool?> applies) : INvdKevIndex
     {
+        public IEnumerable<(KevProduct Product, string Cve)> ApplicationRules => [];
         public IReadOnlyDictionary<string, DateTimeOffset?> Published { get; } =
             new Dictionary<string, DateTimeOffset?> { [cve] = DateTimeOffset.UtcNow.AddYears(-2) };
         public IReadOnlySet<string> Unresolved { get; } = new HashSet<string>();

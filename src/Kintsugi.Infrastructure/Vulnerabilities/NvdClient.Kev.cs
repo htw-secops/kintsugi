@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using Kintsugi.Application.Common.Exceptions;
+using Microsoft.Extensions.Logging;
 
 namespace Kintsugi.Infrastructure.Vulnerabilities;
 
@@ -7,14 +8,39 @@ public readonly record struct KevProduct(string Part, string Vendor, string Prod
 
 public interface INvdKevClient
 {
-    Task<INvdKevIndex> ReadKevAsync(string? apiKey, CancellationToken cancellationToken);
+    Task<INvdKevIndex> ReadKevAsync(string? apiKey, IReadOnlyCollection<string> cisaIds, CancellationToken cancellationToken);
 }
 
 public interface INvdKevIndex
 {
     IReadOnlyDictionary<string, DateTimeOffset?> Published { get; }
     IReadOnlySet<string> Unresolved { get; }
+    IEnumerable<(KevProduct Product, string Cve)> ApplicationRules { get; }
     IReadOnlyDictionary<string, bool?> Evaluate(KevProduct product, string version, string? platform);
+}
+
+/// <summary>Typed clients are recreated every refresh. Share the order in which
+/// missing public CVEs were attempted, never the results or their freshness.</summary>
+public sealed class NvdSupplementRotation
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<string, long> _attempted = new(StringComparer.Ordinal);
+    private long _sequence;
+
+    internal string[] Next(IEnumerable<string> missing)
+    {
+        var ids = missing.Distinct(StringComparer.Ordinal).ToArray();
+        lock (_gate)
+        {
+            foreach (var resolved in _attempted.Keys.Except(ids, StringComparer.Ordinal).ToArray())
+                _attempted.Remove(resolved);
+            // A stable sort keeps the caller's newest-first order for untried IDs.
+            // Even an unavailable supplement moves to the back of the queue.
+            var batch = ids.OrderBy(id => _attempted.GetValueOrDefault(id)).Take(100).ToArray();
+            foreach (var id in batch) _attempted[id] = ++_sequence;
+            return batch;
+        }
+    }
 }
 
 /// <summary>
@@ -24,11 +50,35 @@ public interface INvdKevIndex
 /// </summary>
 public partial class NvdClient
 {
-    public async Task<INvdKevIndex> ReadKevAsync(string? apiKey, CancellationToken cancellationToken)
+    public Task<INvdKevIndex> ReadKevAsync(string? apiKey, CancellationToken cancellationToken) =>
+        ReadKevAsync(apiKey, [], cancellationToken);
+
+    private static bool ValidId(string? id) => id is { Length: <= 32 } &&
+        System.Text.RegularExpressions.Regex.IsMatch(id, @"\ACVE-[0-9]{4}-[0-9]{4,}\z");
+
+    public async Task<INvdKevIndex> ReadKevAsync(string? apiKey, IReadOnlyCollection<string> cisaIds, CancellationToken cancellationToken)
     {
         var published = new Dictionary<string, DateTimeOffset?>(StringComparer.OrdinalIgnoreCase);
         var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var index = new Dictionary<KevProduct, List<Advisory>>();
+        void Add(CveItem cve)
+        {
+            var id = cve.Id!;
+            if (!published.TryAdd(id, ParseTimestamp(cve.Published)))
+                throw new ExternalServiceException("Repeated NVD KEV identifier.");
+            var advisory = Compile(id, cve.Configurations);
+            if (advisory == null)
+            {
+                unresolved.Add(id);
+                return;
+            }
+            foreach (var product in advisory.Products)
+            {
+                if (!index.TryGetValue(product, out var list)) index.Add(product, list = []);
+                list.Add(advisory);
+            }
+        }
+
         int? expected = null;
         for (var page = 0; page < MaxCvePages; page++)
         {
@@ -43,33 +93,64 @@ public partial class NvdClient
 
             foreach (var item in rows)
             {
-                if (item?.Cve is not { Id: { } id } cve ||
-                    !System.Text.RegularExpressions.Regex.IsMatch(id, @"\ACVE-[0-9]{4}-[0-9]{4,}\z") ||
-                    !published.TryAdd(id, ParseTimestamp(cve.Published)))
-                    throw new ExternalServiceException("Invalid or repeated NVD KEV identifier.");
-
-                var advisory = Compile(id, cve.Configurations);
-                if (advisory == null)
-                {
-                    unresolved.Add(id);
-                    continue;
-                }
-                foreach (var product in advisory.Products)
-                {
-                    if (!index.TryGetValue(product, out var list)) index.Add(product, list = []);
-                    list.Add(advisory);
-                }
+                if (item?.Cve is not { } cve || !ValidId(cve.Id))
+                    throw new ExternalServiceException("Invalid NVD KEV identifier.");
+                Add(cve);
             }
             if (published.Count == total)
+            {
+                // NVD can publish a CVE and its affected versions before adding the hasKev
+                // flag. Rotate missing public IDs across hourly refreshes, including
+                // those with no configurations. No inventory leaves the server.
+                var missing = _supplements.Next(cisaIds.Where(id => ValidId(id) && !published.ContainsKey(id)));
+                if (missing.Length > 0)
+                    foreach (var cve in await SupplementAsync(missing, apiKey, cancellationToken)) Add(cve);
                 return new KevIndex(published.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
                     unresolved.ToFrozenSet(StringComparer.OrdinalIgnoreCase), index.ToFrozenDictionary());
+            }
         }
         throw new ExternalServiceException("NVD KEV page limit reached.");
+    }
+
+    private async Task<IReadOnlyList<CveItem>> SupplementAsync(string[] requested, string? apiKey, CancellationToken cancellationToken)
+    {
+        // One request, including the shared anonymous rate limit window. An unavailable
+        // supplement leaves the missing IDs unresolved without discarding complete pages.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(40));
+        try
+        {
+            var response = await GetAsync<CveResponse>(
+                $"{CveEndpoint}?cveIds={string.Join(',', requested)}", apiKey, timeout.Token);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (response?.Vulnerabilities is not { } rows || response.StartIndex != 0 ||
+                response.TotalResults != rows.Count || response.ResultsPerPage != rows.Count || rows.Count > requested.Length)
+                throw new ExternalServiceException("Incomplete NVD CVE supplement.");
+            var remaining = requested.ToHashSet(StringComparer.Ordinal);
+            var accepted = new List<CveItem>(rows.Count);
+            foreach (var row in rows)
+            {
+                if (row?.Cve is not { Id: { } id } cve || !remaining.Remove(id))
+                    throw new ExternalServiceException("Unexpected or repeated NVD CVE supplement identifier.");
+                accepted.Add(cve);
+            }
+            return accepted;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+            ex is ExternalServiceException or System.Text.Json.JsonException or OperationCanceledException or IOException)
+        {
+            _logger.LogWarning("NVD KEV supplement unavailable, missing IDs remain unresolved ({ErrorType})", ex.GetType().Name);
+            return [];
+        }
     }
 
     private sealed record KevIndex(IReadOnlyDictionary<string, DateTimeOffset?> Published,
         IReadOnlySet<string> Unresolved, FrozenDictionary<KevProduct, List<Advisory>> ByProduct) : INvdKevIndex
     {
+        // Compiled vulnerable products only. Environment prerequisites never identify an installation.
+        public IEnumerable<(KevProduct Product, string Cve)> ApplicationRules =>
+            ByProduct.Where(p => p.Key.Part == "a").SelectMany(p => p.Value.Select(a => (p.Key, a.Id)));
+
         public IReadOnlyDictionary<string, bool?> Evaluate(KevProduct product, string version, string? platform)
         {
             var key = product with { SoftwareEdition = null };

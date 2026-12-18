@@ -44,6 +44,36 @@ const _response = {
 };
 
 void main() {
+  test('earlier candidate evidence stays separate and cannot invent a current candidate', () {
+    const stored = {
+      'applications': 8,
+      'operatingSystems': 1,
+      'packages': 0,
+      'candidateCves': ['CVE-2026-12345'],
+    };
+    read(Map<String, Object> checks) => kevCoverageGapsFromJson({
+      ..._response,
+      'items': [
+        {..._managed, 'storedChecks': checks},
+      ],
+    }).items.single.storedChecks;
+    final evidence = read(stored)!;
+    expect(evidence.applications, 8);
+    expect(evidence.operatingSystems, 1);
+    expect(evidence.candidateCves, ['CVE-2026-12345']);
+    final partial = {...stored, 'applications': 0, 'operatingSystems': 0};
+    expect(read(partial)!.candidateCves, ['CVE-2026-12345']);
+    expect(() => read({...partial, 'candidateCves': <String>[]}), throwsA(isA<ApiException>()));
+    expect(() => read({...stored, 'packages': -1}), throwsA(isA<ApiException>()));
+    expect(
+      () => read({
+        ...stored,
+        'candidateCves': ['CVE-2026-88888'],
+      }),
+      throwsA(isA<ApiException>()),
+    );
+  });
+
   test('reads the entire review with one parameterless admin GET and retains new gap codes', () async {
     final requests = <http.Request>[];
     final api = ApiClient(

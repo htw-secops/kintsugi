@@ -1562,6 +1562,23 @@ never patched) and `perUserOnly` unless provisioned. Package names, not display 
 rows. A name another source already reported keeps that source's row (`service::msix_rows_not_already_reported`), which
 happens when SYSTEM has a staged copy and winget lists it. A query that fails or is cut short (no `DONE` line) reports no
 MSIX rows that hour and logs why. A software title detects these rows by name or "detect as" prefix like any other.
+
+The same pass collects optional reporting evidence for the primary installation
+of each name. Keep Store and System signed package families only for installed
+copies with the same name, version and scope. Require provisioning for that
+specific family and version before reporting machine scope. Include frameworks
+already on the list. Report conflicts in `disputedTitles` so a WinGet identifier
+cannot reinstate the rejected family. The separate publisher list
+requires agreement across registry observations for one name, version and scope.
+For a machine MSI the service can corroborate an already reported product code
+against the machine Installer registry's name, version and publisher. These reads
+never run an installer, grant patch authority or send a user identity.
+
+Within the same Windows build and registration hour the service can repeat the
+inventory once after a failed scan or a first sign-in. Leave the scheduled check-in
+alone and skip the retry if the next one is within five minutes. This path runs
+only the inventory report and never repeats the installation or policy passes.
+
 `service::tests::real_inventory_as_the_check_in_sends_it` (ignored) prints the whole inventory; run it as SYSTEM.
 
 ## Why a PC is behind: the Windows Update policy and last scan

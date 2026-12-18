@@ -6,6 +6,47 @@ import 'package:kintsugi_web/data/models/vulnerability_mapper.dart';
 import '../support/kev_coverage.dart';
 
 void main() {
+  test('current, individual and earlier checks have disjoint totals', () {
+    final raw = {
+      ...kevCoverageJson(),
+      'assessmentVersion': 'native-advisories-v3',
+      'historyCheckedWindowsBuilds': 3,
+      'screenedApplications': 250,
+      'unidentifiedApplications': 0,
+      'assessedApplicationsWithoutMapping': 91,
+      'applicationsWithoutRule': 110,
+      'lastKnownOnlyDevices': 4,
+      'lastKnownApplications': 70,
+      'lastKnownOperatingSystems': 2,
+      'observedPackages': 150,
+      'lastKnownPackages': 200,
+    };
+    final result = kevCoverageFromJson(raw)!;
+    expect(result.hasEarlierChecks, isTrue);
+    expect((result.screenedApplications, result.assessedApplicationsWithoutMapping), (250, 91));
+    expect((result.assessedDevices, result.lastKnownOnlyDevices), (44, 4));
+    expect((result.historyCheckedWindowsBuilds, result.lastKnownOperatingSystems), (3, 2));
+    expect((result.applicationsWithoutRule, result.lastKnownApplications), (110, 70));
+    expect((result.observedPackages, result.lastKnownPackages), (150, 200));
+    expect(kevCoverageFromJson({...raw}..remove('lastKnownPackages')), isNull);
+    for (final invalid in [
+      {'lastKnownOnlyDevices': 5},
+      {'lastKnownApplications': 1, 'lastKnownOperatingSystems': 0, 'lastKnownPackages': 0},
+      {'applicationsWithoutRule': 181},
+      {'screenedApplications': 251},
+      {'unidentifiedApplications': 1},
+      {'assessedApplicationsWithoutMapping': 181},
+      {'historyCheckedWindowsBuilds': 10},
+      {'lastKnownApplications': 71},
+      {'observedPackages': 151},
+      {'lastKnownPackages': -1},
+      {'lastKnownOperatingSystems': 3},
+      {'partial': false},
+    ]) {
+      expect(kevCoverageFromJson({...raw, ...invalid}), isNull);
+    }
+  });
+
   test('reads device gaps, assessed installations, titles and findings separately', () {
     final c = kevCoverageFromJson(kevCoverageJson())!;
     expect(c.assessmentVersion, 'assessment-v2');

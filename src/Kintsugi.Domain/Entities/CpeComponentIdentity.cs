@@ -35,6 +35,7 @@ public static partial class CpeComponentIdentity
         ("microsoft", "sql_server", ["microsoft sql server 2012 native client", "microsoft sql server vss writer",
             "microsoft sql server setup support files (english)", "microsoft system clr types for sql server 2019"]),
         ("microsoft", "office", ["microsoft.microsoftofficehub"]),
+        ("microsoft", "visual_c++", ["vcredist140", "vcredist2015"]),
         // The workplace CPE names mobile apps. The desktop client has a separate CPE.
         ("zoom", "workplace", ZoomDesktopNames),
         ("adobe", "acrobat", ["acrobatnotificationclient"])

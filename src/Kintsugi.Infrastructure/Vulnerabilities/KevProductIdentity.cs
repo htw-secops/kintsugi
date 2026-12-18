@@ -28,6 +28,46 @@ public static partial class KevProductIdentity
         @"(?: - (?:(?<arch>x86|x64|arm64)|(?:(?<arch>x86|x64|arm64) )?(?<build>[0-9]+(?:\.[0-9]+){2,3})))?\z", RegexOptions.CultureInvariant)]
     private static partial Regex VisualRuntime();
 
+    [GeneratedRegex(@"\Amicrosoft \.net runtime(?: - ([0-9]+\.[0-9]+\.[0-9]+))? \((?:x86|x64|arm64)\)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DotNetRuntime();
+
+    [GeneratedRegex(@"\Aadobe flash player ([0-9]{1,2}) (?:npapi|ppapi|activex)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FlashPlayer();
+
+    [GeneratedRegex(@"\Asnagit 20([0-9]{2})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Snagit();
+
+    // Exact product identities in NVD's public CPE dictionary. No inference from a
+    // shared publisher, executable, partial title or the package that installs it.
+    // In particular the winget CLI and Desktop App Installer have different versions.
+    private static KevProduct? WindowsApplication(string subject, string version)
+    {
+        var parts = version.Split('.');
+        if (parts.Length is < 2 or > 4 || parts.Any(s => !uint.TryParse(s, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out _))) return null;
+        if (parts.Length == 3 && DotNetRuntime().Match(subject) is { Success: true } runtime &&
+            (!runtime.Groups[1].Success || runtime.Groups[1].Value == version) &&
+            uint.TryParse(parts[0], out var major) && major >= 5)
+            return new("a", "microsoft", ".net");
+        if (parts.Length == 4 && FlashPlayer().Match(subject) is { Success: true } flash && flash.Groups[1].Value == parts[0])
+            return new("a", "adobe", "flash_player");
+        if (parts.Length >= 3 && Snagit().Match(subject) is { Success: true } snagit && snagit.Groups[1].Value == parts[0])
+            return new("a", "techsmith", "snagit");
+
+        return subject switch
+        {
+            "cutepdf writer" => new("a", "acrosoftware", "cutepdf_writer"),
+            "gpl ghostscript" => new("a", "artifex", "gpl_ghostscript"),
+            "ad2f1837.hpsupportassistant" when parts.Length == 4 => new("a", "hp", "support_assistant"),
+            "microsoft.desktopappinstaller" when parts.Length == 4 => new("a", "microsoft", "app_installer"),
+            "msteams" when parts.Length == 4 && parts[0].Length == 5 => new("a", "microsoft", "teams", "desktop"),
+            "forticlient vpn" when parts.Length == 4 => new("a", "fortinet", "forticlient_virtual_private_network"),
+            "notepad++ (64-bit x64)" or "notepad++ (32-bit x86)" or "notepad++ (x64)" or "notepad++ (x86)"
+                => new("a", "notepad-plus-plus", "notepad++"),
+            _ => null
+        };
+    }
+
     // A confirmed compiler/mobile mapping can predate the component checks. Derive an
     // independent reporting identity only for a fresh Windows inventory. Never change the
     // stored mapping or use its patch authority, prior positive results or exclusions.
@@ -35,7 +75,7 @@ public static partial class KevProductIdentity
     {
         if (CpeComponentIdentity.IsZoomDesktop(subject) && CpeComponentIdentity.IsZoomRelease(version))
             return new("a", "zoom", "workplace_desktop");
-        if (!subject.StartsWith("microsoft visual c++ ", StringComparison.Ordinal)) return null;
+        if (!subject.StartsWith("microsoft visual c++ ", StringComparison.Ordinal)) return WindowsApplication(subject, version);
         var runtime = VisualRuntime().Match(subject);
         if (!runtime.Success || runtime.Groups["arch"].Captures.Count > 1) return null;
         // MSI commonly appends a zero revision to the three-part display version.
