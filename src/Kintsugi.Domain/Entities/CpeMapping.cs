@@ -10,13 +10,10 @@ namespace Kintsugi.Domain.Entities;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>This is the whole hard part of vulnerability assessment.</b> NVD keys every CVE to
-/// <c>cpe:2.3:&lt;part&gt;:&lt;vendor&gt;:&lt;product&gt;:&lt;version&gt;</c> and does the
-/// version-range matching itself, so once a subject has a confirmed vendor and product the rest is
-/// a query. Getting to that vendor and product is not mechanical: NVD's own CPE dictionary keyword
-/// search ranks Slackware Linux first for "slack" and ZoomText first for "zoom", and Kintsugi's
-/// inventory carries a display name, not a vendor. So a mapping is proposed by machine and
-/// <b>confirmed by a human</b>, and nothing is assessed until it has been.
+/// General CVE discovery requires a confirmed vendor and product. A dictionary keyword
+/// search can return Slackware Linux for "slack" and ZoomText for "zoom". Native KEV
+/// reporting separately checks unambiguous inventory against published version rules
+/// without creating a mapping or granting permission to patch.
 /// </para>
 /// <para>
 /// <b>Keyed on the reported name, never on <see cref="InstalledApplication"/>.</b>
@@ -26,11 +23,8 @@ namespace Kintsugi.Domain.Entities;
 /// <c>uniqueId</c> a (serial, application name) pair rather than a row id — see src/CLAUDE.md.
 /// </para>
 /// <para>
-/// A subject with no CPE is not hidden. <see cref="CpeMappingStatus.Unmapped"/> rows are counted on
-/// the Vulnerabilities screen as applications nothing has been assessed for, because a screen that
-/// lists only what it managed to match reads as full coverage and is exactly the failure this
-/// codebase refuses elsewhere (see <c>VantaResourceBuilder</c> and the eleven Vanta resource types
-/// deliberately left unsynced).
+/// The general mapping queue shows <see cref="CpeMappingStatus.Unmapped"/> subjects.
+/// Use the native coverage record for installation-level KEV coverage.
 /// </para>
 /// </remarks>
 public class CpeMapping : BaseEntity

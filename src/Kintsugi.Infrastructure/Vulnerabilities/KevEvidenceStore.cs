@@ -70,7 +70,10 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
         {
             try
             {
-                var nvd = await services.GetRequiredService<INvdKevClient>().ReadKevAsync(settings.NvdApiKey, cancellationToken);
+                var ids = await db.Vulnerabilities.AsNoTracking().Where(v => v.KnownExploited)
+                    .OrderByDescending(v => v.KevDateAddedUtc != null).ThenByDescending(v => v.KevDateAddedUtc)
+                    .ThenBy(v => v.CveId).Select(v => v.CveId).ToListAsync(cancellationToken);
+                var nvd = await services.GetRequiredService<INvdKevClient>().ReadKevAsync(settings.NvdApiKey, ids, cancellationToken);
                 evidence = evidence with { Nvd = nvd, NvdUtc = time.GetUtcNow() };
                 store.Publish(evidence);
             }

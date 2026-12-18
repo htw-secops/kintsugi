@@ -4,7 +4,12 @@ namespace Kintsugi.Domain.Entities;
 
 /// <summary>Admin-only diagnostics for the most recent assessment. Resolve host identities
 /// on read. These are never detections, patch authorisations or integration feed rows.</summary>
-public sealed record KevCoverageGap(Guid HostId, string[] Reasons, string[] CandidateCves, string[] Examples);
+public sealed record KevCoverageGap(Guid HostId, string[] Reasons, string[] CandidateCves, string[] Examples,
+    KevStoredChecks? StoredChecks = null);
+
+/// <summary>Current advisories evaluated against earlier inventory. Candidate CVEs
+/// here are separate from confirmed detections and from the previous detection ledger.</summary>
+public sealed record KevStoredChecks(int Applications, int OperatingSystems, int Packages, string[] CandidateCves);
 
 public sealed class KevCoverageReview
 {

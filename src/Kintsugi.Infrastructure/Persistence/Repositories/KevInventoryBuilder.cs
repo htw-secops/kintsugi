@@ -13,7 +13,8 @@ internal sealed record KevPrior(Guid HostId, string Cve, string? Product, string
 internal sealed record KevAssessment(Guid MappingId, string Version, DateTimeOffset? Assessed,
     DateTimeOffset? Checked, bool Failed);
 internal sealed record KevProof(Guid MappingId, string Version, string Cve, DateTimeOffset? ProvenAt);
-internal sealed record KevHost(Guid Id, string Serial, string? Os, string? OsId, string? OsVersion, SoftwareInventoryReceipt? Receipt)
+internal sealed record KevHost(Guid Id, string Serial, string? Os, string? OsId, string? OsVersion, SoftwareInventoryReceipt? Receipt,
+    DateTimeOffset? RegistrationUtc = null, DateTimeOffset? BootUtc = null)
 {
     public string? Archive => OsvEcosystem.UbuntuArchiveFor(OsId, OsVersion);
     public string? Ecosystem => OsvEcosystem.ForPackage(OsId, OsVersion, Archive);
@@ -35,6 +36,7 @@ internal sealed partial class KevInventoryBuilder
     private readonly IReadOnlySet<string> _catalogue;
     private readonly IReadOnlySet<string> _microsoft;
     private readonly INvdKevIndex? _nvd;
+    private readonly KevApplicationIndex? _applicationIndex;
     private readonly WindowsKevEvidence? _windows;
     private readonly OfficeKevEvidence? _office;
     private readonly DateTimeOffset? _advisoryUtc;
@@ -48,12 +50,15 @@ internal sealed partial class KevInventoryBuilder
     private readonly Dictionary<(string, string, bool?), IReadOnlyList<WindowsKevDecision>> _builds = [];
     private readonly HashSet<Guid> _assessed = [], _missing = [], _pending = [], _stale = [], _failed = [], _unsupported = [];
     private readonly HashSet<Guid> _appsCurrent = [], _osCurrent = [];
+    private readonly HashSet<Guid> _corroborated = [];
     private readonly HashSet<string> _unmapped = [], _suggested = [], _unresolved = [];
     private readonly HashSet<(Guid, string)> _uncertain = [];
     private readonly HashSet<KevPrior> _verified = [], _inconclusive = [];
     private readonly List<KevMatch> _matches = [];
     private readonly int _unidentified;
     private int _apps, _appsReady, _os, _osReady, _packages, _packagesReady, _excluded;
+    private int _appsWithoutRule, _historyBuilds, _observedPackages;
+    private int _screenedApps, _unidentifiedApps, _withoutMapping;
     private DateTimeOffset? _expires;
     internal readonly HashSet<Guid> PackagesCurrent = [];
     public static readonly TimeSpan InventoryMaxAge = TimeSpan.FromHours(24);
@@ -62,7 +67,8 @@ internal sealed partial class KevInventoryBuilder
         string? catalogueVersion, IReadOnlySet<string> catalogue, IReadOnlySet<string> microsoft,
         IReadOnlyList<KevHost> hosts, IReadOnlyList<KevPrior> prior, IReadOnlyList<CpeMapping> mappings,
         IReadOnlyList<CveNotAffected> overrides, IReadOnlyList<KevAssessment> assessments,
-        IReadOnlyList<KevProof> proofs, KevEvidence evidence)
+        IReadOnlyList<KevProof> proofs, KevEvidence evidence,
+        IEnumerable<(string Id, string? Vendor, string? Product)> names)
     {
         _now = now;
         _cutoff = cutoff;
@@ -80,6 +86,7 @@ internal sealed partial class KevInventoryBuilder
         if (Usable(evidence.NvdUtc) && evidence.Nvd != null)
         {
             _nvd = evidence.Nvd;
+            _applicationIndex = new(_nvd, catalogue, names);
             _advisoryUtc = evidence.NvdUtc;
             Limit(evidence.NvdUtc!.Value + KevEvidence.MaximumAge);
         }
@@ -146,29 +153,44 @@ internal sealed partial class KevInventoryBuilder
     }
 
     public void Application(KevHost host, string name, string version, bool perUser = false, bool additional = false,
-        DateTimeOffset? observed = null)
+        DateTimeOffset? observed = null, string? winget = null, string? publisher = null)
     {
         var subject = CpeMapping.Normalize(name);
         if (perUser) _liveUserCopies.Add((host.Id, subject, version));
         _apps++;
-        Subject(host, CpeSubjectKind.Application, subject, name, version, perUser, additional, observed);
+        Subject(host, CpeSubjectKind.Application, subject, name, version, perUser, additional, observed,
+            winget: winget, publisher: publisher);
     }
 
-    public void OperatingSystem(KevHost host)
+    public void OperatingSystem(KevHost host, IEnumerable<HostUpdateHistoryEntry>? history = null)
     {
         _os++;
         var os = OperatingSystemSubject.Derive(host.Os, host.OsId, host.OsVersion);
         if (os?.Version == null) { _missing.Add(host.Id); Gap(host.Id, "missing_os"); return; }
+        if (history != null && KevWindowsHistory.CorroboratedAt(host, history, _now) is { } observed)
+        {
+            // Keep the missing receipt and all of its closure safeguards. This evidence
+            // is sufficient to check the build, never to approve a patch or a removal.
+            _corroborated.Add(host.Id);
+            Limit(observed + InventoryMaxAge);
+            _gaps[host.Id].Reasons.Remove("missing_os");
+            Gap(host.Id, "windows_history");
+        }
         Subject(host, CpeSubjectKind.OperatingSystem, os.SubjectKey, os.DisplayName, os.Version);
     }
 
     private void Subject(KevHost host, CpeSubjectKind kind, string subject, string display, string version,
-        bool perUser = false, bool additional = false, DateTimeOffset? observed = null, bool historical = false)
+        bool perUser = false, bool additional = false, DateTimeOffset? observed = null, bool historical = false,
+        string? winget = null, string? publisher = null)
     {
         var os = kind == CpeSubjectKind.OperatingSystem;
         var mapping = _mappings.GetValueOrDefault((kind, subject));
         var id = host.Id;
         var current = !historical && (os ? _osCurrent : _appsCurrent).Contains(id);
+        var search = os ? null : _applicationIndex?.Search(subject, version,
+            host.Platform == "windows" && !perUser && !additional ? winget : null,
+            host.Platform == "windows" ? publisher : null);
+        if (search != null) _screenedApps++;
         // Each previously affected product needs independent evidence. A clean app cannot
         // clear a package of the same name or a second copy whose version cannot be parsed.
         IEnumerable<KevPrior> Previous() => _prior[id].Where(p => Same(p.Product, display) &&
@@ -176,6 +198,7 @@ internal sealed partial class KevInventoryBuilder
         void NeedsMapping()
         {
             Gap(id, "unmapped", display);
+            if (search != null) _gaps[id].Candidates.UnionWith(search.Candidates);
             (mapping?.Status == CpeMappingStatus.Suggested ? _suggested : _unmapped).Add($"{kind}/{subject}");
             _pending.Add(id);
             // A negative for a different copy can otherwise override the pending host
@@ -190,16 +213,28 @@ internal sealed partial class KevInventoryBuilder
                 foreach (var prior in Previous()) _verified.Add(prior);
             return;
         }
-        if (mapping?.ReconfirmationPending == true) { NeedsMapping(); return; }
+        if (mapping?.ReconfirmationPending == true)
+        {
+            if (!os) _unidentifiedApps++;
+            NeedsMapping();
+            return;
+        }
         if (os && host.Platform == "windows")
         {
             Windows(host, subject, display, version, mapping, current);
             return;
         }
 
-        var platform = _osCurrent.Contains(id) ? host.Platform : null;
+        // Before receipts, only an untouched machine installation dates its own
+        // version. A registration and matching history also establish the platform.
+        var original = !current && !historical && !os && host.Receipt == null && !perUser && !additional &&
+            observed is { } atRow && UsableObservation(atRow);
+        var paired = original && _corroborated.Contains(id) && host.RegistrationUtc is { } registration &&
+            (observed!.Value - registration).Duration() <= Host.OnlineWindow;
+        var stored = !current && !historical && !original;
+        var platform = _osCurrent.Contains(id) || paired || stored ? host.Platform : null;
         var identity = KevProductIdentity.Resolve(kind, subject, mapping, version);
-        if (!os && current && identity == null && platform == "windows" &&
+        if (!os && !historical && identity == null && platform == "windows" &&
             KevProductIdentity.WindowsComponent(subject, version) is { } component)
         {
             if (mapping?.Status == CpeMappingStatus.Confirmed)
@@ -211,16 +246,32 @@ internal sealed partial class KevInventoryBuilder
             mapping = null;
             identity = component;
         }
+        // Search every received title on every generation. The product is inferred
+        // afresh, without waiting for the slower suggestion or full CVE queues.
+        // This branch cannot change mapping status or supply patch authority.
+        var inferred = identity == null && mapping?.Status != CpeMappingStatus.Confirmed &&
+            search?.Product != null;
+        if (inferred)
+        {
+            identity = search!.Product;
+            mapping = null;
+        }
         if (identity == null)
         {
+            if (!os) _unidentifiedApps++;
             NeedsMapping();
             return;
         }
-        // Before receipts, a full application report replaced each row, so an untouched
-        // row dates that installation alone. Never use a heartbeat to refresh it, or
-        // override a failed scan, a changed system or an incomplete profile inventory.
-        if (!current && !historical && (os || host.Receipt != null || perUser || additional || observed == null ||
-            observed > _now || observed + InventoryMaxAge <= _now + KevExposureRefresh.Interval)) return;
+        // A changed platform invalidates the old list. For a retained installation
+        // require its own original observation, never a last-seen or edit timestamp.
+        if (stored)
+        {
+            var retained = os ? host.Receipt?.OperatingSystemUtc :
+                additional ? host.Receipt?.ApplicationsUtc : observed;
+            if (retained == null || retained > _now ||
+                (host.Receipt != null && !os && (host.Receipt.ApplicationsUtc == null || host.Receipt.ApplicationsUtc > _now)))
+                return;
+        }
         var release = CpeComponentIdentity.ReleaseVersion(subject, identity.Value.Vendor, identity.Value.Product, version);
         if (string.IsNullOrWhiteSpace(release) || !release.Split('.').All(p =>
                 uint.TryParse(p, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)))
@@ -236,11 +287,26 @@ internal sealed partial class KevInventoryBuilder
             _versions.Add(key, decisions = _nvd?.Evaluate(key.Item1, release, platform) ??
                 System.Collections.Frozen.FrozenDictionary<string, bool?>.Empty);
 
+        if (stored)
+        {
+            // Run today's rules for offline inventory too. Never enter the current
+            // match, closure, clock or enforcement paths with these results.
+            if (_nvd == null || (decisions.Count != 0 && !decisions.Any(d => d.Value != null && _catalogue.Contains(d.Key)))) return;
+            if (os) _gaps[id].StoredSystems++;
+            else _gaps[id].StoredApplications++;
+            foreach (var (cve, affected) in decisions)
+                if (affected == true && (mapping == null || !Excluded(mapping, version, cve)))
+                    StoredCandidate(id, display, version, cve);
+            return;
+        }
+
         if (!current)
         {
-            // Only explicit product/version decisions count. Even a clean version cannot
-            // disprove a previous finding on a second copy. No mapping id for enforcement.
-            var checkedVersion = false;
+            // A contemporaneous Windows report can screen a known product against the
+            // full index. Without it we require an explicit product/version decision.
+            // Neither path supplies evidence of a removal or a patch mapping.
+            var checkedVersion = paired && _nvd != null && decisions.Count == 0;
+            if (checkedVersion) _appsWithoutRule++;
             foreach (var (cve, affected) in decisions)
             {
                 if (!_catalogue.Contains(cve) || (mapping != null && Excluded(mapping, version, cve))) continue;
@@ -260,6 +326,7 @@ internal sealed partial class KevInventoryBuilder
                 Limit(observed!.Value + InventoryMaxAge);
                 _assessed.Add(id);
                 _appsReady++;
+                if (mapping?.IsAssessable != true) _withoutMapping++;
             }
             return;
         }
@@ -277,7 +344,9 @@ internal sealed partial class KevInventoryBuilder
         var assessment = mapping == null ? null : _assessments.GetValueOrDefault((mapping.Id, version));
         var local = assessment is { Failed: false, Assessed: { } at } &&
             at == assessment.Checked && at > _cutoff + KevExposureRefresh.Interval && at <= _now;
-        var checkedAny = _nvd != null;
+        var hasRule = decisions.Keys.Any(_catalogue.Contains);
+        var checkedAny = _nvd != null && (!hasRule || decisions.Any(d =>
+            _catalogue.Contains(d.Key) && (d.Value != null || Fixed(d.Key))));
         // The assessment and its proof are keyed by the original inventory version,
         // even when the NVD request used the release without a desktop build suffix.
         // Only an unmodified version on the primary installation can authorise a patch.
@@ -305,6 +374,7 @@ internal sealed partial class KevInventoryBuilder
                     continue;
                 }
                 checkedAny = true;
+                hasRule = true;
                 Limit(proof.ProvenAt.Value + (_now - _cutoff));
                 _matches.Add(new(id, proof.Cve, display, version, "nvd-cpe", SubjectKey: subject,
                     MappingId: patchMappingId, OperatingSystem: os, PerUser: perUser));
@@ -319,7 +389,13 @@ internal sealed partial class KevInventoryBuilder
         if (checkedAny)
         {
             _assessed.Add(id);
-            if (os) _osReady++; else _appsReady++;
+            if (os) _osReady++;
+            else
+            {
+                _appsReady++;
+                if (mapping?.IsAssessable != true) _withoutMapping++;
+                if (!hasRule) _appsWithoutRule++;
+            }
         }
         foreach (var (cve, affected) in decisions)
         {
@@ -333,7 +409,7 @@ internal sealed partial class KevInventoryBuilder
                 }
                 continue;
             }
-            if (affected == true) _matches.Add(new(id, cve, display, version, "nvd-kev",
+            if (affected == true) _matches.Add(new(id, cve, display, version, inferred ? "nvd-kev-auto" : "nvd-kev",
                 SubjectKey: subject, MappingId: patchMappingId,
                 OperatingSystem: os, PerUser: perUser));
             if (affected == null)
@@ -370,12 +446,17 @@ internal sealed partial class KevInventoryBuilder
         var iis = current && host.Receipt?.HasCurrentRegistration() == true ? host.Receipt.IisWebServerInstalled : null;
         if (!_builds.TryGetValue((subject, version, iis), out var decisions))
             _builds.Add((subject, version, iis), decisions = _windows.Evaluate(subject, version, iis));
-        if (!current)
+        if (!current && !_corroborated.Contains(id))
         {
             // A build from before the last verified inventory can prioritise a rescan only.
+            if (host.Receipt?.OperatingSystemUtc > _now) return;
             foreach (var d in decisions)
-                if (d.Affected == true && _microsoft.Contains(d.Cve) && (mapping == null || !Excluded(mapping, version, d.Cve)))
-                    Gap(id, "unverified_version", $"{display} {version}", d.Cve);
+            {
+                if (!_microsoft.Contains(d.Cve) || (mapping != null && Excluded(mapping, version, d.Cve))) continue;
+                if (d.Affected == true || (d.Affected == false && d.FixedVersion != null))
+                    _gaps[id].StoredSystems = 1;
+                if (d.Affected == true) StoredCandidate(id, display, version, d.Cve);
+            }
             return;
         }
         var covered = false;
@@ -388,7 +469,7 @@ internal sealed partial class KevInventoryBuilder
             requested.Add(d.Cve);
             if (mapping != null && Excluded(mapping, version, d.Cve))
             {
-                _verified.UnionWith(previous[d.Cve]);
+                if (current) _verified.UnionWith(previous[d.Cve]);
                 continue;
             }
             if (d.Affected == null)
@@ -421,16 +502,21 @@ internal sealed partial class KevInventoryBuilder
             }
             covered |= d.Affected == true || d.FixedVersion != null;
             if (d.Affected == true)
-                _matches.Add(new(id, d.Cve, display, version, "msrc", d.FixedVersion, d.Kb, subject,
-                    !d.ComponentEvidence && mapping is { IsAssessable: true } ? mapping.Id : null, true));
-            else _verified.UnionWith(previous[d.Cve]);
+                _matches.Add(new(id, d.Cve, display, version, current ? "msrc" : "msrc-history", d.FixedVersion, d.Kb, subject,
+                    current && !d.ComponentEvidence && mapping is { IsAssessable: true } ? mapping.Id : null, true));
+            else if (current) _verified.UnionWith(previous[d.Cve]);
         }
         if (requested.Count != _microsoft.Count)
         {
             _pending.Add(id);
             _unresolved.UnionWith(_microsoft.Except(requested));
         }
-        if (covered) { _osReady++; _assessed.Add(id); }
+        if (covered)
+        {
+            _osReady++;
+            if (!current) _historyBuilds++;
+            _assessed.Add(id);
+        }
         else _pending.Add(id);
     }
 
@@ -441,8 +527,14 @@ internal sealed partial class KevInventoryBuilder
     {
         _packages += count;
         if (unsupported > 0) _unsupported.Add(id);
-        if (!PackagesCurrent.Contains(id)) return;
-        _packagesReady += ready;
+        if (_storedPackages.Contains(id) && oldest != null) Limit(oldest.Value + (_now - _cutoff));
+        if (_observedDpkg.TryGetValue(id, out var at))
+        {
+            _observedPackages += ready;
+            Limit(at + InventoryMaxAge);
+        }
+        else if (PackagesCurrent.Contains(id)) _packagesReady += ready;
+        else return;
         if (ready > 0)
         {
             _assessed.Add(id);
@@ -496,6 +588,15 @@ internal sealed partial class KevInventoryBuilder
             MissingInventoryDevices = Count(_missing), FailedDevices = Count(_failed), StaleDevices = Count(_stale),
             PendingDevices = Count(_pending), UnsupportedDevices = Count(_unsupported), UnidentifiedHosts = _unidentified,
             Applications = _apps, AssessedApplications = _appsReady, OperatingSystems = _os, AssessedOperatingSystems = _osReady,
+            ScreenedApplications = _screenedApps, UnidentifiedApplications = _unidentifiedApps,
+            AssessedApplicationsWithoutMapping = _withoutMapping,
+            ApplicationsWithoutRule = _appsWithoutRule, HistoryCheckedWindowsBuilds = _historyBuilds,
+            ObservedPackages = _observedPackages,
+            LastKnownOnlyDevices = _gaps.Where(g => g.Value.HasStoredChecks && _devices.ContainsKey(g.Key))
+                .Select(g => _devices[g.Key]).Except(_assessed.Where(_devices.ContainsKey).Select(id => _devices[id])).Count(),
+            LastKnownApplications = _gaps.Values.Sum(r => r.StoredApplications),
+            LastKnownOperatingSystems = _gaps.Values.Sum(r => r.StoredSystems),
+            LastKnownPackages = _gaps.Values.Sum(r => r.StoredPackages),
             Packages = _packages, AssessedPackages = _packagesReady, UnmappedTitles = _unmapped.Count,
             SuggestedTitles = _suggested.Count, ExcludedInstallations = _excluded,
             UncertainFindings = _uncertain.Count, UnresolvedAdvisories = _unresolved.Count

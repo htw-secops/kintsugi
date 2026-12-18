@@ -11,7 +11,7 @@ public sealed record KevCoverageGaps(DateTimeOffset? SyncedAtUtc, DateTimeOffset
 
 public sealed record KevCoverageGapItem(Guid? HostId, string? Hostname, string Serial, string? Platform,
     DateTimeOffset? LastSeenUtc, string? AgentVersion, string[] Reasons, int HeldFindings, string[] CandidateCves,
-    string[] Examples);
+    string[] Examples, KevStoredChecks? StoredChecks = null);
 
 public sealed record CoverageHost(Guid Id, string Serial, string Hostname, string? Os, string? OsId,
     DateTimeOffset? LastSeenUtc, string? AgentVersion);
@@ -64,9 +64,15 @@ public sealed class GetKevCoverageGapsQueryHandler(IKevCoverageGapReader reader,
             var candidates = issues.SelectMany(g => g.CandidateCves).Concat(held).Except(current)
                 .OrderDescending(StringComparer.Ordinal).ToArray();
             var examples = issues.SelectMany(g => g.Examples).Distinct().Order(StringComparer.Ordinal).Take(5).ToArray();
+            var stored = issues.Select(g => g.StoredChecks).OfType<KevStoredChecks>().ToArray();
+            if (issues.Length < group.Count() || issues.Any(g => !g.Reasons.Contains("no_assessment")))
+                reasons.Remove("no_assessment");
+            var checks = stored.Length == 0 ? null : new KevStoredChecks(stored.Sum(s => s.Applications),
+                stored.Sum(s => s.OperatingSystems), stored.Sum(s => s.Packages),
+                stored.SelectMany(s => s.CandidateCves).Except(current).OrderDescending(StringComparer.Ordinal).ToArray());
             var platform = !string.IsNullOrWhiteSpace(latest.OsId) ? PlatformBucket.Linux : PlatformBucket.From(latest.Os);
             rows.Add(new(latest.Id, latest.Hostname, group.Key.Serial, platform, latest.LastSeenUtc,
-                latest.AgentVersion, reasons.Order(StringComparer.Ordinal).ToArray(), held.Length, candidates, examples));
+                latest.AgentVersion, reasons.Order(StringComparer.Ordinal).ToArray(), held.Length, candidates, examples, checks));
         }
 
         if (register != null)

@@ -641,7 +641,7 @@ public class AssessPackagesCveUpsertTests
         _repository.Setup(r => r.GetMappingsAsync(ct)).ReturnsAsync([mapping]);
         _repository.Setup(r => r.GetInstalledVersionsBySubjectAsync(ct))
             .ReturnsAsync(new Dictionary<string, IReadOnlyList<string>> { [mapping.SubjectKey] = ["1", "2"] });
-        _repository.Setup(r => r.GetAssessmentsForMappingAsync(mapping.Id, ct)).ReturnsAsync([first, second]);
+        _repository.Setup(r => r.GetAssessmentsForMappingsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), ct)).ReturnsAsync([first, second]);
         _repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), ct)).ReturnsAsync([first, second]);
         _repository.Setup(r => r.GetPackageAssessmentsDueAsync(It.IsAny<int>(), ct)).ReturnsAsync([]);
         _repository.Setup(r => r.GetNotAffectedCveIdsAsync(mapping.Id, It.IsAny<string>(), ct)).ReturnsAsync(new HashSet<string>());

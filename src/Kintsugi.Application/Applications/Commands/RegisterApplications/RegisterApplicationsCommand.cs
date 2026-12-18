@@ -28,6 +28,7 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 /// patches through; that decision is unchanged and is about something else entirely.
 /// </remarks>
 /// <param name="RecentUserProfileInventory">Optional evidence from unloaded Windows profiles, never an installation list.</param>
+/// <param name="ApplicationPublishers">Optional Windows installer evidence for exact versions and scopes.</param>
 public record RegisterApplicationsCommand(
     string SerialNumber,
     IReadOnlyList<ApplicationEntry> Applications,
@@ -36,8 +37,11 @@ public record RegisterApplicationsCommand(
     IReadOnlyList<ReportedApplicationVersion>? AdditionalApplicationVersions = null,
     bool? ApplicationInventoryComplete = null,
     bool? AllUserProfilesScanned = null,
-    RecentUserProfileInventory? RecentUserProfileInventory = null)
+    RecentUserProfileInventory? RecentUserProfileInventory = null,
+    IReadOnlyList<ApplicationPublisher>? ApplicationPublishers = null)
     : IRequest<RegisterApplicationsResult>, IAgentScopedRequest;
+
+public sealed record ApplicationPublisher(string Name, string Version, bool? PerUser, string Publisher);
 
 /// <summary>
 /// One reported application. When <see cref="PackageManager"/> is set, it must

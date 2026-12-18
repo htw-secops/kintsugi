@@ -589,6 +589,48 @@ pub struct ObservedVersion {
     name: String,
     version: String,
     per_user: bool,
+    #[serde(skip)]
+    publisher: Option<String>,
+}
+
+/// Reporting evidence only. Neither the uninstall key nor a user identity belongs in this list.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationPublisher {
+    name: String,
+    version: String,
+    per_user: bool,
+    publisher: String,
+}
+
+fn valid_publisher(value: &str) -> bool {
+    let s = value.trim();
+    !s.is_empty() && s.encode_utf16().count() <= 128 &&
+        !s.chars().any(|c| c.is_control() || matches!(c, '@' | '\\' | '/' | ':')) &&
+        !s.to_ascii_uppercase().contains("S-1-")
+}
+
+/// A package manager may own the primary row. Use the original installer's publisher
+/// only if every observed copy at this exact scope and version agrees.
+pub fn application_publishers(apps: &[InstalledApp], rows: &[ObservedVersion]) -> Vec<ApplicationPublisher> {
+    let names: HashMap<_, _> = apps.iter().map(|a| (a.name.trim().to_lowercase(), a.name.as_str())).collect();
+    let mut publishers = BTreeMap::new();
+    for row in rows {
+        let Some(&name) = names.get(&row.name.trim().to_lowercase()) else { continue };
+        let value = row.publisher.as_deref().filter(|s| valid_publisher(s)).map(str::trim);
+        let key = (name, row.version.as_str(), row.per_user);
+        let previous = publishers.entry(key).or_insert(value);
+        if *previous != value {
+            *previous = None;
+        }
+        if publishers.len() > 512 {
+            // Omit the optional evidence as a unit, never a truncated claim of agreement.
+            return Vec::new();
+        }
+    }
+    publishers.into_iter().filter_map(|((name, version, per_user), publisher)| {
+        Some(ApplicationPublisher { name: name.into(), version: version.into(), per_user, publisher: publisher?.into() })
+    }).collect()
 }
 
 pub struct ProgramInventory {
@@ -886,6 +928,7 @@ fn reduce_programs(entries: Vec<UninstallEntry>, managed: &ManagedKeys) -> (Vec<
     for entry in entries {
         observations.push(ObservedVersion {
             name: entry.app.name.clone(), version: entry.app.version.clone(), per_user: entry.per_user,
+            publisher: entry.publisher.clone(),
         });
         let id = entry.app.application_identifier.as_deref().unwrap_or_default();
         if !managed.claims(id, &entry.reported_name) && !managed.claims(id, &entry.app.name) {
@@ -1013,6 +1056,7 @@ fn version_is_lower(candidate: &str, current: &str) -> bool {
 struct UninstallEntry {
     app: InstalledApp,
     reported_name: String,
+    publisher: Option<String>,
     /// Read from HKCU or from a signed-in user's hive rather than from HKLM. See [`keep_one_per_name`].
     per_user: bool,
 }
@@ -1086,6 +1130,8 @@ fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, values_read: &mut bo
     let version = display_version.unwrap_or_else(|| "unknown".to_string());
 
     Some(UninstallEntry {
+        // Optional vendor evidence never determines inventory completeness or patchability.
+        publisher: subkey.get_value::<String, _>("Publisher").ok().filter(|s| valid_publisher(s)),
         app: InstalledApp {
             name,
             version,
@@ -2111,7 +2157,33 @@ mod tests {
     }
 
     fn entry(name: &str, version: &str, id: &str, per_user: bool) -> UninstallEntry {
-        UninstallEntry { app: app(name, version, id), reported_name: name.to_string(), per_user }
+        UninstallEntry { app: app(name, version, id), reported_name: name.to_string(), per_user, publisher: None }
+    }
+
+    #[test]
+    fn publishers_are_specific_to_one_version_and_scope_and_omit_conflicts() {
+        let mut machine = entry("Reader", "1.0", "local-key", false);
+        machine.publisher = Some("Example Inc.".into());
+        let mut user = entry("Reader", "1.0", "user-key", true);
+        user.publisher = Some("Another".into());
+        let mut old = entry("Reader", "0.9", "old-key", false);
+        old.publisher = Some("Earlier".into());
+        let (apps, mut observations) = reduce_programs(vec![machine, user, old], &ManagedKeys::default());
+        let rows = application_publishers(&apps, &observations);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(serde_json::to_value(&rows[1]).unwrap(), serde_json::json!({
+            "name": "Reader", "version": "1.0", "perUser": false, "publisher": "Example Inc."
+        }));
+        assert_eq!(rows[2].publisher, "Another");
+        observations.push(ObservedVersion {
+            name: "reader".into(), version: "1.0".into(), per_user: false, publisher: Some("Conflict".into()),
+        });
+        assert_eq!(application_publishers(&apps, &observations).len(), 2);
+        assert!(!serde_json::to_string(&observations).unwrap().contains("publisher"));
+        for bad in ["", "user@example.org", "domain\\user", "S-1-12-1-2", "bad\nkey", "https://example.test"] {
+            assert!(!valid_publisher(bad));
+        }
+        assert!(!valid_publisher(&"a".repeat(129)));
     }
 
     fn profile_list(profiles: &[(&str, u64)]) -> ProfileList {
@@ -2269,7 +2341,7 @@ mod tests {
         let list = profile_list(&[("A", 1), ("B", 2)]);
         let mut cache = ProfileCache::default();
         let mut rows: Vec<_> = (0..=MAX_CACHED_APPLICATIONS).map(|_| ObservedVersion {
-            name: "Reader".into(), version: "1".into(), per_user: true,
+            name: "Reader".into(), version: "1".into(), per_user: true, publisher: None,
         }).collect();
         profile_report(&mut cache, &list, &[("A", 0..MAX_CACHED_APPLICATIONS)], &rows, 100);
         assert_eq!(cache.profiles["A"].applications.len(), MAX_CACHED_APPLICATIONS);
@@ -3258,6 +3330,7 @@ mod tests {
             },
             reported_name: reported_name.to_string(),
             per_user: false,
+            publisher: None,
         }
     }
 

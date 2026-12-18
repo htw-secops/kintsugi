@@ -3,7 +3,9 @@ using System.Text.Json;
 namespace Kintsugi.Domain.Entities;
 
 /// <summary>A copy observed beside the primary installation. Never supplies patch instructions.</summary>
-public sealed record ReportedApplicationVersion(string Name, string Version, bool PerUser = false);
+public sealed record ReportedApplicationVersion(string Name, string Version, bool PerUser = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Publisher = null);
 
 /// <summary>The observation belongs to this exact per-user copy. Older reports
 /// without an individual timestamp use the oldest time in the batch.</summary>

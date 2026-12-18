@@ -2327,6 +2327,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("PerUserOnly")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("Publisher")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<bool?>("UpdateAvailable")
                         .HasColumnType("boolean");
 

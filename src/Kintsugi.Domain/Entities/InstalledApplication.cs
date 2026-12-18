@@ -9,6 +9,10 @@ public class InstalledApplication : BaseEntity
     public string Name { get; private set; } = default!;
     public string Version { get; private set; } = default!;
 
+    /// <summary>Optional installer metadata. Never an update identifier or authorisation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? Publisher { get; private set; }
+
     /// <summary>
     /// The app bundle's CFBundleIdentifier (e.g. "com.example.MyApp"). Null for
     /// applications not sourced from a scanned app bundle, e.g. Homebrew entries.
@@ -52,7 +56,8 @@ public class InstalledApplication : BaseEntity
     {
     }
 
-    public InstalledApplication(Guid hostId, string name, string version, string? applicationIdentifier = null, bool? updateAvailable = null, bool perUserOnly = false)
+    public InstalledApplication(Guid hostId, string name, string version, string? applicationIdentifier = null,
+        bool? updateAvailable = null, bool perUserOnly = false, string? publisher = null)
     {
         if (hostId == Guid.Empty)
         {
@@ -75,6 +80,7 @@ public class InstalledApplication : BaseEntity
         ApplicationIdentifier = applicationIdentifier;
         UpdateAvailable = updateAvailable;
         PerUserOnly = perUserOnly;
+        Publisher = publisher;
     }
 
     public void SetParent(Guid parentApplicationId)
@@ -102,6 +108,7 @@ public class InstalledApplication : BaseEntity
         }
 
         Version = version;
+        Publisher = null;
         UpdateAvailable = false;
         MarkUpdated();
     }

@@ -102,6 +102,8 @@ public partial class KevExposureRepositoryTests
     [InlineData("Microsoft.MicrosoftOfficeHub", "microsoft", "office")]
     [InlineData("Microsoft Visual C++ 2008 Redistributable - x64 9.0.1234.1", "microsoft", "visual_c++")]
     [InlineData("Microsoft Visual C++ v14 Redistributabl…", "microsoft", "visual_c++")]
+    [InlineData("vcredist140", "microsoft", "visual_c++")]
+    [InlineData("vcredist2015", "microsoft", "visual_c++")]
     [InlineData("Zoom Workplace (64-bit)", "zoom", "workplace")]
     [InlineData("Zoom Workplace", "zoom", "workplace")]
     public void ParentVersionsCannotBeAssumedFromComponentNames(string title, string vendor, string product)

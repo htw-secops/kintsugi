@@ -24,6 +24,16 @@ class KevCoverage extends Equatable {
     required this.heldFindings,
     required this.uncertainFindings,
     required this.unresolvedAdvisories,
+    this.screenedApplications = 0,
+    this.unidentifiedApplications = 0,
+    this.assessedApplicationsWithoutMapping = 0,
+    this.applicationsWithoutRule = 0,
+    this.historyCheckedWindowsBuilds = 0,
+    this.observedPackages = 0,
+    this.lastKnownOnlyDevices = 0,
+    this.lastKnownApplications = 0,
+    this.lastKnownOperatingSystems = 0,
+    this.lastKnownPackages = 0,
   });
 
   final String assessmentVersion;
@@ -48,6 +58,18 @@ class KevCoverage extends Equatable {
   final int heldFindings;
   final int uncertainFindings;
   final int unresolvedAdvisories;
+  final int screenedApplications;
+  final int unidentifiedApplications;
+  final int assessedApplicationsWithoutMapping;
+  final int applicationsWithoutRule;
+  final int historyCheckedWindowsBuilds;
+  final int observedPackages;
+  final int lastKnownOnlyDevices;
+  final int lastKnownApplications;
+  final int lastKnownOperatingSystems;
+  final int lastKnownPackages;
+
+  bool get hasEarlierChecks => lastKnownApplications + lastKnownOperatingSystems + lastKnownPackages > 0;
 
   @override
   List<Object?> get props => [
@@ -71,5 +93,15 @@ class KevCoverage extends Equatable {
     heldFindings,
     uncertainFindings,
     unresolvedAdvisories,
+    screenedApplications,
+    unidentifiedApplications,
+    assessedApplicationsWithoutMapping,
+    applicationsWithoutRule,
+    historyCheckedWindowsBuilds,
+    observedPackages,
+    lastKnownOnlyDevices,
+    lastKnownApplications,
+    lastKnownOperatingSystems,
+    lastKnownPackages,
   ];
 }

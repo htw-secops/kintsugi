@@ -14,6 +14,11 @@ KevCoverage? kevCoverageFromJson(Object? raw) {
     return value;
   }
 
+  // Earlier generations did not break down how the inventory was checked.
+  // Suppress those details on old payloads and reject inconsistent new ones.
+  final automatic = version == 'native-advisories-v3';
+  int detail(String key) => automatic || raw.containsKey(key) ? count(key) : 0;
+
   try {
     final coverage = KevCoverage(
       assessmentVersion: version,
@@ -36,11 +41,33 @@ KevCoverage? kevCoverageFromJson(Object? raw) {
       heldFindings: count('heldFindings'),
       uncertainFindings: count('uncertainFindings'),
       unresolvedAdvisories: count('unresolvedAdvisories'),
+      screenedApplications: detail('screenedApplications'),
+      unidentifiedApplications: detail('unidentifiedApplications'),
+      assessedApplicationsWithoutMapping: detail('assessedApplicationsWithoutMapping'),
+      applicationsWithoutRule: detail('applicationsWithoutRule'),
+      historyCheckedWindowsBuilds: detail('historyCheckedWindowsBuilds'),
+      observedPackages: detail('observedPackages'),
+      lastKnownOnlyDevices: detail('lastKnownOnlyDevices'),
+      lastKnownApplications: detail('lastKnownApplications'),
+      lastKnownOperatingSystems: detail('lastKnownOperatingSystems'),
+      lastKnownPackages: detail('lastKnownPackages'),
     );
-    if (coverage.assessedDevices > coverage.managedDevices ||
-        coverage.assessedApplications > coverage.applications ||
-        coverage.assessedOperatingSystems > coverage.operatingSystems ||
-        coverage.assessedPackages > coverage.packages) {
+    if (coverage.assessedDevices + coverage.lastKnownOnlyDevices > coverage.managedDevices ||
+        coverage.screenedApplications > coverage.applications ||
+        coverage.assessedApplicationsWithoutMapping > coverage.assessedApplications ||
+        coverage.assessedApplications + coverage.lastKnownApplications + coverage.unidentifiedApplications >
+            coverage.applications ||
+        coverage.assessedOperatingSystems + coverage.lastKnownOperatingSystems > coverage.operatingSystems ||
+        coverage.assessedPackages + coverage.observedPackages + coverage.lastKnownPackages > coverage.packages ||
+        coverage.applicationsWithoutRule > coverage.assessedApplications ||
+        coverage.historyCheckedWindowsBuilds > coverage.assessedOperatingSystems ||
+        coverage.lastKnownOnlyDevices >
+            coverage.lastKnownApplications + coverage.lastKnownOperatingSystems + coverage.lastKnownPackages ||
+        (!partial &&
+            ((automatic && coverage.screenedApplications != coverage.applications) ||
+                coverage.hasEarlierChecks ||
+                coverage.historyCheckedWindowsBuilds + coverage.observedPackages + coverage.unidentifiedApplications >
+                    0))) {
       return null;
     }
     return coverage;

@@ -475,6 +475,8 @@ struct RegisterApplicationsRequest {
     applications: Vec<InstalledApp>,
     #[serde(rename = "additionalApplicationVersions")]
     additional_versions: Vec<system_info::ObservedVersion>,
+    #[serde(rename = "applicationPublishers", skip_serializing_if = "Vec::is_empty")]
+    publishers: Vec<system_info::ApplicationPublisher>,
     #[serde(rename = "applicationInventoryComplete")]
     inventory_complete: bool,
     #[serde(rename = "allUserProfilesScanned")]
@@ -1437,6 +1439,11 @@ fn report_inventory(
 
     let applications_request = RegisterApplicationsRequest {
         serial_number: serial_number.to_string(),
+        publishers: if report.complete {
+            system_info::application_publishers(&applications, &report.observations)
+        } else {
+            Vec::new()
+        },
         additional_versions: system_info::additional_versions(&applications, report.observations),
         inventory_complete: report.complete,
         all_profiles_scanned: report.all_profiles_scanned,
@@ -1920,6 +1927,7 @@ mod tests {
             serial_number: "test-host".into(),
             applications: Vec::new(),
             additional_versions: Vec::new(),
+            publishers: Vec::new(),
             inventory_complete: true,
             all_profiles_scanned: false,
             recent_profiles: None,

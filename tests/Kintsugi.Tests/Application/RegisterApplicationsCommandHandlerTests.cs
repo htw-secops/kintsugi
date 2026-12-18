@@ -316,6 +316,49 @@ public class RegisterApplicationsCommandHandlerTests
     }
 
     [Fact]
+    public async Task WindowsPublisherEvidenceIsBoundToTheObservedVersionAndInstallationScope()
+    {
+        var host = new Host("pc", "test", "Windows 11 Pro 24H2 (26100)");
+        SetUpHost(host);
+        var result = await CreateHandler().Handle(new("test",
+            [new("Editor", "2"), new("Reader", "1"), new("Tool", "1"), new("Runtime", "5")],
+            AdditionalApplicationVersions: [new("Editor", "2", true), new("Reader", "1", true, "untrusted")],
+            ApplicationInventoryComplete: true, ApplicationPublishers:
+            [
+                new("Editor", "2", false, " Example Ltd. "), new("editor", "2", true, "Second"),
+                new("Reader", "1", false, "First"), new("Reader", "1", false, "Second"),
+                new("Reader", "1", false, "First"), new("Tool", "1", false, "user@example.org"),
+                new("Runtime", "4", false, "Older"), new("Runtime", "5", null, "No scope"),
+                new("Other", "1", true, "Absent")
+            ]), CancellationToken.None);
+        Assert.Equal(4, result.ApplicationCount);
+        _installedApplicationRepository.Verify(r => r.AddRangeAsync(It.Is<IEnumerable<InstalledApplication>>(rows =>
+            rows.Single(a => a.Name == "Editor").Publisher == "Example Ltd." &&
+            rows.Where(a => a.Name != "Editor").All(a => a.Publisher == null)), It.IsAny<CancellationToken>()), Times.Once);
+        _installedPackageRepository.Verify(r => r.RecordInventoryAsync(host.Id, It.IsAny<DateTimeOffset>(),
+            true, PackageScan.Omitted, It.Is<IReadOnlyList<ReportedApplicationVersion>>(rows => rows.Count == 2 &&
+                rows[0].Publisher == "Second" && rows[1].Publisher == null), null, null, It.IsAny<CancellationToken>()), Times.Once);
+        var app = new InstalledApplication(host.Id, "Editor", "2", publisher: "Example");
+        app.UpdateVersion("3");
+        Assert.Null(app.Publisher);
+    }
+
+    [Theory]
+    [InlineData("Windows 11", null, 1)]
+    [InlineData("Windows 11", true, 513)]
+    [InlineData("macOS", true, 1)]
+    public async Task OlderOrOversizedPublisherExtensionsCannotSupplyAnIdentity(string platform, bool? complete, int count)
+    {
+        var host = new Host("test", "test", platform);
+        SetUpHost(host);
+        await CreateHandler().Handle(new("test", [new("Editor", "1")], ApplicationInventoryComplete: complete,
+            ApplicationPublishers: Enumerable.Repeat(new ApplicationPublisher("Editor", "1", false, "Vendor"), count).ToList()),
+            CancellationToken.None);
+        _installedApplicationRepository.Verify(r => r.AddRangeAsync(It.Is<IEnumerable<InstalledApplication>>(rows =>
+            rows.Single().Publisher == null), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task HiddenCopiesAreRecordedWithoutChangingThePatchableApplicationOrRenewingPackages()
     {
         SetUpHost(_host);

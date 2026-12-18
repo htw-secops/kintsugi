@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "CVE Reporting automatically checks reported applications against new KEV entries and separates current results from earlier inventory. The next Windows agent reports installer publishers to help distinguish products with the same name."
+    }
+  ]
+}

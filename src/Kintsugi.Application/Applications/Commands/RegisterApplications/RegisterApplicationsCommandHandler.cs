@@ -47,7 +47,7 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         var additional = new List<ReportedApplicationVersion>();
         var applicationCount = complete
             ? await ReplaceApplicationsAsync(host.Id, request.Applications, request.AdditionalApplicationVersions,
-                additional, cancellationToken) : 0;
+                additional, Publishers(host, request), cancellationToken) : 0;
 
         // Operating-system packages, if the agent sent any. Note what does *not* happen to them:
         // no upgrade path is upserted, no package manager is recognized, nothing is linked as a
@@ -121,8 +121,34 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         return request.Packages.Count is > 0 and < 5000 ? PackageScan.Legacy : PackageScan.Incomplete;
     }
 
+    // Only attach a publisher to a separately reported installation. This extension
+    // cannot create a version, affect the update path or make an incomplete scan valid.
+    private static Dictionary<(string, string, bool), string?> Publishers(Host host, RegisterApplicationsCommand request)
+    {
+        var result = new Dictionary<(string, string, bool), string?>();
+        if (request is not { ApplicationInventoryComplete: true, ApplicationPublishers: { Count: <= 512 } rows } ||
+            !string.IsNullOrWhiteSpace(host.OperatingSystemId) || PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows)
+            return result;
+
+        foreach (var row in rows)
+        {
+            if (row?.PerUser is not { } perUser || row.Name is not { Length: > 0 and <= 255 } ||
+                row.Version is not { Length: > 0 and <= 64 }) continue;
+            var key = (CpeMapping.Normalize(row.Name), row.Version, perUser);
+            var value = row.Publisher?.Trim();
+            if (string.IsNullOrEmpty(value) || value.Length > 128 ||
+                value.Any(c => char.IsControl(c) || c is '\\' or '/' or '@' or ':') ||
+                value.Contains("S-1-", StringComparison.OrdinalIgnoreCase) ||
+                (result.TryGetValue(key, out var previous) && !string.Equals(value, previous, StringComparison.OrdinalIgnoreCase)))
+                value = null;
+            result[key] = value;
+        }
+        return result;
+    }
+
     private async Task<int> ReplaceApplicationsAsync(Guid hostId, IReadOnlyList<ApplicationEntry> applications,
         IReadOnlyList<ReportedApplicationVersion>? observations, List<ReportedApplicationVersion> additional,
+        Dictionary<(string, string, bool), string?> publishers,
         CancellationToken cancellationToken)
     {
         var previouslyReported = await _installedApplicationRepository.GetByHostIdAsync(hostId, cancellationToken);
@@ -140,7 +166,9 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
                 continue;
             }
 
-            var entity = new InstalledApplication(hostId, entry.Name, entry.Version, entry.ApplicationIdentifier, entry.UpdateAvailable, entry.PerUserOnly == true);
+            var publisher = publishers.GetValueOrDefault((CpeMapping.Normalize(entry.Name), entry.Version, entry.PerUserOnly == true));
+            var entity = new InstalledApplication(hostId, entry.Name, entry.Version, entry.ApplicationIdentifier,
+                entry.UpdateAvailable, entry.PerUserOnly == true, publisher);
             entitiesByName[entry.Name] = entity;
             newlyReported.Add(entity);
         }
@@ -178,7 +206,8 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         {
             if (!entitiesByName.TryGetValue(copy.Name, out var primary) ||
                 (primary.Version == copy.Version && primary.PerUserOnly == copy.PerUser)) continue;
-            var observation = copy with { Name = primary.Name };
+            var observation = copy with { Name = primary.Name,
+                Publisher = publishers.GetValueOrDefault((CpeMapping.Normalize(primary.Name), copy.Version, copy.PerUser)) };
             if (seen.Add(observation)) additional.Add(observation);
         }
 

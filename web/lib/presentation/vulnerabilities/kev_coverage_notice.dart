@@ -47,6 +47,16 @@ class KevCoverageNotice extends StatelessWidget {
     ];
     String count(int n, String singular, [String? plural]) => '$n ${n == 1 ? singular : plural ?? '${singular}s'}';
     final devices = '${c.assessedDevices} of ${count(c.managedDevices, 'managed device')} had at least one check';
+    final sources = [
+      if (c.assessedApplicationsWithoutMapping > 0)
+        '${count(c.assessedApplicationsWithoutMapping, 'app')} assessed without a saved mapping',
+      if (c.applicationsWithoutRule > 0)
+        '${count(c.applicationsWithoutRule, 'app')} had no matching rule in the KEV index',
+      if (c.historyCheckedWindowsBuilds > 0)
+        '${count(c.historyCheckedWindowsBuilds, 'Windows build')} checked using update history',
+      if (c.observedPackages > 0)
+        '${count(c.observedPackages, 'additional package')} checked individually from incomplete reports',
+    ];
     final other = [
       if (c.unmappedTitles > 0) count(c.unmappedTitles, 'unmapped title'),
       if (c.suggestedTitles > 0)
@@ -80,6 +90,21 @@ class KevCoverageNotice extends StatelessWidget {
               '${c.assessedPackages} of ${c.packages} packages.',
           style: body,
         ),
+        if (sources.isNotEmpty) Text(sources.join(' · '), style: body),
+        if (c.screenedApplications > 0)
+          Text(
+            'Automatic catalogue search covered ${c.screenedApplications} of ${c.applications} reported apps, '
+            'including earlier inventory. ${c.unidentifiedApplications} still need product identification.',
+            style: body,
+          ),
+        if (c.hasEarlierChecks)
+          Text(
+            'Earlier inventory checked separately · Apps ${c.lastKnownApplications} · '
+            'Operating systems ${c.lastKnownOperatingSystems} · Packages ${c.lastKnownPackages}. '
+            '${count(c.lastKnownOnlyDevices, 'device')} with earlier evidence only. '
+            'These checks cannot confirm an open KEV or a fix.',
+            style: body,
+          ),
         if (gaps.isNotEmpty)
           Text(
             'Device gaps (may overlap) · ${gaps.join(' · ')}',
