@@ -219,12 +219,12 @@ public sealed class KevExposureRepository(
             var totals = await packages.GroupBy(p => p.HostId).Select(g => new
             {
                 HostId = g.Key, Count = g.Count(), Ready = g.Count(p => p.Ready),
-                Failed = g.Count(p => p.Eligible && p.Failed),
+                Unsupported = g.Count(p => !p.Eligible), Failed = g.Count(p => p.Eligible && p.Failed),
                 Stale = g.Count(p => p.Eligible && (p.Assessed <= readyAfter || p.Assessed > now)),
                 Oldest = g.Min(p => p.Ready ? p.Assessed : null)
             }).ToListAsync(cancellationToken);
             foreach (var t in totals)
-                inventory.PackageTotals(t.HostId, t.Count, t.Ready, t.Failed, t.Stale, t.Oldest);
+                inventory.PackageTotals(t.HostId, t.Count, t.Ready, t.Failed, t.Stale, t.Oldest, t.Unsupported);
             var matches = await (
                 from p in packages
                 join m in db.PackageVulnerabilityMatches on p.AssessmentId equals m.PackageAssessmentId

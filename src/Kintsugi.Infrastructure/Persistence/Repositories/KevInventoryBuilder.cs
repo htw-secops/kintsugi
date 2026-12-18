@@ -115,7 +115,7 @@ internal sealed partial class KevInventoryBuilder
             }
             if (host.Platform == "linux")
             {
-                if (host.Ecosystem == null || host.Archive != null) _unsupported.Add(host.Id);
+                if (host.Ecosystem == null) _unsupported.Add(host.Id);
                 if (Current(host.Id, r?.PackagesUtc, r?.PackagesComplete, "missing_packages") && _osCurrent.Contains(host.Id) && host.Ecosystem != null)
                     PackagesCurrent.Add(host.Id);
             }
@@ -342,7 +342,7 @@ internal sealed partial class KevInventoryBuilder
             Gap(id, "pending_advisories");
             return;
         }
-        var iis = current ? host.Receipt?.IisWebServerInstalled : null;
+        var iis = current && host.Receipt?.HasCurrentRegistration() == true ? host.Receipt.IisWebServerInstalled : null;
         if (!_builds.TryGetValue((subject, version, iis), out var decisions))
             _builds.Add((subject, version, iis), decisions = _windows.Evaluate(subject, version, iis));
         if (!current)
@@ -412,9 +412,10 @@ internal sealed partial class KevInventoryBuilder
     private static bool Same(string? prior, string current) =>
         string.Equals(prior?.Trim(), current.Trim(), StringComparison.OrdinalIgnoreCase);
 
-    public void PackageTotals(Guid id, int count, int ready, int failures, int stale, DateTimeOffset? oldest)
+    public void PackageTotals(Guid id, int count, int ready, int failures, int stale, DateTimeOffset? oldest, int unsupported = 0)
     {
         _packages += count;
+        if (unsupported > 0) _unsupported.Add(id);
         if (!PackagesCurrent.Contains(id)) return;
         _packagesReady += ready;
         if (ready > 0)

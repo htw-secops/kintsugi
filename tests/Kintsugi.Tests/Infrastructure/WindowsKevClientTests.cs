@@ -236,6 +236,19 @@ public sealed class WindowsKevClientTests
     }
 
     [Fact]
+    public async Task KnownFrameworkCollisionAffectsOnlyItsOwnReleaseButAnUnknownReleaseBlocksTheKb()
+    {
+        string[] ids = ["12079-21984", "11676-21984", "12079-21985"];
+        var body = Document(FrameworkAdvisory([Fix(FrameworkBuild, "5137282", ids)], ids));
+        var evidence = await Read(body, FrameworkCve);
+        Assert.False(evidence.Complete);
+        Assert.Empty(evidence.EvaluateFrameworkOffer("windows_10_22h2", FrameworkTitle));
+        Assert.Single(evidence.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle));
+        var unknown = await Read(body.Replace("4.8 on Windows 10 version 22H2", "4.8 on an unknown release"), FrameworkCve);
+        Assert.Empty(unknown.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle));
+    }
+
+    [Fact]
     public async Task AnIncompleteFrameworkReleaseDoesNotEraseAnIndependentFix()
     {
         var body = Document(FrameworkAdvisory([

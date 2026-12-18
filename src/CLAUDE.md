@@ -772,9 +772,12 @@ are resolved only for the session-protected review. Keep held detections out of 
 counts and current serial/CVE pairs out of the candidate list. Both Fleet and the review
 validate a complete, recent register before identifying in-use assets without an agent.
 
-Recent Windows profile observations are positive-only. Preserve the oldest original
-observation, require a matching Windows build, and discard history on scan failure or
-omission. IIS evidence comes from the same registration as the build. Only an exact
+Recent Windows profile observations are positive-only. The oldest scan bounds the
+profile coverage claim. Each distinct version retains its own most recent observation.
+Require a matching Windows build and discard history on scan failure or omission.
+IIS evidence comes from the same registration as the build. A mismatched OS evidence
+timestamp after a server rollback invalidates the IIS and legacy package observations.
+A new registration cannot revive those old package observations. Only an exact
 current Windows Update offer can match a Microsoft Framework security KB. No mapping
 ID is issued for that evidence. A previous Framework finding stays held when the offer
 disappears without conclusive evidence of remediation.

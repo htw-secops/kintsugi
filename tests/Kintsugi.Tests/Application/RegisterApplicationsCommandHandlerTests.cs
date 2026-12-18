@@ -72,6 +72,29 @@ public class RegisterApplicationsCommandHandlerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArchiveProofAndPendingUpdatesBelongToTheExactSourceVersion(bool reversed)
+    {
+        var host = new Host("test", "s", "Pop!_OS (Linux)", operatingSystemId: "pop", operatingSystemVersionId: "22.04");
+        SetUpHost(host);
+        PackageEntry[] packages =
+        [
+            new("pkg", "1.2-0ubuntu1", "dpkg", false, "jammy"),
+            new("pkg", "1.2-0Ubuntu1", "dpkg", false),
+            new("pkg", "1.2-0ubuntu1", "dpkg", true, "jammy")
+        ];
+        if (reversed) Array.Reverse(packages);
+        var result = await CreateHandler().Handle(new("s", [], packages, true), CancellationToken.None);
+        Assert.Equal(2, result.PackageCount);
+        _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(host.Id,
+            It.Is<IEnumerable<InstalledPackage>>(all =>
+                all.Any(p => p.Version == "1.2-0ubuntu1" && p.UbuntuArchive == "jammy" && p.UpdateAvailable == true) &&
+                all.Any(p => p.Version == "1.2-0Ubuntu1" && p.UbuntuArchive == null && p.UpdateAvailable == false)),
+            It.IsAny<CancellationToken>()));
+    }
+
+    [Theory]
     [InlineData("22.04", true, "jammy", "jammy", "jammy")]
     [InlineData("22.04", true, "jammy", null, null)]
     [InlineData("22.04", true, "jammy", "noble", null)]
@@ -87,6 +110,33 @@ public class RegisterApplicationsCommandHandlerTests
             new("pkg", "1", "dpkg", UbuntuArchive: second)], complete), CancellationToken.None);
         _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(host.Id,
             It.Is<IEnumerable<InstalledPackage>>(all => all.Single().UbuntuArchive == expected), It.IsAny<CancellationToken>()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistoricalVersionsHaveTheirOwnBoundsAndDeduplicateToTheLatestObservation(bool reverse)
+    {
+        var host = new Host("test", "S", "Windows 11 24H2 (26100)", operatingSystemVersionId: "26100.1200");
+        SetUpHost(host);
+        var now = DateTimeOffset.UtcNow;
+        var observed = now.AddHours(-1);
+        RecentProfileVersion[] copies =
+        [
+            new("Browser", "1", now.AddHours(-3)),
+            new("Browser", "1", observed),
+            new("Browser", "2"),
+            new("Editor", "1", now.AddMinutes(5)),
+            new("Editor", "2", now.AddHours(-26))
+        ];
+        if (reverse) Array.Reverse(copies);
+        var recent = new RecentUserProfileInventory("26100.1200", now.AddHours(-25), true, copies);
+        await CreateHandler().Handle(new("S", [], ApplicationInventoryComplete: true,
+            AllUserProfilesScanned: false, RecentUserProfileInventory: recent), CancellationToken.None);
+        var call = Assert.Single(_installedPackageRepository.Invocations.Where(i => i.Method.Name == "RecordInventoryAsync"));
+        var saved = Assert.IsType<RecentUserProfileInventory>(call.Arguments[6]);
+        Assert.False(saved.AllProfilesCovered);
+        Assert.Equal(new RecentProfileVersion("Browser", "1", observed), Assert.Single(saved.Applications));
     }
 
     [Theory]
@@ -107,7 +157,7 @@ public class RegisterApplicationsCommandHandlerTests
         SetUpHost(host);
         var observed = DateTimeOffset.UtcNow.AddHours(scenario switch { "future" => 2, "stale" => -25, _ => -5 });
         var title = scenario switch { "invalid" => "\t", "personal" => "user@example.com", _ => "Browser" };
-        var copies = Enumerable.Repeat(new ReportedApplicationVersion(title, "1"),
+        var copies = Enumerable.Repeat(new RecentProfileVersion(title, "1"),
             scenario switch { "empty" => 0, "oversized" => 513, _ => 2 }).ToArray();
         var recent = new RecentUserProfileInventory(scenario == "different-build" ? "26200.1200" : "26100.1200",
             observed, true, copies);
@@ -124,7 +174,7 @@ public class RegisterApplicationsCommandHandlerTests
         Assert.NotNull(saved);
         Assert.Equal(observed, saved.OldestObservedUtc);
         if (scenario == "empty") Assert.Empty(saved.Applications);
-        else Assert.Equal(new ReportedApplicationVersion("Browser", "1", true), Assert.Single(saved.Applications));
+        else Assert.Equal(new RecentProfileVersion("Browser", "1", observed), Assert.Single(saved.Applications));
     }
 
     [Fact]

@@ -54,24 +54,25 @@ internal sealed partial class KevInventoryBuilder
         if (host.Platform != "windows" || !_appsCurrent.Contains(host.Id) || !_osCurrent.Contains(host.Id) ||
             host.Receipt is not { AllUserProfilesScanned: false, ApplicationsUtc: { } at } receipt ||
             receipt.RecentProfiles() is not { Applications: { Count: <= 512 } } recent ||
-            recent.OperatingSystemVersionId != host.OsVersion || recent.OldestObservedUtc > at ||
-            !UsableObservation(recent.OldestObservedUtc)) return;
+            recent.OperatingSystemVersionId != host.OsVersion || recent.OldestObservedUtc > at) return;
 
         // A recently observed copy can still require a fix. Even an explicit empty result
         // from every previously loaded profile cannot establish live removal.
-        if (recent.AllProfilesCovered)
+        if (recent.AllProfilesCovered && UsableObservation(recent.OldestObservedUtc))
         {
             Limit(recent.OldestObservedUtc + InventoryMaxAge);
             _gaps[host.Id].Reasons.Remove("missing_profiles");
             Gap(host.Id, "recent_profiles");
         }
-        foreach (var app in recent.Applications)
+        foreach (var app in recent.Applications.OrderByDescending(a => a.ObservedUtc ?? recent.OldestObservedUtc))
         {
+            var observed = app.ObservedUtc ?? recent.OldestObservedUtc;
+            if (observed < recent.OldestObservedUtc || observed > at || !UsableObservation(observed)) continue;
             var subject = CpeMapping.Normalize(app.Name);
             if (!_liveUserCopies.Add((host.Id, subject, app.Version))) continue;
             _apps++;
             Subject(host, CpeSubjectKind.Application, subject, app.Name, app.Version, perUser: true, additional: true,
-                observed: recent.OldestObservedUtc, historical: true);
+                observed: observed, historical: true);
         }
     }
 
@@ -118,7 +119,8 @@ internal sealed partial class KevInventoryBuilder
             Gap(host.Id, "unverified_version", name, cve);
             return;
         }
-        if (host.Receipt?.LegacyPackagesUtc is not { } at || !UsableObservation(at) || !_osCurrent.Contains(host.Id)) return;
+        if (host.Receipt?.LegacyPackagesUtc is not { } at || !host.Receipt.HasCurrentRegistration() ||
+            !UsableObservation(at) || !_osCurrent.Contains(host.Id) || observed > at) return;
         Limit(at + InventoryMaxAge);
         Limit(assessed + (_now - _cutoff));
         _assessed.Add(host.Id);

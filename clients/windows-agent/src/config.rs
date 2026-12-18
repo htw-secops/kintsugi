@@ -421,6 +421,12 @@ pub fn hardware_inventory_script_path() -> PathBuf {
     program_data_root().join("hardware-inventory.ps1")
 }
 
+/// The optional IIS feature reading has its own short deadline and script. It must
+/// never interfere with the registry-only Windows Update report.
+pub fn iis_feature_script_path() -> PathBuf {
+    program_data_root().join("iis-feature.ps1")
+}
+
 /// The unstable-device investigation's hardware check pass, written for one run and deleted after it
 /// (`hardware_check::read`, through `os_update::run_powershell_file_within`), for the reason
 /// [`hardware_inventory_script_path`] gives. A name of its own, so the two passes never share a file.

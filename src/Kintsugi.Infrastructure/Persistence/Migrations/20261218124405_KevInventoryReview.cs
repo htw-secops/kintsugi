@@ -25,6 +25,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                 type: "timestamp with time zone",
                 nullable: true);
 
+            migrationBuilder.AddColumn<DateTimeOffset>(
+                name: "OperatingSystemEvidenceUtc",
+                schema: "patching",
+                table: "software_inventory_receipts",
+                type: "timestamp with time zone",
+                nullable: true);
+
             migrationBuilder.AddColumn<string>(
                 name: "RecentProfilesJson",
                 schema: "patching",
@@ -69,6 +76,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
             migrationBuilder.DropColumn(
                 name: "LegacyPackagesUtc",
+                schema: "patching",
+                table: "software_inventory_receipts");
+
+            migrationBuilder.DropColumn(
+                name: "OperatingSystemEvidenceUtc",
                 schema: "patching",
                 table: "software_inventory_receipts");
 

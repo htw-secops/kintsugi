@@ -3947,6 +3947,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("ApplicationsUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool?>("IisWebServerInstalled")
@@ -3955,13 +3956,18 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LegacyPackagesUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("OperatingSystemEvidenceUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset?>("OperatingSystemUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool?>("PackagesComplete")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("PackagesUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("RecentProfilesJson")

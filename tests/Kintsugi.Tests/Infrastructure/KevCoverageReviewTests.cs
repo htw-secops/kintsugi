@@ -33,6 +33,88 @@ public partial class KevExposureRepositoryTests
 
     [Fact]
     [Trait("Category", "KevPostgreSql")]
+    public async Task ConcurrentRegistrationCannotMixTheIisVerdictWithAnotherCheckIn()
+    {
+        var options = RunPostgreSql ? PostgreSqlOptions().Options :
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var first = new ApplicationDbContext(options);
+        if (RunPostgreSql) await first.Database.MigrateAsync();
+        var (host, _) = Seed(first);
+        WindowsHost(first, host);
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        first.SoftwareInventoryReceipts.Local.Single().RecordOperatingSystem(now, iisWebServerInstalled: true);
+        await first.SaveChangesAsync();
+
+        await using var second = new ApplicationDbContext(options);
+        await new HostRepository(first).RecordOperatingSystemAsync(host.Id, now.AddMinutes(1), false, false, Ct);
+        await new HostRepository(second).RecordOperatingSystemAsync(host.Id, now.AddMinutes(2), false, true, Ct);
+        await first.SaveChangesAsync();
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => second.SaveChangesAsync(Ct));
+        var saved = await first.SoftwareInventoryReceipts.AsNoTracking().SingleAsync();
+        Assert.True(saved.HasCurrentRegistration());
+        Assert.False(saved.IisWebServerInstalled);
+        Assert.Equal(now.AddMinutes(1), saved.OperatingSystemUtc);
+    }
+
+    [Fact]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task EarlierWriterCannotRefreshIisByAdvancingOnlyTheOperatingSystemTime()
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock();
+        var store = WindowsStore(clock, v, new(v.CveId,
+            [new("windows_11_24h2", "x64", new Version(10, 0, 26100, 1300), "KB1122334"),
+             new("windows_11_24h2", "arm64", new Version(10, 0, 26100, 1300), "KB1122334")], true) { IisOnly = true });
+        db.SoftwareInventoryReceipts.Local.Single().RecordOperatingSystem(clock.Now, iisWebServerInstalled: true);
+        var first = Assert.Single((await Refresh(db, clock, store)).Managed());
+        var receipt = await db.SoftwareInventoryReceipts.SingleAsync();
+        db.Entry(receipt).Property(r => r.OperatingSystemUtc).CurrentValue = clock.Now;
+        var held = await Refresh(db, clock, store);
+        Assert.Empty(held.Managed());
+        Assert.Equal(1, held.Refresh.Coverage!.HeldFindings);
+        Assert.Contains("windows_component", Assert.Single((await Review(db, clock)).Items).Reasons);
+        (await db.SoftwareInventoryReceipts.SingleAsync()).RecordOperatingSystem(clock.Now, iisWebServerInstalled: true);
+        Assert.Equal(first.FoundAt, Assert.Single((await Refresh(db, clock, store)).Managed()).FoundAt);
+    }
+
+    [Fact]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task AnExpiringEmptyProfileCannotSuppressAnotherProfilesRecentVersion()
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock();
+        var oldest = clock.Now.AddHours(-24).AddMinutes(2);
+        var recent = clock.Now.AddHours(-1);
+        var store = Evidence(clock, v, (p, version) => p.Product == "chrome" && version == "1");
+        db.SoftwareInventoryReceipts.Local.Single().Record(clock.Now, true, allUserProfilesScanned: false,
+            recentProfiles: new("26100.1200", oldest, true,
+                [new("Google Chrome", "1", recent), new("Google Chrome", "2", oldest)]));
+        var result = await Refresh(db, clock, store);
+        var product = Assert.Single(Assert.Single(result.Managed()).Products!);
+        Assert.True(product.PerUser);
+        Assert.Null(product.MappingId);
+        Assert.Equal("1", product.Version);
+        Assert.Equal(1, result.Refresh.Coverage!.Applications);
+        Assert.Contains("missing_profiles", Assert.Single((await Review(db, clock)).Items).Reasons);
+        Assert.True(result.IsCurrent(clock.Now));
+        Assert.Single((await Refresh(db, clock, store)).Managed());
+        // A server unaware of profile history replaces the live list and advances
+        // ApplicationsUtc alone. The old JSON is no longer attached to this report.
+        var receipt = await db.SoftwareInventoryReceipts.SingleAsync();
+        db.Entry(receipt).Property(r => r.ApplicationsUtc).CurrentValue = clock.Now;
+        var expired = await Refresh(db, clock, store);
+        Assert.Empty(expired.Managed());
+        Assert.Equal(1, expired.Refresh.Coverage!.HeldFindings);
+    }
+
+    [Fact]
+    [Trait("Category", "KevPostgreSql")]
     public async Task SignedOutUserEvidenceKeepsItsOriginalAgeAndCannotBeUsedForClosureOrPatching()
     {
         await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
@@ -46,7 +128,7 @@ public partial class KevExposureRepositoryTests
         var store = Evidence(clock, v, (p, version) => p.Product == "chrome" && version == "1");
         db.Add(Earlier(host, v, first, "Google Chrome"));
         var receipt = db.SoftwareInventoryReceipts.Local.Single();
-        var recent = new RecentUserProfileInventory("26100.1200", observed, true, [new("Google Chrome", "1", true)]);
+        var recent = new RecentUserProfileInventory("26100.1200", observed, true, [new("Google Chrome", "1")]);
         receipt.Record(clock.Now, true, allUserProfilesScanned: false, recentProfiles: recent);
         var reading = await Refresh(db, clock, store);
         var detection = Assert.Single(reading.Managed());
@@ -94,7 +176,7 @@ public partial class KevExposureRepositoryTests
         var receipt = db.SoftwareInventoryReceipts.Local.Single();
         receipt.Record(clock.Now, true, allUserProfilesScanned: false,
             recentProfiles: new(scenario == "changed-build" ? "26100.1201" : "26100.1200",
-                clock.Now.AddMinutes(scenario == "future" ? 1 : -1), true, [new("Google Chrome", "1", true)]));
+                clock.Now.AddMinutes(scenario == "future" ? 1 : -1), true, [new("Google Chrome", "1")]));
         if (scenario == "missing-os") receipt.RecordOperatingSystem(null);
         if (scenario is "failed" or "live-only" or "missing")
             receipt.Record(clock.Now, scenario != "failed", allUserProfilesScanned: scenario == "live-only");

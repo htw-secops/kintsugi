@@ -285,7 +285,8 @@ public sealed class WindowsKevClient(
     {
         var products = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var candidates = new HashSet<WindowsFrameworkFix>();
-        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+        var ambiguous = new HashSet<(string Subject, string Kb)>();
+        var unknownRelease = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in statuses.Keys)
         {
             if (!names.TryGetValue(id, out var name) || string.IsNullOrWhiteSpace(name) || !products.Add(name.Trim()))
@@ -301,11 +302,13 @@ public sealed class WindowsKevClient(
             foreach (var fix in scoped)
             {
                 if (Kb(fix) is not { } kb) continue;
-                if (subject == null || scoped.Count != 1 || !IsSecurityUpdate(fix) || !candidates.Add(new(subject, kb, month)))
-                    ambiguous.Add(kb);
+                if (subject == null) unknownRelease.Add(kb);
+                else if (scoped.Count != 1 || !IsSecurityUpdate(fix) || !candidates.Add(new(subject, kb, month)))
+                    ambiguous.Add((subject, kb));
             }
         }
-        candidates.RemoveWhere(f => ambiguous.Contains(f.Kb));
+        // An unknown release could overlap any supported branch sharing the KB.
+        candidates.RemoveWhere(f => unknownRelease.Contains(f.Kb) || ambiguous.Contains((f.SubjectKey, f.Kb)));
         return candidates.Count == 0 ? null : new WindowsKevAdvisory(cve, [], true)
         {
             FrameworkFixes = candidates.ToImmutableArray(),

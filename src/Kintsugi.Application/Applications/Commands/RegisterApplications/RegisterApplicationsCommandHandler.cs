@@ -75,18 +75,30 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
                 RecentUserProfileInventory: { Applications: { Count: <= 512 } } recent } ||
             !string.IsNullOrWhiteSpace(host.OperatingSystemId) || PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows ||
             OperatingSystemSubject.Derive(host)?.Version == null || recent.OperatingSystemVersionId != host.OperatingSystemVersionId ||
-            recent.OldestObservedUtc > now || recent.OldestObservedUtc <= now.AddHours(-24)) return null;
+            recent.OldestObservedUtc == default || recent.OldestObservedUtc > now) return null;
 
         static bool Valid(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Length <= max &&
             !value.Any(char.IsControl) && !value.Contains('\\') && !value.Contains('@') &&
             !value.Contains("S-1-", StringComparison.OrdinalIgnoreCase);
-        var copies = new HashSet<ReportedApplicationVersion>();
+        var cutoff = now.AddHours(-24);
+        var copies = new Dictionary<(string Name, string Version), RecentProfileVersion>();
+        var covered = recent.AllProfilesCovered && recent.OldestObservedUtc > cutoff;
         foreach (var app in recent.Applications)
         {
             if (app == null || !Valid(app.Name, 255) || !Valid(app.Version, 64)) return null;
-            copies.Add(new(app.Name.Trim(), app.Version.Trim(), PerUser: true));
+            var at = (app.ObservedUtc ?? recent.OldestObservedUtc).ToUniversalTime();
+            if (at < recent.OldestObservedUtc || at > now || at <= cutoff)
+            {
+                covered = false;
+                continue;
+            }
+            var key = (Name: app.Name.Trim(), Version: app.Version.Trim());
+            if (!copies.TryGetValue(key, out var previous) || at > previous.ObservedUtc)
+                copies[key] = new(key.Name, key.Version, at);
         }
-        return recent with { Applications = copies.ToArray(), OldestObservedUtc = recent.OldestObservedUtc.ToUniversalTime() };
+        if (!covered && copies.Count == 0) return null;
+        return recent with { Applications = copies.Values.ToArray(), AllProfilesCovered = covered,
+            OldestObservedUtc = recent.OldestObservedUtc.ToUniversalTime() };
     }
 
     private static PackageScan PackageStatus(string? distribution, RegisterApplicationsCommand request)
@@ -264,7 +276,9 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // pending binary could be shadowed by an already-current one sharing its source.
         var entities = packages
             .Where(p => !string.IsNullOrWhiteSpace(p.Name) && !string.IsNullOrWhiteSpace(p.Version))
-            .GroupBy(p => (p.Name.Trim(), p.Version.Trim()), StringTupleComparer.Instance)
+            // Debian and RPM versions are case-sensitive. Only identical source versions
+            // can share archive proof or an update verdict.
+            .GroupBy(p => (p.Name.Trim(), p.Version.Trim()))
             .Select(g => new InstalledPackage(host.Id, g.Key.Item1, g.Key.Item2, g.First().Source, MergeUpdateAvailable(g),
                 archive != null && g.All(p => p.UbuntuArchive == archive && p.Source == "dpkg" &&
                     p.Name == g.Key.Item1 && p.Version == g.Key.Item2) ? archive : null))
@@ -289,22 +303,6 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         }
 
         return verdicts.All(v => v == false) ? false : null;
-    }
-
-    /// <summary>Case-insensitive comparison of the (name, version) pair the dedupe groups on.
-    /// dpkg and rpm are both case-sensitive in practice, but a host reporting one name in two
-    /// casings should still produce one row rather than a unique-index surprise.</summary>
-    private sealed class StringTupleComparer : IEqualityComparer<(string, string)>
-    {
-        public static readonly StringTupleComparer Instance = new();
-
-        public bool Equals((string, string) x, (string, string) y) =>
-            StringComparer.OrdinalIgnoreCase.Equals(x.Item1, y.Item1)
-            && StringComparer.OrdinalIgnoreCase.Equals(x.Item2, y.Item2);
-
-        public int GetHashCode((string, string) obj) => HashCode.Combine(
-            StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Item1),
-            StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Item2));
     }
 
     private async Task UpsertPackageManagerUpgradePathsAsync(IReadOnlyList<ApplicationEntry> applications, CancellationToken cancellationToken)

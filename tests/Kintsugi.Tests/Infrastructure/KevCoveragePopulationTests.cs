@@ -45,6 +45,7 @@ public partial class KevExposureRepositoryTests
         Assert.Equal(host.Id, Assert.Single(await repository.GetHostIdsForTriplesAsync([verified], Ct)));
         Assert.Empty(await repository.GetHostIdsForTriplesAsync([unverified], Ct));
         Assert.Equal(verified, Assert.Single(await repository.GetHostPackageTriplesAsync(["example", "other"], ["1", "2"], Ct)).Triple);
+        Assert.Equal(1, await repository.GetUnsupportedPackageHostCountAsync(Ct));
         Assert.Equal(1, current.Refresh.Coverage!.UnsupportedDevices);
         Assert.Equal(3, current.Refresh.Coverage.Packages);
         Assert.Equal(1, current.Refresh.Coverage.AssessedPackages);
@@ -58,10 +59,51 @@ public partial class KevExposureRepositoryTests
         var unproven = await Refresh(db, clock, store);
         Assert.Empty(await repository.GetDistinctPackageTriplesAsync(Ct));
         Assert.Empty(unproven.Managed());
+        Assert.Equal(1, await repository.GetUnsupportedPackageHostCountAsync(Ct));
         Assert.Equal(1, unproven.Refresh.Coverage!.HeldFindings);
         Assert.Equal(first.FoundAt, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
         await repository.ReplaceForHostAsync(host.Id, [new InstalledPackage(host.Id, "example", "1", "dpkg", ubuntuArchive: "jammy")], Ct);
-        Assert.Equal(first.FoundAt, Assert.Single((await Refresh(db, clock, store)).Managed()).FoundAt);
+        var proven = await Refresh(db, clock, store);
+        Assert.Equal(first.FoundAt, Assert.Single(proven.Managed()).FoundAt);
+        Assert.Equal(0, await repository.GetUnsupportedPackageHostCountAsync(Ct));
+        Assert.Equal(0, proven.Refresh.Coverage!.UnsupportedDevices);
+        Assert.DoesNotContain("unsupported", Assert.Single((await Review(db, clock)).Items).Reasons);
+    }
+
+    [Fact]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task AnOlderServersDistributionChangeInvalidatesLegacyPackageEvidence()
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        var clock = new Clock();
+        var store = Evidence(clock, v, (_, _) => false);
+        var package = PackageAssessment.Queue("Debian:13", "openssl", "1");
+        package.RecordAssessment(1, 1);
+        db.AddRange(package, PackageVulnerabilityMatch.Create(package.Id, v.Id),
+            new InstalledPackage(host.Id, "openssl", "1", "dpkg"));
+        var receipt = db.SoftwareInventoryReceipts.Local.Single();
+        receipt.RecordOperatingSystem(clock.Now, systemChanged: true);
+        receipt.Record(clock.Now, true, PackageScan.Legacy);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        // Simulate the previous server changing the release and clearing the
+        // fields it knows. It cannot clear LegacyPackagesUtc.
+        clock.Now += KevExposureRefresh.Interval;
+        var nextHost = await db.Hosts.SingleAsync();
+        db.Entry(nextHost).Property(h => h.OperatingSystemVersionId).CurrentValue = "13";
+        receipt = await db.SoftwareInventoryReceipts.SingleAsync();
+        db.Entry(receipt).Property(r => r.OperatingSystemUtc).CurrentValue = clock.Now;
+        db.Entry(receipt).Property(r => r.ApplicationsUtc).CurrentValue = null;
+        db.Entry(receipt).Property(r => r.ApplicationsComplete).CurrentValue = null;
+        Assert.NotNull(receipt.LegacyPackagesUtc);
+        Assert.Empty((await Refresh(db, clock, store)).Managed());
+        (await db.SoftwareInventoryReceipts.SingleAsync()).RecordOperatingSystem(clock.Now);
+        Assert.Empty((await Refresh(db, clock, store)).Managed());
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Legacy);
+        Assert.Equal("osv-observed", Assert.Single((await Refresh(db, clock, store)).Managed()).EvidenceSource);
     }
 
     [Theory]

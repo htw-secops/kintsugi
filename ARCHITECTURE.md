@@ -720,7 +720,8 @@ sequenceDiagram
   and notifications contain no candidate CVEs or register-only identities.
 - **A candidate is a request for verification.** A prior build with no current receipt
   can prioritise another check. A recent signed-out Windows application can establish a
-  positive version match until the original 24-hour deadline. It has no patch authority
+  positive version match for 24 hours from its own observation. The oldest profile
+  limits the overall coverage claim. A prior observation has no patch authority
   and cannot establish a removal. An older dpkg inventory needs a matching, current
   distribution report before it can support a positive. It cannot certify closure.
 - **Linux checks follow the source version.** If an Ubuntu notice covers several CVEs,

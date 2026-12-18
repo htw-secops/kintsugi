@@ -71,6 +71,31 @@ pub struct UpdatePolicy {
 /// Longest string value passed on, so a malformed policy value cannot bloat the check-in.
 const MAX_VALUE_LENGTH: usize = 256;
 
+// A stalled optional-feature provider must not stall registration or discard the
+// independent update policy reading. The caller also enforces a process deadline.
+const IIS_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$iis = @(Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='IIS-WebServer'" -OperationTimeoutSec 5)
+if ($iis.Count -eq 1) { Write-Output $iis[0].InstallState }
+"#;
+const IIS_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn iis_feature() -> Option<bool> {
+    let output = crate::os_update::run_powershell_file_within(&crate::config::iis_feature_script_path(), IIS_SCRIPT, IIS_BUDGET).ok()?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return None;
+    }
+    iis_state(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+fn iis_state(stdout: &str) -> Option<bool> {
+    match stdout.trim() {
+        "1" => Some(true),
+        "2" | "3" => Some(false),
+        _ => None,
+    }
+}
+
 /// One PowerShell pass that only reads. Prints `KEY=value` lines and leaves out anything absent, so
 /// a missing key is a missing line rather than an error. Same approach as `os_update`'s search
 /// script: PowerShell already speaks the registry and WMI, and an administrator can paste it into a
@@ -79,12 +104,6 @@ const STATE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 function Show($name, $value) { if ($null -ne $value -and "$value" -ne '') { Write-Output ("$name=$value") } }
 function Reg($path) { Get-ItemProperty -Path $path -ErrorAction SilentlyContinue }
-
-# A missing or inaccessible optional feature is unknown. Never enable or install it.
-try {
-    $iis = @(Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='IIS-WebServer'" -OperationTimeoutSec 5 -ErrorAction Stop)
-    if ($iis.Count -eq 1) { Show 'IIS_WEB_SERVER' $iis[0].InstallState }
-} catch {}
 
 $cv = Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 Show 'EDITION_ID' $cv.EditionID
@@ -107,7 +126,7 @@ Show 'P_PauseFeatureUpdates' $p.PauseFeatureUpdates
 /// Reads the servicing state. Only the PowerShell call can fail; missing registry values never do.
 /// `scan` is the result of this check-in's own update search, when it ran (see `os_update::check`).
 pub fn collect(scan: Option<&crate::os_update::OsUpdateStatus>) -> Result<UpdateState> {
-    let output = crate::os_update::run_powershell(STATE_SCRIPT)?;
+    let output = crate::os_update::run_powershell_within(STATE_SCRIPT, std::time::Duration::from_secs(15))?;
     if !output.status.success() {
         bail!(
             "reading the Windows servicing state exited with {}: {}",
@@ -118,6 +137,7 @@ pub fn collect(scan: Option<&crate::os_update::OsUpdateStatus>) -> Result<Update
 
     // The restart flag is read from the registry by `os_update`, which the confirm dialog already trusts for it.
     let mut state = build(&String::from_utf8_lossy(&output.stdout), crate::os_update::reboot_pending(), scan);
+    state.iis_web_server_installed = iis_feature();
     state.feature_upgrade = crate::feature_repair::report();
     Ok(state)
 }
@@ -161,11 +181,7 @@ fn parse(stdout: &str) -> UpdateState {
     };
 
     UpdateState {
-        iis_web_server_installed: match number("IIS_WEB_SERVER") {
-            Some(1) => Some(true),
-            Some(2 | 3) => Some(false),
-            _ => None,
-        },
+        iis_web_server_installed: None,
         edition_id: text("EDITION_ID"),
         reboot_pending: None,
         last_scan_utc: value("LAST_SCAN").and_then(scan_time_to_rfc3339),
@@ -193,11 +209,26 @@ mod tests {
     #[test]
     fn optional_web_server_requires_an_explicit_install_state() {
         for (input, expected) in [("1", Some(true)), ("2", Some(false)), ("3", Some(false)), ("4", None), ("", None)] {
-            let state = parse(&format!("IIS_WEB_SERVER={input}"));
+            let mut state = parse("EDITION_ID=Professional\nIIS_WEB_SERVER=1");
+            assert_eq!(state.iis_web_server_installed, None);
+            state.iis_web_server_installed = iis_state(input);
+            assert_eq!(state.edition_id.as_deref(), Some("Professional"));
             assert_eq!(state.iis_web_server_installed, expected);
             let json = serde_json::to_value(&state).unwrap();
             assert_eq!(json.get("iisWebServerInstalled").and_then(serde_json::Value::as_bool), expected);
         }
+    }
+
+    #[test]
+    fn optional_feature_collection_is_independent_and_bounded() {
+        assert_eq!(iis_state("1\r\n"), Some(true));
+        assert_eq!(iis_state("2\r\n1"), None);
+        assert_eq!(iis_state("Access denied"), None);
+        assert!(!STATE_SCRIPT.contains("Get-CimInstance"));
+        assert!(IIS_BUDGET.as_secs() <= 10);
+        crate::os_update::assert_runs_from_its_own_file(&crate::config::iis_feature_script_path(), "iis-feature.ps1", IIS_SCRIPT);
+        let body = crate::os_update::function_body(include_str!("update_state.rs"), "fn iis_feature()");
+        assert!(body.contains("run_powershell_file_within(&crate::config::iis_feature_script_path(), IIS_SCRIPT, IIS_BUDGET)"));
     }
 
     #[test]

@@ -69,23 +69,20 @@ public class InstalledPackageRepository : IInstalledPackageRepository
 
     public async Task<int> GetUnsupportedPackageHostCountAsync(CancellationToken cancellationToken)
     {
-        // Distinct distributions rather than distinct hosts in memory: the number of os-release
-        // pairs across a fleet is tiny, and each carries its own host count.
-        var byDistribution = await (
+        // One row per host and distinct archive claim. A derivative can have
+        // both supported and unsupported packages, and counts at most once.
+        var sources = await (
             from package in _context.InstalledPackages.AsNoTracking()
             join host in _context.Hosts.AsNoTracking() on package.HostId equals host.Id
             where host.DeletedAtUtc == null
-            group host.Id by new { host.OperatingSystemId, host.OperatingSystemVersionId } into grouped
             select new
             {
-                grouped.Key.OperatingSystemId,
-                grouped.Key.OperatingSystemVersionId,
-                HostCount = grouped.Distinct().Count()
-            }).ToListAsync(cancellationToken);
+                package.HostId, host.OperatingSystemId, host.OperatingSystemVersionId,
+                Archive = package.Source == "dpkg" ? package.UbuntuArchive : null
+            }).Distinct().ToListAsync(cancellationToken);
 
-        return byDistribution
-            .Where(d => OsvEcosystem.For(d.OperatingSystemId, d.OperatingSystemVersionId) is null)
-            .Sum(d => d.HostCount);
+        return sources.Where(s => OsvEcosystem.ForPackage(s.OperatingSystemId, s.OperatingSystemVersionId, s.Archive) == null)
+            .Select(s => s.HostId).Distinct().Count();
     }
 
     public async Task<IReadOnlyDictionary<PackageTriple, int>> GetHostCountsByTripleAsync(CancellationToken cancellationToken)
@@ -133,7 +130,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
             {
                 package.HostId,
                 package.Name,
-                package.UbuntuArchive,
+                UbuntuArchive = package.Source == "dpkg" ? package.UbuntuArchive : null,
                 package.Version,
                 host.OperatingSystemId,
                 host.OperatingSystemVersionId
@@ -173,7 +170,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
             {
                 package.HostId,
                 package.Name,
-                package.UbuntuArchive,
+                UbuntuArchive = package.Source == "dpkg" ? package.UbuntuArchive : null,
                 package.Version,
                 package.UpdateAvailable,
                 host.OperatingSystemId,
@@ -204,7 +201,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
                 host.OperatingSystemId,
                 host.OperatingSystemVersionId,
                 package.Name,
-                package.UbuntuArchive,
+                UbuntuArchive = package.Source == "dpkg" ? package.UbuntuArchive : null,
                 package.Version
             } into grouped
             select new PackageGroup(

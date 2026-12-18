@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::process::Command;
@@ -607,13 +607,15 @@ pub struct RecentUserProfileInventory {
     operating_system_version_id: String,
     oldest_observed_utc: String,
     all_profiles_covered: bool,
-    applications: BTreeSet<ProfileApplication>,
+    applications: Vec<ProfileApplication>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ProfileApplication {
     name: String,
     version: String,
+    observed_utc: String,
 }
 
 // Bound both populated and empty profiles. Names and versions must also fit the server's
@@ -674,7 +676,7 @@ struct ProfileObservation {
     observed: i64,
     // Also expire after a day of service time if the wall clock is set back.
     captured: std::time::Instant,
-    applications: Vec<ProfileApplication>,
+    applications: Vec<(String, String)>,
 }
 
 // Deliberately neither serializable nor shared with scan_installed_programs. Keys are local SIDs.
@@ -697,8 +699,13 @@ impl ProfileCache {
         // unreadable build must not leave entries that a later successful check-in could resurrect.
         let mut previous = std::mem::take(self);
         let Some(list) = before.filter(|list| Some(list) == after.as_ref()) else { return (false, None) };
-        if list.profiles.is_empty() || loaded.keys().any(|sid| !list.profiles.contains_key(sid)) {
+        if loaded.keys().any(|sid| !list.profiles.contains_key(sid)) {
             return (false, None);
+        }
+        // Both complete ProfileList reads agree and HKEY_USERS has no unmatched
+        // hive. A computer with no user profiles has no signed-out copies to check.
+        if list.profiles.is_empty() {
+            return (true, None);
         }
         let all_live = loaded.len() == list.profiles.len();
         let Some(build) = list.build.filter(|build| build.split_once('.').is_some_and(|(major, revision)| {
@@ -712,7 +719,7 @@ impl ProfileCache {
         let mut count = 0;
         let mut oldest = None;
         let mut covered = true;
-        let mut applications = BTreeSet::new();
+        let mut applications = BTreeMap::<(String, String), i64>::new();
         for (sid, stamp) in list.profiles {
             let observation = if let Some(range) = loaded.get(&sid) {
                 // A fresh scan always supersedes the old one, including a verified empty uninstall key.
@@ -730,9 +737,7 @@ impl ProfileCache {
                     load_time,
                     observed: now,
                     captured: std::time::Instant::now(),
-                    applications: rows.iter().map(|row| ProfileApplication {
-                        name: row.name.clone(), version: row.version.clone(),
-                    }).collect(),
+                    applications: rows.iter().map(|row| (row.name.clone(), row.version.clone())).collect(),
                 }
             } else {
                 let Some(old) = previous.profiles.remove(&sid).filter(|old| {
@@ -747,7 +752,12 @@ impl ProfileCache {
                     return (all_live, None);
                 }
                 oldest = Some(oldest.map_or(old.observed, |at: i64| at.min(old.observed)));
-                applications.extend(old.applications.iter().cloned());
+                // The oldest scan bounds aggregate coverage. A newer observation
+                // of this exact version can independently support a positive.
+                for app in &old.applications {
+                    let at = applications.entry(app.clone()).or_insert(old.observed);
+                    *at = (*at).max(old.observed);
+                }
                 old
             };
             count += observation.applications.len();
@@ -755,12 +765,15 @@ impl ProfileCache {
         }
         self.build = build.clone();
         self.profiles = profiles;
+        let timestamp = |at| time::OffsetDateTime::from_unix_timestamp(at).ok()?
+            .format(&time::format_description::well_known::Rfc3339).ok();
         let recent = oldest.and_then(|at| Some(RecentUserProfileInventory {
             operating_system_version_id: build,
-            oldest_observed_utc: time::OffsetDateTime::from_unix_timestamp(at).ok()?
-                .format(&time::format_description::well_known::Rfc3339).ok()?,
+            oldest_observed_utc: timestamp(at)?,
             all_profiles_covered: covered,
-            applications,
+            applications: applications.into_iter().map(|((name, version), seen)| {
+                Some(ProfileApplication { name, version, observed_utc: timestamp(seen)? })
+            }).collect::<Option<Vec<_>>>()?,
         }));
         (all_live, recent)
     }
@@ -2144,7 +2157,10 @@ mod tests {
             "operatingSystemVersionId": "26100.1234",
             "oldestObservedUtc": "1970-01-01T00:01:00Z",
             "allProfilesCovered": true,
-            "applications": [{"name":"Browser","version":"1"}, {"name":"Managed","version":"2"}]
+            "applications": [
+                {"name":"Browser","version":"1","observedUtc":"1970-01-01T00:01:00Z"},
+                {"name":"Managed","version":"2","observedUtc":"1970-01-01T00:01:00Z"}
+            ]
         }));
         for now in [180, 60 + PROFILE_MAX_AGE - 1] {
             let (live, recent) = profile_report(&mut cache, &list, &[], &[], now);
@@ -2161,13 +2177,36 @@ mod tests {
     }
 
     #[test]
+    fn only_a_verified_empty_profile_list_without_loaded_users_is_complete() {
+        let mut cache = ProfileCache::default();
+        let empty = profile_list(&[]);
+        let (live, recent) = profile_report(&mut cache, &empty, &[], &[], 100);
+        assert!(live && recent.is_none());
+        assert!(!profile_report(&mut cache, &empty, &[("A", 0..0)], &[], 101).0);
+        assert!(!cache.update(None, None, &LoadedProfiles::new(), &[], 102).0);
+        assert!(!cache.update(Some(empty), Some(profile_list(&[("A", 1)])), &LoadedProfiles::new(), &[], 103).0);
+    }
+
+    #[test]
+    fn an_old_empty_profile_does_not_age_the_latest_observation_of_each_version() {
+        let mut cache = ProfileCache::default();
+        let list = profile_list(&[("A", 1), ("B", 2), ("C", 3)]);
+        let (_, rows) = reduce_programs(vec![entry("Editor", "1", "id", true)], &ManagedKeys::default());
+        profile_report(&mut cache, &list, &[("A", 0..0), ("B", 0..1)], &rows, 60);
+        profile_report(&mut cache, &list, &[("C", 0..1)], &rows, 23 * 3600);
+        let recent = profile_report(&mut cache, &list, &[], &[], PROFILE_MAX_AGE - 60).1.unwrap();
+        assert!(recent.all_profiles_covered);
+        assert_eq!(recent.oldest_observed_utc, "1970-01-01T00:01:00Z");
+        assert_eq!(recent.applications.len(), 1);
+        assert_eq!(recent.applications[0].observed_utc, "1970-01-01T23:00:00Z");
+    }
+
+    #[test]
     fn no_sign_in_is_unknown_and_only_a_completed_empty_scan_can_replace_the_previous_reading() {
         let mut cache = ProfileCache::default();
         let list = profile_list(&[("A", 1)]);
-        for cold in [&profile_list(&[]), &list] {
-            let (live, recent) = profile_report(&mut cache, cold, &[], &[], 100);
-            assert!(!live && recent.is_none());
-        }
+        let (live, recent) = profile_report(&mut cache, &list, &[], &[], 100);
+        assert!(!live && recent.is_none());
         let (_, rows) = reduce_programs(vec![entry("Editor", "1", "id", true)], &ManagedKeys::default());
         assert!(profile_report(&mut cache, &list, &[("A", 0..1)], &rows, 110).0);
         let new_load = profile_list(&[("A", 2)]);

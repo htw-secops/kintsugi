@@ -212,6 +212,16 @@ public sealed class NvdKevIndexTests
         Assert.Null(KevProductIdentity.Resolve(app, "7-zip 26.06 (x64)", null, "22.00"));
         Assert.Equal("winrar", KevProductIdentity.Resolve(app, "winrar 7.13 (64-bit)", null, "7.13")?.Product);
         Assert.Null(KevProductIdentity.Resolve(app, "winrar 7.13 beta", null, "7.13"));
+        foreach (var title in new[] { "7-zip", "7-zip (x64)", "7-zip (x86)", "7-zip (arm64)" })
+            Assert.Equal("7-zip", KevProductIdentity.Resolve(app, title, null, "24.09")?.Product);
+        foreach (var title in new[] { "winrar", "winrar (64-bit)", "winrar (32-bit)" })
+            Assert.Equal("winrar", KevProductIdentity.Resolve(app, title, null, "7.13")?.Product);
+        Assert.Null(KevProductIdentity.Resolve(app, "winrar 7.13 (64-bit)", null, "7.12"));
+        Assert.Equal("7-zip", KevProductIdentity.Resolve(app, "7-zip (x64)", null, "24.9")?.Product);
+        Assert.Null(KevProductIdentity.Resolve(app, "7-zip (x64)", null, "unknown"));
+        Assert.Null(KevProductIdentity.Resolve(app, "7-zip installer", null, "24.09"));
+        Assert.Null(KevProductIdentity.Resolve(app, "winrar (x64)", null, "7.13"));
+        Assert.Null(KevProductIdentity.Resolve(app, "winrar (64-bit)", null, "7.13-beta"));
         var mapping = CpeMapping.Discover(app, "google chrome", "Google Chrome");
         mapping.Suggest("unknown", "other", CpeSuggestionSource.Dictionary, null);
         Assert.Equal(Chrome, KevProductIdentity.Resolve(app, mapping.SubjectKey, mapping));
