@@ -328,8 +328,8 @@ override, and the queue's own property (a request names a thing, the privileged 
 verifies it) is the same one.
 
 
-**Only the Linux agent runs a whole cycle with nobody logged in, and only on a desktop.** (The macOS daemon and the Windows
-service's silent pass patch applications with nobody logged on, but only those, and only ones
+**Only the Linux agent runs a whole cycle with nobody logged in, and only on a desktop.** (The Windows
+service's silent pass also patches with nobody logged on, but only applications, and only ones
 nothing is running from — see "Patching what nobody has open". So does its unattended "Patch now",
 but only what an administrator named — see "Patch now with nobody logged on" in the Windows
 `CLAUDE.md`. And since 0.73.0 it installs the waiting Windows update itself after the hourly check-in, which is
