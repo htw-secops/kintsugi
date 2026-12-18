@@ -807,3 +807,50 @@ arguments above, `msupdate`'s need for a user session, the Edge application id, 
 original `Versions/<old>` path after the bundle was replaced on disk (if the kernel reports the new path, a pending relaunch
 is simply not detected: safe, but silent). The quit may raise a one-time Automation (TCC) prompt. Run `--diagnose-browsers`
 on a Mac with Chrome and Edge, then fix the candidates.
+
+## Wi-Fi (`wifi.rs`, 0.42)
+
+Wi-Fi networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1269), replacing the NinjaOne `mac/wifi-profile.sh`.
+What the three agents share (checking, `wifi.json`, the two kinds of removal, the states) is in `clients/CLAUDE.md`,
+"Wi-Fi networks: what the three agents share"; the part of `wifi.rs` above `// ---- macOS ----` is the Windows file's, byte
+for byte. `wifi::run` is called from the root daemon's `register_and_report`, inside the timer-only gate (nothing served,
+nothing pending), with an identity, before `upgrade::act_on_assigned`. State is `wifi.json` beside `self-service.json`,
+root, mode 0600 (`prepare_state_file` makes it so before the shared `save_to` writes it).
+
+- **`networksetup`, not a profile.** A `com.apple.wifi.managed` profile is the better answer and the one to move to once
+  Macs are under MDM, but there is none today, and `profiles install` from the command line needs a person to approve it in
+  System Settings: fatal for an unattended root daemon. `networksetup` writes the system preferred list and the passphrase
+  into the System keychain, so every user gets the network. Every call is `Command::new` with an argument list and an
+  absolute path, never a shell.
+- **`networksetup` exits 0 on failure.** `networksetup()` fails on a non-zero exit or any `** Error` line. The Wi-Fi device
+  is the `Device:` after `Hardware Port: Wi-Fi` (or `AirPort`), else the first device that answers `-getairportpower` with
+  `Wi-Fi Power (<dev>)` and no error. No device is `NotApplicable`, "no Wi-Fi interface".
+- **The write**: delete the old System keychain item (`-a` and `-s` shapes, "not found" ignored, so a rotated passphrase
+  cannot be shadowed by a stale item), then `-addpreferredwirelessnetworkatindex <dev> <ssid> 0 <keyword> <passphrase>`, then
+  check the SSID is in the preferred list. The entry is **not** removed first: removing the network the Mac is joined to
+  drops the connection, and adding in place replaces it.
+- **Keywords, first accepted wins**: `Wpa2Personal` `WPA2`; `Wpa2Wpa3Personal` `WPA2/WPA3` then `WPA2` (the detail says
+  which landed); `Wpa3Personal` `WPA3` only. A refusal of a WPA3-only network is `Failed`, "this Mac's networksetup cannot
+  add a WPA3-only network; that needs MDM. Use WPA2/WPA3-Personal", not a quiet WPA2 entry that would never join it.
+- **The passphrase is on `networksetup`'s argv** for as long as the call runs, visible to any local `ps`, and there is no
+  stdin form. It is a `shortcut:` (comment on `write_network`) that goes when Macs are under MDM. It appears in no file, no
+  log line and no report: every detail and log line goes through `redact`.
+- **Private Wi-Fi Address (MAC randomisation) cannot be set without MDM.** `networksetup` has no switch for it, so a Mac
+  keeps whatever the person chose for each network. The Windows agent turns randomisation off because the office usage
+  tracker matches laptops by MAC address (IP-1236); on a Mac that has to wait for the profile.
+- **`hidden` needs nothing**: macOS sends directed probes for remembered networks, so a non-broadcasting SSID in the list is
+  found like any other.
+- **Joined** is read once per run: `ipconfig getsummary <dev>` (`SSID : <value>`), and if that has no SSID or says
+  `<redacted>`, `wdutil info` (root only). The log says which answered. Neither giving a value is `joined: null`, and then
+  `ever_joined` never becomes true, so what a network replaces is never removed on that Mac, which is the safe direction;
+  the detail says "this Mac does not show which network it is on, so the networks this one replaces are kept". **On macOS
+  27.3 neither source shows it**: `ipconfig getsummary` prints `SSID : <redacted>` and `wdutil info` is redacted too, so a
+  Mac there reports `joined: null` and never removes what a network replaces (the Wi-Fi screen shows "can't tell" for it).
+  `system_profiler` redacts the name as well and scutil's AirPort key has an empty `SSID_STR`. Which source answers on an
+  older macOS: not yet known; the live test (below) prints it.
+- **Removal**: `-removepreferredwirelessnetwork <dev> <ssid>` by the name as stored (matched ignoring case), then both
+  keychain shapes. Already gone counts as removed. The list is read once before the writes (a list that cannot be read counts
+  as "has it", so a failed read never causes a rewrite) and again before the removals.
+- **The live test** is `#[ignore]`, `live_wifi_preferred_round_trip`: it adds a made-up `Kintsugi Test 1266`, adds it again
+  (one entry still), tries WPA2/WPA3, removes it, and asserts the Mac's other preferred networks are as they were. It needs
+  root: build as yourself with `cargo test --locked --no-run`, then `sudo <test binary> live_wifi --ignored --nocapture`.

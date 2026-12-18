@@ -86,6 +86,7 @@ mod update_history;
 mod update_repair;
 mod update_state;
 mod upgrade;
+mod wifi;
 mod win32;
 mod windows_update_policy;
 

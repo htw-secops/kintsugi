@@ -343,3 +343,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against `bitlocker::parse_data` and `METHODS` in the Windows agent, held by `BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules`,
   and against `BitLockerItemData` in `web/lib/domain/entities/baseline.dart`, which nothing cross-checks. A method the
   server adds is refused by an older agent, which reports the item as an error rather than guessing.
+- **The Wi-Fi DTOs** (IP-1266) are mirrored by hand in `web/lib/data/models/wifi_network_mapper.dart`
+  (`WifiNetworkDto`, `WifiNetworkHostDto`, `HostWifiDto`; pinned by `test/data/wifi_network_mapper_test.dart`) and, for
+  `AgentWifiNetworksDto` and `ReportWifiResultsCommand`, in each agent's `wifi` module. `WifiSecurity` and `WifiInstallState`
+  cross as **names** and `WifiSecurity` is inside the signed text, so a member is added, never renamed. The server holds the
+  field rules (`WifiNetwork.ValidateSsid` and the passphrase rule) and every agent repeats them: SSID 1-32 UTF-8 bytes, no
+  control characters, no leading or trailing space, no leading `-`; passphrase 8-63 printable ASCII; at most 20 replaces and
+  50 results. `ReportWifiResultsCommandValidator.MaxDetailLength` (8000) stays above the agents' 2000. The admin DTOs have no
+  passphrase on purpose: do not add one.
