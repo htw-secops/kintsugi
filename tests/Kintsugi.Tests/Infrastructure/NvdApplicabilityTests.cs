@@ -76,6 +76,24 @@ public class NvdApplicabilityTests
     }
 
     [Fact]
+    public async Task ASingleCveLookupKeepsUnrelatedOrMalformedAnswersRetryable()
+    {
+        const string id = "CVE-2011-0609";
+        var none = Client(new { totalResults = 0, vulnerabilities = Array.Empty<object>() });
+        Assert.Null(await none.GetCveAsync(id, null, CancellationToken.None));
+        var exact = Client(new { totalResults = 1, vulnerabilities = new[] { new { cve = new { id } } } });
+        Assert.Equal(id, (await exact.GetCveAsync(id, null, CancellationToken.None))!.CveId);
+        object[] invalid = [
+            new { totalResults = 1, vulnerabilities = Array.Empty<object>() },
+            new { totalResults = 0, vulnerabilities = new[] { new { cve = new { id } } } },
+            new { totalResults = 1, vulnerabilities = new[] { new { cve = new { } } } },
+            new { totalResults = 1, vulnerabilities = new[] { new { cve = new { id = "CVE-2099-1234" } } } },
+        ];
+        foreach (var response in invalid)
+            await Assert.ThrowsAsync<ExternalServiceException>(() => Client(response).GetCveAsync(id, null, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task TruncatedPageIsNotAConfirmedEmptyAssessment()
     {
         var client = Client(new { totalResults = 2, resultsPerPage = 0, startIndex = 0, vulnerabilities = Array.Empty<object>() });

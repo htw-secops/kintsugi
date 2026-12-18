@@ -454,6 +454,17 @@ public class AdminSettingsController : ControllerBase
         await _sender.Send(new SendTestDeviceInvestigationAlertCommand(), cancellationToken);
         return NoContent();
     }
+
+    /// <summary>The same test for the CVE alert's webhook (the main one when no other is saved).</summary>
+    [HttpPost("device-investigation/test-cve-alert")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    public async Task<IActionResult> TestCveAlert(CancellationToken cancellationToken)
+    {
+        await _sender.Send(new SendTestDeviceInvestigationAlertCommand(CveAlert: true), cancellationToken);
+        return NoContent();
+    }
 }
 
 /// <summary>The body of <c>POST /api/admin/settings/administrators</c>.</summary>

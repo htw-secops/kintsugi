@@ -13,6 +13,7 @@ CpeMapping _m(
   CpeMappingStatus status,
   int hosts, {
   int exploited = 0,
+  int? cisa,
 }) => CpeMapping(
   id: name,
   subjectKind: CpeSubjectKind.application,
@@ -33,6 +34,7 @@ CpeMapping _m(
   unassessableReason: null,
   confidence: CpeConfidence.none,
   confidenceReason: null,
+  cisaListedCount: cisa,
 );
 
 void main() {
@@ -91,6 +93,7 @@ void main() {
   Future<GoRouter> pumpCard(
     WidgetTester tester, {
     List<CpeMapping>? approved,
+    List<CpeMapping>? only,
   }) async {
     final router = GoRouter(
       routes: [
@@ -99,7 +102,7 @@ void main() {
           builder: (_, _) => Scaffold(
             body: SingleChildScrollView(
               child: MappingReviewCard(
-                review: MappingReview.from(rows),
+                review: MappingReview.from(only ?? rows),
                 onApprove: (m) async => approved?.add(m),
                 onNotApplicable: (m) async {},
               ),
@@ -185,5 +188,29 @@ void main() {
     expect(opened, [
       '/vulnerabilities/mapping?status=confirmed&cves=exploited',
     ]);
+  });
+
+  test('awaiting mappings CISA lists most exploited CVEs for come first', () {
+    final review = MappingReview.from([
+      _m('Many devices', CpeMappingStatus.suggested, 50, cisa: 0),
+      _m('Few devices', CpeMappingStatus.suggested, 2, cisa: 7),
+      _m('Unknown', CpeMappingStatus.suggested, 9),
+    ]);
+    expect(review.top.map((m) => m.id), ['Few devices', 'Many devices', 'Unknown']);
+  });
+
+  testWidgets('the card says what CISA lists for an awaiting mapping', (
+    tester,
+  ) async {
+    await pumpCard(
+      tester,
+      only: [_m('Seven', CpeMappingStatus.suggested, 2, cisa: 7)],
+    );
+    await tester.tap(find.byKey(const Key('mapping-bubble-Seven')));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('CISA lists 7 exploited CVEs'),
+      findsOneWidget,
+    );
   });
 }

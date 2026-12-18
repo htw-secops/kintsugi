@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "On Autonomy, the card for an application awaiting review now says how many exploited CVEs CISA lists under its vendor and product, and the ones with the most come first. The figure is a hint for any version and fills in after the next CISA refresh."}]}

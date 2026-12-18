@@ -24,7 +24,6 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<BitLockerKeyReveal> BitLockerKeyReveals => Set<BitLockerKeyReveal>();
     public DbSet<HostSecurityAgent> HostSecurityAgents => Set<HostSecurityAgent>();
     public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
-    public DbSet<HostKevFinding> HostKevFindings => Set<HostKevFinding>();
     public DbSet<KevExposureRefresh> KevExposureRefreshes => Set<KevExposureRefresh>();
     public DbSet<HostKevExposure> HostKevExposures => Set<HostKevExposure>();
     public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();

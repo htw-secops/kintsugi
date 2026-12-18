@@ -107,6 +107,19 @@ public class NvdClient : INvdClient
         throw new ExternalServiceException("NVD page limit reached. Keeping the preceding assessment.");
     }
 
+    public async Task<NvdCveRecord?> GetCveAsync(string cveId, string? apiKey, CancellationToken cancellationToken)
+    {
+        var url = $"{CveEndpoint}?cveId={Uri.EscapeDataString(cveId)}";
+        var response = await GetAsync<CveResponse>(url, apiKey, cancellationToken);
+        // The score refresh records a successful lookup even when NVD has no record yet.
+        // Leave malformed answers retryable and never copy another CVE's score.
+        if (response is { TotalResults: 0, Vulnerabilities.Count: 0 }) return null;
+        if (response is not { TotalResults: 1, Vulnerabilities: [{ Cve: { Id: { } id } cve }] } ||
+            !string.Equals(id.Trim(), cveId, StringComparison.OrdinalIgnoreCase))
+            throw new ExternalServiceException("Invalid NVD response for the requested CVE.");
+        return ToRecord(cve);
+    }
+
     public async Task<bool> CpeExistsAsync(string cpeMatchString, string? apiKey, CancellationToken cancellationToken)
     {
         var url = $"{CpeEndpoint}?cpeMatchString={Uri.EscapeDataString(cpeMatchString)}&resultsPerPage=1";

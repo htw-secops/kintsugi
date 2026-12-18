@@ -158,6 +158,42 @@ public class KevExposureRepositoryTests
     }
 
     [Fact]
+    public async Task VendorAlertsDoNotStartOrExtendACisaDetection()
+    {
+        await using var db = Context();
+        var (host, cisa) = Seed(db);
+        var clock = new Clock();
+        var assessment = Assess(db, "example", "2");
+        var vendorOnly = Vulnerability.Create("CVE-2099-1234");
+        vendorOnly.ApplyVulnCheckEntry(clock.Now.AddDays(-30), "Vendor", "Example", null, null, false);
+        db.AddRange(vendorOnly, new InstalledApplication(host.Id, "Example", "2"),
+            VulnerabilityMatch.Create(assessment.Id, vendorOnly.Id),
+            VulnerabilityMatch.Create(assessment.Id, cisa.Id));
+        await db.SaveChangesAsync();
+        var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
+        var feed = new GetIntegrationKevFindingsQueryHandler(Repo(db), clock);
+        Assert.NotNull(await record.Handle(new(), Ct));
+        var first = Assert.Single((await feed.Handle(new(), Ct)).Findings);
+        Assert.Equal(cisa.CveId, first.Cve);
+
+        vendorOnly.ApplyKevEntry(clock.Now.AddYears(-1), null, false, null, null);
+        await db.SaveChangesAsync();
+        clock.Now = clock.Now.AddMinutes(5);
+        Assert.NotNull(await record.Handle(new(), Ct));
+        var updated = (await feed.Handle(new(), Ct)).Findings;
+        Assert.Equal(2, updated.Count);
+        Assert.Equal(clock.Now, updated.Single(x => x.Cve == vendorOnly.CveId).FoundAt);
+        Assert.Equal(first.FoundAt, updated.Single(x => x.Cve == cisa.CveId).FoundAt);
+
+        vendorOnly.ClearKevEntry();
+        await db.SaveChangesAsync();
+        clock.Now = clock.Now.AddMinutes(5);
+        Assert.NotNull(await record.Handle(new(), Ct));
+        Assert.Equal(cisa.CveId, Assert.Single((await feed.Handle(new(), Ct)).Findings).Cve);
+        Assert.NotNull(vendorOnly.VulnCheckAddedUtc);
+    }
+
+    [Fact]
     public async Task RecheckClosesOnlyTheWrongVersionAndPreservesEarlierDetections()
     {
         await using var db = Context();

@@ -405,6 +405,47 @@ class KevBacklog extends Equatable {
   List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc];
 }
 
+/// One operating system release in the end-of-life report. Mirrors `EndOfLifeRowDto`. [status] is `EndOfLife`, `EndsSoon`,
+/// `Supported` or `Unknown`; an unknown one is never shown as supported.
+class EndOfLifeRow extends Equatable {
+  const EndOfLifeRow({required this.operatingSystem, required this.devices, required this.status, this.endOfLife, this.note});
+
+  final String operatingSystem;
+  final int devices;
+  final String status;
+  final DateTime? endOfLife;
+  final String? note;
+
+  @override
+  List<Object?> get props => [operatingSystem, devices, status, endOfLife, note];
+}
+
+/// Which devices run an operating system its vendor no longer fixes. Mirrors `EndOfLifeReportDto`.
+class EndOfLifeReport extends Equatable {
+  const EndOfLifeReport({
+    required this.asOfUtc,
+    required this.sourceFetchedUtc,
+    required this.devicesChecked,
+    required this.devicesEndOfLife,
+    required this.devicesEndingSoon,
+    required this.devicesUnknown,
+    required this.rows,
+    required this.sourceNote,
+  });
+
+  final DateTime asOfUtc;
+  final DateTime? sourceFetchedUtc;
+  final int devicesChecked;
+  final int devicesEndOfLife;
+  final int devicesEndingSoon;
+  final int devicesUnknown;
+  final List<EndOfLifeRow> rows;
+  final String sourceNote;
+
+  @override
+  List<Object?> get props => [asOfUtc, sourceFetchedUtc, devicesChecked, devicesEndOfLife, devicesEndingSoon, devicesUnknown, rows, sourceNote];
+}
+
 /// A count under a label, for the exposure report's age and severity bands. Mirrors `ExposureBandDto`.
 class ExposureBand extends Equatable {
   const ExposureBand({required this.label, required this.count});

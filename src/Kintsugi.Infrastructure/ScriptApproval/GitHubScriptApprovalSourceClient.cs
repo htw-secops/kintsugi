@@ -76,6 +76,74 @@ public class GitHubScriptApprovalSourceClient : IScriptApprovalSourceClient
         return ReadCorpus(buffered);
     }
 
+    public async Task<OpenApprovalPullRequestsResult> GetOpenApprovalPullRequestsAsync(CancellationToken cancellationToken)
+    {
+        var settings = await _settingsProvider.GetAsync(cancellationToken);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ScriptApprovalGitHubHeaders.MetadataTimeout);
+
+        try
+        {
+            // 100 is GitHub's page maximum. An approval repository with more than 100 open approvals has a
+            // review backlog this list is not the place to show in full.
+            using var request = ScriptApprovalGitHubHeaders.Request(
+                HttpMethod.Get,
+                $"https://api.github.com/repos/{settings.ScriptApprovalRepository}/pulls?state=open&per_page=100",
+                settings.ApprovalPullRequestsToken);
+            using var response = await _httpClient.SendAsync(request, timeout.Token);
+            response.EnsureSuccessStatusCode();
+
+            return new OpenApprovalPullRequestsResult(
+                ParseOpenPullRequests(await response.Content.ReadAsStringAsync(timeout.Token)), null);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new OpenApprovalPullRequestsResult(
+                [], $"Listing open pull requests took longer than {ScriptApprovalGitHubHeaders.MetadataTimeout.TotalSeconds:0} seconds.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new OpenApprovalPullRequestsResult([], ex.Message);
+        }
+    }
+
+    /// <summary>Keeps only pull requests opened from a <c>script-approval/&lt;sha&gt;-&lt;signer&gt;</c> branch,
+    /// oldest first. Anything else in the repository is somebody's own work and is none of this list's business.</summary>
+    public static IReadOnlyList<OpenApprovalPullRequest> ParseOpenPullRequests(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var result = new List<OpenApprovalPullRequest>();
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return result;
+        }
+
+        foreach (var pull in document.RootElement.EnumerateArray())
+        {
+            if (!pull.TryGetProperty("head", out var head)
+                || !head.TryGetProperty("ref", out var refName) || refName.ValueKind != JsonValueKind.String
+                || refName.GetString() is not { } branch || !branch.StartsWith(ScriptApprovalBranch.Prefix, StringComparison.Ordinal)
+                || !pull.TryGetProperty("html_url", out var url) || url.GetString() is not { } htmlUrl
+                || !pull.TryGetProperty("number", out var number) || !number.TryGetInt32(out var n))
+            {
+                continue;
+            }
+
+            var sha = branch[ScriptApprovalBranch.Prefix.Length..].Split('-')[0];
+            if (sha.Length == 0)
+            {
+                continue;
+            }
+
+            var title = pull.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : branch;
+            var opened = pull.TryGetProperty("created_at", out var c) && c.TryGetDateTimeOffset(out var when) ? when : default;
+            result.Add(new OpenApprovalPullRequest(n, htmlUrl, title, sha, opened));
+        }
+
+        return result.OrderBy(p => p.OpenedUtc).ToList();
+    }
+
     private async Task<string> GetDefaultBranchAsync(string repository, string? token, CancellationToken cancellationToken)
     {
         using var request = ScriptApprovalGitHubHeaders.Request(HttpMethod.Get, $"https://api.github.com/repos/{repository}", token);

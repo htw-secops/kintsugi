@@ -218,6 +218,11 @@ Once it is connected *and installed*, `GitHubSettingsProvider` mints an installa
 of each stored token, and none of the five consumers changed — that seam is the whole design. Four
 things are load-bearing:
 
+- **A third, read-only scope lists the open approval pull requests.** `GitHubTokenScope.ApprovalPullRequestsRead`
+  (`pull_requests:read`, restricted by name to the approval repository) becomes `ApprovalPullRequestsToken`, which
+  `GetOpenApprovalPullRequestsAsync` uses for the "Waiting for review on GitHub" list: the repository is private, and
+  `ReadOnly` has no pull-request permission (and must not get one). With stored tokens the list uses `ApiToken`, which then
+  needs "Pull requests: read" on that repository, or the page shows the "unavailable" reason.
 - **The two tokens stay two scopes.** `GitHubTokenScope.ReadOnly` (`contents:read`, every
   repository the installation reaches) replaces `ApiToken`; `GitHubTokenScope.ApprovalWrite`
   (`contents:write` + `pull_requests:write`, restricted by *name* to the approval repository)
@@ -827,6 +832,18 @@ lists it puts every version of a confirmed product with the same vendor and prod
 then assesses that slice. It skips while the full run is going, because both write the same CVE rows, and it never moves
 the coordinator's clock, so it cannot push the daily run back. A listing whose product has no confirmed mapping waits for the
 mapping, as before. A finding's "Kintsugi first saw it" is the CVE row's `CreatedAtUtc`.
+
+**"Are we impacted by this CVE?" answers yes or no, and a no has to be proved.** `GET /api/admin/vulnerabilities/impact/{cveId}`
+(`GetCveImpactQueryHandler`, shown at the top of CVE Reporting) says IMPACTED for a real match (an application, the operating
+system, a package, or an open non-stale CrowdStrike finding) with basis `confirmed`, and for anything it cannot rule out with
+basis `assumed` and one reason per missing condition. It says NOT IMPACTED (`checked`) only when all four hold: the CVE row
+exists and NVD has scored it; CISA names a vendor and product for it; a *confirmed* `CpeMapping` covers that vendor and product
+(same vendor, product equal or one a prefix of the other, at least four characters); and that mapping's last assessment ran
+without error after Kintsugi first saw the CVE (`CreatedAtUtc`). There is deliberately no list of known blind spots: a product
+nobody tracks fails the third condition by itself, so IIS, a .NET runtime or a firmware flaw is a yes until the agent reports
+it. The cost is false alarms for a brand-new CVE until NVD scores it; the panel says "assumed" so they can be told apart. A CVE
+Kintsugi has never seen is a yes too. The web mapper reads any unknown basis as assumed and believes a no only with basis `checked`.
+`ImpactRule` is that rule in one place, used by the single check and by `GET /api/admin/vulnerabilities/impact` (the Recently listed tab: CISA's last 14 days, one read of the matches and mappings for every row, confirmed first), so the two cannot disagree.
 
 **A KEV entry cannot tell you whether you are affected.** CISA's catalogue is a CVE id, a vendor, a
 product and a due date, with **no version ranges at all**. So `KnownExploited` is only ever an
@@ -2479,7 +2496,7 @@ property, because they are the register's documented contract and nothing cross-
 3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
 
 **Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`)
-come exclusively from Kintsugi's native assessment. Access uses the host-health audience and a separate
+come from Kintsugi's native assessment of CISA-listed CVEs. VulnCheck-only listings remain separate. Access uses the host-health audience and a separate
 `AssetRegisterSettings.KevCallers` allowlist. `RequireIntegrationCaller(CallerList.KevFindings)` checks it.
 Omitting the caller list when updating the settings preserves it. The route returns the earliest open
 detection for each normalised serial and CVE. Rows without a serial remain visible for diagnostics and
@@ -2499,6 +2516,42 @@ When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishe
 commit containing only the event type and timestamp. Subscribers still need authenticated API access
 and periodic reads for recovery.
 
+**Vendor CVE alerts** (`GET /api/integration/v1/vendor-cve-alerts?since=`, `GetVendorCveAlertsQuery`) are how Horizon learns of a
+CISA-listed CVE early enough to ask the vendor that makes it. One row per CVE CISA added on or after `since` (the last 14 days when it is
+left out, newest first, at most 500; a bad date is a 400): `cve`, CISA's `vendor`, `product` and `name`, `vendor_key` (the vendor with only
+letters and digits, lower-cased, to ease a match and never a decision that two names are one vendor), `date_added`, `due_date`,
+`known_ransomware_use`, `short_description`, `required_action`, `cvss_score` and `cvss_severity`, `first_seen_at`, and `affects_fleet` with
+`fleet_sources`. **Every new listing is an alert, whether or not anything here matched it**, because the point is the vendor, and a product
+Kintsugi has no confirmed mapping for (IIS, say) is exactly the case a fleet-only list would miss. `cvss_score` comes from NVD: a CVE that matched
+something installed gets it from the assessment, and every refresh (`ScoreRecentKevCvesAsync`) asks NVD by id for up to 10 CVEs CISA listed in
+the last 30 days that still have none, each asked again after 6 hours (`Vulnerability.NvdCheckedUtc`) if NVD has no score yet. It stays null
+while NVD has not analysed a new CVE (often days), and for a listing older than 30 days. The asks are best effort: NVD refusing stops the
+step for that pass and never fails the refresh. **`affects_fleet` false means "not found", never "not affected"**:
+it is true when an application, operating-system or package match exists, or CrowdStrike holds an open or unmatched finding (a stale
+duplicate does not count), and `fleet_sources` names which. The vendor, product and name are stored on the CVE row from the catalogue
+(`Vulnerability.KevVendorProject`, `KevProduct`, `KevName`, written by `ApplyKevEntry` on every refresh, cleared with the entry); a row that
+predates them has them null until the next refresh, and a CVE with no `date_added` is never listed because it cannot be placed in time.
+**Kintsugi reads no vendor list and sends nothing**: matching the vendor to Vanta's vendors and the emails are Horizon's. It is on Horizon's
+caller list (`CallerList.HorizonCompliance`), not a new one, because the answer is the public catalogue plus one yes or no per CVE and names
+no device; the freshness is the catalogue's, refreshed every hour by `KevCheckBackgroundService` and by the daily assessment.
+
+Each alert also carries `priority` (`critical`: found on this fleet; `high`: not found, but ransomware use or CVSS 9.0+; `normal`: the rest),
+a one-sentence `priority_reason`, and `exprt_rating` (CrowdStrike's highest rating for the CVE, null without one). The rule is
+`GetVendorCveAlertsQueryHandler.Prioritise`: every listing is already exploited, so exposure decides, and a missing CVSS never lowers it.
+
+**VulnCheck's list, optional and a second source.** With `VULNCHECK_API_TOKEN` set (a free Community token; blank means CISA only),
+`RefreshVulnCheckAsync` reads what VulnCheck added or changed in the last 3 days from `VulnCheckKevClient`, in the same hourly and daily
+refresh. It writes only the `VulnCheck*` columns and never `KnownExploited`: that flag means "CISA lists it" and drives the screens, the
+exposure counts and the forced patch runs, so a VulnCheck-only CVE must not reach them. It withdraws nothing, and its failure is reported
+without stopping the run. The client's address is fixed and redirects are off, so the token goes only there; it travels in the header, never
+the URL. Everything VulnCheck sends is outsiders' text: stored and shown as plain text, cut to 1000 characters, never passed to an AI prompt, and
+its links to public exploit code are dropped. The vendor alerts carry `sources`, `cisa_date_added`, `vulncheck_date_added` and
+`vulncheck_evidence` (`canary`: its honeypots saw it; `reported`: someone's report, weaker). `GetFleetCveSourcesAsync` finds a
+VulnCheck-only CVE on the fleet through all matches, not only CISA-flagged ones. A second timer, `VulnCheckBackgroundService`, reads only VulnCheck every 15 minutes (`RunVulnerabilityAssessmentCommand(VulnCheckOnly: true)`): VulnCheck has no push, so a short timer is how a listing arrives in minutes. It takes the hourly pass's slot (`TryStartKevCheck`), does nothing without a token, queues and asks NVD about the products a new listing names, and returns the CVEs it saw VulnCheck-dated for the first time (`NewVulnCheckCves`). The hourly and the daily pass read VulnCheck too and stamp the date, so they return the same list and post the alert as well (`VulnCheckAlertPoster`); a pass that stamped a CVE and said nothing would leave the quarter-hourly pass with nothing new. `PostVulnCheckAlertCommand` then posts one message for those that `GetCveImpactQuery` calls impacted, confirmed ones first, at most 10 named. It goes to `DeviceInvestigationSettings.CveAlertWebhookUrl` when one is saved (Settings > Device Investigation, write-only like the main webhook, with its own test button), else to the main `SlackWebhookUrl` the Failed Updates digest uses. A Slack webhook is bound to one channel, so choosing or changing the channel means saving another webhook. Each fix in the impact answer carries `UpdateState` (`available`, `none`, `unknown`) read from `InstallationPatchStatus` by `(SubjectKey, Version)`: `none` only when every installation of that application and version was checked and is current, so there is nothing to install and the card and this alert say to mitigate. It means Kintsugi found no newer version, not that the vendor has none. The operating system and Linux packages are always `unknown` here (they carry their own update flags this answer does not read). The handler loads every installation status per call, which is fine for one card and a 15-minute pass, and not for a loop over many CVEs.
+
+**A CVE only VulnCheck lists is patched automatically too, once a real match exists.** `PatchKnownExploitedCommand` unions its CISA sets with `GetVulnCheckListedApplicationCveMatchesAsync` / `...OperatingSystem...` (matches whose CVE has `VulnCheckAddedUtc`), after the same two days, with the same rules, and names `VulnCheckRequester` on the timeline unless CISA lists it too. Those methods are separate from the `KnownExploited` ones on purpose: VulnCheck's list never sets that flag, so exposure counts and screens do not move. `DraftPatchFailureRepairsCommand` counts those applications as exploited too, so their failing scripts are drafted first. When it drafts one, it sends `PostRepairWaitingAlertCommand` (once, at draft time; no webhook, no post) and the result's `WaitingToSign` lines are logged at warning level. Signing stays a person's: nothing here signs anything. Vendor and product are outsiders' text and are cut to letters and digits. "New" is held in memory, not in a column: a post the webhook refuses, or a restart between the save and the post, is not retried, and the Recently listed tab still shows the CVE. Not done: VulnCheck's paging past one page of 100,
+and its required credit on a screen (the Community terms ask for "prominent attribution"); ask before shipping to users.
+
 **Host removal by serial** (`POST /api/integration/v1/host-removal`, body `{"serial": "..."}`, IP-1257), called by GW Tools' device decommission so a
 retired PC does not linger on the Hosts list. It is the one integration route that **changes** something, so it is POST-only in nginx (`limit_except POST`)
 and has **its own caller list**, the most sensitive of them (`AssetRegisterSettings.RemovalCallers`, `IsRemovalCaller`, `MaxRemovalCallers` 20,
@@ -2516,12 +2569,6 @@ attribute audits every call under event 1011 and the controller adds one line (`
 token (the Application project carries no logger, so the handler returns the id and the controller writes the line). **Known limit:** a soft-deleted row still matches its
 serial at check-in, so a decommissioned laptop later re-imaged and re-issued under the same serial is told to uninstall until that row is hard-deleted; the Hosts
 screen's delete has the same behaviour today.
-
-**The Falcon summary screen** reads `GET /api/admin/falcon-settings/summary` (`FalconSummaryHandler`, admin session, no integration
-caller): the last sync, open findings and devices, those past 14 days (`OverdueDays`, from `FoundUtc` with `FirstSeenUtc` as the
-fallback, so the same age rule as Horizon's), mismatches, and the top CVEs by devices. It is built from the held rows only and never
-calls Falcon, so it is as old as the last sync; `Connected` is false unless Falcon is enabled, configured and its last sync worked,
-and a failed last sync reports no mismatches, as the host page does. "Unmatched" counts Falcon devices, not findings.
 
 Every call is audited, refusals included, as one log line under event id 1011 (`IntegrationCall`): route, source
 address, the caller's email once the token got that far, and the outcome or the reason refused. Never the token.
@@ -2844,6 +2891,15 @@ day (`kpi_snapshots`, unique per day and id; the command does nothing if today a
 history before the first snapshot cannot be rebuilt. "Prior" is the snapshot a week or more old; the trend
 lines need two days. This is also how Kintsugi is prepared, but not wired, to feed another report: the ids
 and the read are stable. There is deliberately no machine-to-machine token.
+
+**The operating system support report says which devices run a system its vendor no longer fixes** (`GET /api/admin/autonomy/end-of-life-report`, and `.csv`; Autonomy's "OS support" button).
+Each device is matched from what its agent reports (`EndOfLifeReport.Resolve`: macOS by major version, Windows by family, release and edition, Linux by os-release `ID` and `VERSION_ID`) to a release on
+endoflife.date, whose `eolFrom` is the day fixes stop. **A device that cannot be matched, or whose dates could not be read, is `Unknown` and counted as such, never supported**: a gap must not read as a clean
+bill of health. Only the distributions in `EndOfLifeReport.LinuxProducts` are matched; adding one means checking its release names against the site. Windows 11 is dated per edition (`-w` Home and Pro, `-e`
+Enterprise and Education), so a Windows 11 device whose edition is not in its OS name is Unknown. Windows 10 Extended Security Updates cannot be seen, so a Windows 10 device reads as ended; the report says so.
+`IEndOfLifeCatalog` (`EndOfLifeCatalog`, a singleton) fetches one anonymous GET per product from a fixed address, keeps each for a day in memory (nothing in the database, so a restart asks again) and keeps an
+old copy when a fetch fails. `WindowsPatchCompliance.Windows11_24H2HomeProEndUtc` is a separate hard-coded date for the Hosts list and is not read from here. Operating systems only: applications, firmware and
+network devices are not covered, and the report says so. The CSV holds text agents reported (the OS name), so `EndOfLifeReport.Cell` quotes it and neutralises a leading `=`, `+`, `-` or `@`.
 
 **The exposure report and KEV backlog share the same committed native detections.**
 `GET /api/admin/autonomy/kev-backlog?days=` counts each managed serial once. Its oldest open detection
@@ -3433,49 +3489,30 @@ in snake_case, one entry per provider. It is the whole current list: a provider 
 - Agentless tools (a cloud workload scanner, for example) have nothing on the device to check. A future
   server-side provider type could ask the vendor's API for coverage instead. Not built.
 
-## Known-exploited findings from CrowdStrike (KEV priority)
+## Known-exploited vulnerabilities on a device (no CrowdStrike findings)
 
-- `IVulnerabilitySource` (`Kintsugi.Application/Common/Interfaces/`) is the seam: a source returns open known-exploited
-  findings (`SourceFinding`) and nothing else. `FalconVulnerabilitySource` (Infrastructure) is the first: one OAuth token,
-  then the combined Spotlight vulnerabilities endpoint with an `after` token, never one call per host. It is read-only
-  (needs only "Vulnerabilities: Read" and "Hosts: Read"). A second source is one more `IVulnerabilitySource`
-  registration; `SyncKevFindingsCommandHandler` and the priority list do not change (a test pins that).
-- The filter asks for `open` and `reopen` findings: one Falcon reopened is open again, and leaving it out would make the sync
-  delete its row. A successful page with no `resources` list is an error, not the end: the sync deletes what it did not see.
-- **Partly checked against a live tenant (2026-12-09):** the supported facets are `cve`, `remediation`, `host_info` and
-  `evaluation_logic` (asking for `app` is a 400), `apps` is a list that comes back unasked, and `created_timestamp` is top
-  level. A finding's `host_info` carries **no `serial_number`**, so `FalconVulnerabilitySource.WithSerialsAsync` asks the Hosts API
-  (`/devices/entities/devices/v2`, "Hosts: Read", 100 ids a call) for each sensor id's serial and fills it in. That lookup is best effort: a
-  failure keeps the findings without serials rather than stopping the sync. Whether that endpoint's `serial_number` is filled on the live tenant is
-  unchecked (`falcon_kev.py --probe-hosts` does it). Still not
-  run: the full `Filter` (including `exploit_status:'90'`) and the `remediation` shape. The first real sync must compare the
-  number of KEV hosts with the console.
-- `KevFindingMatcher` matches a finding to a device by the device id the security agent reported (PR 7, provider
-  `crowdstrike_falcon`), then serial, then hostname. An id that is only in the device id history is a **stale
-  duplicate** only when the host reports a *different, non-empty* current id: kept and shown, never counted against the
-  device. With no current id (the Windows agent sends none when its Falcon check times out or is denied) the id may be the
-  host's own, so the finding is Open; calling it stale would take an open KEV off the priority list and clear its grace
-  clock. No match is **unmatched**: kept, never acted on.
-- The KB comes from the source's free-text remediation with one strict pattern (`KB` + 6 to 8 digits). The raw text is
-  kept. No KB (an application, no fix yet) means no priority change and never a mismatch. Only OS KBs count in this PR.
-- **Priority only reorders.** `GET /api/priority-updates` (agent certificate, in nginx's exact-match regex, the same
-  answer for every host) lists the KBs; the Windows agent puts them first in the download pass and the install order. It
-  never adds an update and never skips the approval rings.
-- **Fail open.** A source that is down, slow, rate-limited or answers with junk throws `ExternalServiceException`; the
-  sync keeps the findings it already holds, records the error on the settings row, logs a warning, and tries again next
-  hour. The agent does the same with its own fetch. Patching never waits on either. While the last sync failed, no
-  finding is shown as a mismatch (what is held may be out of date), and `HostKevFindingsDto.FalconSynced` is false, which
-  is also false when Falcon is not set up, so the page says nothing is known rather than that CrowdStrike reports none.
-- **FALCON_MISMATCH** is derived, not stored: a finding in state Open with a KB, on a host the sync has seen COMPLIANT
-  (`WindowsPatchCompliance`) for at least `FalconSettings.GraceHours` (default 48). `CompliantSinceUtc` is set by the sync
-  when it first sees the host COMPLIANT with the finding open and cleared when it is not. CrowdStrike can take hours to
-  close a finding after a reboot, so a short grace period floods the list with false alarms.
-- Credentials: `FalconSettings` (one row, `PUT /api/admin/falcon-settings`, admin session). The secret is write-only (a
-  blank keeps the stored one, except when the API base URL changes: then the stored one is cleared, because it was given
-  for the old address) and never returned, logged or put into an error message. Settings > CrowdStrike edits it
-  (`falcon_screen.dart`); its Save stays off until the settings have loaded, so a failed load cannot overwrite them.
-- The host page's `falconState` is `ok`, `not_set_up`, `not_synced_yet` (set up, first sync not run) or `failed`.
+Kintsugi stopped reading CrowdStrike's vulnerability findings in December 2026 (the Falcon sync, `HostKevFinding`, `IVulnerabilitySource`,
+the CrowdStrike page under Vulnerabilities and FALCON_MISMATCH are gone; the migration `DropHostKevFindings` drops the table and the
+stored findings with it). The Falcon API client, host tagging and the sensor install stay, and so does Settings > CrowdStrike
+(`FalconSettings`; its sync columns and `Enabled`/`GraceHours` are unused and kept only to avoid a second migration).
 
+- **What a device's page shows** (`GET /api/hosts/{id}/exploited`, `GetHostExploitedQuery`, admin session): the CVEs CISA or VulnCheck list
+  that Kintsugi finds open on that device, from the same per-installation read the KEV backlog uses
+  (`HostCveExposure.LoadOpenExploitedAsync(..., includeVulnCheck: true)`: applications and operating system from both lists, Linux
+  packages from CISA's only). Each row names who listed it and the earlier date. **shortcut:** the read loads every host's installation
+  status, so it is not for a hot path.
+- **"Are we impacted?"** and the Horizon alerts no longer have a CrowdStrike source: a CVE is "found on this fleet" only through
+  Kintsugi's own matches. `exprt_rating` on a vendor alert is always null.
+- **Priority KBs are gone.** `GET /api/priority-updates` still answers (agents call it) but always with an empty list: the KBs came
+  from CrowdStrike's remediation text. An operating system behind on an exploited CVE is still updated first through
+  `PatchKnownExploitedCommand`'s forced run.
+- **Browsers** (`POST /api/browser-updates`, agent identity, in nginx's exact-match regex): a Chrome or Edge on the host is listed
+  when (1) an administrator opted in to it (`FalconSettings.BrowserUpdateApps`, off until chosen, still edited in Settings >
+  CrowdStrike), (2) no other tool patches it (the managed applications list, a block list and never an approval), (3) its installed
+  version has a CISA-listed or VulnCheck-listed exploited CVE (an application CVE match on that exact version), and (4) it is behind the
+  newest version its upgrade path knows (`UpgradeStatusDto.LatestVersion`, which must parse as a version). The target is that
+  newest version: neither list names a fixed version. The Windows agent does the rest (see "Applications in known-exploited
+  findings (browsers)" below).
 
 ## Installing a missing security agent
 
@@ -3551,23 +3588,12 @@ which one, and what it changes for the user is IT's decision; the policy must be
 
 ### Applications in known-exploited findings (browsers)
 
-- A finding with a product (`SourceFinding.Product`, from Falcon's `app` facet) keeps the product, the version found and
-  the fixing version. The fixing version is the highest build-shaped number (3 or 4 numeric parts) in the remediation
-  text, compared as numbers (131.0.6778.86 is below 131.0.6778.108), and only read when the text names no KB.
-  **The remediation wording for applications was not checked against a live tenant.**
-- `KevAppCatalog` maps a product name to an app key by an **explicit table**, never a fuzzy match ("Chrome Enterprise"
-  and "Google Chrome" are `chrome`; "Microsoft Edge" is `edge`). Any other product (365 Apps, .NET, Citrix Receiver,
-  Node.js) is **report only**: shown on the device page with its fixed version, and nothing is done.
-- `POST /api/browser-updates` (agent identity, in nginx's exact-match regex) answers one host: the browsers with an open
-  finding counted against it (not a stale duplicate), the highest fixing version per app, and the CVEs. **Only a browser an
-  administrator opted in to, and that no other tool patches,** is listed (`KevBrowserPolicy`). The opt-in is
-  `FalconSettings.BrowserUpdateApps` (`"chrome"`, `"edge"`), set through `PUT /api/admin/falcon-settings`
-  (`browserUpdateApps`; null keeps it, empty turns all off) and **off until chosen**. The managed applications list is the list
-  of apps ANOTHER tool patches, which Kintsugi leaves alone (see `CheckApplicationUpdateCommandHandler`), so it is a block
-  list here: it was once read as an approval list, which patched exactly the apps the administrator had excluded and none of
-  the ones Kintsugi owns. The Windows agent does the rest: its own updater, then a relaunch prompt with a deadline. The
-  shared `browser_updates.rs` starts the updater at most `MAX_UPDATER_ATTEMPTS` (6) times per (browser, fixed version), because
-  the version is parsed from free text and can be one the host never gets; a new fixed version, or a plan that no longer names
+- `KevAppCatalog` maps a product name to an app key by an **explicit table**, never a fuzzy match ("Google Chrome" is `chrome`;
+  "Microsoft Edge" is `edge`). Any other product (365 Apps, .NET, Citrix Receiver, Node.js) is not acted on.
+- Which browsers are updated, and to what version, is described under "Known-exploited vulnerabilities on a device" above. The
+  Windows agent does the rest: its own updater, then a relaunch prompt with a deadline. The
+  shared `browser_updates.rs` starts the updater at most `MAX_UPDATER_ATTEMPTS` (6) times per (browser, target version), because
+  the version is read from a database and can be one the host never gets; a new target version, or a plan that no longer names
   the browser, counts afresh, and the cap is logged. The Linux agent never queries a root-owned process for its version, and
   the macOS root-run updater path must be a real file under real root-owned, not group- or world-writable folders.
 

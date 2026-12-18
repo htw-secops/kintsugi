@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.PatchFailures.Commands.PostRepairWaitingAlert;
 using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Application.UpgradePaths.Commands.RefreshUpgradePath;
 using Kintsugi.Application.UpgradePaths.Queries.GetUpgradePathPrompt;
@@ -23,7 +24,9 @@ public record DraftPatchFailureRepairsCommand : IRequest<DraftPatchFailureRepair
 }
 
 /// <param name="Notes">Why each path tried in this pass got no draft — for the log.</param>
-public record DraftPatchFailureRepairsResult(int Drafted, IReadOnlyList<string> Notes);
+/// <param name="WaitingToSign">One line per draft made for an application with an exploited CVE, naming the CVEs: the repairs a
+/// person's signature would turn into a fix. The background service logs each, and a Slack message goes out for them.</param>
+public record DraftPatchFailureRepairsResult(int Drafted, IReadOnlyList<string> Notes, IReadOnlyList<string>? WaitingToSign = null);
 
 /// <summary>
 /// Which paths were put to the AI today without a draft coming back. A singleton, like
@@ -80,9 +83,12 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
         var tried = 0;
 
         // Applications with a known-exploited CVE at any installed version, by the key their failures are grouped on.
-        var exploited = (await _vulnerabilities.GetKnownExploitedApplicationCveMatchesAsync(cancellationToken))
-            .Select(m => m.SubjectKey.ToLowerInvariant())
-            .ToHashSet();
+        var cvesByApplication = (await _vulnerabilities.GetKnownExploitedApplicationCveMatchesAsync(cancellationToken))
+            .Concat(await _vulnerabilities.GetVulnCheckListedApplicationCveMatchesAsync(cancellationToken))
+            .GroupBy(m => m.SubjectKey.ToLowerInvariant())
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(m => m.CveId).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+        var exploited = cvesByApplication.Keys.ToHashSet();
+        var waiting = new List<RepairWaiting>();
 
         foreach (var group in Eligible(await _failures.GetAllOutstandingAsync(cancellationToken), exploited, now))
         {
@@ -138,6 +144,11 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
             if (after?.CandidateFailureId == failure.Id && after.CandidateDraftedUtc >= started)
             {
                 drafted++;
+                if (cvesByApplication.TryGetValue(group.Key.Name, out var cves))
+                {
+                    waiting.Add(new RepairWaiting(failure.ApplicationName, failure.Platform!, cves));
+                }
+
                 continue;
             }
 
@@ -145,7 +156,15 @@ public class DraftPatchFailureRepairsCommandHandler : IRequestHandler<DraftPatch
             notes.Add($"{label}: {outcome.Results?.FirstOrDefault()?.Notes ?? outcome.ErrorMessage ?? "no repair was drafted"}");
         }
 
-        return new DraftPatchFailureRepairsResult(drafted, notes);
+        // Once, when the draft is made: nothing runs until a person signs it, so this is how they find out it is waiting.
+        if (waiting.Count > 0)
+        {
+            await _sender.Send(new PostRepairWaitingAlertCommand(waiting), cancellationToken);
+        }
+
+        return new DraftPatchFailureRepairsResult(
+            drafted, notes,
+            waiting.Select(w => $"{w.Application} ({w.Platform}): signing the repair lets Kintsugi fix {string.Join(", ", w.CveIds.Take(3))}").ToList());
     }
 
     /// <summary>

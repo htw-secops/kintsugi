@@ -31,6 +31,9 @@ public class GetUpgradeScriptsOverviewQueryHandlerTests
         _sourceClient
             .Setup(c => c.GetStatusAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ScriptApprovalSourceStatus("acme/scripts", "main", "abc123", null));
+        _sourceClient
+            .Setup(c => c.GetOpenApprovalPullRequestsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OpenApprovalPullRequestsResult([], null));
         _approvedScripts
             .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ApprovedScript>());
@@ -189,5 +192,46 @@ public class GetUpgradeScriptsOverviewQueryHandlerTests
         Assert.Contains(entries, e => e.ApplicationName == "Nextcloud" && e.Applications == 1);
         Assert.Contains(entries, e => e.ApplicationName == "Ollama" && e.Applications == 1);
         Assert.All(entries, e => Assert.False(e.NewerServerScriptAvailable));
+    }
+
+    [Fact]
+    public async Task ASignedScriptWithAnOpenApprovalPullRequest_SaysItIsWaitingForReview()
+    {
+        var script = HomebrewUpgradeScript.Build();
+        GivenRow("firefox", HomebrewBucket, script, "signed");
+        GivenRow("slack", HomebrewBucket, script, "signed");
+        var prefix = ScriptContentHash.Of(script)[..12];
+        _sourceClient
+            .Setup(c => c.GetOpenApprovalPullRequestsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OpenApprovalPullRequestsResult(
+                [
+                    new OpenApprovalPullRequest(7, "https://example.invalid/pull/7", "Approve the Homebrew script", prefix, DateTimeOffset.UnixEpoch),
+                    new OpenApprovalPullRequest(8, "https://example.invalid/pull/8", "Approve something another server signed", "ffffffffffff", DateTimeOffset.UnixEpoch),
+                ],
+                null));
+
+        var overview = await CreateHandler().Handle(new GetUpgradeScriptsOverviewQuery(), CancellationToken.None);
+
+        var local = Assert.Single(overview.LocalScripts);
+        Assert.Equal(7, local.PendingPullRequestNumber);
+        Assert.Equal("https://example.invalid/pull/7", local.PendingPullRequestUrl);
+        Assert.Equal(2, overview.PendingApprovals.Single(p => p.Number == 7).Applications);
+        Assert.Equal(0, overview.PendingApprovals.Single(p => p.Number == 8).Applications);
+    }
+
+    [Fact]
+    public async Task AnUnsignedScript_IsNeverShownAsWaitingForReview()
+    {
+        var script = HomebrewUpgradeScript.Build();
+        GivenRow("firefox", HomebrewBucket, script);
+        _sourceClient
+            .Setup(c => c.GetOpenApprovalPullRequestsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OpenApprovalPullRequestsResult(
+                [new OpenApprovalPullRequest(7, "https://example.invalid/pull/7", "t", ScriptContentHash.Of(script)[..12], DateTimeOffset.UnixEpoch)],
+                null));
+
+        var local = Assert.Single(await LocalScriptsAsync());
+
+        Assert.Null(local.PendingPullRequestNumber);
     }
 }

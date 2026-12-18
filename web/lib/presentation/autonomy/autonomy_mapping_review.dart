@@ -51,9 +51,15 @@ class MappingReview {
     // The most devices first: the rows that touch the most devices are the ones a mistake costs most on.
     int byDevices(CpeMapping a, CpeMapping b) =>
         b.hostCount.compareTo(a.hostCount);
+    // An awaiting mapping to a product CISA lists many exploited CVEs for is the one a wrong confirm costs most on.
+    int byCisa(CpeMapping a, CpeMapping b) {
+      final c = (b.cisaListedCount ?? 0).compareTo(a.cisaListedCount ?? 0);
+      return c != 0 ? c : byDevices(a, b);
+    }
+
     final top = [
       ...exploited..sort(byDevices),
-      ...awaiting..sort(byDevices),
+      ...awaiting..sort(byCisa),
     ].take(shown).toList();
     return MappingReview(
       awaiting: awaiting.length,
@@ -488,6 +494,17 @@ class _MappingHoverCardState extends State<_MappingHoverCard> {
               Text(
                 'Versions: $versions',
                 style: TextStyle(color: palette.muted, fontSize: 12.5),
+              ),
+            if (m.cisaListedCount != null)
+              Text(
+                m.cisaListedCount == 0
+                    ? 'CISA lists no exploited CVE under this vendor and product.'
+                    : 'CISA lists ${m.cisaListedCount} exploited ${m.cisaListedCount == 1 ? 'CVE' : 'CVEs'} under this vendor and product (any version).',
+                key: const Key('mapping-cisa-line'),
+                style: TextStyle(
+                  color: m.cisaListedCount == 0 ? palette.muted : palette.red,
+                  fontSize: 12.5,
+                ),
               ),
             const SizedBox(height: 6),
             Text(

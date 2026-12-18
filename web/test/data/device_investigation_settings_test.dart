@@ -51,12 +51,14 @@ void main() {
       reinstallWindows: false,
     );
     await repo.sendTestAlert();
+    await repo.sendTestAlert(cve: true);
 
     expect(saved, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: true, consoleBaseUrl: 'https://k.example.com'));
     expect(seen, [
       'GET /api/admin/settings/device-investigation',
       'PUT /api/admin/settings/device-investigation',
       'POST /api/admin/settings/device-investigation/test',
+      'POST /api/admin/settings/device-investigation/test-cve-alert',
     ]);
     // `UpdateDeviceInvestigationSettingsCommand`'s fields, by their camel-case names.
     expect(bodies[1], {
@@ -69,6 +71,8 @@ void main() {
       'repairSystemFiles': true,
       'reinstallWindows': false,
       'installMakerBios': false,
+      'cveAlertWebhookUrl': null,
+      'clearCveAlertWebhook': false,
     });
   });
 

@@ -25,7 +25,9 @@ public record UpgradeScriptsOverviewDto(
     string ThisServerFingerprint,
     IReadOnlyList<ApprovedScriptDto> Approved,
     IReadOnlyList<LocalScriptDto> LocalScripts,
-    IReadOnlyList<AdoptionCandidateDto> AdoptionCandidates)
+    IReadOnlyList<AdoptionCandidateDto> AdoptionCandidates,
+    IReadOnlyList<PendingApprovalDto> PendingApprovals,
+    string? PendingApprovalsUnavailableReason)
 {
     /// <summary>Local scripts a human here still has to review — the count the page leads with,
     /// because it is the only number on the page that represents work outstanding.</summary>
@@ -103,7 +105,21 @@ public record LocalScriptDto(
     int Applications,
     bool Signed,
     bool ApprovedUpstream,
-    bool NewerServerScriptAvailable);
+    bool NewerServerScriptAvailable,
+    int? PendingPullRequestNumber = null,
+    string? PendingPullRequestUrl = null);
+
+/// <summary>An approval pull request that is open: signed, not yet merged, so waiting for a reviewer
+/// on GitHub. Listed so nobody signs or reviews the same script again.</summary>
+/// <param name="Applications">How many local rows hold this script, or 0 when this server does not
+/// have it (it was signed on another server).</param>
+public record PendingApprovalDto(
+    int Number,
+    string Url,
+    string Title,
+    string Sha256Prefix,
+    DateTimeOffset OpenedUtc,
+    int Applications);
 
 /// <param name="ApplicationName">The local row's application, not the approving server's note of
 /// one — this is a row that exists here and has no approved script.</param>
