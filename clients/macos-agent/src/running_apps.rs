@@ -222,6 +222,45 @@ impl Snapshot {
     }
 }
 
+/// Whether nobody at all is signed in to this Mac: the gate for the daemon's own login-window pass
+/// (`main::patch_applications_at_login_window`). Each signed-in GUI session has its own `loginwindow`
+/// running as that user — fast-user-switched sessions that are in the background included — and at
+/// the login window with nobody signed in the only one is root's. So one non-root `loginwindow` means
+/// somebody is signed in, and their per-user agent runs the silent pass itself.
+///
+/// Not `self_removal::console_username`: `/dev/console` reads root at the login window even while a
+/// fast-user-switched user is still signed in. **`false` whenever it cannot tell** (`ps` failing, or
+/// no `loginwindow` listed), the same "could not tell is open" rule as [`Probe::is_open`] applied to sessions.
+pub fn nobody_signed_in() -> bool {
+    match std::process::Command::new("/bin/ps").args(["-axo", "uid=,comm="]).output() {
+        Ok(output) if output.status.success() => nobody_signed_in_from(&String::from_utf8_lossy(&output.stdout)),
+        Ok(output) => {
+            crate::logging::warn(&format!("could not list sessions (ps exited {}), so somebody is treated as signed in", output.status));
+            false
+        }
+        Err(err) => {
+            crate::logging::warn(&format!("could not list sessions, so somebody is treated as signed in: {err}"));
+            false
+        }
+    }
+}
+
+/// The pure half of [`nobody_signed_in`], over `ps -axo uid=,comm=` output. True only when at least one
+/// line's command is `loginwindow` (its last path component) and every such line's uid is 0. Matched
+/// on uid, not user name, because `ps` truncates long names.
+fn nobody_signed_in_from(ps_output: &str) -> bool {
+    let mut sessions = ps_output
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let (uid, command) = line.split_once(char::is_whitespace)?;
+            let command = command.trim();
+            (Path::new(command).file_name()? == "loginwindow").then_some(uid)
+        })
+        .peekable();
+    sessions.peek().is_some() && sessions.all(|uid| uid == "0")
+}
+
 /// What the silent pass has already tried, so a row it cannot patch is not retried every hour.
 ///
 /// The silent pass runs hourly; the prompted cycle runs once per patching interval. Without this, an
@@ -345,6 +384,22 @@ mod tests {
             action_signature: None,
             secrets: Vec::new(),
         }
+    }
+
+    #[test]
+    fn nobody_is_signed_in_only_when_root_owns_every_loginwindow() {
+        let root = "    0 /usr/sbin/cfprefsd\n    0 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n";
+        assert!(nobody_signed_in_from(root));
+        assert!(nobody_signed_in_from("0 loginwindow\n"));
+        // A signed-in user, and a fast-user-switched one in the background beside root's.
+        assert!(!nobody_signed_in_from("  501 loginwindow\n"));
+        assert!(!nobody_signed_in_from("    0 loginwindow\n  501 loginwindow\n"));
+        // Could not tell: nothing listed, nothing parsable.
+        assert!(!nobody_signed_in_from("    0 /usr/sbin/cfprefsd\n  501 Finder\n"));
+        assert!(!nobody_signed_in_from(""));
+        assert!(!nobody_signed_in_from("ps: illegal option\nloginwindow\n"));
+        // A command merely containing the name is not the login window.
+        assert!(!nobody_signed_in_from("0 /tmp/not-loginwindow\n"));
     }
 
     fn snapshot(paths: &[&str]) -> Snapshot {
