@@ -414,7 +414,9 @@ pub fn tick(context: Context) {
         let mut state = State::load();
         // The tray's update card (IP-1278), while this worker's flag is still set.
         // Not when the install is about to refuse (another install of Windows is running): `started` replaces the record, and
-        // that other install's card would be lost to a feature upgrade that never ran.
+        // that other install's card would be lost to a feature upgrade that never ran. `install_feature_upgrade` asks again as it
+        // starts, so two installs starting together in the window between the two asks could replace each other's record:
+        // accepted, since both run on the service and the window is tiny.
         if os_update::feature_upgrade_refusal().is_none() {
             crate::update_notice::started(crate::update_notice::Kind::FeatureUpgrade);
         }
