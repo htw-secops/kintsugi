@@ -821,9 +821,11 @@ root, mode 0600 (`prepare_state_file` makes it so before the shared `save_to` wr
 - **Joined** is read once per run: `ipconfig getsummary <dev>` (`SSID : <value>`), and if that has no SSID or says
   `<redacted>`, `wdutil info` (root only). The log says which answered. Neither giving a value is `joined: null`, and then
   `ever_joined` never becomes true, so what a network replaces is never removed on that Mac, which is the safe direction;
-  the detail says "this Mac does not show which network it is on, so the networks this one replaces are kept". Which of the
-  two works on which macOS version: **not yet known**; the live test (below) prints it, and this line is to be filled from
-  that.
+  the detail says "this Mac does not show which network it is on, so the networks this one replaces are kept". **On macOS
+  27.3 neither source shows it**: `ipconfig getsummary` prints `SSID : <redacted>` and `wdutil info` is redacted too, so a
+  Mac there reports `joined: null` and never removes what a network replaces (the Wi-Fi screen shows "can't tell" for it).
+  `system_profiler` redacts the name as well and scutil's AirPort key has an empty `SSID_STR`. Which source answers on an
+  older macOS: not yet known; the live test (below) prints it.
 - **Removal**: `-removepreferredwirelessnetwork <dev> <ssid>` by the name as stored (matched ignoring case), then both
   keychain shapes. Already gone counts as removed. The list is read once before the writes (a list that cannot be read counts
   as "has it", so a failed read never causes a rewrite) and again before the removals.

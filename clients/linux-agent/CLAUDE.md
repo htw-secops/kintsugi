@@ -269,7 +269,9 @@ directory (`config::wifi_state_path`), set to `0600` after every save.
   or no `wifi` device in `nmcli -t -f TYPE device` ("no Wi-Fi device"). Servers are skipped before any of this.
 - **Live test**, `live_wifi_keyfile_round_trip` (`#[ignore]`, needs root and a Wi-Fi device): writes a made-up network, reads
   the SSID back through `nmcli -g` (proves the byte list), rewrites it, adopts a duplicate, removes it, and asserts the
-  device's other connections are unchanged. Status: see IP-1270's log for the result on a real device.
+  device's other connections are unchanged. Status: **not yet run on a real device** (IP-1270 is still open for it), so the
+  keyfile route, `present` and the netplan question (a keyfile that netplan moves would be rewritten every hour) are
+  unproven. Roll this out to Windows and Mac pilot devices first.
 
 ## Couplings nothing enforces
 

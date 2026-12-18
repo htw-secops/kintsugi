@@ -3128,7 +3128,7 @@ own `ToString`, because a record's generated one prints every property. Nothing 
 **Open and enterprise networks are not offered, and the security type crosses as a word.** `WifiSecurity` is the PSK
 family only: `Wpa2Personal`, `Wpa3Personal`, `Wpa2Wpa3Personal`. Open is refused outright, because a managed laptop that
 auto-joins an open SSID can be lured onto a lookalike network. 802.1X waits for a design of its own (a per-device EAP-TLS
-certificate and a RADIUS server) and cannot be tested while HTW's only 802.1X network has no RADIUS. The enum crosses by
+certificate and a RADIUS server) and cannot be tested without a RADIUS server to test against. The enum crosses by
 member name, as `PrinterInstallState` does, so an agent that does not know a word fails only that network and a later
 Enterprise member breaks no older agent. A Mac without MDM cannot join a WPA3-only network, which the dialog says.
 
