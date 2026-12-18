@@ -8,6 +8,7 @@ using Kintsugi.Application.Autonomy.Queries.GetEndOfLifeReport;
 using Kintsugi.Application.Autonomy.Queries.GetExposureReport;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
 using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
+using Kintsugi.Application.Autonomy.Queries.GetWindowsUpdateStatus;
 using Kintsugi.WebApi.Filters;
 
 namespace Kintsugi.WebApi.Controllers;
@@ -76,6 +77,14 @@ public class AdminAutonomyController : ControllerBase
         var report = await _sender.Send(new GetEndOfLifeReportQuery(), cancellationToken);
         return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.EndOfLifeReport.ToCsv(report)), "text/csv", $"operating-system-support-{DateTime.UtcNow:yyyy-MM-dd}.csv");
     }
+
+    /// <summary>Where the Windows PCs stand against the newest monthly update: the online ones by state (current, due soon,
+    /// behind, restart pending, old build, cannot tell), how many offline ones are behind, and the PCs that are not current.
+    /// The same verdict as the Hosts list. Servers are left out.</summary>
+    [HttpGet("windows-updates")]
+    [ProducesResponseType(typeof(WindowsUpdateStatusDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<WindowsUpdateStatusDto>> WindowsUpdates(CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetWindowsUpdateStatusQuery(), cancellationToken));
 
     /// <summary>The known-exploited CVEs still open on a device: how many, how old (CISA's listing date and Kintsugi's own
     /// first-seen date), by severity, and an estimate of when devices open reaches zero. The same figures as the KEV chart.</summary>

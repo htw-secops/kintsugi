@@ -31,6 +31,7 @@ import 'autonomy_most_exposed.dart';
 import 'autonomy_model.dart';
 import 'autonomy_pdf.dart';
 import 'autonomy_rings.dart';
+import 'autonomy_windows_updates.dart';
 import 'autonomy_report.dart';
 import 'device_health_row.dart';
 import 'device_search.dart';
@@ -54,7 +55,7 @@ class AutonomyScreen extends StatefulWidget {
 enum _Tab { overview, report }
 
 class _AutonomyScreenState extends State<AutonomyScreen> {
-  AutonomyPeriod _period = AutonomyPeriod.days30;
+  AutonomyPeriod _period = AutonomyPeriod.days7;
   String? _month;
   Autonomy? _data;
   String? _error;
@@ -78,6 +79,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   /// The KEV backlog for the chart beside the calendar, and how much of the fleet CVE mapping has assessed. Null until read,
   /// and left null if it cannot be, so the calendar is then drawn alone.
   KevBacklog? _kev;
+  WindowsUpdateStatus? _windowsUpdates;
   int? _assessed;
   int? _notAssessed;
 
@@ -97,6 +99,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     // Once: the CVEs do not depend on the period, and this read carries every match row.
     _loadCves();
     _loadKev();
+    _loadWindowsUpdates();
     _loadMappingReview();
     _loadMostExposed();
     _load();
@@ -114,6 +117,17 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       if (mounted) setState(() => _kev = kev);
     } on ApiException {
       if (mounted) setState(() => _kev = null);
+    }
+  }
+
+  Future<void> _loadWindowsUpdates() async {
+    // Registered or not, like the mapping review: a test that pumps this page alone gets no card.
+    if (!locator.isRegistered<GetWindowsUpdateStatus>()) return;
+    try {
+      final status = await locator<GetWindowsUpdateStatus>()();
+      if (mounted) setState(() => _windowsUpdates = status);
+    } on ApiException {
+      if (mounted) setState(() => _windowsUpdates = null);
     }
   }
 
@@ -295,7 +309,15 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
           ],
           actions: [
             SecondaryButton(key: const Key('eol-report'), label: 'OS support', onPressed: () => showEndOfLifeReport(context)),
-            SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load),
+            SecondaryButton(
+              label: 'Reload',
+              onPressed: _loading
+                  ? null
+                  : () {
+                      _load();
+                      _loadWindowsUpdates();
+                    },
+            ),
           ],
         ),
         if (_error != null) ...[AlertBox.error(_error!), const SizedBox(height: 12)],
@@ -324,6 +346,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   List<Widget> _overview(Autonomy data) => [
         _Tiles(data: data, onAnchor: _goTo),
         const SizedBox(height: 16),
+        if (_windowsUpdates != null) ...[WindowsUpdatesCard(status: _windowsUpdates!), const SizedBox(height: 16)],
         AutonomyRings(data: data, findings: _cves, total: _cveTotal, onAnchor: _goTo, kev: _kev, assessed: _assessed, notAssessed: _notAssessed),
         const SizedBox(height: 16),
         if (_exposedApps != null || _exposedDevices != null) ...[
