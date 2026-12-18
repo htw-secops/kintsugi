@@ -395,6 +395,21 @@ public class KevExposureRepositoryTests
         Assert.Equal(ids, saved[advisory.OsvId].Cves.ToArray());
         Assert.Equal(ids.Length, (await db.PackageAssessments.SingleAsync(a => a.Id == pending.Id)).MatchCount);
         Assert.Equal(0, await repository.CountPackageAssessmentsDueAsync(DateTimeOffset.UtcNow.AddHours(-1), Ct));
+
+        // A rejected batch must not take the only slot indefinitely. A successful
+        // result committed after the batch began must survive a late error marker.
+        var retry = PackageAssessment.Queue("Debian:12", "retry", "3");
+        db.Add(retry);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal(retry.Id, Assert.Single(await repository.GetPackageAssessmentsDueAsync(1, Ct)).Id);
+        db.ChangeTracker.Clear();
+        await repository.MarkPackageSaveFailedAsync([retry.Id, pending.Id], next.LastAssessedUtc!.Value.AddMinutes(-1), Ct);
+        Assert.NotNull((await db.PackageAssessments.SingleAsync(a => a.Id == retry.Id)).LastError);
+        Assert.Null((await db.PackageAssessments.SingleAsync(a => a.Id == pending.Id)).LastError);
+        Assert.NotEqual(retry.Id, Assert.Single(await repository.GetPackageAssessmentsDueAsync(1, Ct)).Id);
+        Assert.Equal(2, await repository.CountAssessedPackagesAsync(Ct));
+        Assert.Equal(1, await repository.CountPackageAssessmentsDueAsync(DateTimeOffset.UtcNow.AddHours(-1), Ct));
     }
 
     [PostgreSqlFact]

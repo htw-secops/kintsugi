@@ -260,6 +260,9 @@ public class AssessPackagesCveUpsertTests
         _repository.Verify(
             r => r.DetachPackageAssessments(It.Is<IReadOnlyCollection<PackageAssessment>>(b => b.Contains(assessment))),
             Times.Once());
+        _repository.Verify(r => r.MarkPackageSaveFailedAsync(
+            It.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 1 && ids.Contains(assessment.Id)),
+            It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once());
 
         // And the reported problem carries what the database said, not just the wrapper's fixed
         // sentence — this string is the only account of a failed run anybody gets.
