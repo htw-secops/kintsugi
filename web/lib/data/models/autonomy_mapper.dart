@@ -265,3 +265,30 @@ WindowsUpdateStatus windowsUpdateStatusFromJson(Map<String, dynamic> j) => Windo
       devicesTotal: _int(j['devicesTotal']),
       devices: [for (final d in (j['devices'] as List<dynamic>? ?? const [])) _windowsUpdateDevice(d as Map<String, dynamic>)],
     );
+
+SystemUpdateDevice _systemUpdateDevice(Map<String, dynamic> j) => SystemUpdateDevice(
+      hostId: j['hostId'] as String? ?? '',
+      hostname: j['hostname'] as String? ?? '',
+      online: j['online'] as bool? ?? false,
+      state: j['state'] as String? ?? 'cannot-tell',
+      reason: j['reason'] as String? ?? '',
+      daysBehind: (j['daysBehind'] as num?)?.toInt(),
+      nextStep: j['nextStep'] as String? ?? '',
+    );
+
+/// Reads a `SystemUpdateStatusDto`.
+SystemUpdateStatus systemUpdateStatusFromJson(Map<String, dynamic> j) => SystemUpdateStatus(
+      system: j['system'] as String? ?? '',
+      onlineDevices: _int(j['onlineDevices']),
+      current: _int(j['current']),
+      updateFailed: _int(j['updateFailed']),
+      updatedLast24Hours: _int(j['updatedLast24Hours']),
+      dueSoon: _int(j['dueSoon']),
+      behind: _int(j['behind']),
+      restartPending: _int(j['restartPending']),
+      cannotTell: _int(j['cannotTell']),
+      offlineBehind: _int(j['offlineBehind']),
+      graceHours: _int(j['graceHours']),
+      devicesTotal: _int(j['devicesTotal']),
+      devices: [for (final d in (j['devices'] as List<dynamic>? ?? const [])) _systemUpdateDevice(d as Map<String, dynamic>)],
+    );

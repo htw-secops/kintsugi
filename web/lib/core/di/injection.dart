@@ -248,6 +248,7 @@ void _registerUseCases() {
     ..registerSingleton(GetEndOfLifeReport(autonomy))
     ..registerSingleton(GetExposureReport(autonomy))
     ..registerSingleton(GetWindowsUpdateStatus(autonomy))
+    ..registerSingleton(GetSystemUpdateStatus(autonomy))
     ..registerSingleton(PatchAutonomyCause(autonomy))
     ..registerSingleton(GetDeviceReport(deviceReport))
     ..registerSingleton(GetLatestLogCollection(deviceReport))

@@ -616,3 +616,74 @@ class WindowsUpdateStatus extends Equatable {
         offlineBehind, graceDays, devicesTotal, devices,
       ];
 }
+
+/// One Mac or Linux machine that is not current on operating system updates. Mirrors `SystemUpdateDeviceDto`.
+/// [state] is one of `due-soon`, `behind`, `restart-pending`, `update-failed` or `cannot-tell`; [daysBehind] is null unless
+/// an update is waiting.
+class SystemUpdateDevice extends Equatable {
+  const SystemUpdateDevice({
+    required this.hostId,
+    required this.hostname,
+    required this.online,
+    required this.state,
+    required this.reason,
+    required this.daysBehind,
+    required this.nextStep,
+  });
+
+  final String hostId;
+  final String hostname;
+  final bool online;
+  final String state;
+  final String reason;
+  final int? daysBehind;
+  final String nextStep;
+
+  @override
+  List<Object?> get props => [hostId, hostname, online, state, reason, daysBehind, nextStep];
+}
+
+/// Where the Macs, or the Linux machines, stand on operating system updates. Mirrors `SystemUpdateStatusDto`: the counts are
+/// for devices that are online now, [offlineBehind] says how many that are not are behind too. [system] is `macOS` or `Linux`.
+class SystemUpdateStatus extends Equatable {
+  const SystemUpdateStatus({
+    required this.system,
+    required this.onlineDevices,
+    required this.current,
+    required this.updateFailed,
+    required this.updatedLast24Hours,
+    required this.dueSoon,
+    required this.behind,
+    required this.restartPending,
+    required this.cannotTell,
+    required this.offlineBehind,
+    required this.graceHours,
+    required this.devicesTotal,
+    required this.devices,
+  });
+
+  final String system;
+  final int onlineDevices;
+  final int current;
+  final int updateFailed;
+
+  /// Devices of this system, online or not, that installed an operating system update in the last 24 hours.
+  final int updatedLast24Hours;
+  final int dueSoon;
+  final int behind;
+  final int restartPending;
+  final int cannotTell;
+  final int offlineBehind;
+  final int graceHours;
+  final int devicesTotal;
+  final List<SystemUpdateDevice> devices;
+
+  /// Nothing to show: no device of this system is online and none is waiting on an update.
+  bool get isEmpty => onlineDevices == 0 && devicesTotal == 0;
+
+  @override
+  List<Object?> get props => [
+        system, onlineDevices, current, updateFailed, updatedLast24Hours, dueSoon, behind, restartPending, cannotTell,
+        offlineBehind, graceHours, devicesTotal, devices,
+      ];
+}

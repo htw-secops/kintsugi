@@ -31,6 +31,7 @@ import 'autonomy_most_exposed.dart';
 import 'autonomy_model.dart';
 import 'autonomy_pdf.dart';
 import 'autonomy_rings.dart';
+import 'autonomy_system_updates.dart';
 import 'autonomy_windows_updates.dart';
 import 'autonomy_report.dart';
 import 'device_health_row.dart';
@@ -80,6 +81,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   /// and left null if it cannot be, so the calendar is then drawn alone.
   KevBacklog? _kev;
   WindowsUpdateStatus? _windowsUpdates;
+
+  /// The Mac and Linux cards, like the Windows one: null until read, and left null if they cannot be.
+  SystemUpdateStatus? _macUpdates;
+  SystemUpdateStatus? _linuxUpdates;
   int? _assessed;
   int? _notAssessed;
 
@@ -100,6 +105,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     _loadCves();
     _loadKev();
     _loadWindowsUpdates();
+    _loadSystemUpdates();
     _loadMappingReview();
     _loadMostExposed();
     _load();
@@ -128,6 +134,28 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       if (mounted) setState(() => _windowsUpdates = status);
     } on ApiException {
       if (mounted) setState(() => _windowsUpdates = null);
+    }
+  }
+
+  ReportUpdates get _reportUpdates => ReportUpdates(windows: _windowsUpdates, mac: _macUpdates, linux: _linuxUpdates);
+
+  Future<void> _loadSystemUpdates() async {
+    if (!locator.isRegistered<GetSystemUpdateStatus>()) return;
+    Future<SystemUpdateStatus?> read(String system) async {
+      try {
+        return await locator<GetSystemUpdateStatus>()(system);
+      } on ApiException {
+        return null;
+      }
+    }
+
+    final mac = await read('macos');
+    final linux = await read('linux');
+    if (mounted) {
+      setState(() {
+        _macUpdates = mac;
+        _linuxUpdates = linux;
+      });
     }
   }
 
@@ -277,7 +305,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     });
     try {
       final now = DateTime.now();
-      final bytes = await reportToPdf(buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), now));
+      final bytes = await reportToPdf(buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), now, updates: _reportUpdates));
       await locator<FileSaver>().save(
         bytes,
         'kintsugi-patching-report-${DateFormat('yyyy-MM-dd').format(now)}.pdf',
@@ -316,6 +344,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                   : () {
                       _load();
                       _loadWindowsUpdates();
+                      _loadSystemUpdates();
                     },
             ),
           ],
@@ -347,6 +376,8 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         _Tiles(data: data, onAnchor: _goTo),
         const SizedBox(height: 16),
         if (_windowsUpdates != null) ...[WindowsUpdatesCard(status: _windowsUpdates!), const SizedBox(height: 16)],
+        if (_macUpdates != null && !_macUpdates!.isEmpty) ...[SystemUpdatesCard(status: _macUpdates!), const SizedBox(height: 16)],
+        if (_linuxUpdates != null && !_linuxUpdates!.isEmpty) ...[SystemUpdatesCard(status: _linuxUpdates!), const SizedBox(height: 16)],
         AutonomyRings(data: data, findings: _cves, total: _cveTotal, onAnchor: _goTo, kev: _kev, assessed: _assessed, notAssessed: _notAssessed),
         const SizedBox(height: 16),
         if (_exposedApps != null || _exposedDevices != null) ...[
@@ -398,7 +429,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       ];
 
   List<Widget> _report(Autonomy data) {
-    final document = buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), DateTime.now());
+    final document = buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), DateTime.now(), updates: _reportUpdates);
 
     Widget option(String label, bool value, void Function(bool) onChanged) => InkWell(
           onTap: () => setState(() => onChanged(!value)),
@@ -428,6 +459,9 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                 option('How to be faster', _options.faster, (v) => _options = _options.copyWith(faster: v)),
                 option('Trends', _options.trends, (v) => _options = _options.copyWith(trends: v)),
                 option('Patches over time', _options.chart, (v) => _options = _options.copyWith(chart: v)),
+                option('Windows updates', _options.windows, (v) => _options = _options.copyWith(windows: v)),
+                option('macOS updates', _options.mac, (v) => _options = _options.copyWith(mac: v)),
+                option('Linux updates', _options.linux, (v) => _options = _options.copyWith(linux: v)),
                 PrimaryButton(label: 'Download PDF', busy: _saving, onPressed: () => _download(data)),
               ],
             ),
