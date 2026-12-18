@@ -1,10 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
 import 'package:kintsugi_web/domain/entities/exposed_application.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_most_exposed.dart';
+
+Map<String, dynamic> _window() {
+  final now = DateTime.now().toUtc();
+  return {
+    'basis': 'kintsugi-detection-48h-v1',
+    'syncedAtUtc': now.toIso8601String(),
+    'validUntilUtc': now.add(const Duration(minutes: 15)).toIso8601String(),
+  };
+}
 
 ExposedApplication _app(String name, int cves, {String? worst = 'CVE-2026-0001'}) => ExposedApplication(
       applicationName: name,
@@ -71,6 +81,7 @@ void main() {
 
   test('reads the devices response', () {
     final devices = exposedDevicesFromJson({
+      ..._window(),
       'devices': [
         {'hostId': 'h1', 'hostname': 'pc-1', 'exploitedCveCount': 3},
       ],
@@ -82,7 +93,7 @@ void main() {
 }
 
 KevBacklogPoint _point(DateTime d, int open) => KevBacklogPoint(
-      dateUtc: d, devicesOpen: open, withinTarget: open, overdue: 0, dueWithin7Days: 0, overdueNotSeen7Days: 0, topCveId: null, topCveDevices: 0);
+      dateUtc: d, devicesOpen: open, withinTarget: open, overdue: 0, dueWithin24Hours: 0, overdueNotSeen7Days: 0, topCveId: null, topCveDevices: 0);
 
 void dailyTests() {
   test('the daily line says when it was recorded and how the number changed', () {
@@ -108,6 +119,7 @@ void dailyTests() {
 
   test('keeps the total when the server cut the list', () {
     final devices = exposedDevicesFromJson({
+      ..._window(),
       'devices': [
         {'hostId': 'h1', 'hostname': 'pc-1', 'exploitedCveCount': 3},
       ],
@@ -117,12 +129,29 @@ void dailyTests() {
     expect(devices.totalDevices, 812);
   });
 
-  test('an answer with no total counts the list', () {
-    final devices = exposedDevicesFromJson({
-      'devices': [
-        {'hostId': 'h1', 'hostname': 'pc-1', 'exploitedCveCount': 3},
-      ],
-    });
-    expect(devices.totalDevices, 1);
+  test('only a complete native reading can certify an empty list', () {
+    final empty = {..._window(), 'devices': [], 'totalDevices': 0};
+    expect(exposedDevicesFromJson(empty).totalDevices, 0);
+    for (final data in [
+      {...empty}..remove('basis'),
+      {...empty}..remove('totalDevices'),
+      {...empty}..remove('devices'),
+      {...empty, 'totalDevices': 4},
+      {...empty, 'syncedAtUtc': '2000-01-01T00:00:00Z', 'validUntilUtc': '2000-01-01T00:15:00Z'},
+    ]) {
+      expect(() => exposedDevicesFromJson(data), throwsA(isA<ApiException>()));
+    }
+  });
+
+  test('missing or mismatched device rows cannot turn a positive point into an empty list', () {
+    final point = {..._window(), 'today': {'dateUtc': '2026-12-18T00:00:00Z', 'devicesOpen': 1,
+        'overdue': 0, 'withinTarget': 1, 'dueWithin24Hours': 0}};
+    expect(kevBacklogFromJson(point).topDevices, isNull);
+    expect(kevBacklogFromJson({...point, 'topDevices': []}).topDevices, isNull);
+    final reading = kevBacklogFromJson({...point, 'topDevices': [
+      {'hostId': 'h1', 'hostname': 'pc-1', 'exploitedCveCount': 3},
+    ]});
+    expect(reading.topDevices!.single.hostname, 'pc-1');
+    expect(dailyCheckLine(const KevBacklog(series: [], today: null, target: '')), contains('Waiting'));
   });
 }

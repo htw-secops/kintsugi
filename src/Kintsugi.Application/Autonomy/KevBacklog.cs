@@ -1,119 +1,38 @@
 using Kintsugi.Application.Common.Interfaces;
-using Kintsugi.Application.Hosts;
-using Kintsugi.Domain.Entities;
-using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Autonomy;
 
-/// <summary>One day of the KEV backlog, worked out or stored.</summary>
 public record KevBacklogPoint(
-    int DevicesOpen,
-    int WithinTarget,
-    int Overdue,
-    int DueWithin7Days,
-    int OverdueNotSeen7Days,
-    string? TopCveId,
-    int TopCveDevices);
+    int DevicesOpen, int WithinTarget, int Overdue, int DueWithin24Hours, int OverdueNotSeen7Days,
+    string? TopCveId, int TopCveDevices);
 
-/// <summary>
-/// The KEV backlog: devices that still have a Known Exploited Vulnerability open, split by whether 14 days have passed
-/// since it was found on that device. One rule, here, for the daily record and the live "today" point.
-/// </summary>
-/// <remarks>
-/// <para>
-/// <b>The target is 14 days from the day CISA added the CVE to its list</b> (<see cref="Vulnerability.KevDateAddedUtc"/>).
-/// It is never CISA's own due date, which differs per entry. Kintsugi does not record when a CVE first became open on a
-/// device, so a CVE added long ago counts as overdue on a device that only just acquired it. A device is overdue when any
-/// open exploited CVE on it is past its target, and it is counted once however many it has. A CVE with no date never makes a
-/// device overdue. (Until CrowdStrike was removed the clock started on the day it found the CVE on that device.)
-/// </para>
-/// <para>
-/// "Open" is every live device running an affected version of software CVE mapping has assessed, whether or not
-/// Kintsugi thinks an update exists (<see cref="HostCveExposure.LoadOpenExploitedAsync"/>): the Vulnerabilities screen's rule.
-/// A device whose software was never mapped is not counted, so these figures can sit below another tool's.
-/// </para>
-/// </remarks>
+/// <summary>One serial, one deadline from the earliest still-open native detection.</summary>
 public static class KevBacklog
 {
-    /// <summary>Days from the day a CVE was found on a device (or CISA added it) until a device that still has it open is overdue.</summary>
-    public const int TargetDays = 14;
+    public static readonly TimeSpan Target = TimeSpan.FromHours(48);
+    public static readonly TimeSpan Warning = TimeSpan.FromHours(24);
+    public static readonly TimeSpan Offline = TimeSpan.FromDays(7);
 
-    public const int DueSoonDays = 7;
-    public const int NotSeenDays = 7;
-
-    public static KevBacklogPoint Compute(
-        IReadOnlyList<Host> hosts,
-        IReadOnlyDictionary<Guid, HashSet<string>> openByHost,
-        IReadOnlyList<KevListing> exploited,
-        DateTimeOffset now)
+    public static KevBacklogPoint Compute(KevReading reading, DateTimeOffset now)
     {
-        var dueByCve = exploited.ToDictionary(
-            v => v.CveId,
-            v => v.KevDateAddedUtc is { } added ? added.UtcDateTime.Date.AddDays(TargetDays) : (DateTime?)null,
-            StringComparer.OrdinalIgnoreCase);
-        var today = now.UtcDateTime.Date;
-        var devicesByCve = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var devices = reading.Managed().GroupBy(f => f.Serial);
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         int open = 0, overdue = 0, dueSoon = 0, notSeen = 0;
-
-        foreach (var host in hosts)
+        foreach (var device in devices)
         {
-            if (!openByHost.TryGetValue(host.Id, out var cves))
-            {
-                continue;
-            }
-
-            DateTime? earliestDue = null;
-            var any = false;
-            foreach (var cve in cves)
-            {
-                if (!dueByCve.TryGetValue(cve, out var due))
-                {
-                    continue;   // not on the exploited list
-                }
-
-                any = true;
-                devicesByCve[cve] = devicesByCve.GetValueOrDefault(cve) + 1;
-                if (due is { } d && (earliestDue is null || d < earliestDue))
-                {
-                    earliestDue = d;
-                }
-            }
-
-            if (!any)
-            {
-                continue;
-            }
-
             open++;
-            if (earliestDue is { } e && e < today)
+            var age = now - device.Min(f => f.FoundAt);
+            if (age > Target)
             {
                 overdue++;
-                if (host.LastSeenUtc is null || now - host.LastSeenUtc.Value >= TimeSpan.FromDays(NotSeenDays))
-                {
-                    notSeen++;
-                }
+                if (device.All(f => f.LastSeenUtc == null || now - f.LastSeenUtc >= Offline)) notSeen++;
             }
-            else if (earliestDue is { } soon && soon <= today.AddDays(DueSoonDays))
-            {
-                dueSoon++;
-            }
+            else if (age >= Warning) dueSoon++;
+
+            foreach (var finding in device)
+                counts[finding.Cve] = counts.GetValueOrDefault(finding.Cve) + 1;
         }
-
-        var top = devicesByCve.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal).Select(p => (KeyValuePair<string, int>?)p).FirstOrDefault();
-        return new KevBacklogPoint(open, open - overdue, overdue, dueSoon, notSeen, top?.Key, top?.Value ?? 0);
-    }
-
-    /// <summary>Reads what the Hosts list reads and works out today's point.</summary>
-    public static async Task<KevBacklogPoint> LoadAsync(
-        IReadOnlyList<Host> hosts,
-        IUpgradePathRepository upgradePaths,
-        IVulnerabilityRepository vulnerabilities,
-        IInstalledPackageRepository installedPackages,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        var open = await HostCveExposure.LoadOpenExploitedAsync(hosts, upgradePaths, vulnerabilities, installedPackages, cancellationToken);
-        var exploited = await vulnerabilities.GetKevListingsAsync(cancellationToken);
-        return Compute(hosts, open, exploited, now);
+        var top = counts.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal).FirstOrDefault();
+        return new KevBacklogPoint(open, open - overdue, overdue, dueSoon, notSeen, top.Key, top.Value);
     }
 }

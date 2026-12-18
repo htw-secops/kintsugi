@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -75,18 +77,20 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   /// How many CVEs the fleet has in all: more than [_cves] holds when the page limit cut it.
   int? _cveTotal;
 
-  /// The KEV backlog for the chart beside the calendar, and how much of the fleet CVE mapping has assessed. Null until read,
-  /// and left null if it cannot be, so the calendar is then drawn alone.
+  /// The KEV chart appears beside the calendar after the first request. A failed initial read
+  /// shows an unavailable state, and later reads can recover without reloading the screen.
   KevBacklog? _kev;
+  Timer? _kevPoll;
+  Timer? _kevExpiry;
+  bool _readingKev = false;
   int? _assessed;
   int? _notAssessed;
 
   /// The CVE mapping queue, for the "mappings to check" card. Null until read, and left null if it cannot be: no card.
   MappingReview? _mappingReview;
 
-  /// The card's two lists; each is null when it could not be loaded, and the card leaves that list out.
+  /// Applications cover all CVEs. The card's devices arrive with the live KEV point.
   List<ExposedApplication>? _exposedApps;
-  List<ExposedDevice>? _exposedDevices;
   String? _mappingError;
   ReportOptions _options = const ReportOptions();
   final _commentary = TextEditingController();
@@ -97,6 +101,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     // Once: the CVEs do not depend on the period, and this read carries every match row.
     _loadCves();
     _loadKev();
+    _kevPoll = Timer.periodic(const Duration(minutes: 1), (_) => _loadKev());
     _loadMappingReview();
     _loadMostExposed();
     _load();
@@ -104,29 +109,43 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
 
   @override
   void dispose() {
+    _kevPoll?.cancel();
+    _kevExpiry?.cancel();
     _commentary.dispose();
     super.dispose();
   }
 
   Future<void> _loadKev() async {
+    if (_readingKev) return;
+    _readingKev = true;
     try {
       final kev = await locator<GetKevBacklog>()();
-      if (mounted) setState(() => _kev = kev);
-    } on ApiException {
-      if (mounted) setState(() => _kev = null);
+      if (!mounted || kev == _kev) return;
+      _kevExpiry?.cancel();
+      final remaining = kev.validUntilUtc?.difference(DateTime.now().toUtc());
+      if (kev.today != null && remaining != null && remaining <= Duration.zero) {
+        _dropLiveKev();
+        return;
+      }
+      if (kev.today != null && remaining != null) _kevExpiry = Timer(remaining, _dropLiveKev);
+      setState(() => _kev = kev);
+    } on ApiException catch (error) {
+      // An older API has no native route. Drop the point immediately on rollback.
+      // A transient request failure cannot extend a previous reading's own expiry.
+      if (mounted && (error.statusCode == 404 || _kev == null)) {
+        _dropLiveKev();
+      }
+    } finally {
+      _readingKev = false;
     }
   }
 
+  void _dropLiveKev() {
+    _kevExpiry?.cancel();
+    setState(() => _kev = const KevBacklog(series: [], today: null, target: ''));
+  }
+
   Future<void> _loadMostExposed() async {
-    // Registered or not, like the mapping card: a test that pumps this page alone gets no card.
-    if (locator.isRegistered<GetMostExposedDevices>()) {
-      try {
-        final devices = await locator<GetMostExposedDevices>()();
-        if (mounted) setState(() => _exposedDevices = devices.devices);
-      } on ApiException {
-        if (mounted) setState(() => _exposedDevices = null);
-      }
-    }
     if (!locator.isRegistered<GetExposedApplications>()) return;
     try {
       final apps = await locator<GetExposedApplications>()();
@@ -326,10 +345,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         const SizedBox(height: 16),
         AutonomyRings(data: data, findings: _cves, total: _cveTotal, onAnchor: _goTo, kev: _kev, assessed: _assessed, notAssessed: _notAssessed),
         const SizedBox(height: 16),
-        if (_exposedApps != null || _exposedDevices != null) ...[
+        if (_exposedApps != null || _kev?.topDevices != null) ...[
           MostExposedCard(
             applications: _exposedApps,
-            devices: _exposedDevices,
+            devices: _kev?.topDevices,
             kev: _kev,
             onOpen: (route) => locator<PageNavigator>().openAppRouteInNewTab(route),
           ),

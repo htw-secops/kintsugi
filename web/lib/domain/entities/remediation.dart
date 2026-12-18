@@ -1,5 +1,7 @@
 import 'package:equatable/equatable.dart';
 
+typedef RemediationBoard = ({List<RemediationTask> tasks, DateTime? devicesValidUntilUtc});
+
 /// One thing to fix, with what an administrator did about it. Mirrors `RemediationTaskDto`.
 class RemediationTask extends Equatable {
   const RemediationTask({

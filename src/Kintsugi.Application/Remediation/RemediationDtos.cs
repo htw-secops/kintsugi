@@ -25,4 +25,5 @@ public record RemediationTaskDto(
     bool Reopened,
     string? Target = null);
 
-public record RemediationDto(IReadOnlyList<RemediationTaskDto> Tasks);
+/// <param name="DevicesValidUntilUtc">Null when there is no verified KEV device count. Other tasks remain available.</param>
+public record RemediationDto(IReadOnlyList<RemediationTaskDto> Tasks, DateTimeOffset? DevicesValidUntilUtc);

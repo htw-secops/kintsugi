@@ -1,3 +1,4 @@
+import '../../core/network/api_exception.dart';
 import '../../core/network/json_reader.dart';
 import '../../domain/entities/autonomy.dart';
 
@@ -154,32 +155,60 @@ KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
       devicesOpen: _int(j['devicesOpen']),
       withinTarget: _int(j['withinTarget']),
       overdue: _int(j['overdue']),
-      dueWithin7Days: _int(j['dueWithin7Days']),
+      dueWithin24Hours: _int(j['dueWithin24Hours']),
       overdueNotSeen7Days: _int(j['overdueNotSeen7Days']),
       topCveId: j['topCveId'] as String?,
       topCveDevices: _int(j['topCveDevices']),
     );
 
-/// Reads a `MostExposedDevicesDto`: the worst devices, most exploited CVEs first.
-MostExposedDevices exposedDevicesFromJson(Map<String, dynamic> j) {
-  final devices = [
-    for (final d in (j['devices'] as List<dynamic>? ?? const []))
-      ExposedDevice(
-        hostId: (d as Map<String, dynamic>)['hostId'] as String? ?? '',
-        hostname: d['hostname'] as String? ?? '',
-        exploitedCveCount: _int(d['exploitedCveCount']),
-      ),
-  ];
-  // An older server sends no total: then the list is all there is.
-  return MostExposedDevices(devices: devices, totalDevices: j.containsKey('totalDevices') ? _int(j['totalDevices']) : devices.length);
+List<ExposedDevice>? _exposedDevices(Object? raw, int total) {
+  if (raw is! List || raw.length > total || raw.isEmpty != (total == 0)) return null;
+  final devices = <ExposedDevice>[];
+  for (final row in raw) {
+    if (row is! Map<String, dynamic>) return null;
+    final id = row['hostId'];
+    final hostname = row['hostname'];
+    final count = row['exploitedCveCount'];
+    if (id is! String || id.isEmpty || hostname is! String || count is! int || count < 1) return null;
+    devices.add(ExposedDevice(hostId: id, hostname: hostname, exploitedCveCount: count));
+  }
+  return devices;
 }
 
-/// Reads a `KevBacklogDto`.
-KevBacklog kevBacklogFromJson(Map<String, dynamic> j) => KevBacklog(
-      series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
-      today: _kevPoint(j['today'] as Map<String, dynamic>? ?? const {}),
-      target: j['target'] as String? ?? '',
-    );
+// Mirrors KevBacklogSnapshot.NativeBasis. Older figures used a different clock and target.
+const _kevBasis = 'kintsugi-detection-48h-v1';
+
+/// A missing list or a legacy response cannot certify that no devices are affected.
+MostExposedDevices exposedDevicesFromJson(Map<String, dynamic> j) {
+  final total = j['totalDevices'];
+  final devices = total is int ? _exposedDevices(j['devices'], total) : null;
+  final synced = _optDate(j['syncedAtUtc']);
+  final expiry = _optDate(j['validUntilUtc']);
+  if (j['basis'] != _kevBasis || total is! int || devices == null || synced == null || expiry == null ||
+      !expiry.isAfter(synced) || !expiry.isAfter(DateTime.now().toUtc())) {
+    throw const ApiException('Waiting for a current Kintsugi KEV assessment.');
+  }
+  return MostExposedDevices(devices: devices, totalDevices: total, validUntilUtc: expiry);
+}
+
+/// Reads a `KevBacklogDto`. Never mix two policies in one chart.
+KevBacklog kevBacklogFromJson(Map<String, dynamic> j) {
+  if (j['basis'] != _kevBasis) return const KevBacklog(series: [], today: null, target: '');
+  final today = j['today'];
+  final synced = _optDate(j['syncedAtUtc']);
+  final expiry = _optDate(j['validUntilUtc']);
+  final complete = synced != null && expiry != null && expiry.isAfter(synced) &&
+      today is Map<String, dynamic> && _optDate(today['dateUtc']) != null &&
+      today['devicesOpen'] is int && today['overdue'] is int && today['withinTarget'] is int && today['dueWithin24Hours'] is int;
+  return KevBacklog(
+    series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
+    today: complete ? _kevPoint(today) : null,
+    topDevices: complete ? _exposedDevices(j['topDevices'], today['devicesOpen'] as int) : null,
+    syncedAtUtc: synced,
+    validUntilUtc: expiry,
+    target: j['target'] as String? ?? '',
+  );
+}
 
 DateTime? _eolDate(Object? v) => v is String ? DateTime.tryParse(v) : null;
 
@@ -209,8 +238,14 @@ DateTime? _optDate(Object? v) => v is String ? DateTime.tryParse(v)?.toUtc() : n
 ExposureBand _band(Map<String, dynamic> j) => ExposureBand(label: j['label'] as String? ?? '', count: _int(j['count']));
 
 /// Reads an `ExposureReportDto`.
-ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
-      asOfUtc: _optDate(j['asOfUtc']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+ExposureReport exposureReportFromJson(Map<String, dynamic> j) {
+  if (j['basis'] != _kevBasis) throw const ApiException('The KEV policy has changed. Reload the dashboard.');
+  final asOf = _optDate(j['asOfUtc']);
+  if (asOf == null || j['devicesOpen'] is! int || j['devicesPastTarget'] is! int || j['cvesOpen'] is! int || j['deviceCvePairs'] is! int) {
+    throw const ApiException('The KEV report is incomplete.');
+  }
+  return ExposureReport(
+      asOfUtc: asOf,
       devicesOpen: _int(j['devicesOpen']),
       devicesPastTarget: _int(j['devicesPastTarget']),
       cvesOpen: _int(j['cvesOpen']),
@@ -236,3 +271,4 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) => ExposureReport(
           ),
       ],
     );
+}

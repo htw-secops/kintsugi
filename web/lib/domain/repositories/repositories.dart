@@ -693,7 +693,7 @@ abstract interface class DeviceInvestigationSettingsRepository {
 
 /// The Remediation screen: what to fix first, and who started or finished each task.
 abstract interface class RemediationRepository {
-  Future<List<RemediationTask>> read();
+  Future<RemediationBoard> read();
 
   Future<void> setStatus(RemediationTask task, String action);
 }

@@ -26,22 +26,23 @@ public class GetRemediationQueryHandler : IRequestHandler<GetRemediationQuery, R
     public async Task<RemediationDto> Handle(GetRemediationQuery request, CancellationToken cancellationToken)
     {
         var apps = await _sender.Send(new GetExposedApplicationsQuery(), cancellationToken);
-        var devices = await _sender.Send(new GetMostExposedDevicesQuery(1), cancellationToken);
         var mappings = await _sender.Send(new GetCpeMappingsQuery(), cancellationToken);
         var scripts = await _sender.Send(new GetUpgradeScriptsOverviewQuery(), cancellationToken);
         var autonomy = await _sender.Send(new GetAutonomyQuery("30d"), cancellationToken);
+        var states = await _states.GetAllAsync(cancellationToken);
+        var devices = await _sender.Send(new GetMostExposedDevicesQuery(1), cancellationToken);
 
         var input = new RemediationInputs(
             apps.Applications,
-            devices.TotalDevices,
+            devices?.TotalDevices,
             mappings.Count(m => m.Status == CpeMappingStatus.Suggested),
             scripts.AwaitingReview,
             autonomy.Causes);
 
-        var tasks = RemediationTasks.Build(input, await _states.GetAllAsync(cancellationToken), DateTimeOffset.UtcNow);
+        var tasks = RemediationTasks.Build(input, states, DateTimeOffset.UtcNow);
         return new RemediationDto(tasks
             .OrderBy(t => Array.IndexOf(new[] { "now", "next", "later", "blocked", "done" }, t.Group))
             .ThenBy(t => t.Kind == "kev" ? 0 : 1)
-            .ToList());
+            .ToList(), devices?.ValidUntilUtc);
     }
 }

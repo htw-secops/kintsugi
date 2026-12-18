@@ -33,13 +33,16 @@ public class InstalledPackageRepository : IInstalledPackageRepository
 
     public async Task ReplaceForHostAsync(Guid hostId, IEnumerable<InstalledPackage> packages, CancellationToken cancellationToken)
     {
-        // ExecuteDelete rather than loading a thousand rows to mark them deleted: this runs on
-        // every hourly inventory report from every Linux host.
-        await _context.InstalledPackages
-            .Where(p => p.HostId == hostId)
-            .ExecuteDeleteAsync(cancellationToken);
-
-        await _context.InstalledPackages.AddRangeAsync(packages, cancellationToken);
+        // The KEV reader must never see an empty inventory between delete and insert. Preserve
+        // unchanged rows and commit the delta with the host's inventory, including explicit clears.
+        static (string, string, string, bool?) Key(InstalledPackage p) => (p.Name, p.Version, p.Source, p.UpdateAvailable);
+        var pending = packages.DistinctBy(Key).ToDictionary(Key);
+        var previous = await _context.InstalledPackages.Where(p => p.HostId == hostId).ToListAsync(cancellationToken);
+        foreach (var package in previous)
+        {
+            if (!pending.Remove(Key(package))) _context.InstalledPackages.Remove(package);
+        }
+        await _context.InstalledPackages.AddRangeAsync(pending.Values, cancellationToken);
     }
 
     public async Task<IReadOnlyList<PackageTriple>> GetDistinctPackageTriplesAsync(CancellationToken cancellationToken) =>

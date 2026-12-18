@@ -31,13 +31,13 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
 
   @override
   Future<KevBacklog> kevBacklog({int days = 60}) async {
-    final json = await _api.getJson('$_base/kev-backlog', query: {'days': '$days'});
+    final json = await _api.getJson('$_base/v2/kev-backlog', query: {'days': '$days'});
     return kevBacklogFromJson(json as Map<String, dynamic>);
   }
 
   @override
   Future<MostExposedDevices> mostExposedDevices({int take = 5}) async {
-    final json = await _api.getJson('$_base/most-exposed-devices', query: {'take': '$take'}) as Map<String, dynamic>;
+    final json = await _api.getJson('$_base/v2/most-exposed-devices', query: {'take': '$take'}) as Map<String, dynamic>;
     return exposedDevicesFromJson(json);
   }
 
@@ -47,7 +47,7 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
 
   @override
   Future<ExposureReport> exposureReport() async =>
-      exposureReportFromJson(await _api.getJson('$_base/exposure-report') as Map<String, dynamic>);
+      exposureReportFromJson(await _api.getJson('$_base/v2/exposure-report') as Map<String, dynamic>);
 
   @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
