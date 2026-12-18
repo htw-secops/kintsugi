@@ -10,6 +10,8 @@ import 'cve_treatment_dialog.dart';
 /// Where the CSV of the same report is served. A plain GET with the session cookie, answered as an attachment.
 const exposureReportCsvUrl = '/api/admin/autonomy/exposure-report.csv';
 
+/// A target date is a calendar day, so it is shown as stored: `toLocal` would show the day before west of UTC.
+String _calendarDay(DateTime d) => DateFormat('d MMM yyyy').format(d);
 String _day(DateTime? d) => d == null ? 'unknown' : DateFormat('d MMM yyyy').format(d.toLocal());
 
 /// Opens the exposure report: the exploited CVEs still open, how old they are and when they may reach zero.
@@ -132,7 +134,7 @@ class _CveRow extends StatelessWidget {
             Text('${row.cveId} · ${row.severity} · ${row.devices} ${row.devices == 1 ? 'device' : 'devices'} · listed ${_day(row.listedUtc)}',
                 style: const TextStyle(fontWeight: FontWeight.w600)),
             Text(row.owner == null ? 'No owner named' : 'Owner: ${row.owner}', key: Key('owner-${row.cveId}')),
-            if (row.targetDate != null) Text('Fix by ${_day(row.targetDate)}${late ? ' (past)' : ''}'),
+            if (row.targetDate != null) Text('Fix by ${_calendarDay(row.targetDate!)}${late ? ' (past)' : ''}'),
             if (row.interimControl != null) Text('Until then: ${row.interimControl}'),
           ]),
         ),

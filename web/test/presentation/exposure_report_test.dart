@@ -97,6 +97,11 @@ void main() {
     expect(opened, ['CVE-2026-2']);
   });
 
+  testWidgets('the list shows the target date as the calendar day the server sent', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ExposureReportBody(report: exposureReportFromJson(_json())))));
+    expect(find.textContaining('Fix by 31 Dec 2026'), findsOneWidget);
+  });
+
   testWidgets('without an Edit callback there are no Edit buttons', (tester) async {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: ExposureReportBody(report: exposureReportFromJson(_json())))));
     expect(find.text('Edit'), findsNothing);
@@ -147,6 +152,20 @@ void main() {
       expect(got?.interimControl, 'EDR isolation rule');
       expect(got?.targetDate, isNull);
       expect(find.byKey(const Key('treatment-save')), findsNothing);   // closed
+    });
+
+    // The server sends the target as a plain date. Read as local midnight and converted to UTC it lost a day east of UTC, and an
+    // Edit that only changed the owner then saved the day before. Run this file with TZ=Australia/Sydney as well as in UTC.
+    testWidgets('a target date keeps its calendar day, shown and saved again unchanged', (tester) async {
+      final dated = exposureReportFromJson(_json()).rows.last;
+      CveTreatmentInput? got;
+      await open(tester, with_: dated, onSave: (input) async => got = input);
+
+      expect(find.text('Fix by 31 Dec 2026'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('treatment-save')));
+      await tester.pumpAndSettle();
+
+      expect((got!.targetDate!.year, got!.targetDate!.month, got!.targetDate!.day), (2026, 12, 31));
     });
 
     testWidgets('a failed save keeps the form open and says so', (tester) async {
