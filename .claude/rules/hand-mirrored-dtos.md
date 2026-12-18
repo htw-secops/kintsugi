@@ -223,6 +223,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   are mirrored by the admin UI's mapper, and `SoftwareMode` / `SoftwareScriptState` cross the wire
   as **names** (`JsonStringEnumConverter`), not ordinals, so reordering them is safe; renaming one is
   not. `ScriptSecretSummaryDto` has no value field on purpose: secret values are write-only.
+  `ProhibitPreviewDto` and `ProhibitOptionDto` (IP-1265, the Applications screen's Prohibit button) are read by
+  `prohibitPreviewFromJson`; `source` crosses as `"packageManager"` or `"custom"`, and `scriptState` by name, an unknown
+  one reading as not ready. The POST body is the name and the OS only: the plan is recomputed on the server.
   `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
   the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
   the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it

@@ -702,6 +702,11 @@ assignment widget exists, replace both with it. A mode the client does not recog
 `null` rather than a guess, and Save stays disabled until one is chosen: guessing "Required" and then
 saving would make the guess true.
 
+**The Applications row's Prohibit button (IP-1265).** `showProhibitDialog` loads `GetProhibitPreview`, shows what the
+server worked out per OS, and confirms with `ProhibitApplication(name, os)`; it sends nothing else, so no package id comes
+from the browser. The icon is on every row but a package manager's own (children included); the server is the guard
+for the names the client cannot tell apart. A `scriptState` the client does not know reads as not ready.
+
 ## Printers: a top-level screen (IP-1089)
 
 `/printers`, in the sidebar after Baselines: like a baseline, it is something Kintsugi puts on a device.

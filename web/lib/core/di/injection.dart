@@ -269,6 +269,8 @@ void _registerUseCases() {
     ..registerSingleton(DeleteSoftwareTitle(software))
     ..registerSingleton(SetScriptSecret(software))
     ..registerSingleton(DeleteScriptSecret(software))
+    ..registerSingleton(GetProhibitPreview(software))
+    ..registerSingleton(ProhibitApplication(software))
     ..registerSingleton(GetPrinters(printers))
     ..registerSingleton(SavePrinter(printers))
     ..registerSingleton(DeletePrinter(printers))

@@ -3080,6 +3080,16 @@ every host at once and the stragglers wait. Three rules:
   served, never what it does, like the assignment. The printer tables are read only when a held title is actually
   detected on the host, so a work list with no such title costs nothing extra.
 
+**One-click Prohibit from Applications (IP-1265).** `GET /api/admin/software/prohibit-preview` and `POST
+/api/admin/software/prohibit` (`ProhibitPlan`, shared by both) work out, per OS, whether a Prohibited title should
+go through a package manager or be custom, then the POST makes the title (`CreateSoftwareTitleCommand`) and assigns
+it to every end-user host (`AssignSoftwareTitleCommand`) as two saves; a failed assignment leaves an unassigned title,
+which acts nowhere. The body is the name and the OS only: the manager and package id are the most-hosts group in
+inventory (ties to the ordinal-smallest id), never from the client. Only end-user hosts count, because the title is an
+end-user title. It refuses Kintsugi's own names, a package manager's name, and an OS nobody has it on. The script state is
+`SoftwareTitleScripts.ResolveAsync` on a transient title that is never added. Hosts with it installed outside the winning
+manager are counted as `outsideHostCount` and not covered: two titles detecting one name would serve two uninstall rows.
+
 **Known limits.** Per-user-only installers and Appx registration for the current user need a custom
 script; Homebrew `pkg` casks need `sudo` and fail. A classic-confinement snap is installed with
 `--classic` (the Snap script reads the confinement from `snap info` first), which is the wider grant

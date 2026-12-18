@@ -443,6 +443,13 @@ abstract interface class SoftwareRepository {
   Future<SoftwareOverview> setSecret(String name, String value);
 
   Future<SoftwareOverview> deleteSecret(String name);
+
+  /// What prohibiting [applicationName] would do on each OS that has it (IP-1265), or why it may not be.
+  Future<ProhibitPreview> prohibitPreview(String applicationName);
+
+  /// Makes a Prohibited title for [applicationName] on [operatingSystem], assigned to every end-user host there. Only the
+  /// name and the OS are sent; the server decides the source and the package id.
+  Future<SoftwareOverview> prohibit(String applicationName, String operatingSystem);
 }
 
 abstract interface class AgentPackageRepository {
