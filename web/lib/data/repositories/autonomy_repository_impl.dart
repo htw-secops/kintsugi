@@ -36,6 +36,10 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
   }
 
   @override
+  Future<EndOfLifeReport> endOfLifeReport() async =>
+      endOfLifeReportFromJson(await _api.getJson('$_base/end-of-life-report') as Map<String, dynamic>);
+
+  @override
   Future<ExposureReport> exposureReport() async =>
       exposureReportFromJson(await _api.getJson('$_base/exposure-report') as Map<String, dynamic>);
 

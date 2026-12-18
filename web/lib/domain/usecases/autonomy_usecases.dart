@@ -19,6 +19,15 @@ class GetKevBacklog {
   Future<KevBacklog> call({int days = 60}) => _repository.kevBacklog(days: days);
 }
 
+/// Which devices run an operating system its vendor no longer fixes.
+class GetEndOfLifeReport {
+  const GetEndOfLifeReport(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<EndOfLifeReport> call() => _repository.endOfLifeReport();
+}
+
 /// The outstanding exploited CVEs with their ages, for the report behind the KEV chart.
 class GetExposureReport {
   const GetExposureReport(this._repository);

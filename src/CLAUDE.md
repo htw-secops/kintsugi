@@ -2883,6 +2883,15 @@ history before the first snapshot cannot be rebuilt. "Prior" is the snapshot a w
 lines need two days. This is also how Kintsugi is prepared, but not wired, to feed another report: the ids
 and the read are stable. There is deliberately no machine-to-machine token.
 
+**The operating system support report says which devices run a system its vendor no longer fixes** (`GET /api/admin/autonomy/end-of-life-report`, and `.csv`; Autonomy's "OS support" button).
+Each device is matched from what its agent reports (`EndOfLifeReport.Resolve`: macOS by major version, Windows by family, release and edition, Linux by os-release `ID` and `VERSION_ID`) to a release on
+endoflife.date, whose `eolFrom` is the day fixes stop. **A device that cannot be matched, or whose dates could not be read, is `Unknown` and counted as such, never supported**: a gap must not read as a clean
+bill of health. Only the distributions in `EndOfLifeReport.LinuxProducts` are matched; adding one means checking its release names against the site. Windows 11 is dated per edition (`-w` Home and Pro, `-e`
+Enterprise and Education), so a Windows 11 device whose edition is not in its OS name is Unknown. Windows 10 Extended Security Updates cannot be seen, so a Windows 10 device reads as ended; the report says so.
+`IEndOfLifeCatalog` (`EndOfLifeCatalog`, a singleton) fetches one anonymous GET per product from a fixed address, keeps each for a day in memory (nothing in the database, so a restart asks again) and keeps an
+old copy when a fetch fails. `WindowsPatchCompliance.Windows11_24H2HomeProEndUtc` is a separate hard-coded date for the Hosts list and is not read from here. Operating systems only: applications, firmware and
+network devices are not covered, and the report says so. The CSV holds text agents reported (the OS name), so `EndOfLifeReport.Cell` quotes it and neutralises a leading `=`, `+`, `-` or `@`.
+
 **The exposure report answers "what is outstanding, how old, when zero" from the same data as the KEV chart.** `GET /api/admin/autonomy/exposure-report`
 (and `.csv`) is `GetExposureReportQuery`, built by the pure `ExposureReport.Build` from `HostCveExposure.LoadOpenExploitedAsync`, the CVE rows and `HostKevExposure`, so it cannot
 disagree with the chart. It carries two ages and says whose each is: `OldestListedUtc` is CISA's date added (the age that counts), and `OldestFirstSeenUtc` is only when Kintsugi

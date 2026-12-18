@@ -53,6 +53,8 @@ public static class DependencyInjection
         services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
+        services.AddHttpClient(Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog.ClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
+        services.AddSingleton<IEndOfLifeCatalog, Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog>();
         services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
         // Installing a missing security agent. Another tool is one more AddScoped<ISecurityAgentInstallProvider, ...> line.
         services.AddScoped<ISecurityAgentInstallRepository, SecurityAgentInstallRepository>();
