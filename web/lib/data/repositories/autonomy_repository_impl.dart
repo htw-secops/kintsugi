@@ -50,6 +50,14 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
       exposureReportFromJson(await _api.getJson('$_base/v2/exposure-report') as Map<String, dynamic>);
 
   @override
+  Future<WindowsUpdateStatus> windowsUpdates() async =>
+      windowsUpdateStatusFromJson(await _api.getJson('$_base/windows-updates') as Map<String, dynamic>);
+
+  @override
+  Future<SystemUpdateStatus> systemUpdates(String system) async =>
+      systemUpdateStatusFromJson(await _api.getJson('$_base/system-updates?system=$system') as Map<String, dynamic>);
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     final json = await _api.postJson(
       '$_base/causes/${Uri.encodeComponent(key)}/patch-now',

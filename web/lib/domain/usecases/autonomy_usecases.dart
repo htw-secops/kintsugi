@@ -46,6 +46,24 @@ class GetExposureReport {
   Future<ExposureReport> call() => _repository.exposureReport();
 }
 
+/// How many Windows PCs have the newest monthly update, and which do not.
+class GetWindowsUpdateStatus {
+  const GetWindowsUpdateStatus(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<WindowsUpdateStatus> call() => _repository.windowsUpdates();
+}
+
+/// How many Macs, or Linux machines, are current on operating system updates, and which are not. [system] is `macos` or `linux`.
+class GetSystemUpdateStatus {
+  const GetSystemUpdateStatus(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<SystemUpdateStatus> call(String system) => _repository.systemUpdates(system);
+}
+
 /// A page of the devices held up by one cause, so a fleet of any size is read a page at a time.
 class GetAutonomyCauseDevices {
   const GetAutonomyCauseDevices(this._repository);

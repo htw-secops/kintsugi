@@ -284,6 +284,11 @@ abstract interface class AutonomyRepository {
   /// The outstanding exploited CVEs, their ages and a zero-by estimate.
   Future<ExposureReport> exposureReport();
 
+  Future<WindowsUpdateStatus> windowsUpdates();
+
+  /// The same card for the Macs (`macos`) or the Linux machines (`linux`).
+  Future<SystemUpdateStatus> systemUpdates(String system);
+
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }
 

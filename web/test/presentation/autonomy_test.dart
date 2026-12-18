@@ -172,6 +172,12 @@ class _Repo implements AutonomyRepository {
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 
   @override
+  Future<WindowsUpdateStatus> windowsUpdates() async => throw const ApiException('no Windows updates');
+
+  @override
+  Future<SystemUpdateStatus> systemUpdates(String system) async => throw const ApiException('no system updates');
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     if (patchError != null) throw patchError!;
     patched.add((key, expectedConnected, includeOffline));
@@ -768,10 +774,10 @@ void main() {
       expect(find.textContaining('CVE-2026-0001'), findsWidgets);
     });
 
-    testWidgets('opens on the last 30 days with causes ranked by cost, the biggest open', (tester) async {
+    testWidgets('opens on the last 7 days with causes ranked by cost, the biggest open', (tester) async {
       await pump(tester);
 
-      expect(repo.asked.first.$1, AutonomyPeriod.days30);
+      expect(repo.asked.first.$1, AutonomyPeriod.days7);
       expect(find.text('WHY PATCHING IS SLOW, RANKED BY WHAT IT COSTS'), findsOneWidget);
       expect(find.text('Disconnected: has not checked in'), findsNWidgets(2), reason: 'the cause row and the cost ring\'s legend');
       expect(find.text('HOW TO REMEDIATE'), findsOneWidget, reason: 'only the costliest cause is open');
