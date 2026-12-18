@@ -5,6 +5,7 @@ using Kintsugi.Application.Autonomy.Commands.RequestAutonomyPatchNow;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomy;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomyCauseDevices;
 using Kintsugi.Application.Autonomy.Queries.GetExposureReport;
+using Kintsugi.Application.Autonomy.Queries.GetEndOfLifeReport;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
 using Kintsugi.WebApi.Filters;
 
@@ -66,6 +67,23 @@ public class AdminAutonomyController : ControllerBase
         var report = await _sender.Send(new GetExposureReportQuery(), cancellationToken);
         return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.ExposureReport.ToCsv(report)), "text/csv",
             $"exploited-cves-{report.AsOfUtc:yyyy-MM-dd}.csv");
+    }
+
+    /// <summary>Which devices run an operating system its vendor no longer fixes, or soon will stop fixing, from endoflife.date. A device it
+    /// cannot match is Unknown, never supported.</summary>
+    [HttpGet("end-of-life-report")]
+    [ProducesResponseType(typeof(EndOfLifeReportDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<EndOfLifeReportDto>> EndOfLifeReport(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetEndOfLifeReportQuery(), cancellationToken));
+
+    /// <summary>The same report as CSV, one row per operating system release, for an auditor or a customer.</summary>
+    [HttpGet("end-of-life-report.csv")]
+    [Produces("text/csv")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    public async Task<IActionResult> EndOfLifeReportCsv(CancellationToken cancellationToken)
+    {
+        var report = await _sender.Send(new GetEndOfLifeReportQuery(), cancellationToken);
+        return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.EndOfLifeReport.ToCsv(report)), "text/csv", $"operating-system-support-{DateTime.UtcNow:yyyy-MM-dd}.csv");
     }
 
     /// <summary>A page of the devices held up by one cause, optionally filtered by name.</summary>

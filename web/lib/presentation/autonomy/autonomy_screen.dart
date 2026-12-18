@@ -10,6 +10,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
+import 'end_of_life_dialog.dart';
 import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/kintsugi_table.dart';
 import '../../core/widgets/page_scaffold.dart';
@@ -81,6 +82,11 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   MappingReview? _mappingReview;
   String? _mappingError;
   ReportOptions _options = const ReportOptions();
+
+  /// The exploited-CVE and operating-system reports, for the optional report sections. Null until read, and left null if
+  /// they cannot be: a ticked section then says it could not be read, rather than showing zeros.
+  ExposureReport? _exposure;
+  EndOfLifeReport? _endOfLife;
   final _commentary = TextEditingController();
 
   @override
@@ -90,6 +96,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     _loadCves();
     _loadKev();
     _loadMappingReview();
+    _loadReportData();
     _load();
   }
 
@@ -105,6 +112,26 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       if (mounted) setState(() => _kev = kev);
     } on ApiException {
       if (mounted) setState(() => _kev = null);
+    }
+  }
+
+  Future<void> _loadReportData() async {
+    // Registered or not, as the mapping card is: a test that pumps this page alone has neither report.
+    if (locator.isRegistered<GetExposureReport>()) {
+      try {
+        final exposure = await locator<GetExposureReport>()();
+        if (mounted) setState(() => _exposure = exposure);
+      } on ApiException {
+        if (mounted) setState(() => _exposure = null);
+      }
+    }
+    if (locator.isRegistered<GetEndOfLifeReport>()) {
+      try {
+        final endOfLife = await locator<GetEndOfLifeReport>()();
+        if (mounted) setState(() => _endOfLife = endOfLife);
+      } on ApiException {
+        if (mounted) setState(() => _endOfLife = null);
+      }
     }
   }
 
@@ -235,7 +262,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     });
     try {
       final now = DateTime.now();
-      final bytes = await reportToPdf(buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), now));
+      final bytes = await reportToPdf(buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), now, exposure: _exposure, endOfLife: _endOfLife));
       await locator<FileSaver>().save(
         bytes,
         'kintsugi-patching-report-${DateFormat('yyyy-MM-dd').format(now)}.pdf',
@@ -265,7 +292,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
               'hosts alike.',
             ),
           ],
-          actions: [SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load)],
+          actions: [
+            SecondaryButton(key: const Key('eol-report'), label: 'OS support', onPressed: () => showEndOfLifeReport(context)),
+            SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load),
+          ],
         ),
         if (_error != null) ...[AlertBox.error(_error!), const SizedBox(height: 12)],
         if (_notice != null) ...[AlertBox.success(_notice!), const SizedBox(height: 12)],
@@ -335,15 +365,30 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       ];
 
   List<Widget> _report(Autonomy data) {
-    final document = buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), DateTime.now());
+    final document = buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), DateTime.now(), exposure: _exposure, endOfLife: _endOfLife);
 
-    Widget option(String label, bool value, void Function(bool) onChanged) => InkWell(
+    Widget option(String label, bool value, void Function(bool) onChanged, {Key? key}) => InkWell(
+          key: key,
           onTap: () => setState(() => onChanged(!value)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Checkbox(value: value, onChanged: (v) => setState(() => onChanged(v ?? false))),
             Text(label),
             const SizedBox(width: 12),
           ]),
+        );
+
+    // A section for the customer's questions, with its own detail boxes underneath. The detail names CVEs, people or
+    // operating systems, so it is offered only while the section is ticked and starts unticked.
+    Widget group(String label, bool value, void Function(bool) onChanged, String key, List<Widget> details) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            option(label, value, onChanged, key: Key(key)),
+            if (value)
+              Padding(
+                padding: const EdgeInsets.only(left: 28),
+                child: Wrap(children: details),
+              ),
+          ],
         );
 
     return [
@@ -368,6 +413,25 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                 PrimaryButton(label: 'Download PDF', busy: _saving, onPressed: () => _download(data)),
               ],
             ),
+            const SizedBox(height: 8),
+            Text('FOR A CUSTOMER\'S QUESTIONS', style: AppTheme.label(color: context.palette.muted, size: 10.5)),
+            Wrap(
+              spacing: 24,
+              crossAxisAlignment: WrapCrossAlignment.start,
+              children: [
+                group('Outstanding exploited vulnerabilities', _options.exposure, (v) => _options = _options.copyWith(exposure: v), 'report-exposure', [
+                  option('List each CVE', _options.exposureCves, (v) => _options = _options.copyWith(exposureCves: v), key: const Key('report-exposure-cves')),
+                ]),
+                group('Who answers for each CVE', _options.ownership, (v) => _options = _options.copyWith(ownership: v), 'report-ownership', [
+                  option('Owner names, target dates and controls', _options.ownershipDetail, (v) => _options = _options.copyWith(ownershipDetail: v),
+                      key: const Key('report-ownership-detail')),
+                ]),
+                group('Operating system support', _options.osSupport, (v) => _options = _options.copyWith(osSupport: v), 'report-os', [
+                  option('List each operating system', _options.osSupportRows, (v) => _options = _options.copyWith(osSupportRows: v),
+                      key: const Key('report-os-rows')),
+                ]),
+              ],
+            ),
             const SizedBox(height: 12),
             LabelledField(
               label: 'Commentary',
@@ -382,7 +446,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         ),
       ),
       const SizedBox(height: 6),
-      const HintText('Made in your browser. Nothing is sent anywhere. The report names no devices: it says why patching is slow.'),
+      const HintText('Made in your browser. Nothing is sent anywhere. The report names no devices. The sections for a customer show counts only until you tick their detail. The preview is exactly what is downloaded.'),
       const SizedBox(height: 12),
       ReportPreview(document: document),
     ];
