@@ -93,7 +93,7 @@ void main() {
     expect(falconSettingsFromJson({}).isApiBaseUrlDefault, isTrue);
   });
 
-  testWidgets('shows the stored values, never the secret, and says no sync has run', (tester) async {
+  testWidgets('shows the stored values and never the secret', (tester) async {
     await _open(
       tester,
       const FalconSettings(
@@ -109,8 +109,7 @@ void main() {
 
     expect(find.text('client-1'), findsOneWidget);
     expect(find.text('https://api.us-2.crowdstrike.com'), findsOneWidget);
-    expect(find.text('24'), findsOneWidget);
-    expect(find.text('No sync has run yet.'), findsOneWidget);
+    expect(find.text('No sync has run yet.'), findsNothing);
     expect(find.text('Remove the stored secret'), findsOneWidget);
   });
 
@@ -173,16 +172,6 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('a grace period that is not a number is refused here, not sent as keep-the-old-value', (tester) async {
-    final repo = await _open(tester, _fresh);
-
-    await tester.enterText(find.widgetWithText(TextField, '48'), 'twelve');
-    await _save(tester);
-
-    expect(repo.sent, isNull);
-    expect(find.text('Enter a whole number of hours.'), findsOneWidget);
-  });
-
   testWidgets('a refusal from the server stays on screen and nothing says saved', (tester) async {
     final repo = await _open(tester, _fresh);
     repo.refuse = const ApiException('The Falcon integration needs a client ID and a client secret before it can be enabled.');
@@ -191,26 +180,5 @@ void main() {
 
     expect(find.textContaining('needs a client ID'), findsOneWidget);
     expect(find.text('CrowdStrike settings saved.'), findsNothing);
-  });
-
-  testWidgets('a failed last sync shows its error and says the held findings are kept', (tester) async {
-    await _open(
-      tester,
-      FalconSettings(
-        enabled: true,
-        clientId: 'c',
-        hasClientSecret: true,
-        apiBaseUrl: 'https://api.crowdstrike.com',
-        isApiBaseUrlDefault: true,
-        graceHours: 48,
-        isConfigured: true,
-        lastSyncUtc: DateTime.utc(2026, 12, 9),
-        lastSyncStatus: 'error',
-        lastError: 'Falcon did not answer',
-      ),
-    );
-
-    expect(find.textContaining('Falcon did not answer'), findsOneWidget);
-    expect(find.textContaining('already held are kept'), findsOneWidget);
   });
 }

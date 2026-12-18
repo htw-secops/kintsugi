@@ -7,6 +7,7 @@ import 'package:kintsugi_web/core/theme/kintsugi_palette.dart';
 import 'package:kintsugi_web/core/widgets/buttons.dart';
 import 'package:kintsugi_web/domain/entities/cve_remediation.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
+import 'package:kintsugi_web/domain/entities/cve_impact.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
@@ -445,9 +446,9 @@ void main() {
       await pumpScreen(tester);
       final before = repository.queries.length;
 
-      await tester.enterText(find.byType(TextField).first, 'CVE');
-      await tester.enterText(find.byType(TextField).first, 'CVE-2024');
-      await tester.enterText(find.byType(TextField).first, 'CVE-2024-0001');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE-2024');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE-2024-0001');
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(repository.queries.length, before, reason: 'still inside the debounce window');
@@ -467,7 +468,7 @@ void main() {
       await pumpScreen(tester);
       final fields = find.byType(TextField);
 
-      await tester.enterText(fields.first, 'CVE-2021');
+      await tester.enterText(fields.at(1), 'CVE-2021');
       await tester.pump(const Duration(milliseconds: 100));
       await tester.enterText(fields.last, 'openssl');
       await tester.pumpAndSettle(const Duration(milliseconds: 500));
@@ -576,7 +577,7 @@ void main() {
       repository.findings = [_finding('CVE-2024-0001')];
 
       await pumpScreen(tester);
-      await tester.enterText(find.byType(TextField).first, 'CVE-2021');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE-2021');
       await tester.pumpAndSettle(const Duration(milliseconds: 500));
       expect(repository.lastQuery.cveSearch, 'CVE-2021');
 
@@ -651,6 +652,12 @@ class _FakeRemediationRepository implements CveRemediationRepository {
 /// filter or sort: the point of every assertion here is the outgoing query, because that is where
 /// the behaviour lives now.
 class _FakeVulnerabilityRepository implements VulnerabilityRepository {
+  @override
+  Future<CveImpact> readImpact(String cveId) => throw UnimplementedError();
+
+  @override
+  Future<List<CveImpactListItem>> readImpactList() async => const [];
+
   List<VulnerabilityFinding> findings = const [];
   int total = 1;
   int pageSize = 100;

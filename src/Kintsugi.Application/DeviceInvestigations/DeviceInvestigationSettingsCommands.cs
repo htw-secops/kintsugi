@@ -8,7 +8,7 @@ namespace Kintsugi.Application.DeviceInvestigations;
 /// <summary>The webhook is never returned: <see cref="HasSlackWebhook"/> stands in for it, as every secret in settings does.</summary>
 public record DeviceInvestigationSettingsDto(
     bool Enabled, bool HasSlackWebhook, string? ConsoleBaseUrl, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true,
-    bool RepairSystemFiles = true, bool ReinstallWindows = true, bool InstallMakerBios = false);
+    bool RepairSystemFiles = true, bool ReinstallWindows = true, bool InstallMakerBios = false, bool HasCveAlertWebhook = false);
 
 /// <param name="Status">"WaitingForLog" or "Reported".</param>
 /// <param name="Step">The repair ladder's step this investigation took (<see cref="DeviceRepairLadder.Steps"/>), or null when it took none.</param>
@@ -48,13 +48,16 @@ public record GetDeviceInvestigationSettingsQuery : IRequest<DeviceInvestigation
 /// <param name="ScheduleMemoryTest">Absent from an older client's body, which then means off (the default).</param>
 /// <param name="RepairSystemFiles">Absent from an older client's body, which then means on (the default), as for the updates.</param>
 /// <param name="InstallMakerBios">Absent from an older client's body, which then means off (the default).</param>
+/// <param name="CveAlertWebhookUrl">Blank keeps the stored one. Absent from an older client's body, which then keeps it too.</param>
 public record UpdateDeviceInvestigationSettingsCommand(
     bool Enabled, string? SlackWebhookUrl, string? ConsoleBaseUrl, bool ClearSlackWebhook, bool ScheduleMemoryTest = false, bool InstallDeviceUpdates = true,
-    bool RepairSystemFiles = true, bool ReinstallWindows = true, bool InstallMakerBios = false)
+    bool RepairSystemFiles = true, bool ReinstallWindows = true, bool InstallMakerBios = false, string? CveAlertWebhookUrl = null,
+    bool ClearCveAlertWebhook = false)
     : IRequest<DeviceInvestigationSettingsDto>;
 
 /// <summary>Posts a test message to the stored webhook, so it is known to work before a device needs it.</summary>
-public record SendTestDeviceInvestigationAlertCommand : IRequest;
+/// <param name="CveAlert">Test the CVE alert's webhook instead, which is the main one when no other is saved.</param>
+public record SendTestDeviceInvestigationAlertCommand(bool CveAlert = false) : IRequest;
 
 public class DeviceInvestigationSettingsHandlers :
     IRequestHandler<GetDeviceInvestigationSettingsQuery, DeviceInvestigationSettingsDto>,
@@ -82,14 +85,14 @@ public class DeviceInvestigationSettingsHandlers :
         {
             settings = DeviceInvestigationSettings.Create(
                 request.Enabled, request.SlackWebhookUrl, request.ConsoleBaseUrl, request.ScheduleMemoryTest, request.InstallDeviceUpdates,
-                request.RepairSystemFiles, request.ReinstallWindows, request.InstallMakerBios);
+                request.RepairSystemFiles, request.ReinstallWindows, request.InstallMakerBios, request.CveAlertWebhookUrl);
             await _repository.AddSettingsAsync(settings, cancellationToken);
         }
         else
         {
             settings.Update(
                 request.Enabled, request.SlackWebhookUrl, request.ConsoleBaseUrl, request.ClearSlackWebhook, request.ScheduleMemoryTest, request.InstallDeviceUpdates,
-                request.RepairSystemFiles, request.ReinstallWindows, request.InstallMakerBios);
+                request.RepairSystemFiles, request.ReinstallWindows, request.InstallMakerBios, request.CveAlertWebhookUrl, request.ClearCveAlertWebhook);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -98,11 +101,17 @@ public class DeviceInvestigationSettingsHandlers :
 
     public async Task Handle(SendTestDeviceInvestigationAlertCommand request, CancellationToken cancellationToken)
     {
-        var url = (await _repository.GetSettingsAsync(cancellationToken))?.SlackWebhookUrl
+        var settings = await _repository.GetSettingsAsync(cancellationToken);
+        var url = (request.CveAlert ? settings?.CveAlertWebhookUrl ?? settings?.SlackWebhookUrl : settings?.SlackWebhookUrl)
             ?? throw new ConflictException("Save a Slack webhook first.");
         try
         {
-            await _chat.PostAsync(url, "Kintsugi test: reports on unstable devices will arrive in this channel.", cancellationToken);
+            await _chat.PostAsync(
+                url,
+                request.CveAlert
+                    ? "Kintsugi test: alerts about new exploited CVEs that may affect this fleet will arrive in this channel."
+                    : "Kintsugi test: reports on unstable devices will arrive in this channel.",
+                cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not ExternalServiceException)
         {
@@ -112,5 +121,5 @@ public class DeviceInvestigationSettingsHandlers :
 
     private static DeviceInvestigationSettingsDto ToDto(DeviceInvestigationSettings? s) =>
         new(s?.Enabled ?? false, s?.SlackWebhookUrl is not null, s?.ConsoleBaseUrl, s?.ScheduleMemoryTest ?? false, s?.InstallDeviceUpdates ?? true,
-            s?.RepairSystemFiles ?? true, s?.ReinstallWindows ?? true, s?.InstallMakerBios ?? false);
+            s?.RepairSystemFiles ?? true, s?.ReinstallWindows ?? true, s?.InstallMakerBios ?? false, s?.CveAlertWebhookUrl is not null);
 }

@@ -1,0 +1,1 @@
+{"changes": [{"kind": "improved", "text": "Are we impacted? now says, for each affected application, whether Kintsugi knows of a newer version. When it knows of none, it says there is nothing to install yet and points to the required action, so you can mitigate it. The Slack alert for a new exploited CVE says the same."}]}

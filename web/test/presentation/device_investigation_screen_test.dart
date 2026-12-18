@@ -17,6 +17,7 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
   ApiException? saveError;
   ApiException? testError;
   int tests = 0;
+  int cveTests = 0;
 
   @override
   Future<DeviceInvestigationSettings> read() async => stored;
@@ -32,6 +33,8 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
     bool installMakerBios = false,
+    String? cveAlertWebhookUrl,
+    bool clearCveAlertWebhook = false,
   }) async {
     saves.add({
       'enabled': enabled,
@@ -43,11 +46,14 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
       if (!repairSystemFiles) 'repairSystemFiles': false,
       if (!reinstallWindows) 'reinstallWindows': false,
       if (installMakerBios) 'installMakerBios': true,
+      'cveAlertWebhookUrl': ?cveAlertWebhookUrl,
+      if (clearCveAlertWebhook) 'clearCveAlertWebhook': true,
     });
     if (saveError != null) throw saveError!;
     return stored = DeviceInvestigationSettings(
       enabled: enabled,
       hasSlackWebhook: !clearSlackWebhook && (slackWebhookUrl != null || stored.hasSlackWebhook),
+      hasCveAlertWebhook: !clearCveAlertWebhook && (cveAlertWebhookUrl != null || stored.hasCveAlertWebhook),
       consoleBaseUrl: consoleBaseUrl,
       scheduleMemoryTest: scheduleMemoryTest,
       installDeviceUpdates: installDeviceUpdates,
@@ -58,7 +64,10 @@ class _FakeRepo implements DeviceInvestigationSettingsRepository {
   }
 
   @override
-  Future<void> sendTestAlert() async {
+  Future<void> sendTestAlert({bool cve = false}) async {
+    if (cve) {
+      cveTests++;
+    }
     tests++;
     if (testError != null) throw testError!;
   }
@@ -97,7 +106,7 @@ void main() {
 
     await tester.tap(find.text('Investigate unstable devices automatically'));
     await tester.enterText(find.byType(TextField).at(0), 'https://hooks.slack.com/services/T/B/x');
-    await tester.enterText(find.byType(TextField).at(1), 'https://k.example.com');
+    await tester.enterText(find.byType(TextField).at(2), 'https://k.example.com');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
@@ -170,7 +179,7 @@ void main() {
   testWidgets('with a webhook saved: the test shows the outcome, and Remove saves with clearSlackWebhook', (tester) async {
     await pump(tester, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: true, consoleBaseUrl: 'https://k.example.com'));
 
-    expect(field(tester, 1).controller!.text, 'https://k.example.com');
+    expect(field(tester, 2).controller!.text, 'https://k.example.com');
 
     repo.testError = const ApiException('The webhook did not accept the message: 404 no_team', statusCode: 502);
     await tester.tap(sendTest);
@@ -194,5 +203,32 @@ void main() {
     });
     expect(find.text('Remove webhook'), findsNothing);
     expect(tester.widget<SecondaryButton>(sendTest).onPressed, isNull);
+  });
+
+  testWidgets('the CVE alert webhook is its own optional field: saved, tested, and removed back to the main one', (tester) async {
+    await pump(tester, const DeviceInvestigationSettings(enabled: true, hasSlackWebhook: true, consoleBaseUrl: 'https://k.example.com'));
+
+    expect(find.text('Use the main webhook'), findsNothing);
+    expect(field(tester, 1).obscureText, isTrue);
+    expect(field(tester, 1).decoration!.hintText, 'Blank: use the webhook above');
+
+    await tester.enterText(find.byType(TextField).at(1), 'https://hooks.slack.com/services/T/B/cve');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(repo.saves.single['cveAlertWebhookUrl'], 'https://hooks.slack.com/services/T/B/cve');
+    expect(repo.saves.single['slackWebhookUrl'], isNull, reason: 'the main webhook was left alone');
+    expect(field(tester, 1).controller!.text, isEmpty, reason: 'never kept in the form');
+    expect(field(tester, 1).decoration!.hintText, 'Saved — leave blank to keep the saved one');
+
+    await tester.tap(find.widgetWithText(SecondaryButton, 'Send test CVE alert'));
+    await tester.pumpAndSettle();
+    expect(repo.cveTests, 1);
+    expect(repo.tests, 1);
+
+    await tester.tap(find.text('Use the main webhook'));
+    await tester.pumpAndSettle();
+    expect(repo.saves.last['clearCveAlertWebhook'], isTrue);
+    expect(find.text('Use the main webhook'), findsNothing);
   });
 }
