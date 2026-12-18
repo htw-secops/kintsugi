@@ -5,7 +5,7 @@ namespace Kintsugi.Domain.Entities;
 /// <summary>A frozen daily reading under one detection policy. Legacy releases use a separate table.</summary>
 public class KevBacklogSnapshot : BaseEntity
 {
-    /// <summary>Midnight UTC of the day it describes. Unique within the policy.</summary>
+    /// <summary>Midnight UTC of the day it describes. Unique within the policy and assessment method.</summary>
     public DateTimeOffset SnapshotDateUtc { get; private set; }
 
     /// <summary>Devices with at least one exploited CVE open: within target plus overdue.</summary>
@@ -18,7 +18,11 @@ public class KevBacklogSnapshot : BaseEntity
     public int DevicesOverdue { get; private set; }
 
     public const string NativeBasis = "kintsugi-detection-48h-v1";
-    public string Basis { get; private set; } = NativeBasis;
+    // The public clock policy is stable. Qualify only the stored series so the
+    // existing (Basis, SnapshotDateUtc) key preserves both points on a switch
+    // day. The previous binary still reads and writes the unsuffixed series.
+    public const string CurrentSeries = NativeBasis + "/" + KevCoverage.Version;
+    public string Basis { get; private set; } = CurrentSeries;
     public int DevicesDueWithin24Hours { get; private set; }
 
     /// <summary>Overdue devices not seen for 7 days or more: patching cannot reach them while they are off.</summary>

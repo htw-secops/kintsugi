@@ -2978,7 +2978,13 @@ Each device is ranked by distinct open CISA KEVs. Re-enrolments link to the most
 An unavailable reading returns HTTP 503 for this list. Remediation keeps unrelated tasks available
 and marks its device count unavailable when `devicesValidUntilUtc` is missing or has passed.
 
-The daily record in `native_kev_backlog_snapshots` is unique per policy and UTC date. The worker checks
+The daily record in `native_kev_backlog_snapshots` is unique per policy, assessment method and UTC date.
+The stored series key includes the method from v3 onward. The public `basis` stays the 48-hour policy.
+An upgrade can replace a different method's live marker on its first pass without waiting for the
+five-minute interval. The new timestamp must be strictly later than the old one. Use one active writer
+version during deployment and verify both the live method and the daily point. On rollback the older
+server can wait up to one interval after its evidence loads before it replaces the new marker.
+The worker checks
 the clock after reading the detections, including a second day check if the read crossed midnight.
 The legacy `kev_backlog_snapshots` table is unchanged. An older API can still read its own history
 after a rollback, and both policies can record a point on the day of the switch. There is no backfill.
@@ -2993,7 +2999,7 @@ the policy with `basis`. The versioned admin paths keep older dashboards from la
 the former policy. Reload already-open tabs when switching releases. Age bands count serial and
 CVE pairs, severity bands count CVEs and the headline counts unique serials. `ExposureReport.ZeroBy`
 requires at least seven comparable points over the last 30 days and a falling trend. Coverage depends
-on confirmed mappings, identifiable operating system versions and supported package ecosystems.
+on product evidence, identifiable operating system versions and supported package ecosystems.
 
 **KPI band history (change it here, every time).** A snapshot stores only the value, so changing a band recolours all
 of history: the trend charts (`autonomy_screen.dart`, `autonomy_report.dart`) draw today's green as the target line across

@@ -188,7 +188,7 @@ public class KevBacklogTests
         Assert.True(await save.Handle(new(), Ct));
         Assert.False(await save.Handle(new(), Ct));
         snapshots.Verify(r => r.AddAsync(It.Is<KevBacklogSnapshot>(s =>
-            s.Basis == KevBacklogSnapshot.NativeBasis && s.DevicesOpen == 0), Ct), Times.Once);
+            s.Basis == KevBacklogSnapshot.CurrentSeries && s.DevicesOpen == 0), Ct), Times.Once);
     }
 
     [Fact]

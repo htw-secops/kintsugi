@@ -2,6 +2,7 @@ using System.Text.Json;
 using Kintsugi.Application.Common.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
+using Kintsugi.Application.Autonomy.Commands.RecordKevBacklogSnapshot;
 using Kintsugi.Application.Autonomy.Commands.RecordKevExposures;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
@@ -30,6 +31,72 @@ public partial class KevExposureRepositoryTests
         Assert.NotNull(reading);
         clock.Now += KevExposureRefresh.Interval;
         return reading;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task AssessmentSwitchPreservesBothDailyPointsAndReplacesOnlyAnOlderMarker(bool previousFirst)
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        var clock = new Clock { Now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 60) };
+        var now = clock.Now;
+        if (now.TimeOfDay < TimeSpan.FromSeconds(2)) now = clock.Now = now.AddSeconds(2);
+        var day = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+        var last = now.AddSeconds(-1);
+        var first = now.AddDays(-4);
+        var v2 = new KevCoverage { AssessmentVersion = "native-advisories-v2" };
+        var stamp = new KevExposureRefresh();
+        stamp.Record(last, last, 1, v2);
+        var exposure = Earlier(host, v, first, "Google Chrome");
+        exposure.Seen(last, "Google Chrome", "1.2", evidenceSource: "nvd-kev");
+        db.AddRange(stamp, exposure, new InstalledApplication(host.Id, "Google Chrome", "1.2"));
+        async Task WritePreviousAsync()
+        {
+            var previous = KevBacklogSnapshot.Record(day, 17, 15, 2, 0, 0, null, 0, v2, last);
+            db.Add(previous);
+            db.Entry(previous).Property(p => p.Basis).CurrentValue = KevBacklogSnapshot.NativeBasis;
+            await db.SaveChangesAsync();
+        }
+        if (previousFirst) await WritePreviousAsync();
+        else await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var repo = Repo(db, Evidence(clock, v, (product, _) => product.Product == "chrome"));
+        var feed = new GetIntegrationKevFindingsQueryHandler(repo, clock);
+        var snapshots = new KevBacklogSnapshotRepository(db);
+        var write = new RecordKevBacklogSnapshotCommandHandler(snapshots, repo, db, clock);
+        var record = new RecordKevExposuresCommandHandler(repo, db, clock);
+        Assert.False((await feed.Handle(new(), Ct)).SourceOk);
+        Assert.False(await snapshots.ExistsForDateAsync(now, Ct));
+        Assert.False(await write.Handle(new(), Ct));
+        clock.Now = last.AddSeconds(-1);
+        Assert.Null(await record.Handle(new(), Ct));
+        clock.Now = last.AddTicks(1); // The same database microsecond cannot identify a new generation.
+        Assert.Null(await record.Handle(new(), Ct));
+        clock.Now = now;
+        Assert.Equal(now, await record.Handle(new(), Ct));
+        var current = await feed.Handle(new(), Ct);
+        Assert.True(current.SourceOk);
+        Assert.Equal(KevCoverage.Version, current.AssessmentVersion);
+        Assert.Equal(first, Assert.Single(current.Findings).FoundAt);
+        Assert.True(await write.Handle(new(), Ct));
+        if (!previousFirst) await WritePreviousAsync();
+        db.ChangeTracker.Clear();
+        clock.Now = now.AddSeconds(1);
+        Assert.Null(await record.Handle(new(), Ct));
+        Assert.False(await write.Handle(new(), Ct));
+        Assert.Equal(2, await db.KevBacklogSnapshots.CountAsync());
+        var restored = await db.KevBacklogSnapshots.SingleAsync(p => p.Basis == KevBacklogSnapshot.NativeBasis);
+        Assert.Equal(17, restored.DevicesOpen);
+        Assert.Equal(last, restored.SourceSyncedAtUtc);
+        var point = Assert.Single(await snapshots.GetSinceAsync(day, Ct));
+        Assert.Equal(KevBacklogSnapshot.CurrentSeries, point.Basis);
+        Assert.Equal(now, point.SourceSyncedAtUtc);
+        Assert.Equal(1, point.DevicesOverdue);
+        Assert.Equal(KevCoverage.Version, point.Coverage!.AssessmentVersion);
     }
 
     [Fact]
