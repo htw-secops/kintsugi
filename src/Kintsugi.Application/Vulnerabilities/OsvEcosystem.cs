@@ -60,6 +60,19 @@ public static class OsvEcosystem
         };
     }
 
+    // A derivative may ship modified packages. Its base identifies a possible advisory
+    // source only. Each installed source version must also carry matching archive evidence.
+    public static string? UbuntuArchiveFor(string? id, string? version) =>
+        (id?.Trim().ToLowerInvariant(), version?.Trim()) switch
+        {
+            ("pop", "22.04") => "jammy",
+            ("pop", "24.04") => "noble",
+            _ => null
+        };
+
+    public static string? ForPackage(string? id, string? version, string? archive) =>
+        archive != null && archive == UbuntuArchiveFor(id, version) ? For("ubuntu", version) : For(id, version);
+
     /// <summary>What to tell an administrator when <see cref="For"/> returns null.</summary>
     public static string UnsupportedReason(string? operatingSystemId, string? operatingSystemVersionId)
     {
@@ -68,6 +81,10 @@ public static class OsvEcosystem
             return "This host's agent does not report the distribution identifier and version that a package "
                 + "assessment needs. Upgrade the agent on this host.";
         }
+
+        if (UbuntuArchiveFor(operatingSystemId, operatingSystemVersionId) != null)
+            return "Only installed source versions verified against the trusted Ubuntu archive can be assessed. "
+                + "Check other packages against the distribution's own security advisories.";
 
         return $"No vulnerability database covers '{operatingSystemId.Trim()} {operatingSystemVersionId.Trim()}' "
             + "at the package level, so this host's packages are recorded but not assessed. Fedora is the "

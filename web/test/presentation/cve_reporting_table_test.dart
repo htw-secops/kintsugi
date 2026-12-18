@@ -11,6 +11,7 @@ import 'package:kintsugi_web/domain/entities/cve_remediation.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/cve_impact.dart';
 import 'package:kintsugi_web/domain/entities/kev_coverage.dart';
+import 'package:kintsugi_web/domain/entities/kev_coverage_gaps.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/autonomy_usecases.dart';
@@ -19,6 +20,22 @@ import 'package:kintsugi_web/presentation/vulnerabilities/cve_reporting_screen.d
 import 'package:kintsugi_web/presentation/vulnerabilities/recent_cves_panel.dart';
 
 import '../support/kev_coverage.dart';
+
+class _CoverageGaps implements KevCoverageGapsRepository {
+  int reads = 0;
+
+  @override
+  Future<KevCoverageGaps> read() async {
+    reads++;
+    return const KevCoverageGaps(
+      available: false,
+      registerCurrent: false,
+      syncedAtUtc: null,
+      validUntilUtc: null,
+      items: [],
+    );
+  }
+}
 
 class _DeviceRanking extends Fake implements AutonomyRepository {
   int reads = 0;
@@ -103,6 +120,23 @@ void main() {
     expect(find.text('CVE-2024-0001'), findsOneWidget);
   });
 
+  testWidgets('the summary opens coverage gaps on demand even when KEV results are unavailable', (tester) async {
+    final gaps = _CoverageGaps();
+    locator.registerSingleton(GetKevCoverageGaps(gaps));
+    repository.kevAvailable = false;
+    await pumpScreen(tester);
+    expect(gaps.reads, 0);
+    final queries = repository.queries.length;
+    await tester.tap(find.text('Review coverage gaps'));
+    await tester.pumpAndSettle();
+    expect(find.text('KEV coverage review'), findsOneWidget);
+    expect(find.textContaining('Enrolment has not been assessed'), findsOneWidget);
+    expect(gaps.reads, 1);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(repository.queries, hasLength(queries));
+  });
+
   testWidgets('Devices affected drops an expired ranking and waits for a verified zero', (tester) async {
     final ranking = _DeviceRanking();
     locator.registerSingleton(GetMostExposedDevices(ranking));
@@ -159,6 +193,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Not Affected…'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Not Affected…'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Not Affected…'));
       await tester.pumpAndSettle();
       // Nothing is sent without a reason.
@@ -340,7 +376,7 @@ void main() {
       repository.coverage = partialCoverage;
       await pumpScreen(tester, width: 360);
       expect(tester.takeException(), isNull);
-      expect(find.textContaining('44 of 48 managed devices assessed'), findsOneWidget);
+      expect(find.textContaining('44 of 48 managed devices had at least one check'), findsOneWidget);
       expect(find.textContaining('7 previous detections held'), findsOneWidget);
       expect(find.text('Known exploited (0 detected)'), findsOneWidget);
       expect(find.text('No open KEVs detected. Partial KEV coverage.'), findsOneWidget);

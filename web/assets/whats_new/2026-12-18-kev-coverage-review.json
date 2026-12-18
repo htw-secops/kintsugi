@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "In CVE Reporting, choose Review coverage gaps to find devices that need another check. Search by device, serial or CVE, filter by reason and open the device report. A separate list shows in-use assets without a matching agent."
+    },
+    {
+      "kind": "improved",
+      "text": "Windows checks can verify an IIS installation and recognise a .NET Framework security update offered for the exact Windows release. Recent observations from signed-out profiles retain their original expiry."
+    },
+    {
+      "kind": "fixed",
+      "text": "Kintsugi checks individual Ubuntu advisories for the installed source package and version. On Pop!_OS it checks packages with a verified Ubuntu archive and keeps the remaining gaps visible."
+    }
+  ]
+}

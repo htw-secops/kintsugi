@@ -14,6 +14,10 @@ public sealed class WindowsKevClientTests
     private const string Cve = "CVE-2026-10001";
     private const string Other = "CVE-2026-10002";
     private const string Fixed = "10.0.26300.10248";
+    private const string FrameworkCve = "CVE-2026-142748";
+    private const string FrameworkBuild = "2.0.50727.9192 AND 4.8.9366.0";
+    private const string FrameworkTitle = "2026-12 .NET Framework Security Update (KB5137282)";
+    private static readonly string[] SharedFramework = ["12079-21985", "12079-21986", "12079-12436"];
     private const string Url = "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/";
     private static readonly DateTimeOffset Now = new(2026, 12, 18, 0, 0, 0, TimeSpan.Zero);
     private static readonly string[] Desktop = ["21945", "21946"];
@@ -66,6 +70,14 @@ public sealed class WindowsKevClientTests
                 new { ProductID = "12097", Value = "Windows 10 Version 22H2 for x64-based Systems" },
                 new { ProductID = "12098", Value = "Windows 10 Version 22H2 for ARM64-based Systems" },
                 new { ProductID = "12099", Value = "Windows 10 Version 22H2 for 32-bit Systems" },
+                new { ProductID = "12079-21985", Value = "Microsoft .NET Framework 3.5 AND 4.8.1 on Windows 11 version 24H2" },
+                new { ProductID = "12079-21986", Value = "Microsoft .NET Framework 3.5 AND 4.8.1 on Windows 11 version 25H2" },
+                new { ProductID = "12079-12436", Value = "Microsoft .NET Framework 3.5 AND 4.8.1 on Windows Server 2025" },
+                new { ProductID = "12079-21989", Value = "Microsoft .NET Framework 3.5 AND 4.8.1 on Windows 11 version 26H2" },
+                new { ProductID = "12079-21984", Value = "Microsoft .NET Framework 3.5 AND 4.8.1 on Windows 10 version 22H2" },
+                new { ProductID = "11676-21984", Value = "Microsoft .NET Framework 3.5 AND 4.8 on Windows 10 version 22H2" },
+                new { ProductID = "11723-10816", Value = "Microsoft .NET Framework 3.5 AND 4.6.2/4.7/4.7.1/4.7.2 on Windows Server 2016" },
+                new { ProductID = "12078-21987", Value = "Microsoft .NET Framework 4.8.1 on Windows 11 version 26H1" },
                 new { ProductID = "office", Value = "Microsoft Office 2019" }
             }
         },
@@ -73,10 +85,10 @@ public sealed class WindowsKevClientTests
     });
 
     private static object Fix(string? version = Fixed, string? kb = "5135566", string[]? ids = null,
-        bool hotpatch = false, int type = 2) => new
+        bool hotpatch = false, int type = 2, string? subType = "Security Update") => new
     {
         Type = type, ProductID = ids ?? Desktop, FixedBuild = version, Description = new { Value = kb },
-        SubType = hotpatch ? "Security Hotpatch Update" : "Security Update"
+        SubType = hotpatch ? "Security Hotpatch Update" : subType
     };
 
     private static object Advisory(string cve = Cve, object[]? fixes = null, string[]? ids = null,
@@ -88,6 +100,11 @@ public sealed class WindowsKevClientTests
         ProductStatuses = new[] { new { Type = status, ProductID = ids ?? Desktop } },
         Remediations = fixes ?? new[] { Fix() }
     };
+
+    private static object FrameworkAdvisory(object[]? fixes = null, string[]? ids = null,
+        int status = 3, string cve = FrameworkCve) =>
+        Advisory(cve, fixes ?? [Fix(FrameworkBuild, "5137282", ids ?? SharedFramework)], ids ?? SharedFramework,
+            ".NET Framework", ".NET Framework Remote Code Execution Vulnerability", status);
 
     private static async Task<WindowsKevEvidence> Read(string body, params string[] ids)
     {
@@ -139,6 +156,151 @@ public sealed class WindowsKevClientTests
         var server = evidence.Evaluate("windows_server_2025", "10.0.26100.15000");
         Assert.All(server, d => Assert.True(d.Affected));
         Assert.Equal("KB5135001", server[0].Kb);
+    }
+
+    [Fact]
+    public async Task FrameworkOffersJoinTheExactDecemberCvrfReleaseAndKbWithoutUsingWindowsBuilds()
+    {
+        // Subset of the public 2026-Dec CVRF row for CVE-2026-142748. Type 3 also references the KB.
+        var body = Document(FrameworkAdvisory([
+            Fix(FrameworkBuild, "5137282", SharedFramework),
+            Fix(null, null, SharedFramework, type: 3, subType: "5137282"),
+            Fix("2.0.50727.9192 AND 4.8.10011.0", "5137299", ["12079-21989"]),
+            Fix("2.0.50727.8990 AND 4.7.4152.0", "5134786", ["11723-10816"]),
+            Fix("4.8.9366.0", "5137297", ["12078-21987"])
+        ], [.. SharedFramework, "12079-21989", "11723-10816", "12078-21987"]));
+        var evidence = await Read(body, FrameworkCve);
+        Assert.True(evidence.Complete);
+        foreach (var subject in new[] { "windows_11_24h2", "windows_11_25h2", "windows_server_2025" })
+        {
+            var match = Assert.Single(evidence.EvaluateFrameworkOffer(subject, FrameworkTitle));
+            Assert.Equal(new WindowsKevDecision(FrameworkCve, true, Kb: "KB5137282"), match);
+            var buildOnly = Assert.Single(evidence.Evaluate(subject, "10.0.26100.99999", iisPresent: true));
+            Assert.Null(buildOnly.Affected);
+            Assert.Null(buildOnly.FixedVersion);
+            Assert.Null(buildOnly.Kb);
+        }
+        Assert.Empty(evidence.EvaluateFrameworkOffer(Subject, FrameworkTitle));
+        Assert.Empty(evidence.EvaluateFrameworkOffer("windows_11", FrameworkTitle));
+        Assert.Empty(evidence.EvaluateFrameworkOffer("windows_server_2022", FrameworkTitle));
+        Assert.Equal("KB5137299", Assert.Single(evidence.EvaluateFrameworkOffer(Subject,
+            FrameworkTitle.Replace("5137282", "5137299"))).Kb);
+        Assert.Single(evidence.EvaluateFrameworkOffer("windows_server_2016", FrameworkTitle.Replace("5137282", "5134786")));
+        Assert.Single(evidence.EvaluateFrameworkOffer("windows_11_26h1", FrameworkTitle.Replace("5137282", "5137297")));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("KB5137282")]
+    [InlineData("2026-12 Security Update (KB5137282)")]
+    [InlineData("2026-12 .NET Security Update (KB5137282)")]
+    [InlineData("2026-12 .NET Framework Preview Security Update (KB5137282)")]
+    [InlineData("2026-12 .NET Framework Security Hotpatch Update (KB5137282)")]
+    [InlineData("2026-12 .NET Framework Security Update (KB51372820)")]
+    [InlineData("2026-12 .NET Framework Security Update (KB5137282) (KB5137299)")]
+    [InlineData("2026-11 .NET Framework Security Update (KB5137282)")]
+    [InlineData("installed: " + FrameworkTitle)]
+    [InlineData(FrameworkTitle + " failed")]
+    public async Task RequiresAnExplicitFrameworkSecurityOffer(string title)
+    {
+        var evidence = await Read(Document(FrameworkAdvisory()), FrameworkCve);
+        Assert.Empty(evidence.EvaluateFrameworkOffer("windows_11_24h2", title));
+    }
+
+    [Fact]
+    public async Task OnlyRequestedFrameworkAdvisoriesCanMatchEvenWhenAnotherProductSharesTheKb()
+    {
+        var body = Document(FrameworkAdvisory(), FrameworkAdvisory(cve: Other),
+            Advisory(fixes: [Fix("10.0.26100.10248", "5137282", Client24)], ids: Client24));
+        var evidence = await Read(body, Cve, FrameworkCve);
+        var offered = Assert.Single(evidence.EvaluateFrameworkOffer("WINDOWS_11_24H2", FrameworkTitle.ToLowerInvariant()));
+        Assert.Equal(FrameworkCve, offered.Cve);
+        var both = await Read(body, FrameworkCve, Other);
+        Assert.Equal(new[] { Other, FrameworkCve },
+            both.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle).Select(d => d.Cve));
+    }
+
+    [Fact]
+    public async Task AFrameworkKbMustIdentifyASingleProductForThatRelease()
+    {
+        string[] ids = ["11676-21984", "12079-21984"];
+        var distinct = await Read(Document(FrameworkAdvisory([
+            Fix("2.0.50727.9192 AND 4.8.4813.0", "5137288", [ids[0]]),
+            Fix(FrameworkBuild, "KB5137285", [ids[1]])], ids)), FrameworkCve);
+        const string subject = "windows_10_22h2";
+        var title = FrameworkTitle.Replace("5137282", "5137285");
+        Assert.Equal("KB5137285", Assert.Single(distinct.EvaluateFrameworkOffer(subject, title)).Kb);
+        var ambiguous = await Read(Document(FrameworkAdvisory([Fix(FrameworkBuild, "5137285", ids)], ids)), FrameworkCve);
+        Assert.Empty(ambiguous.EvaluateFrameworkOffer(subject, title));
+        Assert.Null(Assert.Single(ambiguous.Evaluate(subject, "10.0.19045.7942")).Affected);
+    }
+
+    [Fact]
+    public async Task KnownFrameworkCollisionAffectsOnlyItsOwnReleaseButAnUnknownReleaseBlocksTheKb()
+    {
+        string[] ids = ["12079-21984", "11676-21984", "12079-21985"];
+        var body = Document(FrameworkAdvisory([Fix(FrameworkBuild, "5137282", ids)], ids));
+        var evidence = await Read(body, FrameworkCve);
+        Assert.False(evidence.Complete);
+        Assert.Empty(evidence.EvaluateFrameworkOffer("windows_10_22h2", FrameworkTitle));
+        Assert.Single(evidence.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle));
+        var unknown = await Read(body.Replace("4.8 on Windows 10 version 22H2", "4.8 on an unknown release"), FrameworkCve);
+        Assert.Empty(unknown.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle));
+    }
+
+    [Fact]
+    public async Task AnIncompleteFrameworkReleaseDoesNotEraseAnIndependentFix()
+    {
+        var body = Document(FrameworkAdvisory([
+            Fix(FrameworkBuild, "5137282", SharedFramework),
+            Fix(FrameworkBuild, "5137299", ["12079-21989"], hotpatch: true)
+        ], [.. SharedFramework, "12079-21989"]));
+        var evidence = await Read(body, FrameworkCve);
+        Assert.False(evidence.Complete);
+        Assert.Equal(1, evidence.UnresolvedCount);
+        Assert.Single(evidence.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle));
+        Assert.Empty(evidence.EvaluateFrameworkOffer(Subject, FrameworkTitle.Replace("5137282", "5137299")));
+    }
+
+    [Fact]
+    public async Task UnknownOrCompetingFrameworkFixesNeverProveApplicability()
+    {
+        var valid = Fix(FrameworkBuild, "5137282", SharedFramework);
+        foreach (var advisory in new[]
+        {
+            FrameworkAdvisory([]),
+            FrameworkAdvisory(status: 4),
+            FrameworkAdvisory([Fix(FrameworkBuild, "5137282", SharedFramework, type: 3)]),
+            FrameworkAdvisory([Fix(FrameworkBuild, "5137282", SharedFramework, hotpatch: true)]),
+            FrameworkAdvisory([Fix(FrameworkBuild, "5137282", SharedFramework, subType: null)]),
+            FrameworkAdvisory([Fix(FrameworkBuild, "5137282", SharedFramework, subType: "Preview")]),
+            FrameworkAdvisory([Fix(FrameworkBuild, "5137282 additional text", SharedFramework)]),
+            FrameworkAdvisory([Fix(FrameworkBuild, "5137282", Client24)]),
+            FrameworkAdvisory([valid, Fix(FrameworkBuild, "5137299", SharedFramework)]),
+            FrameworkAdvisory([valid, Fix(FrameworkBuild, "5137282", SharedFramework, hotpatch: true)]),
+            FrameworkAdvisory([valid, valid]),
+            FrameworkAdvisory(ids: [.. SharedFramework, "office"]),
+            Advisory(FrameworkCve, [valid], SharedFramework, "Windows Hyper-V", ".NET Framework Remote Code Execution Vulnerability")
+        })
+        {
+            var evidence = await Read(Document(advisory), FrameworkCve);
+            Assert.Empty(evidence.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle));
+            Assert.Null(Assert.Single(evidence.Evaluate("windows_11_24h2", "10.0.26100.1")).Affected);
+        }
+    }
+
+    [Theory]
+    [InlineData("Microsoft .NET Framework 4.8.1 on Windows 11")]
+    [InlineData("Microsoft .NET Framework 4.8.1 on Windows 11 version 24H2 for x64-based Systems")]
+    [InlineData("Microsoft .NET Framework 4.8.1 on Windows 11 version 24H2 AND Windows Server 2025")]
+    [InlineData("Microsoft .NET 10.0 on Windows 11 version 24H2")]
+    [InlineData("Other application on Microsoft .NET Framework 4.8.1 on Windows 11 version 24H2")]
+    public async Task AFrameworkProductMustNameAnUnqualifiedWindowsBranch(string name)
+    {
+        var body = Document(FrameworkAdvisory(ids: ["12079-21985"]))
+            .Replace("Microsoft .NET Framework 3.5 AND 4.8.1 on Windows 11 version 24H2", name);
+        var evidence = await Read(body, FrameworkCve);
+        Assert.Empty(evidence.EvaluateFrameworkOffer("windows_11_24h2", FrameworkTitle));
     }
 
     [Theory]
@@ -197,8 +359,48 @@ public sealed class WindowsKevClientTests
         Assert.True(before[0].Affected);
         Assert.Equal("KB5135566", before[0].Kb);
         Assert.Null(before[1].Affected);
+        Assert.Equal(WindowsKevGap.Component, before[1].Gap);
+        Assert.Null(evidence.Evaluate(Subject, "10.0.26300.10184", iisPresent: false)[1].Affected);
+        Assert.True(evidence.Evaluate(Subject, "10.0.26300.10184", iisPresent: true)[1].Affected);
         Assert.Null(evidence.Evaluate(Subject, "10.0.26300.10185")[0].Affected);
         Assert.False(evidence.Evaluate(Subject, Fixed)[0].Affected);
+    }
+
+    [Fact]
+    public async Task IisPresenceLeavesChannelBuildAndExclusionChecksInForce()
+    {
+        const string component = "Windows Internet Information Services";
+        var body = Document(
+            Advisory(component: component, title: "Microsoft Internet Information Services Elevation of Privilege Vulnerability",
+                fixes: [Fix("10.0.26300.10185", "5135659", hotpatch: true), Fix()]),
+            Advisory(Other, [], component: component, status: 4),
+            Advisory("CVE-2026-10003", [Fix(hotpatch: true)], component: component),
+            Advisory("CVE-2026-10004", [Fix(subType: null)], component: component));
+        var evidence = await Read(body, Cve, Other, "CVE-2026-10003", "CVE-2026-10004");
+        var before = evidence.Evaluate(Subject, "10.0.26300.10184", iisPresent: true);
+        Assert.Equal(new WindowsKevDecision(Cve, true, Fixed, "KB5135566", ComponentEvidence: true), before[0]);
+        Assert.False(before[1].Affected);
+        Assert.Null(before[2].Affected);
+        Assert.Equal(WindowsKevGap.Channel, before[2].Gap);
+        Assert.Null(before[3].Affected);
+        Assert.Equal(WindowsKevGap.Build, evidence.Evaluate(Subject, "10.0.26200.1", iisPresent: true)[0].Gap);
+        Assert.Null(evidence.Evaluate(Subject, "10.0.26200.1", iisPresent: true)[0].Affected);
+        Assert.Null(evidence.Evaluate(Subject, "10.0.26300.10185", iisPresent: true)[0].Affected);
+        Assert.False(evidence.Evaluate(Subject, Fixed, iisPresent: true)[0].Affected);
+        Assert.False(evidence.Evaluate(Subject, Fixed, iisPresent: false)[0].Affected);
+    }
+
+    [Theory]
+    [InlineData("Windows Hyper-V", "Windows Hyper-V Elevation of Privilege Vulnerability")]
+    [InlineData("IIS Express", "IIS Express Remote Code Execution Vulnerability")]
+    [InlineData("Windows HTTP.sys", "Microsoft Internet Information Services Remote Code Execution Vulnerability")]
+    [InlineData("Internet Information Services", "Windows Kernel Elevation of Privilege Vulnerability")]
+    public async Task IisPresenceCannotResolveAnotherOrConflictingComponent(string component, string title)
+    {
+        var evidence = await Read(Document(Advisory(component: component, title: title)), Cve);
+        var decision = Assert.Single(evidence.Evaluate(Subject, "10.0.26300.1", iisPresent: true));
+        Assert.Null(decision.Affected);
+        Assert.Equal("KB5135566", decision.Kb);
     }
 
     [Theory]

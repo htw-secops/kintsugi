@@ -27,6 +27,7 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 /// rather than a flag. Reporting it does not make apt or dnf a package manager this system
 /// patches through; that decision is unchanged and is about something else entirely.
 /// </remarks>
+/// <param name="RecentUserProfileInventory">Optional evidence from unloaded Windows profiles, never an installation list.</param>
 public record RegisterApplicationsCommand(
     string SerialNumber,
     IReadOnlyList<ApplicationEntry> Applications,
@@ -34,7 +35,8 @@ public record RegisterApplicationsCommand(
     bool? PackageInventoryComplete = null,
     IReadOnlyList<ReportedApplicationVersion>? AdditionalApplicationVersions = null,
     bool? ApplicationInventoryComplete = null,
-    bool? AllUserProfilesScanned = null)
+    bool? AllUserProfilesScanned = null,
+    RecentUserProfileInventory? RecentUserProfileInventory = null)
     : IRequest<RegisterApplicationsResult>, IAgentScopedRequest;
 
 /// <summary>
@@ -104,7 +106,8 @@ public record ApplicationEntry(
 /// <see cref="Kintsugi.Domain.Entities.InstalledPackage.UpdateAvailable"/> for how a null here is
 /// resolved downstream.
 /// </param>
-public record PackageEntry(string Name, string Version, string Source, bool? UpdateAvailable = null);
+/// <param name="UbuntuArchive">Optional archive verified locally for this exact installed source version on Pop!_OS.</param>
+public record PackageEntry(string Name, string Version, string Source, bool? UpdateAvailable = null, string? UbuntuArchive = null);
 
 /// <param name="PackageCount">How many operating-system packages were recorded. Reported
 /// separately from <paramref name="ApplicationCount"/> because they are separate inventories with

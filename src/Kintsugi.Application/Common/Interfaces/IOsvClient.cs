@@ -43,14 +43,13 @@ public interface IOsvClient
         IReadOnlyList<OsvPackageQuery> queries, CancellationToken cancellationToken);
 
     /// <summary>
-    /// One OSV record's CVE identifiers and its CVSS vector.
+    /// One OSV record's CVE identifiers, CVSS vector and available per-CVE package evidence.
     /// </summary>
     /// <remarks>
-    /// Fetched for two reasons, and either alone is enough: an identifier that does not name its
-    /// own CVE (the RHEL family's <c>RLSA-2022:7288</c> stands for two and says so nowhere in its
-    /// name), or a CVE that still has no score. <c>UBUNTU-CVE-2024-2511</c> needs no fetch for
-    /// the first reason (see <c>OsvAdvisory.CveFromIdentifier</c>) but may still need one for the
-    /// second. The cache is checked against OSV's modification time on each query.
+    /// A batch hit naming its own CVE needs no further lookup to establish a match. A broader
+    /// notice can also mention CVEs fixed earlier or affecting other packages. For those we
+    /// can read the distribution's individual CVE record by ID, without sending package data.
+    /// The persistent ID and score cache cannot answer that package-specific question.
     ///
     /// Reads OSV's <c>upstream</c> and <c>aliases</c> both: every record checked carried its CVEs
     /// in <c>upstream</c> and none in <c>aliases</c>, but <c>aliases</c> is the older and more
@@ -67,8 +66,20 @@ public interface IOsvClient
 /// <param name="CvssVector">The first CVSS v3.x vector the record carries, or null. OSV can list
 /// several severity entries — including its own distribution-specific bands like Ubuntu's
 /// "low"/"high", which are not CVSS and are ignored.</param>
+/// <param name="PackageEvidence">The scope of a single distribution CVE. Only retained for
+/// this run and evaluated separately for every source package, release and version.</param>
 public record OsvAdvisoryRecord(
-    IReadOnlyList<string> CveIds, string? CvssVector, DateTimeOffset? ModifiedUtc = null);
+    IReadOnlyList<string> CveIds, string? CvssVector, DateTimeOffset? ModifiedUtc = null,
+    IOsvPackageEvidence? PackageEvidence = null);
+
+public interface IOsvPackageEvidence
+{
+    OsvApplicability Evaluate(OsvPackageQuery query);
+}
+
+/// <summary>OutsideScope excludes only this CVE from a notice. An incomplete or unsupported
+/// record cannot exclude a CVE or establish a new match.</summary>
+public enum OsvApplicability { Unknown, Affected, OutsideScope }
 
 public record OsvPackageQuery(string Ecosystem, string Name, string Version);
 

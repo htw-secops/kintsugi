@@ -1,3 +1,4 @@
+using Kintsugi.Domain.Entities;
 using Kintsugi.Application.Common.Interfaces;
 
 namespace Kintsugi.Application.Vulnerabilities;
@@ -24,7 +25,7 @@ internal sealed record CurrentFleetMatches(ILookup<string, string> Sources, bool
             foreach (var match in reading!.Managed().Where(f => cisa.Contains(f.Cve)))
             {
                 foreach (var product in match.Products ?? [])
-                    found.Add(new(match.Cve, product.Source == "osv" ? "package" :
+                    found.Add(new(match.Cve, KevProductEvidence.IsPackageSource(product.Source) ? "package" :
                         product.OperatingSystem ? "operating_system" : "application"));
             }
         }

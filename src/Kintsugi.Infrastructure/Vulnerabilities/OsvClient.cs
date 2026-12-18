@@ -150,7 +150,7 @@ public class OsvClient : IOsvClient
 
                     if (vuln.TryGetProperty("modified", out var modified))
                     {
-                        if (modified.ValueKind != JsonValueKind.String || !modified.TryGetDateTimeOffset(out var time))
+                        if (!TryReadRevision(modified, out var time))
                             return false;
                         ModifiedUtc.Add(id, time);
                     }
@@ -187,9 +187,21 @@ public class OsvClient : IOsvClient
             throw new ExternalServiceException($"Could not read OSV record {osvId}: {ex.Message}", ex);
         }
 
+        // /v1/vulns/{id} must return a complete record in one response. A paging
+        // directive here would make the list of affected packages unsafe to use.
         if (record is null || !string.Equals(record.Id, osvId, StringComparison.Ordinal)
-            || record.Withdrawn is not null || record.Error is not null)
+            || record.Withdrawn.ValueKind != JsonValueKind.Undefined || record.Error.ValueKind != JsonValueKind.Undefined
+            || record.NextPageToken.ValueKind != JsonValueKind.Undefined || record.CamelToken.ValueKind != JsonValueKind.Undefined
+            || record.Truncated.ValueKind != JsonValueKind.Undefined)
             throw new ExternalServiceException($"Missing, withdrawn or mismatched OSV record for {osvId}.");
+
+        DateTimeOffset? modified = null;
+        if (record.Modified.ValueKind != JsonValueKind.Undefined)
+        {
+            if (!TryReadRevision(record.Modified, out var revision))
+                throw new ExternalServiceException($"Invalid OSV revision for {osvId}.");
+            modified = revision;
+        }
 
         var cves = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (OsvAdvisory.CveFromIdentifier(osvId) is { } direct) cves.Add(direct);
@@ -224,7 +236,20 @@ public class OsvClient : IOsvClient
                 && s.Score is { Length: <= 255 } score && !score.Any(char.IsControl)
                 && score.StartsWith("CVSS:", StringComparison.OrdinalIgnoreCase))?.Score : null;
 
-        return new OsvAdvisoryRecord(cves.ToArray(), vector, record.Modified);
+        // An alias, a notice-wide affected list or a generic upstream CVE cannot describe
+        // the scope of an individual Ubuntu fix. Keep unsupported scope distinct from an
+        // empty set, even when this record can still supply a score for a direct hit.
+        var evidence = modified is not null && cves.Count == 1 && osvId.StartsWith("UBUNTU-CVE-", StringComparison.Ordinal)
+            ? OsvUbuntuEvidence.Parse(record.Affected) : null;
+        return new OsvAdvisoryRecord(cves.ToArray(), vector, modified, evidence);
+    }
+
+    private static bool TryReadRevision(JsonElement element, out DateTimeOffset value)
+    {
+        value = default;
+        return element.ValueKind == JsonValueKind.String && element.GetString() is { Length: >= 20 } text
+            && text[10] == 'T' && (text.EndsWith('Z') || text[^6] is '+' or '-')
+            && element.TryGetDateTimeOffset(out value) && value > default(DateTimeOffset) && value <= DateTimeOffset.UtcNow;
     }
 
     /// <summary>Keeps an error body short enough to sit in a table cell and a log line.</summary>
@@ -249,9 +274,13 @@ public class OsvClient : IOsvClient
         [property: JsonPropertyName("id")] string? Id,
         [property: JsonPropertyName("aliases")] JsonElement Aliases,
         [property: JsonPropertyName("upstream")] JsonElement Upstream,
-        [property: JsonPropertyName("modified")] DateTimeOffset? Modified,
-        [property: JsonPropertyName("withdrawn")] string? Withdrawn,
-        [property: JsonPropertyName("error")] JsonElement? Error,
+        [property: JsonPropertyName("modified")] JsonElement Modified,
+        [property: JsonPropertyName("withdrawn")] JsonElement Withdrawn,
+        [property: JsonPropertyName("error")] JsonElement Error,
+        [property: JsonPropertyName("next_page_token")] JsonElement NextPageToken,
+        [property: JsonPropertyName("nextPageToken")] JsonElement CamelToken,
+        [property: JsonPropertyName("truncated")] JsonElement Truncated,
+        [property: JsonPropertyName("affected")] JsonElement Affected,
         [property: JsonPropertyName("severity")] IReadOnlyList<OsvSeverity?>? Severity);
 
     private record OsvSeverity(

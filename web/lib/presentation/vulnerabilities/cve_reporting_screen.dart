@@ -27,6 +27,7 @@ import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import 'cve_impact_card.dart';
 import 'finding_in_words.dart';
+import 'kev_coverage_dialog.dart';
 import 'kev_coverage_notice.dart';
 import 'recent_cves_panel.dart';
 import 'vulnerabilities_bloc.dart';
@@ -323,10 +324,25 @@ class _SummaryPanel extends StatelessWidget {
               ],
             ),
             const Divider(height: 24),
-            KevCoverageNotice(
-              key: const Key('overview-kev-coverage'),
-              coverage: overview.coverage,
-              available: overview.kevAvailable,
+            LayoutBuilder(
+              builder: (context, box) {
+                final notice = KevCoverageNotice(
+                  key: const Key('overview-kev-coverage'),
+                  coverage: overview.coverage,
+                  available: overview.kevAvailable,
+                );
+                final review = SecondaryButton(
+                  label: 'Review coverage gaps',
+                  onPressed: () => showKevCoverageReview(context),
+                );
+                if (box.maxWidth < 780) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [notice, const SizedBox(height: 10), review],
+                  );
+                }
+                return Row(children: [Expanded(child: notice), const SizedBox(width: 16), review]);
+              },
             ),
           ],
         ),

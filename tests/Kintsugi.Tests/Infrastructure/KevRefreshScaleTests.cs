@@ -148,6 +148,24 @@ public partial class KevExposureRepositoryTests
         times.Sort();
         _output.WriteLine($"Feed (25 warm reads) p50 {times[12]:F1} ms, p95 {times[23]:F1} ms, {reads.Count} commands, {bytes} bytes.");
 
+        times.Clear();
+        for (var pass = 0; pass < 26; pass++)
+        {
+            reads.Count = 0;
+            var started = Stopwatch.GetTimestamp();
+            var review = await Review(db, clock);
+            bytes = JsonSerializer.SerializeToUtf8Bytes(review, JsonSerializerOptions.Web).Length;
+            if (pass > 0) times.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            Assert.True(review.Available);
+            Assert.False(review.RegisterCurrent);
+            Assert.Equal(40, review.Items.Count);
+            Assert.Equal(40, review.Items.Select(item => item.Serial).Distinct().Count());
+            Assert.All(review.Items, item => Assert.Empty(item.CandidateCves));
+            Assert.InRange(reads.Count, 1, 6);
+        }
+        times.Sort();
+        _output.WriteLine($"Coverage review (25 warm reads) p50 {times[12]:F1} ms, p95 {times[23]:F1} ms, {reads.Count} commands, {bytes} bytes.");
+
         // Additional consumers use their own, restricted read paths. Exercise SQL translation.
         var repository = new VulnerabilityRepository(db);
         Assert.Empty(await repository.GetFleetCveSourcesAsync([first.CveId], Ct));

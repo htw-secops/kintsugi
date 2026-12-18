@@ -111,7 +111,7 @@ public class CveRemediationPlanner
                 // Multiple copies on one host count once per version. A machine-wide
                 // update cannot be assumed to fix another copy in a user profile.
                 foreach (var item in products.Where(p => !p.Held)
-                    .GroupBy(p => (p.OperatingSystem, Package: p.Source == "osv", Key: p.SubjectKey ?? p.Product, p.Version)))
+                    .GroupBy(p => (p.OperatingSystem, Package: KevProductEvidence.IsPackageSource(p.Source), Key: p.SubjectKey ?? p.Product, p.Version)))
                 {
                     var p = item.OrderByDescending(x => x.PerUser).First();
                     var kind = item.Key.Package ? VulnerabilitySubjectKind.OperatingSystemPackage

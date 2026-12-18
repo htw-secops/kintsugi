@@ -3,7 +3,7 @@ using Kintsugi.Application.Common.Exceptions;
 
 namespace Kintsugi.Infrastructure.Vulnerabilities;
 
-public readonly record struct KevProduct(string Part, string Vendor, string Product);
+public readonly record struct KevProduct(string Part, string Vendor, string Product, string? SoftwareEdition = null);
 
 public interface INvdKevClient
 {
@@ -72,9 +72,10 @@ public partial class NvdClient
     {
         public IReadOnlyDictionary<string, bool?> Evaluate(KevProduct product, string version, string? platform)
         {
-            if (!ByProduct.TryGetValue(product, out var rules)) return FrozenDictionary<string, bool?>.Empty;
+            var key = product with { SoftwareEdition = null };
+            if (!ByProduct.TryGetValue(key, out var rules)) return FrozenDictionary<string, bool?>.Empty;
             var installed = NumericVersion(version);
-            return rules.ToDictionary(r => r.Id, r => r.Applies(product, installed, platform), StringComparer.OrdinalIgnoreCase);
+            return rules.ToDictionary(r => r.Id, r => r.Applies(key, installed, platform, product.SoftwareEdition), StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -89,17 +90,17 @@ public partial class NvdClient
             if (Alternatives.Any(a => a.Negated || a.Groups.Any(g => g.Negated))) return null;
             var rules = Alternatives.SelectMany(a => a.Groups).SelectMany(g => g.Rules)
                 .Where(r => r.Product == product && r.Vulnerable).ToList();
-            if (rules.Count == 0 || rules.Any(r => !r.Valid || r.Qualified || r.Upper == null || !r.ExcludeUpper ||
+            if (rules.Count == 0 || rules.Any(r => !r.Valid || r.Qualified || r.SoftwareEdition != "*" || r.Upper == null || !r.ExcludeUpper ||
                 r.TargetSoftware != "*" || Compare(r.Upper, rules[0].Upper!) != 0)) return null;
             return string.Join(".", rules[0].Upper!);
         }
 
-        public bool? Applies(KevProduct product, uint[]? version, string? platform)
+        public bool? Applies(KevProduct product, uint[]? version, string? platform, string? edition = null)
         {
             bool? result = false;
             foreach (var alternative in Alternatives)
             {
-                var applies = alternative.Applies(product, version, platform);
+                var applies = alternative.Applies(product, version, platform, edition);
                 if (applies == true) return true;
                 if (applies == null) result = null;
             }
@@ -109,7 +110,7 @@ public partial class NvdClient
 
     private sealed record Alternative(bool All, bool Negated, IReadOnlyList<Group> Groups)
     {
-        public bool? Applies(KevProduct product, uint[]? version, string? platform)
+        public bool? Applies(KevProduct product, uint[]? version, string? platform, string? edition = null)
         {
             if (!Groups.Any(g => g.Targets(product))) return false;
             if (Negated) return null;
@@ -117,7 +118,7 @@ public partial class NvdClient
             foreach (var group in Groups)
             {
                 if (!All && !group.Targets(product)) continue;
-                var applies = group.Applies(product, version, platform);
+                var applies = group.Applies(product, version, platform, edition);
                 if (applies == !All) return !All;
                 if (applies == null) result = null;
             }
@@ -129,7 +130,7 @@ public partial class NvdClient
     {
         public bool Targets(KevProduct product) => Rules.Any(r => r.Vulnerable && r.Product == product);
 
-        public bool? Applies(KevProduct product, uint[]? version, string? platform)
+        public bool? Applies(KevProduct product, uint[]? version, string? platform, string? edition = null)
         {
             if (Negated) return null;
             var needsTarget = Targets(product);
@@ -138,7 +139,7 @@ public partial class NvdClient
             {
                 var target = rule.Vulnerable && rule.Product == product;
                 if (!All && needsTarget && !target) continue;
-                var applies = target ? rule.Test(version, platform) : rule.Prerequisite(platform);
+                var applies = target ? rule.Test(version, platform, edition) : rule.Prerequisite(platform);
                 if (applies == !All) return !All;
                 if (applies == null) result = null;
             }
@@ -146,15 +147,18 @@ public partial class NvdClient
         }
     }
 
-    private sealed record Rule(KevProduct Product, bool Vulnerable, bool Qualified, string TargetSoftware,
+    private sealed record Rule(KevProduct Product, bool Vulnerable, bool Qualified, string SoftwareEdition, string TargetSoftware,
         bool FamilyOnly, bool Valid, uint[]? Lower, bool ExcludeLower, uint[]? Upper, bool ExcludeUpper)
     {
-        public bool? Test(uint[]? installed, string? platform)
+        public bool? Test(uint[]? installed, string? platform, string? edition)
         {
             if (installed == null || !Valid || (Lower == null && Upper == null)) return null;
             if (Lower != null && Compare(installed, Lower) < (ExcludeLower ? 1 : 0)) return false;
             if (Upper != null && Compare(installed, Upper) > (ExcludeUpper ? -1 : 0)) return false;
             if (Qualified) return null;
+            // Firefox ESR and Earth Pro have distinct CPE software editions. A matching
+            // range for the ordinary release cannot establish exposure on that channel.
+            if (SoftwareEdition != (edition ?? "*")) return null;
             if (TargetSoftware == "*") return true;
             var target = TargetSoftware switch
             {
@@ -215,7 +219,7 @@ public partial class NvdClient
                         Wildcard(cpe.Vendor) || Wildcard(cpe.Product)) return null;
                     if (vulnerable) products.Add(cpe.Key);
                     var qualified = cpe.Update != "*" || cpe.Edition != "*" || cpe.Language != "*" ||
-                        cpe.SoftwareEdition != "*" || cpe.Hardware != "*" || cpe.Other != "*";
+                        cpe.Hardware != "*" || cpe.Other != "*";
                     var start = match.VersionStartIncluding ?? match.VersionStartExcluding;
                     var end = match.VersionEndIncluding ?? match.VersionEndExcluding;
                     var exact = cpe.Version != "*";
@@ -227,9 +231,10 @@ public partial class NvdClient
                         (match.VersionEndIncluding == null || match.VersionEndExcluding == null) &&
                         (lower == null || upper == null || Compare(lower, upper) < 0 ||
                             (Compare(lower, upper) == 0 && match.VersionStartExcluding == null && match.VersionEndExcluding == null));
-                    var familyOnly = !qualified && cpe.TargetSoftware == "*" && cpe.Version is "-" or "*" &&
+                    var familyOnly = !qualified && cpe.SoftwareEdition == "*" && cpe.TargetSoftware == "*" && cpe.Version is "-" or "*" &&
                         start == null && end == null;
-                    rules.Add(new(cpe.Key, vulnerable, qualified, cpe.TargetSoftware.ToLowerInvariant(), familyOnly, valid,
+                    rules.Add(new(cpe.Key, vulnerable, qualified, cpe.SoftwareEdition.ToLowerInvariant(),
+                        cpe.TargetSoftware.ToLowerInvariant(), familyOnly, valid,
                         lower, match.VersionStartExcluding != null, upper, match.VersionEndExcluding != null));
                 }
                 groups.Add(new(node.Operator == "AND", node.Negate, rules));

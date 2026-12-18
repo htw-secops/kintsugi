@@ -9,7 +9,8 @@ public sealed record KevInventory(DateTimeOffset CatalogueUtc, IReadOnlyList<Kev
     IReadOnlySet<Guid>? PendingHosts = null, KevCoverage? Coverage = null,
     IReadOnlyDictionary<Guid, string>? DeviceKeys = null, IReadOnlySet<string>? Catalogue = null,
     IReadOnlySet<(Guid HostId, string Cve)>? VerifiedClosures = null, DateTimeOffset? EvidenceExpiresUtc = null,
-    ILookup<(Guid HostId, string Cve), KevProductEvidence>? HeldProducts = null)
+    ILookup<(Guid HostId, string Cve), KevProductEvidence>? HeldProducts = null,
+    IReadOnlyList<KevCoverageGap>? Gaps = null)
 {
     public bool CanClose(Guid hostId, string cve) => Catalogue?.Contains(cve) == false ||
         PendingHosts?.Contains(hostId) != true || VerifiedClosures?.Contains((hostId, cve)) == true;
@@ -44,6 +45,7 @@ public sealed record KevReading(KevExposureRefresh Refresh, IReadOnlyList<KevDet
 public interface IKevExposureRepository
 {
     Task<KevInventory?> LoadInventoryAsync(DateTimeOffset now, CancellationToken cancellationToken);
+    Task RecordGapsAsync(DateTimeOffset syncedAtUtc, IReadOnlyList<KevCoverageGap> gaps, CancellationToken cancellationToken);
     Task<KevReading?> ReadAsync(CancellationToken cancellationToken);
     /// <summary>Read the marker, inventory and held detections, then save their reconciliation
     /// against one database snapshot. Return a timestamp only after the transaction commits.</summary>

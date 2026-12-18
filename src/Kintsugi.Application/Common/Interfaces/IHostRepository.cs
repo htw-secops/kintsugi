@@ -4,7 +4,8 @@ namespace Kintsugi.Application.Common.Interfaces;
 
 public interface IHostRepository
 {
-    Task RecordOperatingSystemAsync(Guid hostId, DateTimeOffset? reportedAt, bool systemChanged, CancellationToken cancellationToken);
+    Task RecordOperatingSystemAsync(Guid hostId, DateTimeOffset? reportedAt, bool systemChanged,
+        bool? iisWebServerInstalled, CancellationToken cancellationToken);
     Task<Host?> GetByIdAsync(Guid id, CancellationToken cancellationToken);
     Task<Host?> GetBySerialNumberAsync(string serialNumber, CancellationToken cancellationToken);
 

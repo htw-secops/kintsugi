@@ -42,6 +42,7 @@ mod self_update;
 mod status;
 mod system_info;
 mod tray_menu;
+mod ubuntu_archive;
 mod upgrade;
 
 use std::collections::{HashMap, HashSet};
@@ -1851,6 +1852,7 @@ mod tests {
             name: "openssl".into(),
             version: "1:3.0.7-27.el9".into(),
             source: "rpm".into(),
+            ubuntu_archive: None,
             update_available: Some(false),
         };
         assert_eq!(

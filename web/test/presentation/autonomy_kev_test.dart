@@ -208,7 +208,7 @@ void main() {
           assessed: 1, notAssessed: 100);
       expect(tester.takeException(), isNull);
       expect(find.textContaining('Open KEVs detected on 0 devices.'), findsOneWidget);
-      expect(find.textContaining('Partial KEV coverage · 44 of 48 managed devices assessed'), findsOneWidget);
+      expect(find.textContaining('Partial KEV coverage · 44 of 48 managed devices had at least one check'), findsOneWidget);
       expect(find.textContaining('7 previous detections held for verification, excluded from current counts'), findsOneWidget);
       expect(find.textContaining('Apps 180/250 · Operating systems 9/11 · Packages 2650/3000'), findsOneWidget);
       expect(find.textContaining('Device gaps (may overlap) · 1 missing inventory · 2 stale · 3 pending · 4 failed · 1 unsupported'), findsOneWidget);

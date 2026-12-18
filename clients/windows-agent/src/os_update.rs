@@ -325,6 +325,7 @@ pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script
     let others = [
         crate::config::hardware_inventory_script_path(),
         crate::config::hardware_check_script_path(),
+        crate::config::iis_feature_script_path(),
         crate::config::disk_encryption_script_path(),
         crate::config::bitlocker_keys_script_path(),
         crate::config::bitlocker_script_path(),

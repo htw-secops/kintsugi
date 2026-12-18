@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Kintsugi.Infrastructure.Vulnerabilities;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Infrastructure.Persistence.Repositories;
 
@@ -41,6 +42,17 @@ public sealed class KevExposureRepository(
             db.DiscardChanges();
             throw;
         }
+    }
+
+    public async Task RecordGapsAsync(DateTimeOffset syncedAtUtc, IReadOnlyList<KevCoverageGap> gaps, CancellationToken cancellationToken)
+    {
+        var review = await db.KevCoverageReviews.SingleOrDefaultAsync(cancellationToken);
+        if (review == null)
+        {
+            review = new KevCoverageReview();
+            db.KevCoverageReviews.Add(review);
+        }
+        review.Record(syncedAtUtc, gaps);
     }
 
     public async Task<KevReading?> ReadAsync(CancellationToken cancellationToken)
@@ -151,13 +163,38 @@ public sealed class KevExposureRepository(
         await foreach (var app in apps.AsAsyncEnumerable().WithCancellation(cancellationToken))
             inventory.Application(byId[app.HostId], app.Name, app.Version, app.PerUserOnly, observed: app.Observed);
 
+        foreach (var host in hosts)
+            if (host.Receipt?.RecentProfilesJson != null) inventory.RecentProfiles(host);
+
+        // Read once for all Windows hosts. No contact with Microsoft, per-host queries,
+        // or data from the agent's retained WindowsUpdateState JSON during reconciliation.
+        if (hosts.Any(h => h.Platform == "windows"))
+        {
+            var offers = await db.HostUpdateDownloads.AsNoTracking()
+                .Where(d => d.Title.ToLower().Contains(".net framework") && d.LastReportedUtc <= now)
+                .ToListAsync(cancellationToken);
+            if (offers.Count > 0)
+            {
+                var offerHosts = offers.Select(o => o.HostId).Distinct().ToArray();
+                var updates = offers.Select(o => o.UpdateId.ToLowerInvariant()).Distinct().ToArray();
+                var history = (await db.HostUpdateHistory.AsNoTracking()
+                    .Where(e => offerHosts.Contains(e.HostId) && e.Operation == UpdateHistoryOperation.Install &&
+                        (e.Result == UpdateHistoryResult.Succeeded || e.Result == UpdateHistoryResult.SucceededWithErrors) &&
+                        (e.Title.ToLower().Contains(".net framework") || (e.UpdateId != null && updates.Contains(e.UpdateId.ToLower()))))
+                    .ToListAsync(cancellationToken)).ToLookup(e => e.HostId);
+                foreach (var offer in offers)
+                    if (byId.TryGetValue(offer.HostId, out var host)) inventory.FrameworkOffer(host, offer, history[host.Id]);
+            }
+        }
+
         // Aggregate the package cross-product in SQL, including missing queue rows. Fetch individual
         // installations only for KEVs and the previous products whose closure needs proof.
-        foreach (var platform in hosts.Where(h => h.Platform == "linux").GroupBy(h => h.Ecosystem))
+        foreach (var platform in hosts.Where(h => h.Platform == "linux").GroupBy(h => (h.Ecosystem, h.Archive)))
         {
             var ids = platform.Select(h => h.Id).ToArray();
             var installed = db.InstalledPackages.AsNoTracking().Where(p => ids.Contains(p.HostId));
-            if (platform.Key is not { } ecosystem)
+            var archive = platform.Key.Archive;
+            if (platform.Key.Ecosystem is not { } ecosystem)
             {
                 foreach (var group in await installed.GroupBy(p => p.HostId)
                     .Select(g => new { Id = g.Key, Count = g.Count() }).ToListAsync(cancellationToken))
@@ -171,26 +208,34 @@ public sealed class KevExposureRepository(
                            from a in assessmentsForVersion.DefaultIfEmpty()
                            select new
                            {
-                               p.HostId, p.Name, p.Version, AssessmentId = (Guid?)a.Id,
+                               p.HostId, p.Name, p.Version, p.Source, AssessmentId = (Guid?)a.Id,
+                               Observed = p.UpdatedAtUtc == null ? (DateTimeOffset?)p.CreatedAtUtc : null,
+                               Eligible = archive == null || (p.UbuntuArchive == archive && p.Source == "dpkg"),
                                Failed = a.LastError != null, Assessed = a.LastAssessedUtc,
-                               Ready = a.LastAssessedUtc > readyAfter && a.LastAssessedUtc <= now && a.LastError == null &&
+                               Ready = (archive == null || (p.UbuntuArchive == archive && p.Source == "dpkg")) &&
+                                   a.LastAssessedUtc > readyAfter && a.LastAssessedUtc <= now && a.LastError == null &&
                                    a.ResolutionCheckedUtc != null && a.ResolutionCheckedUtc == a.LastAssessedUtc
                            };
             var totals = await packages.GroupBy(p => p.HostId).Select(g => new
             {
                 HostId = g.Key, Count = g.Count(), Ready = g.Count(p => p.Ready),
-                Failed = g.Count(p => p.Failed), Stale = g.Count(p => p.Assessed <= readyAfter || p.Assessed > now),
+                Unsupported = g.Count(p => !p.Eligible), Failed = g.Count(p => p.Eligible && p.Failed),
+                Stale = g.Count(p => p.Eligible && (p.Assessed <= readyAfter || p.Assessed > now)),
                 Oldest = g.Min(p => p.Ready ? p.Assessed : null)
             }).ToListAsync(cancellationToken);
             foreach (var t in totals)
-                inventory.PackageTotals(t.HostId, t.Count, t.Ready, t.Failed, t.Stale, t.Oldest);
+                inventory.PackageTotals(t.HostId, t.Count, t.Ready, t.Failed, t.Stale, t.Oldest, t.Unsupported);
             var matches = await (
                 from p in packages
                 join m in db.PackageVulnerabilityMatches on p.AssessmentId equals m.PackageAssessmentId
                 join v in db.Vulnerabilities on m.VulnerabilityId equals v.Id
                 where p.Ready && v.KnownExploited
-                select new { p.HostId, p.Name, p.Version, v.CveId }).ToListAsync(cancellationToken);
-            foreach (var p in matches) inventory.PackageMatch(p.HostId, p.Name, p.Version, p.CveId);
+                select new { p.HostId, p.Name, p.Version, p.Source, p.Observed, p.Assessed, v.CveId }).ToListAsync(cancellationToken);
+            foreach (var p in matches)
+            {
+                inventory.PackageMatch(p.HostId, p.Name, p.Version, p.CveId);
+                inventory.ObservedPackage(byId[p.HostId], p.Name, p.Version, p.Source, p.CveId, p.Observed, p.Assessed!.Value);
+            }
 
             // Keep independently established positives when another notice is unresolved.
             // Restrict the SQL join to affected package versions. Never use a partial result
@@ -205,13 +250,18 @@ public sealed class KevExposureRepository(
             var partial = await (
                 from a in candidates
                 join p in installed on new { a.Name, a.Version } equals new { p.Name, p.Version }
-                select new { p.HostId, p.Name, p.Version, a.PartialEvidenceUtc, a.PartialCveIds })
+                where archive == null || (p.UbuntuArchive == archive && p.Source == "dpkg")
+                select new { p.HostId, p.Name, p.Version, p.Source, a.PartialEvidenceUtc, a.PartialCveIds,
+                    Observed = p.UpdatedAtUtc == null ? (DateTimeOffset?)p.CreatedAtUtc : null })
                 .ToListAsync(cancellationToken);
             foreach (var p in partial)
                 foreach (var cve in p.PartialCveIds!.Where(catalogueIds.Contains))
+                {
                     inventory.PartialPackageMatch(p.HostId, p.Name, p.Version, cve, p.PartialEvidenceUtc!.Value);
+                    inventory.ObservedPackage(byId[p.HostId], p.Name, p.Version, p.Source, cve, p.Observed, p.PartialEvidenceUtc.Value);
+                }
 
-            var held = prior.Where(p => p.Source == "osv" && p.Product != null && ids.Contains(p.HostId)).ToList();
+            var held = prior.Where(p => p.IsPackage && p.Product != null && ids.Contains(p.HostId)).ToList();
             if (held.Count == 0) continue;
             var names = held.Select(p => p.Product!).Distinct().ToArray();
             var incomplete = (await packages.Where(p => names.Contains(p.Name) && !p.Ready)

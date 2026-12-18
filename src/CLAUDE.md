@@ -766,6 +766,28 @@ separate hourly refresh. Both documents are bounded to 1 MiB each with a combine
 Microsoft 365 Apps release. It cannot infer installation of an optional component,
 create a finding, or authorise an update. A conflicting positive needs review.
 
+**Admin coverage review.** The ledger stores the reason codes, candidate CVEs and bounded
+product examples alongside each generation in the same transaction. Host identities
+are resolved only for the session-protected review. Keep held detections out of current
+counts and current serial/CVE pairs out of the candidate list. Both Fleet and the review
+validate a complete, recent register before identifying in-use assets without an agent.
+
+Recent Windows profile observations are positive-only. The oldest scan bounds the
+profile coverage claim. Each distinct version retains its own most recent observation.
+Require a matching Windows build and discard history on scan failure or omission.
+IIS evidence comes from the same registration as the build. A mismatched OS evidence
+timestamp after a server rollback invalidates the IIS and legacy package observations.
+A new registration cannot revive those old package observations. Only an exact
+current Windows Update offer can match a Microsoft Framework security KB. No mapping
+ID is issued for that evidence. A previous Framework finding stays held when the offer
+disappears without conclusive evidence of remediation.
+
+Use `OsvEcosystem.ForPackage` for per-version joins. On Pop!_OS the optional
+`ubuntuArchive` must agree with the release and every contributing binary. The native
+dpkg inventory survives missing APT metadata. Ubuntu notice corroboration uses the
+shared advisory budget. The persistent cache cannot establish per-CVE applicability
+for a different source version or release.
+
 **Mapping decisions and exceptions have a scope.** General CVE discovery requires a confirmed
 mapping. Native reporting additionally recognises the exact names in `KevProductIdentity`.
 Those aliases cannot create or confirm a mapping, override a reset or authorise a forced run.

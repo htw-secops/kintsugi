@@ -2,6 +2,7 @@ using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.UpgradePaths;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -56,12 +57,48 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // Retain the last trustworthy inventory in both cases, including during a rolling upgrade.
         var packages = PackageStatus(host.OperatingSystemId, request);
         var packageCount = packages is PackageScan.Complete or PackageScan.Legacy
-            ? await ReplacePackagesAsync(host.Id, request.Packages!, cancellationToken) : 0;
-        await _installedPackageRepository.RecordInventoryAsync(host.Id, DateTimeOffset.UtcNow, complete,
-            packages, additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null, cancellationToken);
+            ? await ReplacePackagesAsync(host, request.Packages!, packages == PackageScan.Complete, cancellationToken) : 0;
+        var now = DateTimeOffset.UtcNow;
+        await _installedPackageRepository.RecordInventoryAsync(host.Id, now, complete,
+            packages, additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null,
+            RecentProfiles(host, request, now), cancellationToken);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return new RegisterApplicationsResult(host.Id, applicationCount, packageCount);
+    }
+
+    // A signed-out profile can contain an application absent from the live report. Keep
+    // that evidence out of upgrades and failure reconciliation, with its ORIGINAL age.
+    private static RecentUserProfileInventory? RecentProfiles(Host host, RegisterApplicationsCommand request, DateTimeOffset now)
+    {
+        if (request is not { ApplicationInventoryComplete: true, AllUserProfilesScanned: false,
+                RecentUserProfileInventory: { Applications: { Count: <= 512 } } recent } ||
+            !string.IsNullOrWhiteSpace(host.OperatingSystemId) || PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows ||
+            OperatingSystemSubject.Derive(host)?.Version == null || recent.OperatingSystemVersionId != host.OperatingSystemVersionId ||
+            recent.OldestObservedUtc == default || recent.OldestObservedUtc > now) return null;
+
+        static bool Valid(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Length <= max &&
+            !value.Any(char.IsControl) && !value.Contains('\\') && !value.Contains('@') &&
+            !value.Contains("S-1-", StringComparison.OrdinalIgnoreCase);
+        var cutoff = now.AddHours(-24);
+        var copies = new Dictionary<(string Name, string Version), RecentProfileVersion>();
+        var covered = recent.AllProfilesCovered && recent.OldestObservedUtc > cutoff;
+        foreach (var app in recent.Applications)
+        {
+            if (app == null || !Valid(app.Name, 255) || !Valid(app.Version, 64)) return null;
+            var at = (app.ObservedUtc ?? recent.OldestObservedUtc).ToUniversalTime();
+            if (at < recent.OldestObservedUtc || at > now || at <= cutoff)
+            {
+                covered = false;
+                continue;
+            }
+            var key = (Name: app.Name.Trim(), Version: app.Version.Trim());
+            if (!copies.TryGetValue(key, out var previous) || at > previous.ObservedUtc)
+                copies[key] = new(key.Name, key.Version, at);
+        }
+        if (!covered && copies.Count == 0) return null;
+        return recent with { Applications = copies.Values.ToArray(), AllProfilesCovered = covered,
+            OldestObservedUtc = recent.OldestObservedUtc.ToUniversalTime() };
     }
 
     private static PackageScan PackageStatus(string? distribution, RegisterApplicationsCommand request)
@@ -74,7 +111,7 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // reported as a Debian package (or vice versa) cannot establish applicability.
         var source = distribution?.Trim().ToLowerInvariant() switch
         {
-            "ubuntu" or "debian" => "dpkg",
+            "ubuntu" or "debian" or "pop" => "dpkg",
             "rocky" or "almalinux" or "rhel" or "redhat" or "sles" or "sled" or "opensuse-leap" => "rpm",
             "alpine" => "apk",
             _ => null
@@ -229,9 +266,9 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
     /// or a reinstall. It is the same null-means-not-reported rule Host.Reregister follows.
     /// </remarks>
     private async Task<int> ReplacePackagesAsync(
-        Guid hostId, IReadOnlyList<PackageEntry> packages, CancellationToken cancellationToken)
+        Host host, IReadOnlyList<PackageEntry> packages, bool attested, CancellationToken cancellationToken)
     {
-
+        var archive = attested ? OsvEcosystem.UbuntuArchiveFor(host.OperatingSystemId, host.OperatingSystemVersionId) : null;
         // Deduped on (name, version): several binary packages routinely share one source
         // package, and the agent reports source names, so "openssl 3.0.2-0ubuntu1.19" arrives
         // once for the CLI and once for the library — each carrying its own binary's
@@ -239,11 +276,15 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // pending binary could be shadowed by an already-current one sharing its source.
         var entities = packages
             .Where(p => !string.IsNullOrWhiteSpace(p.Name) && !string.IsNullOrWhiteSpace(p.Version))
-            .GroupBy(p => (p.Name.Trim(), p.Version.Trim()), StringTupleComparer.Instance)
-            .Select(g => new InstalledPackage(hostId, g.Key.Item1, g.Key.Item2, g.First().Source, MergeUpdateAvailable(g)))
+            // Debian and RPM versions are case-sensitive. Only identical source versions
+            // can share archive proof or an update verdict.
+            .GroupBy(p => (p.Name.Trim(), p.Version.Trim()))
+            .Select(g => new InstalledPackage(host.Id, g.Key.Item1, g.Key.Item2, g.First().Source, MergeUpdateAvailable(g),
+                archive != null && g.All(p => p.UbuntuArchive == archive && p.Source == "dpkg" &&
+                    p.Name == g.Key.Item1 && p.Version == g.Key.Item2) ? archive : null))
             .ToList();
 
-        await _installedPackageRepository.ReplaceForHostAsync(hostId, entities, cancellationToken);
+        await _installedPackageRepository.ReplaceForHostAsync(host.Id, entities, cancellationToken);
         return entities.Count;
     }
 
@@ -262,22 +303,6 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         }
 
         return verdicts.All(v => v == false) ? false : null;
-    }
-
-    /// <summary>Case-insensitive comparison of the (name, version) pair the dedupe groups on.
-    /// dpkg and rpm are both case-sensitive in practice, but a host reporting one name in two
-    /// casings should still produce one row rather than a unique-index surprise.</summary>
-    private sealed class StringTupleComparer : IEqualityComparer<(string, string)>
-    {
-        public static readonly StringTupleComparer Instance = new();
-
-        public bool Equals((string, string) x, (string, string) y) =>
-            StringComparer.OrdinalIgnoreCase.Equals(x.Item1, y.Item1)
-            && StringComparer.OrdinalIgnoreCase.Equals(x.Item2, y.Item2);
-
-        public int GetHashCode((string, string) obj) => HashCode.Combine(
-            StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Item1),
-            StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Item2));
     }
 
     private async Task UpsertPackageManagerUpgradePathsAsync(IReadOnlyList<ApplicationEntry> applications, CancellationToken cancellationToken)

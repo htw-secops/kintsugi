@@ -26,6 +26,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
     public DbSet<SoftwareInventoryReceipt> SoftwareInventoryReceipts => Set<SoftwareInventoryReceipt>();
     public DbSet<KevExposureRefresh> KevExposureRefreshes => Set<KevExposureRefresh>();
+    public DbSet<KevCoverageReview> KevCoverageReviews => Set<KevCoverageReview>();
     public DbSet<KevDeviceClock> KevDeviceClocks => Set<KevDeviceClock>();
     public DbSet<HostKevExposure> HostKevExposures => Set<HostKevExposure>();
     public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();

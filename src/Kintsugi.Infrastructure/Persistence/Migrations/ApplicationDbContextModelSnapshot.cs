@@ -2372,6 +2372,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("UbuntuArchive")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<bool?>("UpdateAvailable")
                         .HasColumnType("boolean");
 
@@ -2446,6 +2450,24 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("native_kev_backlog_snapshots", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.KevCoverageReview", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("GapsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("SyncedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("kev_coverage_review", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.KevDeviceClock", b =>
@@ -3925,16 +3947,31 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("ApplicationsUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("IisWebServerInstalled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("LegacyPackagesUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("OperatingSystemEvidenceUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("OperatingSystemUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool?>("PackagesComplete")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("PackagesUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RecentProfilesJson")
+                        .HasColumnType("jsonb");
 
                     b.HasKey("HostId");
 

@@ -71,6 +71,112 @@ public class RegisterApplicationsCommandHandlerTests
             new RegisterApplicationsCommand("MISSING", Array.Empty<ApplicationEntry>()), CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArchiveProofAndPendingUpdatesBelongToTheExactSourceVersion(bool reversed)
+    {
+        var host = new Host("test", "s", "Pop!_OS (Linux)", operatingSystemId: "pop", operatingSystemVersionId: "22.04");
+        SetUpHost(host);
+        PackageEntry[] packages =
+        [
+            new("pkg", "1.2-0ubuntu1", "dpkg", false, "jammy"),
+            new("pkg", "1.2-0Ubuntu1", "dpkg", false),
+            new("pkg", "1.2-0ubuntu1", "dpkg", true, "jammy")
+        ];
+        if (reversed) Array.Reverse(packages);
+        var result = await CreateHandler().Handle(new("s", [], packages, true), CancellationToken.None);
+        Assert.Equal(2, result.PackageCount);
+        _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(host.Id,
+            It.Is<IEnumerable<InstalledPackage>>(all =>
+                all.Any(p => p.Version == "1.2-0ubuntu1" && p.UbuntuArchive == "jammy" && p.UpdateAvailable == true) &&
+                all.Any(p => p.Version == "1.2-0Ubuntu1" && p.UbuntuArchive == null && p.UpdateAvailable == false)),
+            It.IsAny<CancellationToken>()));
+    }
+
+    [Theory]
+    [InlineData("22.04", true, "jammy", "jammy", "jammy")]
+    [InlineData("22.04", true, "jammy", null, null)]
+    [InlineData("22.04", true, "jammy", "noble", null)]
+    [InlineData("22.04", null, "jammy", "jammy", null)]
+    [InlineData("22.04", true, "noble", "noble", null)]
+    [InlineData("24.04", true, "noble", "noble", "noble")]
+    public async Task PackageArchiveMustAgreeAcrossBinariesAndTheHostRelease(string release, bool? complete,
+        string first, string? second, string? expected)
+    {
+        var host = new Host("test", "s", "Pop!_OS (Linux)", operatingSystemId: "pop", operatingSystemVersionId: release);
+        SetUpHost(host);
+        await CreateHandler().Handle(new("s", [], [new("pkg", "1", "dpkg", UbuntuArchive: first),
+            new("pkg", "1", "dpkg", UbuntuArchive: second)], complete), CancellationToken.None);
+        _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(host.Id,
+            It.Is<IEnumerable<InstalledPackage>>(all => all.Single().UbuntuArchive == expected), It.IsAny<CancellationToken>()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistoricalVersionsHaveTheirOwnBoundsAndDeduplicateToTheLatestObservation(bool reverse)
+    {
+        var host = new Host("test", "S", "Windows 11 24H2 (26100)", operatingSystemVersionId: "26100.1200");
+        SetUpHost(host);
+        var now = DateTimeOffset.UtcNow;
+        var observed = now.AddHours(-1);
+        RecentProfileVersion[] copies =
+        [
+            new("Browser", "1", now.AddHours(-3)),
+            new("Browser", "1", observed),
+            new("Browser", "2"),
+            new("Editor", "1", now.AddMinutes(5)),
+            new("Editor", "2", now.AddHours(-26))
+        ];
+        if (reverse) Array.Reverse(copies);
+        var recent = new RecentUserProfileInventory("26100.1200", now.AddHours(-25), true, copies);
+        await CreateHandler().Handle(new("S", [], ApplicationInventoryComplete: true,
+            AllUserProfilesScanned: false, RecentUserProfileInventory: recent), CancellationToken.None);
+        var call = Assert.Single(_installedPackageRepository.Invocations.Where(i => i.Method.Name == "RecordInventoryAsync"));
+        var saved = Assert.IsType<RecentUserProfileInventory>(call.Arguments[6]);
+        Assert.False(saved.AllProfilesCovered);
+        Assert.Equal(new RecentProfileVersion("Browser", "1", observed), Assert.Single(saved.Applications));
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("empty")]
+    [InlineData("different-build")]
+    [InlineData("stale")]
+    [InlineData("future")]
+    [InlineData("incomplete")]
+    [InlineData("all-live")]
+    [InlineData("legacy")]
+    [InlineData("invalid")]
+    [InlineData("personal")]
+    [InlineData("oversized")]
+    public async Task HistoricalProfileInventoryIsBoundedAndCannotCreateManagedApplications(string scenario)
+    {
+        var host = new Host("test", "S", "Windows 11 24H2 (26100)", operatingSystemVersionId: "26100.1200");
+        SetUpHost(host);
+        var observed = DateTimeOffset.UtcNow.AddHours(scenario switch { "future" => 2, "stale" => -25, _ => -5 });
+        var title = scenario switch { "invalid" => "\t", "personal" => "user@example.com", _ => "Browser" };
+        var copies = Enumerable.Repeat(new RecentProfileVersion(title, "1"),
+            scenario switch { "empty" => 0, "oversized" => 513, _ => 2 }).ToArray();
+        var recent = new RecentUserProfileInventory(scenario == "different-build" ? "26200.1200" : "26100.1200",
+            observed, true, copies);
+        var response = await CreateHandler().Handle(new("S", [],
+            ApplicationInventoryComplete: scenario == "legacy" ? null : scenario != "incomplete",
+            AllUserProfilesScanned: scenario == "all-live", RecentUserProfileInventory: recent), CancellationToken.None);
+        Assert.Equal(0, response.ApplicationCount);
+        _installedApplicationRepository.Verify(r => r.AddRangeAsync(It.Is<IEnumerable<InstalledApplication>>(list =>
+            list.Any()), It.IsAny<CancellationToken>()), Times.Never);
+        _upgradePathRepository.Verify(r => r.AddAsync(It.IsAny<UpgradePath>(), It.IsAny<CancellationToken>()), Times.Never);
+        var receipt = Assert.Single(_installedPackageRepository.Invocations.Where(i => i.Method.Name == "RecordInventoryAsync"));
+        var saved = (RecentUserProfileInventory?)receipt.Arguments[6];
+        if (scenario is not ("valid" or "empty")) { Assert.Null(saved); return; }
+        Assert.NotNull(saved);
+        Assert.Equal(observed, saved.OldestObservedUtc);
+        if (scenario == "empty") Assert.Empty(saved.Applications);
+        else Assert.Equal(new RecentProfileVersion("Browser", "1", observed), Assert.Single(saved.Applications));
+    }
+
     [Fact]
     public async Task Handle_OperatingSystemPackages_NeverBecomeInstalledApplications()
     {
@@ -187,7 +293,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(It.IsAny<Guid>(),
             It.IsAny<IEnumerable<InstalledPackage>>(), It.IsAny<CancellationToken>()), Times.Never);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
-            true, PackageScan.Incomplete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, It.IsAny<CancellationToken>()), Times.Once);
+            true, PackageScan.Incomplete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -206,7 +312,7 @@ public class RegisterApplicationsCommandHandlerTests
 
         Assert.Equal(expected == PackageScan.Incomplete ? 0 : 1, result.PackageCount);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(host.Id, It.IsAny<DateTimeOffset>(),
-            true, expected, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, It.IsAny<CancellationToken>()), Times.Once);
+            true, expected, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -224,7 +330,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
             true, PackageScan.Omitted, It.Is<IReadOnlyList<ReportedApplicationVersion>>(items => items.Count == 2 &&
                 items[0].Name == "Browser" && items[0].Version == "145" && items[0].PerUser &&
-                items[1].Version == "149"), false, It.IsAny<CancellationToken>()), Times.Once);
+                items[1].Version == "149"), false, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -239,7 +345,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedApplicationRepository.Verify(r => r.RemoveRange(It.IsAny<IEnumerable<InstalledApplication>>()), Times.Never);
         _patchFailureRepository.Verify(r => r.GetOutstandingForHostAsync(_host.Id, It.IsAny<CancellationToken>()), Times.Never);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
-            false, PackageScan.Complete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, It.IsAny<CancellationToken>()), Times.Once);
+            false, PackageScan.Complete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

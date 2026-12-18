@@ -30,16 +30,25 @@ public sealed class WindowsKevClient(
         @"\AWindows (10|11)(?: Version ([0-9]{2}H[12]|[0-9]{4}))? for (x64-based|ARM64-based|32-bit) Systems\z", IgnoreCase);
     private static readonly Regex Server = new(
         @"\AWindows Server (20[0-9]{2})(?:, ([0-9]{2}H[12]) Edition)?( \(Server Core installation\))?\z", IgnoreCase);
+    private static readonly Regex FrameworkProduct = new(
+        @"\AMicrosoft \.NET Framework (?:3\.5|(?:3\.5 AND )?4\.[0-9](?:\.[0-9])?(?:/4\.[0-9](?:\.[0-9])?)*)"
+        + @" on Windows (?:(10|11) version ([0-9]{2}H[12]|[0-9]{4})|Server (20[0-9]{2}))\z", IgnoreCase);
     private static readonly Regex KnowledgeBase = new(@"\A(?:KB)?([0-9]{6,8})\z", IgnoreCase);
 
     // A Windows product ID also appears on advisories for optional roles, e.g. IIS and Hyper-V.
     // Require evidence of an inbox OS component before asserting a positive from an OS build.
+    private const string VulnerabilitySuffix =
+        @"(?: (?:Elevation of Privilege|Remote Code Execution|Security Feature Bypass|Information Disclosure|"
+        + @"Denial of Service|Spoofing) Vulnerability)?\z";
     private static readonly Regex OperatingSystemComponent = new(
         @"\A(?:Microsoft )?Windows(?: (?:Kernel|Kernel-Mode Drivers?|Win32k|Win32 Kernel Subsystem|"
         + @"Common Log File System(?: Driver)?|NTFS|Desktop Window Manager(?: Core Library)?|Shell|HTTP\.sys|"
         + @"Ancillary Function Driver for WinSock|Update Stack|Base Driver|Graphics Component))?"
-        + @"(?: (?:Elevation of Privilege|Remote Code Execution|Security Feature Bypass|Information Disclosure|"
-        + @"Denial of Service|Spoofing) Vulnerability)?\z", IgnoreCase);
+        + VulnerabilitySuffix, IgnoreCase);
+    private static readonly Regex IisComponent = new(
+        @"\A(?:(?:Microsoft|Windows) )?(?:Internet Information Services(?: \(IIS\))?|IIS)" + VulnerabilitySuffix, IgnoreCase);
+    private static readonly Regex FrameworkComponent = new(
+        @"\A(?:Microsoft )?\.NET Framework" + VulnerabilitySuffix, IgnoreCase);
 
     public async Task<WindowsKevEvidence> ReadAsync(
         IReadOnlyDictionary<string, DateTimeOffset> publishedByCve, CancellationToken cancellationToken)
@@ -177,7 +186,7 @@ public sealed class WindowsKevClient(
             }
             try
             {
-                if (row.Deserialize<Vulnerability>() is { } vulnerability && Parse(cve, vulnerability, names) is { } fact)
+                if (row.Deserialize<Vulnerability>() is { } vulnerability && Parse(cve, vulnerability, names, month) is { } fact)
                     facts.Add(cve, fact);
             }
             catch (JsonException)
@@ -192,7 +201,7 @@ public sealed class WindowsKevClient(
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value)
             && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static WindowsKevAdvisory? Parse(string cve, Vulnerability row, Dictionary<string, string?> names)
+    private static WindowsKevAdvisory? Parse(string cve, Vulnerability row, Dictionary<string, string?> names, DateOnly month)
     {
         // CVRF ProductStatuses 3 = Known Affected, 4 = Known Not Affected.
         // A document-level CPE can carry a different release's revision or a wildcard.
@@ -222,6 +231,16 @@ public sealed class WindowsKevClient(
             }
         }
 
+        var components = (row.Notes ?? Array.Empty<Note?>()).OfType<Note>().Where(n => n.Type == 7);
+        bool MatchesComponent(Regex component) =>
+            row.Title?.Value is { } title && component.IsMatch(title.Trim())
+            && components.All(n => (n.Title != null || n.Value != null)
+                && (n.Title == null || component.IsMatch(n.Title.Trim()))
+                && (n.Value == null || component.IsMatch(n.Value.Trim())));
+
+        if (MatchesComponent(FrameworkComponent))
+            return ParseFramework(cve, month, statuses, names, fixes);
+
         var products = ImmutableArray.CreateBuilder<WindowsKevProduct>();
         foreach (var (id, unaffected) in statuses)
         {
@@ -235,23 +254,66 @@ public sealed class WindowsKevClient(
 
             foreach (var fix in scoped)
             {
-                var kb = KnowledgeBase.Match(fix.Description?.Value?.Trim() ?? "");
                 products.Add(product with
                 {
                     FixedVersion = WindowsKevEvidence.ParseVersion(fix.FixedBuild?.Trim()),
-                    Kb = kb.Success ? "KB" + kb.Groups[1].Value : null,
+                    Kb = Kb(fix),
                     Hotpatch = fix.SubType?.Contains("hotpatch", StringComparison.OrdinalIgnoreCase) == true
                 });
             }
         }
 
         if (products.Count == 0 && statuses.Values.All(excluded => excluded)) return null;
-        var components = (row.Notes ?? Array.Empty<Note?>()).OfType<Note>().Where(n => n.Type == 7);
-        var core = row.Title?.Value is { } title && OperatingSystemComponent.IsMatch(title.Trim())
-            && components.All(n => (n.Title != null || n.Value != null)
-                && (n.Title == null || OperatingSystemComponent.IsMatch(n.Title.Trim()))
-                && (n.Value == null || OperatingSystemComponent.IsMatch(n.Value.Trim())));
-        return new(cve, products.ToImmutable(), !core);
+        return new(cve, products.ToImmutable(), !MatchesComponent(OperatingSystemComponent))
+        {
+            IisOnly = MatchesComponent(IisComponent) && fixes.Values.All(scoped => scoped.All(f =>
+                IsSecurityUpdate(f) || string.Equals(f.SubType?.Trim(), "Security Hotpatch Update", StringComparison.OrdinalIgnoreCase)))
+        };
+    }
+
+    private static bool IsSecurityUpdate(Fix fix) =>
+        string.Equals(fix.SubType?.Trim(), "Security Update", StringComparison.OrdinalIgnoreCase);
+
+    private static string? Kb(Fix fix)
+    {
+        var match = KnowledgeBase.Match(fix.Description?.Value?.Trim() ?? "");
+        return match.Success ? "KB" + match.Groups[1].Value : null;
+    }
+
+    private static WindowsKevAdvisory? ParseFramework(string cve, DateOnly month, Dictionary<string, bool> statuses,
+        Dictionary<string, string?> names, Dictionary<string, List<Fix>> fixes)
+    {
+        var products = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new HashSet<WindowsFrameworkFix>();
+        var ambiguous = new HashSet<(string Subject, string Kb)>();
+        var unknownRelease = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in statuses.Keys)
+        {
+            if (!names.TryGetValue(id, out var name) || string.IsNullOrWhiteSpace(name) || !products.Add(name.Trim()))
+                return null;
+            if (!fixes.TryGetValue(id, out var scoped)) continue;
+
+            // The same KB may cover several Windows releases. Within a release it must identify
+            // one affected Framework product, with a single conventional security fix.
+            var product = FrameworkProduct.Match(name.Trim());
+            var subject = !product.Success ? null : product.Groups[3].Success
+                ? "windows_server_" + product.Groups[3].Value
+                : "windows_" + product.Groups[1].Value + "_" + product.Groups[2].Value.ToLowerInvariant();
+            foreach (var fix in scoped)
+            {
+                if (Kb(fix) is not { } kb) continue;
+                if (subject == null) unknownRelease.Add(kb);
+                else if (scoped.Count != 1 || !IsSecurityUpdate(fix) || !candidates.Add(new(subject, kb, month)))
+                    ambiguous.Add((subject, kb));
+            }
+        }
+        // An unknown release could overlap any supported branch sharing the KB.
+        candidates.RemoveWhere(f => unknownRelease.Contains(f.Kb) || ambiguous.Contains((f.SubjectKey, f.Kb)));
+        return candidates.Count == 0 ? null : new WindowsKevAdvisory(cve, [], true)
+        {
+            FrameworkFixes = candidates.ToImmutableArray(),
+            FrameworkIncomplete = candidates.Count != statuses.Values.Count(excluded => !excluded)
+        };
     }
 
     private static WindowsKevProduct? Product(string name)
