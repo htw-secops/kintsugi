@@ -80,4 +80,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('host page'), findsOneWidget);
   });
+
+  testWidgets('with nobody online it says so, never "every online PC has it"', (tester) async {
+    final json = {..._json(), 'onlinePcs': 0, 'current': 0, 'updateFailed': 0, 'behind': 0, 'dueSoon': 0, 'restartPending': 0, 'oldBuild': 0, 'cannotTell': 0, 'offlineBehind': 0};
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(body: SingleChildScrollView(child: WindowsUpdatesCard(status: windowsUpdateStatusFromJson(json)))),
+    ));
+
+    expect(find.textContaining('No Windows PC is online right now'), findsOneWidget);
+    expect(find.text('Every online PC has it.'), findsNothing);
+  });
 }
