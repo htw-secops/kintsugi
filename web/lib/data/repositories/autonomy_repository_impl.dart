@@ -36,6 +36,16 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
   }
 
   @override
+  Future<MostExposedDevices> mostExposedDevices({int take = 5}) async {
+    final json = await _api.getJson('$_base/most-exposed-devices', query: {'take': '$take'}) as Map<String, dynamic>;
+    return exposedDevicesFromJson(json);
+  }
+
+  @override
+  Future<EndOfLifeReport> endOfLifeReport() async =>
+      endOfLifeReportFromJson(await _api.getJson('$_base/end-of-life-report') as Map<String, dynamic>);
+
+  @override
   Future<ExposureReport> exposureReport() async =>
       exposureReportFromJson(await _api.getJson('$_base/exposure-report') as Map<String, dynamic>);
 
@@ -52,10 +62,6 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
 
   @override
   Future<void> clearCveTreatment(String cveId) => _api.delete('$_treatments/${Uri.encodeComponent(cveId)}');
-
-  @override
-  Future<EndOfLifeReport> endOfLifeReport() async =>
-      endOfLifeReportFromJson(await _api.getJson('$_base/end-of-life-report') as Map<String, dynamic>);
 
   @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {

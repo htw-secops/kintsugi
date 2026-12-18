@@ -387,6 +387,30 @@ class KevBacklogPoint extends Equatable {
   List<Object?> get props => [dateUtc, devicesOpen, withinTarget, overdue, dueWithin7Days, overdueNotSeen7Days, topCveId, topCveDevices];
 }
 
+/// A device with exploited (KEV) CVEs open. Mirrors `MostExposedDeviceDto`.
+class ExposedDevice extends Equatable {
+  const ExposedDevice({required this.hostId, required this.hostname, required this.exploitedCveCount});
+
+  final String hostId;
+  final String hostname;
+  final int exploitedCveCount;
+
+  @override
+  List<Object?> get props => [hostId, hostname, exploitedCveCount];
+}
+
+/// The answer to "most exposed devices". Mirrors `MostExposedDevicesDto`. [totalDevices] is how many devices have an
+/// exploited CVE open, which can be more than [devices] holds: the server cuts the list to what was asked for.
+class MostExposedDevices extends Equatable {
+  const MostExposedDevices({required this.devices, required this.totalDevices});
+
+  final List<ExposedDevice> devices;
+  final int totalDevices;
+
+  @override
+  List<Object?> get props => [devices, totalDevices];
+}
+
 /// The KEV backlog over time. Mirrors `KevBacklogDto`. [series] holds the recorded days before today and is empty on
 /// the day recording starts: nothing before it is invented. [today] is worked out live.
 class KevBacklog extends Equatable {

@@ -7,6 +7,7 @@ using Kintsugi.Application.Autonomy.Queries.GetAutonomyCauseDevices;
 using Kintsugi.Application.Autonomy.Queries.GetExposureReport;
 using Kintsugi.Application.Autonomy.Queries.GetEndOfLifeReport;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
+using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
 using Kintsugi.WebApi.Filters;
 
 namespace Kintsugi.WebApi.Controllers;
@@ -52,22 +53,12 @@ public class AdminAutonomyController : ControllerBase
     public async Task<ActionResult<KevBacklogDto>> KevBacklog([FromQuery] int days = 60, CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetKevBacklogQuery(days), cancellationToken));
 
-    /// <summary>The known-exploited CVEs still open on a device: how many, how old (CISA's listing date and Kintsugi's own
-    /// first-seen date), by severity, and an estimate of when devices open reaches zero. The same figures as the KEV chart.</summary>
-    [HttpGet("exposure-report")]
-    [ProducesResponseType(typeof(ExposureReportDto), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ExposureReportDto>> GetExposureReport(CancellationToken cancellationToken = default) =>
-        Ok(await _sender.Send(new GetExposureReportQuery(), cancellationToken));
-
-    /// <summary>The same report's CVE rows as a CSV file.</summary>
-    [HttpGet("exposure-report.csv")]
-    [Produces("text/csv")]
-    public async Task<IActionResult> ExposureReportCsv(CancellationToken cancellationToken = default)
-    {
-        var report = await _sender.Send(new GetExposureReportQuery(), cancellationToken);
-        return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.ExposureReport.ToCsv(report)), "text/csv",
-            $"exploited-cves-{report.AsOfUtc:yyyy-MM-dd}.csv");
-    }
+    /// <summary>The devices with the most exploited (KEV) CVEs open, worst first, for the Autonomy page's "Most exposed" card.</summary>
+    /// <param name="take">1 to 500; 5 when outside that.</param>
+    [HttpGet("most-exposed-devices")]
+    [ProducesResponseType(typeof(MostExposedDevicesDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<MostExposedDevicesDto>> MostExposedDevices([FromQuery] int take = 5, CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetMostExposedDevicesQuery(take), cancellationToken));
 
     /// <summary>Which devices run an operating system its vendor no longer fixes, or soon will stop fixing, from endoflife.date. A device it
     /// cannot match is Unknown, never supported.</summary>
@@ -84,6 +75,23 @@ public class AdminAutonomyController : ControllerBase
     {
         var report = await _sender.Send(new GetEndOfLifeReportQuery(), cancellationToken);
         return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.EndOfLifeReport.ToCsv(report)), "text/csv", $"operating-system-support-{DateTime.UtcNow:yyyy-MM-dd}.csv");
+    }
+
+    /// <summary>The known-exploited CVEs still open on a device: how many, how old (CISA's listing date and Kintsugi's own
+    /// first-seen date), by severity, and an estimate of when devices open reaches zero. The same figures as the KEV chart.</summary>
+    [HttpGet("exposure-report")]
+    [ProducesResponseType(typeof(ExposureReportDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ExposureReportDto>> GetExposureReport(CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetExposureReportQuery(), cancellationToken));
+
+    /// <summary>The same report's CVE rows as a CSV file.</summary>
+    [HttpGet("exposure-report.csv")]
+    [Produces("text/csv")]
+    public async Task<IActionResult> ExposureReportCsv(CancellationToken cancellationToken = default)
+    {
+        var report = await _sender.Send(new GetExposureReportQuery(), cancellationToken);
+        return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.ExposureReport.ToCsv(report)), "text/csv",
+            $"exploited-cves-{report.AsOfUtc:yyyy-MM-dd}.csv");
     }
 
     /// <summary>A page of the devices held up by one cause, optionally filtered by name.</summary>

@@ -1,0 +1,1 @@
+{"changes": [{"kind": "fixed", "text": "On CVE Mapping, confirming a pair that is already proposed no longer waits for NVD, so the tick and Confirm this pair answer at once. A pair you type yourself is still checked against NVD's dictionary."}]}

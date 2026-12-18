@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/network/api_exception.dart';
+import '../../core/platform/page_navigator.dart';
 import '../../core/platform/file_saver.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_theme.dart';
@@ -19,12 +20,14 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/autonomy.dart';
 import '../../domain/entities/device_report.dart';
+import '../../domain/entities/exposed_application.dart';
 import '../../domain/entities/host_activity.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import 'autonomy_mapping_review.dart';
+import 'autonomy_most_exposed.dart';
 import 'autonomy_model.dart';
 import 'autonomy_pdf.dart';
 import 'autonomy_rings.dart';
@@ -80,6 +83,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
 
   /// The CVE mapping queue, for the "mappings to check" card. Null until read, and left null if it cannot be: no card.
   MappingReview? _mappingReview;
+
+  /// The card's two lists; each is null when it could not be loaded, and the card leaves that list out.
+  List<ExposedApplication>? _exposedApps;
+  List<ExposedDevice>? _exposedDevices;
   String? _mappingError;
   ReportOptions _options = const ReportOptions();
 
@@ -97,6 +104,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     _loadKev();
     _loadMappingReview();
     _loadReportData();
+    _loadMostExposed();
     _load();
   }
 
@@ -132,6 +140,25 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       } on ApiException {
         if (mounted) setState(() => _endOfLife = null);
       }
+    }
+  }
+
+  Future<void> _loadMostExposed() async {
+    // Registered or not, like the mapping card: a test that pumps this page alone gets no card.
+    if (locator.isRegistered<GetMostExposedDevices>()) {
+      try {
+        final devices = await locator<GetMostExposedDevices>()();
+        if (mounted) setState(() => _exposedDevices = devices.devices);
+      } on ApiException {
+        if (mounted) setState(() => _exposedDevices = null);
+      }
+    }
+    if (!locator.isRegistered<GetExposedApplications>()) return;
+    try {
+      final apps = await locator<GetExposedApplications>()();
+      if (mounted) setState(() => _exposedApps = apps);
+    } on ApiException {
+      if (mounted) setState(() => _exposedApps = null);
     }
   }
 
@@ -325,6 +352,15 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         const SizedBox(height: 16),
         AutonomyRings(data: data, findings: _cves, total: _cveTotal, onAnchor: _goTo, kev: _kev, assessed: _assessed, notAssessed: _notAssessed),
         const SizedBox(height: 16),
+        if (_exposedApps != null || _exposedDevices != null) ...[
+          MostExposedCard(
+            applications: _exposedApps,
+            devices: _exposedDevices,
+            kev: _kev,
+            onOpen: (route) => locator<PageNavigator>().openAppRouteInNewTab(route),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (_mappingReview != null) ...[
           MappingReviewCard(
             review: _mappingReview!,
