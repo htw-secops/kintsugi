@@ -144,6 +144,27 @@ public partial class KevExposureRepositoryTests
     }
 
     [Theory]
+    [InlineData("TestVendor Editor", "Unknown", true)]
+    [InlineData("TestVendor Editor", "  N/A ", true)]
+    [InlineData("TestVendor Editor", "NONE", true)]
+    [InlineData("TestVendor Editor", "unspecified", true)]
+    [InlineData("TestVendor Editor", "Other", false)]
+    [InlineData("TestVendor Editor", "Unknown Inc.", false)]
+    [InlineData("Editor", "Unknown", false)]
+    public async Task InstallerPlaceholdersCannotSupplyOrVetoAVendor(string name, string publisher, bool expected)
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock();
+        db.Add(new InstalledApplication(host.Id, name, "2.5", publisher: publisher));
+        var reading = await Refresh(db, clock, await WithApplications(clock, RuleFor(v.CveId, "testvendor:editor")));
+        Assert.Equal(expected ? 1 : 0, reading.Managed().Count());
+        Assert.Equal(expected ? 1 : 0, reading.Refresh.Coverage!.AssessedApplicationsWithoutMapping);
+        Assert.Empty(await db.CpeMappings.ToListAsync());
+    }
+
+    [Theory]
     [InlineData("Example, Inc.", true)]
     [InlineData("Example Software", false)]
     [InlineData("Example Corporation", true)]

@@ -79,7 +79,14 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
             .ToDictionary(a => CpeMapping.Normalize(a.Name));
         var byTitle = new Dictionary<string, WindowsPackageFamily>();
         var rejected = new HashSet<string>();
-        var complete = report.Complete && report.Families is { Count: <= 512 };
+        var complete = report.Complete && report.Families is { Count: <= 512 } &&
+            report.DisputedTitles is null or { Count: 0 };
+        // Keep only keys from this inventory. The agent can reject a binding,
+        // never introduce a title, by reporting an ambiguous version or scope.
+        if (report.DisputedTitles is { Count: > 0 and <= 512 } disputes)
+            foreach (var name in disputes)
+                if (name is { Length: > 0 and <= 255 } && primary.TryGetValue(CpeMapping.Normalize(name), out var app))
+                    rejected.Add(CpeMapping.Normalize(app.Name));
         // An invalid package cannot vouch for another copy with the same
         // name. Preserve independently verified titles and the separate MSI read.
         foreach (var row in report.Families is { Count: <= 512 } families ? families : [])
@@ -96,7 +103,7 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
                 (byTitle.TryGetValue(title, out var existing) && !row.Family.Equals(existing.Family, StringComparison.OrdinalIgnoreCase)))
             {
                 complete = false;
-                rejected.Add(title);
+                if (primary.ContainsKey(title)) rejected.Add(title);
                 byTitle.Remove(title);
                 continue;
             }
@@ -120,7 +127,8 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
                 verified.Add(code.ToString("B"));
             }
         }
-        return new(complete, byTitle.Values.ToArray(), verified.Count > 0 ? verified : null);
+        return new(complete, byTitle.Values.ToArray(), verified.Count > 0 ? verified : null,
+            rejected.Count > 0 ? rejected.Order(StringComparer.Ordinal).ToArray() : null);
     }
 
     // A signed-out profile can contain an application absent from the live report. Keep
@@ -192,7 +200,7 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
                 row.Version is not { Length: > 0 and <= 64 }) continue;
             var key = (CpeMapping.Normalize(row.Name), row.Version, perUser);
             var value = row.Publisher?.Trim();
-            if (string.IsNullOrEmpty(value) || value.Length > 128 ||
+            if (string.IsNullOrEmpty(value) || value.Length > 128 || InstalledApplication.IsPlaceholderPublisher(value) ||
                 value.Any(c => char.IsControl(c) || c is '\\' or '/' or '@' or ':') ||
                 value.Contains("S-1-", StringComparison.OrdinalIgnoreCase) ||
                 (result.TryGetValue(key, out var previous) && !string.Equals(value, previous, StringComparison.OrdinalIgnoreCase)))

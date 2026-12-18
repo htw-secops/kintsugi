@@ -753,9 +753,11 @@ evidence cannot establish a finding or a safe fix. The Acrobat regression tests 
 9.4.2 and reject a modern 26.003.22210 for CVE-2011-0609.
 
 After all pages validate, the worker requests up to 100 CISA IDs missing from
-`hasKev`, newest first, in one `cveIds` request with a 40-second deadline. Reject a
-malformed supplement as a unit. Missing records and absent version rules remain
-unresolved and are retried on the next hourly generation.
+`hasKev` in one `cveIds` request with a 40-second deadline. Try new IDs first,
+newest first within that group, then retry the least recently attempted IDs.
+The process remembers this order across hourly client scopes even on failure.
+Reject a malformed supplement as a unit. Missing records and absent version
+rules remain unresolved. Only the current generation can supply a rule.
 
 The worker checks every five minutes and normally refreshes hourly. Publisher evidence expires
 after three hours. A failed refresh keeps the original timestamp. Microsoft documents are limited
@@ -801,7 +803,8 @@ an unambiguous vendor and product, a usable version and applicable rule for a de
 Bare titles require corroboration from the installer publisher or a matching WinGet
 identifier from the same machine. The Windows agent can include `applicationPublishers`
 on a complete report. Bind each to its exact name, version and per-user scope, omit
-conflicts and discard previous publisher data when a version changes. Keep this evidence
+conflicts and discard previous publisher data when a version changes. Ignore installer
+placeholders such as `Unknown` when checking the vendor. Keep this evidence
 out of the integration payload and general suggestion requests.
 
 For Windows, the optional WinGet directory refresh downloads a single public
@@ -819,7 +822,10 @@ the Windows Installer registry. A manager must have its own identifier and a chi
 on the same device. Its CLI version cannot stand in for the installer's build.
 Only an explicit product version rule can make a detection. Independent identities
 with no matching rule stay visible under `applications_without_rule` and keep the
-host pending. A disputed name cannot discard the other verified package families.
+host pending. A conflicting dotted version in an MSI title cannot establish
+checked coverage. A rejected package family stays disputed for that primary
+title until the next application inventory. Its linked MSIX identifier cannot
+undo the rejection. Other verified package families remain usable.
 
 **Mapping decisions and exceptions have a scope.** General CVE discovery uses confirmed
 mappings. Prioritise untried, widely installed subjects and queue versions after any

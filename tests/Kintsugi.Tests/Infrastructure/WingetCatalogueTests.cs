@@ -138,6 +138,8 @@ public partial class KevExposureRepositoryTests
     [InlineData("other-host", 0)]
     [InlineData("wrong-scope", 1)]
     [InlineData("conflicting-family", 1)]
+    [InlineData("rejected-family", 1)]
+    [InlineData("sibling-dispute", 2)]
     [InlineData("version-disagreement", 1)]
     [InlineData("unlinked", 0)]
     [InlineData("other-manager", 0)]
@@ -171,6 +173,9 @@ public partial class KevExposureRepositoryTests
         if (variant == "conflicting-family")
             db.SoftwareInventoryReceipts.Local.Single().Record(clock.Now, true, allUserProfilesScanned: true,
                 windowsPackages: new(true, [new(app.Name, app.Version, false, "Example.App_1111111111111")]));
+        if (variant is "rejected-family" or "sibling-dispute")
+            db.SoftwareInventoryReceipts.Local.Single().Record(clock.Now, true, allUserProfilesScanned: true,
+                windowsPackages: new(false, [], DisputedTitles: [variant == "rejected-family" ? "example.app" : "example.other"]));
         db.AddRange(manager, app, Earlier(host, v, old, app.Name, "nvd-kev-auto"));
         var store = await WithApplications(clock, RuleFor(v.CveId, "microsoft:app_installer"));
         var reading = await Refresh(db, clock, store);
@@ -205,6 +210,10 @@ public partial class KevExposureRepositoryTests
     [InlineData("exact", true)]
     [InlineData("no-proof", false)]
     [InlineData("title-version", false)]
+    [InlineData("short-conflict", false)]
+    [InlineData("directory-conflict", false)]
+    [InlineData("short-match", true)]
+    [InlineData("not-a-version", true)]
     [InlineData("wrong-product", false)]
     [InlineData("other-scope", false)]
     [InlineData("no-publisher", false)]
@@ -217,9 +226,16 @@ public partial class KevExposureRepositoryTests
         WindowsHost(db, host);
         var clock = new Clock();
         var code = Guid.NewGuid().ToString("B");
-        var name = variant == "title-version" ? "Reader 1.2.0" : "Reader";
+        var name = variant switch
+        {
+            "title-version" => "Reader 1.2.0",
+            "short-conflict" or "short-match" or "directory-conflict" => "Reader 1.2",
+            "not-a-version" => "Reader 1..2",
+            _ => "Reader"
+        };
+        var version = variant switch { "short-conflict" or "directory-conflict" => "1.3", "short-match" => "1.2", _ => "1.2.3" };
         var first = clock.Now.AddDays(-4);
-        db.AddRange(new InstalledApplication(host.Id, name, "1.2.3", code, perUserOnly: variant == "other-scope",
+        db.AddRange(new InstalledApplication(host.Id, name, version, code, perUserOnly: variant == "other-scope",
                 publisher: variant == "no-publisher" ? null : "Example Inc."),
             Earlier(host, v, first, name, "nvd-kev-auto"));
         var receipt = db.SoftwareInventoryReceipts.Local.Single();
@@ -228,6 +244,12 @@ public partial class KevExposureRepositoryTests
                 [variant == "wrong-product" ? Guid.NewGuid().ToString("B") : code]));
         if (variant == "later-report") receipt.Record(clock.Now, true, allUserProfilesScanned: true);
         var store = await WithApplications(clock, RuleFor(v.CveId, variant == "pending-cve" ? "other:reader" : "other:editor"));
+        if (variant == "directory-conflict")
+        {
+            var directory = new WingetCatalogue(clock.Now);
+            directory.Add(new("Example.Reader", name, "example"), [Guid.Parse(code)], []);
+            store.Publish(store.Current with { Winget = directory });
+        }
         var reading = await Refresh(db, clock, store);
         Assert.Empty(reading.Managed());
         var coverage = reading.Refresh.Coverage!;

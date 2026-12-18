@@ -4,6 +4,7 @@ using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 using Kintsugi.Infrastructure.Vulnerabilities;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Kintsugi.Tests.Infrastructure;
@@ -102,6 +103,38 @@ public sealed class NvdKevIndexTests
         using var stop = new CancellationTokenSource();
         var cancelled = new Pages(bulk, Page(0, 0)) { OnRequest = i => { if (i == 2) stop.Cancel(); } };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Client(cancelled).ReadKevAsync(null, ids, stop.Token));
+    }
+
+    [Fact]
+    public async Task MissingAdvisoriesRotateAcrossHourlyClientScopesEvenAfterSuccessOrFailure()
+    {
+        var ids = Enumerable.Range(1000, 201).Select(i => $"CVE-2026-{i}").ToArray();
+        var bulk = Page(0, 1, Advisory(ChromeId, One(Match())));
+        var pages = new Pages(bulk, Page(0, 1, Advisory(ids[0], One(Match()))),
+            bulk, new HttpResponseMessage(HttpStatusCode.TooManyRequests),
+            bulk, Page(0, 1, Advisory(ids[200], One(Match()))),
+            bulk, Page(0, 0));
+        var services = new ServiceCollection().AddSingleton<NvdRateLimiter>().AddSingleton<NvdSupplementRotation>();
+        services.AddHttpClient<INvdKevClient, NvdClient>().ConfigurePrimaryHttpMessageHandler(() => pages);
+        await using var provider = services.BuildServiceProvider();
+        async Task<INvdKevIndex> Read(string[] active)
+        {
+            using var scope = provider.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<INvdKevClient>().ReadKevAsync("key", active, Ct);
+        }
+
+        var active = new[] { ChromeId, ids[0], "invalid" }.Concat(ids).ToArray();
+        Assert.True((await Read(active)).Evaluate(Chrome, "1.0", "windows")[ids[0]]);
+        Assert.Single((await Read(active)).Published);
+        var third = await Read(active);
+        Assert.True(third.Evaluate(Chrome, "1.0", "windows")[ids[200]]);
+        Assert.DoesNotContain(ids[0], third.Published.Keys);
+        await Read([ids[150], "CVE-2026-9000", ChromeId]);
+        Assert.Equal(8, pages.Requests.Count);
+        Assert.Equal("?cveIds=" + string.Join(',', ids.Take(100)), pages.Requests[1].Query);
+        Assert.Equal("?cveIds=" + string.Join(',', ids.Skip(100).Take(100)), pages.Requests[3].Query);
+        Assert.Equal("?cveIds=" + string.Join(',', ids.Take(99).Prepend(ids[200])), pages.Requests[5].Query);
+        Assert.Equal("?cveIds=CVE-2026-9000," + ids[150], pages.Requests[7].Query);
     }
 
     [Fact]

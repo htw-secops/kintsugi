@@ -329,6 +329,7 @@ public class RegisterApplicationsCommandHandlerTests
                 new("Reader", "1", false, "First"), new("Reader", "1", false, "Second"),
                 new("Reader", "1", false, "First"), new("Tool", "1", false, "user@example.org"),
                 new("Runtime", "4", false, "Older"), new("Runtime", "5", null, "No scope"),
+                new("Runtime", "5", false, "  UnKnOwN  "),
                 new("Other", "1", true, "Absent")
             ]), CancellationToken.None);
         Assert.Equal(4, result.ApplicationCount);
@@ -407,20 +408,35 @@ public class RegisterApplicationsCommandHandlerTests
         }
     }
 
-    [Fact]
-    public async Task DisputedStoreTitleKeepsItsSiblingsAndCannotBeReintroducedByAnotherRow()
+    [Theory]
+    [InlineData("families")]
+    [InlineData("agent")]
+    [InlineData("winget")]
+    public async Task DisputedStoreTitleKeepsItsSiblingsAndCannotBeReintroducedByAnotherRow(string reason)
     {
         var host = new Host("workstation", "test", "Windows 11 Pro 24H2 (26100)");
         SetUpHost(host);
         WindowsPackageFamily a = new("Example.App", "1.2.3.4", false, "Example.App_1111111111111");
         WindowsPackageFamily b = new("Example.Other", "1.2.3.4", false, "Example.Other_1111111111111");
-        await CreateHandler().Handle(new("test", [new(a.Name, a.Version), new(b.Name, b.Version)],
-            ApplicationInventoryComplete: true, WindowsPackageInventory: new(true,
-                [a, b, a with { Family = "Example.App_2222222222222" }, a])), CancellationToken.None);
+        var app = reason == "winget"
+            ? new ApplicationEntry(a.Name, a.Version, "winget", @"MSIX\Example.App_1.2.3.4_x64__2222222222222")
+            : new ApplicationEntry(a.Name, a.Version);
+        await CreateHandler().Handle(new("test", [app, new(b.Name, b.Version)],
+            ApplicationInventoryComplete: true, WindowsPackageInventory: new(true, reason == "families"
+                ? [a, b, a with { Family = "Example.App_2222222222222" }, a] : [a, b],
+                DisputedTitles: reason == "agent" ? [" EXAMPLE.App ", "absent", "example.app"] : null)), CancellationToken.None);
         var stored = (WindowsPackageInventory?)_installedPackageRepository.Invocations
             .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync)).Arguments[7];
         Assert.False(stored!.Complete);
         Assert.Equal(b.Name, Assert.Single(stored.Families).Name);
+        Assert.Equal("example.app", Assert.Single(stored.DisputedTitles!));
+        var receipt = new SoftwareInventoryReceipt(host.Id);
+        var now = DateTimeOffset.UtcNow;
+        receipt.RecordOperatingSystem(now);
+        receipt.Record(now, true, windowsPackages: stored);
+        Assert.Equal("example.app", Assert.Single(receipt.WindowsPackages()!.DisputedTitles!));
+        receipt.Record(now.AddMinutes(1), true, windowsPackages: new(true, [a, b]));
+        Assert.Null(receipt.WindowsPackages()!.DisputedTitles);
     }
 
     [Fact]
@@ -443,6 +459,7 @@ public class RegisterApplicationsCommandHandlerTests
     [InlineData("exact")]
     [InlineData("wrong-code")]
     [InlineData("missing-publisher")]
+    [InlineData("placeholder-publisher")]
     [InlineData("wrong-version")]
     [InlineData("other-scope")]
     [InlineData("per-user")]
@@ -462,7 +479,8 @@ public class RegisterApplicationsCommandHandlerTests
             test == "oversize" ? 513 : 1).ToArray();
         await CreateHandler().Handle(new("test", rows, ApplicationInventoryComplete: true,
             ApplicationPublishers: test == "missing-publisher" ? null :
-                [new("Editor", test == "wrong-version" ? "2.1" : "2.0", test is "per-user" or "other-scope", "Example")],
+                [new("Editor", test == "wrong-version" ? "2.1" : "2.0", test is "per-user" or "other-scope",
+                    test == "placeholder-publisher" ? "None" : "Example")],
             WindowsPackageInventory: new(true, [], test == "absent" ? null : codes)), CancellationToken.None);
         var stored = (WindowsPackageInventory?)_installedPackageRepository.Invocations
             .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync)).Arguments[7];

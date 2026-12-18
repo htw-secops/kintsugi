@@ -66,7 +66,10 @@ foreach ($p in @(Get-AppxPackage -AllUsers -PackageTypeFilter Framework, Resourc
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications'
 if (Test-Path -LiteralPath $key) {
     foreach ($k in @(Get-ChildItem -LiteralPath $key)) {
-        if ($notApps.ContainsKey($k.PSChildName)) { continue }
+        if ($notApps.ContainsKey($k.PSChildName)) {
+            Write-Output ("FAMILY_PROVISIONED`t" + $k.PSChildName)
+            continue
+        }
         Write-Output ("PROVISIONED`t" + $k.PSChildName)
     }
 }
@@ -124,6 +127,9 @@ pub fn scan() -> (Vec<InstalledApp>, Option<Families>) {
 pub struct WindowsPackageInventory {
     pub complete: bool,
     families: Vec<PackageFamily>,
+    /// A linked WinGet id must not restore evidence rejected for this primary row.
+    #[serde(rename = "disputedTitles", skip_serializing_if = "Vec::is_empty")]
+    disputed_titles: Vec<String>,
     /// Only product codes already present in this inventory and independently
     /// matched to the machine's Windows Installer registration.
     #[serde(rename = "installerCodes", skip_serializing_if = "Vec::is_empty")]
@@ -143,7 +149,9 @@ struct PackageFamily {
 /// publisher when two families use the same name, even at different versions.
 #[derive(Default)]
 pub struct Families {
-    by_name: BTreeMap<String, Option<(String, std::collections::HashSet<String>)>>,
+    // Installed versions start per-user. Only provisioning of that very same
+    // signed family and version can establish machine scope.
+    by_name: BTreeMap<String, Option<(String, HashMap<String, bool>)>>,
 }
 
 impl Families {
@@ -165,9 +173,23 @@ impl Families {
             let entry = result.by_name.entry(key).or_insert_with(|| Some((family.to_owned(), Default::default())));
             if let Some((seen, versions)) = entry {
                 if family.eq_ignore_ascii_case(seen) {
-                    versions.insert(version.to_owned());
+                    versions.insert(version.to_owned(), false);
                 } else {
                     *entry = None;
+                }
+            }
+        }
+        // Keep framework scope separate from the primary inventory reducer.
+        // Provisioning alone never supplies a signature or an installed copy.
+        for full in output.lines().filter_map(|line| line.strip_prefix("PROVISIONED\t")
+            .or_else(|| line.strip_prefix("FAMILY_PROVISIONED\t"))) {
+            let Some((name, version, publisher)) = split_full_name(full) else { continue };
+            let Some(row) = result.by_name.get_mut(&name.to_ascii_lowercase()) else { continue };
+            if let Some((family, versions)) = row {
+                if !family.eq_ignore_ascii_case(&format!("{name}_{publisher}")) {
+                    *row = None;
+                } else if let Some(provisioned) = versions.get_mut(version) {
+                    *provisioned = true;
                 }
             }
         }
@@ -188,18 +210,21 @@ impl Families {
             let store = app.name == crate::system_info::MICROSOFT_STORE_NAME;
             let key = if store { "microsoft.windowsstore".to_owned() } else { app.name.to_ascii_lowercase() };
             let Some(row) = self.by_name.get(&key) else { continue };
-            let Some((family, versions)) = row else {
+            if result.families.len() + result.disputed_titles.len() == 512 { return WindowsPackageInventory::default(); }
+            let per_user = app.per_user_only.unwrap_or(false);
+            let binding = row.as_ref().filter(|(family, versions)| {
+                versions.get(&app.version).copied() == Some(!per_user) &&
+                    (!store || family.eq_ignore_ascii_case("Microsoft.WindowsStore_8wekyb3d8bbwe"))
+            });
+            let Some((family, _)) = binding else {
                 result.complete = false;
+                result.disputed_titles.push(app.name.clone());
                 continue;
             };
-            if !versions.contains(&app.version) || (store && !family.eq_ignore_ascii_case("Microsoft.WindowsStore_8wekyb3d8bbwe")) {
-                continue;
-            }
-            if result.families.len() == 512 { return WindowsPackageInventory::default(); }
             result.families.push(PackageFamily {
                 name: app.name.clone(),
                 version: app.version.clone(),
-                per_user: app.per_user_only.unwrap_or(false),
+                per_user,
                 family: family.clone(),
             });
         }
@@ -351,6 +376,50 @@ mod tests {
         apps[0].version = "1.2.3.4".into();
         apps[0].application_identifier = Some("uninstall-key".into());
         assert!(families.bind(&apps).families.is_empty());
+    }
+
+    #[test]
+    fn provisioning_must_match_the_signed_version_and_publisher_of_the_primary_copy() {
+        for (provisioned, accepted) in [
+            ("example.app_1.0.0.0_neutral_~_abcd1234efg56", true),
+            ("Example.App_2.0.0.0_x64__abcd1234efg56", false),
+            ("Example.App_1.0.0.0_x64__2222222222222", false),
+        ] {
+            let output = format!("INSTALLED\tExample.App\t1.0.0.0\tabcd1234efg56\n\
+                FAMILY\tExample.App_abcd1234efg56\t1.0.0.0\nPROVISIONED\t{provisioned}\nDONE");
+            let apps = parse(&output).unwrap();
+            assert_eq!(apps[0].version, "1.0.0.0");
+            assert_eq!(apps[0].per_user_only, None, "the ordinary inventory reducer stays unchanged");
+            let bound = Families::parse(&output).unwrap().bind(&apps);
+            assert_eq!(bound.complete, accepted);
+            assert_eq!(bound.families.len(), if accepted { 1 } else { 0 });
+            if accepted {
+                assert!(!bound.families[0].per_user);
+                assert!(bound.disputed_titles.is_empty());
+            } else {
+                assert_eq!(serde_json::to_value(&bound).unwrap(), serde_json::json!({
+                    "complete":false, "families":[], "disputedTitles":["Example.App"]
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn a_framework_can_only_bind_to_the_exact_reported_winget_scope() {
+        let family = "FAMILY\tExample.Runtime_1111111111111\t1.0.0.0\n";
+        let provisioned = "FAMILY_PROVISIONED\tExample.Runtime_1.0.0.0_x64__1111111111111\n";
+        let text = format!("{family}{provisioned}DONE");
+        assert!(parse(&text).unwrap().is_empty(), "no new inventory rows for frameworks");
+        let mut apps = parse("PROVISIONED\tExample.Runtime_1.0.0.0_x64__1111111111111\nDONE").unwrap();
+        apps[0].package_manager = Some(crate::system_info::WINGET_NAME.into());
+        apps[0].application_identifier = Some(r"MSIX\Example.Runtime_1.0.0.0_x64__1111111111111".into());
+        let machine = Families::parse(&text).unwrap();
+        assert_eq!(machine.bind(&apps).families.len(), 1);
+        let user = Families::parse(&format!("{family}DONE")).unwrap();
+        assert!(user.bind(&apps).families.is_empty());
+        apps[0].per_user_only = Some(true);
+        assert!(machine.bind(&apps).families.is_empty());
+        assert!(user.bind(&apps).families[0].per_user);
     }
 
     #[test]

@@ -50,11 +50,18 @@ public partial class NvdClient : INvdClient, INvdKevClient
 
     private readonly HttpClient _httpClient;
     private readonly NvdRateLimiter _rateLimiter;
+    private readonly NvdSupplementRotation _supplements;
     private readonly ILogger<NvdClient> _logger;
 
     public NvdClient(HttpClient httpClient, NvdRateLimiter rateLimiter, ILogger<NvdClient> logger)
+        : this(httpClient, rateLimiter, logger, new NvdSupplementRotation()) { }
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public NvdClient(HttpClient httpClient, NvdRateLimiter rateLimiter, ILogger<NvdClient> logger,
+        NvdSupplementRotation supplements)
     {
         _httpClient = httpClient;
+        _supplements = supplements;
         // NVD is habitually slow under load and answers a wide query in tens of seconds.
         _httpClient.Timeout = TimeSpan.FromSeconds(120);
         _httpClient.MaxResponseContentBufferSize = 64 * 1024 * 1024;

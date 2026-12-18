@@ -17,6 +17,7 @@ internal sealed class KevApplicationIndex
     {
         public bool ManagesPackages { get; init; }
         public bool RegisteredInstaller { get; init; }
+        public bool DisputedFamily { get; init; }
     }
     private sealed class Entry
     {
@@ -117,10 +118,14 @@ internal sealed class KevApplicationIndex
 
     private Result Resolve(string subject, string version, Installation app)
     {
-        var direct = Find(subject, version, app.Winget, app.Publisher);
+        var publisher = InstalledApplication.IsPlaceholderPublisher(app.Publisher) ? null : Publisher(app.Publisher!);
+        var direct = Find(subject, version, app.Winget, publisher);
         if (app == default) return direct;
         if (subject.Any(char.IsControl) || subject.Contains('…') ||
             subject.EndsWith("...", StringComparison.Ordinal)) return Unknown;
+        // The reporting agent or the receipt rejected this binding. The linked
+        // MSIX identifier cannot independently resolve the same disagreement.
+        if (app.DisputedFamily) return new(null, direct.Candidates);
 
         // The manager's own version is read from its CLI. Require its identifier
         // and a child on this host. A CLI version is not the version of its
@@ -145,11 +150,15 @@ internal sealed class KevApplicationIndex
         var title = Title(subject, version);
         Guid? code = Guid.TryParseExact(app.Installer, "B", out var msi) && msi != Guid.Empty ? msi : null;
         var entry = _directory?.Resolve(app.Winget, code, app.Family);
-        var publisher = app.Publisher == null ? null : Publisher(app.Publisher);
-        if (publisher is "" or "unknown" or "n/a" or "none" or "unspecified") publisher = null;
         if (entry?.Publisher is { } registered && publisher != null &&
             Publisher(registered).Replace(" ", "") != publisher.Replace(" ", ""))
             return new(null, direct.Candidates);
+
+        // Both installer registry views and the directory can repeat a stale
+        // display name. Resolve a version disagreement before counting any of them.
+        if (code != null && title.Split(' ').Any(word => word != version && word.Contains('.') &&
+                word.Split('.').All(part => part.Length > 0 && part.All(char.IsAsciiDigit))))
+            return new(null, direct.Candidates, publisher is { Length: >= 2 });
 
         // Only an exact title, a full package id or an OS-verified family can
         // corroborate a directory entry. A bare MSI GUID is not a product name.
@@ -191,14 +200,8 @@ internal sealed class KevApplicationIndex
 
         // Windows Installer can independently corroborate a machine MSI absent
         // from the public directory. Neither registry view establishes a CPE.
-        // A conflicting embedded build must stay pending even if both views
-        // contain exactly the same stale display name.
         if (publisher is { Length: >= 2 } && app.RegisteredInstaller && code != null)
-        {
-            var embeddedBuild = title.Split(' ').Any(word => word.Count(c => c == '.') >= 2 &&
-                word.All(c => char.IsAsciiDigit(c) || c == '.') && word != version);
-            return new(null, direct.Candidates, true, !embeddedBuild);
-        }
+            return new(null, direct.Candidates, true, true);
 
         // One registry view identifies a local installation only.
         if (publisher is { Length: >= 2 } && (code != null ||
@@ -224,10 +227,7 @@ internal sealed class KevApplicationIndex
         var candidates = package != null || publisher != null
             ? names.Qualified.Concat(names.Bare).Distinct() : names.Qualified.AsEnumerable();
         if (publisher != null)
-        {
-            var vendor = Publisher(publisher);
-            candidates = candidates.Where(p => Publisher(p.Vendor) == vendor);
-        }
+            candidates = candidates.Where(p => Publisher(p.Vendor) == publisher);
         if (package != null)
         {
             static string PackageId(KevProduct p) =>

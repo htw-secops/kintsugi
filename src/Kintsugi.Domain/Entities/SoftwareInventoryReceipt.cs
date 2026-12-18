@@ -46,8 +46,10 @@ public sealed record WindowsPackageFamily(string Name, string Version, bool? Per
         return Matches(name, version, family) ? family.ToLowerInvariant() : null;
     }
 }
+/// <summary>Disputes apply only to the primary row on this receipt. An absent
+/// family on an older client differs from a family rejected for that title.</summary>
 public sealed record WindowsPackageInventory(bool Complete, IReadOnlyList<WindowsPackageFamily> Families,
-    IReadOnlyList<string>? InstallerCodes = null);
+    IReadOnlyList<string>? InstallerCodes = null, IReadOnlyList<string>? DisputedTitles = null);
 
 /// <summary>An applications-only update has no bearing on the previous package scan.
 /// Older inventories can populate the ordinary package list but do not certify its completeness.</summary>

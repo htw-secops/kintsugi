@@ -1565,8 +1565,10 @@ MSIX rows that hour and logs why. A software title detects these rows by name or
 
 The same pass collects optional reporting evidence for the primary installation
 of each name. Keep Store and System signed package families only for installed
-copies with the same name, version and scope. Include frameworks already on the
-list. A family conflict makes this part incomplete. The separate publisher list
+copies with the same name, version and scope. Require provisioning for that
+specific family and version before reporting machine scope. Include frameworks
+already on the list. Report conflicts in `disputedTitles` so a WinGet identifier
+cannot reinstate the rejected family. The separate publisher list
 requires agreement across registry observations for one name, version and scope.
 For a machine MSI the service can corroborate an already reported product code
 against the machine Installer registry's name, version and publisher. These reads

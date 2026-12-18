@@ -19,6 +19,30 @@ public interface INvdKevIndex
     IReadOnlyDictionary<string, bool?> Evaluate(KevProduct product, string version, string? platform);
 }
 
+/// <summary>Typed clients are recreated every refresh. Share the order in which
+/// missing public CVEs were attempted, never the results or their freshness.</summary>
+public sealed class NvdSupplementRotation
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<string, long> _attempted = new(StringComparer.Ordinal);
+    private long _sequence;
+
+    internal string[] Next(IEnumerable<string> missing)
+    {
+        var ids = missing.Distinct(StringComparer.Ordinal).ToArray();
+        lock (_gate)
+        {
+            foreach (var resolved in _attempted.Keys.Except(ids, StringComparer.Ordinal).ToArray())
+                _attempted.Remove(resolved);
+            // A stable sort keeps the caller's newest-first order for untried IDs.
+            // Even an unavailable supplement moves to the back of the queue.
+            var batch = ids.OrderBy(id => _attempted.GetValueOrDefault(id)).Take(100).ToArray();
+            foreach (var id in batch) _attempted[id] = ++_sequence;
+            return batch;
+        }
+    }
+}
+
 /// <summary>
 /// Download the public KEV subset once. A version-specific virtualMatchString omits some bounded
 /// wildcard CPEs, even for widely used browsers. Never send the installed inventory to this endpoint.
@@ -76,10 +100,9 @@ public partial class NvdClient
             if (published.Count == total)
             {
                 // NVD can publish a CVE and its affected versions before adding the hasKev
-                // flag. Retry missing public IDs with the next hourly index, even if the
-                // initial lookup has no configurations. No inventory leaves the server.
-                var missing = cisaIds.Where(id => ValidId(id) && !published.ContainsKey(id))
-                    .Distinct(StringComparer.Ordinal).Take(100).ToArray();
+                // flag. Rotate missing public IDs across hourly refreshes, including
+                // those with no configurations. No inventory leaves the server.
+                var missing = _supplements.Next(cisaIds.Where(id => ValidId(id) && !published.ContainsKey(id)));
                 if (missing.Length > 0)
                     foreach (var cve in await SupplementAsync(missing, apiKey, cancellationToken)) Add(cve);
                 return new KevIndex(published.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),

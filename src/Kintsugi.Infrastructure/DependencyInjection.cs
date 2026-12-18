@@ -264,6 +264,7 @@ public static class DependencyInjection
         services.AddSingleton<KevEvidenceStore>();
         services.AddScoped<IAutomaticPatchGuard, AutomaticPatchGuard>();
         services.AddSingleton<NvdRateLimiter>();
+        services.AddSingleton<NvdSupplementRotation>();
         // OSV, for Linux distribution packages. Deliberately not behind NvdRateLimiter: that
         // limiter exists for NVD's per-address window, and OSV publishes no key and no limit.
         services.AddHttpClient<IOsvClient, OsvClient>();

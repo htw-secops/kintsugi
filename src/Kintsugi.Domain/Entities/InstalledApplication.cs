@@ -13,6 +13,10 @@ public class InstalledApplication : BaseEntity
     [System.Text.Json.Serialization.JsonIgnore]
     public string? Publisher { get; private set; }
 
+    /// <summary>Installer defaults convey no vendor identity.</summary>
+    public static bool IsPlaceholderPublisher(string? value) =>
+        value?.Trim().ToLowerInvariant() is null or "" or "unknown" or "none" or "n/a" or "unspecified";
+
     /// <summary>
     /// The app bundle's CFBundleIdentifier (e.g. "com.example.MyApp"). Null for
     /// applications not sourced from a scanned app bundle, e.g. Homebrew entries.

@@ -52,6 +52,7 @@ internal sealed partial class KevInventoryBuilder
     private readonly HashSet<Guid> _appsCurrent = [], _osCurrent = [];
     private readonly HashSet<Guid> _corroborated = [];
     private readonly Dictionary<(Guid Host, string Name, string Version, bool User), string> _families = [];
+    private readonly HashSet<(Guid Host, string Name)> _disputedFamilies = [];
     private readonly HashSet<(Guid Host, Guid Code)> _registeredInstallers = [];
     private readonly HashSet<string> _unmapped = [], _suggested = [], _unresolved = [];
     private readonly HashSet<(Guid, string)> _uncertain = [];
@@ -130,6 +131,8 @@ internal sealed partial class KevInventoryBuilder
                 foreach (var row in packages.Families)
                     if (row.PerUser is { } user)
                         _families[(host.Id, CpeMapping.Normalize(row.Name), row.Version, user)] = row.Family;
+                foreach (var title in packages.DisputedTitles ?? [])
+                    _disputedFamilies.Add((host.Id, CpeMapping.Normalize(title)));
                 foreach (var code in packages.InstallerCodes ?? [])
                     if (Guid.TryParseExact(code, "B", out var guid) && guid != Guid.Empty)
                         _registeredInstallers.Add((host.Id, guid));
@@ -217,6 +220,7 @@ internal sealed partial class KevInventoryBuilder
                 additional ? null : _families.GetValueOrDefault((id, subject, version, perUser)),
                 additional ? null : installer)
             {
+                DisputedFamily = !additional && _disputedFamilies.Contains((id, subject)),
                 ManagesPackages = !perUser && !additional && managesPackages,
                 RegisteredInstaller = !perUser && !additional && Guid.TryParseExact(installer, "B", out var code) &&
                     _registeredInstallers.Contains((id, code))
