@@ -161,8 +161,35 @@ KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
       topCveDevices: _int(j['topCveDevices']),
     );
 
+List<ExposedDevice>? _exposedDevices(Object? raw, int total) {
+  if (raw is! List || raw.length > total || raw.isEmpty != (total == 0)) return null;
+  final devices = <ExposedDevice>[];
+  for (final row in raw) {
+    if (row is! Map<String, dynamic>) return null;
+    final id = row['hostId'];
+    final hostname = row['hostname'];
+    final count = row['exploitedCveCount'];
+    if (id is! String || id.isEmpty || hostname is! String || count is! int || count < 1) return null;
+    devices.add(ExposedDevice(hostId: id, hostname: hostname, exploitedCveCount: count));
+  }
+  return devices;
+}
+
 // Mirrors KevBacklogSnapshot.NativeBasis. Older figures used a different clock and target.
 const _kevBasis = 'kintsugi-detection-48h-v1';
+
+/// A missing list or a legacy response cannot certify that no devices are affected.
+MostExposedDevices exposedDevicesFromJson(Map<String, dynamic> j) {
+  final total = j['totalDevices'];
+  final devices = total is int ? _exposedDevices(j['devices'], total) : null;
+  final synced = _optDate(j['syncedAtUtc']);
+  final expiry = _optDate(j['validUntilUtc']);
+  if (j['basis'] != _kevBasis || total is! int || devices == null || synced == null || expiry == null ||
+      !expiry.isAfter(synced) || !expiry.isAfter(DateTime.now().toUtc())) {
+    throw const ApiException('Waiting for a current Kintsugi KEV assessment.');
+  }
+  return MostExposedDevices(devices: devices, totalDevices: total, validUntilUtc: expiry);
+}
 
 /// Reads a `KevBacklogDto`. Never mix two policies in one chart.
 KevBacklog kevBacklogFromJson(Map<String, dynamic> j) {
@@ -176,6 +203,7 @@ KevBacklog kevBacklogFromJson(Map<String, dynamic> j) {
   return KevBacklog(
     series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
     today: complete ? _kevPoint(today) : null,
+    topDevices: complete ? _exposedDevices(j['topDevices'], today['devicesOpen'] as int) : null,
     syncedAtUtc: synced,
     validUntilUtc: expiry,
     target: j['target'] as String? ?? '',

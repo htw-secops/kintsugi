@@ -102,3 +102,27 @@ public record HostSoftwareTitleDto(
     bool Assigned,
     HostSoftwareState State,
     SoftwareScriptState ScriptState);
+
+/// <summary>What the Applications screen's Prohibit dialog shows for one application name: why it cannot be
+/// prohibited, or what prohibiting it would do on each OS that has it. Mirrored by hand in the admin UI
+/// (<c>prohibit_preview.dart</c>); see <c>.claude/rules/hand-mirrored-dtos.md</c>.</summary>
+/// <param name="Refusal">Null when the application may be prohibited; otherwise the sentence to show, with no options.</param>
+public record ProhibitPreviewDto(string ApplicationName, string? Refusal, IReadOnlyList<ProhibitOptionDto> Options);
+
+/// <summary>What one click would do on one OS. Worked out on the server and never sent back by the client: the POST
+/// recomputes it, so a package id cannot be planted from the browser.</summary>
+/// <param name="Source">"packageManager" or "custom" (<see cref="ProhibitPlan.PackageManagerSource"/>, <see cref="ProhibitPlan.CustomSource"/>).</param>
+/// <param name="HostCount">End-user hosts on this OS that report the application.</param>
+/// <param name="CoveredHostCount">Hosts the title would act on: the winning package id's hosts, or every host for a custom title.</param>
+/// <param name="OutsideHostCount"><paramref name="HostCount"/> minus <paramref name="CoveredHostCount"/>: installed some other way.</param>
+/// <param name="ExistingTitleId">An end-user title for the same (name, platform) already exists.</param>
+public record ProhibitOptionDto(
+    string OperatingSystem,
+    int HostCount,
+    string Source,
+    string? PackageManager,
+    string? PackageId,
+    int CoveredHostCount,
+    int OutsideHostCount,
+    SoftwareScriptState ScriptState,
+    Guid? ExistingTitleId);

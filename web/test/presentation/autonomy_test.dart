@@ -164,6 +164,9 @@ class _Repo implements AutonomyRepository {
   }
 
   @override
+  Future<MostExposedDevices> mostExposedDevices({int take = 5}) async => throw const ApiException('no device ranking');
+
+  @override
   Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
   @override
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
@@ -664,18 +667,24 @@ void main() {
         today: KevBacklogPoint(dateUtc: DateTime.utc(2026, 12, 18), devicesOpen: count, withinTarget: count,
             overdue: 0, dueWithin24Hours: 0, overdueNotSeen7Days: 0, topCveId: null, topCveDevices: 0),
         target: '48 hours',
+        topDevices: count == 0 ? const [] : const [ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 2)],
         validUntilUtc: DateTime.now().toUtc().add(const Duration(seconds: 10)),
       );
       repo.reading = fresh(0);
       await pump(tester);
       expect(find.byKey(const Key('kev-backlog')), findsOneWidget);
+      expect(find.byKey(const Key('most-exposed-daily')), findsOneWidget);
+      expect(find.text('No device has an exploited CVE open.'), findsOneWidget);
       await tester.pump(const Duration(seconds: 11));
       expect(find.byKey(const Key('kev-unavailable')), findsOneWidget);
       expect(find.byKey(const Key('kev-backlog')), findsNothing);
+      expect(find.byKey(const Key('most-exposed-daily')), findsNothing);
+      expect(find.text('No device has an exploited CVE open.'), findsNothing);
       repo.reading = fresh(3);
       await tester.pump(const Duration(seconds: 50));
       await tester.pump();
       expect(find.textContaining('3 open devices.'), findsOneWidget);
+      expect(find.byKey(const Key('most-exposed-pc-1')), findsOneWidget);
       expect(repo.kevReads, 2);
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(minutes: 2));

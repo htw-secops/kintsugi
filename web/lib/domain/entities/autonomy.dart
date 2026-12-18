@@ -387,13 +387,39 @@ class KevBacklogPoint extends Equatable {
   List<Object?> get props => [dateUtc, devicesOpen, withinTarget, overdue, dueWithin24Hours, overdueNotSeen7Days, topCveId, topCveDevices];
 }
 
+/// A device with exploited (KEV) CVEs open. Mirrors `MostExposedDeviceDto`.
+class ExposedDevice extends Equatable {
+  const ExposedDevice({required this.hostId, required this.hostname, required this.exploitedCveCount});
+
+  final String hostId;
+  final String hostname;
+  final int exploitedCveCount;
+
+  @override
+  List<Object?> get props => [hostId, hostname, exploitedCveCount];
+}
+
+/// The answer to "most exposed devices". Mirrors `MostExposedDevicesDto`. [totalDevices] is how many devices have an
+/// exploited CVE open, which can be more than [devices] holds: the server cuts the list to what was asked for.
+class MostExposedDevices extends Equatable {
+  const MostExposedDevices({required this.devices, required this.totalDevices, required this.validUntilUtc});
+
+  final List<ExposedDevice> devices;
+  final int totalDevices;
+  final DateTime validUntilUtc;
+
+  @override
+  List<Object?> get props => [devices, totalDevices, validUntilUtc];
+}
+
 /// The KEV backlog over time. Mirrors `KevBacklogDto`. [series] holds the recorded days before today and is empty on
 /// the day recording starts: nothing before it is invented. [today] is worked out live.
 class KevBacklog extends Equatable {
-  const KevBacklog({required this.series, required this.today, required this.target, this.syncedAtUtc, this.validUntilUtc});
+  const KevBacklog({required this.series, required this.today, required this.target, this.syncedAtUtc, this.validUntilUtc, this.topDevices});
 
   final List<KevBacklogPoint> series;
   final KevBacklogPoint? today;
+  final List<ExposedDevice>? topDevices;
   final DateTime? syncedAtUtc;
   final DateTime? validUntilUtc;
   final String target;
@@ -402,7 +428,7 @@ class KevBacklog extends Equatable {
   List<KevBacklogPoint> get points => [...series, ?today];
 
   @override
-  List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc];
+  List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc, topDevices];
 }
 
 /// One operating system release in the end-of-life report. Mirrors `EndOfLifeRowDto`. [status] is `EndOfLife`, `EndsSoon`,

@@ -2914,6 +2914,11 @@ sets its age. From 24 through 48 elapsed hours the device is due within a day. I
 after 48 hours. The clock starts when Kintsugi first records the affected device and CVE, so age is a lower
 bound for exposures that predate collection. Catalogue dates and third-party findings never set that clock.
 `KevBacklog.Compute` is shared by the live point, daily snapshot and exposure report.
+The backlog response includes the first five affected devices from the same reading. The Devices affected
+tab uses `GET /api/admin/autonomy/v2/most-exposed-devices` for up to 500 rows and the full serial count.
+Each device is ranked by distinct open CISA KEVs. Re-enrolments link to the most recently seen host.
+An unavailable reading returns HTTP 503 for this list. Remediation keeps unrelated tasks available
+and marks its device count unavailable when `devicesValidUntilUtc` is missing or has passed.
 
 The daily record in `native_kev_backlog_snapshots` is unique per policy and UTC date. The worker checks
 the clock after reading the detections, including a second day check if the read crossed midnight.
@@ -3084,6 +3089,16 @@ every host at once and the stragglers wait. Three rules:
   since the command does not carry the OS). It is not in the action signature: it decides *when* a signed action is
   served, never what it does, like the assignment. The printer tables are read only when a held title is actually
   detected on the host, so a work list with no such title costs nothing extra.
+
+**One-click Prohibit from Applications (IP-1265).** `GET /api/admin/software/prohibit-preview` and `POST
+/api/admin/software/prohibit` (`ProhibitPlan`, shared by both) work out, per OS, whether a Prohibited title should
+go through a package manager or be custom, then the POST makes the title (`CreateSoftwareTitleCommand`) and assigns
+it to every end-user host (`AssignSoftwareTitleCommand`) as two saves; a failed assignment leaves an unassigned title,
+which acts nowhere. The body is the name and the OS only: the manager and package id are the most-hosts group in
+inventory (ties to the ordinal-smallest id), never from the client. Only end-user hosts count, because the title is an
+end-user title. It refuses Kintsugi's own names, a package manager's name, and an OS nobody has it on. The script state is
+`SoftwareTitleScripts.ResolveAsync` on a transient title that is never added. Hosts with it installed outside the winning
+manager are counted as `outsideHostCount` and not covered: two titles detecting one name would serve two uninstall rows.
 
 **Known limits.** Per-user-only installers and Appx registration for the current user need a custom
 script; Homebrew `pkg` casks need `sudo` and fail. A classic-confinement snap is installed with

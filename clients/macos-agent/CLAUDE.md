@@ -59,6 +59,28 @@ staged under `config_dir()/scripts` (`0700`), not `/tmp` — see "A signed scrip
 only the process running it can write" in `clients/CLAUDE.md`.
 
 
+## The login-window pass: patching applications with nobody signed in
+
+`patch_cycle::run_silent` lives in the per-user `--agent` process, so a Mac left at the login window
+used to patch no application at all; it only pre-fetched OS updates and installed no-restart ones. The
+root daemon now runs its own pass, `main::patch_applications_at_login_window`, straight after
+`install_updates_without_restart`, inside the same gate (the hourly or boot firing, no queued request).
+
+- **The gate is `running_apps::nobody_signed_in`**: every `loginwindow` in `ps -axo uid=,comm=` is root's,
+  and there is at least one. Each signed-in session, fast-user-switched ones in the background included, has
+  its own `loginwindow` as that user, and that user's agent runs the pass itself. Not
+  `self_removal::console_username`: `/dev/console` reads root at the login window while a switched-away
+  user is still signed in. Anything it cannot tell is "somebody is signed in".
+- **Rows**: AI-researched only (`package_manager` is `None`), not a software title (`act_on_assigned`
+  has those), `upgrade::runs_as_root` and `upgrade::is_patchable`, the signature check `plan_applications` uses. Homebrew
+  refuses to run as root, and an App Store script does `launchctl asuser`, which fails with no store session
+  and would fill Failed Updates; both wait for the per-user pass within the hour after somebody signs in.
+  macOS updates that restart are out too: Apple silicon needs a volume owner's password.
+- **Per row**: skipped when `login-window-attempts.json` (`config::login_window_attempts_path`, root's own,
+  `SilentAttempts`) says it was tried; the whole pass stops if a request is queued or somebody has signed in;
+  skipped unless `running_apps::Probe` says shut. Outcomes are reported as `DaemonRequestHandler::patch_application`
+  does, and the inventory is re-reported once afterwards so the next user's agent doesn't ask for the same upgrade.
+
 ## macOS updates: root is not enough, and the download comes first
 
 **On Apple silicon `softwareupdate -i` will not install a macOS update for root.** It wants a

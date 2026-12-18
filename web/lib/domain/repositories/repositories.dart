@@ -23,6 +23,7 @@ import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/cve_impact.dart';
 import '../entities/exposed_application.dart';
+import '../entities/remediation.dart';
 import '../entities/location.dart';
 import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
@@ -275,8 +276,12 @@ abstract interface class AutonomyRepository {
 
   Future<KevBacklog> kevBacklog({int days = 60});
 
+  Future<MostExposedDevices> mostExposedDevices({int take = 5});
+
   /// Which devices run an operating system its vendor no longer fixes, from endoflife.date.
   Future<EndOfLifeReport> endOfLifeReport();
+
+  /// The outstanding exploited CVEs, their ages and a zero-by estimate.
   Future<ExposureReport> exposureReport();
 
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
@@ -443,6 +448,13 @@ abstract interface class SoftwareRepository {
   Future<SoftwareOverview> setSecret(String name, String value);
 
   Future<SoftwareOverview> deleteSecret(String name);
+
+  /// What prohibiting [applicationName] would do on each OS that has it (IP-1265), or why it may not be.
+  Future<ProhibitPreview> prohibitPreview(String applicationName);
+
+  /// Makes a Prohibited title for [applicationName] on [operatingSystem], assigned to every end-user host there. Only the
+  /// name and the OS are sent; the server decides the source and the package id.
+  Future<SoftwareOverview> prohibit(String applicationName, String operatingSystem);
 }
 
 abstract interface class AgentPackageRepository {
@@ -677,6 +689,13 @@ abstract interface class DeviceInvestigationSettingsRepository {
   /// Posts a test message to the saved webhook, or with [cve] to the one for CVE alerts (the main one when no other is saved).
   /// Throws with the server's reason when it was not accepted.
   Future<void> sendTestAlert({bool cve = false});
+}
+
+/// The Remediation screen: what to fix first, and who started or finished each task.
+abstract interface class RemediationRepository {
+  Future<RemediationBoard> read();
+
+  Future<void> setStatus(RemediationTask task, String action);
 }
 
 /// Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.

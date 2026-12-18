@@ -20,7 +20,7 @@ public sealed record KevReading(KevExposureRefresh Refresh, IReadOnlyList<KevDet
         {
             var first = g.MinBy(f => f.FoundAt)!;
             var latest = g.MaxBy(f => f.LastSeenUtc) ?? first;
-            return first with { LastSeenUtc = latest.LastSeenUtc, Hostname = latest.Hostname };
+            return first with { HostId = latest.HostId, LastSeenUtc = latest.LastSeenUtc, Hostname = latest.Hostname };
         });
 }
 

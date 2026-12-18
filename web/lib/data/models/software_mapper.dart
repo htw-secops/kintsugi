@@ -95,3 +95,24 @@ HostSoftwareTitle hostSoftwareTitleFromJson(Map<String, dynamic> json) => HostSo
       state: hostSoftwareStateFromJson(json['state']),
       scriptState: softwareScriptStateFromJson(json['scriptState']),
     );
+
+/// Reads a `ProhibitOptionDto`. `scriptState` is read by name; a name this client does not know is null, which the
+/// Prohibit dialog treats as not ready rather than guessing Ready.
+ProhibitOption prohibitOptionFromJson(Map<String, dynamic> json) => ProhibitOption(
+      operatingSystem: json['operatingSystem'] as String? ?? '',
+      hostCount: _int(json['hostCount']),
+      viaPackageManager: json['source'] == 'packageManager',
+      packageManager: _text(json['packageManager']),
+      packageId: _text(json['packageId']),
+      coveredHostCount: _int(json['coveredHostCount']),
+      outsideHostCount: _int(json['outsideHostCount']),
+      scriptState: softwareScriptStateFromJson(json['scriptState']),
+      existingTitleId: _text(json['existingTitleId']),
+    );
+
+/// Reads a `ProhibitPreviewDto`.
+ProhibitPreview prohibitPreviewFromJson(Map<String, dynamic> json) => ProhibitPreview(
+      applicationName: json['applicationName'] as String? ?? '',
+      refusal: _text(json['refusal']),
+      options: listFromJson(json['options'], prohibitOptionFromJson),
+    );

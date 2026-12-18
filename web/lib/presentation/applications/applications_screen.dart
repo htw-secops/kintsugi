@@ -13,6 +13,7 @@ import '../../core/widgets/panel.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/enums.dart';
+import '../../domain/entities/software_title.dart';
 import '../../domain/usecases/application_usecases.dart';
 import '../../domain/usecases/upgrade_path_usecases.dart';
 import 'applications_bloc.dart';
@@ -23,8 +24,12 @@ import 'widgets/app_icon.dart';
 import 'widgets/instructions_panel.dart';
 import 'widgets/managed_dialog.dart';
 import 'widgets/managed_row_panel.dart';
+import 'widgets/prohibit_dialog.dart';
 import 'widgets/run_progress_view.dart';
 import 'widgets/script_dialog.dart';
+
+/// The package managers' own names, lower-cased: the catalog's, App Store included (`PackageManagerCatalog`).
+final _packageManagerNames = {for (final name in softwarePackageManagers.keys) name.toLowerCase(), 'app store'};
 
 /// Every application reported across the fleet, with its upgrade status inline.
 /// What `Pages/Applications.cshtml` was, and the busiest screen in the product.
@@ -321,7 +326,7 @@ class _ApplicationsTable extends StatelessWidget {
       // 110 rather than the 90 this started as, which is what one 34px icon needs and not what
       // the word "ACTIONS" over it does. `KintsugiTable` floors a column at its own label either
       // way; the number here says so out loud rather than being quietly overridden.
-      const TableColumnSpec(label: 'Actions', width: FixedColumnWidth(110)),
+      const TableColumnSpec(label: 'Actions', width: FixedColumnWidth(150)),
     ];
 
     return Column(
@@ -345,7 +350,7 @@ class _ApplicationsTable extends StatelessWidget {
           // — `test/presentation/diagnostics_panel_test.dart` is what says so, since it lays this
           // table out beside the 320px diagnostics panel, which is the narrowest this table is
           // ever asked to be. Adding a fourth icon here means doing this arithmetic again.
-          minWidth: 1180,
+          minWidth: 1220,
           columns: columns,
           sort: state.sort == null
               ? null
@@ -398,6 +403,11 @@ class _ApplicationsTable extends StatelessWidget {
   List<Widget> _cells(BuildContext context, ApplicationTableRow row) {
     final path = row.upgradePath;
     final expanded = state.expandedRowKey == row.key;
+    // A manager's row is one with applications under it, shown or filtered out, or one named for a manager the
+    // software screen knows (a manager nothing is listed under yet has no children to go by).
+    final canProhibit = row.matchingChildCount == 0 &&
+        row.application.children.isEmpty &&
+        !_packageManagerNames.contains(row.application.name.toLowerCase());
 
     return [
       _NameCell(row: row, childrenShown: state.expandedManagerNames.contains(row.application.name)),
@@ -407,10 +417,23 @@ class _ApplicationsTable extends StatelessWidget {
       HintText(path?.latestVersion ?? '—'),
       _UpgradeCell(row: row, checking: state.checkingRowKeys.contains(row.key)),
       path == null ? const NoValue() : LocalTimestamp(path.checkedUtc),
-      if (row.offersInstructions)
+      if (row.offersInstructions || canProhibit)
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // Every row but a package manager's own (IP-1265), children included: a child that only uses its manager's
+            // script has no instructions panel, and this is the one action it gets. The server refuses a manager's
+            // name and Kintsugi's own, so this is a convenience for the rows it is no use on, not the guard.
+            if (canProhibit)
+              IconActionButton(
+                icon: Icons.block,
+                tooltip: 'Remove from every PC (Prohibited)',
+                onPressed: () async {
+                  final made = await showProhibitDialog(context, applicationName: row.application.name);
+                  if (made && context.mounted) onServerStateChanged();
+                },
+              ),
+            if (row.offersInstructions) ...[
             // Only a row nothing marks yet: a managed row is changed from its own panel.
             if (row.application.managedBy == null && !row.isChild)
               IconActionButton(
@@ -430,6 +453,7 @@ class _ApplicationsTable extends StatelessWidget {
               onPressed: () =>
                   context.read<ApplicationsBloc>().add(ApplicationRowExpansionToggled(row.key)),
             ),
+            ],
           ],
         )
       else

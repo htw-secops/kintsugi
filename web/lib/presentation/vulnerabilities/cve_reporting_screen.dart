@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -14,6 +16,11 @@ import '../../core/widgets/panel.dart';
 import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
+import '../../core/network/api_exception.dart';
+import '../../domain/entities/autonomy.dart';
+import '../../domain/entities/exposed_application.dart';
+import '../../domain/usecases/autonomy_usecases.dart';
+import 'affected_tables.dart';
 import 'cve_remediation_panel.dart';
 import 'cve_statement.dart';
 import '../../domain/entities/vulnerability.dart';
@@ -37,7 +44,10 @@ import 'vulnerability_sources.dart';
 /// not sync. What it cannot see is fixed next door, on CVE Mapping — so every sentence here that
 /// names a gap names that screen rather than pointing at something below it.
 class CveReportingScreen extends StatelessWidget {
-  const CveReportingScreen({super.key, this.initialQuery = const VulnerabilityQuery()});
+  const CveReportingScreen({super.key, this.initialQuery = const VulnerabilityQuery(), this.initialView});
+
+  /// `applications` or `devices` opens that tab, from a link such as Remediation's; anything else opens the CVE list.
+  final String? initialView;
 
   /// What the list opens on, from a link such as the Autonomy page's CVE ring.
   final VulnerabilityQuery initialQuery;
@@ -53,22 +63,91 @@ class CveReportingScreen extends StatelessWidget {
           initialQuery: initialQuery,
         )
           ..add(const VulnerabilitiesRequested()),
-        child: const _VulnerabilitiesView(),
+        child: _VulnerabilitiesView(initialView: initialView),
       );
 }
 
+/// What the table under the tabs shows: the CVEs themselves, what was listed lately, or who they hit.
+enum _View { cves, applications, devices, recent }
+
+/// The most devices the Devices affected tab lists: the server's own limit.
+const _devicesListed = 500;
+
 class _VulnerabilitiesView extends StatefulWidget {
-  const _VulnerabilitiesView();
+  const _VulnerabilitiesView({this.initialView});
+
+  final String? initialView;
 
   @override
   State<_VulnerabilitiesView> createState() => _VulnerabilitiesViewState();
 }
 
 class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
-  /// The third tab, "Recently listed". Kept here rather than in the bloc: it is a view over a different list, and the
-  /// bloc's query (filters, sort, page) means nothing to it.
-  bool _recent = false;
+  // "Recently listed" is a view over a different list, kept here rather than in the bloc: the bloc's query (filters,
+  // sort, page) means nothing to it.
+  late _View _view = switch (widget.initialView) {
+    'applications' => _View.applications,
+    'devices' => _View.devices,
+    'recent' => _View.recent,
+    _ => _View.cves,
+  };
+
+  // Null until loaded, and again if the load failed: the tab then shows no number rather than 0.
+  List<ExposedApplication>? _applications;
+  MostExposedDevices? _devices;
+  Timer? _devicesExpiry;
+  bool _devicesUnavailable = false;
   final _card = GlobalKey<CveImpactCardState>();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAffected();
+    _loadDevices();
+  }
+
+  @override
+  void dispose() {
+    _devicesExpiry?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadAffected() async {
+    // Registered or not, like the Autonomy cards: a test that pumps this page alone gets no tabs' numbers.
+    if (locator.isRegistered<GetExposedApplications>()) {
+      try {
+        final apps = await locator<GetExposedApplications>()();
+        if (mounted) setState(() => _applications = apps);
+      } on ApiException {
+        if (mounted) setState(() => _applications = null);
+      }
+    }
+  }
+
+  Future<void> _loadDevices() async {
+    if (!locator.isRegistered<GetMostExposedDevices>()) return;
+    try {
+      final devices = await locator<GetMostExposedDevices>()(take: _devicesListed);
+      if (!mounted) return;
+      final remaining = devices.validUntilUtc.difference(DateTime.now().toUtc());
+      if (remaining <= Duration.zero) throw const ApiException('Expired KEV assessment.');
+      setState(() {
+        _devices = devices;
+        _devicesUnavailable = false;
+      });
+      _devicesExpiry = Timer(remaining, () {
+        setState(() => _devices = null);
+        _loadDevices();
+      });
+    } on ApiException {
+      if (!mounted) return;
+      setState(() {
+        _devices = null;
+        _devicesUnavailable = true;
+      });
+      _devicesExpiry = Timer(const Duration(minutes: 1), _loadDevices);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => BlocBuilder<VulnerabilitiesBloc, VulnerabilitiesState>(
@@ -91,15 +170,25 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                 const SizedBox(height: 20),
                 _CoverageNotice(summary: overview.summary),
                 _FilterBar(
+                  view: _view,
+                  onView: (view) => setState(() => _view = view),
+                  applicationCount: _applications?.length,
+                  deviceCount: _devices?.totalDevices,
                   knownExploitedOnly: state.knownExploitedOnly,
-                  recent: _recent,
-                  onRecent: (value) => setState(() => _recent = value),
                   totalCveCount: overview.summary.totalCveCount,
                   knownExploitedCount: overview.summary.knownExploitedCount,
                 ),
                 const SizedBox(height: 12),
-                if (_recent)
+                if (_view == _View.recent)
                   RecentCvesPanel(onOpen: (id) => _card.currentState?.openFor(id))
+                else if (_view == _View.applications)
+                  _applications == null
+                      ? const EmptyPanel('Loading…')
+                      : AffectedApplicationsTable(applications: _applications!)
+                else if (_view == _View.devices)
+                  _devices == null
+                      ? EmptyPanel(_devicesUnavailable ? 'Waiting for a current Kintsugi KEV assessment.' : 'Loading…')
+                      : AffectedDevicesTable(devices: _devices!.devices, total: _devices!.totalDevices)
                 else if (state.loading)
                   const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator())
                 // A fleet with nothing assessed has no table to show. Anything else keeps one,
@@ -113,7 +202,7 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                   _FindingsTable(findings: overview.findings, state: state),
                   _Paginator(overview: overview),
                 ],
-                if (!_recent && overview.notAffected.isNotEmpty) _NotAffectedList(decisions: overview.notAffected),
+                if (_view != _View.recent && overview.notAffected.isNotEmpty) _NotAffectedList(decisions: overview.notAffected),
               ] else if (state.loading)
                 const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator()),
             ],
@@ -288,16 +377,20 @@ class _CoverageNotice extends StatelessWidget {
 
 class _FilterBar extends StatelessWidget {
   const _FilterBar({
+    required this.view,
+    required this.onView,
+    required this.applicationCount,
+    required this.deviceCount,
     required this.knownExploitedOnly,
-    required this.recent,
-    required this.onRecent,
     required this.totalCveCount,
     required this.knownExploitedCount,
   });
 
+  final _View view;
+  final void Function(_View) onView;
+  final int? applicationCount;
+  final int? deviceCount;
   final bool knownExploitedOnly;
-  final bool recent;
-  final ValueChanged<bool> onRecent;
   final int totalCveCount;
   final int knownExploitedCount;
 
@@ -312,17 +405,31 @@ class _FilterBar extends StatelessWidget {
           // Platform filter on, this can honestly read 847 above a page of 31.
           SegmentedButton<String>(
             segments: [
-              ButtonSegment(value: 'known', label: Text('Known exploited ($knownExploitedCount)')),
+              ButtonSegment(value: 'exploited', label: Text('Known exploited ($knownExploitedCount)')),
               ButtonSegment(value: 'all', label: Text('All matched CVEs ($totalCveCount)')),
               const ButtonSegment(value: 'recent', label: Text('Recently listed')),
+              ButtonSegment(value: 'applications', label: Text('Applications affected${applicationCount == null ? '' : ' ($applicationCount)'}')),
+              ButtonSegment(value: 'devices', label: Text('Devices affected${deviceCount == null ? '' : ' ($deviceCount)'}')),
             ],
-            selected: {recent ? 'recent' : (knownExploitedOnly ? 'known' : 'all')},
+            selected: {
+              switch (view) {
+                _View.applications => 'applications',
+                _View.devices => 'devices',
+                _View.recent => 'recent',
+                _View.cves => knownExploitedOnly ? 'exploited' : 'all',
+              },
+            },
             showSelectedIcon: false,
             onSelectionChanged: (selection) {
               final value = selection.first;
-              onRecent(value == 'recent');
-              if (value != 'recent') {
-                context.read<VulnerabilitiesBloc>().add(VulnerabilitiesFilterChanged(value == 'known'));
+              onView(switch (value) {
+                'applications' => _View.applications,
+                'devices' => _View.devices,
+                'recent' => _View.recent,
+                _ => _View.cves,
+              });
+              if (value == 'exploited' || value == 'all') {
+                context.read<VulnerabilitiesBloc>().add(VulnerabilitiesFilterChanged(value == 'exploited'));
               }
             },
           ),

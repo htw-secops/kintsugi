@@ -1,0 +1,1 @@
+{"changes": [{"kind": "new", "text": "On CVE Mapping, applications that carry the same vendor and product, such as the Microsoft Visual C++ entries, are shown as one line. Open it to see them, and press Confirm all to decide them together."}]}

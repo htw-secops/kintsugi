@@ -7,6 +7,7 @@ using Kintsugi.Application.Autonomy.Queries.GetAutonomyCauseDevices;
 using Kintsugi.Application.Autonomy.Queries.GetEndOfLifeReport;
 using Kintsugi.Application.Autonomy.Queries.GetExposureReport;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
+using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
 using Kintsugi.WebApi.Filters;
 
 namespace Kintsugi.WebApi.Controllers;
@@ -54,6 +55,20 @@ public class AdminAutonomyController : ControllerBase
     [ProducesResponseType(typeof(KevBacklogDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<KevBacklogDto>> KevBacklog([FromQuery] int days = 60, CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetKevBacklogQuery(days), cancellationToken));
+
+    /// <summary>The devices with the most exploited (KEV) CVEs open, worst first, for the Autonomy page's "Most exposed" card.</summary>
+    /// <param name="take">1 to 500; 5 when outside that.</param>
+    [HttpGet("v2/most-exposed-devices")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(MostExposedDevicesDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<MostExposedDevicesDto>> MostExposedDevices([FromQuery] int take = 5, CancellationToken cancellationToken = default)
+    {
+        var devices = await _sender.Send(new GetMostExposedDevicesQuery(take), cancellationToken);
+        return devices == null
+            ? Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Waiting for a current Kintsugi KEV assessment.")
+            : Ok(devices);
+    }
 
     /// <summary>Which devices run an operating system its vendor no longer fixes, or soon will stop fixing, from endoflife.date. A device it
     /// cannot match is Unknown, never supported.</summary>

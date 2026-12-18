@@ -65,9 +65,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   including for an empty `findings` list. An unavailable reading cannot certify a zero. Rows are open native CISA KEV detections.
   `found_at` and `first_seen_at` give the earliest open detection for a serial and CVE. Exclude rows without a serial from device totals.
   `kev_due_date` is optional catalogue metadata. Legacy scanner fields are null or false. Pub/Sub messages only prompt a fresh authenticated GET.
-- **`KevBacklogDto` and `ExposureReportDto`** on `/api/admin/autonomy/v2/` mirror `web/lib/data/models/autonomy_mapper.dart`.
-  Both require `basis` equal to `KevBacklogSnapshot.NativeBasis` for the 48-hour detection policy. A null `today` or expired
+- **`KevBacklogDto`, `MostExposedDevicesDto` and `ExposureReportDto`** on `/api/admin/autonomy/v2/` mirror `web/lib/data/models/autonomy_mapper.dart`.
+  All require `basis` equal to `KevBacklogSnapshot.NativeBasis` for the 48-hour detection policy. A null `today` or expired
   `validUntilUtc` means unavailable. Keep the versioned CSV, API and browser paths in step. Older tabs used a different clock.
+  The backlog carries `topDevices` from that same reading. The Devices affected tab also needs a verified `totalDevices`.
+  `RemediationDto.devicesValidUntilUtc` gates the live device task independently of the other tasks.
 - **`RegisterHostRequest.isServer` (IP-1128) is sent by Windows and Linux, never macOS**, mirrored by
   `CreateHostCommand.IsServer` (`bool?`) and kept as `Host.Role`. Each agent sends `true` or `false` when it could read the
   answer and **omits the field when it could not** (`Option<bool>` with `skip_serializing_if`, from
@@ -229,6 +231,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   are mirrored by the admin UI's mapper, and `SoftwareMode` / `SoftwareScriptState` cross the wire
   as **names** (`JsonStringEnumConverter`), not ordinals, so reordering them is safe; renaming one is
   not. `ScriptSecretSummaryDto` has no value field on purpose: secret values are write-only.
+  `ProhibitPreviewDto` and `ProhibitOptionDto` (IP-1265, the Applications screen's Prohibit button) are read by
+  `prohibitPreviewFromJson`; `source` crosses as `"packageManager"` or `"custom"`, and `scriptState` by name, an unknown
+  one reading as not ready. The POST body is the name and the OS only: the plan is recomputed on the server.
   `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
   the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
   the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it

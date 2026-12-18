@@ -33,6 +33,7 @@ public class NativeKevDetectionClockMigrationTests
         var target = migration.TargetModel;
         Assert.NotNull(target.FindEntityType(typeof(HostKevExposure).FullName!)?.FindProperty("FirstSeenUtc"));
         Assert.NotNull(target.FindEntityType(typeof(Vulnerability).FullName!)?.FindProperty("VulnCheckAddedUtc"));
+        Assert.NotNull(target.FindEntityType(typeof(RemediationTaskState).FullName!));
         Assert.Null(target.FindEntityType("Kintsugi.Domain.Entities.HostKevFinding"));
     }
 

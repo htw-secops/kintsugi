@@ -8,10 +8,12 @@ using Kintsugi.Application.SoftwareTitles.Commands.CreateSoftwareTitle;
 using Kintsugi.Application.SoftwareTitles.Commands.DeleteScriptSecret;
 using Kintsugi.Application.SoftwareTitles.Commands.DeleteSoftwareTitle;
 using Kintsugi.Application.SoftwareTitles.Commands.InstallSoftwareTitleOnHost;
+using Kintsugi.Application.SoftwareTitles.Commands.ProhibitApplication;
 using Kintsugi.Application.SoftwareTitles.Commands.RunSoftwareTitleNow;
 using Kintsugi.Application.SoftwareTitles.Commands.SetScriptSecret;
 using Kintsugi.Application.SoftwareTitles.Commands.UpdateSoftwareTitle;
 using Kintsugi.Application.SoftwareTitles.Queries.GetHostSoftware;
+using Kintsugi.Application.SoftwareTitles.Queries.GetProhibitPreview;
 using Kintsugi.Application.SoftwareTitles.Queries.GetSoftware;
 using Kintsugi.Domain.Enums;
 using Kintsugi.WebApi.Filters;
@@ -58,6 +60,25 @@ public class AdminSoftwareController : ControllerBase
                 request.Name ?? string.Empty, request.PackageManager, request.Platform, request.PackageId, request.DetectAs,
                 request.Mode, request.SecretNames ?? Array.Empty<string>(), AdminIdentity.SignerOf(User),
                 request.WaitForPrinters ?? false, request.Role ?? HostRole.EndUserDevice),
+            cancellationToken));
+
+    /// <summary>What the Applications screen's Prohibit button would do for one application, per OS that has it, or
+    /// why it may not (IP-1265). Worked out on the server; the POST below recomputes the same plan.</summary>
+    [HttpGet("prohibit-preview")]
+    [ProducesResponseType(typeof(ProhibitPreviewDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ProhibitPreviewDto>> ProhibitPreview(string applicationName, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetProhibitPreviewQuery(applicationName ?? string.Empty), cancellationToken));
+
+    /// <summary>Makes a Prohibited title for the application and assigns it to every end-user host of the OS. The
+    /// source, package id and hosts are decided on the server; only the name and OS come from the body.</summary>
+    [HttpPost("prohibit")]
+    [ProducesResponseType(typeof(SoftwareScreenDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<SoftwareScreenDto>> Prohibit(ProhibitApplicationRequest request, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(
+            new ProhibitApplicationCommand(request.ApplicationName ?? string.Empty, request.OperatingSystem ?? string.Empty, AdminIdentity.SignerOf(User)),
             cancellationToken));
 
     [HttpPut("{id:guid}")]
@@ -141,6 +162,9 @@ public record CreateSoftwareTitleRequest(
     IReadOnlyList<string>? SecretNames,
     bool? WaitForPrinters = null,
     HostRole? Role = null);
+
+/// <summary>The body of <c>POST /api/admin/software/prohibit</c>: the application and the OS, nothing else.</summary>
+public record ProhibitApplicationRequest(string? ApplicationName, string? OperatingSystem);
 
 /// <summary>The body of <c>PUT /api/admin/software/{id}</c>. Name, package id and source cannot change.</summary>
 public record UpdateSoftwareTitleRequest(SoftwareMode Mode, string? DetectAs, IReadOnlyList<string>? SecretNames, bool? WaitForPrinters = null);

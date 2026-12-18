@@ -131,6 +131,12 @@ class _FakeRepository implements SoftwareRepository {
     calls.add('deleteSecret $name');
     return state;
   }
+
+  @override
+  Future<ProhibitPreview> prohibitPreview(String applicationName) async => ProhibitPreview(applicationName: applicationName);
+
+  @override
+  Future<SoftwareOverview> prohibit(String applicationName, String operatingSystem) async => state;
 }
 
 const _winget = SoftwareTitle(
