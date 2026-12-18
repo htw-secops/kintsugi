@@ -108,9 +108,8 @@ public class CpeMapping : BaseEntity
     public string Part => SubjectKind == CpeSubjectKind.OperatingSystem ? "o" : "a";
 
     /// <summary>
-    /// The CPE 2.3 name for this subject at <paramref name="version"/>, in the form NVD's
-    /// <c>virtualMatchString</c> parameter expects. The NVD client checks version evidence
-    /// in the returned configurations before accepting candidates.
+    /// The CPE 2.3 formatted name for NVD's <c>cpeName</c> parameter. Stored components
+    /// are literals, including punctuation returned by the dictionary search.
     /// </summary>
     public string ToCpeName(string version)
     {
@@ -119,13 +118,19 @@ public class CpeMapping : BaseEntity
             throw new DomainException($"'{DisplayName}' has no CPE vendor and product to build a name from.");
         }
 
-        return $"cpe:2.3:{Part}:{Vendor}:{Product}:{EscapeComponent(version)}:*:*:*:*:*:*:*";
+        var release = CpeComponentIdentity.ReleaseVersion(SubjectKey, Vendor, Product, version);
+        return FormatName(Part, Vendor, Product, EscapeComponent(release));
     }
 
     /// <summary>The vendor-and-product-only form, used to ask the CPE dictionary whether a proposed
     /// pair names anything at all. This is what stops an AI suggestion being taken on trust.</summary>
     public static string ToCpeMatchString(string part, string vendor, string product) =>
-        $"cpe:2.3:{part}:{EscapeComponent(vendor)}:{EscapeComponent(product)}:*:*:*:*:*:*:*:*";
+        FormatName(part, vendor, product, "*");
+
+    // CPE escaping happens before URL encoding. Only dictionary searches use a wildcard
+    // version. An actual version containing an asterisk must keep it as a literal.
+    private static string FormatName(string part, string vendor, string product, string formattedVersion) =>
+        $"cpe:2.3:{part}:{EscapeComponent(vendor)}:{EscapeComponent(product)}:{formattedVersion}:*:*:*:*:*:*:*";
 
     /// <summary>Proposes a vendor and product without accepting them. The caller is responsible for
     /// having checked that the pair exists in NVD's dictionary first — see

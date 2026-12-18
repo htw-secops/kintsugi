@@ -23,6 +23,35 @@ public static partial class KevProductIdentity
     [GeneratedRegex(@"\A[0-9]{1,3}\.[0-9]{1,2}\z", RegexOptions.CultureInvariant)]
     private static partial Regex ArchiveVersion();
 
+    [GeneratedRegex(@"\Amicrosoft visual c\+\+ (2005|2008|2010|2012|2013|2015(?:-(?:2019|2022))?|2017|2019|2022|v14)" +
+        @" (?: ?(?<arch>x86|x64|arm64) )?redistributable(?: \((?<arch>x86|x64|arm64)\))?" +
+        @"(?: - (?:(?<arch>x86|x64|arm64)|(?:(?<arch>x86|x64|arm64) )?(?<build>[0-9]+(?:\.[0-9]+){2,3})))?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex VisualRuntime();
+
+    // A confirmed compiler/mobile mapping can predate the component checks. Derive an
+    // independent reporting identity only for a fresh Windows inventory. Never change the
+    // stored mapping or use its patch authority, prior positive results or exclusions.
+    public static KevProduct? WindowsComponent(string subject, string version)
+    {
+        if (CpeComponentIdentity.IsZoomDesktop(subject) && CpeComponentIdentity.IsZoomRelease(version))
+            return new("a", "zoom", "workplace_desktop");
+        if (!subject.StartsWith("microsoft visual c++ ", StringComparison.Ordinal)) return null;
+        var runtime = VisualRuntime().Match(subject);
+        if (!runtime.Success || runtime.Groups["arch"].Captures.Count > 1) return null;
+        // MSI commonly appends a zero revision to the three-part display version.
+        // Never discard a nonzero fourth component or prefer a stale uninstall title.
+        if (runtime.Groups["build"] is { Success: true, Value: var titleVersion } && titleVersion != version &&
+            titleVersion + ".0" != version && titleVersion != version + ".0") return null;
+        var major = runtime.Groups[1].Value switch
+        {
+            "2005" => "8", "2008" => "9", "2010" => "10", "2012" => "11", "2013" => "12", _ => "14"
+        };
+        return version.StartsWith(major + ".", StringComparison.Ordinal) && version.Count(c => c == '.') is 2 or 3 &&
+            version.Split('.').All(p => uint.TryParse(p, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out _))
+            ? new("a", "microsoft", "visual_c++_redistributable") : null;
+    }
+
     public static KevProduct? Resolve(CpeSubjectKind kind, string subject, CpeMapping? mapping, string? version = null)
     {
         if (mapping is { ReconfirmationPending: true } or { Status: CpeMappingStatus.NotApplicable }) return null;
