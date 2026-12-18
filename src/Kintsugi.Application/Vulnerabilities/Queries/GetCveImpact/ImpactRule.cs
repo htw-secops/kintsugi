@@ -1,6 +1,5 @@
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Domain.Entities;
-using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Vulnerabilities.Queries.GetCveImpact;
 
@@ -44,7 +43,7 @@ public static class ImpactRule
         }
         else
         {
-            var products = mappings.Where(m => m.Status == CpeMappingStatus.Confirmed &&
+            var products = mappings.Where(m => m.IsAssessable &&
                 SameProduct(m.Vendor, m.Product, vendorKey, productKey)).ToList();
             tracked = input.CoverageComplete && products.Count > 0 &&
                 products.All(m => summaries.TryGetValue(m.Id, out var s) && s.LastError == null &&

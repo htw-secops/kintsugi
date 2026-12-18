@@ -184,8 +184,27 @@ public sealed class WindowsKevClientTests
         Assert.False(Assert.Single(evidence.Evaluate(Subject, Fixed)).Affected);
     }
 
+    [Fact]
+    public async Task WindowsHttpDriverUsesTheOperatingSystemBuildButIisStillRequiresComponentEvidence()
+    {
+        var body = Document(
+            Advisory(component: "Windows HTTP.sys", title: "Windows HTTP.sys Information Disclosure Vulnerability",
+                fixes: [Fix("10.0.26300.10185", "5135659", hotpatch: true), Fix()]),
+            Advisory(Other, component: "Microsoft Internet Information Services",
+                title: "Microsoft Internet Information Services Remote Code Execution Vulnerability"));
+        var evidence = await Read(body, Cve, Other);
+        var before = evidence.Evaluate(Subject, "10.0.26300.10184");
+        Assert.True(before[0].Affected);
+        Assert.Equal("KB5135566", before[0].Kb);
+        Assert.Null(before[1].Affected);
+        Assert.Null(evidence.Evaluate(Subject, "10.0.26300.10185")[0].Affected);
+        Assert.False(evidence.Evaluate(Subject, Fixed)[0].Affected);
+    }
+
     [Theory]
     [InlineData("Microsoft Internet Information Services", "Microsoft Internet Information Services Remote Code Execution Vulnerability")]
+    [InlineData("Windows HTTPXsys", "Windows HTTP.sys Information Disclosure Vulnerability")]
+    [InlineData("Windows HTTP.sys", "Microsoft Internet Information Services Remote Code Execution Vulnerability")]
     [InlineData("IIS", "Windows Kernel Elevation of Privilege Vulnerability")]
     [InlineData("Windows Hyper-V", "Windows Hyper-V Elevation of Privilege Vulnerability")]
     [InlineData("Unknown feature", "Windows Elevation of Privilege Vulnerability")]

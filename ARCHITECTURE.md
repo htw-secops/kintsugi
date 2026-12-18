@@ -671,6 +671,8 @@ sequenceDiagram
 The general CVE queue needs confirmed CPE mappings. Native KEV reporting also recognises
 a small set of exact product identities and uses Microsoft and distribution advisories.
 A reporting identity cannot confirm a mapping or authorise a patch.
+Known component and parent mismatches remain visible in CVE Mapping for review.
+The assessment queue, stored match queries and patch checks ignore these pairs.
 
 ```mermaid
 sequenceDiagram
@@ -704,10 +706,24 @@ sequenceDiagram
   configurations, Windows builds with Microsoft's release documents and Linux source packages
   with the distribution's OSV advisories. Unknown versions, ambiguous prerequisites and
   incomplete responses contribute to the coverage gap.
+  The [Windows HTTP.sys driver](https://learn.microsoft.com/en-us/troubleshoot/developer/webapps/iis/health-diagnostic-performance/httpsys-registry-windows)
+  is a kernel component on Windows clients and servers. An advisory for IIS still needs
+  evidence that the optional role is installed.
 - **Detection and coverage are recorded together.** A five-minute worker reconciles open
   detections in one repeatable-read transaction. It keeps an unresolved earlier detection
   out of current counts while retaining its clock. A re-enrolled serial keeps the earliest
   open detection per CVE. Only a verified closure or withdrawal ends that episode while managed.
+  At startup it waits up to two minutes for the first advisory pass. The previous
+  generation keeps its original expiry during this wait.
+- **Microsoft 365 Apps has channel-specific fixes.** The server reads Microsoft's public
+  [security releases](https://learn.microsoft.com/en-us/officeupdates/microsoft365-apps-security-updates)
+  and [build list](https://config.office.com/releases/v1.0/OfficeReleases). It requires
+  the exact Windows subscription build and evidence of the fix on every possible channel.
+  Microsoft's [cumulative update policy](https://learn.microsoft.com/en-us/microsoft-365-apps/updates/overview-update-channels)
+  applies within a channel. Missing records, previews and conflicting version evidence
+  cannot prove closure. A correction or a repeated advisory withdraws the previous
+  fix evidence even if no usable fixes remain. A failed download keeps the original
+  expiry. These releases cannot start a detection or authorise an update.
 - **A device counts once from its oldest open detection.** It becomes overdue after 48
   elapsed hours. The integration feed includes its generation, expiry, assessment version
   and coverage. A partial reading can report positives. A zero requires complete evidence.
@@ -716,6 +732,9 @@ sequenceDiagram
   separately from heartbeats. The next Windows and Linux agents also describe inventory gaps.
   Missing profiles, unsupported platforms, unknown versions and unavailable public evidence
   remain explicit until resolved.
+  Before receipts were available, each full application report recreated the installed rows.
+  An unchanged primary installation observed within 24 hours can support an explicit
+  version check. It cannot clear a detection, supply a platform or establish full inventory.
 
 - **`NvdRateLimiter` is a singleton because the limit belongs to the server**, not to a component.
   NVD counts per source address and answers an overrun with a 403, which reads like an auth failure.

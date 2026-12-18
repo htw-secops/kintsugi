@@ -28,6 +28,7 @@ public partial class KevExposureRepositoryTests
     [InlineData("unsigned", false)]
     [InlineData("per-user", false)]
     [InlineData("unconfirmed", false)]
+    [InlineData("component", false)]
     [InlineData("override", false)]
     [InlineData("withdrawn", false)]
     [InlineData("no-ledger", false)]
@@ -54,7 +55,7 @@ public partial class KevExposureRepositoryTests
 
     private static async Task VerifyAutomaticGuard(ApplicationDbContext db, string scenario, bool approved)
     {
-        const string name = "Browser";
+        var name = scenario == "component" ? "Mozilla Maintenance Service" : "Browser";
         const string platform = PlatformBucket.MacOs;
         const string requester = PatchKnownExploitedCommand.Requester;
         const string version = "1.0";
@@ -72,7 +73,14 @@ public partial class KevExposureRepositoryTests
         var clock = new Clock();
         var now = clock.Now;
         var app = new InstalledApplication(host.Id, name, version, "org.example.browser");
-        var a = Assess(db, "browser", version, confirmed: scenario != "unconfirmed");
+        var a = Assess(db, CpeMapping.Normalize(name), version, confirmed: scenario != "unconfirmed");
+        if (scenario == "component")
+        {
+            // Simulate an existing confirmation, written before the identity guard.
+            var mapping = db.CpeMappings.Local.Single();
+            db.Entry(mapping).Property(m => m.Vendor).CurrentValue = "mozilla";
+            db.Entry(mapping).Property(m => m.Product).CurrentValue = "firefox";
+        }
         var m = VulnerabilityMatch.Create(a.Id, v.Id);
         if (scenario == "stale")
         {
@@ -99,7 +107,7 @@ public partial class KevExposureRepositoryTests
         var first = now.AddHours(scenario == "48-hours" ? -48 : -49);
         var exposure = HostKevExposure.Create(host.Id, v.CveId, first);
         var product = new KevProductEvidence(name, scenario == "different-version" ? "0.9" : version, "nvd-kev",
-            "browser", scenario == "different-product" ? Guid.NewGuid() : a.CpeMappingId,
+            CpeMapping.Normalize(name), scenario == "different-product" ? Guid.NewGuid() : a.CpeMappingId,
             false, null, null, Held: scenario == "held");
         exposure.Seen(sync, name, version, products: [product]);
         var stamp = new KevExposureRefresh();
@@ -123,6 +131,8 @@ public partial class KevExposureRepositoryTests
             scenario == "per-user", target);
         var result = await Guard().ApproveAsync(host, name, platform, requester, status, null, Ct);
         Assert.Equal(approved ? v.CveId : null, result);
+        if (scenario == "component")
+            Assert.Null(await Guard().ApproveAsync(host, name, platform, requester, null, v.CveId, Ct));
         // Browser updates use the vendor updater instead of a signed Kintsugi
         // script. Only the eligibility of the matching version is shared.
         if (scenario is not ("unsigned" or "per-user"))

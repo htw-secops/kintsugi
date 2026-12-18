@@ -163,6 +163,8 @@ public class CpeMapping : BaseEntity
     {
         var newVendor = RequireComponent(vendor, nameof(vendor));
         var newProduct = RequireComponent(product, nameof(product));
+        if (CpeComponentIdentity.IsConflict(SubjectKind, SubjectKey, newVendor, newProduct))
+            throw new DomainException(CpeComponentIdentity.ReviewReason);
 
         // Re-pointing a confirmed mapping invalidates every finding stored against it, which the
         // handler acts on by clearing this mapping's assessments. Reported here rather than
@@ -242,7 +244,8 @@ public class CpeMapping : BaseEntity
     public void Touch() => MarkUpdated();
 
     /// <summary>Whether this mapping can be handed to NVD as a query.</summary>
-    public bool IsAssessable => Status == CpeMappingStatus.Confirmed && Vendor is not null && Product is not null;
+    public bool IsAssessable => Status == CpeMappingStatus.Confirmed && Vendor is not null && Product is not null &&
+        !CpeComponentIdentity.IsConflict(SubjectKind, SubjectKey, Vendor, Product);
 
     public static string Normalize(string value) => value.Trim().ToLowerInvariant();
 

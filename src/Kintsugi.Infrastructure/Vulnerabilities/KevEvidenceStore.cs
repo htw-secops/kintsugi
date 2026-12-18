@@ -9,7 +9,8 @@ using Microsoft.Extensions.Logging;
 namespace Kintsugi.Infrastructure.Vulnerabilities;
 
 public sealed record KevEvidence(INvdKevIndex? Nvd, DateTimeOffset? NvdUtc,
-    WindowsKevEvidence? Windows, DateTimeOffset? WindowsUtc)
+    WindowsKevEvidence? Windows, DateTimeOffset? WindowsUtc,
+    OfficeKevEvidence? Office = null, DateTimeOffset? OfficeUtc = null)
 {
     public static readonly TimeSpan MaximumAge = TimeSpan.FromHours(3);
     public static bool Fresh(DateTimeOffset? at, DateTimeOffset now) =>
@@ -20,6 +21,11 @@ public sealed record KevEvidence(INvdKevIndex? Nvd, DateTimeOffset? NvdUtc,
 public sealed class KevEvidenceStore
 {
     private KevEvidence _current = new(null, null, null, null);
+    private readonly TaskCompletionSource _initialRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // NVD and Microsoft are published separately. One published part is not a complete startup pass.
+    public Task InitialRefresh => _initialRefresh.Task;
+    internal void FinishInitialRefresh() => _initialRefresh.TrySetResult();
     public KevEvidence Current => Volatile.Read(ref _current);
     public void Publish(KevEvidence evidence) => Volatile.Write(ref _current, evidence);
 }
@@ -41,6 +47,11 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogWarning("Could not refresh public KEV evidence ({ErrorType})", ex.GetType().Name);
+            }
+            finally
+            {
+                // Even a failed, disabled or empty first pass must unblock independent package evidence.
+                store.FinishInitialRefresh();
             }
             await Task.Delay(KevExposureRefresh.Interval, time, stoppingToken);
         }
@@ -66,6 +77,20 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 logger.LogWarning("NVD KEV refresh failed, retaining the previous timestamp ({ErrorType})", ex.GetType().Name);
+            }
+        }
+
+        if (!KevEvidence.Fresh(evidence.OfficeUtc, now) || now - evidence.OfficeUtc >= TimeSpan.FromHours(1))
+        {
+            try
+            {
+                var office = await services.GetRequiredService<OfficeKevClient>().ReadAsync(cancellationToken);
+                evidence = evidence with { Office = office, OfficeUtc = time.GetUtcNow() };
+                store.Publish(evidence);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Office security release refresh failed, retaining the previous timestamp ({ErrorType})", ex.GetType().Name);
             }
         }
 

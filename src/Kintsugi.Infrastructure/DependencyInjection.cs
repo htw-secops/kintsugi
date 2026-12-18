@@ -255,6 +255,8 @@ public static class DependencyInjection
         services.AddMemoryCache();
         services.AddHttpClient<IWindowsKevClient, WindowsKevClient>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddHttpClient<OfficeKevClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddSingleton<KevEvidenceStore>();
         services.AddScoped<IAutomaticPatchGuard, AutomaticPatchGuard>();
         services.AddSingleton<NvdRateLimiter>();
