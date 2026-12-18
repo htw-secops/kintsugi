@@ -633,8 +633,13 @@ const SNAP_NAME: &str = "Snap";
 /// runs upgrades here (see `queue`), so it could never patch one. Reporting an application this
 /// agent cannot act on would show up as a permanently out-of-date row nobody can fix.
 pub fn scan_flatpak() -> Vec<InstalledApp> {
+    flatpak_inventory().0
+}
+
+/// The boolean covers the installed listing. A failed update check only loses the update verdict.
+pub fn flatpak_inventory() -> (Vec<InstalledApp>, bool) {
     let Some(flatpak) = find_binary("flatpak") else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
 
     let mut apps = Vec::new();
@@ -677,12 +682,31 @@ pub fn scan_flatpak() -> Vec<InstalledApp> {
         }
     };
 
-    match run_capturing(&flatpak, &["list", "--system", "--app", "--columns=name,application,version"]) {
-        Ok(stdout) => apps.extend(parse_flatpak_list(&stdout, pending.as_ref())),
-        Err(err) => crate::logging::warn(&format!("could not list installed Flatpak applications: {err:#}")),
-    }
+    let complete = match run_capturing(&flatpak, &["list", "--system", "--app", "--columns=name,application,version"]) {
+        Ok(stdout) => {
+            let installed = parse_flatpak_list(&stdout, pending.as_ref());
+            let parsed = flatpak_listing_complete(&stdout, installed.len());
+            if !parsed {
+                crate::logging::warn("could not verify the installed Flatpak application list");
+            }
+            let manager = !apps.is_empty();
+            apps.extend(installed);
+            manager && parsed
+        }
+        Err(err) => {
+            crate::logging::warn(&format!("could not list installed Flatpak applications: {err:#}"));
+            false
+        }
+    };
 
-    apps
+    (apps, complete)
+}
+
+fn flatpak_listing_complete(listing: &str, count: usize) -> bool {
+    // Flatpak omits the trailing version column for some applications.
+    !listing.contains('\u{fffd}')
+        && listing.lines().all(|line| matches!(line.split('\t').count(), 2 | 3))
+        && listing.lines().count() == count
 }
 
 /// Parses Flatpak's own version from `flatpak --version`, whose only line looks like
@@ -763,8 +787,12 @@ fn parse_flatpak_list(stdout: &str, pending: Option<&PendingUpdates>) -> Vec<Ins
 /// Reports snapd itself (as "Snap", with snapd's version) plus every installed snap, each tagged
 /// as managed by "Snap". Returns an empty list (not an error) if snapd isn't installed.
 pub fn scan_snap() -> Vec<InstalledApp> {
+    snap_inventory().0
+}
+
+pub fn snap_inventory() -> (Vec<InstalledApp>, bool) {
     let Some(snap) = find_binary("snap") else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
 
     let mut apps = Vec::new();
@@ -800,9 +828,15 @@ pub fn scan_snap() -> Vec<InstalledApp> {
         Err(err) => crate::logging::warn(&format!("could not determine snapd's version: {err:#}")),
     }
 
-    match run_capturing(&snap, &["list"]) {
+    let complete = match run_capturing(&snap, &["list"]) {
         Ok(stdout) => {
-            apps.extend(parse_snap_table(&stdout).into_iter().map(|(name, version)| InstalledApp {
+            let installed = parse_snap_table(&stdout);
+            let parsed = snap_listing_complete(&stdout, installed.len());
+            if !parsed {
+                crate::logging::warn("could not verify the installed Snap application list");
+            }
+            let manager = !apps.is_empty();
+            apps.extend(installed.into_iter().map(|(name, version)| InstalledApp {
                 version,
                 package_manager: Some(SNAP_NAME.to_string()),
                 application_identifier: Some(name.clone()),
@@ -810,11 +844,30 @@ pub fn scan_snap() -> Vec<InstalledApp> {
                 update_available: verdict_for(&name),
                 name,
             }));
+            manager && parsed
         }
-        Err(err) => crate::logging::warn(&format!("could not list installed snaps: {err:#}")),
-    }
+        Err(err) => {
+            crate::logging::warn(&format!("could not list installed snaps: {err:#}"));
+            false
+        }
+    };
 
-    apps
+    (apps, complete)
+}
+
+fn snap_listing_complete(listing: &str, count: usize) -> bool {
+    // A failed or untranslated table cannot prove that every previous snap was removed.
+    if listing.trim() == "No snaps are installed yet. Try 'snap install hello-world'." {
+        return count == 0;
+    }
+    let mut lines = listing.lines();
+    let Some(header) = lines.next() else {
+        return false;
+    };
+    !listing.contains('\u{fffd}')
+        && header.split_whitespace().take(3).eq(["Name", "Version", "Rev"])
+        && lines.clone().count() == count
+        && lines.all(|line| line.split_whitespace().count() >= 3)
 }
 
 /// Parses the snapd version out of `snap version`, whose output is a small two-column table:
@@ -878,6 +931,7 @@ fn find_binary(name: &str) -> Option<PathBuf> {
 fn run_capturing(program: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new(program)
         .args(args)
+        .env("LC_ALL", "C")
         .output()
         .with_context(|| format!("failed to run {}", program.display()))?;
 
@@ -1187,6 +1241,27 @@ mod tests {
                 "{reported:?} would fall through to PlatformBucket.Generic"
             );
         }
+    }
+
+    #[test]
+    fn flatpak_scan_status_distinguishes_empty_missing_version_and_malformed_rows() {
+        let valid = |text: &str| flatpak_listing_complete(text, parse_flatpak_list(text, None).len());
+        assert!(valid(""));
+        assert!(valid("Browser\torg.example.Browser\nTool\torg.example.Tool\t1.2\n"));
+        assert!(!valid("Browser\torg.example.Browser\nlost-id\n"));
+        assert!(!valid("Browser\t\t1.2\n"));
+        assert!(!valid("Bad\torg.example.Bad\t1\tunexpected\n"));
+    }
+
+    #[test]
+    fn snap_scan_status_requires_a_complete_installed_table() {
+        let valid = |text: &str| snap_listing_complete(text, parse_snap_table(text).len());
+        assert!(valid("Name  Version  Rev  Tracking\nexample  1.2  123  stable\n"));
+        assert!(valid("No snaps are installed yet. Try 'snap install hello-world'.\n"));
+        assert!(!valid("Name Version Rev\nexample 1.2\n"));
+        assert!(!valid("Name Version Rev\nexample 1.2 12\nexample 1.2 13\n"));
+        assert!(!valid("All snaps up to date.\n"));
+        assert!(!valid(""));
     }
 
     #[test]

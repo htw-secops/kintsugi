@@ -68,7 +68,7 @@ public partial class KevExposureRepositoryTests
     {
         var r = new SoftwareInventoryReceipt(host.Id);
         r.RecordOperatingSystem(DateTimeOffset.UtcNow);
-        r.Record(DateTimeOffset.UtcNow, true, true);
+        r.Record(DateTimeOffset.UtcNow, true, PackageScan.Complete);
         return r;
     }
 

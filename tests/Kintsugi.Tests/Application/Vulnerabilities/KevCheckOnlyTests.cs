@@ -121,6 +121,7 @@ public class KevCheckOnlyTests
         new(cve, vendor, product, null, DateTimeOffset.UtcNow, null, false, null, null);
 
     [Theory]
+    [InlineData("9999.01.01", "9999-01-01", "CVE-2026-1002", "CVE-2026-1003")] // future version
     [InlineData("2026.12.14", "2026-12-14", "CVE-2026-1002", "CVE-2026-1003")] // older version
     [InlineData("2026.12.16", "2026-12-14", "CVE-2026-1002", "CVE-2026-1003")] // old release
     [InlineData("2026.12.15", "2026-12-15", "CVE-2026-1002", "CVE-2026-1004")] // same version lost a row

@@ -10,11 +10,11 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 /// (agents report a full inventory snapshot, not incremental changes).
 /// </summary>
 /// <param name="Packages">
-/// The host's operating-system packages — dpkg or rpm entries, sent by the Linux agent only.
+/// The host's operating-system packages — dpkg, rpm or apk entries, sent by the Linux agent only.
 /// Optional, so the macOS and Windows agents and any Linux agent predating the field are
 /// unaffected.
 /// </param>
-/// <param name="PackageInventoryComplete">Only an explicit true can certify an empty Linux inventory.
+/// <param name="PackageInventoryComplete">Only an explicit true can certify a Linux inventory.
 /// False means collection failed or was truncated. Absent on older agents.</param>
 /// <param name="AdditionalApplicationVersions">Reporting evidence only, including per-user versions hidden by a machine install.</param>
 /// <param name="ApplicationInventoryComplete">A failed inventory must not replace applications or reconcile patch failures.</param>
@@ -93,7 +93,7 @@ public record ApplicationEntry(
 /// <param name="Version">The distribution's own version, packaging revision included — that
 /// revision is what carries a backported fix, and is the difference between 48 vulnerabilities
 /// and 36 for the same upstream 3.0.2.</param>
-/// <param name="Source">Which packaging system reported it: <c>dpkg</c> or <c>rpm</c>.</param>
+/// <param name="Source">Which packaging system reported it: <c>dpkg</c>, <c>rpm</c> or <c>apk</c>.</param>
 /// <param name="UpdateAvailable">
 /// Whether the host's own apt/dnf/zypper pending-update listing named one of this <b>source</b>
 /// package's binaries — resolved agent-side, since the listing names binaries

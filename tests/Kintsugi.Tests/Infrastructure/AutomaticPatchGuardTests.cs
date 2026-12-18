@@ -36,6 +36,7 @@ public partial class KevExposureRepositoryTests
     [InlineData("different-product", false)]
     [InlineData("expired", false)]
     [InlineData("different-catalogue", false)]
+    [InlineData("adjacent-catalogue", false)]
     public async Task AutomaticPatchRequiresCurrentIndependentProofAtScheduling(string scenario, bool approved)
     {
         await using var db = Context();
@@ -59,7 +60,11 @@ public partial class KevExposureRepositoryTests
         const string version = "1.0";
         var target = scenario switch { "still-affected" => "1.1", "ambiguous" => "2.0-beta", _ => "2.0" };
         var settings = VulnerabilitySettings.Create(scenario != "disabled", null, null, null, null);
-        settings.RecordKevRefresh("2026.01.12");
+        // Linux can supply fractions of a microsecond while some test hosts cannot.
+        // Exercise the JSONB/timestamptz comparison with the same precision everywhere.
+        var received = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()).AddTicks(7);
+        settings.RecordKevRefresh("2026.01.12", received);
+        Assert.Equal(received.AddTicks(-7), settings.KevRefreshedUtc);
         var v = Vulnerability.Create("CVE-2026-12345");
         if (scenario != "withdrawn") v.ApplyKevEntry(DateTimeOffset.UtcNow.AddYears(-1), null, false, null, null);
         var host = new Host("synthetic", "TEST-01", "macOS 15.0");
@@ -86,7 +91,7 @@ public partial class KevExposureRepositoryTests
         {
             var receipt = Receipt(host);
             receipt.Record(scenario == "old-inventory" ? now.AddHours(-25) : now,
-                scenario != "failed-inventory", null);
+                scenario != "failed-inventory", PackageScan.Omitted);
             db.Add(receipt);
         }
 
@@ -101,7 +106,12 @@ public partial class KevExposureRepositoryTests
         var catalogue = settings.KevRefreshedUtc!.Value;
         stamp.Record(sync, catalogue, 1, new KevCoverage
         {
-            CatalogueUtc = scenario == "different-catalogue" ? catalogue.AddHours(-1) : catalogue,
+            CatalogueUtc = scenario switch
+            {
+                "different-catalogue" => catalogue.AddHours(-1),
+                "adjacent-catalogue" => catalogue.AddTicks(-TimeSpan.TicksPerMicrosecond),
+                _ => catalogue
+            },
             AdvisoryUtc = sync, ManagedDevices = 1, AssessedDevices = 1
         });
         if (scenario != "no-ledger") db.AddRange(exposure, stamp);

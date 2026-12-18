@@ -822,7 +822,8 @@ running assessment; that is why `/api/admin/vulnerabilities/cpe-dictionary` has 
 
 **Catalogue integrity and coverage.** The hourly KEV check and full run share the catalogue
 validator. It rejects missing entries, count mismatch, malformed or duplicate CVEs, release
-rollback and a withdrawal of more than 1% of the previous catalogue, allowing at least one.
+rollback, release times more than five minutes ahead and a withdrawal of more than 1% of the
+previous catalogue, allowing at least one.
 Investigate a rejected withdrawal against the publisher before accepting a changed baseline.
 A failed validation retains the previous flags and timestamp. The next valid catalogue enables
 the native worker. The hourly check can also prioritise newly listed products in the CPE queue.
@@ -835,7 +836,8 @@ the CVE was first recorded. A prefix match, one recently assessed version or a h
 without an installation cannot establish the verdict. Insufficient evidence stays unverified.
 
 **Operating systems need a specific release.** Windows needs a matching build and update
-revision. A build change invalidates a carried revision. Native Windows reporting checks the
+revision. A system or release change invalidates previous software receipts until the new
+inventory arrives. Native Windows reporting checks the
 affected Microsoft product and fixed build, retaining the KB when available. Ambiguous product
 editions, optional components and release channels stay unknown. Linux distributions use the
 os-release ID and version. A package finding still requires the exact distribution, source
@@ -954,8 +956,12 @@ the next batch. Prioritise never-assessed versions and keep failures visible.
 
 The next Linux agent differentiates a successful empty scan from failed, malformed or truncated
 inventory. Failed scans keep the last inventory and invalidate its receipt. Older empty or
-limit-sized reports cannot clear packages. The agent reads installed dpkg source versions,
-RPM source versions with epoch and a read-only Alpine inventory.
+limit-sized reports cannot clear packages. Older nonempty lists can populate ordinary package
+inventory but cannot certify KEV results. The package manager must match the distribution.
+The agent reads installed dpkg source versions,
+RPM source versions with epoch and a read-only Alpine inventory. System Flatpak and Snap
+inventory has a separate completeness flag. Missing managers can yield an empty list, while
+an unreadable installed-app listing cannot erase previously reported software.
 
 **A CVE found only through a package would otherwise have no score, so one is computed.** OSV
 answers "this version is affected" and carries the advisory's CVSS *vector*; the base *score* is

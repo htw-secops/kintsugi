@@ -13,7 +13,7 @@ namespace Kintsugi.Application.Common.Interfaces;
 public interface IInstalledPackageRepository
 {
     /// <summary>Committed with the inventory. A failed or partial report never advances its last complete time.</summary>
-    Task RecordInventoryAsync(Guid hostId, DateTimeOffset now, bool applicationsComplete, bool? packagesComplete,
+    Task RecordInventoryAsync(Guid hostId, DateTimeOffset now, bool applicationsComplete, PackageScan packages,
         IReadOnlyList<ReportedApplicationVersion> additionalVersions, bool? allUserProfilesScanned, CancellationToken cancellationToken);
 
     /// <summary>Replaces a host's whole package list. Agents report a full snapshot, so a

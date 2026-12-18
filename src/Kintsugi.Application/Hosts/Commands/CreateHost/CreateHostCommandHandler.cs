@@ -49,6 +49,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             // this branch reaches the same unique index the insert below does.
             await ReclaimHostnameAsync(request.Hostname, existing.Id, cancellationToken);
 
+            var previousOs = OperatingSystemSubject.Derive(existing);
             existing.Reregister(
                 request.Hostname,
                 request.OperatingSystem,
@@ -60,7 +61,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
                 request.OperatingSystemVersionId,
                 request.RestartRequired,
                 request.RestartBecause);
-            await _hostRepository.RecordOperatingSystemAsync(existing.Id, osReported, cancellationToken);
+            await _hostRepository.RecordOperatingSystemAsync(existing.Id, osReported,
+                previousOs != OperatingSystemSubject.Derive(existing), cancellationToken);
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
@@ -111,7 +113,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordHeartbeat(HostStatus.Online);
 
         await _hostRepository.AddAsync(host, cancellationToken);
-        await _hostRepository.RecordOperatingSystemAsync(host.Id, osReported, cancellationToken);
+        await _hostRepository.RecordOperatingSystemAsync(host.Id, osReported, systemChanged: false, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         // A new server is in Manual, so this says "not now" until an administrator sets a mode or presses Do now.

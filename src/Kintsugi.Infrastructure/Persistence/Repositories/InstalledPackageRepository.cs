@@ -31,7 +31,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
         _context = context;
     }
 
-    public async Task RecordInventoryAsync(Guid hostId, DateTimeOffset now, bool applicationsComplete, bool? packagesComplete,
+    public async Task RecordInventoryAsync(Guid hostId, DateTimeOffset now, bool applicationsComplete, PackageScan packages,
         IReadOnlyList<ReportedApplicationVersion> additionalVersions, bool? allUserProfilesScanned, CancellationToken cancellationToken)
     {
         var receipt = await _context.SoftwareInventoryReceipts.FindAsync([hostId], cancellationToken);
@@ -40,7 +40,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
             receipt = new SoftwareInventoryReceipt(hostId);
             _context.SoftwareInventoryReceipts.Add(receipt);
         }
-        receipt.Record(now, applicationsComplete, packagesComplete, additionalVersions, allUserProfilesScanned);
+        receipt.Record(now, applicationsComplete, packages, additionalVersions, allUserProfilesScanned);
     }
 
     public async Task ReplaceForHostAsync(Guid hostId, IEnumerable<InstalledPackage> packages, CancellationToken cancellationToken)

@@ -97,6 +97,21 @@ public class CreateHostCommandHandlerTests
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData("debian", "12", false)]
+    [InlineData("debian", "13", true)]
+    [InlineData("ubuntu", "24.04", true)]
+    public async Task ChangingDistributionOrReleaseInvalidatesEarlierSoftwareInventory(string distro, string version, bool changed)
+    {
+        var host = new Host("test", "SERIAL-1", "Linux", operatingSystemId: "debian", operatingSystemVersionId: "12");
+        _hostRepository.Setup(r => r.GetBySerialNumberAsync("SERIAL-1", It.IsAny<CancellationToken>())).ReturnsAsync(host);
+        await CreateHandler().Handle(new("test", "SERIAL-1", OperatingSystem: "Linux",
+            OperatingSystemId: distro, OperatingSystemVersionId: version), CancellationToken.None);
+
+        _hostRepository.Verify(r => r.RecordOperatingSystemAsync(host.Id, It.IsNotNull<DateTimeOffset?>(),
+            changed, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     public async Task Handle_PassesTheOsUpdateFieldsThrough_OnBothCreateAndReregister()
     {

@@ -102,7 +102,7 @@ public partial class KevExposureRepositoryTests
         Assert.Empty(await repository.GetHostVulnCheckSourcesAsync(other.Id, Ct));
 
         var receipt = await db.SoftwareInventoryReceipts.SingleAsync(r => r.HostId == host.Id);
-        receipt.Record(DateTimeOffset.UtcNow.AddDays(-2), true, null);
+        receipt.Record(DateTimeOffset.UtcNow.AddDays(-2), true, PackageScan.Omitted);
         await db.SaveChangesAsync();
         Assert.Empty(await repository.GetHostVulnCheckSourcesAsync(host.Id, Ct));
     }
@@ -120,7 +120,7 @@ public partial class KevExposureRepositoryTests
         const string title = "Browser";
         Assess(db, "browser", "2");
         db.Add(new InstalledApplication(host.Id, title, "2"));
-        db.SoftwareInventoryReceipts.Local.Single().Record(clock.Now, true, null, [new(title, "1", true)], true);
+        db.SoftwareInventoryReceipts.Local.Single().Record(clock.Now, true, PackageScan.Omitted, [new(title, "1", true)], true);
 
         var active = await Refresh(db, clock, store);
         var found = Assert.Single(active.Findings);
@@ -129,16 +129,16 @@ public partial class KevExposureRepositoryTests
         Assert.True(copy.PerUser);
         Assert.Null(copy.MappingId);
         Assert.Equal(2, active.Refresh.Coverage!.AssessedApplications);
-        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, null, [], false);
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Omitted, [], false);
         var signedOut = await Refresh(db, clock, store);
         Assert.Empty(signedOut.Findings);
         Assert.Equal(1, signedOut.Refresh.Coverage!.HeldFindings);
         Assert.False(signedOut.IsCurrent(clock.Now));
         Assert.Equal(found.FoundAt, (await db.HostKevExposures.SingleAsync()).FirstSeenUtc);
 
-        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, null, [new(title, "1", true)], true);
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Omitted, [new(title, "1", true)], true);
         Assert.Equal(found.FoundAt, Assert.Single((await Refresh(db, clock, store)).Findings).FoundAt);
-        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, null, [], true);
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Omitted, [], true);
         Assert.Empty((await Refresh(db, clock, store)).Findings);
         Assert.Empty(await db.HostKevExposures.ToListAsync());
         Assert.Empty(await db.KevDeviceClocks.ToListAsync());
@@ -175,6 +175,8 @@ public partial class KevExposureRepositoryTests
 
     [Theory]
     [InlineData("failed")]
+    [InlineData("legacy")]
+    [InlineData("changed-os")]
     [InlineData("expired")]
     [InlineData("expiring")]
     [InlineData("omitted")]
@@ -190,12 +192,26 @@ public partial class KevExposureRepositoryTests
         db.AddRange(pkg, PackageVulnerabilityMatch.Create(pkg.Id, v.Id),
             new InstalledPackage(host.Id, "openssl", "1", "dpkg"), Earlier(host, v, first, "openssl", "osv"));
         var receipt = db.SoftwareInventoryReceipts.Local.Single();
-        if (condition == "failed") receipt.Record(clock.Now, true, false);
+        if (condition == "failed") receipt.Record(clock.Now, true, PackageScan.Incomplete);
         if (condition == "omitted") db.Remove(receipt);
+        if (condition == "legacy")
+        {
+            receipt.Record(clock.Now, true, PackageScan.Legacy);
+            Assert.Null(receipt.PackagesComplete);
+        }
+        if (condition == "changed-os")
+        {
+            receipt.Record(clock.Now, true, PackageScan.Complete, [new("Browser", "1", true)], true);
+            receipt.RecordOperatingSystem(clock.Now, systemChanged: true);
+            Assert.Null(receipt.ApplicationsUtc);
+            Assert.Null(receipt.PackagesUtc);
+            Assert.Null(receipt.AllUserProfilesScanned);
+            Assert.Empty(receipt.AdditionalVersions());
+        }
         if (condition is "expired" or "expiring")
         {
-            receipt.Record(clock.Now.AddHours(-24).AddMinutes(condition == "expired" ? -1 : 1), true, true);
-            receipt.Record(clock.Now, true, null);
+            receipt.Record(clock.Now.AddHours(-24).AddMinutes(condition == "expired" ? -1 : 1), true, PackageScan.Complete);
+            receipt.Record(clock.Now, true, PackageScan.Omitted);
         }
         var unverified = await Refresh(db, clock, store);
         Assert.Empty(unverified.Findings);
@@ -208,12 +224,12 @@ public partial class KevExposureRepositoryTests
         Assert.Equal(first, (await db.HostKevExposures.SingleAsync()).LastSeenUtc);
 
         if (condition == "omitted") db.Add(Receipt(host));
-        else (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, true);
+        else (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Complete);
         var resumed = await Refresh(db, clock, store);
         Assert.Equal(first, Assert.Single(resumed.Managed()).FoundAt);
         Assert.Equal(0, resumed.Refresh.Coverage!.HeldFindings);
         db.Remove(await db.InstalledPackages.SingleAsync());
-        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, true);
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Complete);
         await Refresh(db, clock, store);
         Assert.Empty(await db.KevDeviceClocks.ToListAsync());
         Assert.Empty(await db.HostKevExposures.ToListAsync());

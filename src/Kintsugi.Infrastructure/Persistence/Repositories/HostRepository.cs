@@ -13,7 +13,7 @@ public class HostRepository : IHostRepository
         _context = context;
     }
 
-    public async Task RecordOperatingSystemAsync(Guid hostId, DateTimeOffset? reportedAt, CancellationToken cancellationToken)
+    public async Task RecordOperatingSystemAsync(Guid hostId, DateTimeOffset? reportedAt, bool systemChanged, CancellationToken cancellationToken)
     {
         var receipt = await _context.SoftwareInventoryReceipts.FindAsync([hostId], cancellationToken);
         if (receipt == null)
@@ -21,7 +21,7 @@ public class HostRepository : IHostRepository
             receipt = new SoftwareInventoryReceipt(hostId);
             _context.SoftwareInventoryReceipts.Add(receipt);
         }
-        receipt.RecordOperatingSystem(reportedAt);
+        receipt.RecordOperatingSystem(reportedAt, systemChanged);
     }
 
     public Task<Host?> GetByIdAsync(Guid id, CancellationToken cancellationToken) =>

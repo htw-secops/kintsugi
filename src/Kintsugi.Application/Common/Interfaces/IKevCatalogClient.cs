@@ -55,7 +55,9 @@ public record KevCatalog(string? CatalogVersion, DateTimeOffset? ReleasedUtc, IR
     public HashSet<string> Validate(string? previousVersion = null, IReadOnlyCollection<string>? previousIds = null)
     {
         var version = ReadVersion(CatalogVersion);
+        // A future version would make every subsequent legitimate release look like a rollback.
         if (ReleasedUtc is null || Entries is not { Count: > 0 }
+            || ReleasedUtc > DateTimeOffset.UtcNow.AddMinutes(5)
             || ReleasedUtc.Value.UtcDateTime.Date < new DateTime(version.Major, version.Minor, version.Build))
             throw new ExternalServiceException("Missing entries or inconsistent CISA KEV release date.");
 

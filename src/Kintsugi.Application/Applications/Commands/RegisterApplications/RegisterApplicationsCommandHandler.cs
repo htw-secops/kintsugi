@@ -54,16 +54,34 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // everywhere else — see InstalledPackage.
         // Before the completeness flag, Linux sent [] on command failure and truncated at 5,000.
         // Retain the last trustworthy inventory in both cases, including during a rolling upgrade.
-        var packagesComplete = request.Packages != null &&
-            (request.PackageInventoryComplete ?? request.Packages.Count is > 0 and < 5000);
-        var packageCount = packagesComplete
+        var packages = PackageStatus(host.OperatingSystemId, request);
+        var packageCount = packages is PackageScan.Complete or PackageScan.Legacy
             ? await ReplacePackagesAsync(host.Id, request.Packages!, cancellationToken) : 0;
         await _installedPackageRepository.RecordInventoryAsync(host.Id, DateTimeOffset.UtcNow, complete,
-            request.Packages != null || request.PackageInventoryComplete != null ? packagesComplete : null,
-            additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null, cancellationToken);
+            packages, additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null, cancellationToken);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return new RegisterApplicationsResult(host.Id, applicationCount, packageCount);
+    }
+
+    private static PackageScan PackageStatus(string? distribution, RegisterApplicationsCommand request)
+    {
+        if (request.Packages == null)
+            return request.PackageInventoryComplete == null ? PackageScan.Omitted : PackageScan.Incomplete;
+        if (request.PackageInventoryComplete == false) return PackageScan.Incomplete;
+
+        // A legacy scan could fall through to a different manager on failure. An RPM
+        // reported as a Debian package (or vice versa) cannot establish applicability.
+        var source = distribution?.Trim().ToLowerInvariant() switch
+        {
+            "ubuntu" or "debian" => "dpkg",
+            "rocky" or "almalinux" or "rhel" or "redhat" or "sles" or "sled" or "opensuse-leap" => "rpm",
+            "alpine" => "apk",
+            _ => null
+        };
+        if (source != null && request.Packages.Any(p => p.Source != source)) return PackageScan.Incomplete;
+        if (request.PackageInventoryComplete == true) return PackageScan.Complete;
+        return request.Packages.Count is > 0 and < 5000 ? PackageScan.Legacy : PackageScan.Incomplete;
     }
 
     private async Task<int> ReplaceApplicationsAsync(Guid hostId, IReadOnlyList<ApplicationEntry> applications,
