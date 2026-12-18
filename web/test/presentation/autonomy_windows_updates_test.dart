@@ -11,6 +11,8 @@ Map<String, dynamic> _json() => {
       'daysSinceRelease': 9,
       'onlinePcs': 712,
       'current': 635,
+      'updateFailed': 6,
+      'updatedLast24Hours': 55,
       'dueSoon': 40,
       'behind': 19,
       'restartPending': 12,
@@ -20,8 +22,8 @@ Map<String, dynamic> _json() => {
       'graceDays': 14,
       'devicesTotal': 2,
       'devices': [
-        {'hostId': 'h1', 'hostname': 'pc-one', 'online': true, 'state': 'behind', 'reason': 'Windows 26200.8000 is behind 26200.9000', 'daysBehind': 9},
-        {'hostId': 'h2', 'hostname': 'pc-two', 'online': false, 'state': 'old-build', 'reason': 'Windows 19045.6000 is a build that is no longer serviced'},
+        {'hostId': 'h1', 'hostname': 'pc-one', 'online': true, 'state': 'behind', 'reason': 'Windows 26200.8000 is behind 26200.9000', 'daysBehind': 9, 'nextStep': 'Past the grace days. Patch now.'},
+        {'hostId': 'h2', 'hostname': 'pc-two', 'online': false, 'state': 'old-build', 'reason': 'Windows 19045.6000 is a build that is no longer serviced', 'nextStep': 'Offline. It cannot update until it connects.'},
       ],
     };
 
@@ -33,6 +35,9 @@ void main() {
     expect(status.current, 635);
     expect(status.behind, 19);
     expect(status.offlineBehind, 7);
+    expect(status.updateFailed, 6);
+    expect(status.updatedLast24Hours, 55);
+    expect(status.devices.first.nextStep, 'Past the grace days. Patch now.');
     expect(status.devices.map((d) => d.hostname), ['pc-one', 'pc-two']);
     expect(status.devices.first.daysBehind, 9);
     expect(status.devices.last.daysBehind, isNull);
@@ -57,15 +62,20 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('635'), findsOneWidget);
-    expect(find.textContaining('89.2% of 712 online'), findsOneWidget);
-    expect(find.textContaining('7 more PCs are behind too'), findsOneWidget);
+    expect(find.text('635 of 712 online PCs have the newest update (89.2%)'), findsOneWidget);
+    expect(find.textContaining('55 installed an update in the last 24 hours'), findsOneWidget);
+    expect(find.text('WHAT NEEDS DOING'), findsOneWidget);
+    expect(find.textContaining('Open Failed Updates'), findsOneWidget);
+    expect(find.textContaining('Behind and not online'), findsOneWidget);
     expect(find.text('pc-one'), findsNothing);
 
+    await tester.ensureVisible(find.byKey(const Key('windows-updates-toggle')));
     await tester.tap(find.byKey(const Key('windows-updates-toggle')));
     await tester.pumpAndSettle();
     expect(find.text('pc-one'), findsOneWidget);
     expect(find.text('pc-two'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Open').first);
     await tester.tap(find.text('Open').first);
     await tester.pumpAndSettle();
     expect(find.text('host page'), findsOneWidget);

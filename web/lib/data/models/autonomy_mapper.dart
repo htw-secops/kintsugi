@@ -244,6 +244,7 @@ WindowsUpdateDevice _windowsUpdateDevice(Map<String, dynamic> j) => WindowsUpdat
       state: j['state'] as String? ?? 'cannot-tell',
       reason: j['reason'] as String? ?? '',
       daysBehind: (j['daysBehind'] as num?)?.toInt(),
+      nextStep: j['nextStep'] as String? ?? '',
     );
 
 /// Reads a `WindowsUpdateStatusDto`.
@@ -252,6 +253,8 @@ WindowsUpdateStatus windowsUpdateStatusFromJson(Map<String, dynamic> j) => Windo
       daysSinceRelease: _int(j['daysSinceRelease']),
       onlinePcs: _int(j['onlinePcs']),
       current: _int(j['current']),
+      updateFailed: _int(j['updateFailed']),
+      updatedLast24Hours: _int(j['updatedLast24Hours']),
       dueSoon: _int(j['dueSoon']),
       behind: _int(j['behind']),
       restartPending: _int(j['restartPending']),

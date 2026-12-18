@@ -554,6 +554,7 @@ class WindowsUpdateDevice extends Equatable {
     required this.state,
     required this.reason,
     required this.daysBehind,
+    required this.nextStep,
   });
 
   final String hostId;
@@ -563,8 +564,11 @@ class WindowsUpdateDevice extends Equatable {
   final String reason;
   final int? daysBehind;
 
+  /// What an administrator can do about it, in the server's words.
+  final String nextStep;
+
   @override
-  List<Object?> get props => [hostId, hostname, online, state, reason, daysBehind];
+  List<Object?> get props => [hostId, hostname, online, state, reason, daysBehind, nextStep];
 }
 
 /// Where the Windows PCs stand against the newest monthly update. Mirrors `WindowsUpdateStatusDto`: the counts are for
@@ -575,6 +579,8 @@ class WindowsUpdateStatus extends Equatable {
     required this.daysSinceRelease,
     required this.onlinePcs,
     required this.current,
+    required this.updateFailed,
+    required this.updatedLast24Hours,
     required this.dueSoon,
     required this.behind,
     required this.restartPending,
@@ -590,6 +596,10 @@ class WindowsUpdateStatus extends Equatable {
   final int daysSinceRelease;
   final int onlinePcs;
   final int current;
+  final int updateFailed;
+
+  /// PCs, online or not, that installed an operating system update in the last 24 hours.
+  final int updatedLast24Hours;
   final int dueSoon;
   final int behind;
   final int restartPending;
@@ -602,7 +612,7 @@ class WindowsUpdateStatus extends Equatable {
 
   @override
   List<Object?> get props => [
-        latestReleaseUtc, daysSinceRelease, onlinePcs, current, dueSoon, behind, restartPending, oldBuild, cannotTell,
+        latestReleaseUtc, daysSinceRelease, onlinePcs, current, updateFailed, updatedLast24Hours, dueSoon, behind, restartPending, oldBuild, cannotTell,
         offlineBehind, graceDays, devicesTotal, devices,
       ];
 }

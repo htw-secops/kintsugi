@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 
 import '../../core/router/app_router.dart';
 import '../../core/widgets/buttons.dart';
@@ -18,6 +17,7 @@ String windowsUpdatePercent(int part, int whole) {
 
 /// The word and chip colour for a state the server names.
 ({String label, String statusKey}) windowsUpdateState(String state) => switch (state) {
+      'update-failed' => (label: 'Update failed', statusKey: 'patch-failed'),
       'due-soon' => (label: 'Due soon', statusKey: 'update-available'),
       'behind' => (label: 'Behind', statusKey: 'patch-failed'),
       'restart-pending' => (label: 'Restart pending', statusKey: 'update-available'),
@@ -25,8 +25,30 @@ String windowsUpdatePercent(int part, int whole) {
       _ => (label: 'Cannot tell', statusKey: 'unknown'),
     };
 
-/// "Who has this month's Windows update": the online Windows PCs by state, how many are away and behind, and the PCs that
-/// are not current. It is the answer to "why is not everyone patched", with the names behind each number.
+/// The states that need somebody, worst first. Each PC's own line carries the server's advice; this is the summary above.
+const _needsDoing = ['update-failed', 'behind', 'restart-pending', 'old-build', 'cannot-tell', 'due-soon'];
+
+int _countFor(WindowsUpdateStatus s, String state) => switch (state) {
+      'update-failed' => s.updateFailed,
+      'behind' => s.behind,
+      'restart-pending' => s.restartPending,
+      'old-build' => s.oldBuild,
+      'cannot-tell' => s.cannotTell,
+      'due-soon' => s.dueSoon,
+      _ => 0,
+    };
+
+String _adviceFor(String state) => switch (state) {
+      'update-failed' => 'The update failed on these PCs. Open Failed Updates, fix the cause, then Patch now.',
+      'behind' => 'Past the grace days with nothing wrong reported. Patch now.',
+      'restart-pending' => 'Installed and waiting for a restart. The restart policy forces it, or ask the person to restart.',
+      'old-build' => 'Windows is out of support. Needs a feature upgrade or a replacement PC.',
+      'cannot-tell' => 'Kintsugi cannot read the Windows build. Check that the agent reports it.',
+      _ => 'Inside the grace days. They install on their own schedule; Patch now to speed it up.',
+    };
+
+/// Windows updates right now: how many online PCs have the newest update, what is failing, what changed in the last
+/// day, and what needs doing for each PC that is not current. A live view; the monthly figures stay in the reports.
 class WindowsUpdatesCard extends StatefulWidget {
   const WindowsUpdatesCard({super.key, required this.status});
 
@@ -42,14 +64,14 @@ class _WindowsUpdatesCardState extends State<WindowsUpdatesCard> {
   @override
   Widget build(BuildContext context) {
     final s = widget.status;
-    final released = s.latestReleaseUtc;
-    final notCurrent = s.devices;
+    final text = Theme.of(context).textTheme;
+    final notCurrentOnline = s.onlinePcs - s.current;
 
     Widget number(String key, String label, int value, {String? hint}) => SizedBox(
           width: 150,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('$value', key: Key('windows-updates-$key'), style: Theme.of(context).textTheme.headlineSmall),
-            Text(label, style: Theme.of(context).textTheme.labelLarge),
+            Text('$value', key: Key('windows-updates-$key'), style: text.headlineSmall),
+            Text(label, style: text.labelLarge),
             if (hint != null) HintText(hint),
           ]),
         );
@@ -59,30 +81,66 @@ class _WindowsUpdatesCardState extends State<WindowsUpdatesCard> {
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('WINDOWS UPDATES: WHO HAS THE NEWEST ONE', style: Theme.of(context).textTheme.titleMedium),
+          Text('WINDOWS UPDATES RIGHT NOW', style: text.titleMedium),
           const SizedBox(height: 4),
           HintText(
-            released == null
+            s.latestReleaseUtc == null
                 ? 'No Windows update baseline is set, so no PC can be judged.'
-                : 'The newest update came out ${DateFormat('d MMM y').format(released.toLocal())}, ${s.daysSinceRelease} '
-                    'day${s.daysSinceRelease == 1 ? '' : 's'} ago. The numbers are the Windows PCs that are online now. '
-                    'Servers are left out. "Behind" starts ${s.graceDays} days after the release.',
+                : 'Windows PCs that are online now. Servers are left out. The newest update came out ${s.daysSinceRelease} '
+                    'day${s.daysSinceRelease == 1 ? '' : 's'} ago.',
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '${s.current} of ${s.onlinePcs} online PCs have the newest update (${windowsUpdatePercent(s.current, s.onlinePcs)})',
+            key: const Key('windows-updates-headline'),
+            style: text.titleLarge,
+          ),
+          const SizedBox(height: 4),
+          HintText(
+            notCurrentOnline == 0
+                ? 'Every online PC has it.'
+                : '$notCurrentOnline online PC${notCurrentOnline == 1 ? '' : 's'} still need${notCurrentOnline == 1 ? 's' : ''} it. '
+                    '${s.updatedLast24Hours} installed an update in the last 24 hours.',
           ),
           const SizedBox(height: 12),
           Wrap(spacing: 24, runSpacing: 12, children: [
-            number('current', 'Have it', s.current, hint: '${windowsUpdatePercent(s.current, s.onlinePcs)} of ${s.onlinePcs} online'),
-            number('due-soon', 'Due soon', s.dueSoon, hint: 'inside the grace days'),
+            number('current', 'Have it', s.current),
+            number('update-failed', 'Update failed', s.updateFailed, hint: 'will not fix itself'),
             number('behind', 'Behind', s.behind, hint: 'past the grace days'),
-            number('restart-pending', 'Restart pending', s.restartPending, hint: 'installed or waiting'),
-            number('old-build', 'Old Windows build', s.oldBuild, hint: 'no longer serviced'),
-            number('cannot-tell', 'Cannot tell', s.cannotTell, hint: 'no build or baseline'),
+            number('restart-pending', 'Restart pending', s.restartPending),
+            number('due-soon', 'Due soon', s.dueSoon, hint: 'inside the grace days'),
+            number('old-build', 'Old Windows build', s.oldBuild),
+            number('cannot-tell', 'Cannot tell', s.cannotTell),
+            number('updated-24h', 'Updated in 24 hours', s.updatedLast24Hours),
           ]),
-          if (s.offlineBehind > 0) ...[
-            const SizedBox(height: 10),
-            HintText(
-              '${s.offlineBehind} more PC${s.offlineBehind == 1 ? ' is' : 's are'} behind too, but offline now, '
-              'so they are not in the numbers above.',
-            ),
+          if (_needsDoing.any((k) => _countFor(s, k) > 0) || s.offlineBehind > 0) ...[
+            const SizedBox(height: 16),
+            Text('WHAT NEEDS DOING', style: text.titleSmall),
+            const SizedBox(height: 4),
+            for (final k in _needsDoing)
+              if (_countFor(s, k) > 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    SizedBox(width: 150, child: Align(alignment: Alignment.centerLeft, child: StatusChip(windowsUpdateState(k).label, statusKey: windowsUpdateState(k).statusKey))),
+                    SizedBox(width: 40, child: Text('${_countFor(s, k)}')),
+                    Expanded(child: HintText(_adviceFor(k))),
+                  ]),
+                ),
+            if (s.offlineBehind > 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const SizedBox(width: 150, child: Align(alignment: Alignment.centerLeft, child: StatusChip('Offline', statusKey: 'unknown'))),
+                  SizedBox(width: 40, child: Text('${s.offlineBehind}')),
+                  const Expanded(
+                    child: HintText(
+                      'Behind and not online, so not counted above. They cannot update until they connect. '
+                      'If one stays away, contact the person or replace it.',
+                    ),
+                  ),
+                ]),
+              ),
           ],
           if (s.devicesTotal > 0) ...[
             const SizedBox(height: 10),
@@ -94,7 +152,7 @@ class _WindowsUpdatesCardState extends State<WindowsUpdatesCard> {
           ],
           if (_open) ...[
             const SizedBox(height: 8),
-            for (final d in notCurrent)
+            for (final d in s.devices)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 3),
                 child: Row(children: [
@@ -106,13 +164,13 @@ class _WindowsUpdatesCardState extends State<WindowsUpdatesCard> {
                       child: StatusChip(windowsUpdateState(d.state).label, statusKey: windowsUpdateState(d.state).statusKey),
                     ),
                   ),
-                  SizedBox(width: 90, child: HintText(d.online ? 'online' : 'offline')),
-                  Expanded(flex: 6, child: HintText(d.daysBehind == null ? d.reason : '${d.reason} · ${d.daysBehind} days')),
+                  SizedBox(width: 70, child: HintText(d.online ? 'online' : 'offline')),
+                  Expanded(flex: 7, child: HintText(d.nextStep.isEmpty ? d.reason : d.nextStep)),
                   LinkText(label: 'Open', onTap: () => context.go(Routes.hostActivity(d.hostId))),
                 ]),
               ),
-            if (s.devicesTotal > notCurrent.length)
-              HintText('Showing ${notCurrent.length} of ${s.devicesTotal}. Online PCs come first, the ones that are behind first.'),
+            if (s.devicesTotal > s.devices.length)
+              HintText('Showing ${s.devices.length} of ${s.devicesTotal}. Online PCs come first, the worst first.'),
           ],
         ]),
       ),

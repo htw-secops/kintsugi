@@ -62,4 +62,25 @@ public class WindowsUpdateStatusTests
         Assert.Equal(0, status.Current);
         Assert.Equal(1, status.OldBuild + status.CannotTell);
     }
+
+    [Fact]
+    public void ABehindPcWithAnOpenFailureIsUpdateFailed_AndEveryRowSaysWhatToDo()
+    {
+        var failed = Pc("failed", "26200.8000");
+        var plain = Pc("plain", "26200.8000");
+        var away = Pc("away", "26200.8000", online: false);
+        var updated = Pc("updated", "26200.9100");
+
+        var status = WindowsUpdateStatusBuilder.Build(
+            [failed, plain, away, updated], Baselines, DateTimeOffset.UtcNow,
+            failingHosts: new HashSet<Guid> { failed.Id }, updatedLast24Hours: new HashSet<Guid> { updated.Id, plain.Id });
+
+        Assert.Equal(1, status.UpdateFailed);
+        Assert.Equal(1, status.Behind);
+        Assert.Equal(2, status.UpdatedLast24Hours);
+        Assert.Equal(["failed", "plain", "away"], status.Devices.Select(d => d.Hostname));
+        Assert.Contains("Failed Updates", status.Devices[0].NextStep);
+        Assert.Contains("Patch now", status.Devices[1].NextStep);
+        Assert.StartsWith("Offline", status.Devices[2].NextStep);
+    }
 }
