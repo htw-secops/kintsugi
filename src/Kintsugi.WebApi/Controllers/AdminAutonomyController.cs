@@ -8,6 +8,8 @@ using Kintsugi.Application.Autonomy.Queries.GetEndOfLifeReport;
 using Kintsugi.Application.Autonomy.Queries.GetExposureReport;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
 using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
+using Kintsugi.Application.Autonomy.Queries.GetSystemUpdateStatus;
+using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Application.Autonomy.Queries.GetWindowsUpdateStatus;
 using Kintsugi.WebApi.Filters;
 
@@ -85,6 +87,20 @@ public class AdminAutonomyController : ControllerBase
     [ProducesResponseType(typeof(WindowsUpdateStatusDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<WindowsUpdateStatusDto>> WindowsUpdates(CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetWindowsUpdateStatusQuery(), cancellationToken));
+
+    /// <summary>The same card for the Macs (<c>system=macos</c>) or the Linux machines (<c>system=linux</c>): online devices by state
+    /// (current, due soon, behind, restart pending, update failed, cannot tell), how many offline ones are behind, and the devices
+    /// that are not current. "Behind" is an update waiting for 24 hours or more. Servers are left out.</summary>
+    [HttpGet("system-updates")]
+    [ProducesResponseType(typeof(SystemUpdateStatusDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<SystemUpdateStatusDto>> SystemUpdates([FromQuery] string system, CancellationToken cancellationToken = default)
+    {
+        var name = system?.ToLowerInvariant() switch { "macos" => PlatformBucket.MacOs, "linux" => PlatformBucket.Linux, _ => null };
+        return name is null
+            ? BadRequest("system must be macos or linux.")
+            : Ok(await _sender.Send(new GetSystemUpdateStatusQuery(name), cancellationToken));
+    }
 
     /// <summary>The known-exploited CVEs still open on a device: how many, how old (CISA's listing date and Kintsugi's own
     /// first-seen date), by severity, and an estimate of when devices open reaches zero. The same figures as the KEV chart.</summary>
