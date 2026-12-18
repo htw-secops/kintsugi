@@ -57,34 +57,44 @@ public class NvdClient : INvdClient
 
     public async Task<IReadOnlyList<NvdCveRecord>> GetCvesForCpeAsync(string cpeName, string? apiKey, CancellationToken cancellationToken)
     {
+        var subject = SplitCpe(cpeName);
         var records = new List<NvdCveRecord>();
         var startIndex = 0;
+        int? expected = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (var page = 0; page < MaxCvePages; page++)
         {
             var url = $"{CveEndpoint}?virtualMatchString={Uri.EscapeDataString(cpeName)}&resultsPerPage={CvePageSize}&startIndex={startIndex}";
             var response = await GetAsync<CveResponse>(url, apiKey, cancellationToken);
 
-            if (response?.Vulnerabilities is null)
+            if (response?.Vulnerabilities is null || response.StartIndex != startIndex ||
+                response.TotalResults is not { } total || total < startIndex + response.Vulnerabilities.Count ||
+                (expected.HasValue && expected != total) || (response.Vulnerabilities.Count == 0 && startIndex < total))
             {
-                break;
+                throw new ExternalServiceException("Incomplete NVD page. Keeping the preceding assessment.");
             }
 
+            expected = total;
             foreach (var item in response.Vulnerabilities)
             {
-                var record = ToRecord(item.Cve);
-                if (record is not null)
+                if (string.IsNullOrWhiteSpace(item?.Cve?.Id) || !seen.Add(item.Cve.Id.Trim()))
+                    throw new ExternalServiceException("Missing or duplicate NVD record. Keeping the preceding assessment.");
+
+                if (subject is { } installed && DefinitelyOutsideAffectedVersions(installed, item.Cve.Configurations))
                 {
-                    records.Add(record);
+                    continue;
                 }
+
+                records.Add(ToRecord(item.Cve));
             }
 
-            startIndex += Math.Max(response.ResultsPerPage, response.Vulnerabilities.Count);
+            startIndex += response.Vulnerabilities.Count;
 
             // Paging is not optional here. A three-year-old browser genuinely exceeds one page, and
             // stopping at the first would drop findings for precisely the most out-of-date installs
             // — the ones this whole feature exists to surface.
-            if (startIndex >= response.TotalResults || response.Vulnerabilities.Count == 0)
+            if (startIndex == total)
             {
                 return records;
             }
@@ -94,15 +104,20 @@ public class NvdClient : INvdClient
             "Stopped paging NVD for {Cpe} after {Pages} pages ({Count} CVEs); the result list may be incomplete",
             cpeName, MaxCvePages, records.Count);
 
-        return records;
+        throw new ExternalServiceException("NVD page limit reached. Keeping the preceding assessment.");
     }
 
     public async Task<NvdCveRecord?> GetCveAsync(string cveId, string? apiKey, CancellationToken cancellationToken)
     {
         var url = $"{CveEndpoint}?cveId={Uri.EscapeDataString(cveId)}";
         var response = await GetAsync<CveResponse>(url, apiKey, cancellationToken);
-        var item = response?.Vulnerabilities?.FirstOrDefault();
-        return item is null ? null : ToRecord(item.Cve);
+        // The score refresh records a successful lookup even when NVD has no record yet.
+        // Leave malformed answers retryable and never copy another CVE's score.
+        if (response is { TotalResults: 0, Vulnerabilities.Count: 0 }) return null;
+        if (response is not { TotalResults: 1, Vulnerabilities: [{ Cve: { Id: { } id } cve }] } ||
+            !string.Equals(id.Trim(), cveId, StringComparison.OrdinalIgnoreCase))
+            throw new ExternalServiceException("Invalid NVD response for the requested CVE.");
+        return ToRecord(cve);
     }
 
     public async Task<bool> CpeExistsAsync(string cpeMatchString, string? apiKey, CancellationToken cancellationToken)
@@ -143,7 +158,7 @@ public class NvdClient : INvdClient
                 continue;
             }
 
-            var (part, vendor, prod) = parts.Value;
+            var (part, vendor, prod, _) = parts.Value;
             var key = $"{part}:{vendor}:{prod}";
             var title = product.Cpe.Titles?.FirstOrDefault(t => t.Lang == "en")?.Title;
 
@@ -207,7 +222,9 @@ public class NvdClient : INvdClient
     /// escapes — a product token legitimately contains an escaped colon, and splitting naively
     /// would read the tail of one component as the head of the next.
     /// </summary>
-    private static (string Part, string Vendor, string Product)? SplitCpe(string cpeName)
+    private readonly record struct Cpe(string Part, string Vendor, string Product, string Version);
+
+    private static Cpe? SplitCpe(string cpeName)
     {
         var components = new List<string>();
         var current = new System.Text.StringBuilder();
@@ -238,23 +255,109 @@ public class NvdClient : INvdClient
         components.Add(current.ToString());
 
         // cpe:2.3:<part>:<vendor>:<product>:...
-        return components.Count >= 5 ? (components[2], components[3], components[4]) : null;
+        return !escaped && components.Count == 13 && components[0] == "cpe" && components[1] == "2.3"
+            ? new Cpe(components[2], components[3], components[4], components[5]) : null;
     }
 
-    private static NvdCveRecord? ToRecord(CveItem? cve)
+    // virtualMatchString returns candidates, including wildcard product entries whose bounds rule out
+    // this version. This is a proof of exclusion only. A positive alternative, a negation, unrecognised
+    // structure or version syntax, or no exact product evidence leaves the candidate in place. Environmental
+    // prerequisites (vulnerable=false) never define the affected version of this product.
+    private static bool DefinitelyOutsideAffectedVersions(Cpe installed, IReadOnlyList<Configuration>? configurations)
     {
-        if (cve?.Id is null)
+        if (configurations is not { Count: > 0 } || NumericVersion(installed.Version) is not { } version)
+            return false;
+
+        var seenProduct = false;
+        foreach (var config in configurations)
         {
-            return null;
+            if (config is not { Negate: false, Nodes.Count: > 0 }) return false;
+            foreach (var node in config.Nodes)
+            {
+                if (node is not { Negate: false, CpeMatch.Count: > 0 }) return false;
+                foreach (var match in node.CpeMatch)
+                {
+                    if (match?.Vulnerable is null) return false;
+                    if (match.Vulnerable == false) continue;
+                    if (match.Criteria is null || SplitCpe(match.Criteria) is not { } affected) return false;
+                    if (Wildcard(affected.Part) || Wildcard(affected.Vendor) || Wildcard(affected.Product)) return false;
+                    if (!string.Equals(affected.Part, installed.Part, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(affected.Vendor, installed.Vendor, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(affected.Product, installed.Product, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    seenProduct = true;
+                    if (!Outside(version, affected.Version, match)) return false;
+                }
+            }
         }
 
+        return seenProduct;
+    }
+
+    private static bool Wildcard(string value) => value.Length == 0 || value.Contains('*') || value.Contains('?');
+
+    private static bool Outside(uint[] installed, string exact, Criterion rule)
+    {
+        // Don't infer an order for prereleases, distro suffixes or vendor release channels.
+        if (exact != "*")
+        {
+            return NumericVersion(exact) is { } target && Compare(installed, target) != 0;
+        }
+
+        if ((rule.VersionStartIncluding != null && rule.VersionStartExcluding != null) ||
+            (rule.VersionEndIncluding != null && rule.VersionEndExcluding != null)) return false;
+
+        var start = rule.VersionStartIncluding ?? rule.VersionStartExcluding;
+        var end = rule.VersionEndIncluding ?? rule.VersionEndExcluding;
+        var lower = NumericVersion(start);
+        var upper = NumericVersion(end);
+        if ((start != null && lower == null) || (end != null && upper == null) ||
+            (lower != null && upper != null && Compare(lower, upper) > 0)) return false;
+
+        if (lower != null)
+        {
+            var order = Compare(installed, lower);
+            if (order < 0 || (order == 0 && rule.VersionStartExcluding != null)) return true;
+        }
+        if (upper != null)
+        {
+            var order = Compare(installed, upper);
+            if (order > 0 || (order == 0 && rule.VersionEndExcluding != null)) return true;
+        }
+        return false;
+    }
+
+    private static uint[]? NumericVersion(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
+        var parts = value.Split('.');
+        var result = new uint[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (!uint.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out result[i])) return null;
+        }
+        return result;
+    }
+
+    private static int Compare(uint[] a, uint[] b)
+    {
+        for (var i = 0; i < Math.Max(a.Length, b.Length); i++)
+        {
+            var order = (i < a.Length ? a[i] : 0).CompareTo(i < b.Length ? b[i] : 0);
+            if (order != 0) return order;
+        }
+        return 0;
+    }
+
+    private static NvdCveRecord ToRecord(CveItem cve)
+    {
         var description = cve.Descriptions?.FirstOrDefault(d => d.Lang == "en")?.Value
             ?? cve.Descriptions?.FirstOrDefault()?.Value;
 
         var metric = SelectMetric(cve.Metrics);
 
         return new NvdCveRecord(
-            cve.Id.Trim().ToUpperInvariant(),
+            cve.Id!.Trim().ToUpperInvariant(),
             description,
             metric?.CvssData?.BaseScore,
             metric?.CvssData?.VectorString,
@@ -333,9 +436,9 @@ public class NvdClient : INvdClient
             : null;
 
     private record CveResponse(
-        [property: JsonPropertyName("totalResults")] int TotalResults,
+        [property: JsonPropertyName("totalResults")] int? TotalResults,
         [property: JsonPropertyName("resultsPerPage")] int ResultsPerPage,
-        [property: JsonPropertyName("startIndex")] int StartIndex,
+        [property: JsonPropertyName("startIndex")] int? StartIndex,
         [property: JsonPropertyName("vulnerabilities")] IReadOnlyList<CveWrapper>? Vulnerabilities);
 
     private record CveWrapper([property: JsonPropertyName("cve")] CveItem? Cve);
@@ -346,7 +449,13 @@ public class NvdClient : INvdClient
         [property: JsonPropertyName("lastModified")] string? LastModified,
         [property: JsonPropertyName("descriptions")] IReadOnlyList<LocalizedText>? Descriptions,
         [property: JsonPropertyName("metrics")] CveMetrics? Metrics,
-        [property: JsonPropertyName("references")] IReadOnlyList<CveReference>? References);
+        [property: JsonPropertyName("references")] IReadOnlyList<CveReference>? References,
+        [property: JsonPropertyName("configurations")] IReadOnlyList<Configuration>? Configurations);
+
+    private record Configuration(bool Negate, IReadOnlyList<Node>? Nodes);
+    private record Node(bool Negate, IReadOnlyList<Criterion>? CpeMatch);
+    private record Criterion(bool? Vulnerable, string? Criteria, string? VersionStartIncluding,
+        string? VersionStartExcluding, string? VersionEndIncluding, string? VersionEndExcluding);
 
     private record CveReference(
         [property: JsonPropertyName("url")] string? Url,

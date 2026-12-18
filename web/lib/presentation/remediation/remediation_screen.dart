@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/di/locator.dart';
@@ -68,6 +70,8 @@ class RemediationScreen extends StatefulWidget {
 
 class _RemediationScreenState extends State<RemediationScreen> {
   List<RemediationTask>? _tasks;
+  Timer? _devicesExpiry;
+  bool _devicesUnavailable = false;
   String? _error;
   _View _view = _View.all;
   bool _busy = false;
@@ -78,14 +82,29 @@ class _RemediationScreenState extends State<RemediationScreen> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _devicesExpiry?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final tasks = await locator<GetRemediation>()();
-      if (mounted) setState(() => _tasks = tasks);
+      final board = await locator<GetRemediation>()();
+      if (!mounted) return;
+      _devicesExpiry?.cancel();
+      final remaining = board.devicesValidUntilUtc?.difference(DateTime.now().toUtc());
+      setState(() {
+        _tasks = board.tasks;
+        _devicesUnavailable = remaining == null || remaining <= Duration.zero;
+      });
+      if (remaining != null && remaining > Duration.zero) {
+        _devicesExpiry = Timer(remaining, () => setState(() => _devicesUnavailable = true));
+      }
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
@@ -116,13 +135,18 @@ class _RemediationScreenState extends State<RemediationScreen> {
   @override
   Widget build(BuildContext context) {
     final tasks = _tasks;
-    final shown = tasks?.where(_shown).toList() ?? const <RemediationTask>[];
+    final shown = tasks?.where((t) => _shown(t) && (!_devicesUnavailable || t.key != 'devices:kev' || t.isDone)).toList()
+        ?? const <RemediationTask>[];
     return PageScaffold(
       title: 'Remediation',
       subtitle: 'What to fix first, worst first: exploited CVEs, then how bad, then how many devices. Press Start to '
           'take a task and open where it is fixed. It leaves this list when the problem is gone.',
       children: [
         if (_error != null) ...[AlertBox.error(_error!), const SizedBox(height: 12)],
+        if (_devicesUnavailable) ...[
+          const HintText('KEV device count unavailable. Reload after the next Kintsugi assessment.'),
+          const SizedBox(height: 12),
+        ],
         Wrap(
           spacing: 12,
           runSpacing: 8,
@@ -152,7 +176,9 @@ class _RemediationScreenState extends State<RemediationScreen> {
         if (tasks == null)
           EmptyPanel(_error == null ? 'Loading…' : 'Could not load the tasks.')
         else if (shown.isEmpty)
-          EmptyPanel(_view == _View.done ? 'Nothing has been finished today.' : 'Nothing to fix in this view.')
+          EmptyPanel(_view == _View.done ? 'Nothing has been finished today.' :
+              _devicesUnavailable && (_view == _View.all || _view == _View.kev)
+                  ? 'Waiting for a current KEV assessment.' : 'Nothing to fix in this view.')
         else
           for (final group in _groups)
             if (shown.any((t) => (t.isDone ? 'done' : t.group) == group)) ...[

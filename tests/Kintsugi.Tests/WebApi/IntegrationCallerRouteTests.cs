@@ -85,25 +85,24 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     }
 
     [Fact]
-    public async Task AKevCaller_ReadsKintsugisOwnRows_WithCisasDueDateAsAPlainDate()
+    public async Task AKevCaller_GetsOnlyTheCommittedNativeGeneration()
     {
         var response = await Get(KevPath, Factory.Token(email: KevCaller));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var finding = body.RootElement.GetProperty("findings").EnumerateArray().Single();
-        Assert.Equal("5CG4123ABC", finding.GetProperty("serial").GetString());
-        Assert.Equal("CVE-2099-0001", finding.GetProperty("cve").GetString());
-        Assert.Equal("open", finding.GetProperty("state").GetString());
-        Assert.Equal("kintsugi", finding.GetProperty("source").GetString());
-        // CISA's due date from the CVE row, as a plain date. It is not a fix-by date.
-        Assert.Equal("2026-11-22", finding.GetProperty("kev_due_date").GetString());
-        // Kintsugi's own record was refreshed just now, so the feed is current.
+        Assert.Equal("kintsugi", body.RootElement.GetProperty("source").GetString());
+        Assert.Equal(Factory.Now, body.RootElement.GetProperty("generated_at").GetDateTimeOffset());
+        Assert.Equal(Factory.Now, body.RootElement.GetProperty("synced_at").GetDateTimeOffset());
+        var only = Assert.Single(body.RootElement.GetProperty("findings").EnumerateArray());
+        Assert.Equal("kintsugi", only.GetProperty("source").GetString());
+        Assert.True(body.RootElement.GetProperty("valid_until").GetDateTimeOffset() >
+                    body.RootElement.GetProperty("synced_at").GetDateTimeOffset());
         Assert.True(body.RootElement.GetProperty("source_ok").GetBoolean());
     }
 
     [Fact]
-    public async Task AKevCaller_AlsoGetsKintsugisOwnRows_WithNoScannerInvolved()
+    public async Task AKevCaller_GetsNativeDetectionTimeAndProduct()
     {
         var response = await Get(KevPath, Factory.Token(email: KevCaller));
 
@@ -116,7 +115,9 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         // The age is the day Kintsugi first saw it, and what it cannot know is null, never made up.
         Assert.Equal(Factory.OwnFirstSeen, own.GetProperty("found_at").GetDateTimeOffset());
         Assert.Equal(JsonValueKind.Null, own.GetProperty("exprt_rating").ValueKind);
-        Assert.Equal(JsonValueKind.Null, own.GetProperty("product").ValueKind);
+        Assert.Equal("Native product", own.GetProperty("product").GetString());
+        Assert.Equal("2.0", own.GetProperty("installed_version").GetString());
+        Assert.Equal("2026-11-22", own.GetProperty("kev_due_date").GetString());
         Assert.False(own.GetProperty("mismatch").GetBoolean());
     }
 
@@ -338,6 +339,12 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     /// host. Shaped like <c>ControllerRouteGateTests.RouteTableFactory</c>.</summary>
     public sealed class Factory : WebApplicationFactory<Program>
     {
+        public static readonly DateTimeOffset Now = new(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+        private sealed class TestClock : TimeProvider
+        {
+            public override DateTimeOffset GetUtcNow() => Now;
+        }
+
         private static readonly RsaSecurityKey Key = new(RSA.Create(2048)) { KeyId = "test-key" };
 
         private readonly string _keyRing = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kintsugi-integration-" + Guid.NewGuid().ToString("N"));
@@ -368,6 +375,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             builder.UseSetting("ConnectionStrings:Database", "Host=unused;Database=unused");
             builder.ConfigureServices(services =>
             {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton<TimeProvider>(new TestClock());
                 services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
                 // EF Core 9+ keeps each AddDbContext's configure action as its own service and replays it when the options
                 // are built, so removing the options alone still leaves UseNpgsql applied beside UseInMemoryDatabase.
@@ -409,7 +418,11 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                     "Example Vendor Inc.", "Example App", "Example App Remote Code Execution");
                 db.Vulnerabilities.Add(cve);
                 var exposure = HostKevExposure.Create(pc.Id, "CVE-2099-0001", OwnFirstSeen);
-                exposure.Seen(DateTimeOffset.UtcNow);
+                var refreshed = scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow();
+                var stamp = new KevExposureRefresh();
+                stamp.Record(refreshed, refreshed, 1);
+                db.KevExposureRefreshes.Add(stamp);
+                exposure.Seen(refreshed, "Native product", "2.0");
                 db.HostKevExposures.Add(exposure);
                 db.SaveChanges();
                 _seeded = true;

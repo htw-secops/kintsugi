@@ -7,13 +7,9 @@ namespace Kintsugi.Application.Common.Interfaces;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>NVD evaluates the version ranges, and that is the load-bearing fact of this whole feature.</b>
-/// Passing <c>virtualMatchString</c> a CPE name carrying a concrete version returns only the CVEs
-/// whose configurations actually cover that version — verified against the live API: Firefox
-/// returns 3337 CVEs at <c>*</c>, 1508 at 60.0, 631 at 130.0 and 414 at 145.0. So nothing in this
-/// codebase parses <c>versionStartIncluding</c> or <c>versionEndExcluding</c>, and nothing should
-/// start: re-implementing that matching locally would be a second, divergent opinion about which
-/// versions a CVE affects.
+/// NVD returns candidates for a concrete CPE. The client checks exact versions and range
+/// bounds in the returned configurations and excludes only provably inapplicable versions.
+/// Incomplete pages must fail the assessment to preserve previous findings.
 /// </para>
 /// <para>
 /// <b>Rate limits shape every caller.</b> NVD allows 5 requests per rolling 30 seconds anonymously

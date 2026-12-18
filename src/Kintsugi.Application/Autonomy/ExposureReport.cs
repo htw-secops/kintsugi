@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.Autonomy;
@@ -24,7 +25,7 @@ public record ExposureBandDto(string Label, int Count);
 /// the two honest ages differ: CISA's listing date is when the world knew, Kintsugi's first-seen date is only when
 /// this system started to record it, and so understates age for anything open before recording began.
 /// </summary>
-/// <param name="AgeBands">Device-and-CVE pairs by days since CISA listed the CVE.</param>
+/// <param name="AgeBands">Open serial and CVE pairs by elapsed time since detection.</param>
 /// <param name="SeverityBands">CVEs by CVSS band (NVD's, or one computed from the vector).</param>
 /// <param name="ZeroByUtc">An estimate from the recent trend of devices open. Null when the trend is not falling or there is too little history.</param>
 public record ExposureReportDto(
@@ -41,7 +42,10 @@ public record ExposureReportDto(
     IReadOnlyList<ExposureBandDto> SeverityBands,
     DateTimeOffset? ZeroByUtc,
     string ZeroByNote,
-    IReadOnlyList<ExposureReportRowDto> Rows);
+    IReadOnlyList<ExposureReportRowDto> Rows)
+{
+    public string Basis => KevBacklogSnapshot.NativeBasis;
+}
 
 /// <summary>
 /// Builds <see cref="ExposureReportDto"/> from what the KEV backlog already reads, so this report and the Autonomy
@@ -54,9 +58,6 @@ public record ExposureReportDto(
 /// </remarks>
 public static class ExposureReport
 {
-    /// <summary>The same 14 days as <see cref="KevBacklog.TargetDays"/>, counted here from CISA's listing date.</summary>
-    public const int TargetDays = KevBacklog.TargetDays;
-
     /// <summary>History used for the zero-by estimate.</summary>
     public const int TrendDays = 30;
 
@@ -64,51 +65,24 @@ public static class ExposureReport
 
     public static ExposureReportDto Build(
         DateTimeOffset now,
-        IReadOnlyList<Host> hosts,
-        IReadOnlyDictionary<Guid, HashSet<string>> openByHost,
+        KevReading reading,
         IReadOnlyDictionary<string, Vulnerability> cves,
-        IReadOnlyDictionary<(Guid HostId, string Cve), DateTimeOffset> firstSeen,
         IReadOnlyList<(DateTimeOffset DayUtc, int DevicesOpen)> history)
     {
         var today = now.UtcDateTime.Date;
-        var pairs = new List<(Guid HostId, string Cve, Vulnerability Row)>();
-        foreach (var host in hosts)
-        {
-            if (!openByHost.TryGetValue(host.Id, out var open))
-            {
-                continue;
-            }
+        var pairs = reading.Managed().ToList();
+        var point = KevBacklog.Compute(reading, now);
+        var devices = point.DevicesOpen;
+        var pastTarget = point.Overdue;
 
-            foreach (var cve in open)
-            {
-                // Only an exploited CVE belongs in a report of exploited CVEs; the exposure helper can also carry others.
-                if (cves.TryGetValue(cve, out var row) && row.KnownExploited)
-                {
-                    pairs.Add((host.Id, cve.ToUpperInvariant(), row));
-                }
-            }
-        }
-
-        var devices = pairs.Select(p => p.HostId).Distinct().Count();
-        var pastTarget = pairs
-            .Where(p => p.Row.KevDateAddedUtc is { } listed && listed.UtcDateTime.Date.AddDays(TargetDays) < today)
-            .Select(p => p.HostId).Distinct().Count();
-
-        var rows = pairs
-            .GroupBy(p => p.Cve)
+        // CVE metadata can change between assessments. The committed detections determine membership.
+        var rows = pairs.GroupBy(p => p.Cve)
             .Select(g =>
             {
-                var row = g.First().Row;
-                var seen = g.Select(p => firstSeen.TryGetValue((p.HostId, p.Cve), out var s) ? s : (DateTimeOffset?)null)
-                    .Where(s => s is not null).Select(s => s!.Value).DefaultIfEmpty().Min();
+                var row = cves.GetValueOrDefault(g.Key);
                 return new ExposureReportRowDto(
-                    g.Key,
-                    row.CvssBaseScore,
-                    BandOf(row.CvssBaseScore),
-                    row.KevDateAddedUtc,
-                    row.KevDueDateUtc,
-                    g.Select(p => p.HostId).Distinct().Count(),
-                    seen == default ? null : seen);
+                    g.Key, row?.CvssBaseScore, BandOf(row?.CvssBaseScore), row?.KevDateAddedUtc,
+                    row?.KevDueDateUtc, g.Count(), g.Min(f => f.FoundAt));
             })
             .OrderByDescending(r => r.Devices).ThenBy(r => r.ListedUtc ?? DateTimeOffset.MaxValue).ThenBy(r => r.CveId, StringComparer.Ordinal)
             .ToList();
@@ -128,7 +102,7 @@ public static class ExposureReport
             listed.Count == 0 ? null : listed.Max(),
             seenDates.Count == 0 ? null : seenDates.Min(),
             seenDates.Count == 0 ? null : seenDates.Max(),
-            AgeBands(pairs.Select(p => p.Row.KevDateAddedUtc), today),
+            AgeBands(pairs.Select(p => now - p.FoundAt)),
             SeverityBands(rows),
             zeroBy,
             note,
@@ -150,34 +124,20 @@ public static class ExposureReport
             .Select(b => new ExposureBandDto(b, rows.Count(r => r.Severity == b)))
             .ToList();
 
-    private static IReadOnlyList<ExposureBandDto> AgeBands(IEnumerable<DateTimeOffset?> listedDates, DateTime today)
+    private static IReadOnlyList<ExposureBandDto> AgeBands(IEnumerable<TimeSpan> ages)
     {
-        int upTo14 = 0, upTo30 = 0, upTo60 = 0, upTo90 = 0, over90 = 0, unknown = 0;
-        foreach (var listed in listedDates)
+        int recent = 0, warning = 0, overdue = 0;
+        foreach (var age in ages)
         {
-            if (listed is not { } l)
-            {
-                unknown++;
-                continue;
-            }
-
-            var age = (today - l.UtcDateTime.Date).Days;
-            if (age <= 14) upTo14++;
-            else if (age <= 30) upTo30++;
-            else if (age <= 60) upTo60++;
-            else if (age <= 90) upTo90++;
-            else over90++;
+            if (age > KevBacklog.Target) overdue++;
+            else if (age >= KevBacklog.Warning) warning++;
+            else recent++;
         }
-
-        return new[]
-        {
-            new ExposureBandDto("0-14 days", upTo14),
-            new ExposureBandDto("15-30 days", upTo30),
-            new ExposureBandDto("31-60 days", upTo60),
-            new ExposureBandDto("61-90 days", upTo90),
-            new ExposureBandDto("Over 90 days", over90),
-            new ExposureBandDto("No listing date", unknown),
-        };
+        return [
+            new ExposureBandDto("Under 24 hours", recent),
+            new ExposureBandDto("24–48 hours", warning),
+            new ExposureBandDto("Over 48 hours", overdue),
+        ];
     }
 
     /// <summary>
@@ -243,7 +203,7 @@ public static class ExposureReport
               .Append(Day(r.ListedUtc)).Append(',')
               .Append(Day(r.DueUtc)).Append(',')
               .Append(r.Devices.ToString(CultureInfo.InvariantCulture)).Append(',')
-              .Append(Day(r.FirstSeenUtc)).Append('\n');
+              .Append(r.FirstSeenUtc?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)).Append('\n');
         }
 
         return sb.ToString();

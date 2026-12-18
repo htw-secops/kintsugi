@@ -739,19 +739,19 @@ Vulnerabilities screen shows the result. It is the first thing here that reads a
 feed; everything the Vanta section above says about *not* having one remains true of that
 integration, which this deliberately does not feed.
 
-**NVD evaluates the version ranges, and that is the load-bearing fact of the whole feature.**
-Handing `virtualMatchString` a CPE name carrying a concrete version returns only the CVEs whose
-configurations actually cover it — verified against the live API: Firefox answers 3337 CVEs at
-`*`, 1508 at 60.0, 631 at 130.0 and 414 at 145.0. So nothing here parses `versionStartIncluding` or
-`versionEndExcluding`, and nothing should start. Re-implementing that matching locally would be a
-second, divergent opinion about which versions a CVE affects, against a source that already has
-one.
+**NVD returns candidates.** A concrete `virtualMatchString` can match a product outside the affected
+versions in the same NVD record. For example, CVE-2011-0609 covers Acrobat 9.0–9.4.2, 10.0 and 10.0.1
+and can also be returned for current releases. `NvdClient` excludes a candidate only when every relevant
+vulnerable entry for the same CPE part, vendor and product rules out the installed numeric version.
+It checks exact versions and inclusive and exclusive bounds across alternatives. Environmental requirements
+do not define affected releases. Missing evidence, negations, unknown version syntax and plausible
+alternatives keep the candidate. A partial page fails the assessment and preserves the previous matches.
+The assessment queue prioritises unchecked KEV matches. Match changes, counts and `ApplicabilityCheckedUtc`
+commit together. The check belongs only to the matching `LastAssessedUtc`. If a rolled-back writer replaces
+the matches, the timestamps diverge and the next version-aware run rechecks them before publication.
 
-**The one exception is an administrator's "not affected", and it is per product, never per version.**
-NVD's API does not always keep to its own record. CVE-2011-0609 (Flash Player, 2011) lists Acrobat 9.0–9.4.2,
-10.0 and 10.0.1, yet `virtualMatchString` returned it for every Acrobat version asked, 1.0 and 26.003.22210 alike,
-while CVE-2021-28550 answered 0 for the same CPE (checked 10 Dec 2026). It was the fleet's only known-exploited
-finding, so it forced Acrobat patch runs on hundreds of hosts that no update could clear. `CveNotAffected`
+**An administrator's "not affected" applies to the whole product.** Only use this for a decision that
+holds across all releases. Version-specific exclusions belong in the assessment. `CveNotAffected`
 (mapping, CVE, reason, who) is a person saying so from the CVE Reporting detail panel, with a reason required. It
 covers every version because the decision is about the product: a per-version one would have to be made again at
 every release. Two places enforce it, and both are needed. `MarkCveNotAffectedCommandHandler` deletes the existing
@@ -2496,10 +2496,32 @@ property, because they are the register's documented contract and nothing cross-
    its own nginx location; `ControllerRouteGateTests` counts the attribute as a gate.
 3. `IntegrationRateLimit`: 60 an hour per source address, counted before the token is verified.
 
-**Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`), read by an integration caller (the board report's collector): one row per open known-exploited CVE on a device, from Kintsugi's own record (`HostKevExposure`, `source` is always `kintsugi`; CrowdStrike's findings are no longer read, so every row it used to contribute is gone). Fields: `source`, `cve`, `serial` (null when no host matched), `hostname`, `found_at` (the day Kintsugi first saw it open on that device, also `first_seen_at`), `kev_due_date` (CISA's due date as a plain date, `2026-11-22`, read from the CVE's `Vulnerability` row at request time; a date and not a moment, so "now > due" cannot call a device overdue part-way through the due day; null when no row), `state` (always `open`), beside `synced_at` and `source_ok`. **`product`, `installed_version`, `fixed_version`, `kb`, `exprt_rating` are always null and `mismatch` is always false**: the fields stay so the caller's hand-mirrored reader keeps working (`.claude/rules/hand-mirrored-dtos.md`). **`synced_at` is the newest `HostKevExposure.LastSeenUtc`** and **`source_ok` is true only when that is under 12 hours old** (`OwnMaxAge`; the record is refreshed every 6). False means the rows may be old or the run is off: a caller must not read an empty list as "nothing open". Only CISA's list feeds this record; a CVE only VulnCheck lists is not in it. It has **its own caller list** (`AssetRegisterSettings.KevCallers`, `IsKevCaller`), same audience as host
-health, because which hosts are exploitable is more sensitive than whether an agent is installed: being on one list never
-opens the other route (`RequireIntegrationCaller(CallerList.KevFindings)`, tested both ways; the list argument is required, so a new route must name one and cannot quietly get the host-health callers). `UpdateAssetRegisterSettingsCommand.KevCallers`
-null keeps the stored list, so an older settings page cannot clear it.
+**Known-exploited findings** (`GET /api/integration/v1/kev-findings`, `GetIntegrationKevFindingsQuery`)
+come from Kintsugi's native assessment of CISA-listed CVEs. VulnCheck-only listings remain separate. Access uses the host-health audience and a separate
+`AssetRegisterSettings.KevCallers` allowlist. `RequireIntegrationCaller(CallerList.KevFindings)` checks it.
+Omitting the caller list when updating the settings preserves it. The route returns the earliest open
+detection for each normalised serial and CVE. Rows without a serial remain visible for diagnostics and
+are excluded from device totals. `found_at` and `first_seen_at` share the first observation of the open
+exposure. The product, installed version, CVSS vector, asset status and last check-in help investigate it.
+CISA's due date is reference information. Reserved scanner fields stay null or false for wire compatibility.
+
+`KevExposureBackgroundService` reconciles current installations against stored assessments every five
+minutes. `RecordKevExposuresCommand` reads the generation marker, coverage, matches and held detections
+in one PostgreSQL repeatable-read transaction. A concurrent mapping reset is visible either to every
+query or to the next refresh. The worker publishes only after committing the rows and marker together.
+Continuous detections keep their clocks. A verified closure ends an episode, so a recurrence starts a new
+one. A missing, failed or stale assessment of a confirmed installed version blocks a closure on that
+host, even when another version has a healthy result. This includes supported OSV package triples.
+Resetting a confirmed mapping keeps installed copies pending through re-suggestion, until a reviewer
+excludes the title or a replacement assessment completes. Never-mapped titles remain outside coverage.
+The worker withholds a zero while an assessment is pending. For a blocking application KEV match,
+the warning gives an assessment ID and reason without device names or raw upstream errors.
+A failed version write discards the tracked
+assessment and its matches together. A successful zero has a marker too. Check `source_ok`, `synced_at` and `valid_until` before
+using a reading. It expires after 15 minutes or when the catalogue reaches three hours, whichever is sooner.
+When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishes a refresh hint after
+commit containing only the event type and timestamp. Subscribers still need authenticated API access
+and periodic reads for recovery.
 
 **Vendor CVE alerts** (`GET /api/integration/v1/vendor-cve-alerts?since=`, `GetVendorCveAlertsQuery`) are how Horizon learns of a
 CISA-listed CVE early enough to ask the vendor that makes it. One row per CVE CISA added on or after `since` (the last 14 days when it is
@@ -2536,17 +2558,6 @@ VulnCheck-only CVE on the fleet through all matches, not only CISA-flagged ones.
 
 **A CVE only VulnCheck lists is patched automatically too, once a real match exists.** `PatchKnownExploitedCommand` unions its CISA sets with `GetVulnCheckListedApplicationCveMatchesAsync` / `...OperatingSystem...` (matches whose CVE has `VulnCheckAddedUtc`), after the same two days, with the same rules, and names `VulnCheckRequester` on the timeline unless CISA lists it too. Those methods are separate from the `KnownExploited` ones on purpose: VulnCheck's list never sets that flag, so exposure counts and screens do not move. `DraftPatchFailureRepairsCommand` counts those applications as exploited too, so their failing scripts are drafted first. When it drafts one, it sends `PostRepairWaitingAlertCommand` (once, at draft time; no webhook, no post) and the result's `WaitingToSign` lines are logged at warning level. Signing stays a person's: nothing here signs anything. Vendor and product are outsiders' text and are cut to letters and digits. "New" is held in memory, not in a column: a post the webhook refuses, or a restart between the save and the post, is not retried, and the Recently listed tab still shows the CVE. Not done: VulnCheck's paging past one page of 100,
 and its required credit on a screen (the Community terms ask for "prominent attribution"); ask before shipping to users.
-
-**Kintsugi's own rows (no scanner needed).** The same route also returns one row per exploited CVE that Kintsugi's own
-NIST-based assessment finds open on a device (`HostCveExposure.LoadOpenExploitedAsync`), with `source` `kintsugi`. They come from
-`HostKevExposure` (`host_kev_exposures`), kept by `RecordKevExposuresCommand`, which `KpiSnapshotBackgroundService` runs every 6 hours:
-a new row is stamped with that moment, a still-open one is refreshed, a closed one is deleted, and an empty fleet changes nothing.
-`found_at` and `first_seen_at` are both that first-seen moment, because the assessment never kept when a CVE became open: on a new
-server every row starts its clock at the first run, so age is under-counted until history builds up. Product, versions, `kb` and
-`exprt_rating` are null (null is unknown, as ever), and `mismatch` is always false (that comparison is Falcon's). `source_ok` is true when
-Falcon's last sync is current **or** an own row was refreshed within 12 hours; an empty own record cannot show it ran, so with Falcon
-off and nothing open `source_ok` is false. Falcon rows are unchanged and still appear when it is configured, so a caller reads
-the `source` it trusts. The backlog page's 14-day rule is not changed by this.
 
 **Host removal by serial** (`POST /api/integration/v1/host-removal`, body `{"serial": "..."}`, IP-1257), called by GW Tools' device decommission so a
 retired PC does not linger on the Hosts list. It is the one integration route that **changes** something, so it is POST-only in nginx (`limit_except POST`)
@@ -2897,32 +2908,31 @@ Enterprise and Education), so a Windows 11 device whose edition is not in its OS
 old copy when a fetch fails. `WindowsPatchCompliance.Windows11_24H2HomeProEndUtc` is a separate hard-coded date for the Hosts list and is not read from here. Operating systems only: applications, firmware and
 network devices are not covered, and the report says so. The CSV holds text agents reported (the OS name), so `EndOfLifeReport.Cell` quotes it and neutralises a leading `=`, `+`, `-` or `@`.
 
-**The exposure report answers "what is outstanding, how old, when zero" from the same data as the KEV chart.** `GET /api/admin/autonomy/exposure-report`
-(and `.csv`) is `GetExposureReportQuery`, built by the pure `ExposureReport.Build` from `HostCveExposure.LoadOpenExploitedAsync`, the CVE rows and `HostKevExposure`, so it cannot
-disagree with the chart. It carries two ages and says whose each is: `OldestListedUtc` is CISA's date added (the age that counts), and `OldestFirstSeenUtc` is only when Kintsugi
-first recorded the CVE on a device, so it is later than the real age for anything open before recording began. Its "zero by" date is a straight line through the last 30 recorded
-days of devices open (`ExposureReport.ZeroBy`): null with a stated reason when there are fewer than 7 points, the line is flat or rising, or zero is over a year away, because patching
-is not linear and new listings raise the count. It covers exploited CVEs matched through a confirmed CPE mapping, a Windows build with an update revision, and Linux packages; it does
-not cover network devices or anything unmapped, and the screen says so. The CSV holds only ids, numbers, bands and dates the server wrote, so no cell needs quoting.
+**The exposure report and KEV backlog share the same committed native detections.**
+`GET /api/admin/autonomy/v2/kev-backlog?days=` counts each managed serial once. Its oldest open detection
+sets its age. From 24 through 48 elapsed hours the device is due within a day. It becomes overdue only
+after 48 hours. The clock starts when Kintsugi first records the affected device and CVE, so age is a lower
+bound for exposures that predate collection. Catalogue dates and third-party findings never set that clock.
+`KevBacklog.Compute` is shared by the live point, daily snapshot and exposure report.
+The backlog response includes the first five affected devices from the same reading. The Devices affected
+tab uses `GET /api/admin/autonomy/v2/most-exposed-devices` for up to 500 rows and the full serial count.
+Each device is ranked by distinct open CISA KEVs. Re-enrolments link to the most recently seen host.
+An unavailable reading returns HTTP 503 for this list. Remediation keeps unrelated tasks available
+and marks its device count unavailable when `devicesValidUntilUtc` is missing or has passed.
 
-**The KEV backlog is its own daily record, because the KPI snapshot cannot hold it.** `GET /api/admin/autonomy/kev-backlog?days=`
-gives the devices that still have an exploited (CISA KEV) CVE open, per day, and how many are **overdue**: past a
-**14-day target counted from the day CISA added the CVE** (`KevDateAddedUtc` + 14; never CISA's own due date, which differs per entry). The clock
-is the CVE's, not the device's: Kintsugi does not record when a CVE first became open on a device, so a CVE added long ago is
-overdue on a device that only just got it. Until CrowdStrike was removed (December 2026) it counted from the day Falcon found the CVE
-on that device, so the day the server with that change was deployed the overdue count can jump; the days already recorded are not
-recomputed. A CVE only VulnCheck lists is not counted here (VulnCheck's list never sets `KnownExploited`); it is patched
-automatically and shown on the device page and in the alerts. The days are whole UTC days. `KevBacklog.Compute` (pure) is the one
-rule; "open" is every live device running an affected version, **patched side included** (`HostCveExposure.LoadOpenExploitedAsync`:
-the Hosts list's per-installation split, with both buckets joined, because a KEV with no vendor fix or a stale `LatestVersion` must not
-vanish; the Vulnerabilities screen counts the same way). The match reads are narrowed to exploited CVEs in SQL so a call is cheap on the
-shared database. It covers only what CVE mapping has assessed and can sit below another tool's count. A device counts once
-however many CVEs it has; the 14th day itself is still within target. `KpiSnapshotBackgroundService` records a row a day in
-`kev_backlog_snapshots` (unique per day), with the within/overdue split **decided that day and stored**, so nothing later
-recolours history. **Never back-filled**: which devices a CVE affects is worked out when asked and the inventory is rebuilt on
-every report, so a past day cannot be reconstructed, and the chart starts the day it is first recorded. The response adds
-today's point worked out live, and drops today's stored row in its favour. A CVE with neither date never makes a device overdue.
-Days already recorded keep the split they were stored with, so the chart steps on the day the rule changed.
+The daily record in `native_kev_backlog_snapshots` is unique per policy and UTC date. The worker checks
+the clock after reading the detections, including a second day check if the read crossed midnight.
+The legacy `kev_backlog_snapshots` table is unchanged. An older API can still read its own history
+after a rollback, and both policies can record a point on the day of the switch. There is no backfill.
+Today's point is calculated at read time and is unavailable while the reading is stale or incomplete.
+The Autonomy screen refreshes the backlog every minute and hides the point at `validUntilUtc`
+even if a request is in flight or offline.
+`GET /api/admin/autonomy/v2/exposure-report` and its CSV provide CVE detail. Both JSON responses identify
+the policy with `basis`. The versioned admin paths keep older dashboards from labelling these readings with
+the former policy. Reload already-open tabs when switching releases. Age bands count serial and
+CVE pairs, severity bands count CVEs and the headline counts unique serials. `ExposureReport.ZeroBy`
+requires at least seven comparable points over the last 30 days and a falling trend. Coverage depends
+on confirmed mappings, identifiable operating system versions and supported package ecosystems.
 
 **KPI band history (change it here, every time).** A snapshot stores only the value, so changing a band recolours all
 of history: the trend charts (`autonomy_screen.dart`, `autonomy_report.dart`) draw today's green as the target line across

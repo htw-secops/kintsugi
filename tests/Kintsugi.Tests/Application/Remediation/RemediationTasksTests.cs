@@ -53,6 +53,14 @@ public class RemediationTasksTests
     }
 
     [Fact]
+    public void UnavailableKevReadingLeavesOtherWorkVisible()
+    {
+        var input = Input(scripts: 2) with { DevicesWithExploitedCve = null };
+        var task = Assert.Single(RemediationTasks.Build(input, [], Now));
+        Assert.Equal("scripts:unsigned", task.Key);
+    }
+
+    [Fact]
     public void WhatAnAdministratorDidIsRemembered()
     {
         var started = RemediationTaskState.Create("app:chrome", "Update Chrome", "kev");

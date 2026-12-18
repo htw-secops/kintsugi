@@ -81,7 +81,7 @@ class MostExposedCard extends StatelessWidget {
                       ),
                   ],
                 ),
-                if (kev != null) ...[
+                if (kev?.today != null) ...[
                   const SizedBox(height: 12),
                   Text(dailyCheckLine(kev!), key: const Key('most-exposed-daily'), style: const TextStyle(fontSize: 12.5)),
                 ],
@@ -96,9 +96,11 @@ class MostExposedCard extends StatelessWidget {
 /// number of devices with an exploited CVE open went up or down since the day before. With one record there is
 /// nothing to compare yet, and it says so rather than "no change".
 String dailyCheckLine(KevBacklog kev) {
-  final today = kev.today.devicesOpen;
+  final point = kev.today;
+  if (point == null) return 'Waiting for a current Kintsugi KEV assessment.';
+  final today = point.devicesOpen;
   final last = kev.series.isEmpty ? null : kev.series.last;
-  final base = 'Checked every day. ${DateFormat('yyyy-MM-dd').format(kev.today.dateUtc)}: $today ${today == 1 ? 'device has' : 'devices have'} an exploited CVE open';
+  final base = 'Checked every day. ${DateFormat('yyyy-MM-dd').format(point.dateUtc)}: $today ${today == 1 ? 'device has' : 'devices have'} an exploited CVE open';
   if (last == null) return '$base. The change shows from tomorrow.';
   final change = today - last.devicesOpen;
   if (change == 0) return '$base, the same as ${DateFormat('yyyy-MM-dd').format(last.dateUtc)}.';

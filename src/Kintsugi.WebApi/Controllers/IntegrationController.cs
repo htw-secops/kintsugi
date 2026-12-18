@@ -84,7 +84,7 @@ public class IntegrationController : ControllerBase
         [FromQuery] DateTimeOffset? since, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetVendorCveAlertsQuery(since), cancellationToken));
 
-    /// <summary>Every known-exploited finding the vulnerability source holds, one row per device and CVE. Its own caller
+    /// <summary>Kintsugi's native known-exploited findings, one row per managed serial and CVE. Its own caller
     /// list: being allowed host health does not allow this.</summary>
     [HttpGet("kev-findings")]
     [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.KevFindings)]

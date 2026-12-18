@@ -2,17 +2,36 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
+import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/core/theme/kintsugi_palette.dart';
 import 'package:kintsugi_web/core/widgets/buttons.dart';
+import 'package:kintsugi_web/domain/entities/autonomy.dart';
 import 'package:kintsugi_web/domain/entities/cve_remediation.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/cve_impact.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
+import 'package:kintsugi_web/domain/usecases/autonomy_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/cve_reporting_screen.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/recent_cves_panel.dart';
+
+class _DeviceRanking extends Fake implements AutonomyRepository {
+  int reads = 0;
+
+  @override
+  Future<MostExposedDevices> mostExposedDevices({int take = 5}) async {
+    expect(take, 500);
+    reads++;
+    if (reads == 2) throw const ApiException('Rechecking');
+    return MostExposedDevices(
+      devices: reads == 1 ? const [ExposedDevice(hostId: 'h1', hostname: 'workstation', exploitedCveCount: 2)] : const [],
+      totalDevices: reads == 1 ? 1 : 0,
+      validUntilUtc: DateTime.now().toUtc().add(const Duration(seconds: 10)),
+    );
+  }
+}
 
 /// The CVE Reporting table's headers and its page.
 ///
@@ -79,6 +98,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(RecentCvesPanel), findsNothing);
     expect(find.text('CVE-2024-0001'), findsOneWidget);
+  });
+
+  testWidgets('Devices affected drops an expired ranking and waits for a verified zero', (tester) async {
+    final ranking = _DeviceRanking();
+    locator.registerSingleton(GetMostExposedDevices(ranking));
+    await pumpScreen(tester);
+    await tester.tap(find.text('Devices affected (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('workstation'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 11));
+    await tester.pump();
+    expect(find.text('workstation'), findsNothing);
+    expect(find.text('Waiting for a current Kintsugi KEV assessment.'), findsOneWidget);
+    expect(find.text('Devices affected (0)'), findsNothing);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pump();
+    expect(find.text('Devices affected (0)'), findsOneWidget);
+    expect(find.text('No device has an exploited CVE open.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(minutes: 1));
+    expect(ranking.reads, 3);
   });
 
   group('not affected', () {
