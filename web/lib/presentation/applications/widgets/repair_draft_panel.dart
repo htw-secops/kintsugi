@@ -84,6 +84,7 @@ class RepairDraftPanel extends StatelessWidget {
               reviewed: state.reviewed,
               reviewRequired: draft.currentScriptSigned,
               onToggleReviewed: cubit.toggleReviewed,
+              onMarkAllReviewed: cubit.markAllReviewed,
             ),
             const SizedBox(height: 10),
             Wrap(

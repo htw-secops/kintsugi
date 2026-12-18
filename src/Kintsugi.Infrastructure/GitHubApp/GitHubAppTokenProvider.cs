@@ -43,6 +43,19 @@ public record GitHubTokenScope(
             ["metadata"] = "read",
         },
         new[] { repositoryName });
+
+    /// <summary>What <c>ApprovalPullRequestsToken</c> becomes: <c>pull_requests:read</c> on the approval
+    /// repository and nothing else. It lists the open approval pull requests for the Upgrade Scripts page.
+    /// It is not part of <see cref="ReadOnly"/> (the AI research and agent-package clients hold that one)
+    /// and it is not the write scope: see <c>.claude/rules/script-approval-repo.md</c>.</summary>
+    public static GitHubTokenScope ApprovalPullRequestsRead(string repositoryName) => new(
+        $"approval-pulls-read:{repositoryName}",
+        new Dictionary<string, string>
+        {
+            ["pull_requests"] = "read",
+            ["metadata"] = "read",
+        },
+        new[] { repositoryName });
 }
 
 /// <summary>

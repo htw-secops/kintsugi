@@ -292,6 +292,8 @@ class _AutonomyRepo implements AutonomyRepository {
   @override
   Future<MostExposedDevices> mostExposedDevices({int take = 5}) async =>
       const MostExposedDevices(devices: [], totalDevices: 0);
+
+  Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
   @override
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 

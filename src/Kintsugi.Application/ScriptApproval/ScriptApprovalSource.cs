@@ -34,6 +34,30 @@ public record ApprovedScriptCorpusReadResult(
     IReadOnlyList<ApprovedScriptCorpusEntry> Entries,
     IReadOnlyList<string> SkippedReasons);
 
+/// <summary>The branch prefix an approval pull request is opened from. Shared by the publisher, which
+/// names the branch, and the reader, which recognises approval pull requests by it.</summary>
+public static class ScriptApprovalBranch
+{
+    public const string Prefix = "script-approval/";
+}
+
+/// <summary>One open pull request proposing a script approval — signed on some server, not yet merged,
+/// so not yet approved for anyone else.</summary>
+/// <param name="Sha256Prefix">The first 12 hex characters of the script's SHA-256, read from the branch
+/// name <c>script-approval/&lt;sha&gt;-&lt;signer&gt;</c>. A prefix, because that is all the branch carries.</param>
+public record OpenApprovalPullRequest(
+    int Number,
+    string Url,
+    string Title,
+    string Sha256Prefix,
+    DateTimeOffset OpenedUtc);
+
+/// <param name="UnavailableReason">Why the open pull requests could not be listed, or null. Reported
+/// rather than thrown, for the same reason <see cref="ScriptApprovalSourceStatus"/> is.</param>
+public record OpenApprovalPullRequestsResult(
+    IReadOnlyList<OpenApprovalPullRequest> PullRequests,
+    string? UnavailableReason);
+
 /// <summary>
 /// Reads the shared approval repository's corpus of signed scripts — the counterpart to
 /// <c>IScriptApprovalPublisher</c>, and the mechanism behind the Upgrade Scripts page's "Refresh
@@ -53,4 +77,8 @@ public interface IScriptApprovalSourceClient
     /// rate limit of 60/hour unauthenticated.
     /// </summary>
     Task<ApprovedScriptCorpusReadResult> GetCorpusAsync(string commitish, CancellationToken cancellationToken);
+
+    /// <summary>The approval pull requests still open — signed here or on another server, waiting for a
+    /// reviewer on GitHub. Never throws: an unreachable GitHub comes back as a reason.</summary>
+    Task<OpenApprovalPullRequestsResult> GetOpenApprovalPullRequestsAsync(CancellationToken cancellationToken);
 }

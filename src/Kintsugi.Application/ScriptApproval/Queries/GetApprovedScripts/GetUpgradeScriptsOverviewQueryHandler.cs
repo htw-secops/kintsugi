@@ -34,6 +34,7 @@ public class GetUpgradeScriptsOverviewQueryHandler : IRequestHandler<GetUpgradeS
         // rest of the page still renders, with the already-imported corpus and the local scripts
         // intact. Same contract the Clients page relies on.
         var status = await _sourceClient.GetStatusAsync(cancellationToken);
+        var openPullRequests = await _sourceClient.GetOpenApprovalPullRequestsAsync(cancellationToken);
         // Whether an approval can be published is configuration, not something to ask the publisher:
         // it no longer exposes a synchronous property, because a settings-page value must not be
         // captured at construction. See GitHubSettings.
@@ -86,9 +87,16 @@ public class GetUpgradeScriptsOverviewQueryHandler : IRequestHandler<GetUpgradeS
                     PackageManagerCatalog.CurrentScriptFor(r.ApplicationName, r.Platform) is { } current
                     && !string.Equals(script, current, StringComparison.Ordinal));
 
+                // Only a signed script can have an approval pull request, and one that is open means a
+                // reviewer on GitHub has not merged it yet: shown so nobody signs it a second time.
+                var pending = group.Key.Signed
+                    ? openPullRequests.PullRequests.FirstOrDefault(p => HasPrefix(group.Key.Hash, p.Sha256Prefix))
+                    : null;
+
                 return new LocalScriptDto(
                     name, group.Key.Platform, group.Key.Hash, rows.Count, group.Key.Signed,
-                    approvedHashes.Contains(group.Key.Hash), newerServerScript);
+                    approvedHashes.Contains(group.Key.Hash), newerServerScript,
+                    pending?.Number, pending?.Url);
             })
             .OrderBy(s => s.Signed)
             .ThenBy(s => s.ApplicationName, StringComparer.OrdinalIgnoreCase)
@@ -151,8 +159,17 @@ public class GetUpgradeScriptsOverviewQueryHandler : IRequestHandler<GetUpgradeS
             candidates
                 .OrderBy(c => c.ApplicationName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(c => c.Platform, StringComparer.OrdinalIgnoreCase)
-                .ToList());
+                .ToList(),
+            openPullRequests.PullRequests
+                .Select(p => new PendingApprovalDto(
+                    p.Number, p.Url, p.Title, p.Sha256Prefix, p.OpenedUtc,
+                    localScripts.Where(l => HasPrefix(l.Sha256, p.Sha256Prefix)).Sum(l => l.Applications)))
+                .ToList(),
+            openPullRequests.UnavailableReason);
     }
+
+    private static bool HasPrefix(string sha256, string prefix) =>
+        prefix.Length > 0 && sha256.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// What one package-manager script is called on the page: "Homebrew (any managed application)"

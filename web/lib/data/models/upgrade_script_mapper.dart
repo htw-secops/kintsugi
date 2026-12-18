@@ -28,6 +28,17 @@ UpgradeScriptsOverview overviewFromJson(Map<String, dynamic> json) => UpgradeScr
       approved: listFromJson(json['approved'], approvedScriptFromJson),
       localScripts: listFromJson(json['localScripts'], localScriptFromJson),
       adoptionCandidates: listFromJson(json['adoptionCandidates'], adoptionCandidateFromJson),
+      pendingApprovals: listFromJson(json['pendingApprovals'], pendingApprovalFromJson),
+      pendingApprovalsUnavailableReason: json['pendingApprovalsUnavailableReason'] as String?,
+    );
+
+PendingApproval pendingApprovalFromJson(Map<String, dynamic> json) => PendingApproval(
+      number: (json['number'] as num?)?.toInt() ?? 0,
+      url: json['url'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      sha256Prefix: json['sha256Prefix'] as String? ?? '',
+      openedUtc: dateTimeRequiredFromJson(json['openedUtc']),
+      applications: (json['applications'] as num?)?.toInt() ?? 0,
     );
 
 ApprovedScript approvedScriptFromJson(Map<String, dynamic> json) => ApprovedScript(
@@ -50,6 +61,8 @@ LocalScript localScriptFromJson(Map<String, dynamic> json) => LocalScript(
       signed: json['signed'] as bool? ?? false,
       approvedUpstream: json['approvedUpstream'] as bool? ?? false,
       newerServerScriptAvailable: json['newerServerScriptAvailable'] as bool? ?? false,
+      pendingPullRequestNumber: (json['pendingPullRequestNumber'] as num?)?.toInt(),
+      pendingPullRequestUrl: json['pendingPullRequestUrl'] as String?,
     );
 
 AdoptionCandidate adoptionCandidateFromJson(Map<String, dynamic> json) => AdoptionCandidate(

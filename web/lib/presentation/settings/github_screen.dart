@@ -234,7 +234,11 @@ class _GitHubFormState extends State<_GitHubForm> {
                           'Give it a name and an expiry. Note the expiry: reads fall back to the '
                               'anonymous rate limit when it lapses.',
                           'Add no permissions at all. A fine-grained token already carries read-only '
-                              'access to every public repository, which is all this one is for.',
+                              'access to every public repository, which is all this one is for. '
+                              'The one exception is the Waiting for review list on Upgrade Scripts: '
+                              'the approval repository is private, so that list needs Pull requests: '
+                              'Read on that repository (or a GitHub App, which gets its own token '
+                              'for it). Without it the list says it is unavailable.',
                           'Generate it, copy the value — GitHub shows it once — and paste it above.',
                         ],
                       ),

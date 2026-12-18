@@ -278,6 +278,9 @@ abstract interface class AutonomyRepository {
 
   Future<MostExposedDevices> mostExposedDevices({int take = 5});
 
+  /// Which devices run an operating system its vendor no longer fixes, from endoflife.date.
+  Future<EndOfLifeReport> endOfLifeReport();
+
   /// The outstanding exploited CVEs, their ages and a zero-by estimate.
   Future<ExposureReport> exposureReport();
 
