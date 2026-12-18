@@ -737,10 +737,10 @@ void main() {
       expect(find.textContaining('CVE-2026-0001'), findsWidgets);
     });
 
-    testWidgets('opens on the last 30 days with causes ranked by cost, the biggest open', (tester) async {
+    testWidgets('opens on the last 7 days with causes ranked by cost, the biggest open', (tester) async {
       await pump(tester);
 
-      expect(repo.asked.first.$1, AutonomyPeriod.days30);
+      expect(repo.asked.first.$1, AutonomyPeriod.days7);
       expect(find.text('WHY PATCHING IS SLOW, RANKED BY WHAT IT COSTS'), findsOneWidget);
       expect(find.text('Disconnected: has not checked in'), findsNWidgets(2), reason: 'the cause row and the cost ring\'s legend');
       expect(find.text('HOW TO REMEDIATE'), findsOneWidget, reason: 'only the costliest cause is open');

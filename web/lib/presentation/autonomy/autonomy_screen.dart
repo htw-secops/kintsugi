@@ -55,7 +55,7 @@ class AutonomyScreen extends StatefulWidget {
 enum _Tab { overview, report }
 
 class _AutonomyScreenState extends State<AutonomyScreen> {
-  AutonomyPeriod _period = AutonomyPeriod.days30;
+  AutonomyPeriod _period = AutonomyPeriod.days7;
   String? _month;
   Autonomy? _data;
   String? _error;
