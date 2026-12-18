@@ -168,6 +168,9 @@ class _Repo implements AutonomyRepository {
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 
   @override
+  Future<WindowsUpdateStatus> windowsUpdates() async => throw const ApiException('no Windows updates');
+
+  @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     if (patchError != null) throw patchError!;
     patched.add((key, expectedConnected, includeOffline));

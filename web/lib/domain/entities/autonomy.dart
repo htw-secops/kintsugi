@@ -542,3 +542,67 @@ class ExposureReport extends Equatable {
   List<Object?> get props => [asOfUtc, devicesOpen, devicesPastTarget, cvesOpen, deviceCvePairs, oldestListedUtc, newestListedUtc,
         oldestFirstSeenUtc, newestFirstSeenUtc, ageBands, severityBands, zeroByUtc, zeroByNote, rows];
 }
+
+/// One Windows PC that does not have the newest monthly update. Mirrors `WindowsUpdateDeviceDto`.
+/// [state] is one of `due-soon`, `behind`, `restart-pending`, `old-build` or `cannot-tell`; [daysBehind] is null unless
+/// an update is out that the PC does not run.
+class WindowsUpdateDevice extends Equatable {
+  const WindowsUpdateDevice({
+    required this.hostId,
+    required this.hostname,
+    required this.online,
+    required this.state,
+    required this.reason,
+    required this.daysBehind,
+  });
+
+  final String hostId;
+  final String hostname;
+  final bool online;
+  final String state;
+  final String reason;
+  final int? daysBehind;
+
+  @override
+  List<Object?> get props => [hostId, hostname, online, state, reason, daysBehind];
+}
+
+/// Where the Windows PCs stand against the newest monthly update. Mirrors `WindowsUpdateStatusDto`: the counts are for
+/// PCs that are online now, [offlineBehind] says how many that are not are behind too.
+class WindowsUpdateStatus extends Equatable {
+  const WindowsUpdateStatus({
+    required this.latestReleaseUtc,
+    required this.daysSinceRelease,
+    required this.onlinePcs,
+    required this.current,
+    required this.dueSoon,
+    required this.behind,
+    required this.restartPending,
+    required this.oldBuild,
+    required this.cannotTell,
+    required this.offlineBehind,
+    required this.graceDays,
+    required this.devicesTotal,
+    required this.devices,
+  });
+
+  final DateTime? latestReleaseUtc;
+  final int daysSinceRelease;
+  final int onlinePcs;
+  final int current;
+  final int dueSoon;
+  final int behind;
+  final int restartPending;
+  final int oldBuild;
+  final int cannotTell;
+  final int offlineBehind;
+  final int graceDays;
+  final int devicesTotal;
+  final List<WindowsUpdateDevice> devices;
+
+  @override
+  List<Object?> get props => [
+        latestReleaseUtc, daysSinceRelease, onlinePcs, current, dueSoon, behind, restartPending, oldBuild, cannotTell,
+        offlineBehind, graceDays, devicesTotal, devices,
+      ];
+}
