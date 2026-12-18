@@ -59,6 +59,9 @@ public class WindowsPatchComplianceTests
         var old = Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), updatesFound: 0, scanAt: Now.AddDays(-WindowsPatchCompliance.StaleDays - 1));
         Assert.Equal(WindowsPatchCompliance.NonCompliant, old!.Value.State);
 
+        var future = Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), updatesFound: 0, scanAt: Now.AddSeconds(1));
+        Assert.Equal(WindowsPatchCompliance.NonCompliant, future!.Value.State);
+
         // At the release itself, and recent: counts.
         var recent = Of("Windows 11 Pro (26200)", "26200.9457", Now.AddHours(-2), updatesFound: 0, scanAt: Now.AddDays(-1));
         Assert.Equal(WindowsPatchCompliance.DetectionMismatch, recent!.Value.State);
