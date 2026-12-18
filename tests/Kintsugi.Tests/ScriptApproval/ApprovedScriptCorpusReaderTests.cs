@@ -181,4 +181,24 @@ public class ApprovedScriptCorpusReaderTests
         output.Position = 0;
         return output;
     }
+
+    [Fact]
+    public void ParseOpenPullRequests_KeepsOnlyApprovalBranches_OldestFirst()
+    {
+        const string json = """
+            [
+              {"number": 9, "html_url": "https://example.invalid/pull/9", "title": "Approve B", "created_at": "2026-12-17T01:00:00Z",
+               "head": {"ref": "script-approval/bbbbbbbbbbbb-111111111111"}},
+              {"number": 4, "html_url": "https://example.invalid/pull/4", "title": "Someone's feature", "created_at": "2026-12-10T01:00:00Z",
+               "head": {"ref": "feature/other"}},
+              {"number": 5, "html_url": "https://example.invalid/pull/5", "title": "Approve A", "created_at": "2026-12-16T01:00:00Z",
+               "head": {"ref": "script-approval/aaaaaaaaaaaa-111111111111"}}
+            ]
+            """;
+
+        var pulls = GitHubScriptApprovalSourceClient.ParseOpenPullRequests(json);
+
+        Assert.Equal([5, 9], pulls.Select(p => p.Number));
+        Assert.Equal("aaaaaaaaaaaa", pulls[0].Sha256Prefix);
+    }
 }

@@ -5,6 +5,7 @@ import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/core/widgets/buttons.dart';
 import 'package:kintsugi_web/core/widgets/form_bits.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
+import 'package:kintsugi_web/domain/entities/cve_impact.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
@@ -83,12 +84,9 @@ void main() {
   String textOf(WidgetTester tester, Finder field) =>
       tester.widget<TextField>(field).controller!.text;
 
-  /// Opens one row's detail. There is one chevron per row and they are in layout order, so the
-  /// row's own position is what picks it out.
+  /// Opens one row's detail by pressing its name, which is what a reader does.
   Future<void> expand(WidgetTester tester, String name) async {
-    await tester.tap(
-      find.byTooltip('Search NVD’s dictionary for this').at(_rowIndexOf(tester, name)),
-    );
+    await tester.tap(find.byKey(ValueKey('open-${name.toLowerCase()}')));
     await tester.pumpAndSettle();
   }
 
@@ -146,15 +144,71 @@ void main() {
     expect(textOf(tester, fieldIn('zoom', 'Product name')), 'zoom video');
   });
 
-  testWidgets('the row’s own tick confirms what it already carries', (tester) async {
+  testWidgets('the Confirm button in an opened row confirms what it already carries', (tester) async {
     await pumpQueue(tester);
 
     // Firefox proposes mozilla:firefox already; accepting it needs no typing and no dictionary
-    // search, which is the whole point of the tick being on the row.
-    await tester.tap(find.byTooltip('Confirm mozilla:firefox.'));
+    // search. Opening the row is what shows the evidence, so the button lives there.
+    await expand(tester, 'Firefox');
+    await tester.tap(find.widgetWithText(PrimaryButton, 'Confirm mozilla:firefox'));
     await tester.pumpAndSettle();
 
     expect(repository.confirmed, ['firefox:mozilla:firefox']);
+  });
+
+  group('rows that share a pair', () {
+    CpeMapping vc(String id, String name, {CpeMappingStatus status = CpeMappingStatus.suggested}) =>
+        _mapping(
+          id: id,
+          displayName: name,
+          status: status,
+          hostCount: 4,
+          vendor: 'microsoft',
+          product: 'visual_c++',
+          confidence: CpeConfidence.medium,
+        );
+
+    test('two or more become one group, at the first member, and lone rows stay as they are', () {
+      final rows = [
+        _mapping(id: 'z', displayName: 'Zoom', status: CpeMappingStatus.suggested, hostCount: 1, vendor: 'zoom', product: 'zoom'),
+        vc('a', 'Visual C++ 2008'),
+        _mapping(id: 's', displayName: 'Slack', status: CpeMappingStatus.unmapped, hostCount: 1),
+        vc('b', 'Visual C++ 2010'),
+        vc('c', 'Visual C++ 2012', status: CpeMappingStatus.notApplicable),
+      ];
+
+      final entries = groupMappingsByPair(rows);
+
+      expect(entries.length, 4);
+      expect((entries[0] as CpeMapping).id, 'z');
+      final group = entries[1] as MappingGroup;
+      expect(group.mappings.map((m) => m.id), ['a', 'b']); // the not-applicable one has no pair to share
+      expect(group.unconfirmedIds, ['a', 'b']);
+      expect((entries[2] as CpeMapping).id, 's');
+      expect((entries[3] as CpeMapping).id, 'c'); // marked not applicable: stands alone
+    });
+
+    testWidgets('one line decides all of them, and opening it lists the applications', (tester) async {
+      repository
+        ..add(vc('vc1', 'Visual C++ 2008'))
+        ..add(vc('vc2', 'Visual C++ 2010'));
+      await pumpQueue(tester);
+
+      expect(find.text('2 applications, one pair'), findsOneWidget);
+      expect(find.text('Visual C++ 2008'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('open-group-microsoft:visual_c++')));
+      await tester.pumpAndSettle();
+      expect(find.text('Visual C++ 2008'), findsOneWidget);
+      expect(find.text('Visual C++ 2010'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(PrimaryButton, 'Confirm all 2'));
+      await tester.pumpAndSettle();
+
+      // Only the group's own rows: Zoom and Firefox were not ticked and are not touched.
+      expect(repository.bulkConfirmed.single.toSet(), {'vc1', 'vc2'});
+      expect(find.text('2 subjects updated.'), findsOneWidget);
+    });
   });
 
   testWidgets('each column filters the rows under it', (tester) async {
@@ -252,10 +306,8 @@ void main() {
 
     // Marking one row not-applicable changes the table under the banner, which would otherwise
     // read as a report on what just happened. Slack is the row with something left to decide.
-    await tester.tap(find.byTooltip(
-      'Not applicable: for in-house software, or anything NVD does not track. Takes it out of the '
-      'not-assessed count, because that is a decision rather than a gap.',
-    ).first);
+    await expand(tester, 'Slack');
+    await tester.tap(find.widgetWithText(SecondaryButton, 'Not applicable'));
     await tester.pumpAndSettle();
 
     expect(find.text('2 subjects updated, 1 left unchanged.'), findsNothing);
@@ -352,9 +404,18 @@ CpeMapping _mapping({
 /// that re-sort is what the keyed rows are for. Its bulk confirm skips a subject with nothing
 /// proposed, exactly as `ConfirmCpeMappingsCommandHandler` does.
 class _FakeVulnerabilityRepository implements VulnerabilityRepository {
+  @override
+  Future<CveImpact> readImpact(String cveId) => throw UnimplementedError();
+
+  @override
+  Future<List<CveImpactListItem>> readImpactList() async => const [];
+
   _FakeVulnerabilityRepository(this._mappings);
 
   List<CpeMapping> _mappings;
+
+  void add(CpeMapping mapping) => _mappings = [..._mappings, mapping];
+
   final List<String> confirmed = [];
   final List<List<String>> bulkConfirmed = [];
   final List<List<String>> bulkReset = [];

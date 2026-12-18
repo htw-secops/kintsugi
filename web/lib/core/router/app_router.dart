@@ -46,6 +46,7 @@ import '../../presentation/locations/locations_screen.dart';
 import '../../presentation/settings/falcon_screen.dart';
 import '../../presentation/settings/vanta_screen.dart';
 import '../../presentation/shell/app_shell.dart';
+import '../../presentation/remediation/remediation_screen.dart';
 import '../../presentation/settings/vulnerabilities_screen.dart';
 import '../../presentation/settings/snipe_it_screen.dart';
 import '../../presentation/settings/warranty_screen.dart';
@@ -54,7 +55,6 @@ import '../../presentation/vulnerabilities/cve_mapping_screen.dart';
 import '../../presentation/vulnerabilities/cve_reporting_screen.dart';
 import '../../presentation/vulnerabilities/exposed_applications_screen.dart';
 import '../../presentation/vulnerabilities/vulnerabilities_bloc.dart';
-import '../../presentation/vulnerabilities/falcon_summary_screen.dart';
 import '../../presentation/whats_new/whats_new_screen.dart';
 import '../di/locator.dart';
 import '../diagnostics/diagnostics_log.dart';
@@ -75,6 +75,7 @@ abstract final class Routes {
 
   static const patchHealth = '/patch-health';
   static const autonomy = '/autonomy';
+  static const remediation = '/remediation';
 
   /// One device's report, opened from Autonomy's Device health. A real path so a support call can be
   /// sent straight to it, and under `/autonomy` so the sidebar keeps Autonomy highlighted.
@@ -157,6 +158,10 @@ abstract final class Routes {
   /// or several joined by commas, each matched exactly (CVE-2024-1234 does not also list CVE-2024-12345). Not only
   /// the exploited ones, because a CVE the Autonomy page names may be there for its score alone and would
   /// otherwise be missing from the list it was linked to.
+  /// CVE Reporting on its Applications affected or Devices affected tab (`applications` or `devices`).
+  static String vulnerabilitiesAffected(String view) =>
+      Uri(path: vulnerabilities, queryParameters: {'view': view}).toString();
+
   static String vulnerabilitiesFor({String? cve}) =>
       Uri(path: vulnerabilities, queryParameters: {'exploited': '0', 'cve': ?cve}).toString();
 
@@ -200,7 +205,6 @@ abstract final class Routes {
     return query.isEmpty ? vulnerabilitiesMapping : '$vulnerabilitiesMapping?$query';
   }
   static const vulnerabilitiesExposed = '/vulnerabilities/exposed';
-  static const vulnerabilitiesFalcon = '/vulnerabilities/falcon';
 
   static const upgradeScripts = '/upgrade-scripts';
   static const diagnostics = '/diagnostics';
@@ -389,6 +393,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           ),
           GoRoute(path: Routes.patchHealth, builder: (_, _) => const PatchHealthScreen()),
           GoRoute(path: Routes.autonomy, builder: (_, _) => const AutonomyScreen()),
+          GoRoute(path: Routes.remediation, builder: (_, _) => const RemediationScreen()),
           // Unkeyed, so a change of `role` alone reuses the screen and its bloc; the screen follows the new role itself.
           GoRoute(
             path: Routes.baselines,
@@ -525,6 +530,7 @@ GoRouter createRouter(SessionBloc sessionBloc) {
             path: Routes.vulnerabilities,
             builder: (_, state) => CveReportingScreen(
               key: ValueKey(state.uri.query),
+              initialView: state.uri.queryParameters['view'],
               initialQuery: VulnerabilityQuery(
                 knownExploitedOnly: state.uri.queryParameters['exploited'] != '0',
                 cveSearch: state.uri.queryParameters['cve'] ?? '',
@@ -544,10 +550,6 @@ GoRouter createRouter(SessionBloc sessionBloc) {
           GoRoute(
             path: Routes.vulnerabilitiesExposed,
             builder: (_, _) => const ExposedApplicationsScreen(),
-          ),
-          GoRoute(
-            path: Routes.vulnerabilitiesFalcon,
-            builder: (_, _) => const FalconSummaryScreen(),
           ),
         ],
       ),

@@ -68,6 +68,21 @@ public class ConfirmCpeMappingCommandHandlerTests
     }
 
     [Fact]
+    public async Task AnUnchangedPair_IsNotAskedOfNvdAgain_ButACorrectedOneIs()
+    {
+        // Every tick used to wait in NVD's shared queue (5 requests per 30 seconds without a key),
+        // so a confirm could sit for half a minute. A stored suggestion was checked before it was
+        // stored; only a typed change needs the dictionary.
+        var unchanged = Holding(Suggested("Firefox", "mozilla", "firefox"));
+        await Handler().Handle(new ConfirmCpeMappingCommand(unchanged.Id, "mozilla", "firefox"), CancellationToken.None);
+        _nvd.Verify(n => n.CpeExistsAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        var corrected = Holding(Suggested("Chrome", "google", "chrom"));
+        await Handler().Handle(new ConfirmCpeMappingCommand(corrected.Id, "google", "chrome"), CancellationToken.None);
+        _nvd.Verify(n => n.CpeExistsAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task CorrectingASuggestion_MakesItAHandEnteredPair()
     {
         var mapping = Holding(Suggested("Zoom", "aisquared", "zoomtext"));

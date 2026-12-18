@@ -4,54 +4,42 @@ using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.Autonomy.Commands.RecordKevBacklogSnapshot;
 
-public class RecordKevBacklogSnapshotCommandHandler : IRequestHandler<RecordKevBacklogSnapshotCommand, bool>
+public sealed class RecordKevBacklogSnapshotCommandHandler(
+    IKevBacklogSnapshotRepository snapshots, IKevExposureRepository exposures, IUnitOfWork unitOfWork, TimeProvider time)
+    : IRequestHandler<RecordKevBacklogSnapshotCommand, bool>
 {
-    private readonly IHostRepository _hosts;
-    private readonly IUpgradePathRepository _upgradePaths;
-    private readonly IVulnerabilityRepository _vulnerabilities;
-    private readonly IInstalledPackageRepository _installedPackages;
-    private readonly IKevBacklogSnapshotRepository _snapshots;
-    private readonly IUnitOfWork _unitOfWork;
-    private readonly IKevFindingRepository _kevFindings;
-
-    public RecordKevBacklogSnapshotCommandHandler(
-        IHostRepository hosts,
-        IUpgradePathRepository upgradePaths,
-        IVulnerabilityRepository vulnerabilities,
-        IInstalledPackageRepository installedPackages,
-        IKevBacklogSnapshotRepository snapshots,
-        IUnitOfWork unitOfWork,
-        IKevFindingRepository kevFindings)
-    {
-        _kevFindings = kevFindings;
-        _hosts = hosts;
-        _upgradePaths = upgradePaths;
-        _vulnerabilities = vulnerabilities;
-        _installedPackages = installedPackages;
-        _snapshots = snapshots;
-        _unitOfWork = unitOfWork;
-    }
-
     public async Task<bool> Handle(RecordKevBacklogSnapshotCommand request, CancellationToken cancellationToken)
     {
-        var now = DateTimeOffset.UtcNow;
-        if (await _snapshots.ExistsForDateAsync(now, cancellationToken))
-        {
-            return false;
-        }
+        var checkedDay = time.GetUtcNow();
+        if (await snapshots.ExistsForDateAsync(checkedDay, cancellationToken)) return false;
+        var reading = await exposures.ReadAsync(cancellationToken);
+        if (reading == null) return false;
 
-        // No fleet, no point: a zero here would read as a clean day rather than "nothing to measure".
-        var hosts = await _hosts.GetAllAsync(cancellationToken);
-        if (hosts.Count == 0)
+        // A slow read can cross the expiry or UTC midnight. Use the time after the last
+        // database read both for age bands and for the day that receives this point.
+        var now = time.GetUtcNow();
+        if (checkedDay.UtcDateTime.Date != now.UtcDateTime.Date)
         {
-            return false;
+            checkedDay = now;
+            if (await snapshots.ExistsForDateAsync(checkedDay, cancellationToken)) return false;
+            now = time.GetUtcNow();
         }
+        if (!reading.IsCurrent(now) || checkedDay.UtcDateTime.Date != now.UtcDateTime.Date) return false;
 
-        var p = await KevBacklog.LoadAsync(hosts, _upgradePaths, _vulnerabilities, _installedPackages, _kevFindings, now, cancellationToken);
-        await _snapshots.AddAsync(
-            KevBacklogSnapshot.Record(now, p.DevicesOpen, p.WithinTarget, p.Overdue, p.DueWithin7Days, p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices),
-            cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return true;
+        var p = KevBacklog.Compute(reading, now);
+        await snapshots.AddAsync(
+            KevBacklogSnapshot.Record(now, p.DevicesOpen, p.WithinTarget, p.Overdue, p.DueWithin24Hours,
+                p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices), cancellationToken);
+        try
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (unitOfWork.IsUniqueViolation(ex))
+        {
+            unitOfWork.DiscardChanges();
+            if (await snapshots.ExistsForDateAsync(now, cancellationToken)) return false;
+            throw;
+        }
     }
 }

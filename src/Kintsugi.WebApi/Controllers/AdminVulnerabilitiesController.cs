@@ -6,10 +6,13 @@ using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.MarkCveNotAffected;
 using Kintsugi.Application.Vulnerabilities.Commands.RemoveCveNotAffected;
+using Kintsugi.Application.Vulnerabilities.Commands.RequestCvePatchNow;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.SetCpeMappingNotApplicable;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCpeMappings;
+using Kintsugi.Application.Vulnerabilities.Queries.GetCveImpact;
+using Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
 using Kintsugi.Application.Vulnerabilities.Queries.GetExposedApplications;
 using Kintsugi.Application.Vulnerabilities.Queries.GetVulnerabilityOverview;
 using Kintsugi.WebApi.Filters;
@@ -115,12 +118,55 @@ public class AdminVulnerabilitiesController : ControllerBase
                 cveExact),
             cancellationToken));
 
+    /// <summary>Every CVE CISA listed lately, each with the same yes or no as the single check. Worst first.</summary>
+    /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>
+    [HttpGet("impact")]
+    [ProducesResponseType(typeof(CveImpactListDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<CveImpactListDto>> GetImpactList(
+        [FromQuery] int days = GetCveImpactListQuery.DefaultDays, CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetCveImpactListQuery(days), cancellationToken));
+
+    /// <summary>"Are we impacted by this CVE?" A yes or no with the evidence behind it. Any doubt is a yes.</summary>
+    /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>
+    [HttpGet("impact/{cveId}")]
+    [ProducesResponseType(typeof(CveImpactDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<CveImpactDto>> GetImpact(string cveId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await _sender.Send(new GetCveImpactQuery(cveId), cancellationToken));
+        }
+        catch (ArgumentException)
+        {
+            return BadRequest("Enter a CVE id, such as CVE-2026-12345.");
+        }
+    }
+
     /// <summary>Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.</summary>
     /// <remarks>Under the existing <c>/api</c> location in nginx, so it needs no entry of its own.</remarks>
     [HttpGet("exposed")]
     [ProducesResponseType(typeof(ExposedApplicationsDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ExposedApplicationsDto>> GetExposed(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetExposedApplicationsQuery(), cancellationToken));
+
+    /// <summary>What Kintsugi is doing about one CVE, per affected application or operating system and per host status,
+    /// and, for what it cannot fix, the steps to contain it. Computed when asked, so opening a row is what costs.</summary>
+    [HttpGet("{cveId}/remediation")]
+    [ProducesResponseType(typeof(CveRemediationDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CveRemediationDto>> GetRemediation(string cveId, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetCveRemediationQuery(cveId), cancellationToken));
+
+    /// <summary>Patch now on every host with a signed update waiting for an application or operating system this CVE
+    /// affects. The name on each host's timeline comes from the session, never the body.</summary>
+    [HttpPost("{cveId}/patch-now")]
+    [ProducesResponseType(typeof(CvePatchNowResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CvePatchNowResultDto>> PatchNow(string cveId, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new RequestCvePatchNowCommand(cveId, AdminRemoteControlController.DescribeRequester(User)), cancellationToken));
 
     /// <summary>The CPE mapping queue — every subject the fleet has, and how far each has got.</summary>
     [HttpGet("mappings")]

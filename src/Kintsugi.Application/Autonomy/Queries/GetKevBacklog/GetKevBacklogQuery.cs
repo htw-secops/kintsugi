@@ -1,4 +1,6 @@
 using MediatR;
+using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
+using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
 
@@ -11,12 +13,16 @@ public record KevBacklogPointDto(
     int DevicesOpen,
     int WithinTarget,
     int Overdue,
-    int DueWithin7Days,
+    int DueWithin24Hours,
     int OverdueNotSeen7Days,
     string? TopCveId,
     int TopCveDevices);
 
 /// <param name="Series">The recorded days before today, oldest first. Empty on the day it is first recorded: nothing is back-filled.</param>
-/// <param name="Today">Worked out now, so the chart has a last point before today's record exists.</param>
+/// <param name="Today">Null while the native record is stale or unknown.</param>
 /// <param name="Target">What "overdue" means, for the chart's footnote.</param>
-public record KevBacklogDto(IReadOnlyList<KevBacklogPointDto> Series, KevBacklogPointDto Today, string Target);
+public record KevBacklogDto(IReadOnlyList<KevBacklogPointDto> Series, KevBacklogPointDto? Today, string Target,
+    DateTimeOffset? SyncedAtUtc, DateTimeOffset? ValidUntilUtc, IReadOnlyList<MostExposedDeviceDto>? TopDevices)
+{
+    public string Basis => KevBacklogSnapshot.NativeBasis;
+}

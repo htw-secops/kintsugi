@@ -16,15 +16,18 @@ import '../entities/appearance.dart';
 import '../entities/ai_usage.dart';
 import '../entities/application.dart';
 import '../entities/autonomy.dart';
+import '../entities/cve_remediation.dart';
 import '../entities/device_report.dart';
 import '../entities/baseline.dart';
 import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
+import '../entities/cve_impact.dart';
 import '../entities/exposed_application.dart';
+import '../entities/remediation.dart';
 import '../entities/location.dart';
 import '../entities/hardware_inventory.dart';
 import '../entities/host.dart';
-import '../entities/kev_findings.dart';
+import '../entities/host_exploited.dart';
 import '../entities/security_agent_install.dart';
 import '../entities/managed_application.dart';
 import '../entities/host_activity.dart';
@@ -274,6 +277,14 @@ abstract interface class AutonomyRepository {
 
   Future<KevBacklog> kevBacklog({int days = 60});
 
+  Future<MostExposedDevices> mostExposedDevices({int take = 5});
+
+  /// Which devices run an operating system its vendor no longer fixes, from endoflife.date.
+  Future<EndOfLifeReport> endOfLifeReport();
+
+  /// The outstanding exploited CVEs, their ages and a zero-by estimate.
+  Future<ExposureReport> exposureReport();
+
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
 }
 
@@ -438,6 +449,13 @@ abstract interface class SoftwareRepository {
   Future<SoftwareOverview> setSecret(String name, String value);
 
   Future<SoftwareOverview> deleteSecret(String name);
+
+  /// What prohibiting [applicationName] would do on each OS that has it (IP-1265), or why it may not be.
+  Future<ProhibitPreview> prohibitPreview(String applicationName);
+
+  /// Makes a Prohibited title for [applicationName] on [operatingSystem], assigned to every end-user host there. Only the
+  /// name and the OS are sent; the server decides the source and the package id.
+  Future<SoftwareOverview> prohibit(String applicationName, String operatingSystem);
 }
 
 abstract interface class AgentPackageRepository {
@@ -665,10 +683,20 @@ abstract interface class DeviceInvestigationSettingsRepository {
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
     bool installMakerBios = false,
+    String? cveAlertWebhookUrl,
+    bool clearCveAlertWebhook = false,
   });
 
-  /// Posts a test message to the saved webhook. Throws with the server's reason when it was not accepted.
-  Future<void> sendTestAlert();
+  /// Posts a test message to the saved webhook, or with [cve] to the one for CVE alerts (the main one when no other is saved).
+  /// Throws with the server's reason when it was not accepted.
+  Future<void> sendTestAlert({bool cve = false});
+}
+
+/// The Remediation screen: what to fix first, and who started or finished each task.
+abstract interface class RemediationRepository {
+  Future<RemediationBoard> read();
+
+  Future<void> setStatus(RemediationTask task, String action);
 }
 
 /// Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.
@@ -676,8 +704,23 @@ abstract interface class ExposedApplicationRepository {
   Future<List<ExposedApplication>> read();
 }
 
+/// What Kintsugi is doing about one CVE (fixing it, or how to contain it) and Patch now for that CVE. Its own interface,
+/// not part of [VulnerabilityRepository]: the detail panel needs only these two calls.
+abstract interface class CveRemediationRepository {
+  Future<CveRemediation> read(String cveId);
+
+  /// Patch now for every host with a signed update waiting for something this CVE affects. Returns how many runs it raised.
+  Future<int> patchNow(String cveId);
+}
+
 /// The Vulnerabilities screen and the CPE mapping queue behind it.
 abstract interface class VulnerabilityRepository {
+  /// Whether the fleet is impacted by one CVE: a yes or no with the evidence. Throws with the server's reason for a bad id.
+  Future<CveImpact> readImpact(String cveId);
+
+  /// Every CVE CISA listed lately, each with its yes or no, worst first.
+  Future<List<CveImpactListItem>> readImpactList();
+
   /// One page of the fleet's exposure, filtered and sorted as [query] asks.
   ///
   /// Everything in [VulnerabilityQuery] is applied on the server, including the sort: the page is
@@ -788,12 +831,9 @@ abstract interface class RestartPolicySettingsRepository {
   Future<RestartPolicySettings> update(RestartPolicySettings settings);
 }
 
-/// Known-exploited findings from CrowdStrike, for one device's page.
-abstract interface class KevFindingRepository {
-  Future<HostKevFindings> forHost(String hostId);
-
-  /// The fleet-wide Falcon summary (admin session).
-  Future<FalconSummary> summary();
+/// The known-exploited CVEs (CISA's list and VulnCheck's) that Kintsugi finds open on one device, for its page.
+abstract interface class HostExploitedRepository {
+  Future<HostExploited> forHost(String hostId);
 }
 
 /// The security agent install attempts for one device's page, as the admin API lists them.

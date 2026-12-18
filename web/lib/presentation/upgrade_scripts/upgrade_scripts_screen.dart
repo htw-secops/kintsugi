@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../core/di/locator.dart';
+import '../../core/platform/page_navigator.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
 import '../../core/widgets/kintsugi_table.dart';
@@ -94,6 +95,20 @@ class _UpgradeScriptsView extends StatelessWidget {
             )
           else
             _LocalScriptsTable(overview: overview, state: state),
+          const SubHeading('Waiting for review on GitHub'),
+          HintText(
+            'Scripts already signed whose approval pull request in ${overview.repository} has not been merged. '
+            'Do not sign these again: ask a reviewer to merge the pull request. Package managers such as '
+            'winget or Chocolatey show the same name for different scripts, so match them by the content '
+            'code, not the name.',
+          ),
+          if (overview.pendingApprovalsUnavailableReason != null)
+            AlertBox.info('Could not list the open pull requests: ${overview.pendingApprovalsUnavailableReason}'),
+          const SizedBox(height: 12),
+          if (overview.pendingApprovals.isEmpty)
+            const EmptyPanel('No approval pull requests are waiting for review.')
+          else
+            _PendingApprovalsTable(overview: overview),
           const SubHeading('Approved scripts available to adopt'),
           HintText(
             'Scripts approved elsewhere for an application this server has no approved script for. '
@@ -277,7 +292,16 @@ class _LocalScriptsTable extends StatelessWidget {
                     : const StatusChip('Review and sign', statusKey: 'update-available'),
                 script.approvedUpstream
                     ? const StatusChip('Yes', statusKey: 'up-to-date')
-                    : const NoValue(),
+                    : script.pendingPullRequestUrl != null
+                        ? Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                            const StatusChip('Waiting for review', statusKey: 'update-available'),
+                            LinkText(
+                              label: '#${script.pendingPullRequestNumber}',
+                              dense: true,
+                              onTap: () => locator<PageNavigator>().go(script.pendingPullRequestUrl!),
+                            ),
+                          ])
+                        : const NoValue(),
                 if (script.newerServerScriptAvailable)
                   // Every row holding this script keeps running it until this is pressed — nothing
                   // does it by itself, because replacing the content of a signed row is replacing
@@ -293,6 +317,42 @@ class _LocalScriptsTable extends StatelessWidget {
                   )
                 else
                   const HintText('Current'),
+              ],
+            ),
+        ],
+      );
+}
+
+class _PendingApprovalsTable extends StatelessWidget {
+  const _PendingApprovalsTable({required this.overview});
+
+  final UpgradeScriptsOverview overview;
+
+  @override
+  Widget build(BuildContext context) => KintsugiTable(
+        minWidth: 1000,
+        columns: const [
+          TableColumnSpec(label: 'Pull request', width: FixedColumnWidth(120)),
+          TableColumnSpec(label: 'Script', width: FlexColumnWidth(2)),
+          TableColumnSpec(label: 'Content', width: FlexColumnWidth(0.8)),
+          TableColumnSpec(label: 'Held here', width: FixedColumnWidth(140)),
+          TableColumnSpec(label: 'Opened', width: FlexColumnWidth(1)),
+        ],
+        rows: [
+          for (final pending in overview.pendingApprovals)
+            KintsugiTableRow(
+              cells: [
+                LinkText(
+                  label: '#${pending.number}',
+                  dense: true,
+                  onTap: () => locator<PageNavigator>().go(pending.url),
+                ),
+                Text(pending.title),
+                CodeText(pending.sha256Prefix, muted: true),
+                pending.applications > 0
+                    ? Text('${pending.applications} application${pending.applications == 1 ? '' : 's'}')
+                    : const HintText('Another server'),
+                LocalTimestamp(pending.openedUtc),
               ],
             ),
         ],

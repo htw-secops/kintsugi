@@ -24,7 +24,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<BitLockerKeyReveal> BitLockerKeyReveals => Set<BitLockerKeyReveal>();
     public DbSet<HostSecurityAgent> HostSecurityAgents => Set<HostSecurityAgent>();
     public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
-    public DbSet<HostKevFinding> HostKevFindings => Set<HostKevFinding>();
+    public DbSet<KevExposureRefresh> KevExposureRefreshes => Set<KevExposureRefresh>();
     public DbSet<HostKevExposure> HostKevExposures => Set<HostKevExposure>();
     public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();
     public DbSet<SecurityAgentInstallPolicy> SecurityAgentInstallPolicies => Set<SecurityAgentInstallPolicy>();
@@ -45,6 +45,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<KpiSnapshot> KpiSnapshots => Set<KpiSnapshot>();
     public DbSet<HostActivitySettings> HostActivitySettings => Set<HostActivitySettings>();
     public DbSet<KevBacklogSnapshot> KevBacklogSnapshots => Set<KevBacklogSnapshot>();
+    public DbSet<RemediationTaskState> RemediationTaskStates => Set<RemediationTaskState>();
     public DbSet<WindowsPatchBaseline> WindowsPatchBaselines => Set<WindowsPatchBaseline>();
     public DbSet<InstalledApplication> InstalledApplications => Set<InstalledApplication>();
     public DbSet<AiAgentSettings> AiAgentSettings => Set<AiAgentSettings>();
@@ -85,6 +86,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<AppearanceSettings> AppearanceSettings => Set<AppearanceSettings>();
     public DbSet<CpeMapping> CpeMappings => Set<CpeMapping>();
     public DbSet<Vulnerability> Vulnerabilities => Set<Vulnerability>();
+
+    public DbSet<CveContainmentDraft> CveContainmentDrafts => Set<CveContainmentDraft>();
     public DbSet<CpeAssessment> CpeAssessments => Set<CpeAssessment>();
     public DbSet<VulnerabilityMatch> VulnerabilityMatches => Set<VulnerabilityMatch>();
     public DbSet<CveNotAffected> CveNotAffected => Set<CveNotAffected>();

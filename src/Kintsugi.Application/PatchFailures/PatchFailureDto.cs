@@ -17,6 +17,8 @@ namespace Kintsugi.Application.PatchFailures;
 /// <param name="RepairDraftedUtc">When Kintsugi drafted a repair for this path's script in the
 /// background, waiting for a human to sign it; null when none is waiting. The draft itself is read by
 /// <c>GET /api/admin/patch-failures/{id}/repair-draft</c> when the row is opened.</param>
+/// <param name="ExploitedCves">The exploited CVEs (CISA or VulnCheck-listed) this application is hit by, set only on rows with a
+/// repair draft waiting: signing that draft is what lets Kintsugi patch them. Null on every other row.</param>
 /// <param name="InstalledPerUserOnly">The host's inventory has this application for one person only, so Kintsugi
 /// serves it no upgrade and the cause says so (<see cref="ApplicationUpdateFailure.PerUserOnly"/>).</param>
 /// <remarks>
@@ -46,7 +48,8 @@ public record PatchFailureDto(
     string? FailureSignature = null,
     int SameFailureCount = 1,
     DateTimeOffset? RepairDraftedUtc = null,
-    bool InstalledPerUserOnly = false)
+    bool InstalledPerUserOnly = false,
+    IReadOnlyList<string>? ExploitedCves = null)
 {
     /// <summary>
     /// Whether the screen can offer this row the fix flow at all — an AI repair or a hand edit both
@@ -72,8 +75,9 @@ public record PatchFailureDto(
     public string? DisplayName => OperatingSystemUpdateFailure.DisplayName(ApplicationName);
 
     // An operating-system failure always has a cause; an application one only when its output says why.
+    // A removal or install keeps retrying, so the per-user cause (an update no longer served) is false for it (IP-1264).
     private OperatingSystemUpdateFailure.Cause? Cause =>
-        OperatingSystemUpdateFailure.Explain(ApplicationName, Details) ?? ApplicationUpdateFailure.Explain(ApplicationName, Details, InstalledPerUserOnly);
+        OperatingSystemUpdateFailure.Explain(ApplicationName, Details) ?? ApplicationUpdateFailure.Explain(ApplicationName, Details, InstalledPerUserOnly && !PatchFailureReconciler.IsActionFailure(AttemptedVersion));
 
     /// <summary>Why the update failed, in a few words. Null for an application whose output says nothing clear.</summary>
     public string? CauseTitle => Cause?.Title;

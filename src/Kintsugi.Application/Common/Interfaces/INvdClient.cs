@@ -1,3 +1,4 @@
+using Kintsugi.Domain.Entities;
 namespace Kintsugi.Application.Common.Interfaces;
 
 /// <summary>
@@ -6,13 +7,9 @@ namespace Kintsugi.Application.Common.Interfaces;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>NVD evaluates the version ranges, and that is the load-bearing fact of this whole feature.</b>
-/// Passing <c>virtualMatchString</c> a CPE name carrying a concrete version returns only the CVEs
-/// whose configurations actually cover that version — verified against the live API: Firefox
-/// returns 3337 CVEs at <c>*</c>, 1508 at 60.0, 631 at 130.0 and 414 at 145.0. So nothing in this
-/// codebase parses <c>versionStartIncluding</c> or <c>versionEndExcluding</c>, and nothing should
-/// start: re-implementing that matching locally would be a second, divergent opinion about which
-/// versions a CVE affects.
+/// NVD returns candidates for a concrete CPE. The client checks exact versions and range
+/// bounds in the returned configurations and excludes only provably inapplicable versions.
+/// Incomplete pages must fail the assessment to preserve previous findings.
 /// </para>
 /// <para>
 /// <b>Rate limits shape every caller.</b> NVD allows 5 requests per rolling 30 seconds anonymously
@@ -30,6 +27,10 @@ public interface INvdClient
     /// findings for exactly the hosts that most need them.
     /// </summary>
     Task<IReadOnlyList<NvdCveRecord>> GetCvesForCpeAsync(string cpeName, string? apiKey, CancellationToken cancellationToken);
+
+    /// <summary>One CVE by its id, or null when NVD does not hold it (yet). For a CISA-listed CVE that matched nothing
+    /// installed, which the CPE query above never returns, so it has no score until it is asked for by id.</summary>
+    Task<NvdCveRecord?> GetCveAsync(string cveId, string? apiKey, CancellationToken cancellationToken);
 
     /// <summary>
     /// Whether NVD's CPE dictionary contains any product matching <paramref name="cpeMatchString"/>
@@ -60,6 +61,8 @@ public interface INvdClient
 /// <param name="CvssVersion">Which CVSS revision <paramref name="CvssBaseScore"/> came from. NVD
 /// publishes several per CVE; an implementation should prefer the newest available, and record
 /// which it took, because scores are not comparable across revisions.</param>
+/// <param name="References">NVD's links worth acting on, already filtered (https, Mitigation / Vendor Advisory / Patch,
+/// at most ten). Null from a source that has none.</param>
 public record NvdCveRecord(
     string CveId,
     string? Description,
@@ -68,7 +71,8 @@ public record NvdCveRecord(
     string? CvssSeverity,
     string? CvssVersion,
     DateTimeOffset? PublishedUtc,
-    DateTimeOffset? LastModifiedUtc);
+    DateTimeOffset? LastModifiedUtc,
+    IReadOnlyList<NvdReference>? References = null);
 
 /// <param name="TitleHint">A human-readable title from one of the dictionary entries, when NVD
 /// carries one — what lets a reviewer tell <c>a:apple:safari</c> apart from a product whose vendor

@@ -10,13 +10,40 @@ class GetAutonomy {
   Future<Autonomy> call(AutonomyPeriod period, {String? month}) => _repository.get(period, month: month);
 }
 
-/// Devices with an exploited CVE open, per day, and how many are past the 14-day target.
+/// The current KEV device ranking for the Devices affected tab.
+class GetMostExposedDevices {
+  const GetMostExposedDevices(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<MostExposedDevices> call({int take = 5}) => _repository.mostExposedDevices(take: take);
+}
+
+/// Devices with an exploited CVE open, per day, and how many are past the 48-hour target.
 class GetKevBacklog {
   const GetKevBacklog(this._repository);
 
   final AutonomyRepository _repository;
 
   Future<KevBacklog> call({int days = 60}) => _repository.kevBacklog(days: days);
+}
+
+/// Which devices run an operating system its vendor no longer fixes.
+class GetEndOfLifeReport {
+  const GetEndOfLifeReport(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<EndOfLifeReport> call() => _repository.endOfLifeReport();
+}
+
+/// The outstanding exploited CVEs with their ages, for the report behind the KEV chart.
+class GetExposureReport {
+  const GetExposureReport(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<ExposureReport> call() => _repository.exposureReport();
 }
 
 /// A page of the devices held up by one cause, so a fleet of any size is read a page at a time.

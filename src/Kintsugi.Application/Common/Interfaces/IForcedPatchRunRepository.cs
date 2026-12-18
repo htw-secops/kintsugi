@@ -21,5 +21,9 @@ public interface IForcedPatchRunRepository
     /// reading only uncollected ones would never see a push — see <c>GetUpgradeStatusesQueryHandler</c>.</summary>
     Task<IReadOnlyList<ForcedPatchRun>> GetUnexpiredForHostAsync(Guid hostId, DateTimeOffset asOfUtc, CancellationToken cancellationToken);
 
+    /// <summary>Every unexpired instruction for every host, collected or not: <see cref="GetUnexpiredForHostAsync"/> for the
+    /// whole fleet in one read, for the remediation planner.</summary>
+    Task<IReadOnlyList<ForcedPatchRun>> GetUnexpiredAsync(DateTimeOffset asOfUtc, CancellationToken cancellationToken);
+
     Task AddAsync(ForcedPatchRun run, CancellationToken cancellationToken);
 }

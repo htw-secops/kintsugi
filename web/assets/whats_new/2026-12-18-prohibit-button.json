@@ -1,0 +1,1 @@
+{"changes": [{"kind": "new", "text": "Applications has a new Remove from every PC (Prohibited) button on each application row. It shows how many PCs it would reach and whether the removal script is ready, then makes a Prohibited software title for every PC of the chosen operating system, with no package id to look up. Package managers and Kintsugi itself cannot be prohibited."}]}

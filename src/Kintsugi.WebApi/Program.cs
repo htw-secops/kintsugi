@@ -108,8 +108,11 @@ builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureClass
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureRepairBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureDigestBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KnownExploitedPatchBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.ContainmentAdviceBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KevCheckBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.VulnCheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KevExposureBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.DeviceInvestigationBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.AppInstaller.AppInstallerMirrorBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.WindowsRepairMedia.WindowsRepairMediaBackgroundService>();
@@ -147,8 +150,6 @@ builder.Services.AddSingleton<IVulnerabilityRunCoordinator>(sp => sp.GetRequired
 // nothing fails without it until somebody presses Assess now.
 builder.Services.AddSingleton<IVulnerabilityRunProgress>(sp => sp.GetRequiredService<VulnerabilityRunCoordinator>());
 builder.Services.AddHostedService<VulnerabilityAssessmentBackgroundService>();
-// Known-exploited findings from vulnerability sources (Falcon first), hourly; inert until Falcon is set up.
-builder.Services.AddHostedService<Kintsugi.WebApi.VulnerabilitySources.KevSyncBackgroundService>();
 // Installers for the install queue, and settling installs: inert until installs are switched on.
 builder.Services.AddHostedService<Kintsugi.WebApi.SecurityAgentInstall.SecurityAgentInstallBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.FalconTagging.FalconTagBackgroundService>();

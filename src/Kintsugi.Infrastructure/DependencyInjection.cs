@@ -18,7 +18,6 @@ using Kintsugi.Infrastructure.AssetRegister;
 using Kintsugi.Infrastructure.OutlookSignatures;
 using Kintsugi.Infrastructure.Vanta;
 using Kintsugi.Infrastructure.Vulnerabilities;
-using Kintsugi.Infrastructure.VulnerabilitySources;
 using Kintsugi.Infrastructure.FalconTagging;
 using Kintsugi.Infrastructure.SecurityAgentInstall;
 using Kintsugi.Application.SecurityAgentInstall;
@@ -42,6 +41,7 @@ public static class DependencyInjection
         services.AddScoped<IPatchDeploymentRepository, PatchDeploymentRepository>();
         services.AddScoped<IPatchFailureRepository, PatchFailureRepository>();
         services.AddScoped<IForcedPatchRunRepository, ForcedPatchRunRepository>();
+        services.AddScoped<ICveContainmentDraftRepository, CveContainmentDraftRepository>();
         services.AddScoped<IBaselineRepository, BaselineRepository>();
         services.AddScoped<IHostEventRepository, HostEventRepository>();
         services.AddScoped<IHostUpdateDownloadRepository, HostUpdateDownloadRepository>();
@@ -51,16 +51,12 @@ public static class DependencyInjection
         services.AddSingleton<IBitLockerKeyProtector, Kintsugi.Infrastructure.Security.DataProtectionBitLockerKeyProtector>();
         services.AddScoped<ISecurityAgentRepository, SecurityAgentRepository>();
         services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
-        // Known-exploited findings from vulnerability sources (CrowdStrike Falcon first). A second source is one more
-        // AddScoped<IVulnerabilitySource, ...> line; the sync and the queue read the interface only.
         services.TryAddSingleton(TimeProvider.System);
-        services.AddScoped<IKevFindingRepository, KevFindingRepository>();
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
+        services.AddSingleton<IKevRefreshPublisher, KevRefreshPublisher>();
+        services.AddHttpClient(Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog.ClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
+        services.AddSingleton<IEndOfLifeCatalog, Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog>();
         services.AddScoped<IFalconSettingsRepository, FalconSettingsRepository>();
-        services.AddHttpClient<FalconVulnerabilitySource>(client => client.Timeout = TimeSpan.FromSeconds(60))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
-            .RedactLoggedHeaders(_ => true);
-        services.AddScoped<IVulnerabilitySource>(sp => sp.GetRequiredService<FalconVulnerabilitySource>());
         // Installing a missing security agent. Another tool is one more AddScoped<ISecurityAgentInstallProvider, ...> line.
         services.AddScoped<ISecurityAgentInstallRepository, SecurityAgentInstallRepository>();
         services.AddScoped<SecurityAgentInstallPlanner>();
@@ -77,6 +73,7 @@ public static class DependencyInjection
         services.AddScoped<IDeviceInvestigationRepository, DeviceInvestigationRepository>();
         services.AddScoped<IKpiSnapshotRepository, KpiSnapshotRepository>();
         services.AddScoped<IKevBacklogSnapshotRepository, KevBacklogSnapshotRepository>();
+        services.AddScoped<IRemediationRepository, RemediationRepository>();
         services.AddScoped<IHostActivitySettingsRepository, HostActivitySettingsRepository>();
         services.AddScoped<IWindowsPatchBaselineRepository, WindowsPatchBaselineRepository>();
         services.AddScoped<IInstalledApplicationRepository, InstalledApplicationRepository>();
@@ -209,9 +206,12 @@ public static class DependencyInjection
         services.AddScoped<ICpeSuggestionClient>(sp => (AiUpgradePathResearchClient)sp.GetRequiredService<IUpgradePathResearchClient>());
         services.AddScoped<IFailureClassificationClient>(sp => (AiUpgradePathResearchClient)sp.GetRequiredService<IUpgradePathResearchClient>());
         services.AddScoped<IDeviceInvestigationClient>(sp => (AiUpgradePathResearchClient)sp.GetRequiredService<IUpgradePathResearchClient>());
+        services.AddScoped<IContainmentAdviceClient>(sp => (AiUpgradePathResearchClient)sp.GetRequiredService<IUpgradePathResearchClient>());
         // No redirects: a webhook that redirects is not one, and following it would send the message somewhere else.
         services.AddHttpClient<IChatWebhookClient, Kintsugi.Infrastructure.Notifications.ChatWebhookClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            // The address is the credential, and the framework's request logging writes a request's path to the log.
+            .RemoveAllLoggers();
         // The makers' BIOS catalogs, read by the device report. The cache is a singleton so a day's answers survive the
         // typed client, which is transient.
         services.AddSingleton<Kintsugi.Infrastructure.Firmware.FirmwareCatalogCache>();
@@ -237,6 +237,10 @@ public static class DependencyInjection
         services.AddSingleton<VantaAccessTokenProvider>();
         // CISA's KEV catalogue: one public JSON document, no key, no paging.
         services.AddHttpClient<IKevCatalogClient, KevCatalogClient>();
+        // VulnCheck's KEV catalogue: optional, needs VULNCHECK_API_TOKEN, and never follows a redirect so the token cannot
+        // be sent anywhere but the one fixed address.
+        services.AddHttpClient<IVulnCheckKevClient, VulnCheckKevClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         // The NVD 2.0 API. Its rate limiter is a *singleton* beside the typed client, for the same
         // shape of reason VantaAccessTokenProvider is one: NVD counts requests per source address
         // over a rolling window, so the allowance belongs to the server rather than to a scope.

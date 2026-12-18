@@ -178,7 +178,7 @@ public class GitHubScriptApprovalPublisher : IScriptApprovalPublisher
     /// Truncated because a branch name carrying two full SHA-256s is unreadable in a pull request
     /// list, and 12 hex characters of each is already far past collision territory here.</summary>
     private static string BranchNameFor(ScriptApprovalSubmission submission) =>
-        $"script-approval/{submission.Sha256[..12]}-{ScriptSignerFingerprint.Bare(submission.SignerFingerprint)[..12]}";
+        $"{ScriptApprovalBranch.Prefix}{submission.Sha256[..12]}-{ScriptSignerFingerprint.Bare(submission.SignerFingerprint)[..12]}";
 
     private async Task<string> GetDefaultBranchAsync(GitHubTarget target, CancellationToken cancellationToken)
     {

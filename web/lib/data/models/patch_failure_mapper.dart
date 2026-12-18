@@ -50,6 +50,7 @@ PatchFailure patchFailureFromJson(Map<String, dynamic> json) => PatchFailure(
       suggestedFix: json['suggestedFix'] as String?,
       repairDraftedUtc: dateTimeFromJson(json['repairDraftedUtc']),
       kintsugiRepairing: json['kintsugiRepairing'] as bool? ?? false,
+      exploitedCves: [for (final cve in json['exploitedCves'] as List<dynamic>? ?? const []) cve.toString()],
     );
 
 /// Reads a `PatchFailureRepairDraftDto` (`GET /api/admin/patch-failures/{id}/repair-draft`).

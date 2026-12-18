@@ -338,6 +338,8 @@ public static class HomebrewUpgradeScript
             # The version this run is trying to reach. Empty when it cannot be read; nothing below then
             # turns a failure into a success, because there is nothing to compare with.
             TARGET=$(latest_version 2>/dev/null) || TARGET=""
+            # A cask on `version :latest` publishes the word, not a number, so there is nothing to compare with.
+            [ "$TARGET" = "latest" ] && TARGET=""
 
             installed_is_current() {
               local installed app

@@ -2,6 +2,7 @@ using Moq;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities.Commands.RunVulnerabilityAssessment;
 using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Tests.Application.Vulnerabilities;
 
@@ -64,6 +65,9 @@ public class AssessPackagesCveUpsertTests
         // The three stages that run before the package one, answered with nothing so this test is
         // only about the fourth.
         _repository
+            .Setup(r => r.GetKevCvesToScoreAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Vulnerability>());
+        _repository
             .Setup(r => r.GetKnownExploitedAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<Vulnerability>());
         _repository
@@ -108,6 +112,7 @@ public class AssessPackagesCveUpsertTests
         _settingsRepository.Object,
         _repository.Object,
         _kevCatalogClient.Object,
+        new Mock<IVulnCheckKevClient>().Object,
         _nvdClient.Object,
         _osvClient.Object,
         _packageRepository.Object,
@@ -156,11 +161,40 @@ public class AssessPackagesCveUpsertTests
     /// </summary>
     /// <remarks>
     /// Its <c>RecordAssessment</c> mutations are still tracked as Modified, and
-    /// <c>ReplacePackageMatchesAsync</c> deletes the old match rows with <c>ExecuteDelete</c>,
-    /// which commits outside the unit of work — so a later save would write a match count for rows
-    /// that were deleted and never re-inserted. A count with no findings behind it is the clean
-    /// bill of health this whole feature exists to refuse.
+    /// The failed batch rolled back the replacement, so no later save should commit a new count for it.
     /// </remarks>
+    [Fact]
+    public async Task A_failed_version_write_discards_only_that_assessment_and_counts_the_next_commit()
+    {
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, "example", "Example");
+        mapping.Confirm("example", "app", CpeSuggestionSource.Manual);
+        var first = CpeAssessment.Queue(mapping.Id, "1");
+        var second = CpeAssessment.Queue(mapping.Id, "2");
+        var ct = CancellationToken.None;
+        _repository.Setup(r => r.GetMappingsAsync(ct)).ReturnsAsync([mapping]);
+        _repository.Setup(r => r.GetInstalledVersionsBySubjectAsync(ct))
+            .ReturnsAsync(new Dictionary<string, IReadOnlyList<string>> { [mapping.SubjectKey] = ["1", "2"] });
+        _repository.Setup(r => r.GetAssessmentsForMappingAsync(mapping.Id, ct)).ReturnsAsync([first, second]);
+        _repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), ct)).ReturnsAsync([first, second]);
+        _repository.Setup(r => r.GetPackageAssessmentsDueAsync(It.IsAny<int>(), ct)).ReturnsAsync([]);
+        _repository.Setup(r => r.GetNotAffectedCveIdsAsync(mapping.Id, ct)).ReturnsAsync(new HashSet<string>());
+        _nvdClient.Setup(n => n.GetCvesForCpeAsync(It.IsAny<string>(), null, ct)).ReturnsAsync([]);
+        var failed = false;
+        _unitOfWork.Setup(u => u.SaveChangesAsync(ct)).Returns(() =>
+        {
+            if (!first.ApplicabilityChecked || failed) return Task.FromResult(0);
+            failed = true;
+            throw new InvalidOperationException("simulated failed pair write");
+        });
+
+        var result = await Handler().Handle(new(), ct);
+        _repository.Verify(r => r.DetachCpeAssessment(first), Times.Once);
+        _repository.Verify(r => r.DetachCpeAssessment(second), Times.Never);
+        Assert.True(second.ApplicabilityChecked);
+        Assert.Equal(1, result.AssessmentsFailed);
+        Assert.Equal(1, result.AssessmentsCompleted);
+    }
+
     [Fact]
     public async Task A_failed_batch_save_detaches_that_batch()
     {

@@ -8,7 +8,7 @@ import '../../domain/entities/settings.dart';
 const _aiProviderNames = ['Anthropic', 'OpenAI', 'Ollama', 'GooseCli', 'ClaudeAgentSdk', 'Routed'];
 const _aiWireProtocolNames = ['OpenAiChatCompletions', 'OpenAiResponses', 'Anthropic', 'Google', 'Ollama'];
 const _aiAuthModeNames = ['ApiKey', 'None', 'GoogleCloud'];
-const _aiFeatureNames = ['ScriptResearch', 'ScriptRepair', 'CpeSuggestion', 'FailureClassification', 'DeviceInvestigation'];
+const _aiFeatureNames = ['ScriptResearch', 'ScriptRepair', 'CpeSuggestion', 'FailureClassification', 'DeviceInvestigation', 'ContainmentAdvice'];
 const _webSearchBackendNames = ['None', 'OllamaWeb', 'Tavily', 'Brave', 'SearXng'];
 const _authProviderNames = ['GoogleWorkspace', 'MicrosoftEntra', 'GenericOidc', 'Clerk'];
 const _auditProviderNames = [
@@ -195,6 +195,7 @@ VantaSettings vantaSettingsFromJson(Map<String, dynamic> json) => VantaSettings(
 DeviceInvestigationSettings deviceInvestigationSettingsFromJson(Map<String, dynamic> json) => DeviceInvestigationSettings(
       enabled: json['enabled'] as bool? ?? false,
       hasSlackWebhook: json['hasSlackWebhook'] as bool? ?? false,
+      hasCveAlertWebhook: json['hasCveAlertWebhook'] as bool? ?? false,
       consoleBaseUrl: json['consoleBaseUrl'] as String?,
       // A server older than the fixes sends neither, and has none: read each as what it will default to.
       scheduleMemoryTest: json['scheduleMemoryTest'] as bool? ?? false,

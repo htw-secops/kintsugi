@@ -39,7 +39,8 @@ public static class AutonomyPatchClassifier
     public static readonly TimeSpan Window = TimeSpan.FromHours(24);
 
     /// <summary>How every requester Kintsugi names itself as starts: <c>DeviceInvestigation.Requester</c>,
-    /// <c>ReportUpdateDownloadsCommandHandler.DiskFreedRequester</c>, <c>PatchKnownExploitedCommand.Requester</c>.</summary>
+    /// <c>ReportUpdateDownloadsCommandHandler.DiskFreedRequester</c>, <c>PatchKnownExploitedCommand.Requester</c>,
+    /// <c>PatchKnownExploitedCommand.CriticalRequester</c>.</summary>
     public const string AutomaticRequester = "Kintsugi (automatic";
 
     public static IReadOnlyList<ClassifiedPatch> Classify(IEnumerable<PatchActivityRecord> records)

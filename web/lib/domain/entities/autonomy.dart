@@ -362,7 +362,7 @@ class KevBacklogPoint extends Equatable {
     required this.devicesOpen,
     required this.withinTarget,
     required this.overdue,
-    required this.dueWithin7Days,
+    required this.dueWithin24Hours,
     required this.overdueNotSeen7Days,
     required this.topCveId,
     required this.topCveDevices,
@@ -373,8 +373,8 @@ class KevBacklogPoint extends Equatable {
   final int withinTarget;
   final int overdue;
 
-  /// Within target now, but past it within 7 days: the ones about to turn overdue.
-  final int dueWithin7Days;
+  /// Still within target, with at most 24 hours left.
+  final int dueWithin24Hours;
 
   /// Overdue devices not seen for 7 days or more, which patching cannot reach while they are off.
   final int overdueNotSeen7Days;
@@ -384,21 +384,165 @@ class KevBacklogPoint extends Equatable {
   final int topCveDevices;
 
   @override
-  List<Object?> get props => [dateUtc, devicesOpen, withinTarget, overdue, dueWithin7Days, overdueNotSeen7Days, topCveId, topCveDevices];
+  List<Object?> get props => [dateUtc, devicesOpen, withinTarget, overdue, dueWithin24Hours, overdueNotSeen7Days, topCveId, topCveDevices];
+}
+
+/// A device with exploited (KEV) CVEs open. Mirrors `MostExposedDeviceDto`.
+class ExposedDevice extends Equatable {
+  const ExposedDevice({required this.hostId, required this.hostname, required this.exploitedCveCount});
+
+  final String hostId;
+  final String hostname;
+  final int exploitedCveCount;
+
+  @override
+  List<Object?> get props => [hostId, hostname, exploitedCveCount];
+}
+
+/// The answer to "most exposed devices". Mirrors `MostExposedDevicesDto`. [totalDevices] is how many devices have an
+/// exploited CVE open, which can be more than [devices] holds: the server cuts the list to what was asked for.
+class MostExposedDevices extends Equatable {
+  const MostExposedDevices({required this.devices, required this.totalDevices, required this.validUntilUtc});
+
+  final List<ExposedDevice> devices;
+  final int totalDevices;
+  final DateTime validUntilUtc;
+
+  @override
+  List<Object?> get props => [devices, totalDevices, validUntilUtc];
 }
 
 /// The KEV backlog over time. Mirrors `KevBacklogDto`. [series] holds the recorded days before today and is empty on
 /// the day recording starts: nothing before it is invented. [today] is worked out live.
 class KevBacklog extends Equatable {
-  const KevBacklog({required this.series, required this.today, required this.target});
+  const KevBacklog({required this.series, required this.today, required this.target, this.syncedAtUtc, this.validUntilUtc, this.topDevices});
 
   final List<KevBacklogPoint> series;
-  final KevBacklogPoint today;
+  final KevBacklogPoint? today;
+  final List<ExposedDevice>? topDevices;
+  final DateTime? syncedAtUtc;
+  final DateTime? validUntilUtc;
   final String target;
 
   /// Every day to draw, oldest first, today last.
-  List<KevBacklogPoint> get points => [...series, today];
+  List<KevBacklogPoint> get points => [...series, ?today];
 
   @override
-  List<Object?> get props => [series, today, target];
+  List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc, topDevices];
+}
+
+/// One operating system release in the end-of-life report. Mirrors `EndOfLifeRowDto`. [status] is `EndOfLife`, `EndsSoon`,
+/// `Supported` or `Unknown`; an unknown one is never shown as supported.
+class EndOfLifeRow extends Equatable {
+  const EndOfLifeRow({required this.operatingSystem, required this.devices, required this.status, this.endOfLife, this.note});
+
+  final String operatingSystem;
+  final int devices;
+  final String status;
+  final DateTime? endOfLife;
+  final String? note;
+
+  @override
+  List<Object?> get props => [operatingSystem, devices, status, endOfLife, note];
+}
+
+/// Which devices run an operating system its vendor no longer fixes. Mirrors `EndOfLifeReportDto`.
+class EndOfLifeReport extends Equatable {
+  const EndOfLifeReport({
+    required this.asOfUtc,
+    required this.sourceFetchedUtc,
+    required this.devicesChecked,
+    required this.devicesEndOfLife,
+    required this.devicesEndingSoon,
+    required this.devicesUnknown,
+    required this.rows,
+    required this.sourceNote,
+  });
+
+  final DateTime asOfUtc;
+  final DateTime? sourceFetchedUtc;
+  final int devicesChecked;
+  final int devicesEndOfLife;
+  final int devicesEndingSoon;
+  final int devicesUnknown;
+  final List<EndOfLifeRow> rows;
+  final String sourceNote;
+
+  @override
+  List<Object?> get props => [asOfUtc, sourceFetchedUtc, devicesChecked, devicesEndOfLife, devicesEndingSoon, devicesUnknown, rows, sourceNote];
+}
+
+/// A count under a label, for the exposure report's age and severity bands. Mirrors `ExposureBandDto`.
+class ExposureBand extends Equatable {
+  const ExposureBand({required this.label, required this.count});
+
+  final String label;
+  final int count;
+
+  @override
+  List<Object?> get props => [label, count];
+}
+
+/// One exploited CVE still open on a device. Mirrors `ExposureReportRowDto`.
+class ExposureRow extends Equatable {
+  const ExposureRow({
+    required this.cveId,
+    required this.cvssScore,
+    required this.severity,
+    required this.listedUtc,
+    required this.dueUtc,
+    required this.devices,
+    required this.firstSeenUtc,
+  });
+
+  final String cveId;
+  final double? cvssScore;
+  final String severity;
+  final DateTime? listedUtc;
+  final DateTime? dueUtc;
+  final int devices;
+  final DateTime? firstSeenUtc;
+
+  @override
+  List<Object?> get props => [cveId, cvssScore, severity, listedUtc, dueUtc, devices, firstSeenUtc];
+}
+
+/// The outstanding exploited CVEs, how old they are and an estimate of when they reach zero. Mirrors `ExposureReportDto`.
+/// [zeroByUtc] is an estimate, and null when the trend gives no honest date: [zeroByNote] says which.
+class ExposureReport extends Equatable {
+  const ExposureReport({
+    required this.asOfUtc,
+    required this.devicesOpen,
+    required this.devicesPastTarget,
+    required this.cvesOpen,
+    required this.deviceCvePairs,
+    required this.oldestListedUtc,
+    required this.newestListedUtc,
+    required this.oldestFirstSeenUtc,
+    required this.newestFirstSeenUtc,
+    required this.ageBands,
+    required this.severityBands,
+    required this.zeroByUtc,
+    required this.zeroByNote,
+    required this.rows,
+  });
+
+  final DateTime asOfUtc;
+  final int devicesOpen;
+  final int devicesPastTarget;
+  final int cvesOpen;
+  final int deviceCvePairs;
+  final DateTime? oldestListedUtc;
+  final DateTime? newestListedUtc;
+  final DateTime? oldestFirstSeenUtc;
+  final DateTime? newestFirstSeenUtc;
+  final List<ExposureBand> ageBands;
+  final List<ExposureBand> severityBands;
+  final DateTime? zeroByUtc;
+  final String zeroByNote;
+  final List<ExposureRow> rows;
+
+  @override
+  List<Object?> get props => [asOfUtc, devicesOpen, devicesPastTarget, cvesOpen, deviceCvePairs, oldestListedUtc, newestListedUtc,
+        oldestFirstSeenUtc, newestFirstSeenUtc, ageBands, severityBands, zeroByUtc, zeroByNote, rows];
 }

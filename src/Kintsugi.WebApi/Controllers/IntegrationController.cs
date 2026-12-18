@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationHostHealth;
 using Kintsugi.Application.Horizon.Queries.GetHorizonCompliance;
+using Kintsugi.Application.Horizon.Queries.GetVendorCveAlerts;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
 using Kintsugi.Application.Hosts.Commands.RemoveHostBySerial;
 using Kintsugi.WebApi.Filters;
@@ -11,9 +12,9 @@ using Kintsugi.WebApi.Security;
 namespace Kintsugi.WebApi.Controllers;
 
 /// <summary>
-/// Routes another system calls with its own Google-signed ID token (IP-1011). Four today: host health, read by the
-/// asset register; the Horizon compliance feed, read by Horizon; known-exploited findings; and host removal by serial
-/// (IP-1257), the one that changes anything, called by GW Tools' device decommission.
+/// Routes another system calls with its own Google-signed ID token (IP-1011). Five today: host health, read by the
+/// asset register; the Horizon compliance feed, read by Horizon; the vendor CVE alerts; known-exploited findings; and host
+/// removal by serial (IP-1257), the one that changes anything, called by GW Tools' device decommission.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -66,7 +67,24 @@ public class IntegrationController : ControllerBase
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<IReadOnlyList<HorizonComplianceRow>>> HorizonCompliance(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetHorizonComplianceQuery(), cancellationToken));
-    /// <summary>Every known-exploited finding the vulnerability source holds, one row per device and CVE. Its own caller
+
+    /// <summary>
+    /// The CVEs CISA has listed as exploited since <paramref name="since"/> (the last 14 days when it is left out), each with
+    /// the vendor and product CISA names and whether anything on this fleet is affected. For Horizon, which matches the vendor
+    /// to its own vendor list and tells it. On Horizon's caller list, like the compliance feed: the answer is CISA's public
+    /// catalogue plus one yes or no per CVE, and names no device.
+    /// </summary>
+    [HttpGet("vendor-cve-alerts")]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HorizonCompliance)]
+    [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
+    [ProducesResponseType(typeof(VendorCveAlertsResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<VendorCveAlertsResponse>> VendorCveAlerts(
+        [FromQuery] DateTimeOffset? since, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetVendorCveAlertsQuery(since), cancellationToken));
+
+    /// <summary>Kintsugi's native known-exploited findings, one row per managed serial and CVE. Its own caller
     /// list: being allowed host health does not allow this.</summary>
     [HttpGet("kev-findings")]
     [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.KevFindings)]

@@ -94,6 +94,11 @@ class RepairDraftCubit extends Cubit<RepairDraftState> {
         reviewed: state.reviewed.contains(key) ? ({...state.reviewed}..remove(key)) : {...state.reviewed, key},
       ));
 
+  /// For the reviewer who has read every change and does not want to tick 60 boxes. Signing stays a
+  /// separate press, so this only fills in the list. Changes flagged for a second look are left for
+  /// their own tick (`ScriptDiff.unflaggedKeys`).
+  void markAllReviewed() => emit(state.copyWith(reviewed: {...state.reviewed, ...?state.diff?.unflaggedKeys}));
+
   Future<void> sign() async {
     final draft = state.draft;
     if (draft == null || !state.canSign) return;

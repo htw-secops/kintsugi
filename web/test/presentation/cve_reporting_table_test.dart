@@ -2,14 +2,36 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
+import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/core/theme/kintsugi_palette.dart';
 import 'package:kintsugi_web/core/widgets/buttons.dart';
+import 'package:kintsugi_web/domain/entities/autonomy.dart';
+import 'package:kintsugi_web/domain/entities/cve_remediation.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
+import 'package:kintsugi_web/domain/entities/cve_impact.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
+import 'package:kintsugi_web/domain/usecases/autonomy_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/cve_reporting_screen.dart';
+import 'package:kintsugi_web/presentation/vulnerabilities/recent_cves_panel.dart';
+
+class _DeviceRanking extends Fake implements AutonomyRepository {
+  int reads = 0;
+
+  @override
+  Future<MostExposedDevices> mostExposedDevices({int take = 5}) async {
+    expect(take, 500);
+    reads++;
+    if (reads == 2) throw const ApiException('Rechecking');
+    return MostExposedDevices(
+      devices: reads == 1 ? const [ExposedDevice(hostId: 'h1', hostname: 'workstation', exploitedCveCount: 2)] : const [],
+      totalDevices: reads == 1 ? 1 : 0,
+      validUntilUtc: DateTime.now().toUtc().add(const Duration(seconds: 10)),
+    );
+  }
+}
 
 /// The CVE Reporting table's headers and its page.
 ///
@@ -28,7 +50,9 @@ void main() {
     locator
       ..registerSingleton(GetVulnerabilityOverview(repository))
       ..registerSingleton(MarkCveNotAffected(repository))
-      ..registerSingleton(RemoveCveNotAffected(repository));
+      ..registerSingleton(RemoveCveNotAffected(repository))
+      ..registerSingleton(GetCveRemediation(_FakeRemediationRepository()))
+      ..registerSingleton(PatchCveNow(_FakeRemediationRepository()));
   });
 
   tearDown(() => locator.reset());
@@ -57,6 +81,44 @@ void main() {
     expect(find.text('PLATFORM'), findsOneWidget);
     expect(find.text('SCORE'), findsOneWidget);
     expect(find.text('DETAILS'), findsOneWidget);
+  });
+
+  testWidgets('Recently listed is its own tab, and leaves it when another is chosen', (tester) async {
+    repository.findings = [_finding('CVE-2024-0001')];
+    locator.registerSingleton(GetCveImpactList(repository));
+    await pumpScreen(tester);
+    expect(find.byType(RecentCvesPanel), findsNothing);
+
+    await tester.tap(find.text('Recently listed'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RecentCvesPanel), findsOneWidget);
+    expect(find.text('CVE-2024-0001'), findsNothing, reason: 'the findings table is not under this tab');
+
+    await tester.tap(find.textContaining('All matched CVEs'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RecentCvesPanel), findsNothing);
+    expect(find.text('CVE-2024-0001'), findsOneWidget);
+  });
+
+  testWidgets('Devices affected drops an expired ranking and waits for a verified zero', (tester) async {
+    final ranking = _DeviceRanking();
+    locator.registerSingleton(GetMostExposedDevices(ranking));
+    await pumpScreen(tester);
+    await tester.tap(find.text('Devices affected (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('workstation'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 11));
+    await tester.pump();
+    expect(find.text('workstation'), findsNothing);
+    expect(find.text('Waiting for a current Kintsugi KEV assessment.'), findsOneWidget);
+    expect(find.text('Devices affected (0)'), findsNothing);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pump();
+    expect(find.text('Devices affected (0)'), findsOneWidget);
+    expect(find.text('No device has an exploited CVE open.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(minutes: 1));
+    expect(ranking.reads, 3);
   });
 
   group('not affected', () {
@@ -442,9 +504,9 @@ void main() {
       await pumpScreen(tester);
       final before = repository.queries.length;
 
-      await tester.enterText(find.byType(TextField).first, 'CVE');
-      await tester.enterText(find.byType(TextField).first, 'CVE-2024');
-      await tester.enterText(find.byType(TextField).first, 'CVE-2024-0001');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE-2024');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE-2024-0001');
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(repository.queries.length, before, reason: 'still inside the debounce window');
@@ -464,7 +526,7 @@ void main() {
       await pumpScreen(tester);
       final fields = find.byType(TextField);
 
-      await tester.enterText(fields.first, 'CVE-2021');
+      await tester.enterText(fields.at(1), 'CVE-2021');
       await tester.pump(const Duration(milliseconds: 100));
       await tester.enterText(fields.last, 'openssl');
       await tester.pumpAndSettle(const Duration(milliseconds: 500));
@@ -573,7 +635,7 @@ void main() {
       repository.findings = [_finding('CVE-2024-0001')];
 
       await pumpScreen(tester);
-      await tester.enterText(find.byType(TextField).first, 'CVE-2021');
+      await tester.enterText(find.byType(TextField).at(1), 'CVE-2021');
       await tester.pumpAndSettle(const Duration(milliseconds: 500));
       expect(repository.lastQuery.cveSearch, 'CVE-2021');
 
@@ -623,10 +685,37 @@ VulnerabilityFinding _finding(
       platforms: platforms,
     );
 
+/// The remediation panel under an expanded row asks for this; nothing here is about it (see cve_remediation_test.dart), so it
+/// answers a CVE with nothing affected and nothing to contain.
+class _FakeRemediationRepository implements CveRemediationRepository {
+  @override
+  Future<CveRemediation> read(String cveId) async => CveRemediation(
+        cveId: cveId,
+        automaticallyForced: false,
+        forcedFromUtc: null,
+        subjects: const [],
+        patchNowHostCount: 0,
+        needsContainment: false,
+        steps: const [],
+        references: const [],
+        draft: null,
+        draftExpected: false,
+      );
+
+  @override
+  Future<int> patchNow(String cveId) async => 0;
+}
+
 /// Answers whatever it is told to, and records what it was asked. It deliberately does **not**
 /// filter or sort: the point of every assertion here is the outgoing query, because that is where
 /// the behaviour lives now.
 class _FakeVulnerabilityRepository implements VulnerabilityRepository {
+  @override
+  Future<CveImpact> readImpact(String cveId) => throw UnimplementedError();
+
+  @override
+  Future<List<CveImpactListItem>> readImpactList() async => const [];
+
   List<VulnerabilityFinding> findings = const [];
   int total = 1;
   int pageSize = 100;

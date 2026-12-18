@@ -702,6 +702,11 @@ assignment widget exists, replace both with it. A mode the client does not recog
 `null` rather than a guess, and Save stays disabled until one is chosen: guessing "Required" and then
 saving would make the guess true.
 
+**The Applications row's Prohibit button (IP-1265).** `showProhibitDialog` loads `GetProhibitPreview`, shows what the
+server worked out per OS, and confirms with `ProhibitApplication(name, os)`; it sends nothing else, so no package id comes
+from the browser. The icon is on every row but a package manager's own (children included); the server is the guard
+for the names the client cannot tell apart. A `scriptState` the client does not know reads as not ready.
+
 ## Printers: a top-level screen (IP-1089)
 
 `/printers`, in the sidebar after Baselines: like a baseline, it is something Kintsugi puts on a device.
@@ -913,9 +918,7 @@ US keyboard controlling a French host types the wrong letters.
 
 ## The Vulnerabilities screens
 
-**Four screens under one menu: CVE Reporting, CVE Mapping, Exposed Applications and CrowdStrike.** CrowdStrike (`/vulnerabilities/falcon`)
-is a read-only summary of what the last Falcon sync holds (`FalconSummary`, mirrored in `kev_findings_mapper.dart`); it never asks Falcon,
-and a never-synced or failed sync says the numbers are not known rather than showing zeros as good news.
+**Three screens under one menu: CVE Reporting, CVE Mapping and Exposed Applications.** The CrowdStrike page that used to be a fourth is gone: Kintsugi no longer reads CrowdStrike's findings. A device's own known-exploited CVEs are on its page (`HostExploited`, mirrored in `host_exploited_mapper.dart`).
 
 (The rest of this section was written for three screens.) `/vulnerabilities` is CVE
 Reporting and `/vulnerabilities/mapping` is the queue, the same shape `/applications` and
@@ -946,6 +949,13 @@ different questions of the database, not a client-side hide.
 the first row of each mapped product (never a package, which has no mapping) and asks for a reason. The decisions are
 listed under the table with Undo, because each one removes findings from every number on the page. Why it exists and
 what it changes on the server is in `src/CLAUDE.md`, "Vulnerability assessment".
+
+**CVE Reporting opens with "Are we impacted?" (`cve_impact_card.dart`).** One CVE id in, a yes or no out, from
+`GET /api/admin/vulnerabilities/impact/{id}`; the rule is in `src/CLAUDE.md`. The card draws what the server sent: it never works a
+verdict out itself, and `cveImpactFromJson` believes a no only with basis `checked`. The verdict is a toggle; the explanation
+(why, evidence per source, what to fix, the facts) opens under it. The card's text box is the first `TextField` on the screen,
+so a test that wants the table's search boxes starts at index 1.
+The third tab, **Recently listed** (`recent_cves_panel.dart`, `GET /api/admin/vulnerabilities/impact`), lists CISA's last 14 days with the same verdict per row, worst first. It is local state in the view, not the bloc's query, and a click on a row calls `CveImpactCardState.openFor` so the card above shows the full explanation.
 
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an
@@ -1134,6 +1144,17 @@ them, so `CpeSubjectKind`, `CpeMappingStatus` and `CpeSuggestionSource` in
 never inserted. `test/data/vulnerability_mapper_test.dart` pins the ordinal *positions* rather than
 just a round trip, because nothing in CI compares the two sides and a member inserted on either one
 silently re-maps every value.
+
+**The remediation panel** (IP-1263). The detail panel under `FindingInWords` shows `CveRemediationPanel`: "Fixing it"
+(whether Kintsugi forces this CVE, a Patch now button with a confirm dialog naming the host count and the
+five-minute warning, and per subject one line per status) and, only when `needsContainment`, "Containing it" (the
+rule steps with their basis, NVD's https links, and the AI draft labelled as a draft with its sources, or a line
+saying one is coming within the hour). `VulnerabilitiesBloc` loads it when a row expands
+(`VulnerabilityRemediationRequested`), keyed by CVE id like the panel, and `_load` drops it with the expanded CVE.
+`RemediationStatus` and `ContainmentBasis` go on the wire by name; an unknown status reads as `noFixYet` (the louder
+one) and an unknown basis as `kintsugi`. Every status has one fixed phrase in a Dart switch (`statusWords`), so a new
+status fails to compile instead of rendering blank. Server-derived and AI text is shown as plain `Text`, never
+rendered as markdown or HTML, and a link is opened (`PageNavigator.openInNewTab`) only when it is https.
 
 ## The Hosts page, organised: tiles, bars, filters, sort, details
 

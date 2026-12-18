@@ -303,6 +303,8 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
     bool repairSystemFiles = true,
     bool reinstallWindows = true,
     bool installMakerBios = false,
+    String? cveAlertWebhookUrl,
+    bool clearCveAlertWebhook = false,
   }) async =>
       deviceInvestigationSettingsFromJson(
         await _api.putJson(_path, body: {
@@ -315,11 +317,13 @@ class DeviceInvestigationSettingsRepositoryImpl implements DeviceInvestigationSe
           'repairSystemFiles': repairSystemFiles,
           'reinstallWindows': reinstallWindows,
           'installMakerBios': installMakerBios,
+          'cveAlertWebhookUrl': cveAlertWebhookUrl,
+          'clearCveAlertWebhook': clearCveAlertWebhook,
         }) as Map<String, dynamic>,
       );
 
   @override
-  Future<void> sendTestAlert() => _api.postJson('$_path/test');
+  Future<void> sendTestAlert({bool cve = false}) => _api.postJson(cve ? '$_path/test-cve-alert' : '$_path/test');
 }
 
 /// Talks to `/api/admin/outlook-signature-source` (`AdminOutlookSignatureSourceController`). Not under

@@ -5,9 +5,11 @@ import '../../data/repositories/ai_usage_repository_impl.dart';
 import '../../data/repositories/appearance_repository_impl.dart';
 import '../../data/repositories/application_repository_impl.dart';
 import '../../data/repositories/location_repository_impl.dart';
-import '../../data/repositories/kev_finding_repository_impl.dart';
+import '../../data/repositories/host_exploited_repository_impl.dart';
 import '../../data/repositories/security_agent_install_repository_impl.dart';
+import '../../data/repositories/cve_remediation_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
+import '../../data/repositories/remediation_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
 import '../../data/repositories/host_hardware_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
@@ -55,6 +57,7 @@ import '../../domain/usecases/settings_usecases.dart';
 import '../../domain/usecases/software_usecases.dart';
 import '../../domain/usecases/upgrade_path_usecases.dart';
 import '../../domain/usecases/upgrade_script_usecases.dart';
+import '../../domain/usecases/remediation_usecases.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../diagnostics/diagnostics_store.dart';
@@ -127,7 +130,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<WhatsNewRepository>(const WhatsNewRepositoryImpl())
     ..registerSingleton<HostRepository>(HostRepositoryImpl(api))
     ..registerSingleton<HostHardwareRepository>(HostHardwareRepositoryImpl(api))
-    ..registerSingleton<KevFindingRepository>(KevFindingRepositoryImpl(api))
+    ..registerSingleton<HostExploitedRepository>(HostExploitedRepositoryImpl(api))
     ..registerSingleton<SecurityAgentInstallRepository>(SecurityAgentInstallRepositoryImpl(api))
     ..registerSingleton<RemoteControlRepository>(RemoteControlRepositoryImpl(api))
     ..registerSingleton<ApplicationRepository>(ApplicationRepositoryImpl(api))
@@ -150,6 +153,8 @@ Future<void> configureDependencies() async {
     ..registerSingleton<AiUsageRepository>(AiUsageRepositoryImpl(api))
     ..registerSingleton<ManagedApplicationRepository>(ManagedApplicationRepositoryImpl(api))
     ..registerSingleton<ExposedApplicationRepository>(ExposedApplicationRepositoryImpl(api))
+    ..registerSingleton<RemediationRepository>(RemediationRepositoryImpl(api))
+    ..registerSingleton<CveRemediationRepository>(CveRemediationRepositoryImpl(api))
     ..registerSingleton<AdministratorsRepository>(AdministratorsRepositoryImpl(api))
     ..registerSingleton<AppearanceSettingsRepository>(AppearanceSettingsRepositoryImpl(api))
     ..registerSingleton<AuditSettingsRepository>(AuditSettingsRepositoryImpl(api))
@@ -207,6 +212,7 @@ void _registerUseCases() {
   final snipeIt = locator<SnipeItSettingsRepository>();
   final vulnerabilities = locator<VulnerabilityRepository>();
   final exposed = locator<ExposedApplicationRepository>();
+  final cveRemediation = locator<CveRemediationRepository>();
   final vulnerabilitySettings = locator<VulnerabilitySettingsRepository>();
   final remoteControl = locator<RemoteControlRepository>();
 
@@ -218,8 +224,7 @@ void _registerUseCases() {
     ..registerSingleton(GetWhatsNew(locator<WhatsNewRepository>()))
     ..registerSingleton(GetHosts(hosts))
     ..registerSingleton(RequestHostRemoval(hosts))
-    ..registerSingleton(GetHostKevFindings(locator<KevFindingRepository>()))
-    ..registerSingleton(GetFalconSummary(locator<KevFindingRepository>()))
+    ..registerSingleton(GetHostExploited(locator<HostExploitedRepository>()))
     ..registerSingleton(GetHostSecurityAgentInstalls(locator<SecurityAgentInstallRepository>()))
     ..registerSingleton(RevealAssignedPerson(hosts))
     ..registerSingleton(ClearAssignedPerson(hosts))
@@ -243,6 +248,9 @@ void _registerUseCases() {
     ..registerSingleton(GetAutonomy(autonomy))
     ..registerSingleton(GetAutonomyCauseDevices(autonomy))
     ..registerSingleton(GetKevBacklog(autonomy))
+    ..registerSingleton(GetMostExposedDevices(autonomy))
+    ..registerSingleton(GetEndOfLifeReport(autonomy))
+    ..registerSingleton(GetExposureReport(autonomy))
     ..registerSingleton(PatchAutonomyCause(autonomy))
     ..registerSingleton(GetDeviceReport(deviceReport))
     ..registerSingleton(GetLatestLogCollection(deviceReport))
@@ -274,6 +282,8 @@ void _registerUseCases() {
     ..registerSingleton(DeleteWifiNetwork(wifi))
     ..registerSingleton(GetWifiNetworkHosts(wifi))
     ..registerSingleton(GetHostWifi(wifi))
+    ..registerSingleton(GetProhibitPreview(software))
+    ..registerSingleton(ProhibitApplication(software))
     ..registerSingleton(GetPrinters(printers))
     ..registerSingleton(SavePrinter(printers))
     ..registerSingleton(DeletePrinter(printers))
@@ -369,6 +379,12 @@ void _registerUseCases() {
     ..registerSingleton(ParseSnipeItOfficeNetworks(snipeIt))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
+    ..registerSingleton(GetRemediation(locator<RemediationRepository>()))
+    ..registerSingleton(SetRemediationStatus(locator<RemediationRepository>()))
+    ..registerSingleton(GetCveImpact(vulnerabilities))
+    ..registerSingleton(GetCveImpactList(vulnerabilities))
+    ..registerSingleton(GetCveRemediation(cveRemediation))
+    ..registerSingleton(PatchCveNow(cveRemediation))
     ..registerSingleton(GetCpeMappings(vulnerabilities))
     ..registerSingleton(SearchCpeDictionary(vulnerabilities))
     ..registerSingleton(ConfirmCpeMapping(vulnerabilities))

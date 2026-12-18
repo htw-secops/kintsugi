@@ -408,6 +408,13 @@ pub fn silent_os_attempts_path() -> PathBuf {
     config_dir().join("silent-os-attempts.json")
 }
 
+/// What the daemon's login-window pass has tried among the application rows, by name — see
+/// `main::patch_applications_at_login_window`. Root's own directory, and not the per-user pass's file,
+/// since the two passes never run in the same session and must not read each other's record.
+pub fn login_window_attempts_path() -> PathBuf {
+    config_dir().join("login-window-attempts.json")
+}
+
 pub fn os_install_pending_path() -> PathBuf {
     PathBuf::from(OS_INSTALL_PENDING_PATH)
 }

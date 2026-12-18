@@ -4,7 +4,10 @@ using Kintsugi.Application.Autonomy;
 using Kintsugi.Application.Autonomy.Commands.RequestAutonomyPatchNow;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomy;
 using Kintsugi.Application.Autonomy.Queries.GetAutonomyCauseDevices;
+using Kintsugi.Application.Autonomy.Queries.GetEndOfLifeReport;
+using Kintsugi.Application.Autonomy.Queries.GetExposureReport;
 using Kintsugi.Application.Autonomy.Queries.GetKevBacklog;
+using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
 using Kintsugi.WebApi.Filters;
 
 namespace Kintsugi.WebApi.Controllers;
@@ -42,13 +45,66 @@ public class AdminAutonomyController : ControllerBase
         CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetAutonomyQuery(period, month), cancellationToken));
 
-    /// <summary>Devices with an exploited (KEV) CVE open, per day, and how many are overdue (14 days after CISA added the CVE to its list). The
+    /// <summary>Devices with an exploited (KEV) CVE open, per day, and how many are overdue (over 48 hours since first detection). The
     /// series starts the day it was first recorded; nothing before it is invented.</summary>
     /// <param name="days">7 to 365; 60 when outside that.</param>
-    [HttpGet("kev-backlog")]
+    // Separate admin paths so an open, older tab cannot read a missing point as zero
+    // or label a 48-hour count with its former 14-day policy during a rolling deploy.
+    [HttpGet("v2/kev-backlog")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(KevBacklogDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<KevBacklogDto>> KevBacklog([FromQuery] int days = 60, CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetKevBacklogQuery(days), cancellationToken));
+
+    /// <summary>The devices with the most exploited (KEV) CVEs open, worst first, for the Autonomy page's "Most exposed" card.</summary>
+    /// <param name="take">1 to 500; 5 when outside that.</param>
+    [HttpGet("v2/most-exposed-devices")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(MostExposedDevicesDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<MostExposedDevicesDto>> MostExposedDevices([FromQuery] int take = 5, CancellationToken cancellationToken = default)
+    {
+        var devices = await _sender.Send(new GetMostExposedDevicesQuery(take), cancellationToken);
+        return devices == null
+            ? Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Waiting for a current Kintsugi KEV assessment.")
+            : Ok(devices);
+    }
+
+    /// <summary>Which devices run an operating system its vendor no longer fixes, or soon will stop fixing, from endoflife.date. A device it
+    /// cannot match is Unknown, never supported.</summary>
+    [HttpGet("end-of-life-report")]
+    [ProducesResponseType(typeof(EndOfLifeReportDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<EndOfLifeReportDto>> EndOfLifeReport(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetEndOfLifeReportQuery(), cancellationToken));
+
+    /// <summary>The same report as CSV, one row per operating system release, for an auditor or a customer.</summary>
+    [HttpGet("end-of-life-report.csv")]
+    [Produces("text/csv")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    public async Task<IActionResult> EndOfLifeReportCsv(CancellationToken cancellationToken)
+    {
+        var report = await _sender.Send(new GetEndOfLifeReportQuery(), cancellationToken);
+        return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.EndOfLifeReport.ToCsv(report)), "text/csv", $"operating-system-support-{DateTime.UtcNow:yyyy-MM-dd}.csv");
+    }
+
+    /// <summary>The known-exploited CVEs still open on a device: how many, how old (CISA's listing date and Kintsugi's own
+    /// first-seen date), by severity, and an estimate of when devices open reaches zero. The same figures as the KEV chart.</summary>
+    [HttpGet("v2/exposure-report")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(ExposureReportDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ExposureReportDto>> GetExposureReport(CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetExposureReportQuery(), cancellationToken));
+
+    /// <summary>The same report's CVE rows as a CSV file.</summary>
+    [HttpGet("v2/exposure-report.csv")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [Produces("text/csv")]
+    public async Task<IActionResult> ExposureReportCsv(CancellationToken cancellationToken = default)
+    {
+        var report = await _sender.Send(new GetExposureReportQuery(), cancellationToken);
+        return File(System.Text.Encoding.UTF8.GetBytes(Kintsugi.Application.Autonomy.ExposureReport.ToCsv(report)), "text/csv",
+            $"exploited-cves-{report.AsOfUtc:yyyy-MM-dd}.csv");
+    }
 
     /// <summary>A page of the devices held up by one cause, optionally filtered by name.</summary>
     [HttpGet("causes/{key}/devices")]

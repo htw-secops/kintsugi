@@ -14,6 +14,9 @@ public class HostKevExposure : BaseEntity
     public DateTimeOffset FirstSeenUtc { get; private set; }
     public DateTimeOffset LastSeenUtc { get; private set; }
 
+    public string? Product { get; private set; }
+    public string? InstalledVersion { get; private set; }
+
     private HostKevExposure()
     {
     }
@@ -21,5 +24,10 @@ public class HostKevExposure : BaseEntity
     public static HostKevExposure Create(Guid hostId, string cve, DateTimeOffset now) =>
         new() { HostId = hostId, Cve = cve.ToUpperInvariant(), FirstSeenUtc = now, LastSeenUtc = now };
 
-    public void Seen(DateTimeOffset now) => LastSeenUtc = now;
+    public void Seen(DateTimeOffset now, string product, string version)
+    {
+        LastSeenUtc = now;
+        Product = product;
+        InstalledVersion = version;
+    }
 }

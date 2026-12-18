@@ -1,15 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/network/api_exception.dart';
+import '../../core/platform/page_navigator.dart';
 import '../../core/platform/file_saver.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
+import 'end_of_life_dialog.dart';
 import '../../core/widgets/form_bits.dart';
 import '../../core/widgets/kintsugi_table.dart';
 import '../../core/widgets/page_scaffold.dart';
@@ -18,12 +22,14 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/autonomy.dart';
 import '../../domain/entities/device_report.dart';
+import '../../domain/entities/exposed_application.dart';
 import '../../domain/entities/host_activity.dart';
 import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import 'autonomy_mapping_review.dart';
+import 'autonomy_most_exposed.dart';
 import 'autonomy_model.dart';
 import 'autonomy_pdf.dart';
 import 'autonomy_rings.dart';
@@ -71,14 +77,20 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   /// How many CVEs the fleet has in all: more than [_cves] holds when the page limit cut it.
   int? _cveTotal;
 
-  /// The KEV backlog for the chart beside the calendar, and how much of the fleet CVE mapping has assessed. Null until read,
-  /// and left null if it cannot be, so the calendar is then drawn alone.
+  /// The KEV chart appears beside the calendar after the first request. A failed initial read
+  /// shows an unavailable state, and later reads can recover without reloading the screen.
   KevBacklog? _kev;
+  Timer? _kevPoll;
+  Timer? _kevExpiry;
+  bool _readingKev = false;
   int? _assessed;
   int? _notAssessed;
 
   /// The CVE mapping queue, for the "mappings to check" card. Null until read, and left null if it cannot be: no card.
   MappingReview? _mappingReview;
+
+  /// Applications cover all CVEs. The card's devices arrive with the live KEV point.
+  List<ExposedApplication>? _exposedApps;
   String? _mappingError;
   ReportOptions _options = const ReportOptions();
   final _commentary = TextEditingController();
@@ -89,22 +101,57 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     // Once: the CVEs do not depend on the period, and this read carries every match row.
     _loadCves();
     _loadKev();
+    _kevPoll = Timer.periodic(const Duration(minutes: 1), (_) => _loadKev());
     _loadMappingReview();
+    _loadMostExposed();
     _load();
   }
 
   @override
   void dispose() {
+    _kevPoll?.cancel();
+    _kevExpiry?.cancel();
     _commentary.dispose();
     super.dispose();
   }
 
   Future<void> _loadKev() async {
+    if (_readingKev) return;
+    _readingKev = true;
     try {
       final kev = await locator<GetKevBacklog>()();
-      if (mounted) setState(() => _kev = kev);
+      if (!mounted || kev == _kev) return;
+      _kevExpiry?.cancel();
+      final remaining = kev.validUntilUtc?.difference(DateTime.now().toUtc());
+      if (kev.today != null && remaining != null && remaining <= Duration.zero) {
+        _dropLiveKev();
+        return;
+      }
+      if (kev.today != null && remaining != null) _kevExpiry = Timer(remaining, _dropLiveKev);
+      setState(() => _kev = kev);
+    } on ApiException catch (error) {
+      // An older API has no native route. Drop the point immediately on rollback.
+      // A transient request failure cannot extend a previous reading's own expiry.
+      if (mounted && (error.statusCode == 404 || _kev == null)) {
+        _dropLiveKev();
+      }
+    } finally {
+      _readingKev = false;
+    }
+  }
+
+  void _dropLiveKev() {
+    _kevExpiry?.cancel();
+    setState(() => _kev = const KevBacklog(series: [], today: null, target: ''));
+  }
+
+  Future<void> _loadMostExposed() async {
+    if (!locator.isRegistered<GetExposedApplications>()) return;
+    try {
+      final apps = await locator<GetExposedApplications>()();
+      if (mounted) setState(() => _exposedApps = apps);
     } on ApiException {
-      if (mounted) setState(() => _kev = null);
+      if (mounted) setState(() => _exposedApps = null);
     }
   }
 
@@ -265,7 +312,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
               'hosts alike.',
             ),
           ],
-          actions: [SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load)],
+          actions: [
+            SecondaryButton(key: const Key('eol-report'), label: 'OS support', onPressed: () => showEndOfLifeReport(context)),
+            SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load),
+          ],
         ),
         if (_error != null) ...[AlertBox.error(_error!), const SizedBox(height: 12)],
         if (_notice != null) ...[AlertBox.success(_notice!), const SizedBox(height: 12)],
@@ -295,6 +345,15 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         const SizedBox(height: 16),
         AutonomyRings(data: data, findings: _cves, total: _cveTotal, onAnchor: _goTo, kev: _kev, assessed: _assessed, notAssessed: _notAssessed),
         const SizedBox(height: 16),
+        if (_exposedApps != null || _kev?.topDevices != null) ...[
+          MostExposedCard(
+            applications: _exposedApps,
+            devices: _kev?.topDevices,
+            kev: _kev,
+            onOpen: (route) => locator<PageNavigator>().openAppRouteInNewTab(route),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (_mappingReview != null) ...[
           MappingReviewCard(
             review: _mappingReview!,

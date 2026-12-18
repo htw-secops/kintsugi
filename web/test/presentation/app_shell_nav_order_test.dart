@@ -77,6 +77,7 @@ void main() {
 
     final labels = [
       'Autonomy',
+      'Remediation',
       'Hosts',
       'Patch Health',
       'Applications',

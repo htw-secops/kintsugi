@@ -24,7 +24,7 @@ public class InstalledPackageConfiguration : IEntityTypeConfiguration<InstalledP
             // Matches installed_applications: a removed host's inventory goes with it.
             .OnDelete(DeleteBehavior.Cascade);
 
-        // The whole table is deleted and rewritten per host on every inventory report, so this is
+        // The inventory is reconciled per host on every inventory report, so this is
         // the index that matters. A thousand-odd rows per Linux host makes it worth having.
         builder.HasIndex(p => p.HostId);
 

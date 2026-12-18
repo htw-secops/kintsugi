@@ -261,10 +261,11 @@ void aiFeatureTests() {
       expect(byNumber.byFeature.map((f) => f.feature), [AiUsageFeature.failureClassification, AiUsageFeature.failureClassification]);
     });
 
-    test('device investigation is ordinal 4, last, by number and by name', () {
+    test('device investigation is ordinal 4 and containment advice 5, by number and by name', () {
       expect(AiUsageFeature.values.map((f) => f.name),
-          ['scriptResearch', 'scriptRepair', 'cpeSuggestion', 'failureClassification', 'deviceInvestigation']);
+          ['scriptResearch', 'scriptRepair', 'cpeSuggestion', 'failureClassification', 'deviceInvestigation', 'containmentAdvice']);
       expect(AiUsageFeature.deviceInvestigation.label, 'Device investigation');
+      expect(AiUsageFeature.containmentAdvice.label, 'Containment advice');
       final usage = aiUsageFromJson({
         ..._json(),
         'byFeature': [
@@ -273,6 +274,14 @@ void aiFeatureTests() {
         ],
       });
       expect(usage.byFeature.map((f) => f.feature), [AiUsageFeature.deviceInvestigation, AiUsageFeature.deviceInvestigation]);
+      final advice = aiUsageFromJson({
+        ..._json(),
+        'byFeature': [
+          {'feature': 5, 'calls': 1, 'inputTokens': 1, 'outputTokens': 1, 'costUsd': 0},
+          {'feature': 'ContainmentAdvice', 'calls': 1, 'inputTokens': 1, 'outputTokens': 1, 'costUsd': 0},
+        ],
+      });
+      expect(advice.byFeature.map((f) => f.feature), [AiUsageFeature.containmentAdvice, AiUsageFeature.containmentAdvice]);
     });
 
     test('each feature gets its own colour', () {

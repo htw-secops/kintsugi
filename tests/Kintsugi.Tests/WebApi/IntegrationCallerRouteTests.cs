@@ -41,6 +41,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     private const string Path = "/api/integration/v1/host-health";
     private const string HorizonPath = "/api/integration/v1/horizon-compliance";
     private const string KevPath = "/api/integration/v1/kev-findings";
+    private const string VendorAlertsPath = "/api/integration/v1/vendor-cve-alerts";
     public const string KevCaller = "kev-reader@project.iam.gserviceaccount.com";
     public const string RemovalCaller = "decommission@project.iam.gserviceaccount.com";
     private const string RemovalPath = "/api/integration/v1/host-removal";
@@ -84,27 +85,24 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     }
 
     [Fact]
-    public async Task AKevCaller_ReadsTheFindings_WithTheSourcesOwnFoundDate()
+    public async Task AKevCaller_GetsOnlyTheCommittedNativeGeneration()
     {
         var response = await Get(KevPath, Factory.Token(email: KevCaller));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var finding = body.RootElement.GetProperty("findings").EnumerateArray().Single(f => f.GetProperty("source").GetString() == "test_source");
-        Assert.Equal("5CG4123ABC", finding.GetProperty("serial").GetString());
-        Assert.Equal("CVE-2099-0001", finding.GetProperty("cve").GetString());
-        Assert.Equal("open", finding.GetProperty("state").GetString());
-        Assert.Equal("test_source", finding.GetProperty("source").GetString());
-        Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), finding.GetProperty("found_at").GetDateTimeOffset());
-        // Facts as received: the rating upper-cased, and CISA's due date from the CVE row, as a plain date. Neither is a fix-by date.
-        Assert.Equal("CRITICAL", finding.GetProperty("exprt_rating").GetString());
-        Assert.Equal("2026-11-22", finding.GetProperty("kev_due_date").GetString());
-        // No Falcon settings saved, but Kintsugi's own record was refreshed just now, so the feed is current.
+        Assert.Equal("kintsugi", body.RootElement.GetProperty("source").GetString());
+        Assert.Equal(Factory.Now, body.RootElement.GetProperty("generated_at").GetDateTimeOffset());
+        Assert.Equal(Factory.Now, body.RootElement.GetProperty("synced_at").GetDateTimeOffset());
+        var only = Assert.Single(body.RootElement.GetProperty("findings").EnumerateArray());
+        Assert.Equal("kintsugi", only.GetProperty("source").GetString());
+        Assert.True(body.RootElement.GetProperty("valid_until").GetDateTimeOffset() >
+                    body.RootElement.GetProperty("synced_at").GetDateTimeOffset());
         Assert.True(body.RootElement.GetProperty("source_ok").GetBoolean());
     }
 
     [Fact]
-    public async Task AKevCaller_AlsoGetsKintsugisOwnRows_WithNoScannerInvolved()
+    public async Task AKevCaller_GetsNativeDetectionTimeAndProduct()
     {
         var response = await Get(KevPath, Factory.Token(email: KevCaller));
 
@@ -112,12 +110,14 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         var own = body.RootElement.GetProperty("findings").EnumerateArray().Single(f => f.GetProperty("source").GetString() == "kintsugi");
         Assert.Equal("5CG4123ABC", own.GetProperty("serial").GetString());
         Assert.Equal("PC-1", own.GetProperty("hostname").GetString());
-        Assert.Equal("CVE-2099-0002", own.GetProperty("cve").GetString());
+        Assert.Equal("CVE-2099-0001", own.GetProperty("cve").GetString());
         Assert.Equal("open", own.GetProperty("state").GetString());
         // The age is the day Kintsugi first saw it, and what it cannot know is null, never made up.
         Assert.Equal(Factory.OwnFirstSeen, own.GetProperty("found_at").GetDateTimeOffset());
         Assert.Equal(JsonValueKind.Null, own.GetProperty("exprt_rating").ValueKind);
-        Assert.Equal(JsonValueKind.Null, own.GetProperty("product").ValueKind);
+        Assert.Equal("Native product", own.GetProperty("product").GetString());
+        Assert.Equal("2.0", own.GetProperty("installed_version").GetString());
+        Assert.Equal("2026-11-22", own.GetProperty("kev_due_date").GetString());
         Assert.False(own.GetProperty("mismatch").GetBoolean());
     }
 
@@ -244,6 +244,31 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.NotEqual(JsonValueKind.Null, row.GetProperty("last_seen").ValueKind);
     }
 
+    [Fact]
+    public async Task TheVendorAlerts_AnswerHorizonsCaller_WithTheDocumentedFields_AndNoOtherCaller()
+    {
+        var response = await Get(VendorAlertsPath + "?since=2000-01-01T00:00:00Z", Factory.Token(email: HorizonCaller));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var alert = body.RootElement.GetProperty("alerts").EnumerateArray().Single();
+        Assert.Equal("CVE-2099-0001", alert.GetProperty("cve").GetString());
+        Assert.Equal("Example Vendor Inc.", alert.GetProperty("vendor").GetString());
+        Assert.Equal("examplevendorinc", alert.GetProperty("vendor_key").GetString());
+        Assert.Equal("Example App", alert.GetProperty("product").GetString());
+        Assert.False(alert.GetProperty("affects_fleet").GetBoolean());
+        Assert.Equal("normal", alert.GetProperty("priority").GetString());
+        Assert.Equal(JsonValueKind.Null, alert.GetProperty("exprt_rating").ValueKind);
+        Assert.False(string.IsNullOrWhiteSpace(alert.GetProperty("priority_reason").GetString()));
+        Assert.Empty(alert.GetProperty("fleet_sources").EnumerateArray());
+        Assert.True(body.RootElement.TryGetProperty("generated_at", out _));
+
+        // Its own list is Horizon's, and nobody else's: not the host-health reader, not the KEV findings reader.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(VendorAlertsPath, Factory.Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(VendorAlertsPath, Factory.Token(email: KevCaller))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Get(VendorAlertsPath + "?since=not-a-date", Factory.Token(email: HorizonCaller))).StatusCode);
+    }
+
     [Theory]
     [MemberData(nameof(Refused))]
     public async Task TheHorizonFeed_RefusesEverythingElse_WithABare401(string why, string? token)
@@ -276,7 +301,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             .ToList();
 
         Assert.Equal(
-            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/host-removal", "api/integration/v1/kev-findings"],
+            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/host-removal", "api/integration/v1/kev-findings", "api/integration/v1/vendor-cve-alerts"],
             endpoints.Select(e => e.RoutePattern.RawText!).Order().ToArray());
         foreach (var only in endpoints)
         {
@@ -291,6 +316,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     [InlineData("host-health")]
     [InlineData("horizon-compliance")]
     [InlineData("kev-findings")]
+    [InlineData("vendor-cve-alerts")]
     [InlineData("host-removal")]
     public void Nginx_GivesTheRouteItsOwnExactGetOnlyLocation_DroppingCookies_And404sTheRest(string route)
     {
@@ -313,6 +339,12 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     /// host. Shaped like <c>ControllerRouteGateTests.RouteTableFactory</c>.</summary>
     public sealed class Factory : WebApplicationFactory<Program>
     {
+        public static readonly DateTimeOffset Now = new(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+        private sealed class TestClock : TimeProvider
+        {
+            public override DateTimeOffset GetUtcNow() => Now;
+        }
+
         private static readonly RsaSecurityKey Key = new(RSA.Create(2048)) { KeyId = "test-key" };
 
         private readonly string _keyRing = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kintsugi-integration-" + Guid.NewGuid().ToString("N"));
@@ -343,6 +375,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             builder.UseSetting("ConnectionStrings:Database", "Host=unused;Database=unused");
             builder.ConfigureServices(services =>
             {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton<TimeProvider>(new TestClock());
                 services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
                 // EF Core 9+ keeps each AddDbContext's configure action as its own service and replays it when the options
                 // are built, so removing the options alone still leaves UseNpgsql applied beside UseInMemoryDatabase.
@@ -378,15 +412,17 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 pc.RecordHeartbeat(HostStatus.Online);
                 pc.RecordDiskEncryption("on", DateTimeOffset.UtcNow);
                 db.Hosts.Add(pc);
-                var finding = HostKevFinding.Create("test_source", "f-1", DateTimeOffset.UtcNow);
-                finding.Refresh(pc.Id, KevFindingState.Open, "CVE-2099-0001", null, null, null, "PC-1", DateTimeOffset.UtcNow,
-                    "Example App", "1.0", "1.1", null, new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), " critical ");
                 var cve = Vulnerability.Create("CVE-2099-0001");
-                cve.ApplyKevEntry(null, new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), false, null, null);
+                cve.ApplyKevEntry(
+                    new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 11, 22, 0, 0, 0, TimeSpan.Zero), false, null, null,
+                    "Example Vendor Inc.", "Example App", "Example App Remote Code Execution");
                 db.Vulnerabilities.Add(cve);
-                db.HostKevFindings.Add(finding);
-                var exposure = HostKevExposure.Create(pc.Id, "CVE-2099-0002", OwnFirstSeen);
-                exposure.Seen(DateTimeOffset.UtcNow);
+                var exposure = HostKevExposure.Create(pc.Id, "CVE-2099-0001", OwnFirstSeen);
+                var refreshed = scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow();
+                var stamp = new KevExposureRefresh();
+                stamp.Record(refreshed, refreshed, 1);
+                db.KevExposureRefreshes.Add(stamp);
+                exposure.Seen(refreshed, "Native product", "2.0");
                 db.HostKevExposures.Add(exposure);
                 db.SaveChanges();
                 _seeded = true;
