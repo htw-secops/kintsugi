@@ -12,6 +12,7 @@ import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/cve_reporting_screen.dart';
+import 'package:kintsugi_web/presentation/vulnerabilities/recent_cves_panel.dart';
 
 /// The CVE Reporting table's headers and its page.
 ///
@@ -61,6 +62,23 @@ void main() {
     expect(find.text('PLATFORM'), findsOneWidget);
     expect(find.text('SCORE'), findsOneWidget);
     expect(find.text('DETAILS'), findsOneWidget);
+  });
+
+  testWidgets('Recently listed is its own tab, and leaves it when another is chosen', (tester) async {
+    repository.findings = [_finding('CVE-2024-0001')];
+    locator.registerSingleton(GetCveImpactList(repository));
+    await pumpScreen(tester);
+    expect(find.byType(RecentCvesPanel), findsNothing);
+
+    await tester.tap(find.text('Recently listed'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RecentCvesPanel), findsOneWidget);
+    expect(find.text('CVE-2024-0001'), findsNothing, reason: 'the findings table is not under this tab');
+
+    await tester.tap(find.textContaining('All matched CVEs'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RecentCvesPanel), findsNothing);
+    expect(find.text('CVE-2024-0001'), findsOneWidget);
   });
 
   group('not affected', () {
