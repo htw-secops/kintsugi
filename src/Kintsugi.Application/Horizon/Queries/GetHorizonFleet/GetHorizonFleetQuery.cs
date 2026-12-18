@@ -94,7 +94,9 @@ public sealed class GetHorizonFleetQueryHandler(IHorizonFleetReader reader, Time
         var os = failures.Where(f => OperatingSystemUpdateFailure.IsOperatingSystem(f.Application)).ToList();
         var failureSummary = new FailureSummary(failed.Count, Counts(failed.Select(key => Platform(devices[key]))),
             os.Count, failures.Count - os.Count, os.Select(f => byId[f.HostId]).Distinct().Count(),
-            os.Count(f => OperatingSystemUpdateFailure.IsKintsugiRepairing(f.Application, f.Details, f.First, f.Last)));
+            // A single old failure may still be outstanding after its automatic repair window ended.
+            os.Count(f => f.First <= f.Last && f.Last <= now &&
+                OperatingSystemUpdateFailure.IsKintsugiRepairing(f.Application, f.Details, f.First, now)));
 
         RegisterSummary? register = null;
         if (inventory.RegisterPulled is { } pulled && Fresh(pulled, now) && inventory.Assets.Count > 0 &&

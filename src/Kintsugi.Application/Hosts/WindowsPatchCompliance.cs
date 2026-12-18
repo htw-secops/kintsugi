@@ -67,7 +67,7 @@ public static class WindowsPatchCompliance
     /// <param name="updatesFound">How many updates the agent's last search found (<c>Host.WuScanUpdatesFound</c>); null when it
     /// has not reported one. Zero on a host below the baseline is <see cref="DetectionMismatch"/>.</param>
     /// <param name="scanAtUtc">When that scan ran (<c>Host.WuScanAtUtc</c>). A scan older than the baseline's release, or than
-    /// <see cref="StaleDays"/>, or of unknown time, is not used for <see cref="DetectionMismatch"/>.</param>
+    /// <see cref="StaleDays"/>, in the future or of unknown time, is not used for <see cref="DetectionMismatch"/>.</param>
     /// <param name="restartRequired">Whether the host says it is waiting for a restart (<c>Host.RestartRequiredSinceUtc</c>).</param>
     public static PatchVerdict? Of(
         string? operatingSystem,
@@ -124,7 +124,8 @@ public static class WindowsPatchCompliance
         }
 
         // After the restart check: a host that installed the update and waits to restart also finds nothing to install.
-        if (updatesFound == 0 && scanAtUtc is { } scanAt && scanAt >= baseline.EffectiveFromUtc && now - scanAt < TimeSpan.FromDays(StaleDays))
+        if (updatesFound == 0 && scanAtUtc is { } scanAt && scanAt >= baseline.EffectiveFromUtc &&
+            scanAt <= now && now - scanAt < TimeSpan.FromDays(StaleDays))
         {
             return new PatchVerdict(DetectionMismatch, $"{behind}, but the last update scan found 0 updates", CountsAgainstHealth: pastGrace);
         }

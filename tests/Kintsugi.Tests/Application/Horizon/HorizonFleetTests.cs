@@ -91,6 +91,23 @@ public class HorizonFleetTests
         Assert.Equal(6, summary.Windows.Verdicts.Values.Sum());
     }
 
+    [Theory]
+    [InlineData("NEEDS_REPAIR", -6, -1, 1)]
+    [InlineData("NEEDS_REPAIR", -7, -7, 0)]
+    [InlineData("NEEDS_REPAIR", -7, -1, 0)]
+    [InlineData("NEEDS_REPAIR", -1, 1, 0)]
+    [InlineData("NEEDS_REPAIR", -1, -2, 0)]
+    [InlineData("in-place repair install is scheduled", -27, -2, 1)]
+    [InlineData("in-place repair install is scheduled", -28, -28, 0)]
+    public async Task OnlyCountRepairsInsideTheRelevantWindow(string details, int first, int last, int expected)
+    {
+        var data = Data();
+        var failure = new FleetFailure(data.Hosts.Single().Id, "Windows", details, Now.AddDays(first), Now.AddDays(last));
+        var result = await Read(data with { Failures = [failure] });
+        Assert.Equal(1, result.Failures.OsFailures);
+        Assert.Equal(expected, result.Failures.Repairing);
+    }
+
     [Fact]
     public async Task MissingBaselineOrInventoryCannotCertifyAWindowsDevice()
     {
