@@ -9,6 +9,7 @@ import '../../data/repositories/host_exploited_repository_impl.dart';
 import '../../data/repositories/security_agent_install_repository_impl.dart';
 import '../../data/repositories/cve_remediation_repository_impl.dart';
 import '../../data/repositories/exposed_application_repository_impl.dart';
+import '../../data/repositories/kev_coverage_gaps_repository_impl.dart';
 import '../../data/repositories/remediation_repository_impl.dart';
 import '../../data/repositories/managed_application_repository_impl.dart';
 import '../../data/repositories/host_hardware_repository_impl.dart';
@@ -150,6 +151,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<AiUsageRepository>(AiUsageRepositoryImpl(api))
     ..registerSingleton<ManagedApplicationRepository>(ManagedApplicationRepositoryImpl(api))
     ..registerSingleton<ExposedApplicationRepository>(ExposedApplicationRepositoryImpl(api))
+    ..registerSingleton<KevCoverageGapsRepository>(KevCoverageGapsRepositoryImpl(api))
     ..registerSingleton<RemediationRepository>(RemediationRepositoryImpl(api))
     ..registerSingleton<CveRemediationRepository>(CveRemediationRepositoryImpl(api))
     ..registerSingleton<AdministratorsRepository>(AdministratorsRepositoryImpl(api))
@@ -370,6 +372,7 @@ void _registerUseCases() {
     ..registerSingleton(ParseSnipeItOfficeNetworks(snipeIt))
     ..registerSingleton(GetVulnerabilityOverview(vulnerabilities))
     ..registerSingleton(GetExposedApplications(exposed))
+    ..registerSingleton(GetKevCoverageGaps(locator<KevCoverageGapsRepository>()))
     ..registerSingleton(GetRemediation(locator<RemediationRepository>()))
     ..registerSingleton(SetRemediationStatus(locator<RemediationRepository>()))
     ..registerSingleton(GetCveImpact(vulnerabilities))

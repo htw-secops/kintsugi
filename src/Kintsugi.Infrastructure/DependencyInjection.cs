@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Horizon.Queries.GetHorizonFleet;
+using Kintsugi.Application.Vulnerabilities.Queries.GetKevCoverageGaps;
 using Kintsugi.Application.ScriptApproval;
 using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Infrastructure.AgentPackages;
@@ -56,6 +57,7 @@ public static class DependencyInjection
         services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
+        services.AddScoped<IKevCoverageGapReader, KevCoverageGapReader>();
         services.AddSingleton<IKevRefreshPublisher, KevRefreshPublisher>();
         services.AddHttpClient(Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog.ClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
         services.AddSingleton<IEndOfLifeCatalog, Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog>();

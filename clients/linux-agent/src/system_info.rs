@@ -178,6 +178,9 @@ pub struct OsPackage {
     pub name: String,
     pub version: String,
     pub source: String,
+    /// Only for an exact installed source version in the trusted Ubuntu archive on Pop!_OS.
+    #[serde(rename = "ubuntuArchive", skip_serializing_if = "Option::is_none")]
+    pub ubuntu_archive: Option<String>,
     /// Whether `os_update::check()`'s pending-update listing named one of this *source* package's
     /// binaries. `None` when the check found no per-package listing to consult at all (pacman,
     /// apk, an unrecognized distribution, or a failed check) — the same "no answer" `None` the
@@ -224,7 +227,11 @@ pub fn scan_os_packages(os_id: Option<&str>, pending_binaries: Option<&[String]>
                 "dpkg-query",
                 &["-W", "-f=${db:Status-Status}\t${source:Package}\t${source:Version}\t${Package}\n"],
             )?;
-            parse_dpkg_packages(&listing, pending.as_ref()).context("invalid dpkg-query listing")
+            let mut packages = parse_dpkg_packages(&listing, pending.as_ref()).context("invalid dpkg-query listing")?;
+            if os_id == Some("pop") {
+                crate::ubuntu_archive::collect(&mut packages);
+            }
+            Ok(packages)
         }
         PackageDatabase::Rpm => {
             let listing = package_listing(
@@ -253,7 +260,7 @@ enum PackageDatabase {
 fn package_database(os_id: Option<&str>, manager: Option<crate::os_update::PackageManager>) -> Option<PackageDatabase> {
     use crate::os_update::PackageManager;
     match os_id {
-        Some("debian" | "ubuntu") => Some(PackageDatabase::Dpkg),
+        Some("debian" | "ubuntu" | "pop") => Some(PackageDatabase::Dpkg),
         Some("rhel" | "redhat" | "rocky" | "almalinux" | "centos" | "fedora" | "ol" | "amzn" | "sles" | "sled" | "opensuse-leap") => {
             Some(PackageDatabase::Rpm)
         }
@@ -412,6 +419,7 @@ impl SourcePackages {
                 name: name.to_string(),
                 version: version.to_string(),
                 source: source.to_string(),
+                ubuntu_archive: None,
                 update_available,
             });
         }

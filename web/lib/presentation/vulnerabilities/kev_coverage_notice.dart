@@ -46,7 +46,7 @@ class KevCoverageNotice extends StatelessWidget {
       if (c.unsupportedDevices > 0) '${c.unsupportedDevices} unsupported',
     ];
     String count(int n, String singular, [String? plural]) => '$n ${n == 1 ? singular : plural ?? '${singular}s'}';
-    final devices = '${c.assessedDevices} of ${count(c.managedDevices, 'managed device')} assessed';
+    final devices = '${c.assessedDevices} of ${count(c.managedDevices, 'managed device')} had at least one check';
     final other = [
       if (c.unmappedTitles > 0) count(c.unmappedTitles, 'unmapped title'),
       if (c.suggestedTitles > 0)

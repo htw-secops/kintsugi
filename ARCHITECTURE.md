@@ -708,7 +708,26 @@ sequenceDiagram
   incomplete responses contribute to the coverage gap.
   The [Windows HTTP.sys driver](https://learn.microsoft.com/en-us/troubleshoot/developer/webapps/iis/health-diagnostic-performance/httpsys-registry-windows)
   is a kernel component on Windows clients and servers. An advisory for IIS still needs
-  evidence that the optional role is installed.
+  evidence that the optional role is installed. A .NET Framework security update is
+  a separate component. An exact, current Windows Update offer must agree with the
+  Microsoft release, month and KB. A conflicting installation needs verification.
+  Neither the OS revision nor an absent offer establishes that the Framework is fixed.
+- **The coverage review is restricted to administrators.** CVE Reporting reads
+  `GET /api/admin/vulnerabilities/kev-coverage-gaps`. The review and detections share a
+  committed timestamp. A missing or expired review reports unavailability. A current
+  partial zero can still show gaps. In-use assets without a matching serial appear only
+  for a fresh, successful, complete register pull. The authenticated integration feed
+  and notifications contain no candidate CVEs or register-only identities.
+- **A candidate is a request for verification.** A prior build with no current receipt
+  can prioritise another check. A recent signed-out Windows application can establish a
+  positive version match until the original 24-hour deadline. It has no patch authority
+  and cannot establish a removal. An older dpkg inventory needs a matching, current
+  distribution report before it can support a positive. It cannot certify closure.
+- **Linux checks follow the source version.** If an Ubuntu notice covers several CVEs,
+  check unresolved IDs against the individual Ubuntu records with Debian version ordering.
+  Pop!_OS stays a distinct distribution. Only matching source versions with trusted local
+  Ubuntu archive evidence use the corresponding Ubuntu release. Other packages stay
+  outside the supported set.
 - **Detection and coverage are recorded together.** A five-minute worker reconciles open
   detections in one repeatable-read transaction. It keeps an unresolved earlier detection
   out of current counts while retaining its clock. A re-enrolled serial keeps the earliest

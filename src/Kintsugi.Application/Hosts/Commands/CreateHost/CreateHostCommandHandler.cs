@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
@@ -41,6 +42,12 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         // the incoming facts alone, even when the host retains older facts for display.
         DateTimeOffset? osReported = OperatingSystemSubject.Derive(request.OperatingSystem, request.OperatingSystemId,
             request.OperatingSystemVersionId)?.Version != null ? DateTimeOffset.UtcNow : null;
+        // Never inherit a component verdict from an earlier check-in or another OS.
+        bool? iis = osReported != null && string.IsNullOrWhiteSpace(request.OperatingSystemId) &&
+            PlatformBucket.From(request.OperatingSystem) == PlatformBucket.Windows &&
+            request.WindowsUpdateState is { ValueKind: JsonValueKind.Object } state &&
+            state.TryGetProperty("iisWebServerInstalled", out var feature) &&
+            feature.ValueKind is JsonValueKind.True or JsonValueKind.False ? feature.GetBoolean() : null;
         var existing = await _hostRepository.GetBySerialNumberAsync(request.SerialNumber, cancellationToken);
 
         if (existing is not null)
@@ -62,7 +69,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
                 request.RestartRequired,
                 request.RestartBecause);
             await _hostRepository.RecordOperatingSystemAsync(existing.Id, osReported,
-                previousOs != OperatingSystemSubject.Derive(existing), cancellationToken);
+                previousOs != OperatingSystemSubject.Derive(existing), iis, cancellationToken);
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
@@ -113,7 +120,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordHeartbeat(HostStatus.Online);
 
         await _hostRepository.AddAsync(host, cancellationToken);
-        await _hostRepository.RecordOperatingSystemAsync(host.Id, osReported, systemChanged: false, cancellationToken);
+        await _hostRepository.RecordOperatingSystemAsync(host.Id, osReported, systemChanged: false, iis, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         // A new server is in Manual, so this says "not now" until an administrator sets a mode or presses Do now.

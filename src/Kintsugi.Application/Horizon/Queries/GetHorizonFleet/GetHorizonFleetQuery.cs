@@ -99,27 +99,35 @@ public sealed class GetHorizonFleetQueryHandler(IHorizonFleetReader reader, Time
                 OperatingSystemUpdateFailure.IsKintsugiRepairing(f.Application, f.Details, f.First, now)));
 
         RegisterSummary? register = null;
-        if (inventory.RegisterPulled is { } pulled && Fresh(pulled, now) && inventory.Assets.Count > 0 &&
-            inventory.RegisterCount == inventory.Assets.Count &&
-            inventory.Assets.All(a => !string.IsNullOrWhiteSpace(a.Serial) && Fresh(a.Received, now)))
+        if (FleetRegister.Current(inventory.RegisterPulled, inventory.RegisterCount, inventory.Assets, now) is { } records)
         {
-            var records = inventory.Assets.GroupBy(a => AssetRecord.NormalizeSerial(a.Serial))
-                .ToDictionary(g => g.Key, g => Status(g.First().Status));
-            if (records.Count == inventory.Assets.Count)
-            {
-                var matched = devices.Keys.Where(records.ContainsKey).ToList();
-                register = new RegisterSummary(inventory.Assets.Min(a => a.Received), records.Count,
-                    matched.Count, devices.Count - matched.Count,
-                    records.Count(r => r.Value == "in_use" && !devices.ContainsKey(r.Key)),
-                    devices.Count(p => Recent(p.Value) && !records.ContainsKey(p.Key)),
-                    Counts(matched.Select(serial => records[serial])));
-            }
+            var matched = devices.Keys.Where(records.ContainsKey).ToList();
+            register = new RegisterSummary(inventory.Assets.Min(a => a.Received), records.Count,
+                matched.Count, devices.Count - matched.Count,
+                records.Count(r => r.Value == "in_use" && !devices.ContainsKey(r.Key)),
+                devices.Count(p => Recent(p.Value) && !records.ContainsKey(p.Key)),
+                Counts(matched.Select(serial => records[serial])));
         }
 
         return new HorizonFleet("kintsugi-fleet-v1", now, devices.Count, inventory.Hosts.Count - identified.Count,
             identified.Count - devices.Count, devices.Values.Count(Recent),
             devices.Values.Count(h => h.Role == HostRole.Server), Counts(devices.Values.Select(Platform)),
             compliance, failureSummary, register);
+    }
+}
+
+/// <summary>Use the same verified population for aggregate reporting and the admin review.</summary>
+internal static class FleetRegister
+{
+    internal static Dictionary<string, string>? Current(DateTimeOffset? pulled, int? count,
+        IReadOnlyList<FleetAsset> assets, DateTimeOffset now)
+    {
+        if (pulled == null || !Fresh(pulled.Value, now) || assets.Count == 0 || count != assets.Count) return null;
+        var records = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var asset in assets)
+            if (string.IsNullOrWhiteSpace(asset.Serial) || !Fresh(asset.Received, now) ||
+                !records.TryAdd(AssetRecord.NormalizeSerial(asset.Serial), Status(asset.Status))) return null;
+        return records;
     }
 
     private static bool Fresh(DateTimeOffset stamp, DateTimeOffset now) =>

@@ -75,7 +75,7 @@ public sealed class GetIntegrationKevFindingsQueryHandler(IKevExposureRepository
             .OrderBy(f => f.Serial ?? f.Hostname, StringComparer.Ordinal)
             .ThenBy(f => f.Cve, StringComparer.Ordinal)
             .Select(f => new IntegrationKevFinding(IntegrationKevFinding.KintsugiSource, f.Cve,
-                f.Serial, f.Hostname, f.Product, f.Version, f.FixedVersion, f.Kb, f.FoundAt, f.FoundAt,
+                f.Serial, f.Hostname, f.Product, string.IsNullOrWhiteSpace(f.Version) ? null : f.Version, f.FixedVersion, f.Kb, f.FoundAt, f.FoundAt,
                 null, f.CatalogueDueDate, IntegrationKevFinding.Open, false, f.AssetStatus, f.LastSeenUtc, f.CvssVector, f.EvidenceSource))
             .ToList();
         return new(now, reading.Refresh.SyncedAtUtc, reading.Refresh.ValidUntilUtc, true, findings, reading.Refresh.Coverage);

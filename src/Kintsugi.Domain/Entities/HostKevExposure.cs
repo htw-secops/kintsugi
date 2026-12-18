@@ -4,7 +4,10 @@ namespace Kintsugi.Domain.Entities;
 
 public sealed record KevProductEvidence(string Product, string Version, string? Source,
     string? SubjectKey, Guid? MappingId, bool OperatingSystem, string? FixedVersion, string? Kb,
-    bool PerUser = false, bool Held = false);
+    bool PerUser = false, bool Held = false)
+{
+    public static bool IsPackageSource(string? source) => source is "osv" or "osv-observed";
+}
 
 /// <summary>
 /// One known-exploited (CISA KEV) CVE that Kintsugi's own assessment finds open on a device: the NIST-based

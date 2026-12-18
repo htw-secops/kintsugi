@@ -479,6 +479,8 @@ struct RegisterApplicationsRequest {
     inventory_complete: bool,
     #[serde(rename = "allUserProfilesScanned")]
     all_profiles_scanned: bool,
+    #[serde(rename = "recentUserProfileInventory", skip_serializing_if = "Option::is_none")]
+    recent_profiles: Option<system_info::RecentUserProfileInventory>,
 }
 
 /// What started a check-in — which decides whether it acts on software titles.
@@ -502,6 +504,8 @@ pub struct Agent {
     client: reqwest::blocking::Client,
     identity: Option<AgentIdentity>,
     serial_number: String,
+    // Only this service instance can reuse a profile reading. Never persisted or used by upgrade verification.
+    profile_cache: system_info::ProfileCache,
     /// This host's assigned check-in minute and where it is persisted — owned here rather than by
     /// `run_loop` because a check-in can now also be asked for over the queue ("Check In Now"), and
     /// both callers have to apply the server's answer the same way. See `check_in`.
@@ -554,6 +558,7 @@ impl Agent {
             client,
             identity,
             serial_number,
+            profile_cache: system_info::ProfileCache::default(),
             schedule_path,
             check_in_minute,
             removed: false,
@@ -776,7 +781,7 @@ impl Agent {
         if trigger == CheckInTrigger::Timer {
             if let Some(identity) = self.identity.as_ref() {
                 upgrade::act_on_assigned(&self.client, &self.config, &self.serial_number, identity, &config::self_service_path(), &mut || {
-                    if let Err(err) = report_inventory(&self.client, &self.config, &self.serial_number) {
+                    if let Err(err) = report_inventory(&self.client, &self.config, &self.serial_number, &mut self.profile_cache) {
                         logging::warn(&format!("could not re-report the inventory after acting on software titles: {err:#}"));
                     }
                 });
@@ -1225,8 +1230,8 @@ impl Agent {
 
     /// Scans this machine's applications and reports them — every check-in, and again straight
     /// after a software title was installed or removed (see `upgrade::act_on_assigned`).
-    fn report_inventory(&self) -> Result<()> {
-        report_inventory(&self.client, &self.config, &self.serial_number)
+    fn report_inventory(&mut self) -> Result<()> {
+        report_inventory(&self.client, &self.config, &self.serial_number, &mut self.profile_cache)
     }
 
     /// This host's upgrade statuses, filtered to what is actually runnable — the same
@@ -1420,8 +1425,13 @@ fn install_windows_updates_without_restart(no_restart: &[(String, String)]) {
 
 /// `Agent::report_inventory`, free of `&self` so the action pass's callback can call it while
 /// `check_in` holds `self` borrowed.
-fn report_inventory(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) -> Result<()> {
-    let report = collect_application_inventory();
+fn report_inventory(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    serial_number: &str,
+    profile_cache: &mut system_info::ProfileCache,
+) -> Result<()> {
+    let report = collect_application_inventory(Some(profile_cache));
     let applications = report.apps;
     logging::info(&format!("reporting {} installed application(s)", applications.len()));
 
@@ -1430,6 +1440,7 @@ fn report_inventory(client: &reqwest::blocking::Client, config: &Config, serial_
         additional_versions: system_info::additional_versions(&applications, report.observations),
         inventory_complete: report.complete,
         all_profiles_scanned: report.all_profiles_scanned,
+        recent_profiles: report.recent_profiles,
         applications,
     };
     let _: serde_json::Value =
@@ -1608,16 +1619,16 @@ impl RequestHandler for Agent {
 /// Structurally identical to the macOS agent's `collect_installed_applications`, with winget and
 /// Chocolatey in Homebrew's place.
 pub fn collect_installed_applications() -> Vec<InstalledApp> {
-    collect_application_inventory().apps
+    collect_application_inventory(None).apps
 }
 
-fn collect_application_inventory() -> system_info::ProgramInventory {
+fn collect_application_inventory(profile_cache: Option<&mut system_info::ProfileCache>) -> system_info::ProgramInventory {
     use std::collections::HashSet;
 
     let managers = system_info::scan_package_managers();
 
     let mut seen = HashSet::new();
-    let mut report = system_info::scan_program_inventory(&managers.managed_keys);
+    let mut report = system_info::scan_program_inventory(&managers.managed_keys, profile_cache);
     let mut apps: Vec<InstalledApp> = report.apps.into_iter()
         .chain(managers.apps)
         .chain(system_info::scan_microsoft_store())
@@ -1902,6 +1913,22 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cold_inventory_omits_profile_history_without_certifying_signed_out_profiles() {
+        let request = RegisterApplicationsRequest {
+            serial_number: "test-host".into(),
+            applications: Vec::new(),
+            additional_versions: Vec::new(),
+            inventory_complete: true,
+            all_profiles_scanned: false,
+            recent_profiles: None,
+        };
+        assert_eq!(serde_json::to_value(request).unwrap(), serde_json::json!({
+            "serialNumber": "test-host", "applications": [], "additionalApplicationVersions": [],
+            "applicationInventoryComplete": true, "allUserProfilesScanned": false
+        }));
+    }
 
     #[test]
     fn a_successful_check_in_waits_for_the_hourly_minute() {

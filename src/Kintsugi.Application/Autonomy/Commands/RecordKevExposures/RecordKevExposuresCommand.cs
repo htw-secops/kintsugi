@@ -101,6 +101,8 @@ public sealed class RecordKevExposuresCommandHandler(
 
         var coverage = inventory.Coverage is { } c ? c with { HeldFindings = heldCount } : null;
         stamp.Record(now, inventory.CatalogueUtc, observations.Count, coverage, inventory.EvidenceExpiresUtc);
+        if (inventory.Gaps != null)
+            await exposures.RecordGapsAsync(now, inventory.Gaps, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return now;
     }

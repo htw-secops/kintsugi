@@ -169,7 +169,7 @@ public partial class NvdClient : INvdClient, INvdKevClient
                 continue;
             }
 
-            var (part, vendor, prod) = parts.Value.Key;
+            var (part, vendor, prod, _) = parts.Value.Key;
             var key = $"{part}:{vendor}:{prod}";
             var title = product.Cpe.Titles?.FirstOrDefault(t => t.Lang == "en")?.Title;
 

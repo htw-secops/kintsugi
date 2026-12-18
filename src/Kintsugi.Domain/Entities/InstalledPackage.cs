@@ -55,6 +55,10 @@ public class InstalledPackage : BaseEntity
     /// </summary>
     public string Source { get; private set; } = default!;
 
+    /// <summary>Optional per-version APT provenance on a derivative distribution.
+    /// Null when the agent could not verify a single trusted base archive.</summary>
+    public string? UbuntuArchive { get; private set; }
+
     /// <summary>
     /// Whether the host's own package manager reported a pending update for one of this source
     /// package's binaries — mirroring <see cref="InstalledApplication.UpdateAvailable"/>'s
@@ -71,7 +75,7 @@ public class InstalledPackage : BaseEntity
     {
     }
 
-    public InstalledPackage(Guid hostId, string name, string version, string source, bool? updateAvailable = null)
+    public InstalledPackage(Guid hostId, string name, string version, string source, bool? updateAvailable = null, string? ubuntuArchive = null)
     {
         if (hostId == Guid.Empty)
         {
@@ -93,5 +97,6 @@ public class InstalledPackage : BaseEntity
         Version = version.Trim();
         Source = string.IsNullOrWhiteSpace(source) ? "unknown" : source.Trim().ToLowerInvariant();
         UpdateAvailable = updateAvailable;
+        UbuntuArchive = Source == "dpkg" && ubuntuArchive is "jammy" or "noble" ? ubuntuArchive : null;
     }
 }

@@ -13,6 +13,9 @@ use serde::Serialize;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateState {
+    /// Component-specific security advisories require an actual enabled web server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iis_web_server_installed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edition_id: Option<String>,
     /// True when either the CBS or the Windows Update reboot key exists (`os_update::reboot_pending`).
@@ -76,6 +79,12 @@ const STATE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 function Show($name, $value) { if ($null -ne $value -and "$value" -ne '') { Write-Output ("$name=$value") } }
 function Reg($path) { Get-ItemProperty -Path $path -ErrorAction SilentlyContinue }
+
+# A missing or inaccessible optional feature is unknown. Never enable or install it.
+try {
+    $iis = @(Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='IIS-WebServer'" -OperationTimeoutSec 5 -ErrorAction Stop)
+    if ($iis.Count -eq 1) { Show 'IIS_WEB_SERVER' $iis[0].InstallState }
+} catch {}
 
 $cv = Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 Show 'EDITION_ID' $cv.EditionID
@@ -152,6 +161,11 @@ fn parse(stdout: &str) -> UpdateState {
     };
 
     UpdateState {
+        iis_web_server_installed: match number("IIS_WEB_SERVER") {
+            Some(1) => Some(true),
+            Some(2 | 3) => Some(false),
+            _ => None,
+        },
         edition_id: text("EDITION_ID"),
         reboot_pending: None,
         last_scan_utc: value("LAST_SCAN").and_then(scan_time_to_rfc3339),
@@ -175,6 +189,16 @@ fn scan_time_to_rfc3339(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::os_update::OsUpdateStatus;
+
+    #[test]
+    fn optional_web_server_requires_an_explicit_install_state() {
+        for (input, expected) in [("1", Some(true)), ("2", Some(false)), ("3", Some(false)), ("4", None), ("", None)] {
+            let state = parse(&format!("IIS_WEB_SERVER={input}"));
+            assert_eq!(state.iis_web_server_installed, expected);
+            let json = serde_json::to_value(&state).unwrap();
+            assert_eq!(json.get("iisWebServerInstalled").and_then(serde_json::Value::as_bool), expected);
+        }
+    }
 
     #[test]
     fn a_restart_pending_or_not_is_reported_as_given() {

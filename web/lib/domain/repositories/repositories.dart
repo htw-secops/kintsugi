@@ -23,6 +23,7 @@ import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/cve_impact.dart';
 import '../entities/exposed_application.dart';
+import '../entities/kev_coverage_gaps.dart';
 import '../entities/remediation.dart';
 import '../entities/location.dart';
 import '../entities/hardware_inventory.dart';
@@ -701,6 +702,11 @@ abstract interface class RemediationRepository {
 /// Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.
 abstract interface class ExposedApplicationRepository {
   Future<List<ExposedApplication>> read();
+}
+
+/// Evidence for review, separate from mapping decisions and remediation.
+abstract interface class KevCoverageGapsRepository {
+  Future<KevCoverageGaps> read();
 }
 
 /// What Kintsugi is doing about one CVE (fixing it, or how to contain it) and Patch now for that CVE. Its own interface,

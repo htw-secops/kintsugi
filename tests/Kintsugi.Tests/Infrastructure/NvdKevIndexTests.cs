@@ -173,6 +173,26 @@ public sealed class NvdKevIndexTests
             await Assert.ThrowsAsync<ExternalServiceException>(() => Client(pages).ReadKevAsync(null, Ct));
     }
 
+    [Theory]
+    [InlineData("mozilla", "firefox", "esr")]
+    [InlineData("google", "earth", "pro")]
+    public async Task EditionSpecificVersionRequiresTheCorrectChannel(string vendor, string product, string edition)
+    {
+        var target = new KevProduct("a", vendor, product, edition);
+        var prefix = $"cpe:2.3:a:{vendor}:{product}:*:*:*:*:";
+        var response = Page(0, 2,
+            Advisory(ChromeId, One(Match(prefix + "*:*:*:*", "160"))),
+            Advisory("CVE-2025-12345", One(Match(prefix + edition + ":*:*:*", "151"))));
+        var index = await Client(new Pages(response)).ReadKevAsync(null, Ct);
+        var older = index.Evaluate(target, "150", "windows");
+        Assert.Null(older[ChromeId]);
+        Assert.True(older["CVE-2025-12345"]);
+        Assert.False(index.Evaluate(target, "151", "windows")["CVE-2025-12345"]);
+        var ordinary = index.Evaluate(target with { SoftwareEdition = null }, "150", "windows");
+        Assert.True(ordinary[ChromeId]);
+        Assert.Null(ordinary["CVE-2025-12345"]);
+    }
+
     [Fact]
     public void OnlyExactReportingIdentitiesBypassTheMappingQueue()
     {
@@ -180,7 +200,18 @@ public sealed class NvdKevIndexTests
         Assert.Equal(Chrome, KevProductIdentity.Resolve(app, "google chrome", null));
         Assert.Equal("firefox", KevProductIdentity.Resolve(app, "mozilla firefox (x64 en-us)", null)?.Product);
         Assert.Null(KevProductIdentity.Resolve(app, "google chrome remote desktop", null));
-        Assert.Null(KevProductIdentity.Resolve(app, "mozilla firefox esr (x64 en-us)", null));
+        Assert.Equal(new KevProduct("a", "mozilla", "firefox", "esr"),
+            KevProductIdentity.Resolve(app, "mozilla firefox esr (x64 en-us)", null));
+        Assert.Equal(new KevProduct("a", "google", "earth", "pro"), KevProductIdentity.Resolve(app, "google earth pro", null));
+        Assert.Equal(new KevProduct("a", "adobe", "acrobat_reader_dc"), KevProductIdentity.Resolve(app, "adobe acrobat reader mui", null));
+        Assert.Null(KevProductIdentity.Resolve(app, "adobeacrobatreadercoreapp", null));
+        Assert.Null(KevProductIdentity.Resolve(app, "google earth pro updater", null));
+        Assert.Null(KevProductIdentity.Resolve(app, "google credential provider for windows", null));
+        Assert.Null(KevProductIdentity.Resolve(app, "mozilla firefox esr maintenance", null));
+        Assert.Equal("7-zip", KevProductIdentity.Resolve(app, "7-zip 26.06 (x64)", null, "26.06")?.Product);
+        Assert.Null(KevProductIdentity.Resolve(app, "7-zip 26.06 (x64)", null, "22.00"));
+        Assert.Equal("winrar", KevProductIdentity.Resolve(app, "winrar 7.13 (64-bit)", null, "7.13")?.Product);
+        Assert.Null(KevProductIdentity.Resolve(app, "winrar 7.13 beta", null, "7.13"));
         var mapping = CpeMapping.Discover(app, "google chrome", "Google Chrome");
         mapping.Suggest("unknown", "other", CpeSuggestionSource.Dictionary, null);
         Assert.Equal(Chrome, KevProductIdentity.Resolve(app, mapping.SubjectKey, mapping));
