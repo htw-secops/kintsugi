@@ -16,10 +16,11 @@ class _Repo implements RemediationRepository {
   _Repo(this.tasks);
 
   List<RemediationTask> tasks;
+  DateTime? devicesValidUntilUtc;
   final calls = <String>[];
 
   @override
-  Future<List<RemediationTask>> read() async => tasks;
+  Future<RemediationBoard> read() async => (tasks: tasks, devicesValidUntilUtc: devicesValidUntilUtc);
 
   @override
   Future<void> setStatus(RemediationTask task, String action) async {
@@ -80,6 +81,18 @@ void main() {
     expect(find.text('Blocked'), findsWidgets);
     expect(find.text('Update Chrome'), findsOneWidget);
     expect(find.text('Review and sign 2 scripts'), findsOneWidget);
+  });
+
+  testWidgets('an expired device count disappears without hiding unrelated tasks', (tester) async {
+    repo.tasks.add(_t('devices:kev', 'now', 'kev', 'Fix exploited CVEs on 3 devices'));
+    repo.devicesValidUntilUtc = DateTime.now().toUtc().add(const Duration(seconds: 10));
+    await pump(tester);
+    expect(find.text('Fix exploited CVEs on 3 devices'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 11));
+    expect(find.text('Fix exploited CVEs on 3 devices'), findsNothing);
+    expect(find.textContaining('KEV device count unavailable'), findsOneWidget);
+    expect(find.text('Update Chrome'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('a view shows only its kind of task', (tester) async {

@@ -12,7 +12,7 @@ class RemediationRepositoryImpl implements RemediationRepository {
   static const _base = '/api/admin/remediation';
 
   @override
-  Future<List<RemediationTask>> read() async => remediationFromJson(await _api.getJson(_base) as Map<String, dynamic>);
+  Future<RemediationBoard> read() async => remediationFromJson(await _api.getJson(_base) as Map<String, dynamic>);
 
   @override
   Future<void> setStatus(RemediationTask task, String action) async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -93,12 +95,21 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
   // Null until loaded, and again if the load failed: the tab then shows no number rather than 0.
   List<ExposedApplication>? _applications;
   MostExposedDevices? _devices;
+  Timer? _devicesExpiry;
+  bool _devicesUnavailable = false;
   final _card = GlobalKey<CveImpactCardState>();
 
   @override
   void initState() {
     super.initState();
     _loadAffected();
+    _loadDevices();
+  }
+
+  @override
+  void dispose() {
+    _devicesExpiry?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadAffected() async {
@@ -111,13 +122,30 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
         if (mounted) setState(() => _applications = null);
       }
     }
-    if (locator.isRegistered<GetMostExposedDevices>()) {
-      try {
-        final devices = await locator<GetMostExposedDevices>()(take: _devicesListed);
-        if (mounted) setState(() => _devices = devices);
-      } on ApiException {
-        if (mounted) setState(() => _devices = null);
-      }
+  }
+
+  Future<void> _loadDevices() async {
+    if (!locator.isRegistered<GetMostExposedDevices>()) return;
+    try {
+      final devices = await locator<GetMostExposedDevices>()(take: _devicesListed);
+      if (!mounted) return;
+      final remaining = devices.validUntilUtc.difference(DateTime.now().toUtc());
+      if (remaining <= Duration.zero) throw const ApiException('Expired KEV assessment.');
+      setState(() {
+        _devices = devices;
+        _devicesUnavailable = false;
+      });
+      _devicesExpiry = Timer(remaining, () {
+        setState(() => _devices = null);
+        _loadDevices();
+      });
+    } on ApiException {
+      if (!mounted) return;
+      setState(() {
+        _devices = null;
+        _devicesUnavailable = true;
+      });
+      _devicesExpiry = Timer(const Duration(minutes: 1), _loadDevices);
     }
   }
 
@@ -158,7 +186,9 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                       ? const EmptyPanel('Loading…')
                       : AffectedApplicationsTable(applications: _applications!)
                 else if (_view == _View.devices)
-                  _devices == null ? const EmptyPanel('Loading…') : AffectedDevicesTable(devices: _devices!.devices, total: _devices!.totalDevices)
+                  _devices == null
+                      ? EmptyPanel(_devicesUnavailable ? 'Waiting for a current Kintsugi KEV assessment.' : 'Loading…')
+                      : AffectedDevicesTable(devices: _devices!.devices, total: _devices!.totalDevices)
                 else if (state.loading)
                   const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator())
                 // A fleet with nothing assessed has no table to show. Anything else keeps one,

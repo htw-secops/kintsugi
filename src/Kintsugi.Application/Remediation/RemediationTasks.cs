@@ -8,7 +8,7 @@ namespace Kintsugi.Application.Remediation;
 /// <summary>What the task list is made from, each already worked out by the screen that owns it.</summary>
 public record RemediationInputs(
     IReadOnlyList<ExposedApplicationDto> Applications,
-    int DevicesWithExploitedCve,
+    int? DevicesWithExploitedCve,
     int MappingsAwaitingReview,
     int ScriptsToSign,
     IReadOnlyList<AutonomyCauseDto> Causes);
@@ -32,10 +32,10 @@ public static class RemediationTasks
     {
         var candidates = new List<RemediationTaskDto>();
 
-        if (input.DevicesWithExploitedCve > 0)
+        if (input.DevicesWithExploitedCve is int count && count > 0)
         {
-            candidates.Add(Open("devices:kev", "now", "kev", $"Fix exploited CVEs on {Plural(input.DevicesWithExploitedCve, "device")}",
-                "An exploited (KEV) CVE is open on them", Plural(input.DevicesWithExploitedCve, "device"), "Open Devices affected", "devices"));
+            candidates.Add(Open("devices:kev", "now", "kev", $"Fix exploited CVEs on {Plural(count, "device")}",
+                "An exploited (KEV) CVE is open on them", Plural(count, "device"), "Open Devices affected", "devices"));
         }
 
         foreach (var a in input.Applications)

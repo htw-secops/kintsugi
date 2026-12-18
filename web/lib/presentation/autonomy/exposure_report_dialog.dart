@@ -8,7 +8,7 @@ import '../../domain/usecases/autonomy_usecases.dart';
 import 'cve_treatment_dialog.dart';
 
 /// Where the CSV of the same report is served. A plain GET with the session cookie, answered as an attachment.
-const exposureReportCsvUrl = '/api/admin/autonomy/exposure-report.csv';
+const exposureReportCsvUrl = '/api/admin/autonomy/v2/exposure-report.csv';
 
 /// A target date is a calendar day, so it is shown as stored: `toLocal` would show the day before west of UTC.
 String _calendarDay(DateTime d) => DateFormat('d MMM yyyy').format(d);
@@ -86,15 +86,15 @@ class ExposureReportBody extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         Text('As of ${_day(report.asOfUtc)}', style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 8),
-        Text('Devices with an exploited CVE open: ${report.devicesOpen} (${report.devicesPastTarget} past the 14-day target). '
+        Text('Devices with an exploited CVE open: ${report.devicesOpen} (${report.devicesPastTarget} past the 48-hour target). '
             'Different CVEs: ${report.cvesOpen}. Device-and-CVE pairs: ${report.deviceCvePairs}.',
             key: const Key('exposure-summary')),
         const SizedBox(height: 8),
         Text('Listed by CISA: $listed', key: const Key('exposure-listed')),
         Text('First seen by Kintsugi: $seen', key: const Key('exposure-seen')),
-        const Text('The CISA date is the age that counts. Kintsugi\'s own date starts when it began recording, so it can be later.'),
+        const Text('Overdue after 48 hours from the first open Kintsugi detection on each device. CISA dates are for reference.'),
         const SizedBox(height: 12),
-        Text('Age since CISA listed it (device and CVE pairs)', style: bold),
+        Text('Time since Kintsugi detection (device and CVE pairs)', style: bold),
         for (final b in report.ageBands) Text('${b.label}: ${b.count}'),
         const SizedBox(height: 12),
         Text('By severity (CVEs)', style: bold),
@@ -109,8 +109,8 @@ class ExposureReportBody extends StatelessWidget {
         if (report.rows.length > maxListed)
           Text('Showing $maxListed of ${report.rows.length} CVEs, most devices first. The CSV lists all of them.', key: const Key('exposure-more')),
         const SizedBox(height: 12),
-        const Text('Only applications and operating systems with a confirmed CPE mapping are checked, and network devices are not. '
-            'These numbers are a floor, not the whole estate.', key: Key('exposure-floor')),
+        const Text('Coverage includes mapped applications and operating systems, plus supported Linux packages. '
+            'Unmapped software and network devices can leave gaps in these counts.', key: Key('exposure-floor')),
       ]),
     );
   }

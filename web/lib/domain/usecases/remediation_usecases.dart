@@ -7,7 +7,7 @@ class GetRemediation {
 
   final RemediationRepository _repository;
 
-  Future<List<RemediationTask>> call() => _repository.read();
+  Future<RemediationBoard> call() => _repository.read();
 }
 
 /// Start a task, mark it done, or reopen it: [action] is `start`, `done` or `reopen`.

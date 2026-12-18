@@ -1,7 +1,9 @@
 import '../../domain/entities/remediation.dart';
 
 /// Reads a `RemediationDto`.
-List<RemediationTask> remediationFromJson(Map<String, dynamic> j) => [
+RemediationBoard remediationFromJson(Map<String, dynamic> j) => (
+    devicesValidUntilUtc: DateTime.tryParse(j['devicesValidUntilUtc'] as String? ?? '')?.toUtc(),
+    tasks: [
       for (final t in (j['tasks'] as List<dynamic>? ?? const []))
         RemediationTask(
           key: (t as Map<String, dynamic>)['key'] as String? ?? '',
@@ -19,4 +21,5 @@ List<RemediationTask> remediationFromJson(Map<String, dynamic> j) => [
           reopened: t['reopened'] as bool? ?? false,
           target: t['target'] as String?,
         ),
-    ];
+    ],
+  );
