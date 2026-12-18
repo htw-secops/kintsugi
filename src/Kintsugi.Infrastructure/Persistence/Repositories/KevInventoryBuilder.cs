@@ -178,6 +178,9 @@ internal sealed partial class KevInventoryBuilder
             Gap(id, "unmapped", display);
             (mapping?.Status == CpeMappingStatus.Suggested ? _suggested : _unmapped).Add($"{kind}/{subject}");
             _pending.Add(id);
+            // A negative for a different copy can otherwise override the pending host
+            // and remove the original detection clock, in either inventory order.
+            if (_prior.Contains(id)) _inconclusive.UnionWith(Previous());
         }
         if (mapping?.Status == CpeMappingStatus.NotApplicable)
         {
@@ -204,7 +207,6 @@ internal sealed partial class KevInventoryBuilder
                 // A stale confirmation still needs review. A negative for the corrected
                 // component cannot close a held detection under a different product.
                 NeedsMapping();
-                _inconclusive.UnionWith(Previous());
             }
             mapping = null;
             identity = component;
@@ -276,8 +278,12 @@ internal sealed partial class KevInventoryBuilder
         var local = assessment is { Failed: false, Assessed: { } at } &&
             at == assessment.Checked && at > _cutoff + KevExposureRefresh.Interval && at <= _now;
         var checkedAny = _nvd != null;
-        var exactMapping = release == version && identity.Value.SoftwareEdition == null && mapping is { IsAssessable: true };
-        if (local && mapping != null && exactMapping)
+        // The assessment and its proof are keyed by the original inventory version,
+        // even when the NVD request used the release without a desktop build suffix.
+        // Only an unmodified version on the primary installation can authorise a patch.
+        var confirmedMapping = identity.Value.SoftwareEdition == null && mapping is { IsAssessable: true };
+        var patchMappingId = confirmedMapping && release == version && !additional && !perUser ? mapping?.Id : null;
+        if (local && mapping != null && confirmedMapping)
         {
             foreach (var proof in _proofs[(mapping.Id, version)])
             {
@@ -301,7 +307,7 @@ internal sealed partial class KevInventoryBuilder
                 checkedAny = true;
                 Limit(proof.ProvenAt.Value + (_now - _cutoff));
                 _matches.Add(new(id, proof.Cve, display, version, "nvd-cpe", SubjectKey: subject,
-                    MappingId: additional || perUser ? null : mapping.Id, OperatingSystem: os, PerUser: perUser));
+                    MappingId: patchMappingId, OperatingSystem: os, PerUser: perUser));
             }
         }
         if (_nvd == null)
@@ -328,7 +334,7 @@ internal sealed partial class KevInventoryBuilder
                 continue;
             }
             if (affected == true) _matches.Add(new(id, cve, display, version, "nvd-kev",
-                SubjectKey: subject, MappingId: !additional && !perUser && exactMapping ? mapping?.Id : null,
+                SubjectKey: subject, MappingId: patchMappingId,
                 OperatingSystem: os, PerUser: perUser));
             if (affected == null)
             {

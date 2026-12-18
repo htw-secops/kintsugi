@@ -155,6 +155,81 @@ public partial class KevExposureRepositoryTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task UnresolvedDesktopCopyCannotLoseItsClockToACleanCopy(bool unresolvedIsPrimary)
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock();
+        var first = DateTimeOffset.FromUnixTimeSeconds(clock.Now.AddDays(-3).ToUnixTimeSeconds());
+        const string name = "Zoom Workplace", clean = "6.2.0", unknown = "6.2.0 (beta)", affected = "6.1.0 (12345)";
+        db.AddRange(new InstalledApplication(host.Id, name, unresolvedIsPrimary ? unknown : clean),
+            Earlier(host, v, first, name));
+        db.SoftwareInventoryReceipts.Local.Single().Record(clock.Now, true, PackageScan.Omitted,
+            [new(name, unresolvedIsPrimary ? clean : unknown, true)], true);
+        var store = Evidence(clock, v, (p, version) => p.Product == "workplace_desktop" && version == "6.1.0");
+        var held = await Refresh(db, clock, store);
+        Assert.Empty(held.Managed());
+        Assert.Equal(1, held.Refresh.Coverage!.HeldFindings);
+        Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+
+        (await db.InstalledApplications.SingleAsync()).UpdateVersion(clean);
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Omitted,
+            [new(name, affected, true)], true);
+        var recovered = Assert.Single((await Refresh(db, clock, store)).Managed());
+        Assert.Equal(first, recovered.FoundAt);
+        Assert.Equal(affected, recovered.Version);
+        Assert.Null(Assert.Single(recovered.Products!).MappingId);
+
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, PackageScan.Omitted,
+            [new(name, "6.2.1", true)], true);
+        Assert.Empty((await Refresh(db, clock, store)).Managed());
+        Assert.Empty(await db.HostKevExposures.ToListAsync());
+        Assert.Empty(await db.KevDeviceClocks.ToListAsync());
+    }
+
+    [Fact]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task ConfirmedZoomReleaseUsesItsExactInventoryProofWithoutAuthorizingAnUpdate()
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        const string name = "Zoom Workplace", version = "6.2.0 (12345)";
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, name, name);
+        mapping.Confirm("zoom", "workplace_desktop", CpeSuggestionSource.Manual);
+        var assessment = CpeAssessment.Queue(mapping.Id, version);
+        assessment.RecordAssessment(1, 1);
+        db.AddRange(mapping, assessment, Proven(assessment, v), new InstalledApplication(host.Id, name, version));
+        var clock = new Clock();
+        var noRule = new KevEvidenceStore();
+        noRule.Publish(new(new ScaleIndex(v.CveId, "CVE-2026-12345"), clock.Now, null, null));
+
+        var local = Assert.Single((await Refresh(db, clock, noRule)).Managed());
+        Assert.Equal("nvd-cpe", local.EvidenceSource);
+        Assert.Equal(version, local.Version);
+        Assert.Null(Assert.Single(local.Products!).MappingId);
+        var indexed = Assert.Single((await Refresh(db, clock, Evidence(clock, v, (_, ver) => ver == "6.2.0"))).Managed());
+        Assert.Equal("nvd-kev", indexed.EvidenceSource);
+        Assert.Null(Assert.Single(indexed.Products!).MappingId);
+        Assert.Equal(local.FoundAt, indexed.FoundAt);
+
+        // The same release number cannot supply a local proof for a different build.
+        (await db.InstalledApplications.SingleAsync()).UpdateVersion("6.2.0 (67890)");
+        var different = await Refresh(db, clock, noRule);
+        Assert.Empty(different.Managed());
+        Assert.Equal(1, different.Refresh.Coverage!.HeldFindings);
+        (await db.InstalledApplications.SingleAsync()).UpdateVersion(version);
+        Assert.Empty((await Refresh(db, clock, Evidence(clock, v, (_, _) => false))).Managed());
+        Assert.Empty(await db.KevDeviceClocks.ToListAsync());
+    }
+
+    [Theory]
     [InlineData("microsoft visual c++ 2010  x64 redistributable - 10.0.1234", "10.0.1234", true)]
     [InlineData("microsoft visual c++ 2005 redistributable (x86)", "8.0.1234.0", true)]
     [InlineData("microsoft visual c++ 2015-2022 redistributable (arm64)", "14.1.0", true)]
