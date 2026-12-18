@@ -49,6 +49,20 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
   Future<ExposureReport> exposureReport() async =>
       exposureReportFromJson(await _api.getJson('$_base/v2/exposure-report') as Map<String, dynamic>);
 
+  static const _treatments = '/api/admin/vulnerabilities/cve-treatments';
+
+  @override
+  Future<void> setCveTreatment(String cveId, {required String owner, DateTime? targetDate, String? interimControl}) async {
+    await _api.putJson('$_treatments/${Uri.encodeComponent(cveId)}', body: {
+      'owner': owner,
+      'targetDate': targetDate == null ? null : '${targetDate.year.toString().padLeft(4, '0')}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}',
+      'interimControl': interimControl,
+    });
+  }
+
+  @override
+  Future<void> clearCveTreatment(String cveId) => _api.delete('$_treatments/${Uri.encodeComponent(cveId)}');
+
   @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) async {
     final json = await _api.postJson(

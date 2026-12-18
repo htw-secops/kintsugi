@@ -5,7 +5,9 @@ using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.MarkCveNotAffected;
+using Kintsugi.Application.Vulnerabilities.Commands.ClearCveTreatment;
 using Kintsugi.Application.Vulnerabilities.Commands.RemoveCveNotAffected;
+using Kintsugi.Application.Vulnerabilities.Commands.SetCveTreatment;
 using Kintsugi.Application.Vulnerabilities.Commands.RequestCvePatchNow;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMappings;
@@ -288,6 +290,30 @@ public class AdminVulnerabilitiesController : ControllerBase
         return NoContent();
     }
 
+    /// <summary>Sets who is accountable for an exploited CVE, the day it should be fixed by and what protects devices until
+    /// then. Creates or replaces. The name on the record comes from the session, never the body.</summary>
+    [HttpPut("cve-treatments/{cveId}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> SetTreatment(string cveId, [FromBody] SetCveTreatmentRequest request, CancellationToken cancellationToken)
+    {
+        await _sender.Send(
+            new SetCveTreatmentCommand(cveId, request.Owner, request.TargetDate, request.InterimControl, AdminRemoteControlController.DescribeRequester(User)),
+            cancellationToken);
+        return NoContent();
+    }
+
+    /// <summary>Removes the owner, target date and interim control recorded for a CVE.</summary>
+    [HttpDelete("cve-treatments/{cveId}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ClearTreatment(string cveId, CancellationToken cancellationToken)
+    {
+        await _sender.Send(new ClearCveTreatmentCommand(cveId), cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>What the last or current assessment run is doing.</summary>
     [HttpGet("run")]
     [ProducesResponseType(typeof(VulnerabilityRunStatusDto), StatusCodes.Status200OK)]
@@ -346,3 +372,5 @@ public record BulkCpeMappingRequest(IReadOnlyList<Guid>? Ids);
 public record SetCpeMappingNotApplicableRequest(string? Notes);
 
 public record MarkCveNotAffectedRequest(Guid CpeMappingId, string CveId, string Reason);
+
+public record SetCveTreatmentRequest(string Owner, DateOnly? TargetDate, string? InterimControl);

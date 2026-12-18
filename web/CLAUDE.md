@@ -1248,3 +1248,16 @@ and pinned by `test/data/host_asset_mapper_test.dart`; every field may be absent
   accepts, not what it mints. Allowed callers are one per line, and empty refuses everyone. "Pull now" pulls with the
   saved settings and then re-reads the status; a null answer means the pull is switched off here. Its errors are kept
   apart from the settings error so a failed pull does not read as a failed save.
+
+## The Autonomy report's sections for a customer
+
+The Report tab builds one `ReportDocument` that the preview draws and the PDF writes (`autonomy_report.dart`), so what is
+checked on screen is what is downloaded. Three optional sections answer a customer's questionnaire: outstanding exploited
+vulnerabilities, who answers for each CVE, and operating system support. They use the exposure and end-of-life reports
+(`GetExposureReport`, `GetEndOfLifeReport`), read when the page opens and passed to `buildAutonomyReport`.
+
+**Everything that names something starts off.** Each section is unticked, and inside it the detail (the CVE list, the owner
+names with target dates and controls, the operating system list) is a second box, shown only while its section is ticked and
+unticked at first. A detail box does nothing while its section is off. With the data unread, a ticked section says so rather
+than showing zeros. Lists stop at `reportDetailLimit` (100); the CSV downloads in the two dialogs stay complete and are for
+the administrator's own use. A new section that names people or devices follows the same rule.
