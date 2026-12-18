@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Horizon.Queries.GetHorizonFleet;
 using Kintsugi.Application.ScriptApproval;
 using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Infrastructure.AgentPackages;
@@ -38,6 +39,7 @@ public static class DependencyInjection
 
         services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<ApplicationDbContext>());
         services.AddScoped<IHostRepository, HostRepository>();
+        services.AddScoped<IHorizonFleetReader, HorizonFleetReader>();
         services.AddScoped<IPatchRepository, PatchRepository>();
         services.AddScoped<IPatchDeploymentRepository, PatchDeploymentRepository>();
         services.AddScoped<IPatchFailureRepository, PatchFailureRepository>();

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationHostHealth;
 using Kintsugi.Application.Horizon.Queries.GetHorizonCompliance;
+using Kintsugi.Application.Horizon.Queries.GetHorizonFleet;
 using Kintsugi.Application.Horizon.Queries.GetVendorCveAlerts;
 using Kintsugi.Application.AssetRegister.Queries.GetIntegrationKevFindings;
 using Kintsugi.Application.Hosts.Commands.RemoveHostBySerial;
@@ -12,8 +13,8 @@ using Kintsugi.WebApi.Security;
 namespace Kintsugi.WebApi.Controllers;
 
 /// <summary>
-/// Routes another system calls with its own Google-signed ID token (IP-1011). Five today: host health, read by the
-/// asset register; the Horizon compliance feed, read by Horizon; the vendor CVE alerts; known-exploited findings; and host
+/// Routes another system calls with its own Google-signed ID token (IP-1011). Six today: host health, read by the
+/// asset register; the Horizon compliance and fleet feeds; the vendor CVE alerts; known-exploited findings; and host
 /// removal by serial (IP-1257), the one that changes anything, called by GW Tools' device decommission.
 /// </summary>
 /// <remarks>
@@ -67,6 +68,16 @@ public class IntegrationController : ControllerBase
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<IReadOnlyList<HorizonComplianceRow>>> HorizonCompliance(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetHorizonComplianceQuery(), cancellationToken));
+
+    /// <summary>Fleet totals for Horizon. The same caller list as compliance, with no device identifiers.</summary>
+    [HttpGet("horizon-fleet")]
+    [RequireIntegrationCaller(RequireIntegrationCallerAttribute.CallerList.HorizonCompliance)]
+    [EnableRateLimiting(IntegrationRateLimit.PolicyName)]
+    [ProducesResponseType(typeof(HorizonFleet), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<HorizonFleet>> HorizonFleetSummary(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetHorizonFleetQuery(), cancellationToken));
 
     /// <summary>
     /// The CVEs CISA has listed as exploited since <paramref name="since"/> (the last 14 days when it is left out), each with

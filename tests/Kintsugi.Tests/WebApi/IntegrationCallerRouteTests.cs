@@ -248,6 +248,23 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     }
 
     [Fact]
+    public async Task FleetSummary_UsesOnlyTheHorizonCallerList_AndReturnsNoHostIdentifiers()
+    {
+        const string route = "/api/integration/v1/horizon-fleet";
+        var response = await Get(route, Factory.Token(email: HorizonCaller));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadAsStringAsync();
+        using var body = JsonDocument.Parse(json);
+        Assert.Equal("kintsugi-fleet-v1", body.RootElement.GetProperty("basis").GetString());
+        Assert.Equal(1, body.RootElement.GetProperty("managed_devices").GetInt32());
+        Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("register").ValueKind);
+        Assert.DoesNotContain("PC-1", json);
+        Assert.DoesNotContain("5CG4123ABC", json);
+        foreach (var token in new string?[] { null, Factory.Token(), Factory.Token(email: KevCaller), Factory.Token(email: RemovalCaller) })
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Get(route, token)).StatusCode);
+    }
+
+    [Fact]
     public async Task TheVendorAlerts_AnswerHorizonsCaller_WithTheDocumentedFields_AndNoOtherCaller()
     {
         var response = await Get(VendorAlertsPath + "?since=2000-01-01T00:00:00Z", Factory.Token(email: HorizonCaller));
@@ -304,7 +321,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             .ToList();
 
         Assert.Equal(
-            ["api/integration/v1/horizon-compliance", "api/integration/v1/host-health", "api/integration/v1/host-removal", "api/integration/v1/kev-findings", "api/integration/v1/vendor-cve-alerts"],
+            ["api/integration/v1/horizon-compliance", "api/integration/v1/horizon-fleet", "api/integration/v1/host-health", "api/integration/v1/host-removal", "api/integration/v1/kev-findings", "api/integration/v1/vendor-cve-alerts"],
             endpoints.Select(e => e.RoutePattern.RawText!).Order().ToArray());
         foreach (var only in endpoints)
         {
@@ -318,6 +335,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     [Theory]
     [InlineData("host-health")]
     [InlineData("horizon-compliance")]
+    [InlineData("horizon-fleet")]
     [InlineData("kev-findings")]
     [InlineData("vendor-cve-alerts")]
     [InlineData("host-removal")]
