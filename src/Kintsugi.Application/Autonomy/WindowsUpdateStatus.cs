@@ -17,7 +17,7 @@ public record WindowsUpdateDeviceDto(Guid HostId, string Hostname, bool Online, 
 /// <param name="LatestReleaseUtc">When the newest update in the baseline table came out. Null when there is none.</param>
 /// <param name="Current">Online PCs at or above the newest update.</param>
 /// <param name="UpdateFailed">Below it, and the update has failed on the PC and the failure is still open.</param>
-/// <param name="UpdatedLast24Hours">PCs (online or not) that installed an operating system update in the last 24 hours.</param>
+/// <param name="UpdatedLast24Hours">Windows PCs (online or not) that installed an operating system update in the last 24 hours. Macs, Linux machines and servers are not counted.</param>
 /// <param name="DueSoon">Below it, still inside the grace days.</param>
 /// <param name="Behind">Below it, past the grace days (or its scan hides the update).</param>
 /// <param name="RestartPending">Below it, and Windows is waiting for a restart.</param>
@@ -56,7 +56,7 @@ public static class WindowsUpdateStatusBuilder
     public const int RowsShown = 200;
 
     /// <param name="failingHosts">Hosts with an open operating system update failure.</param>
-    /// <param name="updatedLast24Hours">Hosts that installed an operating system update in the last 24 hours.</param>
+    /// <param name="updatedLast24Hours">Hosts of any kind that installed an operating system update in the last 24 hours; only the Windows PCs among them are counted.</param>
     public static WindowsUpdateStatusDto Build(
         IReadOnlyList<Host> hosts, IReadOnlyList<WindowsPatchBaseline> baselines, DateTimeOffset now,
         IReadOnlySet<Guid>? failingHosts = null, IReadOnlySet<Guid>? updatedLast24Hours = null)
@@ -116,7 +116,7 @@ public static class WindowsUpdateStatusBuilder
         return new WindowsUpdateStatusDto(
             now, latest, daysSince,
             online.Count,
-            Count(StateCurrent), Count(StateUpdateFailed), updatedLast24Hours.Count, Count(StateDueSoon), Count(StateBehind), Count(StateRestartPending), Count(StateOldBuild), Count(StateCannotTell),
+            Count(StateCurrent), Count(StateUpdateFailed), rows.Count(r => updatedLast24Hours.Contains(r.Host.Id)), Count(StateDueSoon), Count(StateBehind), Count(StateRestartPending), Count(StateOldBuild), Count(StateCannotTell),
             rows.Count(r => !r.Online && behindStates.Contains(r.State)),
             WindowsPatchBaseline.DefaultGraceDays,
             notCurrent.Count,

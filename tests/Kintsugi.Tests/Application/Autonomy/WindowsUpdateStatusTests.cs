@@ -70,10 +70,13 @@ public class WindowsUpdateStatusTests
         var plain = Pc("plain", "26200.8000");
         var away = Pc("away", "26200.8000", online: false);
         var updated = Pc("updated", "26200.9100");
+        var mac = Pc("a-mac", "14.5", "macOS 14.5");
+        var server = Pc("a-server", "26200.9100", server: true);
 
+        // The Mac and the server also installed an update, but the card is about Windows PCs.
         var status = WindowsUpdateStatusBuilder.Build(
-            [failed, plain, away, updated], Baselines, DateTimeOffset.UtcNow,
-            failingHosts: new HashSet<Guid> { failed.Id }, updatedLast24Hours: new HashSet<Guid> { updated.Id, plain.Id });
+            [failed, plain, away, updated, mac, server], Baselines, DateTimeOffset.UtcNow,
+            failingHosts: new HashSet<Guid> { failed.Id }, updatedLast24Hours: new HashSet<Guid> { updated.Id, plain.Id, mac.Id, server.Id });
 
         Assert.Equal(1, status.UpdateFailed);
         Assert.Equal(1, status.Behind);
