@@ -22,7 +22,8 @@ public sealed class GetKevBacklogQueryHandler(
         var series = stored
             .Where(s => s.Basis == KevBacklogSnapshot.NativeBasis && s.SnapshotDateUtc >= today.AddDays(-days) && s.SnapshotDateUtc < today)
             .Select(s => new KevBacklogPointDto(s.SnapshotDateUtc, s.DevicesOpen, s.DevicesWithinTarget,
-                s.DevicesOverdue, s.DevicesDueWithin24Hours, s.OverdueNotSeen7Days, s.TopCveId, s.TopCveDevices))
+                s.DevicesOverdue, s.DevicesDueWithin24Hours, s.OverdueNotSeen7Days, s.TopCveId, s.TopCveDevices,
+                s.Coverage, s.SourceSyncedAtUtc))
             .ToList();
 
         KevBacklogPointDto? live = null;
@@ -33,10 +34,10 @@ public sealed class GetKevBacklogQueryHandler(
             // The dashboard must show the same generation in the card and the chart, even during a refresh.
             devices = GetMostExposedDevicesQueryHandler.Top(reading, 5).Devices;
             live = new(today, p.DevicesOpen, p.WithinTarget, p.Overdue, p.DueWithin24Hours,
-                p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices);
+                p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices, reading.Refresh.Coverage, reading.Refresh.SyncedAtUtc);
         }
 
         return new KevBacklogDto(series, live, TargetText, reading?.Refresh.SyncedAtUtc,
-            live == null ? null : reading?.Refresh.ValidUntilUtc, devices);
+            live == null ? null : reading?.Refresh.ValidUntilUtc, devices, reading?.Refresh.Coverage);
     }
 }

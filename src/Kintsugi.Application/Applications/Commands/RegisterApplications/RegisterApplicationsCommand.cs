@@ -1,4 +1,5 @@
 using MediatR;
+using Kintsugi.Domain.Entities;
 using Kintsugi.Application.Common.Interfaces;
 
 namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
@@ -9,10 +10,15 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 /// (agents report a full inventory snapshot, not incremental changes).
 /// </summary>
 /// <param name="Packages">
-/// The host's operating-system packages — dpkg or rpm entries, sent by the Linux agent only.
+/// The host's operating-system packages — dpkg, rpm or apk entries, sent by the Linux agent only.
 /// Optional, so the macOS and Windows agents and any Linux agent predating the field are
 /// unaffected.
 /// </param>
+/// <param name="PackageInventoryComplete">Only an explicit true can certify a Linux inventory.
+/// False means collection failed or was truncated. Absent on older agents.</param>
+/// <param name="AdditionalApplicationVersions">Reporting evidence only, including per-user versions hidden by a machine install.</param>
+/// <param name="ApplicationInventoryComplete">A failed inventory must not replace applications or reconcile patch failures.</param>
+/// <param name="AllUserProfilesScanned">Whether the Windows agent could inspect all local user profiles.</param>
 /// <remarks>
 /// <b><paramref name="Packages"/> is inventory for vulnerability assessment and nothing else.</b>
 /// It lands in its own table and is invisible to the Applications screen, to
@@ -24,7 +30,11 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 public record RegisterApplicationsCommand(
     string SerialNumber,
     IReadOnlyList<ApplicationEntry> Applications,
-    IReadOnlyList<PackageEntry>? Packages = null)
+    IReadOnlyList<PackageEntry>? Packages = null,
+    bool? PackageInventoryComplete = null,
+    IReadOnlyList<ReportedApplicationVersion>? AdditionalApplicationVersions = null,
+    bool? ApplicationInventoryComplete = null,
+    bool? AllUserProfilesScanned = null)
     : IRequest<RegisterApplicationsResult>, IAgentScopedRequest;
 
 /// <summary>
@@ -83,7 +93,7 @@ public record ApplicationEntry(
 /// <param name="Version">The distribution's own version, packaging revision included — that
 /// revision is what carries a backported fix, and is the difference between 48 vulnerabilities
 /// and 36 for the same upstream 3.0.2.</param>
-/// <param name="Source">Which packaging system reported it: <c>dpkg</c> or <c>rpm</c>.</param>
+/// <param name="Source">Which packaging system reported it: <c>dpkg</c>, <c>rpm</c> or <c>apk</c>.</param>
 /// <param name="UpdateAvailable">
 /// Whether the host's own apt/dnf/zypper pending-update listing named one of this <b>source</b>
 /// package's binaries — resolved agent-side, since the listing names binaries

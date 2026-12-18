@@ -112,6 +112,7 @@ builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.ContainmentAdv
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KevCheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.VulnCheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.Infrastructure.Vulnerabilities.KevEvidenceBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KevExposureBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.DeviceInvestigationBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.AppInstaller.AppInstallerMirrorBackgroundService>();

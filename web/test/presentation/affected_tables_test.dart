@@ -5,6 +5,8 @@ import 'package:kintsugi_web/domain/entities/autonomy.dart';
 import 'package:kintsugi_web/domain/entities/exposed_application.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/affected_tables.dart';
 
+import '../support/kev_coverage.dart';
+
 const _chrome = ExposedApplication(
   applicationName: 'Google Chrome',
   route: ExposureRoute.managedElsewhere,
@@ -44,9 +46,11 @@ void main() {
     expect(find.byKey(const Key('copy-applications')), findsOneWidget);
   });
 
-  testWidgets('an empty devices tab says so', (tester) async {
+  testWidgets('an empty devices tab qualifies unknown and partial readings', (tester) async {
     await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: AffectedDevicesTable(devices: [], total: 0))));
-    expect(find.text('No device has an exploited CVE open.'), findsOneWidget);
+    expect(find.text('No open KEVs detected. KEV coverage unknown.'), findsOneWidget);
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: Scaffold(body: AffectedDevicesTable(devices: const [], total: 0, coverage: partialCoverage))));
+    expect(find.text('No open KEVs detected. Partial KEV coverage.'), findsOneWidget);
   });
 
   testWidgets('a devices list the server cut says how many there are, and what Copy list holds', (tester) async {
@@ -63,16 +67,16 @@ void main() {
       ),
     ));
     expect(find.textContaining('The first 2 of 7 devices'), findsOneWidget);
-    expect(find.textContaining('Every device with an exploited CVE open'), findsNothing);
+    expect(find.textContaining('devices with open KEVs detected'), findsOneWidget);
   });
 
-  testWidgets('a devices list that is all of them says every device', (tester) async {
+  testWidgets('a full list describes only the current detections', (tester) async {
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light(),
       home: const Scaffold(
         body: AffectedDevicesTable(devices: [ExposedDevice(hostId: 'h1', hostname: 'pc-1', exploitedCveCount: 3)], total: 1),
       ),
     ));
-    expect(find.textContaining('Every device with an exploited CVE open'), findsOneWidget);
+    expect(find.textContaining('Devices with open KEVs detected'), findsOneWidget);
   });
 }

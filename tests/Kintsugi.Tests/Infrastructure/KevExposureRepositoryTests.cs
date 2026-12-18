@@ -9,10 +9,11 @@ using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 using Kintsugi.Infrastructure.Persistence;
 using Kintsugi.Infrastructure.Persistence.Repositories;
+using Kintsugi.Infrastructure.Vulnerabilities;
 
 namespace Kintsugi.Tests.Infrastructure;
 
-public class KevExposureRepositoryTests
+public partial class KevExposureRepositoryTests
 {
     private static readonly CancellationToken Ct = CancellationToken.None;
     private sealed class Clock : TimeProvider
@@ -51,8 +52,40 @@ public class KevExposureRepositoryTests
             .UseNpgsql(connection.ConnectionString, pg => pg.MigrationsHistoryTable("__ef_migrations_history", "patching"));
     }
 
-    private static KevExposureRepository Repo(ApplicationDbContext db) =>
-        new(db, new VulnerabilityRepository(db), new InstalledPackageRepository(db));
+    private static KevExposureRepository Repo(ApplicationDbContext db, KevEvidenceStore? store = null) =>
+        new(db, store ?? new KevEvidenceStore());
+
+    private sealed class AdvisoryIndex(string cve, Func<KevProduct, string, bool?> applies) : INvdKevIndex
+    {
+        public IReadOnlyDictionary<string, DateTimeOffset?> Published { get; } =
+            new Dictionary<string, DateTimeOffset?> { [cve] = DateTimeOffset.UtcNow.AddYears(-2) };
+        public IReadOnlySet<string> Unresolved { get; } = new HashSet<string>();
+        public IReadOnlyDictionary<string, bool?> Evaluate(KevProduct product, string version, string? platform) =>
+            new Dictionary<string, bool?> { [cve] = applies(product, version) };
+    }
+
+    private static SoftwareInventoryReceipt Receipt(Host host)
+    {
+        var r = new SoftwareInventoryReceipt(host.Id);
+        r.RecordOperatingSystem(DateTimeOffset.UtcNow);
+        r.Record(DateTimeOffset.UtcNow, true, PackageScan.Complete);
+        return r;
+    }
+
+    private static VulnerabilityMatch Proven(CpeAssessment a, Vulnerability v)
+    {
+        var match = VulnerabilityMatch.Create(a.Id, v.Id);
+        match.RecordEvidence(a.LastAssessedUtc);
+        return match;
+    }
+
+    private static HostKevExposure Earlier(Host host, Vulnerability v, DateTimeOffset first, string name,
+        string source = "nvd-kev")
+    {
+        var row = HostKevExposure.Create(host.Id, v.CveId, first);
+        row.Seen(first, name, "1", evidenceSource: source);
+        return row;
+    }
 
     private static (Host, Vulnerability) Seed(ApplicationDbContext db)
     {
@@ -61,7 +94,7 @@ public class KevExposureRepositoryTests
         var host = new Host("workstation", " serial-1 ", "Debian 12", operatingSystemId: "debian", operatingSystemVersionId: "12");
         var v = Vulnerability.Create("CVE-2011-0609");
         v.ApplyKevEntry(DateTimeOffset.UtcNow.AddYears(-4), null, false, null, null);
-        db.AddRange(settings, host, v);
+        db.AddRange(settings, host, v, Receipt(host));
         return (host, v);
     }
 
@@ -100,15 +133,18 @@ public class KevExposureRepositoryTests
         Assert.Equal(2, await vr.CountAssessmentsDueAsync(clock.Now.AddDays(-1), Ct));
         var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
         var feed = new GetIntegrationKevFindingsQueryHandler(Repo(db), clock);
-        Assert.Null(await record.Handle(new(), Ct));
+        Assert.NotNull(await record.Handle(new(), Ct));
         Assert.False((await feed.Handle(new(), Ct)).SourceOk);
+        Assert.Equal(1, (await feed.Handle(new(), Ct)).Coverage!.StaleDevices);
 
+        clock.Now = clock.Now.AddMinutes(5);
         await vr.ReplaceMatchesAsync(next.Id, [], Ct);
         next.RecordAssessment(0, 0);
         await db.SaveChangesAsync();
         Assert.NotNull(await record.Handle(new(), Ct));
         var result = await feed.Handle(new(), Ct);
-        Assert.True(result.SourceOk);
+        Assert.False(result.SourceOk); // a single assessed title with no catalogue index cannot certify a clean fleet
+        Assert.True(result.Partial);
         Assert.Empty(result.Findings);
     }
 
@@ -141,8 +177,8 @@ public class KevExposureRepositoryTests
         if (!os) db.Add(new InstalledApplication(host.Id, "App", "1"));
         var other = new Host("other", "serial-2");
         var fresh = Assess(db, "fresh", "2");
-        db.AddRange(other, new InstalledApplication(other.Id, "Fresh", "2"),
-            HostKevExposure.Create(host.Id, v.CveId, first),
+        db.AddRange(other, Receipt(other), new InstalledApplication(other.Id, "Fresh", "2"),
+            Earlier(host, v, first, os ? "Debian 12" : "App"),
             CpeMapping.Discover(CpeSubjectKind.Application, "unmapped", "Unmapped"),
             new InstalledApplication(host.Id, "Unmapped", "3"));
         await db.SaveChangesAsync();
@@ -152,13 +188,19 @@ public class KevExposureRepositoryTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
-        Assert.Null(await record.Handle(new(), Ct));
+        Assert.NotNull(await record.Handle(new(), Ct));
+        var reset = (await Repo(db).ReadAsync(Ct))!;
+        Assert.False(reset.IsCurrent(clock.Now));
+        Assert.Equal(1, reset.Refresh.Coverage!.HeldFindings);
+        clock.Now = clock.Now.AddMinutes(5);
         mapping = await db.CpeMappings.SingleAsync(m => m.Id == a.CpeMappingId);
         mapping.Suggest("vendor", "new", CpeSuggestionSource.Dictionary, null);
-        db.Add(VulnerabilityMatch.Create(fresh.Id, v.Id));
+        db.Add(Proven(fresh, v));
         await db.SaveChangesAsync();
-        Assert.Null(await record.Handle(new(), Ct));
-        Assert.Equal(first, (await db.HostKevExposures.SingleAsync()).LastSeenUtc);
+        Assert.NotNull(await record.Handle(new(), Ct));
+        Assert.Equal(first, (await db.HostKevExposures.SingleAsync(e => e.HostId == host.Id)).LastSeenUtc);
+        Assert.Equal(other.Id, Assert.Single((await Repo(db).ReadAsync(Ct))!.Findings).HostId);
+        clock.Now = clock.Now.AddMinutes(5);
 
         if (exclude) mapping.MarkNotApplicable("Reviewed");
         else
@@ -166,13 +208,13 @@ public class KevExposureRepositoryTests
             mapping.Confirm("vendor", "new", CpeSuggestionSource.Manual);
             var replacement = CpeAssessment.Queue(mapping.Id, a.Version);
             replacement.RecordAssessment(1, 1);
-            db.AddRange(replacement, VulnerabilityMatch.Create(replacement.Id, v.Id));
+            db.AddRange(replacement, Proven(replacement, v));
         }
         await db.SaveChangesAsync();
         Assert.NotNull(await record.Handle(new(), Ct));
         var findings = (await Repo(db).ReadAsync(Ct))!.Findings;
         Assert.Contains(findings, f => f.HostId == other.Id);
-        if (exclude) Assert.DoesNotContain(findings, f => f.HostId == host.Id);
+        if (exclude) Assert.False(await db.HostKevExposures.AnyAsync(e => e.HostId == host.Id));
         else Assert.Equal(first, Assert.Single(findings, f => f.HostId == host.Id).FoundAt);
     }
 
@@ -229,7 +271,11 @@ public class KevExposureRepositoryTests
             db.InstalledApplications.Add(new InstalledApplication(reason == "orphan" ? Guid.NewGuid() : host.Id,
                 "Acrobat", reason == "different version" ? "9.0" : a.Version));
         await db.SaveChangesAsync();
-        Assert.Null(await Repo(db).LoadInventoryAsync(new Clock().Now, Ct));
+        var at = new Clock().Now;
+        var inventory = await Repo(db).LoadInventoryAsync(at, Ct);
+        Assert.NotNull(inventory);
+        Assert.True(inventory.Coverage!.Partial);
+        Assert.Empty(inventory.Matches);
     }
 
     public static IEnumerable<object[]> PendingVersions =>
@@ -248,8 +294,9 @@ public class KevExposureRepositoryTests
         var first = clock.Now.AddDays(-4);
         var other = new Host("other", "serial-2");
         var fresh = Assess(db, "fresh", "2");
-        db.AddRange(other, new InstalledApplication(other.Id, "Fresh", "2"),
-            HostKevExposure.Create(host.Id, v.CveId, first));
+        db.AddRange(other, Receipt(other), new InstalledApplication(other.Id, "Fresh", "2"),
+            Earlier(host, v, first, subject == "os" ? "Debian 12" : subject == "package" ? "openssl" : "Other",
+                subject == "package" ? "osv" : "nvd-kev"));
         if (subject == "package")
         {
             db.Add(new InstalledPackage(host.Id, "openssl", "1", "dpkg"));
@@ -277,18 +324,31 @@ public class KevExposureRepositoryTests
             }
         }
         await db.SaveChangesAsync();
-        var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
-        Assert.Null(await record.Handle(new(), Ct));
+        var store = new KevEvidenceStore();
+        var record = new RecordKevExposuresCommandHandler(Repo(db, store), db, clock);
+        Assert.NotNull(await record.Handle(new(), Ct));
+        var pending = (await Repo(db).ReadAsync(Ct))!;
+        Assert.False(pending.IsCurrent(clock.Now));
+        Assert.Equal(1, pending.Refresh.Coverage!.HeldFindings);
         Assert.Equal(first, (await db.HostKevExposures.SingleAsync()).FirstSeenUtc);
 
-        // Even a valid positive elsewhere cannot close this pair. A real zero on this host can.
-        db.Add(VulnerabilityMatch.Create(fresh.Id, v.Id));
+        // A verified positive elsewhere remains visible while the pending pair retains its clock.
+        clock.Now = clock.Now.AddMinutes(5);
+        db.Add(Proven(fresh, v));
         await db.SaveChangesAsync();
-        Assert.Null(await record.Handle(new(), Ct));
-        Assert.Equal(first, (await db.HostKevExposures.SingleAsync()).LastSeenUtc);
+        Assert.NotNull(await record.Handle(new(), Ct));
+        var partial = (await Repo(db).ReadAsync(Ct))!;
+        Assert.True(partial.IsCurrent(clock.Now));
+        Assert.Equal(other.Id, Assert.Single(partial.Findings).HostId);
+        Assert.Equal(first, (await db.HostKevExposures.SingleAsync(e => e.HostId == host.Id)).LastSeenUtc);
         if (status == "unqueued") return;
         if (subject == "package") (await db.PackageAssessments.SingleAsync()).RecordAssessment(0, 0);
-        else (await db.CpeAssessments.SingleAsync(a => a.Id != fresh.Id)).RecordAssessment(0, 0);
+        else
+        {
+            (await db.CpeAssessments.SingleAsync(a => a.Id != fresh.Id)).RecordAssessment(0, 0);
+            store.Publish(new(new AdvisoryIndex(v.CveId, (_, version) => version == "2"), clock.Now, null, null));
+        }
+        clock.Now = clock.Now.AddMinutes(5);
         await db.SaveChangesAsync();
         Assert.NotNull(await record.Handle(new(), Ct));
         Assert.Equal(other.Id, (await db.HostKevExposures.SingleAsync()).HostId);
@@ -311,8 +371,8 @@ public class KevExposureRepositoryTests
         var vendorOnly = Vulnerability.Create("CVE-2099-1234");
         vendorOnly.ApplyVulnCheckEntry(clock.Now.AddDays(-30), "Vendor", "Example", null, null, false);
         db.AddRange(vendorOnly, new InstalledApplication(host.Id, "Example", "2"),
-            VulnerabilityMatch.Create(assessment.Id, vendorOnly.Id),
-            VulnerabilityMatch.Create(assessment.Id, cisa.Id));
+            Proven(assessment, vendorOnly),
+            Proven(assessment, cisa));
         await db.SaveChangesAsync();
         var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
         var feed = new GetIntegrationKevFindingsQueryHandler(Repo(db), clock);
@@ -351,17 +411,75 @@ public class KevExposureRepositoryTests
             DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
             CancellationToken cancellationToken = default)
         {
-            if (Committed || !command.CommandText.Contains("installed_applications")) return result;
-            if (!command.CommandText.Contains("vulnerability_matches"))
-            {
-                _coverageRead = command.CommandText.Contains("cpe_assessments");
-                return result;
-            }
+            if (Committed) return result;
+            if (command.CommandText.Contains("cpe_assessments") && !command.CommandText.Contains("vulnerability_matches"))
+                _coverageRead = true;
+            if (!command.CommandText.Contains("vulnerability_matches")) return result;
             Assert.True(_coverageRead);
             await reset(cancellationToken);
             Committed = true;
             return result;
         }
+    }
+
+    [PostgreSqlFact]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task PendingPackagesComeFirstAndLongAdvisoriesSurviveTheUpgrade()
+    {
+        await using var db = new ApplicationDbContext(PostgreSqlOptions().Options);
+        await db.Database.MigrateAsync("20261218003309_NativeKevDetectionClock");
+        var previous = OsvAdvisory.Create("fixture-small", ["CVE-2024-1234"]);
+        var dated = PackageAssessment.Queue("Debian:12", "existing", "1");
+        dated.RecordAssessment(0, 0);
+        var pending = PackageAssessment.Queue("Debian:12", "new", "2");
+        db.Add(previous);
+        await db.SaveChangesAsync();
+        // The older schema has no ResolutionCheckedUtc. A previous success remains pending
+        // until complete OSV evidence has actually been collected under the new policy.
+        foreach (var p in new[] { dated, pending })
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO patching.package_assessments
+                    ("Id", "Ecosystem", "Name", "Version", "LastAssessedUtc", "MatchCount", "KnownExploitedCount", "CreatedAtUtc")
+                VALUES ({p.Id}, {p.Ecosystem}, {p.Name}, {p.Version}, {p.LastAssessedUtc}, 0, 0, {p.CreatedAtUtc})
+                """);
+        db.ChangeTracker.Clear();
+        await db.Database.MigrateAsync();
+
+        var repository = new VulnerabilityRepository(db);
+        var next = Assert.Single(await repository.GetPackageAssessmentsDueAsync(1, Ct));
+        Assert.Equal(pending.Id, next.Id);
+        var ids = Enumerable.Range(1000, 160).Select(i => $"CVE-2025-{i}").ToArray();
+        var advisory = OsvAdvisory.Create("fixture-large", ids);
+        Assert.True(advisory.CveIds.Length > 1024);
+        await repository.AddOsvAdvisoryAsync(advisory, Ct);
+        next.RecordAssessment(ids.Length, 1);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var saved = await repository.GetOsvAdvisoriesAsync([previous.OsvId, advisory.OsvId], Ct);
+        Assert.Equal(previous.CveIds, saved[previous.OsvId].CveIds);
+        Assert.Equal(ids, saved[advisory.OsvId].Cves.ToArray());
+        Assert.Equal(ids.Length, (await db.PackageAssessments.SingleAsync(a => a.Id == pending.Id)).MatchCount);
+        Assert.Equal(1, await repository.CountPackageAssessmentsDueAsync(DateTimeOffset.UtcNow.AddHours(-1), Ct));
+        Assert.Equal(1, await repository.CountAssessedPackagesAsync(Ct));
+        (await db.PackageAssessments.SingleAsync(a => a.Id == dated.Id)).RecordAssessment(0, 0);
+        await db.SaveChangesAsync();
+        Assert.Equal(0, await repository.CountPackageAssessmentsDueAsync(DateTimeOffset.UtcNow.AddHours(-1), Ct));
+
+        // A rejected batch must not take the only slot indefinitely. A successful
+        // result committed after the batch began must survive a late error marker.
+        var retry = PackageAssessment.Queue("Debian:12", "retry", "3");
+        db.Add(retry);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal(retry.Id, Assert.Single(await repository.GetPackageAssessmentsDueAsync(1, Ct)).Id);
+        db.ChangeTracker.Clear();
+        await repository.MarkPackageSaveFailedAsync([retry.Id, pending.Id], next.LastAssessedUtc!.Value.AddMinutes(-1), Ct);
+        Assert.NotNull((await db.PackageAssessments.SingleAsync(a => a.Id == retry.Id)).LastError);
+        Assert.Null((await db.PackageAssessments.SingleAsync(a => a.Id == pending.Id)).LastError);
+        Assert.NotEqual(retry.Id, Assert.Single(await repository.GetPackageAssessmentsDueAsync(1, Ct)).Id);
+        Assert.Equal(2, await repository.CountAssessedPackagesAsync(Ct));
+        Assert.Equal(1, await repository.CountPackageAssessmentsDueAsync(DateTimeOffset.UtcNow.AddHours(-1), Ct));
     }
 
     [PostgreSqlFact]
@@ -376,7 +494,7 @@ public class KevExposureRepositoryTests
         Assess(admin, "other", "2");
         var first = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(-4).ToUnixTimeSeconds());
         admin.AddRange(new InstalledApplication(host.Id, "App", "1"), new InstalledApplication(host.Id, "Other", "2"),
-            VulnerabilityMatch.Create(affected.Id, cve.Id), HostKevExposure.Create(host.Id, cve.CveId, first));
+            Proven(affected, cve), Earlier(host, cve, first, "App"));
         await admin.SaveChangesAsync();
         admin.ChangeTracker.Clear();
 
@@ -398,17 +516,19 @@ public class KevExposureRepositoryTests
         // The next refresh sees the reset. It cannot renew that reading or close the pair.
         db.ChangeTracker.Clear();
         clock.Now = clock.Now.AddMinutes(16);
-        Assert.Null(await record.Handle(new(), Ct));
+        var resetAt = await record.Handle(new(), Ct);
         var expired = await feed.Handle(new(), Ct);
         Assert.False(expired.SourceOk);
-        Assert.Equal(committed, expired.SyncedAt);
+        Assert.Equal(resetAt, expired.SyncedAt);
+        Assert.Equal(1, expired.Coverage!.HeldFindings);
         Assert.Equal(first, (await admin.HostKevExposures.SingleAsync()).FirstSeenUtc);
 
         var mapping = await admin.CpeMappings.SingleAsync(m => m.Id == affected.CpeMappingId);
         mapping.Confirm("example", "corrected", CpeSuggestionSource.Manual);
         var reassessed = CpeAssessment.Queue(mapping.Id, "1");
         reassessed.RecordAssessment(1, 1);
-        admin.AddRange(reassessed, VulnerabilityMatch.Create(reassessed.Id, cve.Id));
+        admin.AddRange(reassessed, Proven(reassessed, cve));
+        clock.Now = clock.Now.AddMinutes(5);
         await admin.SaveChangesAsync();
         Assert.NotNull(await record.Handle(new(), Ct));
         var restored = await feed.Handle(new(), Ct);
@@ -464,11 +584,11 @@ public class KevExposureRepositoryTests
         var old = CpeAssessment.Queue(a.CpeMappingId, "9.4.2");
         old.RecordAssessment(1, 1);
         var queued = CpeAssessment.Queue(a.CpeMappingId, "26.004");
-        db.AddRange(old, queued,
+        db.AddRange(old, queued, Receipt(legacy),
             new InstalledApplication(modern.Id, "Acrobat", a.Version),
             new InstalledApplication(legacy.Id, "Acrobat", old.Version),
-            VulnerabilityMatch.Create(a.Id, v.Id), VulnerabilityMatch.Create(old.Id, v.Id),
-            HostKevExposure.Create(modern.Id, v.CveId, first));
+            VulnerabilityMatch.Create(a.Id, v.Id), Proven(old, v),
+            Earlier(modern, v, first, "Acrobat"));
         // Simulate a pre-migration match. The cached count may also lag a new listing.
         db.Entry(a).Property(x => x.ApplicabilityCheckedUtc).CurrentValue = null;
         await db.SaveChangesAsync();
@@ -478,9 +598,13 @@ public class KevExposureRepositoryTests
         var vr = new VulnerabilityRepository(db);
         Assert.Equal(a.Id, Assert.Single(await vr.GetAssessmentsDueAsync(1, Ct)).Id);
         Assert.Equal(2, await vr.CountAssessmentsDueAsync(clock.Now.AddDays(-1), Ct));
-        var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
-        Assert.Null(await record.Handle(new(), Ct));
+        var store = new KevEvidenceStore();
+        var record = new RecordKevExposuresCommandHandler(Repo(db, store), db, clock);
+        Assert.NotNull(await record.Handle(new(), Ct));
+        Assert.Equal(1, (await Repo(db).ReadAsync(Ct))!.Refresh.Coverage!.HeldFindings);
         Assert.Equal(2, await db.HostKevExposures.CountAsync());
+        store.Publish(new(new AdvisoryIndex(v.CveId, (_, version) => version == "9.4.2"), clock.Now, null, null));
+        clock.Now = clock.Now.AddMinutes(5);
 
         await vr.ReplaceMatchesAsync(a.Id, [], Ct);
         a.RecordAssessment(0, 0);
@@ -494,12 +618,15 @@ public class KevExposureRepositoryTests
 
         await vr.ReplaceMatchesAsync(old.Id, [], Ct);
         old.RecordAssessment(0, 0);
+        store.Publish(new(new AdvisoryIndex(v.CveId, (_, _) => false), clock.Now, null, null));
         await db.SaveChangesAsync();
         clock.Now = clock.Now.AddMinutes(5);
         Assert.NotNull(await record.Handle(new(), Ct));
         var cleared = await Repo(db).ReadAsync(Ct);
-        Assert.True(cleared!.IsCurrent(clock.Now));
+        Assert.False(cleared!.IsCurrent(clock.Now)); // OS coverage is still missing
         Assert.Empty(cleared.Findings);
+        Assert.Empty(await db.HostKevExposures.ToListAsync());
+        Assert.Empty(await db.KevDeviceClocks.ToListAsync());
         Assert.False(cleared.IsCurrent(clock.Now.AddMinutes(16)));
     }
 
@@ -512,10 +639,11 @@ public class KevExposureRepositoryTests
         await using var db = Context();
         var (_, v) = Seed(db);
         var a = Assess(db, subject, version, CpeSubjectKind.OperatingSystem);
-        db.VulnerabilityMatches.Add(VulnerabilityMatch.Create(a.Id, v.Id));
+        db.VulnerabilityMatches.Add(Proven(a, v));
         await db.SaveChangesAsync();
         var inventory = await Repo(db).LoadInventoryAsync(new Clock().Now, Ct);
-        Assert.Equal(expected, inventory != null);
+        Assert.NotNull(inventory);
+        Assert.Equal(expected, inventory.Matches.Count > 0);
         if (expected) Assert.Equal(v.CveId, Assert.Single(inventory!.Matches).Cve);
     }
 
@@ -533,7 +661,8 @@ public class KevExposureRepositoryTests
             PackageVulnerabilityMatch.Create(a.Id, v.Id));
         await db.SaveChangesAsync();
         var inventory = await Repo(db).LoadInventoryAsync(new Clock().Now, Ct);
-        Assert.Equal(expected, inventory != null);
+        Assert.NotNull(inventory);
+        Assert.Equal(expected, inventory.Matches.Count > 0);
         if (expected) Assert.Equal(v.CveId, Assert.Single(inventory!.Matches).Cve);
     }
 
@@ -547,7 +676,7 @@ public class KevExposureRepositoryTests
         var a = Assess(db, "acrobat", "9.4.2");
         var clock = new Clock();
         var asset = new AssetFacts(null, "Deployed", null, null, null, null, null, null, null, null, null, null, null);
-        db.AddRange(new InstalledApplication(host.Id, "Acrobat", a.Version), VulnerabilityMatch.Create(a.Id, v.Id),
+        db.AddRange(new InstalledApplication(host.Id, "Acrobat", a.Version), Proven(a, v),
             AssetRecord.Create("SERIAL-1", asset, clock.Now.AddHours(-registerAge)));
         await db.SaveChangesAsync();
         var refreshed = await new RecordKevExposuresCommandHandler(Repo(db), db, clock).Handle(new(), Ct);

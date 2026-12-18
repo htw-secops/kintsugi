@@ -473,6 +473,13 @@ public class Host : BaseEntity
 
         if (operatingSystem is not null)
         {
+            // An old revision can belong to a different release. Never borrow it across
+            // a change of OS identity, even when this particular agent omits the new facts.
+            if (!string.Equals(OperatingSystem, operatingSystem, StringComparison.OrdinalIgnoreCase))
+            {
+                OperatingSystemId = null;
+                OperatingSystemVersionId = null;
+            }
             OperatingSystem = operatingSystem;
         }
 

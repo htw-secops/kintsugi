@@ -4,6 +4,17 @@ using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Infrastructure.Persistence.Configurations;
 
+public sealed class KevDeviceClockConfiguration : IEntityTypeConfiguration<KevDeviceClock>
+{
+    public void Configure(EntityTypeBuilder<KevDeviceClock> builder)
+    {
+        builder.ToTable("kev_device_clocks");
+        builder.HasKey(c => new { c.DeviceKey, c.Cve });
+        builder.Property(c => c.DeviceKey).HasMaxLength(64);
+        builder.Property(c => c.Cve).HasMaxLength(128);
+    }
+}
+
 public class HostKevExposureConfiguration : IEntityTypeConfiguration<HostKevExposure>
 {
     public void Configure(EntityTypeBuilder<HostKevExposure> builder)
@@ -12,6 +23,7 @@ public class HostKevExposureConfiguration : IEntityTypeConfiguration<HostKevExpo
         builder.HasKey(e => e.Id);
         builder.Property(e => e.Product).HasMaxLength(512);
         builder.Property(e => e.InstalledVersion).HasMaxLength(512);
+        builder.Property(e => e.ProductsJson).HasColumnType("jsonb");
         builder.Property(e => e.Cve).HasMaxLength(128).IsRequired();
         builder.HasIndex(e => new { e.HostId, e.Cve }).IsUnique();
         builder.HasOne<Host>().WithMany().HasForeignKey(e => e.HostId).OnDelete(DeleteBehavior.Cascade);
@@ -120,6 +132,10 @@ public sealed class KevExposureRefreshConfiguration : IEntityTypeConfiguration<K
         builder.ToTable("kev_exposure_refresh");
         builder.HasKey(r => r.Id);
         builder.Property(r => r.Id).ValueGeneratedNever();
+        builder.Property(x => x.Coverage).HasConversion(
+            c => System.Text.Json.JsonSerializer.Serialize(c, (System.Text.Json.JsonSerializerOptions?)null),
+            json => System.Text.Json.JsonSerializer.Deserialize<KevCoverage>(json, (System.Text.Json.JsonSerializerOptions?)null))
+            .HasColumnType("jsonb");
         builder.Property(r => r.SyncedAtUtc).IsConcurrencyToken();
     }
 }

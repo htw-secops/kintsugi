@@ -11,11 +11,18 @@ import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/cve_impact.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 
-/// "Are we impacted by this CVE?" Type an id, get a yes or no.
-///
-/// The answer is deliberately lopsided. A "yes" is shown whenever Kintsugi cannot prove a "no", and the card says whether the
-/// yes is confirmed (a real match) or assumed (nothing could be ruled out). Clicking the verdict opens the explanation:
-/// why, the evidence per source, and what to fix.
+/// The wire contract treats an unknown impact conservatively. Only a verified
+/// match should appear as impacted, and a negative needs an explicit check.
+StatusChip impactVerdict(ImpactBasis basis, bool impacted) {
+  if (basis == ImpactBasis.confirmed && impacted) {
+    return const StatusChip('IMPACTED', statusKey: 'check-failed');
+  }
+  if (basis == ImpactBasis.checked && !impacted) {
+    return const StatusChip('NOT IMPACTED', statusKey: 'up-to-date');
+  }
+  return const StatusChip('UNKNOWN', statusKey: 'update-available');
+}
+
 final _cveShape = RegExp(r'^CVE-\d{4}-\d{4,}$', caseSensitive: false);
 
 class CveImpactCard extends StatefulWidget {
@@ -153,7 +160,7 @@ class _Verdict extends StatelessWidget {
 
   static String _basisLabel(ImpactBasis basis) => switch (basis) {
     ImpactBasis.confirmed => 'Confirmed',
-    ImpactBasis.assumed => 'Assumed',
+    ImpactBasis.assumed => 'Insufficient evidence',
     ImpactBasis.checked => 'Checked',
   };
 
@@ -178,12 +185,7 @@ class _Verdict extends StatelessWidget {
                       impact.cveId,
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    StatusChip(
-                      impact.impacted ? 'IMPACTED' : 'NOT IMPACTED',
-                      statusKey: impact.impacted
-                          ? 'check-failed'
-                          : 'up-to-date',
-                    ),
+                    impactVerdict(impact.basis, impact.impacted),
                     StatusChip.neutral(_basisLabel(impact.basis)),
                     if (impact.knownExploited)
                       const StatusChip('Exploited', statusKey: 'exploited'),
@@ -283,8 +285,7 @@ class _Explanation extends StatelessWidget {
           if (impact.fixes.isEmpty)
             HintText(
               impact.impacted
-                  ? 'Nothing is matched to a host yet, so there is nothing to patch. Once the affected products are known, '
-                        'check this CVE again.'
+                  ? 'Check inventory coverage and vendor guidance before ruling out exposure.'
                   : 'Nothing. No host runs an affected version.',
             )
           else

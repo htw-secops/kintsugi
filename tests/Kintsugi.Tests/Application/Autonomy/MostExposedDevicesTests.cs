@@ -21,7 +21,11 @@ public class MostExposedDevicesTests
     private static KevReading Reading(params KevDetection[] rows)
     {
         var marker = new KevExposureRefresh();
-        marker.Record(Now, Now, rows.Length);
+        marker.Record(Now, Now, rows.Length, new KevCoverage
+        {
+            ManagedDevices = 3, AssessedDevices = 3, OperatingSystems = 3, AssessedOperatingSystems = 3,
+            CatalogueUtc = Now.AddMinutes(-6), AdvisoryUtc = Now
+        });
         return new(marker, rows);
     }
 

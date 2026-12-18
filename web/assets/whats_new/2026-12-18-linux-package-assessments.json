@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "CVE Reporting and the KEV backlog now show how much of the fleet has been checked. Incomplete checks can still show confirmed detections, with earlier findings awaiting verification counted separately."
+    },
+    {
+      "kind": "fixed",
+      "text": "A failed or incomplete scan can no longer report a clean fleet. Devices become overdue more than 48 hours after their first open detection, and re-enrolment keeps that date while the exposure continues."
+    },
+    {
+      "kind": "improved",
+      "text": "Kintsugi checks installed versions against published advisories and Windows fixes. Patch now for a known-exploited CVE requires evidence that the offered update fixes the affected version."
+    },
+    {
+      "kind": "fixed",
+      "text": "Linux package checks prioritise versions that have never been assessed. Large advisories keep every CVE, and incomplete results stay pending for another check."
+    }
+  ]
+}

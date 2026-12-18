@@ -49,18 +49,20 @@ public class RequestCvePatchNowCommandHandler : IRequestHandler<RequestCvePatchN
     public async Task<CvePatchNowResultDto> Handle(RequestCvePatchNowCommand request, CancellationToken cancellationToken)
     {
         var cveId = request.CveId.Trim().ToUpperInvariant();
-        if (!(await _vulnerabilities.GetVulnerabilitiesByCveIdAsync([cveId], cancellationToken)).ContainsKey(cveId))
+        if (!(await _vulnerabilities.GetVulnerabilitiesByCveIdAsync([cveId], cancellationToken)).TryGetValue(cveId, out var vulnerability))
         {
             throw new NotFoundException($"No CVE {cveId} is known to this server.");
         }
 
         var now = DateTimeOffset.UtcNow;
-        var plan = (await _planner.PlanAsync([cveId], now, cancellationToken)).GetValueOrDefault(cveId) ?? CvePlan.Empty;
+        var plan = (await _planner.PlanAsync([vulnerability], now, cancellationToken)).GetValueOrDefault(cveId) ?? CvePlan.Empty;
 
         foreach (var target in plan.Targets)
         {
-            await _forcedRuns.AddAsync(
-                ForcedPatchRun.Request(target.HostId, target.Name, target.Platform, now, ForcedPatchRun.DefaultLifetime), cancellationToken);
+            var run = ForcedPatchRun.Request(target.HostId, target.Name, target.Platform, now, ForcedPatchRun.DefaultLifetime);
+            if (vulnerability.KnownExploited)
+                run.RequireVerification(cveId, IAutomaticPatchGuard.ManualKevRequester);
+            await _forcedRuns.AddAsync(run, cancellationToken);
             await _events.PatchNowRequestedAsync(target.HostId, target.Name, request.RequestedBy, now, cancellationToken);
         }
 

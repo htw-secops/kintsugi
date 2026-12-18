@@ -48,7 +48,8 @@ public record OperatingSystemSubject(
     private static readonly Regex MacOsVersion = new(@"\b(\d+(?:\.\d+){0,2})\b", RegexOptions.Compiled);
     private static readonly Regex WindowsRelease = new(@"\b(\d{2}H[12])\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex WindowsFamily = new(@"\bWindows\s+(Server\s+\d{4}|\d+)\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex WindowsBuild = new(@"\((\d{4,6})\)", RegexOptions.Compiled);
+    private static readonly Regex WindowsBuild = new(@"\(([0-9]{4,6})\)", RegexOptions.Compiled);
+    private static readonly Regex WindowsRevision = new(@"^(?:10\.0\.)?([0-9]{4,6})\.([0-9]{1,9})$", RegexOptions.Compiled);
 
     /// <summary>
     /// Derives the subject for <paramref name="host"/>, or null when it has reported no operating
@@ -142,9 +143,14 @@ public record OperatingSystemSubject(
         // thing that makes the answer honest — see the class remarks.
         if (!string.IsNullOrWhiteSpace(operatingSystemVersionId))
         {
-            var reportedBuild = operatingSystemVersionId.Trim();
-            var version = reportedBuild.StartsWith("10.0.", StringComparison.Ordinal) ? reportedBuild : $"10.0.{reportedBuild}";
-            return new OperatingSystemSubject(subjectKey, displayName, version, null);
+            var revision = WindowsRevision.Match(operatingSystemVersionId.Trim());
+            var current = WindowsBuild.Match(reported);
+            if (!revision.Success || !family.Success ||
+                (current.Success && current.Groups[1].Value != revision.Groups[1].Value))
+                return new OperatingSystemSubject(subjectKey, displayName, null,
+                    "Windows reported an invalid or conflicting build and revision. Await a complete check-in.");
+            return new OperatingSystemSubject(subjectKey, displayName,
+                $"10.0.{revision.Groups[1].Value}.{revision.Groups[2].Value}", null);
         }
 
         var build = WindowsBuild.Match(reported);

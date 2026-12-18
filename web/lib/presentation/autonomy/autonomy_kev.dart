@@ -9,11 +9,11 @@ import 'package:intl/intl.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../domain/entities/autonomy.dart';
+import '../vulnerabilities/kev_coverage_notice.dart';
 import 'exposure_report_dialog.dart';
 
-/// The least height both cards get when they sit side by side, so the calendar is as tall as the chart. It is the
-/// chart's natural height without the coverage warning (318 to 388px); with the warning the chart is taller and the
-/// calendar stays at this height. Stacked, neither card is padded.
+/// Matching minimum heights beside the calendar. Extra coverage lines can
+/// grow the card and stacked cards take only the room they need.
 const kevRowHeight = 390.0;
 
 /// Patch Tuesday (the second Tuesday of the month) for every month between [from] and [to], both days included.
@@ -116,27 +116,65 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
   Widget build(BuildContext context) {
     final palette = context.palette;
     const dark = KintsugiPalette.dark;
-    final points = widget.backlog.points;
     final today = widget.backlog.today;
+    final coverage = widget.backlog.currentCoverage;
     if (today == null || _expired) {
       return Container(
         key: const Key('kev-unavailable'),
         padding: const EdgeInsets.all(18),
         constraints: BoxConstraints(minHeight: widget.minHeight),
         decoration: BoxDecoration(color: palette.nav, borderRadius: BorderRadius.circular(12)),
-        child: Text('KEV backlog unavailable. Waiting for a current Kintsugi assessment.',
-            style: TextStyle(color: palette.onNav)),
+        child: KevCoverageNotice(coverage: _expired ? null : coverage, onNavy: true, available: false),
       );
     }
-    final axis = kevAxis(points.map((p) => p.devicesOpen).fold(0, math.max));
-    final tuesdays = patchTuesdays(points.first.dateUtc, points.last.dateUtc);
-    final lowCoverage = widget.assessed != null && widget.notAssessed != null && kevCoverageLow(widget.assessed!, widget.notAssessed!);
+    final points = widget.backlog.trendPoints;
+    final lowCoverage =
+        coverage == null &&
+        widget.assessed != null &&
+        widget.notAssessed != null &&
+        kevCoverageLow(widget.assessed!, widget.notAssessed!);
     final label = TextStyle(color: palette.navMuted, fontSize: 12);
+    final figures = Wrap(
+      spacing: 24,
+      runSpacing: 8,
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Figure(
+              value: '${today.withinTarget}',
+              words: 'within target',
+              colour: dark.amber,
+              key: const Key('kev-within'),
+            ),
+            if (today.dueWithin24Hours > 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                '${today.dueWithin24Hours} due soon',
+                key: const Key('kev-due'),
+                style: TextStyle(color: dark.red, fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+              Text('within 24 hours', style: label.copyWith(fontSize: 11)),
+            ],
+          ],
+        ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Figure(value: '${today.overdue}', words: 'overdue', colour: dark.red, key: const Key('kev-overdue')),
+            if (today.overdueNotSeen7Days > 0)
+              Text(
+                '${today.overdueNotSeen7Days} not seen in 7+ days',
+                key: const Key('kev-not-seen'),
+                style: label.copyWith(fontSize: 11),
+              ),
+          ],
+        ),
+      ],
+    );
 
     return Semantics(
       container: true,
-      label: 'KEV backlog: ${today.devicesOpen} devices with an exploited CVE open today, ${today.overdue} overdue, '
-          '${today.withinTarget} within target.',
       child: Container(
         key: const Key('kev-backlog'),
         constraints: BoxConstraints(minHeight: widget.minHeight),
@@ -146,99 +184,154 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: palette.navLine.withValues(alpha: 0.5)),
         ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text('KEV backlog', style: TextStyle(color: palette.onNav, fontSize: 16, fontWeight: FontWeight.w700))),
-            // Compact on purpose: the card is a fixed height beside the calendar (kevRowHeight), and the default 48px target would grow it.
-            TextButton(
-              key: const Key('kev-report'),
-              style: TextButton.styleFrom(
-                minimumSize: Size.zero,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                visualDensity: VisualDensity.compact,
-              ),
-              onPressed: () => showExposureReport(context),
-              child: const Text('Report'),
-            ),
-          ]),
-          Text(
-              '${today.devicesOpen} open devices. '
-              '${widget.backlog.target.isEmpty ? 'Fix within 48 hours of Kintsugi detection.' : widget.backlog.target}',
-              style: TextStyle(color: palette.navMuted, fontSize: 12.5)),
-          const SizedBox(height: 10),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-              child: SizedBox(
-                height: 170,
-                child: LayoutBuilder(builder: (context, box) {
-                  final plotWidth = box.maxWidth - _left - _right;
-                  return MouseRegion(
-                    onHover: (e) => setState(() => _hover = kevIndexAt(e.localPosition.dx - _left, plotWidth, [for (final p in points) p.dateUtc])),
-                    onExit: (_) => setState(() => _hover = null),
-                    child: CustomPaint(
-                      size: Size(box.maxWidth, 170),
-                      painter: _KevPainter(
-                        points: points,
-                        axis: axis,
-                        tuesdays: tuesdays,
-                        hover: _hover,
-                        overdue: dark.red,
-                        within: dark.amber,
-                        grid: palette.navLine.withValues(alpha: 0.5),
-                        ink: palette.onNav,
-                        muted: palette.navMuted,
-                        card: palette.nav,
-                      ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      'KEV backlog',
+                      style: TextStyle(color: palette.onNav, fontSize: 16, fontWeight: FontWeight.w700),
                     ),
-                  );
-                }),
-              ),
+                  ),
+                ),
+                // Keep the report next to the heading on small cards.
+                TextButton(
+                  key: const Key('kev-report'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: palette.navMuted,
+                    minimumSize: Size.zero,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: () => showExposureReport(context),
+                  child: const Text('Report', semanticsLabel: 'Open KEV exposure report'),
+                ),
+              ],
             ),
-            const SizedBox(width: 12),
-            SizedBox(
-              width: 140,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                _Figure(value: '${today.withinTarget}', words: 'within target', colour: dark.amber, key: const Key('kev-within')),
-                if (today.dueWithin24Hours > 0) ...[
-                  const SizedBox(height: 6),
-                  Text('${today.dueWithin24Hours} due soon', key: const Key('kev-due'), style: TextStyle(color: dark.red, fontSize: 13, fontWeight: FontWeight.w700)),
-                  Text('within 24 hours', style: label.copyWith(fontSize: 11)),
-                ],
-                const SizedBox(height: 6),
-                _Figure(value: '${today.overdue}', words: 'overdue', colour: dark.red, key: const Key('kev-overdue')),
-                if (today.overdueNotSeen7Days > 0)
-                  Text('${today.overdueNotSeen7Days} not seen in 7+ days', key: const Key('kev-not-seen'), style: label.copyWith(fontSize: 11)),
-              ]),
-            ),
-          ]),
-          if (points.length == 1)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text('Recording started today. The chart fills in one day at a time.', key: const Key('kev-first-day'), style: label),
-            ),
-          if (today.topCveId != null)
-            InkWell(
-              key: const Key('kev-top-cve'),
-              onTap: () => context.go(Routes.vulnerabilitiesFor(cve: today.topCveId)),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Text.rich(TextSpan(children: [
-                  TextSpan(text: 'On the most devices: ', style: label),
-                  TextSpan(text: '${today.topCveId} · ${today.topCveDevices} devices', style: TextStyle(color: palette.onNav, fontSize: 12.5, fontWeight: FontWeight.w700)),
-                  TextSpan(text: '  open CVE', style: TextStyle(color: dark.green, fontSize: 12)),
-                ])),
-              ),
-            ),
-          if (widget.backlog.syncedAtUtc case final at?)
-            Text('Assessed ${DateFormat('d MMM yyyy HH:mm').format(at.toUtc())} UTC', style: label),
-          if (lowCoverage)
             Text(
-              'Only ${widget.assessed} of ${widget.assessed! + widget.notAssessed!} applications and operating systems have been assessed, so these counts are a floor, not the fleet’s backlog.',
-              key: const Key('kev-coverage'),
-              style: TextStyle(color: dark.amber, fontSize: 12),
+              '${kevDetections(today.devicesOpen)} '
+              '${widget.backlog.target.isEmpty ? 'Fix within 48 hours of Kintsugi detection.' : widget.backlog.target}',
+              style: TextStyle(color: palette.navMuted, fontSize: 12.5),
             ),
-        ]),
+            const SizedBox(height: 6),
+            KevCoverageNotice(key: const Key('kev-coverage'), coverage: coverage, onNavy: true),
+            if (lowCoverage)
+              Text(
+                'Only ${widget.assessed} of ${widget.assessed! + widget.notAssessed!} applications and operating systems have been assessed.',
+                key: const Key('kev-coverage-titles'),
+                style: TextStyle(color: dark.amber, fontSize: 12),
+              ),
+            const SizedBox(height: 10),
+            if (points.isEmpty) ...[
+              figures,
+              const SizedBox(height: 8),
+              Text('The trend needs complete coverage.', style: label),
+            ] else ...[
+              LayoutBuilder(
+                builder: (context, box) {
+                  final plot = _plot(points, palette);
+                  if (box.maxWidth < 420) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [plot, const SizedBox(height: 8), figures],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: plot),
+                      const SizedBox(width: 12),
+                      SizedBox(width: 140, child: figures),
+                    ],
+                  );
+                },
+              ),
+              if (widget.backlog.series.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Recording started today. The chart fills in one day at a time.',
+                    key: const Key('kev-first-day'),
+                    style: label,
+                  ),
+                )
+              else if (points.length <= widget.backlog.series.length)
+                Text('Only complete assessments using the same method are shown.', style: label),
+            ],
+            if (today.devicesOpen > 0 && today.topCveId != null)
+              InkWell(
+                key: const Key('kev-top-cve'),
+                onTap: () => context.go(Routes.vulnerabilitiesFor(cve: today.topCveId)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(text: 'Detected on the most devices · ', style: label),
+                        TextSpan(
+                          text:
+                              '${today.topCveId} · ${today.topCveDevices} ${today.topCveDevices == 1 ? 'device' : 'devices'}',
+                          style: TextStyle(color: palette.onNav, fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                        TextSpan(
+                          text: '  Open CVE',
+                          style: TextStyle(color: palette.navMuted, fontSize: 12, decoration: TextDecoration.underline),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (widget.backlog.syncedAtUtc case final at?)
+              Text('Assessed ${DateFormat('d MMM yyyy HH:mm').format(at.toUtc())} UTC', style: label),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _plot(List<KevBacklogPoint> points, KintsugiPalette palette) {
+    const dark = KintsugiPalette.dark;
+    final axis = kevAxis(points.map((p) => p.devicesOpen).fold(0, math.max));
+    final tuesdays = patchTuesdays(points.first.dateUtc, points.last.dateUtc);
+    final days = [for (final p in points) p.dateUtc];
+    final date = DateFormat('d MMM yyyy');
+    return Semantics(
+      key: const Key('kev-trend'),
+      label:
+          'Devices with open KEVs detected by day, ${date.format(days.first)} to ${date.format(days.last)}. '
+          'Gaps mark days without a comparable assessment.',
+      child: SizedBox(
+        height: 170,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final plotWidth = box.maxWidth - _left - _right;
+            return MouseRegion(
+              onHover: (e) => setState(() => _hover = kevIndexAt(e.localPosition.dx - _left, plotWidth, days)),
+              onExit: (_) => setState(() => _hover = null),
+              child: CustomPaint(
+                size: Size(box.maxWidth, 170),
+                painter: _KevPainter(
+                  points: points,
+                  axis: axis,
+                  tuesdays: tuesdays,
+                  hover: _hover,
+                  overdue: dark.red,
+                  within: dark.amber,
+                  grid: palette.navLine.withValues(alpha: 0.5),
+                  ink: palette.onNav,
+                  muted: palette.navMuted,
+                  card: palette.nav,
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -254,11 +347,19 @@ class _Figure extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    return Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
-      Text(value, style: TextStyle(color: colour, fontSize: 24, fontWeight: FontWeight.w700)),
-      const SizedBox(width: 6),
-      Flexible(child: Text(words, style: TextStyle(color: palette.navMuted, fontSize: 12))),
-    ]);
+    return MergeSemantics(
+      child: Wrap(
+        spacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            value,
+            style: TextStyle(color: colour, fontSize: 24, fontWeight: FontWeight.w700),
+          ),
+          Text(words, style: TextStyle(color: palette.navMuted, fontSize: 12)),
+        ],
+      ),
+    );
   }
 }
 
@@ -361,7 +462,7 @@ class _KevPainter extends CustomPainter {
       for (var yy = _top; yy < y(0); yy += 6) {
         canvas.drawLine(Offset(px, yy), Offset(px, math.min(yy + 3, y(0))), Paint()..color = muted..strokeWidth = 1);
       }
-      if (px - lastLabel > 90) {
+      if (px - lastLabel > 90 && px + 90 < size.width) {
         _text(canvas, 'PATCH TUESDAY', Offset(px + 3, _top), size: 9.5);
         lastLabel = px;
       }
@@ -376,9 +477,9 @@ class _KevPainter extends CustomPainter {
       final p = points[i], px = x(p);
       canvas.drawLine(Offset(px, _top), Offset(px, y(0)), Paint()..color = ink.withValues(alpha: 0.6)..strokeWidth = 1);
       canvas.drawCircle(Offset(px, y(p.devicesOpen)), 4, Paint()..color = within);
-      final lines = [DateFormat('d MMM yyyy').format(p.dateUtc), '${p.devicesOpen} open', '${p.withinTarget} within target', '${p.overdue} overdue'];
-      const boxW = 118.0, boxH = 62.0;
-      final bx = px + 8 + boxW > size.width ? px - 8 - boxW : px + 8;
+      final lines = [DateFormat('d MMM yyyy').format(p.dateUtc), '${p.devicesOpen} detected', '${p.withinTarget} within target', '${p.overdue} overdue'];
+      const boxW = 144.0, boxH = 66.0;
+      final bx = px + 8 + boxW > size.width ? math.max(0.0, px - 8 - boxW) : px + 8;
       canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(bx, _top + 4, boxW, boxH), const Radius.circular(6)), Paint()..color = card);
       canvas.drawRRect(
         RRect.fromRectAndRadius(Rect.fromLTWH(bx, _top + 4, boxW, boxH), const Radius.circular(6)),

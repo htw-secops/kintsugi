@@ -5,11 +5,15 @@ import 'package:go_router/go_router.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
+import 'package:kintsugi_web/domain/entities/kev_coverage.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_kev.dart';
 
-KevBacklogPoint _day(DateTime d, {int open = 40, int within = 25, int overdue = 15, int due = 6, int notSeen = 9, String? cve = 'CVE-2026-0001', int devices = 31}) =>
+import '../support/kev_coverage.dart';
+
+KevBacklogPoint _day(DateTime d, {int open = 40, int within = 25, int overdue = 15, int due = 6, int notSeen = 9, String? cve = 'CVE-2026-0001', int devices = 31, KevCoverage? coverage}) =>
     KevBacklogPoint(
       dateUtc: d,
+      coverage: coverage,
       devicesOpen: open,
       withinTarget: within,
       overdue: overdue,
@@ -21,9 +25,10 @@ KevBacklogPoint _day(DateTime d, {int open = 40, int within = 25, int overdue = 
 
 final _today = DateTime.utc(2026, 11, 27);
 
-KevBacklog _backlog({int recorded = 0, KevBacklogPoint? today}) => KevBacklog(
-      series: [for (var i = recorded; i > 0; i--) _day(_today.subtract(Duration(days: i)), open: 30 + i, within: 20, overdue: 10 + i)],
-      today: today ?? _day(_today),
+KevBacklog _backlog({int recorded = 0, KevBacklogPoint? today, KevCoverage? coverage}) => KevBacklog(
+      series: [for (var i = recorded; i > 0; i--) _day(_today.subtract(Duration(days: i)), open: 30 + i, within: 20, overdue: 10 + i, coverage: coverage)],
+      today: today ?? _day(_today, coverage: coverage),
+      coverage: coverage,
       target: 'x',
     );
 
@@ -111,9 +116,25 @@ void main() {
     expect(kevCoverageLow(5, 5), isFalse);
   });
 
+  test('the chart keeps gaps for partial, unknown and differently assessed days', () {
+    KevBacklogPoint before(int days, KevCoverage? coverage) =>
+        _day(_today.subtract(Duration(days: days)), coverage: coverage);
+    final first = before(4, completeCoverage);
+    final today = _day(_today, coverage: completeCoverage);
+    final reading = KevBacklog(
+      series: [first, before(3, null), before(2, previousCoverage), before(1, partialCoverage)],
+      today: today,
+      target: '',
+    );
+    expect(reading.trendPoints, [first, today]);
+    expect(_backlog(coverage: completeCoverage, today: _day(_today, coverage: partialCoverage)).trendPoints, isEmpty);
+    expect(_backlog(coverage: partialCoverage, today: today).trendPoints, isEmpty);
+    expect(_backlog(coverage: previousCoverage, today: today).trendPoints, isEmpty);
+  });
+
   group('the card', () {
-    Future<void> pump(WidgetTester tester, KevBacklog backlog, {int? assessed, int? notAssessed, GoRouter? router}) async {
-      tester.view.physicalSize = const Size(900, 900);
+    Future<void> pump(WidgetTester tester, KevBacklog backlog, {int? assessed, int? notAssessed, GoRouter? router, double width = 900}) async {
+      tester.view.physicalSize = Size(width, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
       final home = Scaffold(
@@ -136,7 +157,7 @@ void main() {
     });
 
     testWidgets('says it started today when there is only one day, and draws no history', (tester) async {
-      await pump(tester, _backlog());
+      await pump(tester, _backlog(coverage: completeCoverage));
 
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('kev-first-day')), findsOneWidget);
@@ -144,10 +165,12 @@ void main() {
     });
 
     testWidgets('has no first-day note once there is a history', (tester) async {
-      await pump(tester, _backlog(recorded: 5));
+      await pump(tester, _backlog(recorded: 5, coverage: completeCoverage));
 
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('kev-first-day')), findsNothing);
+      expect(find.byKey(const Key('kev-trend')), findsOneWidget);
+      expect(find.textContaining('Complete KEV coverage'), findsOneWidget);
     });
 
     testWidgets('shows today\'s figures beside the chart', (tester) async {
@@ -168,13 +191,44 @@ void main() {
 
     testWidgets('warns when most of the fleet is unassessed, and only then', (tester) async {
       await pump(tester, _backlog(), assessed: 3, notAssessed: 1203);
-      expect(find.byKey(const Key('kev-coverage')), findsOneWidget);
+      expect(find.byKey(const Key('kev-coverage-titles')), findsOneWidget);
       expect(find.textContaining('Only 3 of 1206 applications and operating systems have been assessed'), findsOneWidget);
     });
 
-    testWidgets('has no warning for a well-assessed fleet, or when coverage is unknown', (tester) async {
+    testWidgets('legacy subject totals cannot certify a complete trend', (tester) async {
       await pump(tester, _backlog(), assessed: 900, notAssessed: 100);
-      expect(find.byKey(const Key('kev-coverage')), findsNothing);
+      expect(find.byKey(const Key('kev-coverage-titles')), findsNothing);
+      expect(find.text('KEV coverage unknown'), findsOneWidget);
+      expect(find.byKey(const Key('kev-trend')), findsNothing);
+    });
+
+    testWidgets('partial zero separates held detections and overlapping gaps on a narrow card', (tester) async {
+      final zero = _day(_today, open: 0, within: 0, overdue: 0, due: 0, notSeen: 0, cve: null, devices: 0);
+      await pump(tester, _backlog(recorded: 2, coverage: partialCoverage, today: zero), width: 300,
+          assessed: 1, notAssessed: 100);
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('Open KEVs detected on 0 devices.'), findsOneWidget);
+      expect(find.textContaining('Partial KEV coverage · 44 of 48 managed devices assessed'), findsOneWidget);
+      expect(find.textContaining('7 previous detections held for verification, excluded from current counts'), findsOneWidget);
+      expect(find.textContaining('Apps 180/250 · Operating systems 9/11 · Packages 2650/3000'), findsOneWidget);
+      expect(find.textContaining('Device gaps (may overlap) · 1 missing inventory · 2 stale · 3 pending · 4 failed · 1 unsupported'), findsOneWidget);
+      expect(find.textContaining('5 unmapped titles · 6 titles with suggested mappings'), findsOneWidget);
+      expect(find.textContaining('8 uncertain findings · 9 unresolved advisories'), findsOneWidget);
+      expect(find.byKey(const Key('kev-coverage-titles')), findsNothing);
+      expect(find.byKey(const Key('kev-trend')), findsNothing);
+      expect(find.byKey(const Key('kev-top-cve')), findsNothing);
+      expect(find.textContaining('7 devices'), findsNothing);
+      final installations = tester.widget<Text>(find.textContaining('Installations assessed'));
+      expect(installations.semanticsLabel, contains('180 of 250 applications'));
+    });
+
+    testWidgets('an unavailable backlog can explain holds without quoting a device count', (tester) async {
+      await pump(tester, KevBacklog(series: const [], today: null, target: '', coverage: partialCoverage));
+      expect(find.byKey(const Key('kev-unavailable')), findsOneWidget);
+      expect(find.textContaining('KEV results unavailable'), findsOneWidget);
+      expect(find.textContaining('7 previous detections held'), findsOneWidget);
+      expect(find.textContaining('Open KEVs detected on'), findsNothing);
+      expect(find.byKey(const Key('kev-trend')), findsNothing);
     });
 
     testWidgets('has no CVE line when no exploited CVE is open', (tester) async {
@@ -201,12 +255,14 @@ void main() {
       expect(find.text('vulns exploited=0&cve=CVE-2026-0001'), findsOneWidget);
     });
 
-    testWidgets('hovering a day does not throw', (tester) async {
-      await pump(tester, _backlog(recorded: 5));
+    testWidgets('a complete trend stacks on a narrow card and remains hoverable', (tester) async {
+      await pump(tester, _backlog(recorded: 5, coverage: completeCoverage), width: 300);
+      final chart = find.byKey(const Key('kev-trend'));
+      expect(tester.getBottomLeft(chart).dy, lessThan(tester.getTopLeft(find.byKey(const Key('kev-within'))).dy));
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
 
-      await mouse.moveTo(tester.getCenter(find.byType(CustomPaint).last));
+      await mouse.moveTo(tester.getCenter(chart));
       await tester.pump();
       await mouse.moveTo(const Offset(2000, 2000));
       await tester.pump();

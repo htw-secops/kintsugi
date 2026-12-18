@@ -579,58 +579,118 @@ const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstal
 /// `firefox`, and the registry as `Mozilla Firefox 154.0.1 (x64 en-US)` — so the join has to be made
 /// on every key each side can offer.
 pub fn scan_installed_programs(managed_keys: &ManagedKeys) -> Vec<InstalledApp> {
-    let mut entries = Vec::new();
+    scan_program_inventory(managed_keys).apps
+}
 
+/// The extra versions carry no user identity, patch identifiers, upgrade targets or executable work.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedVersion {
+    name: String,
+    version: String,
+    per_user: bool,
+}
+
+pub struct ProgramInventory {
+    pub apps: Vec<InstalledApp>,
+    pub observations: Vec<ObservedVersion>,
+    pub complete: bool,
+    pub all_profiles_scanned: bool,
+}
+
+pub fn scan_program_inventory(managed_keys: &ManagedKeys) -> ProgramInventory {
+    let mut entries = Vec::new();
+    let mut complete = true;
+    let mut loaded = HashSet::new();
     for (root, flags) in [
         (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY),
         (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_32KEY),
         (HKEY_CURRENT_USER, KEY_READ),
     ] {
-        let key = match RegKey::predef(root).open_subkey_with_flags(UNINSTALL_KEY, flags) {
-            Ok(key) => key,
+        match RegKey::predef(root).open_subkey_with_flags(UNINSTALL_KEY, flags) {
+            Ok(key) => complete &= read_programs(&key, flags, root == HKEY_CURRENT_USER, &mut entries),
+            Err(err) if root == HKEY_CURRENT_USER && err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
                 crate::logging::warn(&format!("could not read an uninstall registry view: {err}"));
-                continue;
-            }
-        };
-
-        for subkey_name in key.enum_keys().flatten() {
-            let Ok(subkey) = key.open_subkey_with_flags(&subkey_name, flags) else {
-                continue;
-            };
-
-            if let Some(mut entry) = read_uninstall_entry(&subkey, &subkey_name, managed_keys) {
-                entry.per_user = root == HKEY_CURRENT_USER;
-                entries.push(entry);
+                complete = false;
             }
         }
     }
 
-    // The agent runs as SYSTEM, so HKCU above is SYSTEM's own (nearly empty) hive. Every signed-in
-    // user's hive is loaded under HKEY_USERS, and per-user installs (Teams, VS Code user installs,
-    // ...) live there, so without this they keep showing whatever stale version a machine-wide
-    // entry — or nothing — says.
+    // SYSTEM sees signed-in users under HKEY_USERS. Do not mount other profiles, and never infer
+    // that a per-user installation has been removed just because its owner is signed out.
     if let Ok(users) = RegKey::predef(HKEY_USERS).open_subkey_with_flags("", KEY_READ) {
-        for sid in users.enum_keys().flatten() {
+        for item in users.enum_keys() {
+            let Ok(sid) = item else {
+                complete = false;
+                continue;
+            };
             if !is_user_hive_sid(&sid) {
                 continue;
             }
-            let Ok(key) = users.open_subkey_with_flags(format!(r"{sid}\{UNINSTALL_KEY}"), KEY_READ) else {
-                continue;
-            };
-            for subkey_name in key.enum_keys().flatten() {
-                let Ok(subkey) = key.open_subkey_with_flags(&subkey_name, KEY_READ) else {
-                    continue;
-                };
-                if let Some(mut entry) = read_uninstall_entry(&subkey, &subkey_name, managed_keys) {
-                    entry.per_user = true;
-                    entries.push(entry);
-                }
+            match users.open_subkey_with_flags(format!(r"{sid}\{UNINSTALL_KEY}"), KEY_READ) {
+                Ok(key) => complete &= read_programs(&key, KEY_READ, true, &mut entries),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => complete = false,
             }
+            loaded.insert(sid.to_ascii_uppercase());
+        }
+    } else {
+        complete = false;
+    }
+    let all_profiles_scanned = complete && RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", KEY_READ | KEY_WOW64_64KEY)
+        .is_ok_and(|profiles| profiles.enum_keys().all(|item| {
+            item.is_ok_and(|sid| !is_user_hive_sid(&sid) || loaded.contains(&sid.to_ascii_uppercase()))
+        }));
+    let (apps, observations) = reduce_programs(entries, managed_keys);
+    ProgramInventory { apps, observations, complete, all_profiles_scanned }
+}
+
+fn read_programs(key: &RegKey, flags: u32, per_user: bool, entries: &mut Vec<UninstallEntry>) -> bool {
+    let mut complete = true;
+    for item in key.enum_keys() {
+        let Ok(name) = item else {
+            complete = false;
+            continue;
+        };
+        let Ok(subkey) = key.open_subkey_with_flags(&name, flags) else {
+            complete = false;
+            continue;
+        };
+        if let Some(mut entry) = read_uninstall_entry(&subkey, &name) {
+            entry.per_user = per_user;
+            entries.push(entry);
         }
     }
+    complete
+}
 
-    keep_one_per_name(resolve_colliding_entries(entries))
+fn reduce_programs(entries: Vec<UninstallEntry>, managed: &ManagedKeys) -> (Vec<InstalledApp>, Vec<ObservedVersion>) {
+    let (claimed, remaining): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| {
+        let id = entry.app.application_identifier.as_deref().unwrap_or_default();
+        managed.claims(id, &entry.reported_name) || managed.claims(id, &entry.app.name)
+    });
+    // Preserve the original collision and patch selection order. Keep potentially hidden copies
+    // from both sets, including those shadowed by a package manager's preferred version.
+    let remaining = resolve_colliding_entries(remaining);
+    let observations = remaining.iter().chain(&claimed).map(|entry| ObservedVersion {
+        name: entry.app.name.clone(), version: entry.app.version.clone(), per_user: entry.per_user,
+    }).collect();
+    (keep_one_per_name(remaining), observations)
+}
+
+pub fn additional_versions(apps: &[InstalledApp], observed: Vec<ObservedVersion>) -> Vec<ObservedVersion> {
+    let mut primary = HashMap::new();
+    for app in apps {
+        primary.entry(app.name.trim().to_lowercase()).or_insert(app);
+    }
+    let mut seen = HashSet::new();
+    observed.into_iter().filter(|item| {
+        let key = item.name.trim().to_lowercase();
+        primary.get(&key).is_some_and(|app| app.version != item.version || item.per_user != app.per_user_only.unwrap_or(false))
+            && seen.insert((key, item.version.clone(), item.per_user))
+    }).collect()
 }
 
 /// Whether a `HKEY_USERS` subkey name is a real user's hive: not `.DEFAULT`, not the `_Classes`
@@ -741,7 +801,7 @@ struct UninstallEntry {
 /// entries, and every component an installer registered but hid. The filtering below is what the
 /// `com.apple.` bundle-identifier check is on macOS — without it this reports several hundred
 /// entries per host, most of them noise.
-fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, managed_keys: &ManagedKeys) -> Option<UninstallEntry> {
+fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str) -> Option<UninstallEntry> {
     let reported_name: String = subkey.get_value("DisplayName").ok()?;
     let reported_name = reported_name.trim().to_string();
     if reported_name.is_empty() {
@@ -790,15 +850,6 @@ fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, managed_keys: &Manag
         .filter(|v| !v.is_empty());
 
     let name = display_name_without_version(&reported_name, display_version.as_deref());
-
-    // Asked under both spellings. A package manager's key set holds whatever *it* calls the
-    // application: winget correlating this same entry reports the registry's own unstripped
-    // `DisplayName`, while a catalog name ("LibreOffice") only ever matches the stripped one.
-    // Missing the join either way round is silent — it reports one install twice, which is two
-    // competing upgrade paths for it.
-    if managed_keys.claims(&application_identifier, &reported_name) || managed_keys.claims(&application_identifier, &name) {
-        return None;
-    }
 
     let version = display_version.unwrap_or_else(|| "unknown".to_string());
 
@@ -1824,6 +1875,42 @@ mod tests {
 
     fn entry(name: &str, version: &str, id: &str, per_user: bool) -> UninstallEntry {
         UninstallEntry { app: app(name, version, id), reported_name: name.to_string(), per_user }
+    }
+
+    #[test]
+    fn reporting_retains_hidden_user_versions_without_changing_the_upgrade_target() {
+        for claimed in [false, true] {
+            let mut keys = ManagedKeys::default();
+            if claimed {
+                keys.insert("Google Chrome");
+            }
+            let (mut apps, observed) = reduce_programs(vec![
+                entry("Google Chrome", "157.0", "machine", false),
+                entry("google chrome", "147.0", "private-id", true),
+                entry("Google Chrome", "147.0", "other-id", true),
+            ], &keys);
+            if claimed {
+                assert!(apps.is_empty());
+                apps.push(app("Google Chrome", "157.0", "Google.Chrome"));
+            }
+            assert_eq!(apps.len(), 1);
+            assert_eq!(apps[0].version, "157.0");
+            let extras = additional_versions(&apps, observed);
+            assert_eq!(serde_json::to_value(&extras).unwrap(), serde_json::json!([
+                {"name": "google chrome", "version": "147.0", "perUser": true}
+            ]));
+        }
+    }
+
+    #[test]
+    fn same_version_user_copy_is_evidence_for_later_signed_out_reports() {
+        let (apps, observed) = reduce_programs(vec![
+            entry("Browser", "1", "machine", false),
+            entry("Browser", "1", "other", true),
+        ], &ManagedKeys::default());
+        let extra = additional_versions(&apps, observed);
+        assert_eq!(extra.len(), 1);
+        assert!(extra[0].per_user);
     }
 
     #[test]

@@ -945,10 +945,17 @@ so the exploited set is the default view and a list, everything else is a number
 `GetVulnerabilityOverviewQuery.KnownExploitedOnly` applies that filter *server-side* — the two are
 different questions of the database, not a client-side hide.
 
-**A finding can be marked not affected, per product, from its detail panel.** The "Not Affected…" button sits on
-the first row of each mapped product (never a package, which has no mapping) and asks for a reason. The decisions are
-listed under the table with Undo, because each one removes findings from every number on the page. Why it exists and
-what it changes on the server is in `src/CLAUDE.md`, "Vulnerability assessment".
+**Coverage travels with the readings.** CVE Reporting, the backlog, most exposed devices
+and the exposure report show current detections separately from held findings. Missing or
+malformed coverage is unknown. A gap cannot present a green zero. Device reasons can overlap.
+Only complete readings with the same method support a trend or forecast. The device detail
+panel shows the CISA detection time separately from the listing date and VulnCheck-only matches.
+
+**Reviewed exceptions have version scope.** The Not Affected action requires a reason and
+binds the decision to matched installed versions of the reviewed product. The list shows
+those versions, marks old unbound decisions for review and offers Undo. A package has no CPE
+mapping to override. The remediation panel explains the per-device 48-hour clock and marks a
+confirmed finding for review if the proposed update cannot be verified.
 
 **CVE Reporting opens with "Are we impacted?" (`cve_impact_card.dart`).** One CVE id in, a yes or no out, from
 `GET /api/admin/vulnerabilities/impact/{id}`; the rule is in `src/CLAUDE.md`. The card draws what the server sent: it never works a

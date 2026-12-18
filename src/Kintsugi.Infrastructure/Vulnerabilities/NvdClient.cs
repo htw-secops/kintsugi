@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Kintsugi.Application.Common.Exceptions;
@@ -24,8 +25,13 @@ namespace Kintsugi.Infrastructure.Vulnerabilities;
 /// singleton beside this client for the same reason <c>VantaAccessTokenProvider</c> is.
 /// </para>
 /// </remarks>
-public class NvdClient : INvdClient
+public partial class NvdClient : INvdClient, INvdKevClient
 {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        AllowDuplicateProperties = false
+    };
+
     private const string CveEndpoint = "https://services.nvd.nist.gov/rest/json/cves/2.0";
     private const string CpeEndpoint = "https://services.nvd.nist.gov/rest/json/cpes/2.0";
 
@@ -51,6 +57,7 @@ public class NvdClient : INvdClient
         _httpClient = httpClient;
         // NVD is habitually slow under load and answers a wide query in tens of seconds.
         _httpClient.Timeout = TimeSpan.FromSeconds(120);
+        _httpClient.MaxResponseContentBufferSize = 64 * 1024 * 1024;
         _rateLimiter = rateLimiter;
         _logger = logger;
     }
@@ -65,7 +72,7 @@ public class NvdClient : INvdClient
 
         for (var page = 0; page < MaxCvePages; page++)
         {
-            var url = $"{CveEndpoint}?virtualMatchString={Uri.EscapeDataString(cpeName)}&resultsPerPage={CvePageSize}&startIndex={startIndex}";
+            var url = $"{CveEndpoint}?cpeName={Uri.EscapeDataString(cpeName)}&isVulnerable&resultsPerPage={CvePageSize}&startIndex={startIndex}";
             var response = await GetAsync<CveResponse>(url, apiKey, cancellationToken);
 
             if (response?.Vulnerabilities is null || response.StartIndex != startIndex ||
@@ -86,7 +93,11 @@ public class NvdClient : INvdClient
                     continue;
                 }
 
-                records.Add(ToRecord(item.Cve));
+                var record = ToRecord(item.Cve);
+                if (subject is { } product && Compile(record.CveId, item.Cve.Configurations) is { } advisory &&
+                    advisory.Applies(product.Key, NumericVersion(product.Version), null) == true)
+                    record = record with { VersionProven = true, AffectedBeforeVersion = advisory.UpperBound(product.Key) };
+                records.Add(record);
             }
 
             startIndex += response.Vulnerabilities.Count;
@@ -158,7 +169,7 @@ public class NvdClient : INvdClient
                 continue;
             }
 
-            var (part, vendor, prod, _) = parts.Value;
+            var (part, vendor, prod) = parts.Value.Key;
             var key = $"{part}:{vendor}:{prod}";
             var title = product.Cpe.Titles?.FirstOrDefault(t => t.Lang == "en")?.Title;
 
@@ -204,12 +215,12 @@ public class NvdClient : INvdClient
                     "NVD refused the request for exceeding its rate limit. An API key raises the limit from 5 to 50 requests per 30 seconds.");
             }
 
-            if (!response.IsSuccessStatusCode)
+            if (response.StatusCode != HttpStatusCode.OK)
             {
                 throw new ExternalServiceException($"NVD answered {(int)response.StatusCode} {response.ReasonPhrase}.");
             }
 
-            return await response.Content.ReadFromJsonAsync<T>(cancellationToken);
+            return await response.Content.ReadFromJsonAsync<T>(JsonOptions, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
@@ -222,7 +233,12 @@ public class NvdClient : INvdClient
     /// escapes — a product token legitimately contains an escaped colon, and splitting naively
     /// would read the tail of one component as the head of the next.
     /// </summary>
-    private readonly record struct Cpe(string Part, string Vendor, string Product, string Version);
+    private readonly record struct Cpe(string Part, string Vendor, string Product, string Version,
+        string Update, string Edition, string Language, string SoftwareEdition, string TargetSoftware,
+        string Hardware, string Other)
+    {
+        public KevProduct Key => new(Part.ToLowerInvariant(), Vendor.ToLowerInvariant(), Product.ToLowerInvariant());
+    }
 
     private static Cpe? SplitCpe(string cpeName)
     {
@@ -256,10 +272,11 @@ public class NvdClient : INvdClient
 
         // cpe:2.3:<part>:<vendor>:<product>:...
         return !escaped && components.Count == 13 && components[0] == "cpe" && components[1] == "2.3"
-            ? new Cpe(components[2], components[3], components[4], components[5]) : null;
+            ? new Cpe(components[2], components[3], components[4], components[5], components[6], components[7],
+                components[8], components[9], components[10], components[11], components[12]) : null;
     }
 
-    // virtualMatchString returns candidates, including wildcard product entries whose bounds rule out
+    // NVD results can contain wildcard product entries whose bounds rule out
     // this version. This is a proof of exclusion only. A positive alternative, a negation, unrecognised
     // structure or version syntax, or no exact product evidence leaves the candidate in place. Environmental
     // prerequisites (vulnerable=false) never define the affected version of this product.
@@ -452,8 +469,8 @@ public class NvdClient : INvdClient
         [property: JsonPropertyName("references")] IReadOnlyList<CveReference>? References,
         [property: JsonPropertyName("configurations")] IReadOnlyList<Configuration>? Configurations);
 
-    private record Configuration(bool Negate, IReadOnlyList<Node>? Nodes);
-    private record Node(bool Negate, IReadOnlyList<Criterion>? CpeMatch);
+    private record Configuration(bool Negate, IReadOnlyList<Node>? Nodes, string? Operator);
+    private record Node(bool Negate, IReadOnlyList<Criterion>? CpeMatch, string? Operator);
     private record Criterion(bool? Vulnerable, string? Criteria, string? VersionStartIncluding,
         string? VersionStartExcluding, string? VersionEndIncluding, string? VersionEndExcluding);
 

@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using Kintsugi.Domain.Entities;
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
 
@@ -13,8 +15,20 @@ public sealed record IntegrationKevFindingsResponse(
     [property: JsonPropertyName("synced_at")] DateTimeOffset? SyncedAt,
     [property: JsonPropertyName("valid_until")] DateTimeOffset? ValidUntil,
     [property: JsonPropertyName("source_ok")] bool SourceOk,
-    [property: JsonPropertyName("findings")] IReadOnlyList<IntegrationKevFinding> Findings)
+    [property: JsonPropertyName("findings")] IReadOnlyList<IntegrationKevFinding> Findings,
+    [property: JsonIgnore] KevCoverage? Coverage = null)
 {
+    private static readonly JsonSerializerOptions Wire = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+
+    [JsonPropertyName("coverage")]
+    public JsonElement? CoverageDetails => Coverage == null ? null : JsonSerializer.SerializeToElement(Coverage, Wire);
+
+    [JsonPropertyName("partial")]
+    public bool Partial => !SourceOk || Coverage?.Partial != false;
+
+    [JsonPropertyName("assessment_version")]
+    public string? AssessmentVersion => Coverage?.AssessmentVersion;
+
     [JsonPropertyName("source")]
     public string Source => IntegrationKevFinding.KintsugiSource;
 }
@@ -38,7 +52,8 @@ public sealed record IntegrationKevFinding(
     [property: JsonPropertyName("mismatch")] bool Mismatch,
     [property: JsonPropertyName("asset_status")] string? AssetStatus,
     [property: JsonPropertyName("last_seen_at")] DateTimeOffset? LastSeenAt,
-    [property: JsonPropertyName("cvss_vector")] string? CvssVector)
+    [property: JsonPropertyName("cvss_vector")] string? CvssVector,
+    [property: JsonPropertyName("evidence_source")] string? EvidenceSource = null)
 {
     /// <summary><c>source</c> of a row that comes from Kintsugi's own assessment.</summary>
     public const string KintsugiSource = "kintsugi";
@@ -54,15 +69,15 @@ public sealed class GetIntegrationKevFindingsQueryHandler(IKevExposureRepository
         var reading = await exposures.ReadAsync(cancellationToken);
         var now = time.GetUtcNow();
         if (reading == null || !reading.IsCurrent(now))
-            return new(now, reading?.Refresh.SyncedAtUtc, reading?.Refresh.ValidUntilUtc, false, []);
+            return new(now, reading?.Refresh.SyncedAtUtc, reading?.Refresh.ValidUntilUtc, false, [], reading?.Refresh.Coverage);
 
         var findings = reading.Managed().Concat(reading.Findings.Where(f => string.IsNullOrWhiteSpace(f.Serial)))
             .OrderBy(f => f.Serial ?? f.Hostname, StringComparer.Ordinal)
             .ThenBy(f => f.Cve, StringComparer.Ordinal)
             .Select(f => new IntegrationKevFinding(IntegrationKevFinding.KintsugiSource, f.Cve,
-                f.Serial, f.Hostname, f.Product, f.Version, null, null, f.FoundAt, f.FoundAt,
-                null, f.CatalogueDueDate, IntegrationKevFinding.Open, false, f.AssetStatus, f.LastSeenUtc, f.CvssVector))
+                f.Serial, f.Hostname, f.Product, f.Version, f.FixedVersion, f.Kb, f.FoundAt, f.FoundAt,
+                null, f.CatalogueDueDate, IntegrationKevFinding.Open, false, f.AssetStatus, f.LastSeenUtc, f.CvssVector, f.EvidenceSource))
             .ToList();
-        return new(now, reading.Refresh.SyncedAtUtc, reading.Refresh.ValidUntilUtc, true, findings);
+        return new(now, reading.Refresh.SyncedAtUtc, reading.Refresh.ValidUntilUtc, true, findings, reading.Refresh.Coverage);
     }
 }

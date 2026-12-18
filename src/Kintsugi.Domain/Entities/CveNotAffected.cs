@@ -4,25 +4,9 @@ using Kintsugi.Domain.Exceptions;
 
 namespace Kintsugi.Domain.Entities;
 
-/// <summary>
-/// An administrator's decision that one CVE does not affect one product (a <see cref="CpeMapping"/>), at any version,
-/// whatever NVD's search answers.
-/// </summary>
-/// <remarks>
-/// <para>
-/// NVD evaluates the version ranges and nothing here second-guesses them (see "Vulnerability assessment" in
-/// src/CLAUDE.md). This is the one way round a wrong answer, and it is a person's call, made with a reason, like
-/// confirming a mapping. It exists because NVD's own API matched CVE-2011-0609, a 2011 Flash Player bug whose record
-/// limits Acrobat to 9.0-10.0.1, against every Acrobat version, the newest included. That one false match was the
-/// fleet's only known-exploited finding: the KEV backlog could never reach zero, and the known-exploited pass forced
-/// an Acrobat update every day for the wrong reason.
-/// </para>
-/// <para>
-/// Per product, not per version, because what it corrects is a claim about the product. The assessment stage drops
-/// the CVE from NVD's answer for every version of the mapping, and recording one deletes the matches it already
-/// produced, so every count and screen reads the same rows as before (<c>vulnerability_matches</c>).
-/// </para>
-/// </remarks>
+/// <summary>An administrator's documented exclusion for the matched versions of one confirmed
+/// product. A new version or a mapping repoint requires a fresh decision. Older decisions without
+/// product and version evidence stay visible for review.</summary>
 public class CveNotAffected : BaseEntity
 {
     public const int MaxReasonLength = 1000;
@@ -41,6 +25,21 @@ public class CveNotAffected : BaseEntity
 
     /// <summary>Who decided, from the admin session.</summary>
     public string DecidedBy { get; private set; } = string.Empty;
+
+    public string? Vendor { get; private set; }
+    public string? Product { get; private set; }
+    public string[]? Versions { get; private set; }
+
+    public void Bind(CpeMapping mapping, IEnumerable<string> versions)
+    {
+        if (mapping.Id != CpeMappingId) throw new DomainException("The decision belongs to a different product.");
+        Vendor = mapping.Vendor;
+        Product = mapping.Product;
+        Versions = versions.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    public bool AppliesTo(CpeMapping mapping, string version) => mapping.IsAssessable && mapping.Id == CpeMappingId &&
+        mapping.Vendor == Vendor && mapping.Product == Product && Versions?.Contains(version, StringComparer.Ordinal) == true;
 
     private CveNotAffected()
     {

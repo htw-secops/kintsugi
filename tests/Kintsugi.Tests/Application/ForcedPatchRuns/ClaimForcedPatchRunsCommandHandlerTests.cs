@@ -61,6 +61,32 @@ public class ClaimForcedPatchRunsCommandHandlerTests
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("CVE-2026-2222")]
+    [InlineData("CVE-2026-1111")]
+    public async Task PickupRechecksTheExactAutomaticCveAndKeepsManualWorkIndependent(string? approval)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var manual = ForcedPatchRun.Request(_host.Id, "Manual", "macOS", now, ForcedPatchRun.DefaultLifetime);
+        var automatic = ForcedPatchRun.Request(_host.Id, "Browser", "macOS", now, ForcedPatchRun.DefaultLifetime);
+        automatic.RequireVerification("CVE-2026-1111", "automatic");
+        _forcedPatchRunRepository.Setup(r => r.GetCollectableForHostAsync(_host.Id, It.IsAny<DateTimeOffset>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync([manual, automatic]);
+        var guard = new Mock<IAutomaticPatchGuard>(MockBehavior.Strict);
+        guard.Setup(g => g.ApproveAsync(_host, "Browser", "macOS", "automatic", null,
+            "CVE-2026-1111", It.IsAny<CancellationToken>())).ReturnsAsync(approval);
+        var handler = new ClaimForcedPatchRunsCommandHandler(_hostRepository.Object, _forcedPatchRunRepository.Object,
+            _unitOfWork.Object, Mock.Of<IHostEventRecorder>(), guard.Object);
+        var claimed = await handler.Handle(new("SERIAL-MAC"), CancellationToken.None);
+
+        Assert.NotNull(manual.CollectedUtc);
+        Assert.Contains(claimed, r => r.ApplicationName == "Manual");
+        Assert.Equal(approval == automatic.AutomaticCve, automatic.CollectedUtc.HasValue);
+        Assert.Equal(approval == automatic.AutomaticCve ? 2 : 1, claimed.Count);
+        guard.VerifyAll();
+    }
+
     [Fact]
     public async Task Handle_WritesNothingWhenThereIsNothingToHandOver()
     {

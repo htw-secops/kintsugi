@@ -89,6 +89,7 @@ public class ContainmentRulesTests
     [InlineData(RemediationStatus.ServerWindow, "Windows Server isn't updated unattended")]
     [InlineData(RemediationStatus.InMaintenance, "3 hosts are in maintenance mode")]
     [InlineData(RemediationStatus.DiskFull, "3 hosts don't have room")]
+    [InlineData(RemediationStatus.ReviewFix, "Verify the vendor fix")]
     public void EachNonPatchableStatus_HasItsStep(RemediationStatus status, string expected)
     {
         var steps = ContainmentRules.Steps(Cve(), Subject(status));

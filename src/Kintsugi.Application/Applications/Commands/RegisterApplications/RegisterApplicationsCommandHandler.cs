@@ -40,7 +40,55 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         var host = await _hostRepository.GetBySerialNumberAsync(request.SerialNumber, cancellationToken)
             ?? throw new NotFoundException($"No host is registered with serial number '{request.SerialNumber}'.");
 
-        var previouslyReported = await _installedApplicationRepository.GetByHostIdAsync(host.Id, cancellationToken);
+        // Explicit failure preserves both the primary installations and their hidden copies.
+        // Older agents cannot attest to an empty scan. Never reconcile patch failures from one.
+        var complete = request.ApplicationInventoryComplete ?? request.Applications.Count > 0;
+        var additional = new List<ReportedApplicationVersion>();
+        var applicationCount = complete
+            ? await ReplaceApplicationsAsync(host.Id, request.Applications, request.AdditionalApplicationVersions,
+                additional, cancellationToken) : 0;
+
+        // Operating-system packages, if the agent sent any. Note what does *not* happen to them:
+        // no upgrade path is upserted, no package manager is recognized, nothing is linked as a
+        // parent. They are inventory for the vulnerability assessment and are invisible
+        // everywhere else — see InstalledPackage.
+        // Before the completeness flag, Linux sent [] on command failure and truncated at 5,000.
+        // Retain the last trustworthy inventory in both cases, including during a rolling upgrade.
+        var packages = PackageStatus(host.OperatingSystemId, request);
+        var packageCount = packages is PackageScan.Complete or PackageScan.Legacy
+            ? await ReplacePackagesAsync(host.Id, request.Packages!, cancellationToken) : 0;
+        await _installedPackageRepository.RecordInventoryAsync(host.Id, DateTimeOffset.UtcNow, complete,
+            packages, additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null, cancellationToken);
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return new RegisterApplicationsResult(host.Id, applicationCount, packageCount);
+    }
+
+    private static PackageScan PackageStatus(string? distribution, RegisterApplicationsCommand request)
+    {
+        if (request.Packages == null)
+            return request.PackageInventoryComplete == null ? PackageScan.Omitted : PackageScan.Incomplete;
+        if (request.PackageInventoryComplete == false) return PackageScan.Incomplete;
+
+        // A legacy scan could fall through to a different manager on failure. An RPM
+        // reported as a Debian package (or vice versa) cannot establish applicability.
+        var source = distribution?.Trim().ToLowerInvariant() switch
+        {
+            "ubuntu" or "debian" => "dpkg",
+            "rocky" or "almalinux" or "rhel" or "redhat" or "sles" or "sled" or "opensuse-leap" => "rpm",
+            "alpine" => "apk",
+            _ => null
+        };
+        if (source != null && request.Packages.Any(p => p.Source != source)) return PackageScan.Incomplete;
+        if (request.PackageInventoryComplete == true) return PackageScan.Complete;
+        return request.Packages.Count is > 0 and < 5000 ? PackageScan.Legacy : PackageScan.Incomplete;
+    }
+
+    private async Task<int> ReplaceApplicationsAsync(Guid hostId, IReadOnlyList<ApplicationEntry> applications,
+        IReadOnlyList<ReportedApplicationVersion>? observations, List<ReportedApplicationVersion> additional,
+        CancellationToken cancellationToken)
+    {
+        var previouslyReported = await _installedApplicationRepository.GetByHostIdAsync(hostId, cancellationToken);
         _installedApplicationRepository.RemoveRange(previouslyReported);
 
         // First pass: construct every entity (deduping repeated names) so
@@ -48,14 +96,14 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // a child can be reported before or after its package manager.
         var entitiesByName = new Dictionary<string, InstalledApplication>(StringComparer.OrdinalIgnoreCase);
         var newlyReported = new List<InstalledApplication>();
-        foreach (var entry in request.Applications)
+        foreach (var entry in applications)
         {
             if (entitiesByName.ContainsKey(entry.Name))
             {
                 continue;
             }
 
-            var entity = new InstalledApplication(host.Id, entry.Name, entry.Version, entry.ApplicationIdentifier, entry.UpdateAvailable, entry.PerUserOnly == true);
+            var entity = new InstalledApplication(hostId, entry.Name, entry.Version, entry.ApplicationIdentifier, entry.UpdateAvailable, entry.PerUserOnly == true);
             entitiesByName[entry.Name] = entity;
             newlyReported.Add(entity);
         }
@@ -65,7 +113,7 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         // An unmatched or self-referencing PackageManager is left standalone
         // rather than rejected — the report as a whole shouldn't fail over
         // one mistagged entry.
-        foreach (var entry in request.Applications)
+        foreach (var entry in applications)
         {
             if (string.IsNullOrEmpty(entry.PackageManager))
             {
@@ -82,26 +130,31 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
 
         await _installedApplicationRepository.AddRangeAsync(newlyReported, cancellationToken);
 
-        await UpsertPackageManagerUpgradePathsAsync(request.Applications, cancellationToken);
+        await UpsertPackageManagerUpgradePathsAsync(applications, cancellationToken);
 
-        // Operating-system packages, if the agent sent any. Note what does *not* happen to them:
-        // no upgrade path is upserted, no package manager is recognized, nothing is linked as a
-        // parent. They are inventory for the vulnerability assessment and are invisible
-        // everywhere else — see InstalledPackage.
-        var packageCount = await ReplacePackagesAsync(host.Id, request.Packages, cancellationToken);
+        // Canonicalize the name against this report. An extra version cannot create a new
+        // managed application, grant an update capability, or redirect the primary installation.
+        var copies = applications.Select(a => new ReportedApplicationVersion(a.Name, a.Version, a.PerUserOnly == true))
+            .Concat(observations ?? []);
+        var seen = new HashSet<ReportedApplicationVersion>();
+        foreach (var copy in copies)
+        {
+            if (!entitiesByName.TryGetValue(copy.Name, out var primary) ||
+                (primary.Version == copy.Version && primary.PerUserOnly == copy.PerUser)) continue;
+            var observation = copy with { Name = primary.Name };
+            if (seen.Add(observation)) additional.Add(observation);
+        }
 
         // A fresh inventory is the evidence a failure was a false alarm (the application updated
         // itself, or the "failure" was a non-zero exit after a successful upgrade). Checked against
         // the entities just built, so this needs no round trip and runs on every report.
-        var outstandingHere = await _patchFailureRepository.GetOutstandingForHostAsync(host.Id, cancellationToken);
+        var outstandingHere = await _patchFailureRepository.GetOutstandingForHostAsync(hostId, cancellationToken);
         if (outstandingHere.Count > 0)
         {
             await _reconciler.ReconcileAsync(outstandingHere, newlyReported, DateTimeOffset.UtcNow, cancellationToken);
         }
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        return new RegisterApplicationsResult(host.Id, newlyReported.Count, packageCount);
+        return newlyReported.Count;
     }
 
     /// <summary>
@@ -176,12 +229,8 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
     /// or a reinstall. It is the same null-means-not-reported rule Host.Reregister follows.
     /// </remarks>
     private async Task<int> ReplacePackagesAsync(
-        Guid hostId, IReadOnlyList<PackageEntry>? packages, CancellationToken cancellationToken)
+        Guid hostId, IReadOnlyList<PackageEntry> packages, CancellationToken cancellationToken)
     {
-        if (packages is null)
-        {
-            return 0;
-        }
 
         // Deduped on (name, version): several binary packages routinely share one source
         // package, and the agent reports source names, so "openssl 3.0.2-0ubuntu1.19" arrives

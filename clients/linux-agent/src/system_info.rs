@@ -164,15 +164,9 @@ fn read_machine_id(path: &Path) -> Option<String> {
     (trimmed.len() == 32 && trimmed.chars().all(|c| c.is_ascii_hexdigit())).then(|| trimmed.to_string())
 }
 
-/// The maximum number of operating-system packages one inventory report will carry.
-///
-/// Deliberately below the server's own ceiling (`RegisterApplicationsCommandValidator.MaxPackages`,
-/// 10000), and the asymmetry is the point: the package list travels in the same request as the
-/// application inventory, so a report rejected for being one package over the line would take
-/// this host's applications down with it and leave the Applications screen quietly wrong. A large
-/// Debian desktop is around 2000 source packages, so nothing real comes near either figure — but
-/// if one ever does, truncating here and saying so beats losing the whole report. Raise the
-/// server's figure before raising this one, never after.
+/// Below the server's 10000 (`RegisterApplicationsCommandValidator.MaxPackages`) so packages
+/// cannot take the applications down with them. Over the cap, omit the entire package snapshot:
+/// even an older server would replace all stored packages with whatever prefix we sent.
 pub const MAX_REPORTED_PACKAGES: usize = 5000;
 
 /// One operating-system package, as reported to the server for vulnerability assessment.
@@ -210,172 +204,228 @@ pub struct OsPackage {
 /// CPE matching the server does for applications: `3.0.2-0ubuntu1.15` and `3.0.2-0ubuntu1.19` are
 /// the same upstream 3.0.2 and answer 48 and 36 vulnerabilities respectively.
 ///
-/// Best-effort. A host with neither dpkg nor rpm reports nothing, which is a valid inventory
-/// rather than a failure — the server treats an empty list as "this host has no packages" and a
-/// missing one as "this agent does not report them".
-/// `pending_binaries` is `os_update::OsUpdateStatus::pending_package_names` — the upgradable
-/// *binary* package names this host's manager just listed, before they are resolved to the source
-/// packages below. `None` means the check found no per-package listing to consult at all; `Some`
-/// (possibly empty) means it did, so every package gets a `Some(true)`/`Some(false)` verdict.
-pub fn scan_os_packages(pending_binaries: Option<&[String]>) -> Vec<OsPackage> {
-    let pending: Option<HashSet<&str>> = pending_binaries.map(|names| names.iter().map(String::as_str).collect());
-    let pending = pending.as_ref();
-
-    let mut packages: Vec<OsPackage> = scan_dpkg_packages(pending);
-    if packages.is_empty() {
-        packages = scan_rpm_packages(pending);
-    }
-
-    // Several binary packages routinely share one source package, so `openssl` and `libssl3`
-    // arrive as two entries that must fold into one — and the fold has to combine
-    // `update_available` (via `merge_update_available`) rather than keep whichever binary was
-    // scanned first, or a pending `libssl3` could be silently dropped in favor of an
-    // already-current `openssl-libs` reported for the same source and version.
-    let mut index_by_key: HashMap<(String, String), usize> = HashMap::new();
-    let mut merged: Vec<OsPackage> = Vec::new();
-    for package in packages.drain(..) {
-        let key = (package.name.clone(), package.version.clone());
-        match index_by_key.get(&key) {
-            Some(&index) => {
-                merged[index].update_available = merge_update_available(merged[index].update_available, package.update_available);
-            }
-            None => {
-                index_by_key.insert(key, merged.len());
-                merged.push(package);
-            }
+/// A successful, genuinely empty listing is authoritative. Any error must reach the caller:
+/// `RegisterApplicationsRequest` omits packages entirely in that case. In particular, never
+/// consult a second manager because the native one failed or returned zero rows. Many hosts
+/// have the other distribution's tools installed and an empty database for them.
+///
+/// `pending_binaries` names binaries from `os_update::check`, not sources. A failed update
+/// check leaves `updateAvailable` unknown but does not invalidate a complete package listing.
+pub fn scan_os_packages(os_id: Option<&str>, pending_binaries: Option<&[String]>) -> Result<Vec<OsPackage>> {
+    let manager = crate::os_update::detect().map(|(manager, _)| manager);
+    let database = package_database(os_id, manager).context("unsupported operating-system package inventory")?;
+    // A foreign manager's pending list cannot say that the native packages are current.
+    let pending: Option<HashSet<&str>> = pending_binaries
+        .filter(|_| package_database(None, manager) == Some(database))
+        .map(|names| names.iter().map(String::as_str).collect());
+    match database {
+        PackageDatabase::Dpkg => {
+            let listing = package_listing(
+                "dpkg-query",
+                &["-W", "-f=${db:Status-Status}\t${source:Package}\t${source:Version}\t${Package}\n"],
+            )?;
+            parse_dpkg_packages(&listing, pending.as_ref()).context("invalid dpkg-query listing")
+        }
+        PackageDatabase::Rpm => {
+            let listing = package_listing(
+                "rpm",
+                &["-qa", "--qf", "%{SOURCERPM}\t%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\n"],
+            )?;
+            parse_rpm_packages(&listing, pending.as_ref()).context("invalid RPM listing")
+        }
+        PackageDatabase::Apk => {
+            let installed = fs::File::open("/lib/apk/db/installed").context("cannot open apk's installed database")?;
+            parse_apk_packages(std::io::BufReader::new(installed))
         }
     }
-    let mut packages = merged;
-
-    if packages.len() > MAX_REPORTED_PACKAGES {
-        crate::logging::warn(&format!(
-            "this host has {} source packages; reporting the first {MAX_REPORTED_PACKAGES} so the inventory report is not rejected",
-            packages.len()
-        ));
-        packages.truncate(MAX_REPORTED_PACKAGES);
-    }
-
-    packages
 }
 
-/// `Some(true)` if either side says an update is pending, `Some(false)` only when both sides
-/// agree none is, `None` only when neither has an answer — the "any pending binary" rule stated
-/// where `update_available` is folded across a source package's binaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackageDatabase {
+    Dpkg,
+    Rpm,
+    Apk,
+}
+
+/// Prefer the distribution we actually reported to the server (see `OsvEcosystem.For`).
+/// A minimal image may have dpkg or rpm without the higher-level update tool. Other
+/// distributions can still report their inventory via the agent's existing manager detection.
+fn package_database(os_id: Option<&str>, manager: Option<crate::os_update::PackageManager>) -> Option<PackageDatabase> {
+    use crate::os_update::PackageManager;
+    match os_id {
+        Some("debian" | "ubuntu") => Some(PackageDatabase::Dpkg),
+        Some("rhel" | "redhat" | "rocky" | "almalinux" | "centos" | "fedora" | "ol" | "amzn" | "sles" | "sled" | "opensuse-leap") => {
+            Some(PackageDatabase::Rpm)
+        }
+        Some("alpine") => Some(PackageDatabase::Apk),
+        _ => match manager {
+            Some(PackageManager::Apt) => Some(PackageDatabase::Dpkg),
+            Some(PackageManager::Dnf | PackageManager::Yum | PackageManager::Zypper) => Some(PackageDatabase::Rpm),
+            Some(PackageManager::Apk) => Some(PackageDatabase::Apk),
+            Some(PackageManager::Pacman) | None => None,
+        },
+    }
+}
+
+fn package_listing(program: &str, args: &[&str]) -> Result<String> {
+    // Capture to EOF. The bounded script runner keeps only an output tail, which could look
+    // exactly like a smaller complete inventory. rpm can also diagnose database errors on
+    // stderr while exiting successfully, so require a clean run as well as a successful exit.
+    let binary = find_binary(program).with_context(|| format!("could not find {program}"))?;
+    let output = Command::new(binary)
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
+        .with_context(|| format!("could not run {program}"))?;
+    anyhow::ensure!(output.status.success(), "{program} exited with {}", output.status);
+    anyhow::ensure!(output.stderr.is_empty(), "{program} reported diagnostics while reading the package database");
+    String::from_utf8(output.stdout).with_context(|| format!("invalid UTF-8 from {program}"))
+}
+
+/// Both queries explicitly terminate every row. A partial last column can otherwise be a
+/// perfectly plausible package name or version. A wrong field count anywhere loses the scan.
+fn package_row<const N: usize>(line: &str) -> Result<[&str; N]> {
+    let mut fields = line.strip_suffix('\n').context("unterminated package row")?.split('\t');
+    let mut columns = [""; N];
+    for column in &mut columns {
+        *column = fields.next().context("missing package column")?;
+    }
+    anyhow::ensure!(fields.next().is_none(), "unexpected package column");
+    Ok(columns)
+}
+
+fn package_name(value: &str) -> bool {
+    value.bytes().any(|byte| byte.is_ascii_alphanumeric())
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'_' | b'.'))
+}
+
+fn package_version(value: &str) -> bool {
+    value.bytes().any(|byte| byte.is_ascii_alphanumeric())
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'_' | b'.' | b':' | b'~' | b'^'))
+}
+
+fn parse_dpkg_packages(listing: &str, pending: Option<&HashSet<&str>>) -> Result<Vec<OsPackage>> {
+    let mut sources = SourcePackages::default();
+    for line in listing.split_inclusive('\n') {
+        let [status, name, version, binary] = package_row::<4>(line)?;
+        // dpkg-query -W also lists removed packages with configuration files still present.
+        // Only known non-installed states are safe to ignore. Missing/unknown status is an error.
+        match status {
+            "installed" => {}
+            "not-installed" | "config-files" | "half-installed" | "unpacked" | "half-configured"
+            | "triggers-awaited" | "triggers-pending" => continue,
+            _ => anyhow::bail!("unknown dpkg package status"),
+        }
+        anyhow::ensure!(package_name(binary), "invalid dpkg binary name");
+        sources.add("dpkg", name, version, pending.map(|set| set.contains(binary)))?;
+    }
+    Ok(sources.packages)
+}
+
+fn parse_rpm_packages(listing: &str, pending: Option<&HashSet<&str>>) -> Result<Vec<OsPackage>> {
+    let mut sources = SourcePackages::default();
+    for line in listing.split_inclusive('\n') {
+        let [source_rpm, binary, epoch, version, release] = package_row::<5>(line)?;
+        anyhow::ensure!(package_name(binary) && package_version(version) && package_version(release), "invalid binary RPM");
+        // A subpackage's version and release can differ from its source. The filename carries
+        // the source NVR but no epoch, so read EPOCHNUM separately (zero for an absent epoch).
+        let (name, version, release) = if source_rpm == "(none)" {
+            // Only rpm's gpg-pubkey pseudo packages are known to have no source. Guessing the
+            // source from an ordinary binary name can silently hide an affected package.
+            anyhow::ensure!(binary == "gpg-pubkey", "missing source RPM");
+            (binary, version, release)
+        } else {
+            let stem = source_rpm
+                .strip_suffix(".src.rpm")
+                .or_else(|| source_rpm.strip_suffix(".nosrc.rpm"))
+                .context("invalid source RPM filename")?;
+            let (name_version, release) = stem.rsplit_once('-').context("missing source RPM release")?;
+            let (name, version) = name_version.rsplit_once('-').context("missing source RPM version")?;
+            anyhow::ensure!(package_version(version) && package_version(release), "invalid source RPM version or release");
+            (name, version, release)
+        };
+        anyhow::ensure!(!version.contains(':') && !release.contains(':'), "unexpected epoch in RPM version or release");
+        let epoch = epoch.parse::<u32>().context("invalid RPM epoch")?;
+        let evr = if epoch == 0 { format!("{version}-{release}") } else { format!("{epoch}:{version}-{release}") };
+        sources.add("rpm", name, &evr, pending.map(|set| set.contains(binary)))?;
+    }
+    Ok(sources.packages)
+}
+
+/// Alpine's installed database includes file lists. Read it one line at a time, keeping only
+/// the binary name (P), version (V) and source package (o, origin). An unsupported database
+/// format, missing origin or unfinished record must never look like an empty Alpine host.
+fn parse_apk_packages(reader: impl std::io::BufRead) -> Result<Vec<OsPackage>> {
+    let mut sources = SourcePackages::default();
+    let mut binary: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut origin: Option<String> = None;
+    let mut in_record = false;
+    for line in reader.lines() {
+        let line = line?;
+        if line.is_empty() {
+            let binary = binary.take().context("missing apk binary")?;
+            let version = version.take().context("missing apk version")?;
+            let origin = origin.take().context("missing apk origin")?;
+            anyhow::ensure!(package_name(&binary), "invalid apk binary name");
+            sources.add("apk", &origin, &version, None)?;
+            in_record = false;
+            continue;
+        }
+        in_record = true;
+        let (field, value) = line.split_once(':').context("malformed apk record")?;
+        let slot = match field {
+            "P" => &mut binary,
+            "V" => &mut version,
+            "o" => &mut origin,
+            _ if field.len() == 1 => continue,
+            _ => anyhow::bail!("unsupported apk record"),
+        };
+        anyhow::ensure!(slot.replace(value.to_string()).is_none(), "duplicate apk field");
+    }
+    anyhow::ensure!(!in_record && !sources.packages.is_empty(), "empty or truncated apk database");
+    Ok(sources.packages)
+}
+
+#[derive(Default)]
+struct SourcePackages {
+    index_by_key: HashMap<(String, String), usize>,
+    packages: Vec<OsPackage>,
+}
+
+impl SourcePackages {
+    /// Apply the cap after merging binaries. Even at the cap another binary of an existing
+    /// source can change its update verdict, so reading must continue until the end.
+    fn add(&mut self, source: &str, name: &str, version: &str, update_available: Option<bool>) -> Result<()> {
+        // Mirror RegisterApplicationsCommandValidator so a bad package cannot cost the
+        // host its applications report as well. The package fields here are ASCII.
+        anyhow::ensure!(package_name(name) && name.len() <= 255, "invalid {source} source package name");
+        anyhow::ensure!(package_version(version) && version.len() <= 128, "invalid {source} source package version");
+        let key = (name.to_string(), version.to_string());
+        if let Some(&index) = self.index_by_key.get(&key) {
+            let existing = &mut self.packages[index];
+            existing.update_available = merge_update_available(existing.update_available, update_available);
+        } else {
+            anyhow::ensure!(self.packages.len() < MAX_REPORTED_PACKAGES, "more than {MAX_REPORTED_PACKAGES} source packages");
+            self.index_by_key.insert(key, self.packages.len());
+            self.packages.push(OsPackage {
+                name: name.to_string(),
+                version: version.to_string(),
+                source: source.to_string(),
+                update_available,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// An update to any installed binary counts as an update to its source package.
 fn merge_update_available(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     match (a, b) {
         (Some(true), _) | (_, Some(true)) => Some(true),
         (Some(false), _) | (_, Some(false)) => Some(false),
         (None, None) => None,
     }
-}
-
-fn scan_dpkg_packages(pending: Option<&HashSet<&str>>) -> Vec<OsPackage> {
-    // `${db:Status-Status}` is checked because `dpkg-query -W` also lists packages in the `rc`
-    // state — removed, configuration files still present. Those are not installed software and
-    // reporting vulnerabilities for them would be reporting them for something that is not on
-    // the machine. `${Package}` (the *binary* name) is the extra field this scan didn't used to
-    // need — it is how a pending `libssl3` gets attributed to its source package `openssl`.
-    let output = match Command::new("dpkg-query")
-        .args(["-W", "-f=${db:Status-Status}\t${source:Package}\t${source:Version}\t${Package}\n"])
-        .output()
-    {
-        Ok(output) if output.status.success() => output,
-        Ok(_) => return Vec::new(),
-        Err(_) => return Vec::new(),
-    };
-
-    parse_dpkg_packages(&String::from_utf8_lossy(&output.stdout), pending)
-}
-
-/// The pure half of [`scan_dpkg_packages`].
-pub(crate) fn parse_dpkg_packages(listing: &str, pending: Option<&HashSet<&str>>) -> Vec<OsPackage> {
-    listing
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\t');
-            let status = fields.next()?.trim();
-            let name = fields.next()?.trim();
-            let version = fields.next()?.trim();
-            // Falls back to the source name when the fourth field is absent (a listing captured
-            // before this field existed), rather than treating the whole line as malformed.
-            let binary_name = fields.next().map(str::trim).unwrap_or(name);
-
-            if status != "installed" || name.is_empty() || version.is_empty() {
-                return None;
-            }
-
-            Some(OsPackage {
-                name: name.to_string(),
-                version: version.to_string(),
-                source: "dpkg".to_string(),
-                update_available: pending.map(|set| set.contains(binary_name)),
-            })
-        })
-        .collect()
-}
-
-fn scan_rpm_packages(pending: Option<&HashSet<&str>>) -> Vec<OsPackage> {
-    let output = match Command::new("rpm")
-        .args(["-qa", "--qf", "%{SOURCERPM}\t%{NAME}\t%{VERSION}-%{RELEASE}\n"])
-        .output()
-    {
-        Ok(output) if output.status.success() => output,
-        Ok(_) => return Vec::new(),
-        Err(_) => return Vec::new(),
-    };
-
-    parse_rpm_packages(&String::from_utf8_lossy(&output.stdout), pending)
-}
-
-/// The pure half of [`scan_rpm_packages`].
-///
-/// rpm has no field that gives the source package's *name* directly — `%{SOURCERPM}` is a whole
-/// filename, `openssl-3.0.7-27.el9.src.rpm`, from which the name is everything before the
-/// version. Split from the right, because a name legitimately contains hyphens
-/// (`python3-libs-3.9.18-1.el9.src.rpm` has source name `python3`... and `xorg-x11-server` has
-/// two). The version-release pair is shared between a source rpm and the binaries built from it,
-/// so `%{VERSION}-%{RELEASE}` is already the right version to report. `%{NAME}` — the binary this
-/// line is actually about — is already parsed for the source-rpm-less fallback below, and is
-/// reused as-is to resolve `update_available`.
-pub(crate) fn parse_rpm_packages(listing: &str, pending: Option<&HashSet<&str>>) -> Vec<OsPackage> {
-    listing
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\t');
-            let source_rpm = fields.next()?.trim();
-            let binary_name = fields.next()?.trim();
-            let version = fields.next()?.trim();
-
-            if version.is_empty() {
-                return None;
-            }
-
-            // A package built from no source rpm — `gpg-pubkey`, which rpm carries as a pseudo
-            // package — falls back to its own name rather than being dropped, since it is still
-            // something installed.
-            let name = source_package_name(source_rpm).unwrap_or(binary_name);
-            if name.is_empty() {
-                return None;
-            }
-
-            Some(OsPackage {
-                name: name.to_string(),
-                version: version.to_string(),
-                source: "rpm".to_string(),
-                update_available: pending.map(|set| set.contains(binary_name)),
-            })
-        })
-        .collect()
-}
-
-/// `openssl-3.0.7-27.el9.src.rpm` -> `openssl`. Two hyphen-separated fields are stripped from the
-/// right (release, then version), which is rpm's own filename grammar and the only way to do this
-/// that survives a name containing hyphens.
-fn source_package_name(source_rpm: &str) -> Option<&str> {
-    let stem = source_rpm.strip_suffix(".src.rpm")?;
-    let without_release = stem.rsplit_once('-')?.0;
-    let (name, _version) = without_release.rsplit_once('-')?;
-    (!name.is_empty()).then_some(name)
 }
 
 /// Returns a human-readable OS name and version, e.g. "Ubuntu 24.04.1 LTS (Linux)".
@@ -583,8 +633,13 @@ const SNAP_NAME: &str = "Snap";
 /// runs upgrades here (see `queue`), so it could never patch one. Reporting an application this
 /// agent cannot act on would show up as a permanently out-of-date row nobody can fix.
 pub fn scan_flatpak() -> Vec<InstalledApp> {
+    flatpak_inventory().0
+}
+
+/// The boolean covers the installed listing. A failed update check only loses the update verdict.
+pub fn flatpak_inventory() -> (Vec<InstalledApp>, bool) {
     let Some(flatpak) = find_binary("flatpak") else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
 
     let mut apps = Vec::new();
@@ -627,12 +682,31 @@ pub fn scan_flatpak() -> Vec<InstalledApp> {
         }
     };
 
-    match run_capturing(&flatpak, &["list", "--system", "--app", "--columns=name,application,version"]) {
-        Ok(stdout) => apps.extend(parse_flatpak_list(&stdout, pending.as_ref())),
-        Err(err) => crate::logging::warn(&format!("could not list installed Flatpak applications: {err:#}")),
-    }
+    let complete = match run_capturing(&flatpak, &["list", "--system", "--app", "--columns=name,application,version"]) {
+        Ok(stdout) => {
+            let installed = parse_flatpak_list(&stdout, pending.as_ref());
+            let parsed = flatpak_listing_complete(&stdout, installed.len());
+            if !parsed {
+                crate::logging::warn("could not verify the installed Flatpak application list");
+            }
+            let manager = !apps.is_empty();
+            apps.extend(installed);
+            manager && parsed
+        }
+        Err(err) => {
+            crate::logging::warn(&format!("could not list installed Flatpak applications: {err:#}"));
+            false
+        }
+    };
 
-    apps
+    (apps, complete)
+}
+
+fn flatpak_listing_complete(listing: &str, count: usize) -> bool {
+    // Flatpak omits the trailing version column for some applications.
+    !listing.contains('\u{fffd}')
+        && listing.lines().all(|line| matches!(line.split('\t').count(), 2 | 3))
+        && listing.lines().count() == count
 }
 
 /// Parses Flatpak's own version from `flatpak --version`, whose only line looks like
@@ -713,8 +787,12 @@ fn parse_flatpak_list(stdout: &str, pending: Option<&PendingUpdates>) -> Vec<Ins
 /// Reports snapd itself (as "Snap", with snapd's version) plus every installed snap, each tagged
 /// as managed by "Snap". Returns an empty list (not an error) if snapd isn't installed.
 pub fn scan_snap() -> Vec<InstalledApp> {
+    snap_inventory().0
+}
+
+pub fn snap_inventory() -> (Vec<InstalledApp>, bool) {
     let Some(snap) = find_binary("snap") else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
 
     let mut apps = Vec::new();
@@ -750,9 +828,15 @@ pub fn scan_snap() -> Vec<InstalledApp> {
         Err(err) => crate::logging::warn(&format!("could not determine snapd's version: {err:#}")),
     }
 
-    match run_capturing(&snap, &["list"]) {
+    let complete = match run_capturing(&snap, &["list"]) {
         Ok(stdout) => {
-            apps.extend(parse_snap_table(&stdout).into_iter().map(|(name, version)| InstalledApp {
+            let installed = parse_snap_table(&stdout);
+            let parsed = snap_listing_complete(&stdout, installed.len());
+            if !parsed {
+                crate::logging::warn("could not verify the installed Snap application list");
+            }
+            let manager = !apps.is_empty();
+            apps.extend(installed.into_iter().map(|(name, version)| InstalledApp {
                 version,
                 package_manager: Some(SNAP_NAME.to_string()),
                 application_identifier: Some(name.clone()),
@@ -760,11 +844,30 @@ pub fn scan_snap() -> Vec<InstalledApp> {
                 update_available: verdict_for(&name),
                 name,
             }));
+            manager && parsed
         }
-        Err(err) => crate::logging::warn(&format!("could not list installed snaps: {err:#}")),
-    }
+        Err(err) => {
+            crate::logging::warn(&format!("could not list installed snaps: {err:#}"));
+            false
+        }
+    };
 
-    apps
+    (apps, complete)
+}
+
+fn snap_listing_complete(listing: &str, count: usize) -> bool {
+    // A failed or untranslated table cannot prove that every previous snap was removed.
+    if listing.trim() == "No snaps are installed yet. Try 'snap install hello-world'." {
+        return count == 0;
+    }
+    let mut lines = listing.lines();
+    let Some(header) = lines.next() else {
+        return false;
+    };
+    !listing.contains('\u{fffd}')
+        && header.split_whitespace().take(3).eq(["Name", "Version", "Rev"])
+        && lines.clone().count() == count
+        && lines.all(|line| line.split_whitespace().count() >= 3)
 }
 
 /// Parses the snapd version out of `snap version`, whose output is a small two-column table:
@@ -828,6 +931,7 @@ fn find_binary(name: &str) -> Option<PathBuf> {
 fn run_capturing(program: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new(program)
         .args(args)
+        .env("LC_ALL", "C")
         .output()
         .with_context(|| format!("failed to run {}", program.display()))?;
 
@@ -920,130 +1024,170 @@ mod tests {
     }
 
     #[test]
-    fn parse_dpkg_packages_reports_the_source_package_not_the_binary_one() {
-        // The whole accuracy argument in one test. Verified against the live OSV API: on Ubuntu
-        // 22.04 the binary `libssl3` answers 0 vulnerabilities while its source `openssl`
-        // answers 48, and `libc6` answers 0 where `glibc` answers 38. dpkg-query is therefore
-        // asked for ${source:Package}, and this pins that the parser reads that column.
-        let listing = "installed\topenssl\t3.0.2-0ubuntu1.19\ninstalled\tglibc\t2.35-0ubuntu3.8\n";
+    fn inventory_uses_the_native_database_even_when_another_manager_is_installed() {
+        use crate::os_update::PackageManager;
+        assert_eq!(package_database(Some("debian"), Some(PackageManager::Dnf)).unwrap(), PackageDatabase::Dpkg);
+        assert_eq!(package_database(Some("rocky"), Some(PackageManager::Apt)).unwrap(), PackageDatabase::Rpm);
+        assert_eq!(package_database(Some("alpine"), None).unwrap(), PackageDatabase::Apk);
+        assert_eq!(package_database(None, Some(PackageManager::Zypper)).unwrap(), PackageDatabase::Rpm);
+        assert!(package_database(Some("arch"), Some(PackageManager::Pacman)).is_none());
+        assert!(package_database(None, None).is_none());
+    }
 
-        let packages = parse_dpkg_packages(listing, None);
+    #[test]
+    fn a_failed_package_query_cannot_certify_even_plausible_output() {
+        // Fixed local fixtures, independent of the machine's installed package tools.
+        assert!(package_listing("/nonexistent/kintsugi-query", &[]).is_err());
+        for command in [
+            "exit 1",
+            "printf 'installed\\topenssl\\t3.0\\tlibssl3\\n'; exit 1",
+            "printf 'database read failed\\n' >&2",
+            "printf '\\377\\n'",
+        ] {
+            assert!(package_listing("/bin/sh", &["-c", command]).is_err(), "{command}");
+        }
+        let empty = package_listing("/bin/sh", &["-c", "exit 0"]).unwrap();
+        assert!(parse_dpkg_packages(&empty, None).unwrap().is_empty());
+        assert!(parse_rpm_packages(&empty, None).unwrap().is_empty());
+    }
 
+    const DPKG_OPENSSL: &str = "installed\topenssl\t3.0.2-0ubuntu1.19\tlibssl3\n";
+
+    #[test]
+    fn dpkg_reports_installed_source_versions_and_looks_up_updates_by_binary_name() {
+        let listing = concat!(
+            "installed\topenssl\t3.0.2-0ubuntu1.19\tlibssl3\n",
+            "config-files\tnano\t6.2-1\tnano\n",
+            "unpacked\tdpkg\t1.21.22\tdpkg\n",
+            "installed\tvim\t2:9.0.1378-2+deb12u2\tvim-common\n",
+        );
+        let pending = HashSet::from(["libssl3"]);
+        let packages = parse_dpkg_packages(listing, Some(&pending)).unwrap();
         assert_eq!(packages.len(), 2);
         assert_eq!(packages[0].name, "openssl");
         assert_eq!(packages[0].version, "3.0.2-0ubuntu1.19");
         assert_eq!(packages[0].source, "dpkg");
-        assert_eq!(packages[1].name, "glibc");
-    }
-
-    #[test]
-    fn parse_dpkg_packages_skips_a_removed_package_whose_config_remains() {
-        // `dpkg-query -W` lists `rc` packages too — removed, configuration files still present.
-        // They are not installed software, and reporting vulnerabilities for them would report
-        // them for something that is not on the machine.
-        let listing = "installed\topenssl\t3.0.2-0ubuntu1.19\nconfig-files\tnano\t6.2-1\n";
-
-        let packages = parse_dpkg_packages(listing, None);
-
-        assert_eq!(packages.len(), 1);
-        assert_eq!(packages[0].name, "openssl");
-    }
-
-    #[test]
-    fn parse_dpkg_packages_ignores_a_malformed_line() {
-        // An empty inventory is a valid report; a half-line must not become a package with an
-        // empty name that the server then asks a vulnerability database about.
-        let packages = parse_dpkg_packages("installed\topenssl\ninstalled\t\t3.0.2\n\n", None);
-
-        assert!(packages.is_empty());
-    }
-
-    #[test]
-    fn parse_dpkg_packages_resolves_update_available_from_the_binary_name() {
-        // The line names the *source* package (openssl) but the pending-update list names the
-        // *binary* (libssl3) — this is the resolution the whole feature depends on.
-        let listing = "installed\topenssl\t3.0.2-0ubuntu1.19\tlibssl3\ninstalled\tglibc\t2.35-0ubuntu3.8\tlibc6\n";
-        let pending: HashSet<&str> = ["libssl3"].into_iter().collect();
-
-        let packages = parse_dpkg_packages(listing, Some(&pending));
-
-        assert_eq!(packages[0].name, "openssl");
         assert_eq!(packages[0].update_available, Some(true));
-        assert_eq!(packages[1].name, "glibc");
+        assert_eq!(packages[1].name, "vim");
+        assert_eq!(packages[1].version, "2:9.0.1378-2+deb12u2");
+        assert_eq!(packages[1].update_available, Some(false));
+        assert_eq!(parse_dpkg_packages(DPKG_OPENSSL, None).unwrap()[0].update_available, None);
+        assert!(parse_dpkg_packages("config-files\tnano\t6.2-1\tnano\n", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_malformed_or_truncated_dpkg_row_invalidates_the_whole_listing() {
+        for row in [
+            "installed\topenssl\t3.0.2\tlibss",
+            "installed\topenssl\t3.0.2\n",
+            "installed\t\t3.0.2\tlibssl3\n",
+            "installed\tbad/source\t3.0.2\tlibssl3\n",
+            "installed\topenssl\t\tlibssl3\n",
+            "installed\topenssl\t?\tlibssl3\n",
+            "installed\topenssl\t3.0.2\t\n",
+            "installed\topenssl\t3.0.2\tlibssl3\textra\n",
+            "unknown\topenssl\t3.0.2\tlibssl3\n",
+            "garbage\n",
+            "\n",
+        ] {
+            assert!(parse_dpkg_packages(&format!("{DPKG_OPENSSL}{row}"), None).is_err(), "{row:?}");
+        }
+    }
+
+    const RPM_OPENSSL: &str = "openssl-3.0.7-27.el9.src.rpm\topenssl-libs\t1\t3.0.7\t27.el9\n";
+
+    #[test]
+    fn rpm_preserves_epoch_and_uses_the_source_version_even_when_the_binary_differs() {
+        let listing = format!("{RPM_OPENSSL}xorg-x11-server-21.1.13-3.el9.nosrc.rpm\txorg-x11-server-Xwayland\t0\t23.2.4\t1.el9\n");
+        let pending = HashSet::from(["openssl-libs"]);
+        let packages = parse_rpm_packages(&listing, Some(&pending)).unwrap();
+        assert_eq!(packages.len(), 2);
+        assert_eq!(packages[0].name, "openssl");
+        assert_eq!(packages[0].version, "1:3.0.7-27.el9");
+        assert_eq!(packages[0].source, "rpm");
+        assert_eq!(packages[0].update_available, Some(true));
+        assert_eq!(packages[1].name, "xorg-x11-server");
+        assert_eq!(packages[1].version, "21.1.13-3.el9");
         assert_eq!(packages[1].update_available, Some(false));
     }
 
     #[test]
-    fn parse_dpkg_packages_reports_update_available_none_when_nothing_was_checked() {
-        let listing = "installed\topenssl\t3.0.2-0ubuntu1.19\tlibssl3\n";
-
-        let packages = parse_dpkg_packages(listing, None);
-
+    fn rpm_keeps_a_pseudo_package_with_no_source_rpm() {
+        let packages = parse_rpm_packages("(none)\tgpg-pubkey\t0\t3228467c\t613798eb\n", None).unwrap();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "gpg-pubkey");
+        assert_eq!(packages[0].version, "3228467c-613798eb");
         assert_eq!(packages[0].update_available, None);
     }
 
     #[test]
-    fn parse_rpm_packages_takes_the_source_name_from_the_source_rpm() {
-        let listing = "openssl-3.0.7-27.el9.src.rpm\topenssl-libs\t3.0.7-27.el9\n";
+    fn one_malformed_or_truncated_rpm_row_invalidates_the_whole_listing() {
+        for row in [
+            "openssl-3.0-2.src.rpm\topenssl-libs\t1\t3.0\t2",
+            "openssl-3.0-2.src.rpm\topenssl-libs\t1\t3.0\n",
+            "openssl-3.0-2.src.rpm\topenssl-libs\t?\t3.0\t2\n",
+            "openssl-3.0-2.src.rpm\t\t0\t3.0\t2\n",
+            "openssl--2.src.rpm\topenssl-libs\t0\t3.0\t2\n",
+            "openssl-1:3.0-2.src.rpm\topenssl-libs\t1\t3.0\t2\n",
+            "bad-source\topenssl-libs\t0\t3.0\t2\n",
+            "(none)\topenssl-libs\t0\t3.0\t2\n",
+            "(none)\tgpg-pubkey\t0\t3228467c\t\n",
+            "garbage\n",
+        ] {
+            assert!(parse_rpm_packages(&format!("{RPM_OPENSSL}{row}"), None).is_err(), "{row:?}");
+        }
+    }
 
-        let packages = parse_rpm_packages(listing, None);
+    #[test]
+    fn source_package_cap_applies_after_merging_and_never_sends_a_prefix() {
+        let mut listing = String::new();
+        for i in 0..MAX_REPORTED_PACKAGES {
+            listing.push_str(&format!("installed\tsource-{i}\t1\tbinary-{i}\n"));
+        }
+        listing.push_str("installed\tsource-0\t1\tanother-binary\n");
+        let pending = HashSet::from(["another-binary"]);
+        let at_cap = parse_dpkg_packages(&listing, Some(&pending)).unwrap();
+        assert_eq!(at_cap.len(), MAX_REPORTED_PACKAGES);
+        assert_eq!(at_cap[0].update_available, Some(true));
+        // Another version of the same source is a distinct package.
+        listing.push_str("installed\tsource-0\t2\tanother-binary\n");
+        assert!(parse_dpkg_packages(&listing, Some(&pending)).is_err());
+    }
 
+    #[test]
+    fn package_fields_exceeding_the_servers_limits_invalidate_the_inventory_only() {
+        let long_name = "a".repeat(256);
+        let long_version = "1".repeat(129);
+        assert!(parse_dpkg_packages(&format!("installed\t{long_name}\t1\tbinary\n"), None).is_err());
+        assert!(parse_dpkg_packages(&format!("installed\tsource\t{long_version}\tbinary\n"), None).is_err());
+    }
+
+    #[test]
+    fn alpine_uses_the_installed_origin_and_revision_without_claiming_update_status() {
+        let db = concat!(
+            "P:libcrypto3\nV:3.3.2-r4\nA:x86_64\no:openssl\nF:usr/lib\nR:libcrypto.so.3\n\n",
+            "P:libssl3\nV:3.3.2-r4\no:openssl\n\n",
+        );
+        let packages = parse_apk_packages(db.as_bytes()).unwrap();
         assert_eq!(packages.len(), 1);
-        // Not "openssl-libs": OSV answers 0 for the binary and 10 for the source.
         assert_eq!(packages[0].name, "openssl");
-        assert_eq!(packages[0].version, "3.0.7-27.el9");
-        assert_eq!(packages[0].source, "rpm");
+        assert_eq!(packages[0].source, "apk");
+        assert_eq!(packages[0].version, "3.3.2-r4");
+        assert_eq!(packages[0].update_available, None);
     }
 
     #[test]
-    fn parse_rpm_packages_keeps_hyphens_inside_a_source_name() {
-        // Two fields are stripped from the right — release, then version — which is rpm's own
-        // filename grammar. Splitting from the left would turn this into "xorg".
-        let listing = "xorg-x11-server-21.1.13-3.el9.src.rpm\txorg-x11-server-Xwayland\t21.1.13-3.el9\n";
-
-        let packages = parse_rpm_packages(listing, None);
-
-        assert_eq!(packages[0].name, "xorg-x11-server");
-    }
-
-    #[test]
-    fn parse_rpm_packages_falls_back_for_a_package_with_no_source_rpm() {
-        // gpg-pubkey is a pseudo package rpm carries with no source. Still installed, so it is
-        // reported under its own name rather than dropped.
-        let listing = "(none)\tgpg-pubkey\t3228467c-613798eb\n";
-
-        let packages = parse_rpm_packages(listing, None);
-
-        assert_eq!(packages.len(), 1);
-        assert_eq!(packages[0].name, "gpg-pubkey");
-    }
-
-    #[test]
-    fn parse_rpm_packages_resolves_update_available_from_the_binary_name() {
-        let listing = "openssl-3.0.7-27.el9.src.rpm\topenssl-libs\t3.0.7-27.el9\n";
-        let pending: HashSet<&str> = ["openssl-libs"].into_iter().collect();
-
-        let packages = parse_rpm_packages(listing, Some(&pending));
-
-        assert_eq!(packages[0].name, "openssl");
-        assert_eq!(packages[0].update_available, Some(true));
-    }
-
-    #[test]
-    fn scan_os_packages_merges_update_available_across_binaries_sharing_one_source() {
-        // Two binaries built from the same source at the same version, only one of them pending
-        // — the source package must read as pending overall, not as whichever happened first.
-        let listing = "installed\topenssl\t3.0.2-0ubuntu1.19\tlibssl3\ninstalled\topenssl\t3.0.2-0ubuntu1.19\topenssl\n";
-        let pending: HashSet<&str> = ["libssl3"].into_iter().collect();
-
-        let packages = parse_dpkg_packages(listing, Some(&pending));
-        // Reproduce the fold `scan_os_packages` applies over these two rows, since
-        // `scan_os_packages` itself shells out and can't be called directly from a test.
-        assert_eq!(packages.len(), 2);
-        let merged = packages
-            .into_iter()
-            .fold(None, |acc: Option<bool>, p| merge_update_available(acc, p.update_available));
-        assert_eq!(merged, Some(true));
+    fn alpine_rejects_an_unknown_or_partial_database() {
+        assert!(parse_apk_packages(&b""[..]).is_err());
+        for record in [
+            "P:libssl3\nV:3.3.2-r4\no:openssl\n",
+            "P:libssl3\nV:3.3.2-r4\n\n",
+            "P:libssl3\nV:3.3.2-r4\no:openssl\no:other\n\n",
+            "unrecognised\n\n",
+        ] {
+            let db = format!("P:busybox\nV:1.36.1-r29\no:busybox\n\n{record}");
+            assert!(parse_apk_packages(db.as_bytes()).is_err(), "{record:?}");
+        }
     }
 
     #[test]
@@ -1097,6 +1241,27 @@ mod tests {
                 "{reported:?} would fall through to PlatformBucket.Generic"
             );
         }
+    }
+
+    #[test]
+    fn flatpak_scan_status_distinguishes_empty_missing_version_and_malformed_rows() {
+        let valid = |text: &str| flatpak_listing_complete(text, parse_flatpak_list(text, None).len());
+        assert!(valid(""));
+        assert!(valid("Browser\torg.example.Browser\nTool\torg.example.Tool\t1.2\n"));
+        assert!(!valid("Browser\torg.example.Browser\nlost-id\n"));
+        assert!(!valid("Browser\t\t1.2\n"));
+        assert!(!valid("Bad\torg.example.Bad\t1\tunexpected\n"));
+    }
+
+    #[test]
+    fn snap_scan_status_requires_a_complete_installed_table() {
+        let valid = |text: &str| snap_listing_complete(text, parse_snap_table(text).len());
+        assert!(valid("Name  Version  Rev  Tracking\nexample  1.2  123  stable\n"));
+        assert!(valid("No snaps are installed yet. Try 'snap install hello-world'.\n"));
+        assert!(!valid("Name Version Rev\nexample 1.2\n"));
+        assert!(!valid("Name Version Rev\nexample 1.2 12\nexample 1.2 13\n"));
+        assert!(!valid("All snaps up to date.\n"));
+        assert!(!valid(""));
     }
 
     #[test]

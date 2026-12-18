@@ -1,16 +1,13 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
+using Kintsugi.Infrastructure.Vulnerabilities;
 using Kintsugi.Application.Common.Interfaces;
-using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
-using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Infrastructure.Persistence.Repositories;
 
 public sealed class KevExposureRepository(
-    ApplicationDbContext db, IVulnerabilityRepository vulnerabilities, IInstalledPackageRepository packages,
-    ILogger<KevExposureRepository>? logger = null)
+    ApplicationDbContext db, KevEvidenceStore evidence)
     : IKevExposureRepository
 {
     public async Task<DateTimeOffset?> WithRefreshSnapshotAsync(
@@ -48,14 +45,21 @@ public sealed class KevExposureRepository(
 
     public async Task<KevReading?> ReadAsync(CancellationToken cancellationToken)
     {
-        var stamp = await db.KevExposureRefreshes.AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        var stamp = await db.KevExposureRefreshes.AsNoTracking()
+            .Where(_ => db.VulnerabilitySettings.Any(s => s.Enabled && s.KevValidatedUtc != null &&
+                s.KevValidatedUtc == s.KevRefreshedUtc))
+            .SingleOrDefaultAsync(cancellationToken);
         if (stamp == null) return null;
 
-        // A zero has no rows to pin. Confirm the marker and the empty table in one statement
-        // so a concurrent positive refresh cannot look like an all-clear.
+        // Pin the marker and held count in one statement. A complete zero requires an
+        // empty table. A partial generation can disclose its gap without reviving held rows.
         if (stamp.Findings == 0)
+        {
+            var held = stamp.Coverage?.HeldFindings ?? 0;
             return await db.KevExposureRefreshes.AnyAsync(r => r.SyncedAtUtc == stamp.SyncedAtUtc &&
-                !db.HostKevExposures.Any(), cancellationToken) ? new KevReading(stamp, []) : null;
+                db.HostKevExposures.Count() == held &&
+                !db.HostKevExposures.Any(e => e.LastSeenUtc == r.SyncedAtUtc), cancellationToken) ? new KevReading(stamp, []) : null;
+        }
 
         // Pin the rows to the committed generation. A concurrent refresh or removal can only cause
         // an incomplete generation (rejected by IsCurrent), never a fabricated all-clear.
@@ -68,7 +72,8 @@ public sealed class KevExposureRepository(
             from cve in metadata.DefaultIfEmpty()
             where host.DeletedAtUtc == null && exposure.LastSeenUtc == stamp.SyncedAtUtc
             select new { exposure.HostId, host.SerialNumber, host.Hostname, host.LastSeenUtc, exposure.Cve,
-                exposure.FirstSeenUtc, exposure.Product, exposure.InstalledVersion, Due = cve == null ? null : cve.KevDueDateUtc,
+                exposure.FirstSeenUtc, exposure.Product, exposure.InstalledVersion, exposure.EvidenceSource,
+                exposure.FixedVersion, exposure.Kb, exposure.ProductsJson, host.OperatingSystem, Due = cve == null ? null : cve.KevDueDateUtc,
                 Vector = cve == null ? null : cve.CvssVector,
                 // An old or missing register record must never exclude a managed detection.
                 Status = asset != null && asset.ReceivedAtUtc >= stamp.SyncedAtUtc.AddHours(-24) ? asset.Status : null })
@@ -77,140 +82,151 @@ public sealed class KevExposureRepository(
         return new KevReading(stamp, rows.Select(r => new KevDetection(
             r.HostId, string.IsNullOrWhiteSpace(r.SerialNumber) ? null : AssetRecord.NormalizeSerial(r.SerialNumber),
             r.Hostname, r.LastSeenUtc, r.Cve, r.FirstSeenUtc, r.Product, r.InstalledVersion,
-            r.Due is { } due ? DateOnly.FromDateTime(due.UtcDateTime) : null, r.Status, r.Vector)).ToList());
+            r.Due is { } due ? DateOnly.FromDateTime(due.UtcDateTime) : null, r.Status, r.Vector, r.EvidenceSource, r.FixedVersion, r.Kb, r.OperatingSystem,
+            Products(r.ProductsJson)?.Where(p => !p.Held).ToArray())).ToList());
     }
+
+    private static KevProductEvidence[]? Products(string? json) =>
+        json == null ? null : System.Text.Json.JsonSerializer.Deserialize<KevProductEvidence[]>(json);
 
     public async Task<KevInventory?> LoadInventoryAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var settings = await db.VulnerabilitySettings.AsNoTracking()
-            .Select(s => new { s.Enabled, s.KevRefreshedUtc, s.SyncIntervalHours }).SingleOrDefaultAsync(cancellationToken);
+        var settings = await db.VulnerabilitySettings.AsNoTracking().Where(s => s.KevValidatedUtc != null && s.KevValidatedUtc == s.KevRefreshedUtc)
+            .Select(s => new { s.Enabled, s.KevRefreshedUtc, s.KevCatalogVersion, s.SyncIntervalHours })
+            .SingleOrDefaultAsync(cancellationToken);
         if (settings is not { Enabled: true, KevRefreshedUtc: { } catalogue } ||
             catalogue > now || now - catalogue >= KevExposureRefresh.CatalogueMaxAge) return null;
 
-        var hosts = await db.Hosts.AsNoTracking().Where(h => h.DeletedAtUtc == null)
-            .Select(h => new { h.Id, h.OperatingSystem, h.OperatingSystemId, h.OperatingSystemVersionId })
+        var entries = await db.Vulnerabilities.AsNoTracking().Where(v => v.KnownExploited)
+            .Select(v => new { v.CveId, v.KevVendorProject }).ToListAsync(cancellationToken);
+        if (entries.Count == 0) return null;
+        var hosts = await (
+            from host in db.Hosts.AsNoTracking()
+            where host.DeletedAtUtc == null
+            join receipt in db.SoftwareInventoryReceipts on host.Id equals receipt.HostId into received
+            from receipt in received.DefaultIfEmpty()
+            select new KevHost(host.Id, host.SerialNumber, host.OperatingSystem, host.OperatingSystemId,
+                host.OperatingSystemVersionId, receipt)).ToListAsync(cancellationToken);
+        if (hosts.Count == 0) return null;
+        var byId = hosts.ToDictionary(h => h.Id);
+        var previous = await db.HostKevExposures.AsNoTracking()
+            .Select(e => new { e.HostId, e.Cve, e.Product, e.EvidenceSource, e.ProductsJson }).ToListAsync(cancellationToken);
+        var prior = previous.SelectMany(e => Products(e.ProductsJson) is { Length: > 0 } products
+            ? products.Select(p => new KevPrior(e.HostId, e.Cve, p.Product, p.Source, p))
+            : [new KevPrior(e.HostId, e.Cve, e.Product, e.EvidenceSource)]).ToList();
+        var mappings = await db.CpeMappings.AsNoTracking().ToListAsync(cancellationToken);
+        var overrides = await db.CveNotAffected.AsNoTracking().ToListAsync(cancellationToken);
+        var assessments = await db.CpeAssessments.AsNoTracking()
+            .Select(a => new KevAssessment(a.CpeMappingId, a.Version, a.LastAssessedUtc,
+                a.ApplicabilityCheckedUtc, a.LastError != null)).ToListAsync(cancellationToken);
+        var proofs = await (
+            from match in db.VulnerabilityMatches.AsNoTracking()
+            join v in db.Vulnerabilities on match.VulnerabilityId equals v.Id
+            join a in db.CpeAssessments on match.CpeAssessmentId equals a.Id
+            where v.KnownExploited
+            select new KevProof(a.CpeMappingId, a.Version, v.CveId, match.VersionProvenUtc))
             .ToListAsync(cancellationToken);
-        if (hosts.Count == 0 || !await db.Vulnerabilities.AnyAsync(v => v.KnownExploited, cancellationToken)) return null;
-
-        // An orphaned assessment cannot certify that the current fleet has been scanned.
-        // A reset removes the old assessment before a reviewer has decided what replaces it.
-        // Keep that installation pending. Never-mapped and deliberately excluded titles are
-        // outside coverage and must not prevent a refresh.
         var cutoff = now.AddHours(-2 * settings.SyncIntervalHours);
-        var tracked = db.CpeMappings.AsNoTracking().Where(m => m.Status == CpeMappingStatus.Confirmed ||
-            (m.ReconfirmationPending && (m.Status == CpeMappingStatus.Unmapped || m.Status == CpeMappingStatus.Suggested)));
-        var current = db.CpeAssessments.AsNoTracking().Where(a =>
-            a.ApplicabilityCheckedUtc != null && a.ApplicabilityCheckedUtc == a.LastAssessedUtc &&
-            a.LastAssessedUtc >= cutoff && a.LastAssessedUtc <= now && a.LastError == null);
-        // Start from installations so a newly installed version without even a queue row is pending.
-        // A positive on one subject cannot establish that a different subject tested negative.
-        var applications = from m in tracked
-                           join app in db.InstalledApplications on m.SubjectKey equals app.Name.ToLower()
-                           join h in db.Hosts on app.HostId equals h.Id
-                           where m.SubjectKind == CpeSubjectKind.Application && h.DeletedAtUtc == null
-                           select new { MappingId = m.Id, m.Status, app.HostId, app.Name, app.Version };
-        var coverage = await applications.Select(i => new
+        var readyAfter = cutoff + KevExposureRefresh.Interval;
+        var cisaIds = entries.Select(e => e.CveId).ToArray();
+        var catalogueIds = cisaIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var inventory = new KevInventoryBuilder(now, cutoff, catalogue, settings.KevCatalogVersion,
+            catalogueIds,
+            entries.Where(e => string.Equals(e.KevVendorProject, "Microsoft", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.CveId).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            hosts, prior, mappings, overrides, assessments, proofs, evidence.Current);
+        foreach (var host in hosts)
         {
-            i.HostId,
-            Ready = i.Status == CpeMappingStatus.Confirmed &&
-                current.Any(a => a.CpeMappingId == i.MappingId && a.Version == i.Version)
-        }).Distinct().ToListAsync(cancellationToken);
-        var pending = coverage.Where(i => !i.Ready).Select(i => i.HostId).ToHashSet();
-        var healthy = coverage.Any(i => i.Ready);
-
-        // Never publish a pre-upgrade, product-only match as verified. The assessment
-        // queue prioritises those matches. A failed reassessment keeps their first sighting.
-        var appMatches = await (
-            from m in db.VulnerabilityMatches.AsNoTracking()
-            join v in db.Vulnerabilities on m.VulnerabilityId equals v.Id
-            join a in db.CpeAssessments on m.CpeAssessmentId equals a.Id
-            join app in applications on new { MappingId = a.CpeMappingId, a.Version } equals new { app.MappingId, app.Version }
-            where v.KnownExploited && app.Status == CpeMappingStatus.Confirmed
-            select new { app.HostId, v.CveId, app.Name, app.Version, AssessmentId = a.Id, a.ApplicabilityCheckedUtc,
-                a.LastAssessedUtc, a.LastError })
-            .Distinct().ToListAsync(cancellationToken);
-        var blocked = appMatches.FirstOrDefault(m => m.ApplicabilityCheckedUtc != m.LastAssessedUtc || m.LastError != null ||
-            m.LastAssessedUtc is not { } at || at < cutoff || at > now);
-        if (blocked != null)
-        {
-            // One assessment can affect many devices. Log its key once and keep inventory,
-            // device identifiers and upstream error text out of the diagnostic.
-            var reason = blocked.LastError != null ? "failed" :
-                blocked.ApplicabilityCheckedUtc == null || blocked.ApplicabilityCheckedUtc != blocked.LastAssessedUtc
-                    ? "version check pending" : "outside freshness window";
-            logger?.LogWarning("Native KEV refresh waiting for application assessment {AssessmentId} ({Reason})",
-                blocked.AssessmentId, reason);
-            return null;
-        }
-        var matches = appMatches.Select(m => new KevMatch(m.HostId, m.CveId, m.Name, m.Version)).ToList();
-
-        var osMappings = tracked.Where(m => m.SubjectKind == CpeSubjectKind.OperatingSystem);
-        var osKeys = (await osMappings.Select(m => m.SubjectKey).ToListAsync(cancellationToken)).ToHashSet();
-        if (osKeys.Count > 0)
-        {
-            var ready = (await (from a in current
-                               join m in osMappings on a.CpeMappingId equals m.Id
-                               where m.Status == CpeMappingStatus.Confirmed
-                               select new { m.SubjectKey, a.Version }).ToListAsync(cancellationToken))
-                .Select(a => (a.SubjectKey, a.Version)).ToHashSet();
-            var osMatches = (await vulnerabilities.GetKnownExploitedOperatingSystemCveMatchesAsync(cancellationToken))
-                .ToLookup(m => (m.SubjectKey, m.Version));
-            foreach (var host in hosts)
-            {
-                var os = OperatingSystemSubject.Derive(host.OperatingSystem, host.OperatingSystemId, host.OperatingSystemVersionId);
-                if (os == null || !osKeys.Contains(os.SubjectKey)) continue;
-                if (os.Version is not { } version || !ready.Contains((os.SubjectKey, version)))
-                {
-                    pending.Add(host.Id);
-                    if (os.Version != null && osMatches.Contains((os.SubjectKey, os.Version))) return null;
-                    continue;
-                }
-                healthy = true;
-                foreach (var match in osMatches[(os.SubjectKey, version)])
-                    matches.Add(new KevMatch(host.Id, match.CveId, os.DisplayName, version));
-            }
+            inventory.OperatingSystem(host);
+            foreach (var copy in host.Receipt?.AdditionalVersions() ?? [])
+                inventory.Application(host, copy.Name, copy.Version, copy.PerUser, additional: true);
         }
 
-        // One grouped query per supported distribution, never per package or host. The exact
-        // ecosystem must answer for that installed version, even when it has no KEV matches.
-        var currentPackages = db.PackageAssessments.AsNoTracking().Where(a =>
-            a.LastAssessedUtc >= cutoff && a.LastAssessedUtc <= now && a.LastError == null);
-        foreach (var platform in hosts.GroupBy(h => OsvEcosystem.For(h.OperatingSystemId, h.OperatingSystemVersionId)))
+        // Project only the installed facts. Reuse one decision per product/version/platform.
+        var apps = from app in db.InstalledApplications.AsNoTracking()
+                   join h in db.Hosts on app.HostId equals h.Id
+                   where h.DeletedAtUtc == null
+                   select new { app.HostId, app.Name, app.Version, app.PerUserOnly };
+        await foreach (var app in apps.AsAsyncEnumerable().WithCancellation(cancellationToken))
+            inventory.Application(byId[app.HostId], app.Name, app.Version, app.PerUserOnly);
+
+        // Aggregate the package cross-product in SQL, including missing queue rows. Fetch individual
+        // installations only for KEVs and the previous products whose closure needs proof.
+        foreach (var platform in hosts.Where(h => h.Platform == "linux").GroupBy(h => h.Ecosystem))
         {
-            if (platform.Key is not { } ecosystem) continue;
             var ids = platform.Select(h => h.Id).ToArray();
-            var checkedPackages = await db.InstalledPackages.AsNoTracking().Where(p => ids.Contains(p.HostId))
-                .Select(p => new
-                {
-                    p.HostId,
-                    Ready = currentPackages.Any(a => a.Ecosystem == ecosystem && a.Name == p.Name && a.Version == p.Version)
-                }).Distinct().ToListAsync(cancellationToken);
-            healthy |= checkedPackages.Any(p => p.Ready);
-            pending.UnionWith(checkedPackages.Where(p => !p.Ready).Select(p => p.HostId));
-        }
-        if (!healthy) return null;
+            var installed = db.InstalledPackages.AsNoTracking().Where(p => ids.Contains(p.HostId));
+            if (platform.Key is not { } ecosystem)
+            {
+                foreach (var group in await installed.GroupBy(p => p.HostId)
+                    .Select(g => new { Id = g.Key, Count = g.Count() }).ToListAsync(cancellationToken))
+                    inventory.PackageTotals(group.Id, group.Count, 0, 0, 0, null);
+                continue;
+            }
 
-        var packageMatches = await vulnerabilities.GetKnownExploitedPackageCveMatchesAsync(cancellationToken);
-        if (packageMatches.Count > 0)
-        {
-            var ready = (await currentPackages.Select(a => new { a.Ecosystem, a.Name, a.Version })
-                .ToListAsync(cancellationToken)).Select(a => new PackageTriple(a.Ecosystem, a.Name, a.Version)).ToHashSet();
-            var index = packageMatches.ToLookup(m => new PackageTriple(m.Ecosystem, m.Name, m.Version));
-            var installed = await packages.GetHostPackageTriplesAsync(
-                packageMatches.Select(m => m.Name).Distinct().ToList(),
-                packageMatches.Select(m => m.Version).Distinct().ToList(), cancellationToken);
-            foreach (var entry in installed)
-                foreach (var match in index[entry.Triple])
-                {
-                    if (!ready.Contains(entry.Triple)) return null;
-                    matches.Add(new KevMatch(entry.HostId, match.CveId, entry.Triple.Name, entry.Triple.Version));
-                }
-        }
+            var queue = db.PackageAssessments.AsNoTracking().Where(a => a.Ecosystem == ecosystem);
+            var packages = from p in installed
+                           join a in queue on new { p.Name, p.Version } equals new { a.Name, a.Version } into assessmentsForVersion
+                           from a in assessmentsForVersion.DefaultIfEmpty()
+                           select new
+                           {
+                               p.HostId, p.Name, p.Version, AssessmentId = (Guid?)a.Id,
+                               Failed = a.LastError != null, Assessed = a.LastAssessedUtc,
+                               Ready = a.LastAssessedUtc > readyAfter && a.LastAssessedUtc <= now && a.LastError == null &&
+                                   a.ResolutionCheckedUtc != null && a.ResolutionCheckedUtc == a.LastAssessedUtc
+                           };
+            var totals = await packages.GroupBy(p => p.HostId).Select(g => new
+            {
+                HostId = g.Key, Count = g.Count(), Ready = g.Count(p => p.Ready),
+                Failed = g.Count(p => p.Failed), Stale = g.Count(p => p.Assessed <= readyAfter || p.Assessed > now),
+                Oldest = g.Min(p => p.Ready ? p.Assessed : null)
+            }).ToListAsync(cancellationToken);
+            foreach (var t in totals)
+                inventory.PackageTotals(t.HostId, t.Count, t.Ready, t.Failed, t.Stale, t.Oldest);
+            var matches = await (
+                from p in packages
+                join m in db.PackageVulnerabilityMatches on p.AssessmentId equals m.PackageAssessmentId
+                join v in db.Vulnerabilities on m.VulnerabilityId equals v.Id
+                where p.Ready && v.KnownExploited
+                select new { p.HostId, p.Name, p.Version, v.CveId }).ToListAsync(cancellationToken);
+            foreach (var p in matches) inventory.PackageMatch(p.HostId, p.Name, p.Version, p.CveId);
 
-        // An incomplete host must never lose an existing detection or contribute to an all-clear.
-        if (pending.Count > 0 && matches.Count == 0) return null;
-        return new KevInventory(catalogue, matches, pending);
+            // Keep independently established positives when another notice is unresolved.
+            // Restrict the SQL join to affected package versions. Never use a partial result
+            // for negative evidence or count the package as completely assessed.
+            var candidates = queue.Where(a => a.LastError != null && a.PartialCveIds != null &&
+                a.PartialEvidenceUtc == a.LastAssessedUtc && a.PartialEvidenceUtc > readyAfter &&
+                a.PartialEvidenceUtc <= now);
+            // Npgsql translates this prefilter to array overlap. Other providers still use
+            // the exact same catalogue intersection below.
+            if (db.Database.IsNpgsql())
+                candidates = candidates.Where(a => a.PartialCveIds!.Any(c => cisaIds.Contains(c)));
+            var partial = await (
+                from a in candidates
+                join p in installed on new { a.Name, a.Version } equals new { p.Name, p.Version }
+                select new { p.HostId, p.Name, p.Version, a.PartialEvidenceUtc, a.PartialCveIds })
+                .ToListAsync(cancellationToken);
+            foreach (var p in partial)
+                foreach (var cve in p.PartialCveIds!.Where(catalogueIds.Contains))
+                    inventory.PartialPackageMatch(p.HostId, p.Name, p.Version, cve, p.PartialEvidenceUtc!.Value);
+
+            var held = prior.Where(p => p.Source == "osv" && p.Product != null && ids.Contains(p.HostId)).ToList();
+            if (held.Count == 0) continue;
+            var names = held.Select(p => p.Product!).Distinct().ToArray();
+            var incomplete = (await packages.Where(p => names.Contains(p.Name) && !p.Ready)
+                .Select(p => new { p.HostId, p.Name }).Distinct().ToListAsync(cancellationToken))
+                .Select(p => (p.HostId, p.Name)).ToHashSet();
+            foreach (var p in held)
+                if (!incomplete.Contains((p.HostId, p.Product!))) inventory.PackageChecked(p.HostId, p.Product!);
+        }
+        return inventory.Build();
     }
+
+    public async Task<IReadOnlyList<KevDeviceClock>> GetClocksAsync(CancellationToken cancellationToken) =>
+        await db.KevDeviceClocks.ToListAsync(cancellationToken);
+
+    public void AddClock(KevDeviceClock clock) => db.KevDeviceClocks.Add(clock);
+    public void RemoveClock(KevDeviceClock clock) => db.KevDeviceClocks.Remove(clock);
 
     public async Task<IReadOnlyList<HostKevExposure>> GetAllAsync(CancellationToken cancellationToken) =>
         await db.HostKevExposures.ToListAsync(cancellationToken);

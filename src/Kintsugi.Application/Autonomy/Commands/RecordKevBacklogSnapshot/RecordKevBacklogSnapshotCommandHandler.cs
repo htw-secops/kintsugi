@@ -29,7 +29,8 @@ public sealed class RecordKevBacklogSnapshotCommandHandler(
         var p = KevBacklog.Compute(reading, now);
         await snapshots.AddAsync(
             KevBacklogSnapshot.Record(now, p.DevicesOpen, p.WithinTarget, p.Overdue, p.DueWithin24Hours,
-                p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices), cancellationToken);
+                p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices, reading.Refresh.Coverage,
+                reading.Refresh.SyncedAtUtc), cancellationToken);
         try
         {
             await unitOfWork.SaveChangesAsync(cancellationToken);

@@ -30,9 +30,9 @@ public interface IOsvClient
     /// Asks about many packages at once, returning the OSV identifiers affecting each.
     /// </summary>
     /// <remarks>
-    /// One HTTP call per batch rather than per package, which is what makes assessing a few
-    /// thousand distinct triples cheap. OSV publishes no API key and no rate limit, but the
-    /// caller still bounds itself per run — see <c>VulnerabilitySettings.AssessmentsPerRun</c> —
+    /// One HTTP call per batch, with follow-ups only for results that carry a page token.
+    /// OSV publishes no API key and no rate limit, but the caller still bounds itself per
+    /// run — see <c>VulnerabilitySettings.PackagesPerRun</c> —
     /// because a first run against a whole fleet should not be one enormous request either.
     ///
     /// A query whose ecosystem OSV does not recognize fails the <em>whole batch</em> with a 400,
@@ -50,7 +50,7 @@ public interface IOsvClient
     /// own CVE (the RHEL family's <c>RLSA-2022:7288</c> stands for two and says so nowhere in its
     /// name), or a CVE that still has no score. <c>UBUNTU-CVE-2024-2511</c> needs no fetch for
     /// the first reason (see <c>OsvAdvisory.CveFromIdentifier</c>) but may still need one for the
-    /// second. The answer is cached in <c>osv_advisories</c>, because it never changes.
+    /// second. The cache is checked against OSV's modification time on each query.
     ///
     /// Reads OSV's <c>upstream</c> and <c>aliases</c> both: every record checked carried its CVEs
     /// in <c>upstream</c> and none in <c>aliases</c>, but <c>aliases</c> is the older and more
@@ -67,10 +67,15 @@ public interface IOsvClient
 /// <param name="CvssVector">The first CVSS v3.x vector the record carries, or null. OSV can list
 /// several severity entries — including its own distribution-specific bands like Ubuntu's
 /// "low"/"high", which are not CVSS and are ignored.</param>
-public record OsvAdvisoryRecord(IReadOnlyList<string> CveIds, string? CvssVector);
+public record OsvAdvisoryRecord(
+    IReadOnlyList<string> CveIds, string? CvssVector, DateTimeOffset? ModifiedUtc = null);
 
 public record OsvPackageQuery(string Ecosystem, string Name, string Version);
 
-/// <param name="OsvIds">Empty when nothing affects this package at this version — which for a
-/// patched host is the common and correct answer.</param>
-public record OsvQueryResult(OsvPackageQuery Query, IReadOnlyList<string> OsvIds);
+/// <param name="OsvIds">An empty list is a clean answer only when Error is null.</param>
+/// <param name="ModifiedUtcById">OSV's revision times for validating cached advisory records.</param>
+/// <param name="Error">An incomplete result keeps the last matches for this package. Other
+/// positions in the batch can still have complete results.</param>
+public record OsvQueryResult(
+    OsvPackageQuery Query, IReadOnlyList<string> OsvIds,
+    IReadOnlyDictionary<string, DateTimeOffset>? ModifiedUtcById = null, string? Error = null);

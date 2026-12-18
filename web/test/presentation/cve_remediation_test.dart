@@ -64,6 +64,7 @@ const _patchable = SubjectRemediation(
 
 CveRemediation _remediation({
   bool automatic = false,
+  bool kev = false,
   DateTime? from,
   int patchNow = 4,
   bool containment = false,
@@ -74,6 +75,8 @@ CveRemediation _remediation({
     CveRemediation(
       cveId: _cve,
       automaticallyForced: automatic,
+      usesDetectionClock: kev,
+      coverageIncomplete: kev,
       forcedFromUtc: from,
       subjects: const [_patchable],
       patchNowHostCount: patchNow,
@@ -191,15 +194,46 @@ void main() {
     expect(find.text('CONTAINING IT'), findsNothing);
   });
 
-  testWidgets('an automatic CVE says when forcing starts, or that it has', (tester) async {
+  testWidgets('a critical CVE shows the earliest eligible date', (tester) async {
     final future = DateTime.now().add(const Duration(days: 2));
     await pump(tester, [_remediation(automatic: true, from: future)]);
-    expect(find.textContaining('Kintsugi forces this one: Patch now is raised on hosts still behind from '), findsOneWidget);
+    expect(find.textContaining('Eligible for automatic patching from '), findsOneWidget);
   });
 
-  testWidgets('an automatic CVE past its date says it has been raised since then', (tester) async {
+  testWidgets('a past eligibility date does not claim a run occurred', (tester) async {
     await pump(tester, [_remediation(automatic: true, from: DateTime.now().subtract(const Duration(days: 2)))]);
-    expect(find.textContaining('Patch now has been raised on hosts still behind since '), findsOneWidget);
+    expect(find.textContaining('if a verified fix is available.'), findsOneWidget);
+    expect(find.textContaining('has been raised'), findsNothing);
+  });
+
+  test('reads a per-device KEV clock and an unverified fix', () {
+    final r = cveRemediationFromJson({
+      'usesDetectionClock': true,
+      'coverageIncomplete': true,
+      'subjects': [
+        {
+          'statuses': [
+            {'status': 'ReviewFix', 'hostCount': 1},
+          ],
+        },
+      ],
+    });
+    expect(r.usesDetectionClock && r.coverageIncomplete, isTrue);
+    expect(r.forcedFromUtc, isNull);
+    expect(r.subjects.single.statuses.single.status, RemediationStatus.reviewFix);
+    expect(r.subjects.single.statuses.single.status.isPatchable, isFalse);
+  });
+
+  testWidgets('a KEV explains device timing and incomplete coverage even if an old fleet date is supplied', (
+    tester,
+  ) async {
+    await pump(tester, [_remediation(automatic: true, kev: true, from: DateTime.utc(2011), patchNow: 0)]);
+    expect(find.textContaining('older than 48 hours on that device'), findsOneWidget);
+    expect(find.textContaining('Coverage is incomplete.'), findsOneWidget);
+    expect(find.textContaining('2011'), findsNothing);
+    final button = tester.widget<SecondaryButton>(find.byType(SecondaryButton));
+    expect(button.onPressed, isNull);
+    expect(button.tooltip, 'No eligible host has a verified fix waiting.');
   });
 
   testWidgets('Patch now is disabled at zero hosts, and says why', (tester) async {

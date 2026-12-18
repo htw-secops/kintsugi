@@ -492,7 +492,7 @@ public class UpgradePathRepository : IUpgradePathRepository
                 ? (bool?)null
                 : InstallationUpdateStatus(path.LatestVersion, app.Version, app.UpdateAvailable) == true;
 
-            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable, path?.Platform, path?.Signed == true, app.PerUserOnly));
+            statuses.Add(new InstallationPatchStatus(app.HostId, app.Name, app.Version, updateAvailable, path?.Platform, path?.Signed == true, app.PerUserOnly, path?.LatestVersion));
         }
 
         return statuses;

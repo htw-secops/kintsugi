@@ -8,17 +8,21 @@ public sealed class KevExposureRefresh
     public DateTimeOffset SyncedAtUtc { get; private set; }
     public DateTimeOffset ValidUntilUtc { get; private set; }
     public int Findings { get; private set; }
+    public KevCoverage? Coverage { get; private set; }
 
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan CatalogueMaxAge = TimeSpan.FromHours(3);
 
-    public void Record(DateTimeOffset now, DateTimeOffset catalogueUtc, int findings)
+    public void Record(DateTimeOffset now, DateTimeOffset catalogueUtc, int findings, KevCoverage? coverage = null,
+        DateTimeOffset? evidenceExpiresUtc = null)
     {
         var expiry = now + 3 * Interval;
         SyncedAtUtc = now;
         ValidUntilUtc = catalogueUtc + CatalogueMaxAge < expiry ? catalogueUtc + CatalogueMaxAge : expiry;
+        if (evidenceExpiresUtc is { } until && until < ValidUntilUtc) ValidUntilUtc = until;
+        Coverage = coverage;
         Findings = findings;
     }
 
-    public bool IsCurrent(DateTimeOffset now) => SyncedAtUtc <= now && now <= ValidUntilUtc;
+    public bool IsCurrent(DateTimeOffset now) => SyncedAtUtc <= now && now < ValidUntilUtc;
 }
