@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "CVE Reporting on Linux servers can now use Microsoft’s signed WinGet catalogue to identify Windows applications automatically. A package identity alone cannot confirm a KEV or clear a finding."
+    }
+  ]
+}

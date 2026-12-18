@@ -2,7 +2,6 @@ using System.Formats.Asn1;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
-using System.Security.Cryptography.X509Certificates;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -16,9 +15,6 @@ public sealed class WingetCatalogueClient(HttpClient http, TimeProvider time)
     private const string Source = "https://cdn.winget.microsoft.com/cache/source2.msix";
     private const int DownloadLimit = 12 * 1024 * 1024;
     private const int DatabaseLimit = 32 * 1024 * 1024;
-    // SHA-256 of https://www.microsoft.com/pki/certs/MicMarPCA2011_2011-03-28.crt.
-    // The Marketplace PCA issues the store chain. The leaf rotates every few days.
-    private const string MarketplacePca = "5A9D217E71180301A044E4CFBDE431FDF4C1CFC998B1B6343B5A10AA9E4CDE98";
 
     public async Task<WingetCatalogue> ReadAsync(CancellationToken cancellationToken)
     {
@@ -117,22 +113,7 @@ public sealed class WingetCatalogueClient(HttpClient http, TimeProvider time)
             throw new CryptographicException();
         cms.CheckSignature(verifySignatureOnly: true);
 
-        // The public OS trust store need not contain Microsoft's Windows-only root.
-        // Only a verified chain through the pinned PCA and a Microsoft leaf can pass.
-        using var chain = new X509Chain();
-        var policy = chain.ChainPolicy;
-        policy.ExtraStore.AddRange(cms.Certificates);
-        policy.VerificationTime = now.UtcDateTime;
-        policy.DisableCertificateDownloads = true;
-        policy.RevocationMode = X509RevocationMode.NoCheck;
-        policy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.3"));
-        policy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
-        if (!chain.Build(signer) || !chain.ChainElements.Cast<X509ChainElement>().Skip(1).Any(e =>
-                e.Certificate.GetCertHashString(HashAlgorithmName.SHA256) == MarketplacePca) ||
-            signer.GetNameInfo(X509NameType.SimpleName, false) != "Microsoft Corporation" ||
-            !signer.SubjectName.EnumerateRelativeDistinguishedNames().Any(r => !r.HasMultipleElements &&
-                r.GetSingleElementType().Value == "2.5.4.10" && r.GetSingleElementValue() == "Microsoft Corporation"))
-            throw new CryptographicException("Untrusted WinGet catalogue signer.");
+        WingetSignerPolicy.Verify(signer, cms.Certificates, now);
 
         // The signed SpcIndirectDataContent binds the AXBM digest to these exact
         // block map bytes. Only read entries individually verified against that map.
