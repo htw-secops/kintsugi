@@ -282,12 +282,19 @@ public class KevExposureRepositoryTests
         Assert.Equal(other.Id, (await db.HostKevExposures.SingleAsync()).HostId);
     }
 
-    [Fact]
-    public async Task VendorAlertsDoNotStartOrExtendACisaDetection()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(9)]
+    public async Task VendorAlertsDoNotStartOrExtendACisaDetection(int subMicrosecondTicks)
     {
         await using var db = Context();
         var (host, cisa) = Seed(db);
         var clock = new Clock();
+        // Force the sub-microsecond case even on machines with a coarser system clock.
+        // Both the notification and the feed must use the exact instant PostgreSQL can store.
+        var detected = DateTimeOffset.FromUnixTimeSeconds(clock.Now.ToUnixTimeSeconds()).AddMicroseconds(727_412);
+        clock.Now = detected.AddTicks(subMicrosecondTicks);
         var assessment = Assess(db, "example", "2");
         var vendorOnly = Vulnerability.Create("CVE-2099-1234");
         vendorOnly.ApplyVulnCheckEntry(clock.Now.AddDays(-30), "Vendor", "Example", null, null, false);
@@ -297,18 +304,21 @@ public class KevExposureRepositoryTests
         await db.SaveChangesAsync();
         var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
         var feed = new GetIntegrationKevFindingsQueryHandler(Repo(db), clock);
-        Assert.NotNull(await record.Handle(new(), Ct));
+        Assert.Equal(detected, await record.Handle(new(), Ct));
         var first = Assert.Single((await feed.Handle(new(), Ct)).Findings);
         Assert.Equal(cisa.CveId, first.Cve);
+        Assert.Equal(detected, first.FoundAt);
 
         vendorOnly.ApplyKevEntry(clock.Now.AddYears(-1), null, false, null, null);
         await db.SaveChangesAsync();
         clock.Now = clock.Now.AddMinutes(5);
-        Assert.NotNull(await record.Handle(new(), Ct));
-        var updated = (await feed.Handle(new(), Ct)).Findings;
-        Assert.Equal(2, updated.Count);
-        Assert.Equal(clock.Now, updated.Single(x => x.Cve == vendorOnly.CveId).FoundAt);
-        Assert.Equal(first.FoundAt, updated.Single(x => x.Cve == cisa.CveId).FoundAt);
+        var second = detected.AddMinutes(5);
+        Assert.Equal(second, await record.Handle(new(), Ct));
+        var updated = await feed.Handle(new(), Ct);
+        Assert.Equal(second, updated.SyncedAt);
+        Assert.Equal(2, updated.Findings.Count);
+        Assert.Equal(second, updated.Findings.Single(x => x.Cve == vendorOnly.CveId).FoundAt);
+        Assert.Equal(first.FoundAt, updated.Findings.Single(x => x.Cve == cisa.CveId).FoundAt);
 
         vendorOnly.ClearKevEntry();
         await db.SaveChangesAsync();
