@@ -10,6 +10,10 @@
     },
     {
       "kind": "improved",
+      "text": "Windows checks now cover the HTTP.sys driver. Findings for optional services such as IIS still require evidence that the service is installed."
+    },
+    {
+      "kind": "improved",
       "text": "Kintsugi checks Microsoft 365 Apps builds against Microsoft's security releases. If a fix cannot be verified across the possible update channels, the finding stays under review."
     }
   ]

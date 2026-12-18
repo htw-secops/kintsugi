@@ -36,7 +36,7 @@ public sealed class WindowsKevClient(
     // Require evidence of an inbox OS component before asserting a positive from an OS build.
     private static readonly Regex OperatingSystemComponent = new(
         @"\A(?:Microsoft )?Windows(?: (?:Kernel|Kernel-Mode Drivers?|Win32k|Win32 Kernel Subsystem|"
-        + @"Common Log File System(?: Driver)?|NTFS|Desktop Window Manager(?: Core Library)?|Shell|"
+        + @"Common Log File System(?: Driver)?|NTFS|Desktop Window Manager(?: Core Library)?|Shell|HTTP\.sys|"
         + @"Ancillary Function Driver for WinSock|Update Stack|Base Driver|Graphics Component))?"
         + @"(?: (?:Elevation of Privilege|Remote Code Execution|Security Feature Bypass|Information Disclosure|"
         + @"Denial of Service|Spoofing) Vulnerability)?\z", IgnoreCase);

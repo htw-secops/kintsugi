@@ -706,6 +706,9 @@ sequenceDiagram
   configurations, Windows builds with Microsoft's release documents and Linux source packages
   with the distribution's OSV advisories. Unknown versions, ambiguous prerequisites and
   incomplete responses contribute to the coverage gap.
+  The [Windows HTTP.sys driver](https://learn.microsoft.com/en-us/troubleshoot/developer/webapps/iis/health-diagnostic-performance/httpsys-registry-windows)
+  is a kernel component on Windows clients and servers. An advisory for IIS still needs
+  evidence that the optional role is installed.
 - **Detection and coverage are recorded together.** A five-minute worker reconciles open
   detections in one repeatable-read transaction. It keeps an unresolved earlier detection
   out of current counts while retaining its clock. A re-enrolled serial keeps the earliest
