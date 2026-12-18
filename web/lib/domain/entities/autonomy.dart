@@ -390,18 +390,19 @@ class KevBacklogPoint extends Equatable {
 /// The KEV backlog over time. Mirrors `KevBacklogDto`. [series] holds the recorded days before today and is empty on
 /// the day recording starts: nothing before it is invented. [today] is worked out live.
 class KevBacklog extends Equatable {
-  const KevBacklog({required this.series, required this.today, required this.target, this.syncedAtUtc});
+  const KevBacklog({required this.series, required this.today, required this.target, this.syncedAtUtc, this.validUntilUtc});
 
   final List<KevBacklogPoint> series;
   final KevBacklogPoint? today;
   final DateTime? syncedAtUtc;
+  final DateTime? validUntilUtc;
   final String target;
 
   /// Every day to draw, oldest first, today last.
   List<KevBacklogPoint> get points => [...series, ?today];
 
   @override
-  List<Object?> get props => [series, today, target, syncedAtUtc];
+  List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc];
 }
 
 /// A count under a label, for the exposure report's age and severity bands. Mirrors `ExposureBandDto`.

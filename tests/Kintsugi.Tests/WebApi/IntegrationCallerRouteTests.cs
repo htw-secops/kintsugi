@@ -91,6 +91,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("kintsugi", body.RootElement.GetProperty("source").GetString());
+        Assert.Equal(Factory.Now, body.RootElement.GetProperty("generated_at").GetDateTimeOffset());
+        Assert.Equal(Factory.Now, body.RootElement.GetProperty("synced_at").GetDateTimeOffset());
         var only = Assert.Single(body.RootElement.GetProperty("findings").EnumerateArray());
         Assert.Equal("kintsugi", only.GetProperty("source").GetString());
         Assert.True(body.RootElement.GetProperty("valid_until").GetDateTimeOffset() >
@@ -309,6 +311,12 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
     /// host. Shaped like <c>ControllerRouteGateTests.RouteTableFactory</c>.</summary>
     public sealed class Factory : WebApplicationFactory<Program>
     {
+        public static readonly DateTimeOffset Now = new(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+        private sealed class TestClock : TimeProvider
+        {
+            public override DateTimeOffset GetUtcNow() => Now;
+        }
+
         private static readonly RsaSecurityKey Key = new(RSA.Create(2048)) { KeyId = "test-key" };
 
         private readonly string _keyRing = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kintsugi-integration-" + Guid.NewGuid().ToString("N"));
@@ -339,6 +347,8 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
             builder.UseSetting("ConnectionStrings:Database", "Host=unused;Database=unused");
             builder.ConfigureServices(services =>
             {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton<TimeProvider>(new TestClock());
                 services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
                 // EF Core 9+ keeps each AddDbContext's configure action as its own service and replays it when the options
                 // are built, so removing the options alone still leaves UseNpgsql applied beside UseInMemoryDatabase.
@@ -382,7 +392,7 @@ public class IntegrationCallerRouteTests : IClassFixture<IntegrationCallerRouteT
                 db.Vulnerabilities.Add(cve);
                 db.HostKevFindings.Add(finding);
                 var exposure = HostKevExposure.Create(pc.Id, "CVE-2099-0002", OwnFirstSeen);
-                var refreshed = DateTimeOffset.UtcNow;
+                var refreshed = scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow();
                 var stamp = new KevExposureRefresh();
                 stamp.Record(refreshed, refreshed, 1);
                 db.KevExposureRefreshes.Add(stamp);

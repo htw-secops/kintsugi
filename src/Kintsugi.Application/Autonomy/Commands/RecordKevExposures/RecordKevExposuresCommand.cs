@@ -22,6 +22,13 @@ public sealed class RecordKevExposuresCommandHandler(
         if (inventory == null) return null;
 
         var held = (await exposures.GetAllAsync(cancellationToken)).ToDictionary(e => (e.HostId, e.Cve));
+        if (inventory.PendingHosts is { Count: > 0 } pending)
+        {
+            // Withhold a generation that would close a detection on an incompletely assessed host.
+            // Check before changing tracked rows so even a subsequent save cannot reset its clock.
+            var present = inventory.Matches.Select(m => (m.HostId, m.Cve.Trim().ToUpperInvariant())).ToHashSet();
+            if (held.Keys.Any(key => pending.Contains(key.HostId) && !present.Contains(key))) return null;
+        }
         // PostgreSQL stores microseconds. Use exactly the same instant in the event and the feed.
         now = time.GetUtcNow();
         now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));

@@ -2490,8 +2490,10 @@ CISA's due date is reference information. Reserved scanner fields stay null or f
 `KevExposureBackgroundService` reconciles current installations against stored assessments every five
 minutes. `RecordKevExposuresCommand` updates the exposure rows and their generation marker in one save.
 Continuous detections keep their clocks. A verified closure ends an episode, so a recurrence starts a new
-one. The worker skips incomplete inventory, an expired catalogue and active KEV matches awaiting the initial
-version check. A successful zero has a marker too. Check `source_ok`, `synced_at` and `valid_until` before
+one. A missing, failed or stale assessment of a confirmed installed version blocks a closure on that
+host, even when another version has a healthy result. This includes supported OSV package triples. The
+worker withholds a zero while an assessment is pending. A failed version write discards the tracked
+assessment and its matches together. A successful zero has a marker too. Check `source_ok`, `synced_at` and `valid_until` before
 using a reading. It expires after 15 minutes or when the catalogue reaches three hours, whichever is sooner.
 When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishes a refresh hint after
 commit containing only the event type and timestamp. Subscribers still need authenticated API access
@@ -2853,6 +2855,8 @@ bound for exposures that predate collection. Catalogue dates and third-party fin
 The daily record in `kev_backlog_snapshots` keeps the split measured that day. Historical rows under the
 previous policy stay stored separately by basis and are excluded from the new trend. There is no backfill.
 Today's point is calculated at read time and is unavailable while the reading is stale or incomplete.
+The Autonomy screen refreshes the backlog every minute and hides the point at `validUntilUtc`
+even if a request is in flight or offline.
 `GET /api/admin/autonomy/exposure-report` and its CSV provide CVE detail. Age bands count serial and
 CVE pairs, severity bands count CVEs and the headline counts unique serials. `ExposureReport.ZeroBy`
 requires at least seven comparable points over the last 30 days and a falling trend. Coverage depends

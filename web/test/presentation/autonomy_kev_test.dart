@@ -34,10 +34,12 @@ void main() {
         {'dateUtc': '2026-11-26T00:00:00+00:00', 'devicesOpen': 5, 'withinTarget': 3, 'overdue': 2, 'dueWithin24Hours': 1, 'overdueNotSeen7Days': 1, 'topCveId': 'CVE-2026-0001', 'topCveDevices': 4},
       ],
       'today': {'dateUtc': '2026-11-27T00:00:00+00:00', 'devicesOpen': 6, 'withinTarget': 3, 'overdue': 3, 'dueWithin24Hours': 0, 'overdueNotSeen7Days': 0, 'topCveId': null, 'topCveDevices': 0},
+      'validUntilUtc': '2026-11-27T00:15:00Z',
       'target': 'A device is overdue when…',
     });
 
     expect(kev.points.length, 2);
+    expect(kev.validUntilUtc, DateTime.utc(2026, 11, 27, 0, 15));
     expect(kev.series.single.dateUtc, DateTime.utc(2026, 11, 26));
     expect(kev.today!.overdue, 3);
     expect(kev.today!.topCveId, isNull);
@@ -109,7 +111,7 @@ void main() {
     }
 
     testWidgets('a stale or legacy reading is unavailable and never zero', (tester) async {
-      for (final raw in [null, {'devicesOpen': 41, 'dueWithin7Days': 3}]) {
+      for (final raw in [null, {'devicesOpen': 41, 'dueWithin7Days': 3}, {'devicesOpen': 0, 'dueWithin24Hours': 0}]) {
         await pump(tester, kevBacklogFromJson({'today': raw}));
         expect(find.byKey(const Key('kev-unavailable')), findsOneWidget);
         expect(find.byKey(const Key('kev-overdue')), findsNothing);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -74,6 +76,8 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   /// The KEV backlog for the chart beside the calendar, and how much of the fleet CVE mapping has assessed. Null until read,
   /// and left null if it cannot be, so the calendar is then drawn alone.
   KevBacklog? _kev;
+  Timer? _kevPoll;
+  bool _readingKev = false;
   int? _assessed;
   int? _notAssessed;
 
@@ -89,22 +93,29 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     // Once: the CVEs do not depend on the period, and this read carries every match row.
     _loadCves();
     _loadKev();
+    _kevPoll = Timer.periodic(const Duration(minutes: 1), (_) => _loadKev());
     _loadMappingReview();
     _load();
   }
 
   @override
   void dispose() {
+    _kevPoll?.cancel();
     _commentary.dispose();
     super.dispose();
   }
 
   Future<void> _loadKev() async {
+    if (_readingKev) return;
+    _readingKev = true;
     try {
       final kev = await locator<GetKevBacklog>()();
-      if (mounted) setState(() => _kev = kev);
+      if (mounted && kev != _kev) setState(() => _kev = kev);
     } on ApiException {
-      if (mounted) setState(() => _kev = null);
+      // A transient request failure cannot extend the displayed reading's own expiry.
+      // The next poll can recover without reloading the screen.
+    } finally {
+      _readingKev = false;
     }
   }
 

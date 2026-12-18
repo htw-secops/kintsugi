@@ -163,10 +163,11 @@ KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
 /// Reads a `KevBacklogDto`.
 KevBacklog kevBacklogFromJson(Map<String, dynamic> j) => KevBacklog(
       series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
-      today: j['today'] is Map<String, dynamic> && (j['today'] as Map).containsKey('dueWithin24Hours')
+      today: _optDate(j['validUntilUtc']) != null && j['today'] is Map<String, dynamic> && (j['today'] as Map).containsKey('dueWithin24Hours')
           ? _kevPoint(j['today'] as Map<String, dynamic>)
           : null,
       syncedAtUtc: _optDate(j['syncedAtUtc']),
+      validUntilUtc: _optDate(j['validUntilUtc']),
       target: j['target'] as String? ?? '',
     );
 

@@ -31,6 +31,7 @@ public sealed class GetKevBacklogQueryHandler(
                 p.OverdueNotSeen7Days, p.TopCveId, p.TopCveDevices);
         }
 
-        return new KevBacklogDto(series, live, TargetText, reading?.Refresh.SyncedAtUtc);
+        return new KevBacklogDto(series, live, TargetText, reading?.Refresh.SyncedAtUtc,
+            live == null ? null : reading?.Refresh.ValidUntilUtc);
     }
 }

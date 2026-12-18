@@ -63,83 +63,104 @@ public sealed class KevExposureRepository(
         // Join only active installations and confirmed mappings. The hourly catalogue
         // refresh is separate and does not renew the assessment clock.
         var cutoff = now.AddHours(-2 * settings.SyncIntervalHours);
-        var confirmed = from a in db.CpeAssessments.AsNoTracking()
-                        join mapping in db.CpeMappings on a.CpeMappingId equals mapping.Id
-                        where mapping.Status == CpeMappingStatus.Confirmed
-                        select new { a.Id, mapping.SubjectKind, mapping.SubjectKey, a.Version,
-                            a.ApplicabilityChecked, a.LastAssessedUtc, a.LastError };
-        var applications = from a in confirmed
-                           join app in db.InstalledApplications on new { a.SubjectKey, a.Version }
-                               equals new { SubjectKey = app.Name.ToLower(), app.Version }
+        var confirmed = db.CpeMappings.AsNoTracking().Where(m => m.Status == CpeMappingStatus.Confirmed);
+        var current = db.CpeAssessments.AsNoTracking().Where(a => a.ApplicabilityChecked &&
+            a.LastAssessedUtc >= cutoff && a.LastAssessedUtc <= now && a.LastError == null);
+        // Start from installations so a newly installed version without even a queue row is pending.
+        // A positive on one subject cannot establish that a different subject tested negative.
+        var applications = from m in confirmed
+                           join app in db.InstalledApplications on m.SubjectKey equals app.Name.ToLower()
                            join h in db.Hosts on app.HostId equals h.Id
-                           where a.SubjectKind == CpeSubjectKind.Application && h.DeletedAtUtc == null
-                           select new { Assessment = a, app.HostId, app.Name };
-        var healthy = await applications.AnyAsync(i => i.Assessment.LastAssessedUtc >= cutoff &&
-            i.Assessment.LastAssessedUtc <= now && i.Assessment.LastError == null &&
-            i.Assessment.ApplicabilityChecked, cancellationToken);
+                           where m.SubjectKind == CpeSubjectKind.Application && h.DeletedAtUtc == null
+                           select new { MappingId = m.Id, app.HostId, app.Name, app.Version };
+        var coverage = await applications.Select(i => new
+        {
+            i.HostId,
+            Ready = current.Any(a => a.CpeMappingId == i.MappingId && a.Version == i.Version)
+        }).Distinct().ToListAsync(cancellationToken);
+        var pending = coverage.Where(i => !i.Ready).Select(i => i.HostId).ToHashSet();
+        var healthy = coverage.Any(i => i.Ready);
 
         // Never publish a pre-upgrade, product-only match as verified. The assessment
         // queue prioritises those matches. A failed reassessment keeps their first sighting.
         var appMatches = await (
             from m in db.VulnerabilityMatches.AsNoTracking()
             join v in db.Vulnerabilities on m.VulnerabilityId equals v.Id
-            join app in applications on m.CpeAssessmentId equals app.Assessment.Id
+            join a in db.CpeAssessments on m.CpeAssessmentId equals a.Id
+            join app in applications on new { MappingId = a.CpeMappingId, a.Version } equals new { app.MappingId, app.Version }
             where v.KnownExploited
-            select new { app.HostId, v.CveId, app.Name, app.Assessment.Version, app.Assessment.ApplicabilityChecked })
+            select new { app.HostId, v.CveId, app.Name, app.Version, a.ApplicabilityChecked,
+                a.LastAssessedUtc, a.LastError })
             .Distinct().ToListAsync(cancellationToken);
-        if (appMatches.Any(m => !m.ApplicabilityChecked)) return null;
+        if (appMatches.Any(m => !m.ApplicabilityChecked || m.LastError != null ||
+            m.LastAssessedUtc is not { } at || at < cutoff || at > now)) return null;
         var matches = appMatches.Select(m => new KevMatch(m.HostId, m.CveId, m.Name, m.Version)).ToList();
 
-        var osAssessments = (await confirmed.Where(a => a.SubjectKind == CpeSubjectKind.OperatingSystem)
-            .ToListAsync(cancellationToken)).ToDictionary(a => (a.SubjectKey, a.Version));
-        if (osAssessments.Count > 0)
+        var osMappings = confirmed.Where(m => m.SubjectKind == CpeSubjectKind.OperatingSystem);
+        var osKeys = (await osMappings.Select(m => m.SubjectKey).ToListAsync(cancellationToken)).ToHashSet();
+        if (osKeys.Count > 0)
         {
+            var ready = (await (from a in current
+                               join m in osMappings on a.CpeMappingId equals m.Id
+                               select new { m.SubjectKey, a.Version }).ToListAsync(cancellationToken))
+                .Select(a => (a.SubjectKey, a.Version)).ToHashSet();
             var osMatches = (await vulnerabilities.GetKnownExploitedOperatingSystemCveMatchesAsync(cancellationToken))
                 .ToLookup(m => (m.SubjectKey, m.Version));
             foreach (var host in hosts)
             {
                 var os = OperatingSystemSubject.Derive(host.OperatingSystem, host.OperatingSystemId, host.OperatingSystemVersionId);
-                if (os?.Version is not { } version || !osAssessments.TryGetValue((os.SubjectKey, version), out var a))
-                    continue;
-                healthy |= a.ApplicabilityChecked && a.LastAssessedUtc >= cutoff && a.LastAssessedUtc <= now && a.LastError == null;
-                foreach (var match in osMatches[(os.SubjectKey, version)])
+                if (os == null || !osKeys.Contains(os.SubjectKey)) continue;
+                if (os.Version is not { } version || !ready.Contains((os.SubjectKey, version)))
                 {
-                    if (!a.ApplicabilityChecked) return null;
-                    matches.Add(new KevMatch(host.Id, match.CveId, os.DisplayName, version));
+                    pending.Add(host.Id);
+                    if (os.Version != null && osMatches.Contains((os.SubjectKey, os.Version))) return null;
+                    continue;
                 }
+                healthy = true;
+                foreach (var match in osMatches[(os.SubjectKey, version)])
+                    matches.Add(new KevMatch(host.Id, match.CveId, os.DisplayName, version));
             }
         }
 
-        if (!healthy && !await HasRecentInstalledPackageAsync(cutoff, now, cancellationToken)) return null;
+        // One grouped query per supported distribution, never per package or host. The exact
+        // ecosystem must answer for that installed version, even when it has no KEV matches.
+        var currentPackages = db.PackageAssessments.AsNoTracking().Where(a =>
+            a.LastAssessedUtc >= cutoff && a.LastAssessedUtc <= now && a.LastError == null);
+        foreach (var platform in hosts.GroupBy(h => OsvEcosystem.For(h.OperatingSystemId, h.OperatingSystemVersionId)))
+        {
+            if (platform.Key is not { } ecosystem) continue;
+            var ids = platform.Select(h => h.Id).ToArray();
+            var checkedPackages = await db.InstalledPackages.AsNoTracking().Where(p => ids.Contains(p.HostId))
+                .Select(p => new
+                {
+                    p.HostId,
+                    Ready = currentPackages.Any(a => a.Ecosystem == ecosystem && a.Name == p.Name && a.Version == p.Version)
+                }).Distinct().ToListAsync(cancellationToken);
+            healthy |= checkedPackages.Any(p => p.Ready);
+            pending.UnionWith(checkedPackages.Where(p => !p.Ready).Select(p => p.HostId));
+        }
+        if (!healthy) return null;
 
         var packageMatches = await vulnerabilities.GetKnownExploitedPackageCveMatchesAsync(cancellationToken);
         if (packageMatches.Count > 0)
         {
+            var ready = (await currentPackages.Select(a => new { a.Ecosystem, a.Name, a.Version })
+                .ToListAsync(cancellationToken)).Select(a => new PackageTriple(a.Ecosystem, a.Name, a.Version)).ToHashSet();
             var index = packageMatches.ToLookup(m => new PackageTriple(m.Ecosystem, m.Name, m.Version));
             var installed = await packages.GetHostPackageTriplesAsync(
                 packageMatches.Select(m => m.Name).Distinct().ToList(),
                 packageMatches.Select(m => m.Version).Distinct().ToList(), cancellationToken);
             foreach (var entry in installed)
                 foreach (var match in index[entry.Triple])
+                {
+                    if (!ready.Contains(entry.Triple)) return null;
                     matches.Add(new KevMatch(entry.HostId, match.CveId, entry.Triple.Name, entry.Triple.Version));
+                }
         }
 
-        return new KevInventory(catalogue, matches);
-    }
-
-    private async Task<bool> HasRecentInstalledPackageAsync(
-        DateTimeOffset cutoff, DateTimeOffset now, CancellationToken cancellationToken)
-    {
-        // Distro and major version both matter for OSV. Let the database deduplicate
-        // the small set of platform pairs before applying the shared ecosystem rules.
-        var platforms = await (
-            from a in db.PackageAssessments.AsNoTracking()
-            join p in db.InstalledPackages on new { a.Name, a.Version } equals new { p.Name, p.Version }
-            join h in db.Hosts on p.HostId equals h.Id
-            where h.DeletedAtUtc == null && a.LastError == null && a.LastAssessedUtc >= cutoff && a.LastAssessedUtc <= now
-            select new { a.Ecosystem, h.OperatingSystemId, h.OperatingSystemVersionId })
-            .Distinct().ToListAsync(cancellationToken);
-        return platforms.Any(p => p.Ecosystem == OsvEcosystem.For(p.OperatingSystemId, p.OperatingSystemVersionId));
+        // An incomplete host must never lose an existing detection or contribute to an all-clear.
+        if (pending.Count > 0 && matches.Count == 0) return null;
+        return new KevInventory(catalogue, matches, pending);
     }
 
     public async Task<IReadOnlyList<HostKevExposure>> GetAllAsync(CancellationToken cancellationToken) =>

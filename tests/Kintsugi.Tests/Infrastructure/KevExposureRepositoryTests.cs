@@ -46,6 +46,29 @@ public class KevExposureRepositoryTests
         return a;
     }
 
+    [Fact]
+    public async Task ASubsequentCommitCannotCertifyTheFailedVersionOrDeleteItsMatches()
+    {
+        await using var db = Context();
+        var (_, v) = Seed(db);
+        var a = Assess(db, "example", "1");
+        db.Entry(a).Property(x => x.ApplicabilityChecked).CurrentValue = false;
+        var b = CpeAssessment.Queue(a.CpeMappingId, "2");
+        db.AddRange(b, VulnerabilityMatch.Create(a.Id, v.Id));
+        await db.SaveChangesAsync();
+        var repo = new VulnerabilityRepository(db);
+        await repo.ReplaceMatchesAsync(a.Id, [], Ct);
+        a.RecordAssessment(0, 0);
+        repo.DetachCpeAssessment(a);
+        repo.DetachAssessedVulnerabilities();
+        b.RecordAssessment(0, 0);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.False((await db.CpeAssessments.SingleAsync(x => x.Id == a.Id)).ApplicabilityChecked);
+        Assert.True((await db.CpeAssessments.SingleAsync(x => x.Id == b.Id)).ApplicabilityChecked);
+        Assert.Equal(a.Id, (await db.VulnerabilityMatches.SingleAsync()).CpeAssessmentId);
+    }
+
     [Theory]
     [InlineData("uninstalled")]
     [InlineData("different version")]
@@ -74,6 +97,64 @@ public class KevExposureRepositoryTests
                 "Acrobat", reason == "different version" ? "9.0" : a.Version));
         await db.SaveChangesAsync();
         Assert.Null(await Repo(db).LoadInventoryAsync(new Clock().Now, Ct));
+    }
+
+    public static IEnumerable<object[]> PendingVersions =>
+        from subject in new[] { "application", "os", "package" }
+        from status in new[] { "unqueued", "queued", "stale", "failed", "future", "unchecked" }
+        where subject != "package" || status != "unchecked"
+        select new object[] { subject, status };
+
+    [Theory]
+    [MemberData(nameof(PendingVersions))]
+    public async Task AFreshSubjectCannotClearAnotherSubjectsPendingDetection(string subject, string status)
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        var clock = new Clock();
+        var first = clock.Now.AddDays(-4);
+        var other = new Host("other", "serial-2");
+        var fresh = Assess(db, "fresh", "2");
+        db.AddRange(other, new InstalledApplication(other.Id, "Fresh", "2"),
+            HostKevExposure.Create(host.Id, v.CveId, first));
+        if (subject == "package")
+        {
+            db.Add(new InstalledPackage(host.Id, "openssl", "1", "dpkg"));
+            var a = PackageAssessment.Queue("Debian:12", "openssl", "1");
+            if (status != "unqueued") db.Add(a);
+            if (status == "failed") a.RecordFailure("temporary failure");
+            if (status is "stale" or "future")
+                db.Entry(a).Property(x => x.LastAssessedUtc).CurrentValue = clock.Now.AddDays(status == "stale" ? -4 : 1);
+        }
+        else
+        {
+            var os = subject == "os";
+            if (!os) db.Add(new InstalledApplication(host.Id, "Other", "1"));
+            var a = Assess(db, os ? "debian" : "other", os ? "12" : "1",
+                os ? CpeSubjectKind.OperatingSystem : CpeSubjectKind.Application);
+            if (status == "unqueued") db.Remove(a);
+            if (status == "queued") a.MarkDue();
+            if (status == "failed") a.RecordFailure("temporary failure");
+            if (status == "unchecked") db.Entry(a).Property(x => x.ApplicabilityChecked).CurrentValue = false;
+            if (status is "stale" or "future")
+                db.Entry(a).Property(x => x.LastAssessedUtc).CurrentValue = clock.Now.AddDays(status == "stale" ? -4 : 1);
+        }
+        await db.SaveChangesAsync();
+        var record = new RecordKevExposuresCommandHandler(Repo(db), db, clock);
+        Assert.Null(await record.Handle(new(), Ct));
+        Assert.Equal(first, (await db.HostKevExposures.SingleAsync()).FirstSeenUtc);
+
+        // Even a valid positive elsewhere cannot close this pair. A real zero on this host can.
+        db.Add(VulnerabilityMatch.Create(fresh.Id, v.Id));
+        await db.SaveChangesAsync();
+        Assert.Null(await record.Handle(new(), Ct));
+        Assert.Equal(first, (await db.HostKevExposures.SingleAsync()).LastSeenUtc);
+        if (status == "unqueued") return;
+        if (subject == "package") (await db.PackageAssessments.SingleAsync()).RecordAssessment(0, 0);
+        else (await db.CpeAssessments.SingleAsync(a => a.Id != fresh.Id)).RecordAssessment(0, 0);
+        await db.SaveChangesAsync();
+        Assert.NotNull(await record.Handle(new(), Ct));
+        Assert.Equal(other.Id, (await db.HostKevExposures.SingleAsync()).HostId);
     }
 
     [Fact]

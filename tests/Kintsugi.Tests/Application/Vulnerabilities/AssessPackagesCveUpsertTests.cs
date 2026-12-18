@@ -2,6 +2,7 @@ using Moq;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities.Commands.RunVulnerabilityAssessment;
 using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Tests.Application.Vulnerabilities;
 
@@ -158,6 +159,38 @@ public class AssessPackagesCveUpsertTests
     /// Its <c>RecordAssessment</c> mutations are still tracked as Modified, and
     /// The failed batch rolled back the replacement, so no later save should commit a new count for it.
     /// </remarks>
+    [Fact]
+    public async Task A_failed_version_write_discards_only_that_assessment_and_counts_the_next_commit()
+    {
+        var mapping = CpeMapping.Discover(CpeSubjectKind.Application, "example", "Example");
+        mapping.Confirm("example", "app", CpeSuggestionSource.Manual);
+        var first = CpeAssessment.Queue(mapping.Id, "1");
+        var second = CpeAssessment.Queue(mapping.Id, "2");
+        var ct = CancellationToken.None;
+        _repository.Setup(r => r.GetMappingsAsync(ct)).ReturnsAsync([mapping]);
+        _repository.Setup(r => r.GetInstalledVersionsBySubjectAsync(ct))
+            .ReturnsAsync(new Dictionary<string, IReadOnlyList<string>> { [mapping.SubjectKey] = ["1", "2"] });
+        _repository.Setup(r => r.GetAssessmentsForMappingAsync(mapping.Id, ct)).ReturnsAsync([first, second]);
+        _repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), ct)).ReturnsAsync([first, second]);
+        _repository.Setup(r => r.GetPackageAssessmentsDueAsync(It.IsAny<int>(), ct)).ReturnsAsync([]);
+        _repository.Setup(r => r.GetNotAffectedCveIdsAsync(mapping.Id, ct)).ReturnsAsync(new HashSet<string>());
+        _nvdClient.Setup(n => n.GetCvesForCpeAsync(It.IsAny<string>(), null, ct)).ReturnsAsync([]);
+        var failed = false;
+        _unitOfWork.Setup(u => u.SaveChangesAsync(ct)).Returns(() =>
+        {
+            if (!first.ApplicabilityChecked || failed) return Task.FromResult(0);
+            failed = true;
+            throw new InvalidOperationException("simulated failed pair write");
+        });
+
+        var result = await Handler().Handle(new(), ct);
+        _repository.Verify(r => r.DetachCpeAssessment(first), Times.Once);
+        _repository.Verify(r => r.DetachCpeAssessment(second), Times.Never);
+        Assert.True(second.ApplicabilityChecked);
+        Assert.Equal(1, result.AssessmentsFailed);
+        Assert.Equal(1, result.AssessmentsCompleted);
+    }
+
     [Fact]
     public async Task A_failed_batch_save_detaches_that_batch()
     {

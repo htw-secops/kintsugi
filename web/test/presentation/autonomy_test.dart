@@ -137,6 +137,8 @@ Map<String, dynamic> _json({int connected = 14, bool history = false, String per
 class _Repo implements AutonomyRepository {
   _Repo(this.json);
 
+  int kevReads = 0;
+  KevBacklog? reading;
   Map<String, dynamic> json;
   final asked = <(AutonomyPeriod, String?)>[];
   final patched = <(String, int, bool)>[];
@@ -156,7 +158,10 @@ class _Repo implements AutonomyRepository {
       ]);
 
   @override
-  Future<KevBacklog> kevBacklog({int days = 60}) async => throw const ApiException('no KEV backlog');
+  Future<KevBacklog> kevBacklog({int days = 60}) async {
+    kevReads++;
+    return reading ?? (throw const ApiException('no KEV backlog'));
+  }
 
   @override
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
@@ -650,6 +655,30 @@ void main() {
       await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const Scaffold(body: AutonomyScreen())));
       await tester.pumpAndSettle();
     }
+
+    testWidgets('the live KEV point expires independently, recovers on poll and stops polling on dispose', (tester) async {
+      KevBacklog fresh(int count) => KevBacklog(
+        series: const [],
+        today: KevBacklogPoint(dateUtc: DateTime.utc(2026, 12, 18), devicesOpen: count, withinTarget: count,
+            overdue: 0, dueWithin24Hours: 0, overdueNotSeen7Days: 0, topCveId: null, topCveDevices: 0),
+        target: '48 hours',
+        validUntilUtc: DateTime.now().toUtc().add(const Duration(seconds: 10)),
+      );
+      repo.reading = fresh(0);
+      await pump(tester);
+      expect(find.byKey(const Key('kev-backlog')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.byKey(const Key('kev-unavailable')), findsOneWidget);
+      expect(find.byKey(const Key('kev-backlog')), findsNothing);
+      repo.reading = fresh(3);
+      await tester.pump(const Duration(seconds: 50));
+      await tester.pump();
+      expect(find.textContaining('3 open devices.'), findsOneWidget);
+      expect(repo.kevReads, 2);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 2));
+      expect(repo.kevReads, 2);
+    });
 
     testWidgets('the Devices delayed tile leads to the causes panel, not to Hosts', (tester) async {
       locator

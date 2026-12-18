@@ -3,7 +3,8 @@ using Kintsugi.Domain.Entities;
 namespace Kintsugi.Application.Common.Interfaces;
 
 public sealed record KevMatch(Guid HostId, string Cve, string Product, string Version);
-public sealed record KevInventory(DateTimeOffset CatalogueUtc, IReadOnlyList<KevMatch> Matches);
+public sealed record KevInventory(DateTimeOffset CatalogueUtc, IReadOnlyList<KevMatch> Matches,
+    IReadOnlySet<Guid>? PendingHosts = null);
 public sealed record KevDetection(Guid HostId, string? Serial, string Hostname, DateTimeOffset? LastSeenUtc,
     string Cve, DateTimeOffset FoundAt, string? Product, string? Version, DateOnly? CatalogueDueDate = null,
     string? AssetStatus = null, string? CvssVector = null);

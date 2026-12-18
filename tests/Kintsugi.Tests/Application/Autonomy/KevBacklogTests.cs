@@ -72,6 +72,7 @@ public class KevBacklogTests
         var result = await new GetKevBacklogQueryHandler(snapshots.Object, repo.Object, new Clock()).Handle(new(), Ct);
         Assert.Equal(8, Assert.Single(result.Series).DevicesOpen);
         Assert.Equal(2, result.Today!.DevicesOpen);
+        Assert.Equal(feed.ValidUntil, result.ValidUntilUtc);
         Assert.Equal(1, result.Today.Overdue);
         Assert.Equal("CVE-2026-2345", result.Today.TopCveId);
         Assert.Equal(0, result.Today.DueWithin24Hours);
@@ -102,7 +103,9 @@ public class KevBacklogTests
         var feed = await new GetIntegrationKevFindingsQueryHandler(repo.Object, new Clock()).Handle(new(), Ct);
         Assert.False(feed.SourceOk);
         Assert.Empty(feed.Findings);
-        Assert.Null((await new GetKevBacklogQueryHandler(snapshots.Object, repo.Object, new Clock()).Handle(new(), Ct)).Today);
+        var backlog = await new GetKevBacklogQueryHandler(snapshots.Object, repo.Object, new Clock()).Handle(new(), Ct);
+        Assert.Null(backlog.Today);
+        Assert.Null(backlog.ValidUntilUtc);
         var save = new RecordKevBacklogSnapshotCommandHandler(snapshots.Object, repo.Object, Mock.Of<IUnitOfWork>(), new Clock());
         Assert.False(await save.Handle(new(), Ct));
         snapshots.Verify(r => r.AddAsync(It.IsAny<KevBacklogSnapshot>(), Ct), Times.Never);

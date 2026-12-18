@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -75,8 +76,41 @@ class KevBacklogChart extends StatefulWidget {
 
 class _KevBacklogChartState extends State<KevBacklogChart> {
   int? _hover;
+  Timer? _expiry;
+  bool _expired = false;
 
   static const _left = 34.0, _right = 6.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleExpiry();
+  }
+
+  @override
+  void didUpdateWidget(KevBacklogChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.backlog != widget.backlog) {
+      _hover = null;
+      _scheduleExpiry();
+    }
+  }
+
+  void _scheduleExpiry() {
+    _expiry?.cancel();
+    final remaining = widget.backlog.validUntilUtc?.difference(DateTime.now().toUtc());
+    _expired = remaining != null && remaining <= Duration.zero;
+    if (remaining != null && !_expired && widget.backlog.today != null) {
+      // The poll might be offline or still in flight when this reading expires.
+      _expiry = Timer(remaining, () => setState(() => _expired = true));
+    }
+  }
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -84,7 +118,7 @@ class _KevBacklogChartState extends State<KevBacklogChart> {
     const dark = KintsugiPalette.dark;
     final points = widget.backlog.points;
     final today = widget.backlog.today;
-    if (today == null) {
+    if (today == null || _expired) {
       return Container(
         key: const Key('kev-unavailable'),
         padding: const EdgeInsets.all(18),
