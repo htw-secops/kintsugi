@@ -412,7 +412,20 @@ pub fn tick(context: Context) {
     std::thread::spawn(move || {
         let _worker = worker;
         let mut state = State::load();
-        match os_update::install_feature_upgrade(&id) {
+        // The tray's update card (IP-1278), while this worker's flag is still set.
+        // Not when the install is about to refuse (another install of Windows is running): `started` replaces the record, and
+        // that other install's card would be lost to a feature upgrade that never ran.
+        if os_update::feature_upgrade_refusal().is_none() {
+            crate::update_notice::started(crate::update_notice::Kind::FeatureUpgrade);
+        }
+        let installed = os_update::install_feature_upgrade(&id);
+        match &installed {
+            Ok(_) => crate::update_notice::finished(crate::update_notice::Kind::FeatureUpgrade, crate::update_notice::Phase::RestartNeeded),
+            // Nothing ran: no card, as there was none to show.
+            Err(err) if err.downcast_ref::<os_update::NotStarted>().is_some() => crate::update_notice::cancel(crate::update_notice::Kind::FeatureUpgrade),
+            Err(_) => crate::update_notice::finished(crate::update_notice::Kind::FeatureUpgrade, crate::update_notice::Phase::NotFinished),
+        }
+        match installed {
             Ok(outcome) => {
                 state.installed();
                 logging::info(&format!("the Windows feature upgrade to {title} is installed; a restart finishes it"));
