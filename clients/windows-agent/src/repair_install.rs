@@ -996,6 +996,8 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
             }
             state.stage = Stage::Staged { sha256, started, install_date_before };
             state.save();
+            // The install is staged, which is "safe to restart" on the update card, and the restart turns it into "finishing".
+            crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::RestartNeeded);
         }
         Stage::Running { .. } => {}
         Stage::Staged { sha256, started, install_date_before } => {

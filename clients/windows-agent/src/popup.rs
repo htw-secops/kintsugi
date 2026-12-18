@@ -885,26 +885,7 @@ unsafe fn create(card: Card, modal: bool, pinned: bool, branding: &Branding) -> 
         STATIC_WND_PROC.store(original, Ordering::Relaxed);
     }
 
-    let button_class = wide("BUTTON");
-    for (index, (button, area)) in state.card.buttons.iter().zip(&layout.buttons).enumerate() {
-        // The caption is never drawn by Windows (BS_OWNERDRAW) but is what a screen reader reads.
-        let caption = wide(&button.label);
-        let handle = CreateWindowExW(
-            0,
-            button_class.as_ptr(),
-            caption.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
-            area.left,
-            area.top,
-            area.right - area.left,
-            area.bottom - area.top,
-            window,
-            (BUTTON_ID_BASE + index) as _,
-            instance(),
-            std::ptr::null(),
-        );
-        state.buttons.push(handle);
-    }
+    create_buttons(window, state, &layout.buttons);
 
     if let Some(logo) = &branding.logo {
         for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
@@ -949,6 +930,42 @@ unsafe fn apply_close_box(window: HWND, locked: bool) {
     if !menu.is_null() {
         EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | if locked { MF_GRAYED } else { MF_ENABLED });
     }
+}
+
+/// Creates one owner-drawn BUTTON window for each of `state.card`'s buttons, in `areas`, and records them in `state.buttons`
+/// (which must be empty). Shared by `create` and by `Modeless::update`, which rebuilds them when the card's buttons change.
+///
+/// # Safety
+///
+/// `window` must be the live popup window that owns `state`, on the calling thread.
+unsafe fn create_buttons(window: HWND, state: &mut State, areas: &[RECT]) {
+    let button_class = wide("BUTTON");
+    for (index, (button, area)) in state.card.buttons.iter().zip(areas).enumerate() {
+        // The caption is never drawn by Windows (BS_OWNERDRAW) but is what a screen reader reads.
+        let caption = wide(&button.label);
+        let handle = CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            caption.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+            area.left,
+            area.top,
+            area.right - area.left,
+            area.bottom - area.top,
+            window,
+            (BUTTON_ID_BASE + index) as _,
+            instance(),
+            std::ptr::null(),
+        );
+        state.buttons.push(handle);
+    }
+}
+
+/// Whether a window showing `old` must destroy and create its button windows to show `new`: the buttons are real windows made
+/// from the card's list, so a longer, shorter or relabelled list cannot be had by moving the ones there (IP-1278: the update
+/// card is made with none and then gains OK, and loses it again for the next install).
+fn buttons_need_rebuilding(old: &[Button], new: &[Button]) -> bool {
+    old != new
 }
 
 unsafe fn state_of<'a>(window: HWND) -> Option<&'a mut State> {
@@ -1069,6 +1086,7 @@ impl Modeless {
         if state.card == card {
             return;
         }
+        let rebuild = buttons_need_rebuilding(&state.card.buttons, &card.buttons);
         state.card = card;
         let layout = state.measure();
 
@@ -1083,12 +1101,23 @@ impl Modeless {
         } else {
             SetWindowPos(self.0, std::ptr::null_mut(), 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        // Not repainted inside MoveWindow: that would send WM_DRAWITEM, and the window procedure's
-        // `state_of` would make a second `&mut State` while `state` here is still live.
-        for (button, area) in state.buttons.iter().zip(&layout.buttons) {
-            MoveWindow(*button, area.left, area.top, area.right - area.left, area.bottom - area.top, 0);
-            InvalidateRect(*button, std::ptr::null(), 0);
+        if rebuild {
+            // Emptied first, so a message the destruction sends the window procedure finds no button to hand the focus to.
+            for button in std::mem::take(&mut state.buttons) {
+                DestroyWindow(button);
+            }
+            // The focus rule is the card's own, as when the window was made.
+            state.last_focused = state.card.focused;
+            create_buttons(self.0, state, &layout.buttons);
+        } else {
+            // Not repainted inside MoveWindow: that would send WM_DRAWITEM, and the window procedure's
+            // `state_of` would make a second `&mut State` while `state` here is still live.
+            for (button, area) in state.buttons.iter().zip(&layout.buttons) {
+                MoveWindow(*button, area.left, area.top, area.right - area.left, area.bottom - area.top, 0);
+                InvalidateRect(*button, std::ptr::null(), 0);
+            }
         }
+        debug_assert_eq!(state.buttons.len(), state.card.buttons.len(), "the window's buttons match the card's after an update");
         MoveWindow(state.text, 0, 0, state.scale.px(WIDTH), layout.content, 0);
         // `text_wnd_proc` answers WM_SETTEXT without touching `State`, so this is safe here.
         let text = wide(&state.card.accessible_text());
@@ -1433,6 +1462,22 @@ mod tests {
 
         assert!(corner_origin(work, 480, 300, 16).1 < corner_origin(work, 480, 200, 16).1);
         assert_eq!(corner_origin(work, 480, 300, 16).0, corner_origin(work, 480, 200, 16).0);
+    }
+
+    fn ok() -> Vec<Button> {
+        vec![Button { label: "OK".to_string(), style: ButtonStyle::Primary }]
+    }
+
+    /// The update card is made with no buttons and then updated to one with OK, and back: both directions, and a changed
+    /// label, need new button windows; the same list needs none.
+    #[test]
+    fn buttons_are_rebuilt_whenever_the_list_changes() {
+        assert!(buttons_need_rebuilding(&[], &ok()), "none to OK");
+        assert!(buttons_need_rebuilding(&ok(), &[]), "OK to none");
+        let hide = vec![Button { label: "Hide".to_string(), style: ButtonStyle::Neutral }];
+        assert!(buttons_need_rebuilding(&ok(), &hide), "another label or style");
+        assert!(!buttons_need_rebuilding(&ok(), &ok()));
+        assert!(!buttons_need_rebuilding(&[], &[]));
     }
 
     #[test]
