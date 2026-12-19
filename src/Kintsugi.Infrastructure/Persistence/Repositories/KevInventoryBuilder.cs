@@ -271,6 +271,26 @@ internal sealed partial class KevInventoryBuilder
         var stored = !current && !historical && !original;
         var platform = _osCurrent.Contains(id) || paired || stored ? host.Platform : null;
         var identity = KevProductIdentity.Resolve(kind, subject, mapping, version);
+        // A current machine registration can identify a new subscription locale before
+        // discovery. Require the publisher, Click-to-Run SKU, locale and an exact release.
+        var microsoftPublisher = string.Equals(publisher, "Microsoft Corporation", StringComparison.OrdinalIgnoreCase);
+        var subscription = !os && !perUser && !additional && platform == "windows" && _nvd != null &&
+            (current || (paired && observed >= host.BootUtc)) ? _office?.FixedIn(subject, version) : null;
+        var registeredOffice = subscription is { Count: > 0 } && !install.DisputedFamily &&
+            install.Family == null && install.Winget == null && OfficeKevEvidence.MatchesRegistration(subject, installer);
+        var automaticOffice = identity == null && current && registeredOffice && microsoftPublisher &&
+            search?.Product == null && mapping?.Status != CpeMappingStatus.Confirmed;
+        if (automaticOffice)
+        {
+            identity = new("a", "microsoft", "365_apps");
+            mapping = null;
+            // An inferred subscription must never close a previous finding for this title.
+            foreach (var prior in Previous())
+            {
+                _inconclusive.Add(prior);
+                _pending.Add(id);
+            }
+        }
         if (!os && !historical && identity == null && platform == "windows" &&
             KevProductIdentity.WindowsComponent(subject, version) is { } component)
         {
@@ -362,6 +382,18 @@ internal sealed partial class KevInventoryBuilder
             return;
         }
 
+        // Microsoft can prove an included fix, never that an optional component is present.
+        // Before receipts, also require the original, same-boot Click-to-Run registration.
+        var mappedOffice = mapping is { IsAssessable: true, Vendor: "microsoft", Product: "365_apps" } &&
+            (current || (registeredOffice && (microsoftPublisher || publisher == null)));
+        var office = automaticOffice || mappedOffice ? subscription : null;
+        bool Fixed(string cve) => office?.Contains(cve) == true && _microsoft.Contains(cve);
+        var assessment = mapping == null ? null : _assessments.GetValueOrDefault((mapping.Id, version));
+        var local = assessment is { Failed: false, Assessed: { } at } &&
+            at == assessment.Checked && at > _cutoff + KevExposureRefresh.Interval && at <= _now;
+        bool ConflictingProof(string cve) => local && _proofs[(mapping!.Id, version)]
+            .Any(p => p.Cve == cve && p.ProvenAt == assessment!.Assessed);
+
         if (!current)
         {
             // A contemporaneous Windows report can screen a known product against the
@@ -372,6 +404,16 @@ internal sealed partial class KevInventoryBuilder
             foreach (var (cve, affected) in decisions)
             {
                 if (!_catalogue.Contains(cve) || (mapping != null && Excluded(mapping, version, cve))) continue;
+                if (Fixed(cve))
+                {
+                    if (affected == true || ConflictingProof(cve))
+                    {
+                        _uncertain.Add((id, cve));
+                        _pending.Add(id);
+                    }
+                    else checkedVersion = true;
+                    continue;
+                }
                 if (affected == null)
                 {
                     _uncertain.Add((id, cve));
@@ -393,22 +435,11 @@ internal sealed partial class KevInventoryBuilder
             return;
         }
 
-        // A generic suite CPE can include optional components. Only Microsoft can establish
-        // that a security fix shipped in this exact release. A conflicting positive stays
-        // unresolved. An unknown channel or an older build never creates a positive here.
-        var office = _nvd != null && !os && !perUser && !additional && platform == "windows" &&
-            mapping is { IsAssessable: true, Vendor: "microsoft", Product: "365_apps" }
-            ? _office?.FixedIn(subject, version) : null;
-        bool Fixed(string cve) => office?.Contains(cve) == true && _microsoft.Contains(cve);
-
         // A confirmed CPE query can supply a positive before the bulk catalogue catches up.
         // Its absence cannot certify closure, and a specific index decision always wins.
-        var assessment = mapping == null ? null : _assessments.GetValueOrDefault((mapping.Id, version));
-        var local = assessment is { Failed: false, Assessed: { } at } &&
-            at == assessment.Checked && at > _cutoff + KevExposureRefresh.Interval && at <= _now;
         var hasRule = decisions.Keys.Any(_catalogue.Contains);
-        var checkedAny = _nvd != null && (!hasRule || decisions.Any(d =>
-            _catalogue.Contains(d.Key) && (d.Value != null || Fixed(d.Key))));
+        var checkedAny = _nvd != null && (!hasRule || decisions.Any(d => _catalogue.Contains(d.Key) &&
+            (Fixed(d.Key) ? d.Value != true && !ConflictingProof(d.Key) : d.Value != null)));
         // The assessment and its proof are keyed by the original inventory version,
         // even when the NVD request used the release without a desktop build suffix.
         // Only an unmodified version on the primary installation can authorise a patch.
@@ -471,7 +502,7 @@ internal sealed partial class KevInventoryBuilder
                 }
                 continue;
             }
-            if (affected == true) _matches.Add(new(id, cve, display, version, inferred ? "nvd-kev-auto" : "nvd-kev",
+            if (affected == true) _matches.Add(new(id, cve, display, version, inferred || automaticOffice ? "nvd-kev-auto" : "nvd-kev",
                 SubjectKey: subject, MappingId: patchMappingId,
                 OperatingSystem: os, PerUser: perUser));
             if (affected == null)

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
+using Kintsugi.Infrastructure.Persistence;
 using Kintsugi.Infrastructure.Vulnerabilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,8 @@ public sealed class OfficeKevClientTests
     private const string Earlier = "16.0.20000.20001";
     private const string Cve = "CVE-2026-10001";
     private const string Other = "CVE-2026-10002";
+    private const string Newer = "CVE-2026-10003";
+    internal const string Serviced = "16.0.21000.20032";
     private const string Notes = """
         ---
         canonicalUrl: https://learn.microsoft.com/en-us/officeupdates/microsoft365-apps-security-updates
@@ -113,6 +116,104 @@ public sealed class OfficeKevClientTests
         return await Client(http).ReadAsync(default);
     }
 
+    internal static async Task<OfficeKevEvidence> RollingRelease(string condition, string id = Cve)
+    {
+        const string next = "16.0.21000.20054";
+        object Row(string version, int day, string? label = "2611") => new
+        {
+            legacyVersion = version, buildVersion = version[5..], releaseVersion = label,
+            availabilityDate = $"2026-12-{day:00}T00:00:00Z"
+        };
+        object Channel(string name, string security)
+        {
+            var check = name == "SemiAnnual";
+            var rows = new List<object>();
+            if (condition != "before") rows.Add(Row(next, 17));
+            if (!check || condition != "missing-security")
+                rows.Add(Row(check && condition == "wrong-channel" ? Fixed : security,
+                    check && condition == "date-mismatch" ? 7 : 8,
+                    check && condition == "security-label" ? "2610" : "2611"));
+            rows.Add(Row(Serviced, check && condition == "same-day" ? 8 : 15,
+                check && condition == "missing-label" ? null : check && condition == "release-label" ? "2610" : "2611"));
+            return new { channelId = name, latestVersion = condition == "before" ? Serviced : next, officeVersions = rows };
+        }
+        var channels = new List<object>
+        {
+            Channel("Current", Fixed), Channel("MonthlyEnterprise", Shared), Channel("SemiAnnual", "16.0.21000.20003")
+        };
+        if (condition == "preview") channels.Add(Channel("CurrentPreview", Fixed));
+        var releases = JsonSerializer.Serialize(channels);
+        var notes = Notes.Replace(Cve, id);
+        switch (condition)
+        {
+            case "intervening-fix":
+                notes = notes.Replace("## December 8, 2026", """
+                    ## December 12, 2026
+                    Current Channel: Version 2611 (Build 21000.20021) Monthly Enterprise Channel: Version 2611 (Build 21000.20022) Semi-Annual Enterprise Channel: Version 2611 (Build 21000.20023)
+                    ### Excel
+                    - [CVE-2026-10003](https://msrc.microsoft.com/security-guidance/advisory/CVE-2026-10003)
+                    ## December 8, 2026
+                    """);
+                break;
+            case "conflicting-labels":
+                notes = notes.Replace("Current Channel: Version 2611",
+                    "Current Channel: Version 2610 (Build 21000.20001) Current Channel: Version 2611");
+                break;
+            case "wrong-branch":
+                releases = releases.Replace("21000.20003", "20998.20003");
+                notes = notes.Replace("21000.20003", "20998.20003");
+                break;
+            case "notes-label":
+                notes = notes.Replace("2611 (Build 21000.20003)", "2610 (Build 21000.20003)");
+                break;
+            case "withdrawn":
+                notes = notes.Replace("advisory/" + id + ")", "advisory/" + id + ") (Fix was updated for this CVE)");
+                break;
+            case "repeated":
+                notes = notes.Replace(Other, id);
+                break;
+        }
+        using var http = new HttpClient(new Responses(releases, notes, ""));
+        return await Client(http).ReadAsync(default);
+    }
+
+    [Fact]
+    public async Task AVerifiedBaselineDoesNotProveLaterFixesFromRevisionNumbersAlone()
+    {
+        var evidence = await RollingRelease("intervening-fix");
+        var verified = evidence.FixedIn(Title, Serviced);
+        Assert.Contains(Cve, verified);
+        Assert.DoesNotContain(Newer, verified);
+        Assert.Contains(Newer, evidence.FixedIn(Title, "16.0.21000.20054"));
+    }
+
+    [Fact]
+    public async Task ANewLatestBuildDoesNotRevokeVerifiedCumulativeFixes()
+    {
+        var before = (await RollingRelease("before")).FixedIn(Title, Serviced);
+        var after = await RollingRelease("after");
+        Assert.True(before.SetEquals([Cve, Other]));
+        Assert.True(before.SetEquals(after.FixedIn(Title, Serviced)));
+        Assert.Empty(after.FixedIn(Title, "16.0.21000.20033")); // unlisted revision
+    }
+
+    [Theory]
+    [InlineData("missing-security")]
+    [InlineData("wrong-branch")]
+    [InlineData("wrong-channel")]
+    [InlineData("missing-label")]
+    [InlineData("security-label")]
+    [InlineData("release-label")]
+    [InlineData("notes-label")]
+    [InlineData("conflicting-labels")]
+    [InlineData("date-mismatch")]
+    [InlineData("same-day")]
+    [InlineData("preview")]
+    [InlineData("withdrawn")]
+    [InlineData("repeated")]
+    public async Task SupersededMaintenanceBuildNeedsIndependentProofInEveryChannel(string condition) =>
+        Assert.Empty((await RollingRelease(condition)).FixedIn(Title, Serviced));
+
     [Fact]
     public async Task RequireAnExactStableBuildAndAFixInEveryPossibleChannel()
     {
@@ -154,6 +255,131 @@ public sealed class OfficeKevClientTests
 public partial class KevExposureRepositoryTests
 {
     [Theory]
+    [InlineData("valid", 1)]
+    [InlineData("no-history", 0)]
+    [InlineData("different-boot", 0)]
+    [InlineData("stale", 0)]
+    [InlineData("edited", 0)]
+    [InlineData("per-user", 0)]
+    [InlineData("failed-receipt", 0)]
+    [InlineData("missing-proof", 0)]
+    [InlineData("other-publisher", 0)]
+    [InlineData("conflicting-index", 0)]
+    [InlineData("conflicting-query", 0)]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task AnOriginalOfficeObservationCanCheckABuildButCannotClearAClock(string reason, int checkedApps)
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock { Now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 60) };
+        var first = clock.Now.AddDays(-3);
+        var at = clock.Now.AddHours(-24).AddMinutes(14);
+        var receipt = db.SoftwareInventoryReceipts.Local.Single();
+        if (reason == "failed-receipt") receipt.Record(at, false);
+        else db.Remove(receipt);
+        host.RecordDiskEncryption("on", at);
+        host.RecordLastBoot(at.AddMinutes(-10), at);
+        if (reason != "no-history") History(db, host, at);
+        const string name = OfficeKevClientTests.Title;
+        const string version = OfficeKevClientTests.Serviced;
+        v.ApplyKevEntry(clock.Now.AddMonths(-1), null, false, null, null, "Microsoft", "Office");
+        var a = Assess(db, name, version);
+        db.CpeMappings.Local.Single().Confirm("microsoft", "365_apps", Kintsugi.Domain.Enums.CpeSuggestionSource.Ai);
+        if (reason == "conflicting-query") db.Add(Proven(a, v));
+        var app = new InstalledApplication(host.Id, name, version, "O365BusinessRetail - en-gb",
+            perUserOnly: reason == "per-user", publisher: reason == "other-publisher" ? "Other" : null);
+        db.AddRange(app, Earlier(host, v, first, name));
+        db.Entry(app).Property(x => x.CreatedAtUtc).CurrentValue = reason switch
+        {
+            "different-boot" => at.AddMinutes(-11), "stale" => at.AddDays(-1), _ => at.AddMinutes(-2)
+        };
+        if (reason == "edited") app.UpdateVersion(version);
+        var store = Evidence(clock, v, (_, _) => reason == "conflicting-index" ? true : null);
+        var evidence = await OfficeKevClientTests.RollingRelease(reason == "missing-proof" ? "missing-security" : "after", v.CveId);
+        store.Publish(store.Current with { Office = evidence, OfficeUtc = clock.Now });
+        var reading = await Refresh(db, clock, store);
+        Assert.Empty(reading.Findings);
+        Assert.Equal(checkedApps, reading.Refresh.Coverage!.AssessedApplications);
+        Assert.Equal(1, reading.Refresh.Coverage.HeldFindings);
+        Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+        if (reason != "valid") return;
+        Assert.Equal(0, reading.Refresh.Coverage.UncertainFindings);
+        Assert.Equal(at.AddMinutes(-2).AddDays(1), reading.Refresh.ValidUntilUtc);
+        Assert.True(reading.Refresh.Coverage.Partial);
+        clock.Now += KevExposureRefresh.Interval;
+        var expired = await Refresh(db, clock, store);
+        Assert.Equal(0, expired.Refresh.Coverage!.AssessedApplications);
+        Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+    }
+
+    [Theory]
+    [InlineData("business", 1)]
+    [InlineData("enterprise", 1)]
+    [InlineData("missing-publisher", 0)]
+    [InlineData("wrong-publisher", 0)]
+    [InlineData("wrong-edition", 0)]
+    [InlineData("wrong-language", 0)]
+    [InlineData("helper", 0)]
+    [InlineData("per-user", 0)]
+    [InlineData("preview", 0)]
+    [InlineData("reset", 0)]
+    [InlineData("conflicting-index", 0)]
+    [InlineData("missing-locale", 0)]
+    [InlineData("independent-positive", 1)]
+    [InlineData("no-decision", 0)]
+    public async Task AVerifiedClickToRunInstallationDoesNotNeedOrCreateAMapping(string reason, int checkedApps)
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock();
+        var first = clock.Now.AddDays(-3);
+        var name = reason == "enterprise" ? "microsoft 365 apps for enterprise - es-419" : OfficeKevClientTests.Title;
+        if (reason == "missing-locale") name = "microsoft 365 apps for business";
+        var key = reason switch
+        {
+            "enterprise" => "O365ProPlusRetail - es-419",
+            "missing-locale" => "O365BusinessRetail",
+            "wrong-edition" => "O365ProPlusRetail - en-gb",
+            "wrong-language" => "O365BusinessRetail - en-us",
+            "helper" => "O365BusinessRetail - en-gb helper",
+            _ => "O365BusinessRetail - en-gb"
+        };
+        var publisher = reason switch { "missing-publisher" => null, "wrong-publisher" => "Other", _ => "Microsoft Corporation" };
+        db.AddRange(new InstalledApplication(host.Id, name, OfficeKevClientTests.Serviced, key,
+            perUserOnly: reason == "per-user", publisher: publisher), Earlier(host, v, first, name));
+        if (reason == "reset")
+        {
+            Assess(db, name, OfficeKevClientTests.Serviced);
+            db.CpeMappings.Local.Single().Reset();
+        }
+        v.ApplyKevEntry(clock.Now.AddMonths(-1), null, false, null, null, "Microsoft", "Office");
+        var store = Evidence(clock, v, (product, _) =>
+            product.Product == "365_apps" && reason is "conflicting-index" or "independent-positive" ? true : null);
+        var evidence = reason is "independent-positive" or "no-decision"
+            ? await OfficeKevClientTests.RollingRelease(reason)
+            : await OfficeKevClientTests.RollingRelease(reason, v.CveId);
+        store.Publish(store.Current with { Office = evidence, OfficeUtc = clock.Now });
+        var reading = await Refresh(db, clock, store);
+        if (reason == "independent-positive")
+        {
+            var match = Assert.Single(reading.Findings);
+            Assert.Equal("nvd-kev-auto", match.EvidenceSource);
+            Assert.Null(Assert.Single(match.Products!).MappingId);
+            Assert.Equal(first, match.FoundAt);
+        }
+        else Assert.Empty(reading.Findings);
+        Assert.Equal(checkedApps, reading.Refresh.Coverage!.AssessedApplications);
+        Assert.Equal(checkedApps, reading.Refresh.Coverage.AssessedApplicationsWithoutMapping);
+        Assert.Equal(0, reading.Refresh.Coverage.ApplicationsWithoutRule);
+        Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+        if (reason == "reset") Assert.True((await db.CpeMappings.SingleAsync()).ReconfirmationPending);
+        else Assert.Empty(await db.CpeMappings.ToListAsync());
+    }
+
+    [Theory]
     [InlineData("verified", 0)]
     [InlineData("old-inventory", 1)]
     [InlineData("expired-evidence", 1)]
@@ -166,13 +392,18 @@ public partial class KevExposureRepositoryTests
     [InlineData("second-copy", 1)]
     [InlineData("last-correction", 1)]
     [InlineData("last-repeat", 1)]
+    [InlineData("rolled-forward", 0)]
+    [InlineData("rolled-missing-proof", 1)]
+    [InlineData("rolled-conflict", 1)]
+    [InlineData("rolled-stale", 1)]
     public async Task OfficeFixNeedsCurrentCorroboratedInventoryAndNeverCreatesAnExposure(string reason, int held)
     {
         await using var db = Context();
         var (host, v) = Seed(db);
         var clock = new Clock();
         const string name = OfficeKevClientTests.Title;
-        const string version = OfficeKevClientTests.Current;
+        var rolling = reason.StartsWith("rolled-", StringComparison.Ordinal);
+        var version = rolling ? OfficeKevClientTests.Serviced : OfficeKevClientTests.Current;
         var first = clock.Now.AddDays(-3);
         v.ApplyKevEntry(clock.Now.AddMonths(-1), null, false, null, null, "Microsoft", "Office");
         if (reason != "different-platform")
@@ -191,14 +422,16 @@ public partial class KevExposureRepositoryTests
         if (reason == "second-copy") receipt.Record(clock.Now, true, PackageScan.Omitted,
             [new(name, "16.0.20000.20001", true)], false);
         db.AddRange(new InstalledApplication(host.Id, name, version), Earlier(host, v, first, name));
-        if (reason == "conflicting-query") db.Add(Proven(a, v));
+        if (reason is "conflicting-query" or "rolled-conflict") db.Add(Proven(a, v));
         var store = Evidence(clock, v, (product, _) =>
             reason == "conflicting-index" && product.Product == "365_apps" ? true : null);
         var withdrawal = reason is "last-correction" or "last-repeat";
-        var office = await OfficeKevClientTests.Read(withdrawal ? "" : reason, v.CveId);
+        var office = rolling
+            ? await OfficeKevClientTests.RollingRelease(reason == "rolled-missing-proof" ? "missing-security" : "after", v.CveId)
+            : await OfficeKevClientTests.Read(withdrawal ? "" : reason, v.CveId);
         store.Publish(store.Current with
         {
-            Office = office, OfficeUtc = reason == "expired-evidence" ? clock.Now.AddHours(-4) : clock.Now
+            Office = office, OfficeUtc = reason is "expired-evidence" or "rolled-stale" ? clock.Now.AddHours(-4) : clock.Now
         });
         if (withdrawal)
         {
@@ -225,6 +458,11 @@ public partial class KevExposureRepositoryTests
         var result = await Refresh(db, clock, store);
         Assert.Empty(result.Findings);
         Assert.Equal(held, result.Refresh.Coverage!.HeldFindings);
+        if (reason is "conflicting-query" or "conflicting-index" or "rolled-conflict")
+        {
+            Assert.Equal(0, result.Refresh.Coverage.AssessedApplications);
+            Assert.Equal(1, result.Refresh.Coverage.UncertainFindings);
+        }
         Assert.Equal(held, await db.KevDeviceClocks.CountAsync());
         if (held == 1) Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
         Assert.True(result.Refresh.Coverage.Partial);
