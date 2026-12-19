@@ -8,7 +8,7 @@ using Microsoft.Extensions.Caching.Memory;
 
 namespace Kintsugi.Tests.Infrastructure;
 
-public sealed class WindowsKevClientTests
+public sealed partial class WindowsKevClientTests
 {
     private const string Subject = "windows_11_26h2";
     private const string Cve = "CVE-2026-10001";

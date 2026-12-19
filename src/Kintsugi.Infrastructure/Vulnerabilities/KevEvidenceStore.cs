@@ -22,13 +22,26 @@ public sealed record KevEvidence(INvdKevIndex? Nvd, DateTimeOffset? NvdUtc,
 public sealed class KevEvidenceStore
 {
     private KevEvidence _current = new(null, null, null, null);
-    private readonly TaskCompletionSource _initialRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Lock _publishing = new();
+    private readonly TaskCompletionSource<DateTimeOffset?> _initialRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // NVD and Microsoft are published separately. One published part is not a complete startup pass.
-    public Task InitialRefresh => _initialRefresh.Task;
-    internal void FinishInitialRefresh() => _initialRefresh.TrySetResult();
+    public Task<DateTimeOffset?> InitialRefresh => _initialRefresh.Task;
+    internal void FinishInitialRefresh(DateTimeOffset? nextDue) => _initialRefresh.TrySetResult(nextDue);
     public KevEvidence Current => Volatile.Read(ref _current);
-    public void Publish(KevEvidence evidence) => Volatile.Write(ref _current, evidence);
+    public void Publish(KevEvidence evidence) => Update(_ => evidence);
+
+    // Apply the completed source to the latest snapshot. A concurrent directory
+    // refresh must survive an advisory read that started before it finished.
+    internal KevEvidence Update(Func<KevEvidence, KevEvidence> change)
+    {
+        lock (_publishing)
+        {
+            var next = change(Current);
+            Volatile.Write(ref _current, next);
+            return next;
+        }
+    }
 }
 
 /// <summary>Runs independently of the five-minute ledger, so a publisher outage or a rate-limited
@@ -36,10 +49,12 @@ public sealed class KevEvidenceStore
 public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, KevEvidenceStore store,
     TimeProvider time, ILogger<KevEvidenceBackgroundService> logger) : BackgroundService
 {
-    private DateTimeOffset _nextDirectory;
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(RunDirectoryAsync(stoppingToken), RunAdvisoriesAsync(stoppingToken));
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    private async Task RunAdvisoriesAsync(CancellationToken stoppingToken)
     {
+        var nextDue = ReadNextDueAsync(stoppingToken);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -53,43 +68,70 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
             }
             finally
             {
-                // Even a failed, disabled or empty first pass must unblock independent package evidence.
-                store.FinishInitialRefresh();
-            }
-            // The optional package directory cannot delay startup or the first
-            // ledger refresh. Network and extraction both stay outside the ledger.
-            if (time.GetUtcNow() >= _nextDirectory && !stoppingToken.IsCancellationRequested)
-            {
-                using var scope = scopes.CreateScope();
-                await RefreshDirectoryAsync(scope.ServiceProvider, stoppingToken);
+                // Even a failed, disabled or empty pass must unblock the ledger.
+                // Optional package identification is independent of this signal.
+                if (!store.InitialRefresh.IsCompleted)
+                    store.FinishInitialRefresh(await nextDue);
             }
             await Task.Delay(KevExposureRefresh.Interval, time, stoppingToken);
         }
     }
 
-    internal async Task RefreshDirectoryAsync(IServiceProvider services, CancellationToken ct)
+    private async Task<DateTimeOffset?> ReadNextDueAsync(CancellationToken ct)
     {
-        var now = time.GetUtcNow();
-        if (now < _nextDirectory) return;
-        _nextDirectory = now.AddHours(1);
+        // This scheduling hint cannot prevent evidence collection. The command
+        // still enforces the authoritative interval inside its transaction.
         try
         {
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5), time);
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            var prior = await db.KevExposureRefreshes.AsNoTracking().SingleOrDefaultAsync(request.Token);
+            if (prior != null && (prior.Coverage == null || prior.Coverage.AssessmentVersion == KevCoverage.Version))
+                return prior.SyncedAtUtc + KevExposureRefresh.Interval;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Could not read the prior KEV schedule ({ErrorType})", ex.GetType().Name);
+        }
+        return null;
+    }
+
+    private async Task RunDirectoryAsync(CancellationToken ct)
+    {
+        // Even synchronous extraction or cleanup cannot delay the advisory loop.
+        await Task.Yield();
+        while (!ct.IsCancellationRequested)
+        {
+            var fresh = await ReadDirectoryAsync(ct);
+            if (fresh != null) store.Update(current => current with { Winget = fresh });
+            await Task.Delay(TimeSpan.FromHours(fresh == null ? 1 : 12), time, ct);
+        }
+    }
+
+    private async Task<WingetCatalogue?> ReadDirectoryAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var services = scope.ServiceProvider;
             var db = services.GetRequiredService<ApplicationDbContext>();
             if (!await db.VulnerabilitySettings.AsNoTracking().AnyAsync(s => s.Enabled, ct) ||
                 !await db.Hosts.AsNoTracking().AnyAsync(h => h.DeletedAtUtc == null &&
-                    h.OperatingSystem != null && h.OperatingSystem.ToLower().Contains("windows"), ct)) return;
+                    h.OperatingSystem != null && h.OperatingSystem.ToLower().Contains("windows"), ct)) return null;
             var directory = await services.GetRequiredService<WingetCatalogueClient>().ReadAsync(ct);
             var previous = store.Current;
             if (previous.Winget != null && directory.PublishedUtc < previous.Winget.PublishedUtc)
                 throw new InvalidDataException("The WinGet catalogue moved backwards.");
-            store.Publish(previous with { Winget = directory });
-            _nextDirectory = now.AddHours(12);
             logger.LogInformation("Verified {PackageCount} WinGet identities published at {PublishedUtc}",
                 directory.PackageCount, directory.PublishedUtc);
+            return directory;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogWarning("WinGet identity refresh failed, retaining the previous timestamp ({ErrorType})", ex.GetType().Name);
+            return null;
         }
     }
 
@@ -109,9 +151,14 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
                 var ids = await db.Vulnerabilities.AsNoTracking().Where(v => v.KnownExploited)
                     .OrderByDescending(v => v.KevDateAddedUtc != null).ThenByDescending(v => v.KevDateAddedUtc)
                     .ThenBy(v => v.CveId).Select(v => v.CveId).ToListAsync(cancellationToken);
-                var nvd = await services.GetRequiredService<INvdKevClient>().ReadKevAsync(settings.NvdApiKey, ids, cancellationToken);
-                evidence = evidence with { Nvd = nvd, NvdUtc = time.GetUtcNow() };
-                store.Publish(evidence);
+                // Bound the cold NVD read, including rate limiting and paging.
+                // Its timeout must not cancel Office or Microsoft's own pass.
+                using var budget = new CancellationTokenSource(
+                    store.InitialRefresh.IsCompleted ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(2), time);
+                using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+                var nvd = await services.GetRequiredService<INvdKevClient>().ReadKevAsync(settings.NvdApiKey, ids, request.Token);
+                request.Token.ThrowIfCancellationRequested();
+                evidence = store.Update(current => current with { Nvd = nvd, NvdUtc = time.GetUtcNow() });
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -124,8 +171,7 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
             try
             {
                 var office = await services.GetRequiredService<OfficeKevClient>().ReadAsync(cancellationToken);
-                evidence = evidence with { Office = office, OfficeUtc = time.GetUtcNow() };
-                store.Publish(evidence);
+                evidence = store.Update(current => current with { Office = office, OfficeUtc = time.GetUtcNow() });
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -144,6 +190,6 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
         var published = microsoft.ToDictionary(v => v.CveId,
             v => evidence.Nvd?.Published.GetValueOrDefault(v.CveId) ?? v.PublishedUtc ?? v.KevDateAddedUtc ?? DateTimeOffset.MinValue);
         var windows = await services.GetRequiredService<IWindowsKevClient>().ReadAsync(published, cancellationToken);
-        store.Publish(evidence with { Windows = windows, WindowsUtc = time.GetUtcNow() });
+        store.Update(current => current with { Windows = windows, WindowsUtc = time.GetUtcNow() });
     }
 }
