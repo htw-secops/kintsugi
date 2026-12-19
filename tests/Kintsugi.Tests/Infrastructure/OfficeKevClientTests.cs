@@ -146,6 +146,22 @@ public sealed class OfficeKevClientTests
         var notes = Notes.Replace(Cve, id);
         switch (condition)
         {
+            case "corrected-date":
+            case "duplicate-date":
+            case "different-channel":
+                // A separate section supplies no surviving CVE. Its release claims still
+                // matter if it gives the same channel and revision a different date.
+                var disputed = condition == "different-channel" ? "21000.20002" : "21000.20001";
+                var advisory = condition == "duplicate-date" ? Other : Newer;
+                var correction = condition == "duplicate-date" ? "" : " (Fix was updated for this CVE)";
+                notes = notes.Replace("## November 09, 2026", $"""
+                    ## December 6, 2026
+                    Current Channel: Version 2611 (Build {disputed}) Monthly Enterprise Channel: Version 2611 (Build 21000.20011) Semi-Annual Enterprise Channel: Version 2611 (Build 21000.20012)
+                    ### Excel
+                    - [{advisory}](https://msrc.microsoft.com/security-guidance/advisory/{advisory}){correction}
+                    ## November 09, 2026
+                    """);
+                break;
             case "intervening-fix":
                 notes = notes.Replace("## December 8, 2026", """
                     ## December 12, 2026
@@ -175,6 +191,18 @@ public sealed class OfficeKevClientTests
         }
         using var http = new HttpClient(new Responses(releases, notes, ""));
         return await Client(http).ReadAsync(default);
+    }
+
+    [Theory]
+    [InlineData("corrected-date", false)]
+    [InlineData("duplicate-date", false)]
+    [InlineData("different-channel", true)]
+    public async Task AConflictingDateOnlyDisqualifiesTheSameChannelAndBuild(string condition, bool valid)
+    {
+        var evidence = await RollingRelease(condition);
+        Assert.Equal(valid, evidence.FixedIn(Title, Fixed).Contains(Cve));
+        Assert.Equal(valid, evidence.FixedIn(Title, Serviced).Contains(Cve));
+        Assert.DoesNotContain(Newer, evidence.FixedIn(Title, Serviced));
     }
 
     [Fact]
@@ -393,7 +421,9 @@ public partial class KevExposureRepositoryTests
     [InlineData("last-correction", 1)]
     [InlineData("last-repeat", 1)]
     [InlineData("rolled-forward", 0)]
-    [InlineData("rolled-missing-proof", 1)]
+    [InlineData("rolled-missing-security", 1)]
+    [InlineData("rolled-corrected-date", 1)]
+    [InlineData("rolled-duplicate-date", 1)]
     [InlineData("rolled-conflict", 1)]
     [InlineData("rolled-stale", 1)]
     public async Task OfficeFixNeedsCurrentCorroboratedInventoryAndNeverCreatesAnExposure(string reason, int held)
@@ -427,7 +457,7 @@ public partial class KevExposureRepositoryTests
             reason == "conflicting-index" && product.Product == "365_apps" ? true : null);
         var withdrawal = reason is "last-correction" or "last-repeat";
         var office = rolling
-            ? await OfficeKevClientTests.RollingRelease(reason == "rolled-missing-proof" ? "missing-security" : "after", v.CveId)
+            ? await OfficeKevClientTests.RollingRelease(reason["rolled-".Length..], v.CveId)
             : await OfficeKevClientTests.Read(withdrawal ? "" : reason, v.CveId);
         store.Publish(store.Current with
         {
@@ -466,5 +496,11 @@ public partial class KevExposureRepositoryTests
         Assert.Equal(held, await db.KevDeviceClocks.CountAsync());
         if (held == 1) Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
         Assert.True(result.Refresh.Coverage.Partial);
+        if (reason is "rolled-corrected-date" or "rolled-duplicate-date")
+        {
+            Assert.Equal(1, result.Refresh.Coverage.UncertainFindings);
+            var restored = await Refresh(db, clock, Evidence(clock, v, (p, _) => p.Product == "365_apps"));
+            Assert.Equal(first, Assert.Single(restored.Managed()).FoundAt);
+        }
     }
 }

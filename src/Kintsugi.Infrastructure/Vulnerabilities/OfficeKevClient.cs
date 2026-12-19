@@ -100,13 +100,15 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
             if (!versions.Contains(channel.LatestVersion)) throw new InvalidDataException("Missing latest Office release.");
         }
         if (!Channels.All(seen.Contains)) throw new InvalidDataException("Missing production channel.");
-        var fixes = ReadFixes(notes, DateOnly.FromDateTime(now.UtcDateTime));
+        var fixes = ReadFixes(notes, DateOnly.FromDateTime(now.UtcDateTime), out var ambiguous);
+        // Only surviving fixes can establish a security release. Every section can
+        // contradict one, including sections whose last advisory was withdrawn.
         var securityReleases = fixes.Values.Distinct().SelectMany(f => f.Builds.SelectMany(channel =>
             channel.Value.Select(b => (Name: channel.Key, Version: b.Key, Label: b.Value, f.Published))))
-            .Distinct().ToLookup(x => (x.Name, x.Version));
+            .Distinct().Where(b => !ambiguous.Contains((b.Name, b.Version)))
+            .ToDictionary(b => (b.Name, b.Version));
         // The two documents must agree on the exact security release in this channel.
-        // A correction, conflicting date or conflicting release label cannot establish a baseline.
-        var baselines = securityReleases.Where(g => g.Count() == 1).Select(g => g.Single())
+        var baselines = securityReleases.Values
             .Where(b => byVersion.TryGetValue(b.Version.ToString(), out var rows) &&
                 rows.Any(r => r.Name == b.Name && r.Label == b.Label && r.Date == b.Published))
             .ToLookup(b => b.Name);
@@ -126,11 +128,12 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
                 .Select(b => b.Published).DefaultIfEmpty().Max());
             bool Includes(Listing release, Fix fix)
             {
-                if (!fix.Builds.TryGetValue(release.Name, out var builds)) return false;
+                if (ambiguous.Contains((release.Name, installed)) ||
+                    !fix.Builds.TryGetValue(release.Name, out var builds)) return false;
                 if (builds.ContainsKey(installed)) return true;
                 if (release.Date <= fix.Published || builds.Keys.Any(b => b >= installed)) return false;
                 return release.Latest || through[release.Name] >= fix.Published ||
-                    securityReleases[(release.Name, installed)].Any(b => b.Published > fix.Published);
+                    (securityReleases.TryGetValue((release.Name, installed), out var b) && b.Published > fix.Published);
             }
 
             var included = fixes.Where(f => available.All(a => Includes(a, f.Value))).Select(f => f.Key).ToFrozenSet();
@@ -139,13 +142,16 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
         return new OfficeKevEvidence(result);
     }
 
-    private static Dictionary<string, Fix> ReadFixes(string notes, DateOnly today)
+    private static Dictionary<string, Fix> ReadFixes(string notes, DateOnly today,
+        out HashSet<(string Name, Version Version)> ambiguous)
     {
         notes = notes.ReplaceLineEndings("\n");
         if (!notes.Contains("canonicalUrl: " + Notes + "\n", StringComparison.Ordinal) ||
             !notes.Contains("Microsoft 365 Apps for enterprise, Microsoft 365 Apps for business", StringComparison.Ordinal))
             throw new InvalidDataException("Unexpected Office security notes.");
         var fixes = new Dictionary<string, Fix>();
+        var releases = new Dictionary<(string Name, Version Version), (DateOnly Date, string Label)>();
+        ambiguous = [];
         var seen = new HashSet<string>();
         DateOnly? previous = null;
         var sections = notes.Split("\n## ");
@@ -172,8 +178,11 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
                 };
                 if (!builds.TryGetValue(name, out var versions)) builds.Add(name, versions = []);
                 var version = Version.Parse("16.0." + match.Groups[3].Value);
-                if (!versions.TryAdd(version, match.Groups[2].Value) && versions[version] != match.Groups[2].Value)
-                    conflicting = true;
+                var label = match.Groups[2].Value;
+                var key = (name, version);
+                if (!releases.TryAdd(key, (date, label)) && releases[key] != (date, label))
+                    ambiguous.Add(key);
+                if (!versions.TryAdd(version, label) && versions[version] != label) conflicting = true;
             }
             foreach (var line in lines.Skip(2).Where(l => l.Contains("CVE-", StringComparison.Ordinal)))
             {
