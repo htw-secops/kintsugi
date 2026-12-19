@@ -191,8 +191,11 @@ public class KevStartupTests
     }
 
     [Theory]
+    [InlineData("awaiting-catalogue", 15000)]
+    [InlineData("last-attempt", 8000)]
     [InlineData("normal", 290000)]
     [InlineData("short", 260001)]
+    [InlineData("same-catalogue", 20000)]
     [InlineData("publication-error", 260001)]
     [InlineData("snapshot-error", 260001)]
     [InlineData("schedule-error", 290000)]
@@ -208,6 +211,7 @@ public class KevStartupTests
         store.FinishInitialRefresh(null);
         var sender = new Mock<ISender>();
         var publisher = new Mock<IKevRefreshPublisher>();
+        var waiting = scenario is "awaiting-catalogue" or "last-attempt";
         var calls = 0;
         var second = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
         sender.Setup(s => s.Send(It.IsAny<RecordKevExposuresCommand>(), It.IsAny<CancellationToken>()))
@@ -219,7 +223,7 @@ public class KevStartupTests
                     return Task.FromResult<DateTimeOffset?>(null);
                 }
                 if (scenario == "failed") throw new InvalidOperationException();
-                return Task.FromResult<DateTimeOffset?>(scenario is "not-yet-due" or "unavailable" ? null : now);
+                return Task.FromResult<DateTimeOffset?>(waiting || scenario is "not-yet-due" or "unavailable" ? null : now);
             });
         publisher.Setup(p => p.PublishAsync(now, It.IsAny<CancellationToken>())).Returns(() =>
         {
@@ -243,8 +247,11 @@ public class KevStartupTests
             await using var scope = provider.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var stamp = new KevExposureRefresh();
-            var synced = scenario is "unavailable" or "failed" ? now.AddMinutes(-10) : now;
-            stamp.Record(synced, synced, 1, new KevCoverage(),
+            var synced = scenario is "unavailable" or "failed" ? now.AddMinutes(-10)
+                : waiting ? now.AddSeconds(-270) : now;
+            var catalogue = waiting || scenario == "same-catalogue"
+                ? now.AddSeconds(scenario == "last-attempt" ? 8 : 30) - KevExposureRefresh.CatalogueMaxAge : synced;
+            stamp.Record(synced, catalogue, 1, new KevCoverage(),
                 scenario == "normal" ? null : synced.AddMinutes(5).AddMicroseconds(250));
             db.Add(stamp);
             await db.SaveChangesAsync();
@@ -275,7 +282,7 @@ public class KevStartupTests
             var next = await second.Task.WaitAsync(TestDeadline);
             Assert.Equal(time.Now, next);
             publisher.Verify(p => p.PublishAsync(now, It.IsAny<CancellationToken>()),
-                scenario is "unavailable" or "not-yet-due" or "failed" ? Times.Never() : Times.Once());
+                waiting || scenario is "unavailable" or "not-yet-due" or "failed" ? Times.Never() : Times.Once());
         }
         finally
         {
@@ -287,13 +294,14 @@ public class KevStartupTests
     [InlineData("disabled")]
     [InlineData("error")]
     [InlineData("early")]
+    [InlineData("near-expiry")]
     [InlineData("expired")]
     [InlineData("due")]
     [InlineData("method-change")]
     [InlineData("cancel")]
     public async Task FirstLedgerPassWaitsForEvidenceButCannotBlockIndefinitely(string outcome)
     {
-        var clock = new StartupClock { ExpectedWait = TimeSpan.FromSeconds(outcome == "expired" ? 90 : 120) };
+        var clock = new StartupClock { ExpectedWait = TimeSpan.FromSeconds(outcome == "near-expiry" ? 20 : 120) };
         var store = new KevEvidenceStore();
         var services = new ServiceCollection();
         var sender = new Mock<ISender>();
@@ -305,13 +313,18 @@ public class KevStartupTests
         if (outcome != "error")
             services.AddDbContext<ApplicationDbContext>(o => o.UseInMemoryDatabase(name));
         await using var provider = services.BuildServiceProvider();
-        if (outcome is "early" or "expired" or "method-change" or "due")
+        if (outcome is "early" or "near-expiry" or "expired" or "method-change" or "due")
         {
             var now = clock.GetUtcNow();
             var prior = new KevExposureRefresh();
             var synced = now.AddMinutes(outcome == "due" ? -5 : -3);
             var coverage = new KevCoverage { AssessmentVersion = outcome == "method-change" ? "previous" : KevCoverage.Version };
-            prior.Record(synced, synced, 1, coverage, outcome == "expired" ? now : now.AddMinutes(3));
+            prior.Record(synced, synced, 1, coverage, outcome switch
+            {
+                "expired" => now,
+                "near-expiry" => now.AddSeconds(20),
+                _ => now.AddMinutes(3)
+            });
             await using var scope = provider.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             db.Add(prior);
@@ -333,7 +346,7 @@ public class KevStartupTests
             return;
         }
         await evidence.StartAsync(CancellationToken.None);
-        if (outcome is "early" or "expired")
+        if (outcome is "early" or "near-expiry")
         {
             var eligible = await clock.Waiting.Task.WaitAsync(TestDeadline);
             Assert.False(started.Task.IsCompleted);
@@ -341,7 +354,7 @@ public class KevStartupTests
         }
         await started.Task.WaitAsync(TestDeadline);
         Assert.True(store.InitialRefresh.IsCompletedSuccessfully);
-        Assert.Equal(outcome is "early" or "expired", clock.Waiting.Task.IsCompleted);
+        Assert.Equal(outcome is "early" or "near-expiry", clock.Waiting.Task.IsCompleted);
         await ledger.StopAsync(CancellationToken.None).WaitAsync(TestDeadline);
         await evidence.StopAsync(CancellationToken.None).WaitAsync(TestDeadline);
         sender.Verify(s => s.Send(It.IsAny<RecordKevExposuresCommand>(), It.IsAny<CancellationToken>()), Times.Once);

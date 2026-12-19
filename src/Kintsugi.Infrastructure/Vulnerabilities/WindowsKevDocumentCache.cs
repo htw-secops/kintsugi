@@ -76,6 +76,43 @@ public sealed class WindowsKevDocumentCache(IConfiguration configuration, IDataP
         }
     }
 
+    // The client holds the download gate through renewal. Hide the old revision
+    // from restarts before fetching a replacement. A crash or a failed write
+    // then leaves at most a staging file, which ReadAsync never opens.
+    internal bool TryBeginRenewal(DateOnly month, out bool staged)
+    {
+        staged = false;
+        var file = FileFor(month);
+        try
+        {
+            File.Move(file, file + ".tmp", overwrite: true);
+            staged = true;
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // An in-memory month has no durable predecessor to invalidate.
+            return true;
+        }
+        catch (Exception ex) when (CacheFailure(ex))
+        {
+            logger.LogWarning("Could not retire the prior Windows advisory document ({ErrorType})", ex.GetType().Name);
+            return false;
+        }
+    }
+
+    // Only a failed download can put the original bytes back. Never call
+    // this once the replacement has validated, even if its write fails.
+    internal void RestoreAfterFailedDownload(DateOnly month)
+    {
+        var file = FileFor(month);
+        try { File.Move(file + ".tmp", file); }
+        catch (Exception ex) when (CacheFailure(ex))
+        {
+            logger.LogWarning("Could not restore the prior Windows advisory document ({ErrorType})", ex.GetType().Name);
+        }
+    }
+
     internal async Task WriteAsync(DateOnly month, WindowsKevDocument document, CancellationToken token)
     {
         var file = FileFor(month);

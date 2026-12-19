@@ -25,6 +25,9 @@ public sealed class RecordKevExposuresCommandHandler(
             return null;
         var inventory = await exposures.LoadInventoryAsync(now, cancellationToken);
         if (inventory == null) return null;
+        // Leave the still-current reading in place when the catalogue cannot
+        // advance its deadline. Reserve the next subscriber read for fresh data.
+        if (!switchingMethod && stamp.WaitingForCatalogue(now, inventory.CatalogueUtc)) return null;
 
         var held = (await exposures.GetAllAsync(cancellationToken)).ToDictionary(e => (e.HostId, e.Cve));
         var clocks = inventory.DeviceKeys == null ? [] :

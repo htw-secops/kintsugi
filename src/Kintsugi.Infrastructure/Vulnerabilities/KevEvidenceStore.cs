@@ -49,7 +49,7 @@ public sealed class KevEvidenceStore
 public static class KevRefreshSchedule
 {
     public static async Task<DateTimeOffset?> ReadNextDueAsync(IServiceScopeFactory scopes, TimeProvider time,
-        ILogger logger, CancellationToken ct)
+        ILogger logger, CancellationToken ct, DateTimeOffset? attemptedUtc = null)
     {
         try
         {
@@ -59,7 +59,7 @@ public static class KevRefreshSchedule
             using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
             var prior = await db.KevExposureRefreshes.AsNoTracking().SingleOrDefaultAsync(request.Token);
             if (prior != null && (prior.Coverage == null || prior.Coverage.AssessmentVersion == KevCoverage.Version))
-                return prior.NextDueUtc();
+                return prior.NextDueUtc(attemptedUtc);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

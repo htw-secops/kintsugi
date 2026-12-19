@@ -193,13 +193,17 @@ public class KevBacklogTests
 
     [Theory]
     [InlineData(0, 270)]
+    [InlineData(1, 1)]
+    [InlineData(30, 30)]
+    [InlineData(269, 269)]
+    [InlineData(270, 270)]
     [InlineData(299, 270)]
     [InlineData(300, 270)]
     [InlineData(301, 271)]
     [InlineData(329, 299)]
     [InlineData(330, 300)]
     [InlineData(900, 300)]
-    public void ShortDeadlinesOnlyAdvanceTheNextPassWithinTheDeliveryWindow(int validSeconds, int dueSeconds)
+    public void TheNextPassCannotOutliveAValidReading(int validSeconds, int dueSeconds)
     {
         var stamp = new KevExposureRefresh();
         var expires = Now.AddSeconds(validSeconds);
@@ -207,6 +211,43 @@ public class KevBacklogTests
         Assert.Equal(Now.AddSeconds(dueSeconds), stamp.NextDueUtc());
         Assert.Equal(expires, stamp.ValidUntilUtc);
         Assert.False(stamp.IsCurrent(expires));
+    }
+
+    [Theory]
+    [InlineData(285)]
+    [InlineData(300)]
+    public async Task AnExpiringCatalogueCannotPostponeItsReplacement(int replacementAt)
+    {
+        var expires = Now.AddMinutes(5);
+        var oldCatalogue = expires - KevExposureRefresh.CatalogueMaxAge;
+        var stamp = new KevExposureRefresh();
+        stamp.Record(Now, oldCatalogue, 0, new KevCoverage());
+        var clock = new Clock { NowUtc = expires.AddSeconds(-30) };
+        var repo = new Mock<IKevExposureRepository>();
+        repo.Setup(r => r.WithRefreshSnapshotAsync(
+                It.IsAny<Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>>>(), Ct))
+            .Returns((Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>> run, CancellationToken ct) => run(stamp, ct));
+        repo.Setup(r => r.GetAllAsync(Ct)).ReturnsAsync([]);
+        repo.Setup(r => r.LoadInventoryAsync(It.IsAny<DateTimeOffset>(), Ct))
+            .ReturnsAsync(() => new KevInventory(clock.NowUtc < Now.AddSeconds(replacementAt)
+                ? oldCatalogue : expires.AddSeconds(-20), []));
+        var handler = new RecordKevExposuresCommandHandler(repo.Object, Mock.Of<IUnitOfWork>(), clock);
+        for (var seconds = 270; seconds < replacementAt; seconds += 15)
+        {
+            clock.NowUtc = Now.AddSeconds(seconds);
+            // A redundant notification here can consume the subscriber's
+            // next read before the replacement catalogue is available.
+            Assert.Null(await handler.Handle(new(), Ct));
+            Assert.Equal(Now, stamp.SyncedAtUtc);
+            Assert.Equal(expires, stamp.ValidUntilUtc);
+            Assert.False(stamp.IsCurrent(expires));
+        }
+        clock.NowUtc = Now.AddSeconds(replacementAt);
+        Assert.Equal(clock.NowUtc, await handler.Handle(new(), Ct));
+        Assert.True(stamp.IsCurrent(expires));
+        Assert.Equal(clock.NowUtc + KevExposureRefresh.Interval, stamp.NextDueUtc());
+        Assert.Null(await handler.Handle(new(), Ct));
+        repo.Verify(r => r.LoadInventoryAsync(It.IsAny<DateTimeOffset>(), Ct), Times.Exactly(replacementAt == 285 ? 2 : 3));
     }
 
     [Fact]

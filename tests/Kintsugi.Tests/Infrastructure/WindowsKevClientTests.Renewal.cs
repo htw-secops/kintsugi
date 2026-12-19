@@ -71,6 +71,119 @@ public sealed partial class WindowsKevClientTests
     }
 
     [Fact]
+    public async Task AnInterruptedRenewalCannotLeaveThePreviousRevisionAvailableForRestart()
+    {
+        using var restart = new Restart();
+        var requests = new Dictionary<string, DateTimeOffset> { [Cve] = Now.AddMonths(-1) };
+        var stub = new Stub(month =>
+        {
+            if (restart.Time.At == Now) return Identified(month, Advisory());
+            // A process can stop at any point, including before the new file is written.
+            Assert.Empty(Directory.GetFiles(restart.Folder, "*.bin"));
+            return Identified(month, Advisory(Other));
+        });
+        using var http = new HttpClient(stub);
+        using var client = new WindowsKevClient(http, timeProvider: restart.Time, documents: restart.Disk());
+        Assert.True((await client.ReadAsync(requests, CancellationToken.None)).Complete);
+        restart.Time.At = Now.AddHours(22);
+        Assert.False((await client.ReadAsync(requests, CancellationToken.None)).Complete);
+        Assert.Single(Directory.GetFiles(restart.Folder));
+    }
+
+    [Theory]
+    [InlineData("disk")]
+    [InlineData("timeout")]
+    [InlineData("cancel")]
+    public async Task AFailedWriteCannotResurrectAWithdrawnRevision(string failure)
+    {
+        using var restart = new Restart();
+        using var caller = new CancellationTokenSource();
+        var requests = new Dictionary<string, DateTimeOffset> { [Cve] = Now.AddMonths(-1) };
+        var disk = restart.Disk(interrupt: () =>
+        {
+            if (restart.Time.At == Now) return;
+            if (failure == "disk") throw new IOException("Storage unavailable");
+            if (failure == "cancel") caller.Cancel();
+            else restart.Time.ExpirePass();
+        });
+        var stub = new Stub(month => Identified(month, Advisory(restart.Time.At == Now ? Cve : Other)));
+        using var http = new HttpClient(stub);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var client = new WindowsKevClient(http, cache, restart.Time, disk);
+        var original = await client.ReadAsync(requests, caller.Token);
+        Assert.True(Assert.Single(original.Evaluate(Subject, "10.0.26300.10000")).Affected);
+        restart.Time.At = Now.AddHours(22);
+        if (failure == "cancel")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.ReadAsync(requests, caller.Token));
+        else
+            Assert.False((await client.ReadAsync(requests, caller.Token)).Complete);
+
+        // Restart without the network before the original record would have expired.
+        using var offline = new HttpClient(new Stub(_ => new(HttpStatusCode.ServiceUnavailable)));
+        using var sameProcess = new WindowsKevClient(offline, cache, restart.Time);
+        var retained = await sameProcess.ReadAsync(requests, CancellationToken.None);
+        Assert.Null(Assert.Single(retained.Evaluate(Subject, "10.0.26300.10000")).Affected);
+        using var next = new WindowsKevClient(offline, timeProvider: restart.Time, documents: restart.Disk());
+        var after = await next.ReadAsync(requests, CancellationToken.None);
+        Assert.Null(Assert.Single(after.Evaluate(Subject, "10.0.26300.10000")).Affected);
+        Assert.Empty(Directory.GetFiles(restart.Folder, "*.bin"));
+    }
+
+    [Fact]
+    public async Task ABlockedStagingSlotDefersOnlyTheEarlyRenewalAndCannotExtendExpiry()
+    {
+        using var restart = new Restart();
+        var requests = new Dictionary<string, DateTimeOffset> { [Cve] = Now.AddMonths(-1) };
+        var stub = new Stub(month => Identified(month, Advisory(Cve, restart.Time.At == Now ? null : [Fix("10.0.26300.12000")])));
+        using var http = new HttpClient(stub);
+        using var client = new WindowsKevClient(http, timeProvider: restart.Time, documents: restart.Disk());
+        Assert.True((await client.ReadAsync(requests, CancellationToken.None)).Complete);
+        var slot = Assert.Single(Directory.GetFiles(restart.Folder));
+        Directory.CreateDirectory(slot + ".tmp");
+        restart.Time.At = Now.AddHours(22);
+        var waiting = await client.ReadAsync(requests, CancellationToken.None);
+        Assert.True(waiting.MoreDocumentsPending);
+        Assert.False(Assert.Single(waiting.Evaluate(Subject, Fixed)).Affected);
+        Assert.Single(stub.Documents);
+        Assert.True(File.Exists(slot));
+
+        restart.Time.At = Now.AddHours(24);
+        var refreshed = await client.ReadAsync(requests, CancellationToken.None);
+        Assert.True(Assert.Single(refreshed.Evaluate(Subject, Fixed)).Affected);
+        Assert.Equal(2, stub.Documents.Count);
+        using var offline = new HttpClient(new Stub(_ => new(HttpStatusCode.ServiceUnavailable)));
+        using var next = new WindowsKevClient(offline, timeProvider: restart.Time, documents: restart.Disk());
+        var after = await next.ReadAsync(requests, CancellationToken.None);
+        Assert.Null(Assert.Single(after.Evaluate(Subject, Fixed)).Affected);
+    }
+
+    [Fact]
+    public async Task MemoryOnlyRecordsCanRenewWithoutRestoringAnAbandonedStagingFile()
+    {
+        using var restart = new Restart();
+        var request = new Dictionary<string, DateTimeOffset> { [Cve] = Now.AddMonths(-1) };
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var stub = new Stub(month => Identified(month, Advisory()));
+        using var http = new HttpClient(stub);
+        using var first = new WindowsKevClient(http, cache, restart.Time, restart.Disk());
+        Assert.True((await first.ReadAsync(request, CancellationToken.None)).Complete);
+        var old = Assert.Single(Directory.GetFiles(restart.Folder));
+        File.Move(old, old + ".tmp");
+        restart.Time.At = Now.AddHours(22);
+        using var offline = new HttpClient(new Stub(_ => new(HttpStatusCode.ServiceUnavailable)));
+        using var failure = new WindowsKevClient(offline, cache, restart.Time, restart.Disk());
+        var kept = await failure.ReadAsync(request, CancellationToken.None);
+        Assert.True(kept.Complete);
+        Assert.True(kept.MoreDocumentsPending);
+        Assert.False(File.Exists(old));
+        var retry = await first.ReadAsync(request, CancellationToken.None);
+        Assert.True(retry.Complete);
+        Assert.False(retry.MoreDocumentsPending);
+        Assert.Equal(old, Assert.Single(Directory.GetFiles(restart.Folder)));
+        Assert.Equal(2, stub.Documents.Count);
+    }
+
+    [Fact]
     public async Task AWithdrawalStopsCountingImmediatelyAndTriggersAnotherPublicationCheck()
     {
         using var restart = new Restart();

@@ -31,6 +31,7 @@ public sealed class KevExposureBackgroundService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            var attempted = time.GetUtcNow();
             DateTimeOffset? committed = null;
             try
             {
@@ -62,10 +63,10 @@ public sealed class KevExposureBackgroundService(
 
             // Anchor the next run to the commit. Publication and the daily
             // snapshot have already consumed part of the available interval.
-            var due = await KevRefreshSchedule.ReadNextDueAsync(scopes, time, logger, stoppingToken)
+            var due = await KevRefreshSchedule.ReadNextDueAsync(scopes, time, logger, stoppingToken, attempted)
                 ?? committed + KevExposureRefresh.Interval;
             var now = time.GetUtcNow();
-            if (due == null || due > now + KevExposureRefresh.Interval || (committed == null && due <= now))
+            if (due == null || due > now + KevExposureRefresh.Interval || (committed == null && due <= attempted))
                 await Task.Delay(KevExposureRefresh.Interval, time, stoppingToken);
             else
                 await WaitUntilAsync(due.Value, stoppingToken);

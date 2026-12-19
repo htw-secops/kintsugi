@@ -112,12 +112,17 @@ public sealed class WindowsKevClient(
             if (document != null && document.Remaining(month, clock.GetUtcNow()) > TimeSpan.Zero)
             {
                 restored.Add(month);
+                Remember(key, document);
+                return document;
             }
             else
             {
                 // A hit consumes no network slot. Check older months even after
                 // the last permitted download of this pass.
                 if (downloads >= MaxDownloads) { deferred = true; return null; }
+                var staged = false;
+                if (renewing != null && documents != null && !documents.TryBeginRenewal(month, out staged))
+                    return null;
                 downloads++;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -130,10 +135,16 @@ public sealed class WindowsKevClient(
                 }
                 finally
                 {
-                    if (valid == null && !cancellationToken.IsCancellationRequested)
-                        Remember(key, renewing, clock.GetUtcNow());
+                    if (valid == null)
+                    {
+                        if (staged) documents!.RestoreAfterFailedDownload(month);
+                        if (!cancellationToken.IsCancellationRequested) Remember(key, renewing, clock.GetUtcNow());
+                    }
                 }
                 document = new(clock.GetUtcNow(), valid.Facts);
+                // A later cancellation of optional persistence must not bring
+                // back the superseded revision in this process either.
+                Remember(key, document);
                 if (documents != null && valid.Identified)
                 {
                     try { await documents.WriteAsync(month, document, budget.Token); }
@@ -144,7 +155,6 @@ public sealed class WindowsKevClient(
                     }
                 }
             }
-            Remember(key, document);
             return document;
         }
 
