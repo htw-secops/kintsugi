@@ -421,6 +421,68 @@ public sealed partial class WindowsKevClientTests
         Assert.False(Assert.Single(evidence.Evaluate(Subject, Fixed)).Affected);
     }
 
+    // The December 2026 KEV comparison: Falcon reported these on unpatched builds while every one
+    // stayed a component gap here, because the title names the binary or service, not "Windows".
+    [Theory]
+    [InlineData("Windows Remote Desktop", "Windows Remote Desktop Services Elevation of Privilege Vulnerability")]
+    [InlineData("MSHTML Framework", "MSHTML Framework Security Feature Bypass Vulnerability")]
+    [InlineData("Windows Remote Access Connection Manager", "Windows Remote Access Connection Manager Denial of Service Vulnerability")]
+    [InlineData("Desktop Window Manager", "Desktop Window Manager Information Disclosure Vulnerability")]
+    [InlineData("Windows IKE Extension", "Windows Internet Key Exchange (IKE) Service Extensions Remote Code Execution Vulnerability")]
+    [InlineData("Host Process for Windows Tasks", "Host Process for Windows Tasks Elevation of Privilege Vulnerability")]
+    [InlineData("Windows Kernel", "Win32k Elevation of Privilege Vulnerability")]
+    [InlineData("windows ntlm", "NTLM Hash Disclosure Spoofing Vulnerability")]
+    public async Task AnInboxComponentTagUsesTheOperatingSystemBuild(string component, string title)
+    {
+        var evidence = await Read(Document(Advisory(component: component, title: title)), Cve);
+        Assert.Equal(new WindowsKevDecision(Cve, true, Fixed, "KB5135566"),
+            Assert.Single(evidence.Evaluate(Subject, "10.0.26300.10240")));
+        Assert.False(Assert.Single(evidence.Evaluate(Subject, Fixed)).Affected);
+        Assert.Null(Assert.Single(evidence.Evaluate(Subject, "10.0.26200.1")).Affected);
+    }
+
+    [Theory]
+    [InlineData("Microsoft Windows", "Windows DNS Server Remote Code Execution Vulnerability")]
+    [InlineData("Windows Hyper-V NT Kernel Integration VSP", "Windows Hyper-V NT Kernel Integration VSP Elevation of Privilege Vulnerability")]
+    [InlineData("Windows Active Directory", "Active Directory Domain Services Elevation of Privilege Vulnerability")]
+    [InlineData("Windows Server Update Service", "Windows Server Update Service (WSUS) Remote Code Execution Vulnerability")]
+    [InlineData("Windows Kernel", "Windows Hyper-V Elevation of Privilege Vulnerability")]
+    [InlineData("Windows Remote Desktop", "Windows Remote Desktop Gateway (RD Gateway) Remote Code Execution Vulnerability")]
+    [InlineData("Windows Shell", "Microsoft Office Remote Code Execution Vulnerability")]
+    [InlineData("Windows Remote Desktop Services Extra", "Windows Remote Desktop Services Elevation of Privilege Vulnerability")]
+    public async Task AnOptionalRoleStillNeedsComponentEvidenceWhateverItsTag(string component, string title)
+    {
+        var evidence = await Read(Document(Advisory(component: component, title: title)), Cve);
+        var decision = Assert.Single(evidence.Evaluate(Subject, "10.0.26300.10240"));
+        Assert.Null(decision.Affected);
+        Assert.Equal(WindowsKevGap.Component, decision.Gap);
+        Assert.False(Assert.Single(evidence.Evaluate(Subject, Fixed)).Affected);
+    }
+
+    [Fact]
+    public async Task EveryTagMustNameAnInboxComponentAndAMissingTagProvesNothing()
+    {
+        object Row(string cve, object[] notes) => new
+        {
+            CVE = cve,
+            Title = new { Value = "Windows Remote Desktop Services Elevation of Privilege Vulnerability" },
+            Notes = notes,
+            ProductStatuses = new[] { new { Type = 3, ProductID = Desktop } },
+            Remediations = new[] { Fix() }
+        };
+        var body = Document(
+            Row(Cve, [new { Type = 7, Title = "Windows Remote Desktop", Value = "Windows Remote Desktop" },
+                new { Type = 7, Title = "Role: Windows Hyper-V", Value = "Role: Windows Hyper-V" }]),
+            Row(Other, [new { Type = 1, Title = "Description", Value = "Windows Remote Desktop" }]),
+            Row("CVE-2026-10003", [new { Type = 7, Title = "Windows Remote Desktop", Value = "Windows Hyper-V" }]));
+        var evidence = await Read(body, Cve, Other, "CVE-2026-10003");
+        Assert.All(evidence.Evaluate(Subject, "10.0.26300.10240"), d =>
+        {
+            Assert.Null(d.Affected);
+            Assert.Equal(WindowsKevGap.Component, d.Gap);
+        });
+    }
+
     [Fact]
     public async Task MissingMalformedAndUnrelatedFixesCannotCreateRanges()
     {
