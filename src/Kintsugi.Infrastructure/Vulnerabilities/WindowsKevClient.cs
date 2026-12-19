@@ -13,12 +13,13 @@ namespace Kintsugi.Infrastructure.Vulnerabilities;
 /// holds compact product facts for the whole document so a later KEV listing can reuse it.
 /// </summary>
 public sealed class WindowsKevClient(
-    HttpClient httpClient, IMemoryCache? cache = null, TimeProvider? timeProvider = null) : IWindowsKevClient, IDisposable
+    HttpClient httpClient, IMemoryCache? cache = null, TimeProvider? timeProvider = null,
+    WindowsKevDocumentCache? documents = null) : IWindowsKevClient, IDisposable
 {
     private const string BaseUrl = "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/";
     private const int MaxDownloads = 16;
     private const int MaxDocumentBytes = 32 * 1024 * 1024;
-    private const int HistoryMonths = 132;
+    internal const int HistoryMonths = 132;
     private static readonly DateOnly FirstRelease = new(2016, 11, 1);
     private static readonly JsonSerializerOptions Wire = new() { AllowDuplicateProperties = false };
     private static readonly SemaphoreSlim DownloadGate = new(1, 1);
@@ -54,7 +55,8 @@ public sealed class WindowsKevClient(
         IReadOnlyDictionary<string, DateTimeOffset> publishedByCve, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+        var clock = timeProvider ?? TimeProvider.System;
+        var now = clock.GetUtcNow();
         var current = new DateOnly(now.Year, now.Month, 1);
         var oldest = current <= FirstRelease.AddMonths(HistoryMonths - 1)
             ? FirstRelease : current.AddMonths(1 - HistoryMonths);
@@ -77,60 +79,72 @@ public sealed class WindowsKevClient(
         budget.CancelAfter(TimeSpan.FromMinutes(2));
         var downloads = 0;
         var added = 0;
+        var restored = 0;
         var deferred = false;
+
+        WindowsKevDocument? InMemory(CacheKey key)
+        {
+            var cached = _cache.Get<WindowsKevDocument>(key);
+            return cached != null && cached.Remaining(key.Month, clock.GetUtcNow()) > TimeSpan.Zero ? cached : null;
+        }
+
+        // This runs under the download gate. Recheck memory in case another
+        // typed client filled it while this request waited.
+        async Task<WindowsKevDocument?> LoadAsync(CacheKey key)
+        {
+            if (InMemory(key) is { } cached) return cached;
+            var month = key.Month;
+            var document = documents == null ? null : await documents.ReadAsync(month, budget.Token);
+            if (document != null && document.Remaining(month, clock.GetUtcNow()) > TimeSpan.Zero)
+            {
+                restored++;
+            }
+            else
+            {
+                // A hit consumes no network slot. Check older months even after
+                // the last permitted download of this pass.
+                if (downloads >= MaxDownloads) { deferred = true; return null; }
+                downloads++;
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(20));
+                var result = await DownloadAsync(month, deadline.Token);
+                if (result is not { Facts.Count: > 0 } valid) return null;
+                document = new(clock.GetUtcNow(), valid.Facts);
+                added++;
+                if (documents != null && valid.Identified)
+                    await documents.WriteAsync(month, document, budget.Token);
+            }
+            var remaining = document.Remaining(month, clock.GetUtcNow());
+            if (remaining <= TimeSpan.Zero) return null;
+            return _cache.Set(key, document, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = remaining });
+        }
 
         async Task VisitAsync(DateOnly month)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (month < oldest || month > current || !visited.Add(month)) return;
             var key = new CacheKey(month);
-            var document = _cache.Get<FrozenDictionary<string, WindowsKevAdvisory>>(key);
-            if (document == null && (downloads >= MaxDownloads || budget.IsCancellationRequested))
-            {
-                deferred = true;
-                return;
-            }
+            var document = InMemory(key);
             if (document == null)
             {
+                if (budget.IsCancellationRequested) { deferred = true; return; }
                 try
                 {
-                    // Coalesce concurrent cold reads across transient typed clients sharing IMemoryCache.
                     await DownloadGate.WaitAsync(budget.Token);
-                    try
-                    {
-                        document = _cache.Get<FrozenDictionary<string, WindowsKevAdvisory>>(key);
-                        if (document == null)
-                        {
-                            downloads++;
-                            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-                            deadline.CancelAfter(TimeSpan.FromSeconds(20));
-                            document = await DownloadAsync(month, deadline.Token);
-                            if (document is { Count: > 0 })
-                            {
-                                added++;
-                                _cache.Set(key, document, new MemoryCacheEntryOptions
-                                {
-                                    Size = 1,
-                                    AbsoluteExpirationRelativeToNow = month == current ? TimeSpan.FromHours(1) : TimeSpan.FromDays(1)
-                                });
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        DownloadGate.Release();
-                    }
+                    try { document = await LoadAsync(key); }
+                    finally { DownloadGate.Release(); }
                 }
                 catch (Exception ex) when ((ex is HttpRequestException or IOException or JsonException or OperationCanceledException)
                     && !cancellationToken.IsCancellationRequested)
                 {
-                    // Keep the other months. The requested CVEs still missing get explicit unknown decisions.
+                    // Keep other months. Missing CVEs get explicit unknown decisions.
+                    if (budget.IsCancellationRequested) deferred = true;
                     return;
                 }
             }
-            if (document is not { Count: > 0 }) return;
+            if (document == null) return;
             available.Add(month);
-            foreach (var (id, advisory) in document)
+            foreach (var (id, advisory) in document.Facts)
                 if (publications.TryGetValue(id, out var published) && (published == month || !resolved.ContainsKey(id)))
                     resolved[id] = advisory;
         }
@@ -148,10 +162,13 @@ public sealed class WindowsKevClient(
                     await VisitAsync(month.AddMonths(offset));
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (restored > 0) documents?.ReportRestored(restored);
         return new WindowsKevEvidence(requested, resolved.Values, moreDocumentsPending: added > 0 && deferred);
     }
 
-    private async Task<FrozenDictionary<string, WindowsKevAdvisory>?> DownloadAsync(DateOnly month, CancellationToken token)
+    private sealed record Download(FrozenDictionary<string, WindowsKevAdvisory> Facts, bool Identified);
+
+    private async Task<Download?> DownloadAsync(DateOnly month, CancellationToken token)
     {
         var documentId = month.ToString("yyyy-MMM", CultureInfo.InvariantCulture);
         using var request = new HttpRequestMessage(HttpMethod.Get, BaseUrl + documentId);
@@ -194,7 +211,7 @@ public sealed class WindowsKevClient(
                 // A malformed CVE cannot invalidate unrelated evidence in the same release.
             }
         }
-        return facts.ToFrozenDictionary(StringComparer.Ordinal);
+        return new(facts.ToFrozenDictionary(StringComparer.Ordinal), document.DocumentTracking?.Identification?.ID?.Value == documentId);
     }
 
     private static string? StringProperty(JsonElement item, string name) =>

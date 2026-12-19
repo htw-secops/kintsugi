@@ -760,12 +760,28 @@ Reject a malformed supplement as a unit. Missing records and absent version
 rules remain unresolved. Only the current generation can supply a rule.
 
 The worker checks every five minutes and normally refreshes hourly. Publisher evidence expires
-after three hours. A failed refresh keeps the original timestamp. Microsoft documents are limited
-to 16 new months per pass, 32 MiB per response, 20 seconds apiece and two minutes in total.
-An incomplete first pass continues on later cycles. Missing records and pre-CVRF releases remain
-unknown. The process cache is cold after a restart. The ledger waits up to two minutes
-for the first pass to finish. A timeout permits independent evidence to proceed.
-Never renew the prior generation's deadline during startup.
+after three hours. A failed refresh keeps the original timestamp. At startup the first NVD
+read has a two-minute budget including paging and rate limiting. A timeout still gives Office
+and Microsoft their own attempts. WinGet starts concurrently in a separate scope. The first
+ledger pass waits for the bounded attempts to settle, including failures, so it cannot publish
+a temporary Linux-only total while Microsoft is still loading. A restart between scheduled
+passes waits only until the next eligible refresh. The prior reading keeps its original
+deadline. Once it expires the live feed is unavailable until a new reading commits.
+
+Microsoft documents are limited to 16 new months per pass, 32 MiB per response,
+20 seconds apiece and two minutes in total. An incomplete first pass continues on later
+cycles. Missing records and pre-CVRF releases remain unknown. The server retains parsed
+public facts for documents that explicitly identify the requested month. It rechecks the
+current CISA selection and inventory on every pass. Neither device data nor earlier decisions
+belong in this cache. The download time governs both memory and disk, with one hour for
+the current month and one day for previous months. Crossing into a new month does not
+extend the deadline.
+
+The protected files in `AgentPackages:Directory` under `.kev-msrc` use 132 rotating
+slots and a maximum of 1 MiB each, 16 MiB expanded. Authenticate the month and format
+with ASP.NET Core Data Protection before decompressing. Change the purpose version
+when the interpretation of a stored fact changes. Missing, expired or unreadable entries
+use the normal download budget. A read-only volume still allows in-memory operation.
 
 `OfficeKevClient` reads the production channel list and security release notes on a
 separate hourly refresh. Both documents are bounded to 1 MiB each with a combined

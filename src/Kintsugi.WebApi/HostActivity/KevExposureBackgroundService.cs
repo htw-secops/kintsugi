@@ -14,16 +14,20 @@ public sealed class KevExposureBackgroundService(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // The previous committed generation keeps its original expiry while the in-memory
-        // indexes warm up. Never replace it with an empty cold-start pass just because the
-        // ledger worker won the startup race. Bound the wait so OSV can operate independently.
+        // Each source has its own deadline. A second, shorter timeout here can
+        // publish a Linux-only reading while Windows is still downloading.
+        // A previous reading keeps its original expiry throughout startup.
         try
         {
-            await evidence.InitialRefresh.WaitAsync(TimeSpan.FromMinutes(2), time, stoppingToken);
-        }
-        catch (TimeoutException)
-        {
-            logger.LogWarning("Initial KEV advisory refresh is still running. Checking available evidence.");
+            var due = await evidence.InitialRefresh.WaitAsync(stoppingToken);
+            // If we restarted between scheduled passes, calling the handler
+            // early would skip this pass and delay the next one by five minutes.
+            if (due is { } next)
+            {
+                var delay = next - time.GetUtcNow();
+                if (delay > TimeSpan.Zero && delay <= KevExposureRefresh.Interval)
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), time, stoppingToken);
+            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

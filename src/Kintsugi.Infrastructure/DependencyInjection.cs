@@ -255,6 +255,7 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
         services.AddMemoryCache();
+        services.AddSingleton<WindowsKevDocumentCache>();
         services.AddHttpClient<IWindowsKevClient, WindowsKevClient>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient<OfficeKevClient>()
