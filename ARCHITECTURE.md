@@ -733,8 +733,10 @@ sequenceDiagram
   detections in one repeatable-read transaction. It keeps an unresolved earlier detection
   out of current counts while retaining its clock. A re-enrolled serial keeps the earliest
   open detection per CVE. Only a verified closure or withdrawal ends that episode while managed.
-  At startup it waits up to two minutes for the first advisory pass. The previous
-  generation keeps its original expiry during this wait.
+  At startup it waits for the bounded advisory reads to finish. The previous
+  generation keeps its original expiry during this wait. When a reading is
+  close to expiry the worker starts the next pass up to 30 seconds early.
+  Older Microsoft advisory documents renew in batches before their daily expiry.
 - **Windows can report several signed user versions of one package.** A partial
   scan can confirm one version while another stays on hold. Each version retains
   its own evidence under the same device and CVE clock. These observations cannot

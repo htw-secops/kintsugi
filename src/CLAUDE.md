@@ -781,6 +781,16 @@ belong in this cache. The download time governs both memory and disk, with one h
 the current month and one day for previous months. Crossing into a new month does not
 extend the deadline.
 
+The worker starts renewing historical months at 21 hours. This gives the hourly
+check and the five-minute follow-up passes time to renew a full archive before
+the one-day cutoff. Missing months and publication-lag lookups take priority.
+Renewals use the same 16 requests and two-minute budget. Restoring a month
+from disk defers its renewal until the next pass. Failed requests move behind
+untried months in memory and never change the original download time. Only
+a validated replacement identifying its month can renew the record. Rebuild
+decisions after renewal so a withdrawn row or a record that expired during
+the read cannot supply evidence. The current month retains its hourly check.
+
 The protected files in `AgentPackages:Directory` under `.kev-msrc` use 132 rotating
 slots and one reusable staging file per slot. Each file is limited to 1 MiB on disk
 and 16 MiB after decompression. Authenticate the month and format with ASP.NET Core
@@ -2590,9 +2600,16 @@ are excluded from device totals. `found_at` and `first_seen_at` share the first 
 exposure. The product, installed version, CVSS vector, asset status and last check-in help investigate it.
 CISA's due date is reference information. Reserved scanner fields stay null or false for wire compatibility.
 
-Every five minutes `KevExposureBackgroundService` reconciles current installations, their
-coverage, detections and device clocks in one PostgreSQL repeatable-read transaction. It commits
-the generation before publishing. `SoftwareInventoryReceipt` records the last application,
+`KevExposureBackgroundService` reconciles current installations, their coverage,
+detections and device clocks in one PostgreSQL repeatable-read transaction. It commits
+the generation before publishing. The next pass is normally due five minutes after
+the committed timestamp. If the reading expires sooner than five minutes and 30 seconds
+after that timestamp, aim to start 30 seconds before expiry, at most 30 seconds early.
+Startup, the recurring worker and the transactional write guard use the same deadline.
+Publication and the daily snapshot consume time within the interval. A failed pass
+without a future schedule waits five minutes. No scheduling change extends validity.
+
+`SoftwareInventoryReceipt` records the last application,
 package and OS reports separately. Heartbeats cannot refresh those timestamps. Inventory
 expires after 24 hours. Older agents without profile evidence cannot certify complete Windows
 inventory. Windows agents report additional versions and whether every user profile

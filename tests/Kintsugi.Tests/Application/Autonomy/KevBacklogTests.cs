@@ -191,6 +191,55 @@ public class KevBacklogTests
             s.Basis == KevBacklogSnapshot.CurrentSeries && s.DevicesOpen == 0), Ct), Times.Once);
     }
 
+    [Theory]
+    [InlineData(0, 270)]
+    [InlineData(299, 270)]
+    [InlineData(300, 270)]
+    [InlineData(301, 271)]
+    [InlineData(329, 299)]
+    [InlineData(330, 300)]
+    [InlineData(900, 300)]
+    public void ShortDeadlinesOnlyAdvanceTheNextPassWithinTheDeliveryWindow(int validSeconds, int dueSeconds)
+    {
+        var stamp = new KevExposureRefresh();
+        var expires = Now.AddSeconds(validSeconds);
+        stamp.Record(Now, Now, 1, new KevCoverage(), expires);
+        Assert.Equal(Now.AddSeconds(dueSeconds), stamp.NextDueUtc());
+        Assert.Equal(expires, stamp.ValidUntilUtc);
+        Assert.False(stamp.IsCurrent(expires));
+    }
+
+    [Fact]
+    public async Task AShortDeadlineAllowsOneEarlierRefreshWithoutChangingTheObservationClock()
+    {
+        var stamp = new KevExposureRefresh();
+        var expires = Now.AddMinutes(5).AddMilliseconds(750);
+        stamp.Record(Now, Now, 1, new KevCoverage(), expires);
+        var clock = new Clock { NowUtc = expires.AddSeconds(-30).AddMilliseconds(-1) };
+        var repo = new Mock<IKevExposureRepository>();
+        repo.Setup(r => r.WithRefreshSnapshotAsync(
+                It.IsAny<Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>>>(), Ct))
+            .Returns((Func<KevExposureRefresh, CancellationToken, Task<DateTimeOffset?>> run, CancellationToken ct) => run(stamp, ct));
+        var id = Guid.NewGuid();
+        var row = HostKevExposure.Create(id, "CVE-2026-1111", Now.AddDays(-3));
+        repo.Setup(r => r.GetAllAsync(Ct)).ReturnsAsync([row]);
+        repo.Setup(r => r.LoadInventoryAsync(It.IsAny<DateTimeOffset>(), Ct))
+            .ReturnsAsync(new KevInventory(Now, [new(id, row.Cve, "A", "1")]));
+        var record = new RecordKevExposuresCommandHandler(repo.Object, Mock.Of<IUnitOfWork>(), clock);
+
+        Assert.Null(await record.Handle(new(), Ct));
+        Assert.Equal(expires, stamp.ValidUntilUtc);
+        Assert.False(stamp.IsCurrent(expires));
+        clock.NowUtc = expires.AddSeconds(-30);
+        Assert.Equal(clock.NowUtc, await record.Handle(new(), Ct));
+        Assert.Null(await record.Handle(new(), Ct));
+        Assert.Equal(Now.AddDays(-3), row.FirstSeenUtc);
+        Assert.Equal(clock.NowUtc, row.LastSeenUtc);
+        clock.NowUtc = clock.NowUtc.AddMinutes(5).AddMilliseconds(-1);
+        Assert.Null(await record.Handle(new(), Ct));
+        repo.Verify(r => r.LoadInventoryAsync(It.IsAny<DateTimeOffset>(), Ct), Times.Once);
+    }
+
     [Fact]
     public async Task OnlyConfirmedClosureResetsDetectionAndAPartialReadNeverReplacesIt()
     {

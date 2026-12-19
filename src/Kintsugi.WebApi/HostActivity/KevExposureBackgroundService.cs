@@ -22,12 +22,7 @@ public sealed class KevExposureBackgroundService(
             var due = await evidence.InitialRefresh.WaitAsync(stoppingToken);
             // If we restarted between scheduled passes, calling the handler
             // early would skip this pass and delay the next one by five minutes.
-            if (due is { } next)
-            {
-                var delay = next - time.GetUtcNow();
-                if (delay > TimeSpan.Zero && delay <= KevExposureRefresh.Interval)
-                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), time, stoppingToken);
-            }
+            if (due is { } next) await WaitUntilAsync(next, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -36,12 +31,14 @@ public sealed class KevExposureBackgroundService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            DateTimeOffset? committed = null;
             try
             {
                 using var scope = scopes.CreateScope();
                 var sender = scope.ServiceProvider.GetRequiredService<ISender>();
                 if (await sender.Send(new RecordKevExposuresCommand(), stoppingToken) is { } syncedAt)
                 {
+                    committed = syncedAt;
                     try
                     {
                         await publisher.PublishAsync(syncedAt, stoppingToken);
@@ -63,7 +60,27 @@ public sealed class KevExposureBackgroundService(
                 logger.LogError(ex, "Recording native KEV exposures or the daily backlog failed");
             }
 
-            await Task.Delay(KevExposureRefresh.Interval, time, stoppingToken);
+            // Anchor the next run to the commit. Publication and the daily
+            // snapshot have already consumed part of the available interval.
+            var due = await KevRefreshSchedule.ReadNextDueAsync(scopes, time, logger, stoppingToken)
+                ?? committed + KevExposureRefresh.Interval;
+            var now = time.GetUtcNow();
+            if (due == null || due > now + KevExposureRefresh.Interval || (committed == null && due <= now))
+                await Task.Delay(KevExposureRefresh.Interval, time, stoppingToken);
+            else
+                await WaitUntilAsync(due.Value, stoppingToken);
+        }
+    }
+
+    private async Task WaitUntilAsync(DateTimeOffset due, CancellationToken ct)
+    {
+        // A fractional millisecond early can lose a whole pass at the write guard.
+        // Round up and recheck in case the platform timer fired early.
+        while (!ct.IsCancellationRequested)
+        {
+            var delay = due - time.GetUtcNow();
+            if (delay <= TimeSpan.Zero || delay > KevExposureRefresh.Interval) return;
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), time, ct);
         }
     }
 }
