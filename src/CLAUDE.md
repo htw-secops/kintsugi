@@ -810,7 +810,12 @@ out of the integration payload and general suggestion requests.
 For Windows, the optional WinGet directory refresh downloads a single public
 source package every twelve hours, with hourly retries. It sends no inventory.
 Verify the Microsoft signer through the pinned Marketplace CA, the signed block
-map, manifest and SQLite bytes before opening a private read-only copy. Reject
+map, manifest and SQLite bytes before opening a private read-only copy. The
+Marketplace leaf carries a critical Microsoft Application Policies extension
+that the Linux system chain builder cannot process. Validate the signing path
+with the WinGet-specific PKIX checker on all platforms. Both critical purpose
+lists must match the Marketplace code-signing profile. Reject unknown critical
+extensions, mismatched purposes and untrusted issuers. Keep the checks for
 rollback, future dates and directories three days old. Do not run anything from
 the package. Use only unique relationships, with matching title or Windows family.
 An outage never renews an older directory and cannot block the other feeds.
