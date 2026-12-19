@@ -814,6 +814,11 @@ still inherit fixes through an earlier security revision of the same release and
 build branch. Both documents must agree on that revision, release label and date
 in every possible production channel. Recompute from the current documents each
 time. A correction or withdrawal must remove support for the affected fix.
+The release service lists only a few recent builds per channel; the notes keep every
+security build. Once a production security build drops out of the service, date it by
+the notes alone: it keeps the fixes published up to its own release, never later ones.
+It needs one date and label per channel and a section with a surviving fix. It never
+becomes a baseline, so no maintenance build can inherit fixes through it.
 This evidence cannot infer installation of an optional component, create a
 finding or authorise an update. A conflicting positive needs review.
 

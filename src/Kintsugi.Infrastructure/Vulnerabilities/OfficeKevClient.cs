@@ -100,7 +100,7 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
             if (!versions.Contains(channel.LatestVersion)) throw new InvalidDataException("Missing latest Office release.");
         }
         if (!Channels.All(seen.Contains)) throw new InvalidDataException("Missing production channel.");
-        var fixes = ReadFixes(notes, DateOnly.FromDateTime(now.UtcDateTime), out var ambiguous);
+        var fixes = ReadFixes(notes, DateOnly.FromDateTime(now.UtcDateTime), out var ambiguous, out var listed);
         // Only surviving fixes can establish a security release. Every section can
         // contradict one, including sections whose last advisory was withdrawn.
         var securityReleases = fixes.Values.Distinct().SelectMany(f => f.Builds.SelectMany(channel =>
@@ -112,6 +112,12 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
             .Where(b => byVersion.TryGetValue(b.Version.ToString(), out var rows) &&
                 rows.Any(r => r.Name == b.Name && r.Label == b.Label && r.Date == b.Published))
             .ToLookup(b => b.Name);
+        // The release service lists only recent builds. A production security build
+        // stays in the notes after it drops out, so date it by those notes alone. Add it
+        // only after the baselines above: it can never let another build inherit fixes.
+        foreach (var retired in listed.Where(l => !byVersion.ContainsKey(l.Key.Version.ToString()))
+            .GroupBy(l => l.Key.Version.ToString()).Where(g => !g.Any(l => ambiguous.Contains(l.Key))))
+            byVersion.Add(retired.Key, [.. retired.Select(l => new Listing(l.Key.Name, l.Value.Date, false, l.Value.Label))]);
         var result = new Dictionary<string, FrozenSet<string>>();
         foreach (var (version, available) in byVersion)
         {
@@ -143,14 +149,16 @@ public sealed class OfficeKevClient(HttpClient http, TimeProvider time)
     }
 
     private static Dictionary<string, Fix> ReadFixes(string notes, DateOnly today,
-        out HashSet<(string Name, Version Version)> ambiguous)
+        out HashSet<(string Name, Version Version)> ambiguous,
+        out Dictionary<(string Name, Version Version), (DateOnly Date, string Label)> listed)
     {
         notes = notes.ReplaceLineEndings("\n");
         if (!notes.Contains("canonicalUrl: " + Notes + "\n", StringComparison.Ordinal) ||
             !notes.Contains("Microsoft 365 Apps for enterprise, Microsoft 365 Apps for business", StringComparison.Ordinal))
             throw new InvalidDataException("Unexpected Office security notes.");
         var fixes = new Dictionary<string, Fix>();
-        var releases = new Dictionary<(string Name, Version Version), (DateOnly Date, string Label)>();
+        listed = [];
+        var releases = listed;
         ambiguous = [];
         var seen = new HashSet<string>();
         DateOnly? previous = null;
