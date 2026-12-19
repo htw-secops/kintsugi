@@ -31,6 +31,9 @@ public class HostKevExposure : BaseEntity
     // One clock per host/CVE, retaining all the contributing installations for investigation.
     public string? ProductsJson { get; private set; }
 
+    public bool HasSignedUserCopy() => ProductsJson != null &&
+        System.Text.Json.JsonSerializer.Deserialize<KevProductEvidence[]>(ProductsJson)?.Any(p => p.SignedUserCopy) == true;
+
     private HostKevExposure()
     {
     }

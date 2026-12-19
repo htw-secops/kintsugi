@@ -722,7 +722,7 @@ internal sealed partial class KevInventoryBuilder
         var held = previous.Where(g => blocked.Contains(g.Key.HostId) && current.Contains(g.Key))
             .SelectMany(g => g.Where(p => p.Evidence != null && (!_verified.Contains(p) || _uncertain.Contains(g.Key)) &&
                 !current[g.Key].Any(m => Same(m.Product, p.Product!) && m.PerUser == p.Evidence.PerUser &&
-                    (!p.Evidence.SignedUserCopy || m.SignedUserCopy) &&
+                    (!p.Evidence.SignedUserCopy || (m.SignedUserCopy && m.Version == p.Evidence.Version)) &&
                     m.OperatingSystem == p.Evidence.OperatingSystem && KevProductEvidence.IsPackageSource(m.EvidenceSource) == p.IsPackage)))
             .ToLookup(p => (p.HostId, p.Cve), p => p.Evidence! with { Held = true });
         var coverage = new KevCoverage

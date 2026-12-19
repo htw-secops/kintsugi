@@ -735,6 +735,13 @@ sequenceDiagram
   open detection per CVE. Only a verified closure or withdrawal ends that episode while managed.
   At startup it waits up to two minutes for the first advisory pass. The previous
   generation keeps its original expiry during this wait.
+- **Windows can report several signed user versions of one package.** A partial
+  scan can confirm one version while another stays on hold. Each version retains
+  its own evidence under the same device and CVE clock. These observations cannot
+  authorise an update. Deploy the API and its `GuardSignedUserCopies` migration
+  before the agent. While any of these findings are open or held, PostgreSQL
+  rejects refreshes from older servers. Restore a compatible API to resume
+  reporting. See [the rollback procedure](src/CLAUDE.md#signed-windows-user-versions-and-rollback).
 - **Microsoft 365 Apps has channel-specific fixes.** The server reads Microsoft's public
   [security releases](https://learn.microsoft.com/en-us/officeupdates/microsoft365-apps-security-updates)
   and [build list](https://config.office.com/releases/v1.0/OfficeReleases). It requires

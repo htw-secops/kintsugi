@@ -971,6 +971,26 @@ composes its message out of the progress the coordinator was already holding —
 checking Linux packages, after 412 of 4000." The client reads `lastRunCancelled` *first*, because
 null `lastRunSucceeded` is also what "nothing has run since this server started" looks like.
 
+### Signed Windows user versions and rollback
+
+Deploy the API and its `GuardSignedUserCopies` migration before publishing
+the Windows agent. The optional `windowsPackageInventory.signedUserCopies` list describes additional
+installed user versions for existing titles. Only a complete scan with an
+explicit list can confirm that a previously observed version is gone. Preserve
+each missing version as held during a partial read, even when the same title
+and CVE remain current on a different version. These copies have no patch ID.
+
+While any current or held product needs this evidence, the singleton
+`patching.kev_exposure_refresh` row has `SignedUserCopiesUtc` equal to
+`SyncedAtUtc`. Use a rollback image that understands both fields and leave
+the migration in place. An older writer fails the
+`CK_kev_refresh_signed_user_copies` check and rolls back its entire refresh,
+including proposed deletions of findings and clocks. The last valid reading
+expires normally. Restore a compatible API to resume reporting, then check
+the refresh timestamp and the first-seen dates of the retained pairs. Never
+clear the marker by hand. A compatible refresh releases it when the last
+protected finding closes. Only then can the schema be downgraded.
+
 ### Fixing and containing a finding (IP-1263)
 
 The CVE Reporting detail panel answers two questions per CVE: *is Kintsugi fixing this, and if not, what should an
@@ -3006,10 +3026,10 @@ The daily record in `native_kev_backlog_snapshots` is unique per policy, assessm
 The stored series key includes the method from v3 onward. The public `basis` stays the 48-hour policy.
 An upgrade can replace a different method's live marker on its first pass without waiting for the
 five-minute interval. The new timestamp must be strictly later than the old one. Use one active writer
-version during deployment and verify both the live method and the daily point. On rollback the older
-server can wait up to one interval after its evidence loads before it replaces the new marker.
-The worker checks
-the clock after reading the detections, including a second day check if the read crossed midnight.
+version during deployment and verify both the live method and the daily point. On rollback a
+compatible server can wait up to one interval after its evidence loads before replacing the marker.
+See [signed Windows user versions and rollback](#signed-windows-user-versions-and-rollback).
+The worker checks the clock after reading the detections, including a second day check if the read crossed midnight.
 The legacy `kev_backlog_snapshots` table is unchanged. An older API can still read its own history
 after a rollback, and both policies can record a point on the day of the switch. There is no backfill.
 A partial positive can appear as today's observed count. Withhold the zero when coverage

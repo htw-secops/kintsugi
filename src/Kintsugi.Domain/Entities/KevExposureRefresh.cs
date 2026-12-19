@@ -6,6 +6,9 @@ public sealed class KevExposureRefresh
 {
     public int Id { get; private set; } = 1;
     public DateTimeOffset SyncedAtUtc { get; private set; }
+    // A writer that understands signed user versions must acknowledge this
+    // generation while any current or held finding depends on those versions.
+    public DateTimeOffset? SignedUserCopiesUtc { get; private set; }
     public DateTimeOffset ValidUntilUtc { get; private set; }
     public int Findings { get; private set; }
     public KevCoverage? Coverage { get; private set; }
@@ -14,10 +17,11 @@ public sealed class KevExposureRefresh
     public static readonly TimeSpan CatalogueMaxAge = TimeSpan.FromHours(3);
 
     public void Record(DateTimeOffset now, DateTimeOffset catalogueUtc, int findings, KevCoverage? coverage = null,
-        DateTimeOffset? evidenceExpiresUtc = null)
+        DateTimeOffset? evidenceExpiresUtc = null, bool hasSignedUserCopies = false)
     {
         var expiry = now + 3 * Interval;
         SyncedAtUtc = now;
+        SignedUserCopiesUtc = hasSignedUserCopies ? now : null;
         ValidUntilUtc = catalogueUtc + CatalogueMaxAge < expiry ? catalogueUtc + CatalogueMaxAge : expiry;
         if (evidenceExpiresUtc is { } until && until < ValidUntilUtc) ValidUntilUtc = until;
         Coverage = coverage;

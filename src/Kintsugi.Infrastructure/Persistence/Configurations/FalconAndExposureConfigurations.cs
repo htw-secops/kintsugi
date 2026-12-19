@@ -129,7 +129,11 @@ public sealed class KevExposureRefreshConfiguration : IEntityTypeConfiguration<K
 {
     public void Configure(EntityTypeBuilder<KevExposureRefresh> builder)
     {
-        builder.ToTable("kev_exposure_refresh");
+        // Older writers leave this nullable marker untouched. Reject their whole
+        // refresh transaction if it would move past a signed-copy generation.
+        builder.ToTable("kev_exposure_refresh", table => table.HasCheckConstraint(
+            "CK_kev_refresh_signed_user_copies",
+            "\"SignedUserCopiesUtc\" IS NULL OR \"SignedUserCopiesUtc\" = \"SyncedAtUtc\""));
         builder.HasKey(r => r.Id);
         builder.Property(r => r.Id).ValueGeneratedNever();
         builder.Property(x => x.Coverage).HasConversion(
