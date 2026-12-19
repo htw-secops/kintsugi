@@ -3133,6 +3133,39 @@ mod tests {
     }
 
     #[test]
+    fn provisioned_winget_row_keeps_the_independently_observed_signed_user_copy() {
+        use crate::msix_inventory::Families;
+
+        // Both scans see this exact registry key. WinGet suppresses the upgrade id
+        // and the AppX scan also sees a signed installation for a user.
+        let full = "Example.Runtime_1.0.0.0_x64__1111111111111";
+        let per_user = HashSet::from([appx_package_name(full).unwrap()]);
+        let package = WingetPackage {
+            name: "Example.Runtime".into(), version: "1.0.0.0".into(),
+            id: format!(r"MSIX\{full}"), available: None,
+        };
+        let scan = winget_rows(vec![package], &per_user);
+        let apps = &scan.apps;
+        assert_eq!(apps[0].per_user_only, Some(true));
+        assert!(apps[0].application_identifier.is_none());
+        let user = "FAMILY\tExample.Runtime_1111111111111\t1.0.0.0\n";
+        for kind in ["PROVISIONED", "FAMILY_PROVISIONED"] {
+            let report = Families::parse(&format!("{user}{kind}\t{full}\nDONE")).unwrap().bind(apps);
+            assert_eq!(serde_json::to_value(report).unwrap(), serde_json::json!({
+                "complete": true, "families": [{
+                    "name": "Example.Runtime", "version": "1.0.0.0", "perUser": true, "family": "Example.Runtime_1111111111111"
+                }]
+            }));
+        }
+
+        for observation in ["", "FAMILY\tExample.Runtime_1111111111111\t2.0.0.0\n", "FAMILY\tExample.Runtime_2222222222222\t1.0.0.0\n"] {
+            let report = Families::parse(&format!("{observation}PROVISIONED\t{full}\nDONE")).unwrap().bind(apps);
+            assert_eq!(serde_json::to_value(&report).unwrap()["families"], serde_json::json!([]));
+            if !observation.is_empty() { assert!(!report.complete); }
+        }
+    }
+
+    #[test]
     fn an_msix_package_is_named_by_what_comes_before_its_version() {
         assert_eq!(appx_package_name("MSTeams_26304.1207.5384.858_x64__8wekyb3d8bbwe").as_deref(), Some("msteams"));
         assert_eq!(appx_package_name("Claude_18.19841.1.0_x64__pzs8sxrjxfjjc").as_deref(), Some("claude"));
